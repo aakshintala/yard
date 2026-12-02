@@ -6,6 +6,7 @@
 //! [`crate::conductor::Conductor::run`] with two wrappers around its ports,
 //! the build cap ([`gate`]) and the merge hold ([`hold`]).
 
+pub mod console;
 pub mod gate;
 pub mod hold;
 pub mod server;
@@ -222,6 +223,11 @@ pub enum ServiceError {
     },
     #[error("socket {0}: another yardd is serving it")]
     Running(PathBuf),
+    #[error("console {addr}: {source}")]
+    Console {
+        addr: std::net::SocketAddr,
+        source: std::io::Error,
+    },
     #[error("the yard binary: {0}")]
     Exe(std::io::Error),
 }
@@ -290,6 +296,17 @@ pub fn main() -> Result<(), ServiceError> {
         yard,
     });
     let listener = bind(&config.service.socket)?;
+    if let Some(console) = &config.console {
+        let addr = console.listen;
+        let tcp = console::bind(addr).map_err(|source| ServiceError::Console { addr, source })?;
+        let console = console::Console {
+            config: config.clone(),
+            clock: clock.clone(),
+            shared: shared.clone(),
+            timeout: Duration::from_secs(5),
+        };
+        std::thread::spawn(move || console.serve(tcp));
+    }
     let dispatcher = Dispatcher::new(config.clone(), clock.clone(), lanes.clone(), shared.clone())?;
     std::thread::spawn(move || dispatcher.run());
     let server = server::Server {

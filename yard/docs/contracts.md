@@ -121,6 +121,12 @@ Every model job's brief is the ticket's title and body, then an `## Amendments` 
 - A pass that ends in an error is retried after the wait; the third error in a row parks the ticket with `pass_failed`. A `PassRunning` error neither counts nor resets the count. The count is in memory, and `yardd` appends the park without the claim (#32).
 - The socket mode is 0660. The server refuses any request that names a path; a body file goes over the socket as stdin. `yard run` through `yardd` goes through the dispatcher's admission and runs as `run@<host>` (#20). Backups are `VACUUM INTO` every `backup_secs`, keeping the newest `backup_keep` (#20).
 
+## Console
+
+- `[console] listen` is a socket address such as `127.0.0.1:7878`. Absent, `yardd` opens no TCP port. Until the console has sign-in (passkey slice), an address that is not loopback fails to load (#61).
+- `yardd` serves `yard/console/` compiled into the binary: `index.html` at `/`, `app.js` and `app.css` at their names. The fixtures are not served. `GET /api/system` returns the system table of `docs/design/console-api.md`, with `quota: []` (#61).
+- `GET` and `HEAD` only; any other method gets 405. A `..` in the path gets 400, a request line and headers over 8 KiB get 431, a body over 64 KiB gets 413, an unknown path 404. At most 16 connections at once, a thread each; one over the cap is closed unanswered. A client gets 5 seconds to send its request. Every response has `Connection: close`, `X-Content-Type-Options: nosniff` and a CSP starting `default-src 'self'`; `/api/` responses add `Cache-Control: no-store` (#61).
+
 ## Rules
 
 1. Single writer. Only `src/store/` contains SQL or opens the database, and one process writes it. The `yard` command asks `yardd` over its socket; it opens the file itself only with `--direct`, for tests and recovery.
