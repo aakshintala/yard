@@ -14,6 +14,7 @@ mod runs;
 mod service;
 mod slots;
 mod tickets;
+mod tokens;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -38,6 +39,7 @@ pub use runs::{Job, Run};
 pub use service::{Spend, UnfinishedJob};
 pub use slots::Caps;
 pub use tickets::{NewTicket, Ticket, TicketKind, TicketState};
+pub use tokens::{NewToken, Revoke, Token};
 
 /// Every migration as `(name, sql)`, in name order: each file in
 /// `migrations/`, listed by `build.rs`. The `migrations` table records which

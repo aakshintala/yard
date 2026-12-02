@@ -151,6 +151,7 @@ impl World {
         let request = Request {
             command: cli.command,
             stdin: String::new(),
+            token: None,
         };
         match self.server().answer(&request) {
             Response::Ok(output) => output,
@@ -334,6 +335,7 @@ fn an_answer_needs_questions_to_answer() {
     let request = Request {
         command: cli.command,
         stdin: String::new(),
+        token: None,
     };
     match world.server().answer(&request) {
         Response::Error(error) => assert!(error.contains("no unanswered questions"), "{error}"),
@@ -622,6 +624,7 @@ fn run_through(world: &World, ticket: &str) -> Result<Output, String> {
     let request = Request {
         command: cli.command,
         stdin: String::new(),
+        token: None,
     };
     match world.server().answer(&request) {
         Response::Ok(output) => Ok(output),
@@ -872,6 +875,7 @@ fn a_waiting_client_that_disconnects_leaves_nothing_running_in_yardd() {
         )
         .command,
         stdin: String::new(),
+        token: None,
     };
     let mut client = std::os::unix::net::UnixStream::connect(&socket).unwrap();
     std::io::Write::write_all(
@@ -1122,4 +1126,293 @@ fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
             "{args:?} parsed"
         );
     }
+}
+
+/// Send `args` as a peer running as `peer`, with `token`.
+fn ask_as(world: &World, args: &[&str], peer: u32, token: Option<&str>) -> Response {
+    let cli = Cli::try_parse_from(["yard", "--config", "c"].iter().chain(args)).unwrap();
+    let request = Request {
+        command: cli.command,
+        stdin: String::new(),
+        token: token.map(str::to_string),
+    };
+    world.server().answer_from(&request, peer)
+}
+
+fn issued(response: Response) -> String {
+    match response {
+        Response::Ok(output) => output.value["token"].as_str().unwrap().to_string(),
+        Response::Error(error) => panic!("{error}"),
+    }
+}
+
+fn refusal(response: Response) -> String {
+    match response {
+        Response::Error(error) => error,
+        Response::Ok(output) => panic!("{output:?}"),
+    }
+}
+
+fn own() -> u32 {
+    yard::service::actor::own_uid()
+}
+
+#[test]
+fn an_issued_token_is_printed_once_and_only_its_hash_is_stored() {
+    let world = World::new("token-hash");
+    let token = issued(ask_as(
+        &world,
+        &["token", "issue", "--identity", "worker:mac"],
+        own(),
+        None,
+    ));
+    assert!(token.starts_with("yard_worker_"), "{token}");
+    let hash = yard::service::actor::hash(&token);
+    let row = world.store.token_by_hash(&hash).unwrap().unwrap();
+    assert_eq!(row.identity, "worker:mac");
+    assert_eq!(world.store.audit_rows().unwrap().len(), 1);
+    let mut bytes = Vec::new();
+    for suffix in ["", "-wal"] {
+        let path = format!("{}{suffix}", world.config().database.display());
+        bytes.extend(std::fs::read(path).unwrap_or_default());
+    }
+    let contains = |needle: &[u8]| bytes.windows(needle.len()).any(|window| window == needle);
+    assert!(contains(hash.as_bytes()));
+    assert!(!contains(token.as_bytes()));
+    // The list never shows a hash.
+    let list = ask_as(&world, &["token", "list"], own(), None);
+    let Response::Ok(list) = list else { panic!() };
+    assert!(!list.value.to_string().contains(&hash));
+}
+
+#[test]
+fn a_revoked_token_is_refused_on_the_next_request() {
+    let world = World::new("token-revoke");
+    let token = issued(ask_as(
+        &world,
+        &["token", "issue", "--identity", "worker:mac"],
+        own(),
+        None,
+    ));
+    let rotated = issued(ask_as(
+        &world,
+        &["token", "rotate"],
+        own() + 1,
+        Some(&token),
+    ));
+    let id = world.store.live_tokens().unwrap()[0].id.to_string();
+    ask_as(&world, &["token", "revoke", &id], own(), None);
+    let error = refusal(ask_as(
+        &world,
+        &["token", "rotate"],
+        own() + 1,
+        Some(&rotated),
+    ));
+    assert_eq!(error, "unauthorized");
+    let error = refusal(ask_as(
+        &world,
+        &["token", "rotate"],
+        own() + 1,
+        Some(&token),
+    ));
+    assert_eq!(error, "unauthorized");
+}
+
+#[test]
+fn a_role_token_from_another_uid_is_refused() {
+    let world = World::new("token-bind");
+    let role = (own() + 1).to_string();
+    let args = [
+        "token",
+        "issue",
+        "--identity",
+        "surveyor",
+        "--bind-uid",
+        &role,
+    ];
+    let token = issued(ask_as(&world, &args, own(), None));
+    assert!(token.starts_with("yard_role_"));
+    let error = refusal(ask_as(
+        &world,
+        &["token", "rotate"],
+        own() + 2,
+        Some(&token),
+    ));
+    assert_eq!(error, "unauthorized");
+    let rotated = issued(ask_as(
+        &world,
+        &["token", "rotate"],
+        own() + 1,
+        Some(&token),
+    ));
+    let live = world.store.live_tokens().unwrap();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].bind_uid, Some(own() + 1));
+    assert_eq!(live[0].identity, "surveyor");
+    assert!(rotated.starts_with("yard_role_"));
+}
+
+#[test]
+fn two_concurrent_rotates_of_one_token_leave_one_live_token() {
+    let world = World::new("token-race");
+    let token = issued(ask_as(
+        &world,
+        &["token", "issue", "--identity", "worker:review"],
+        own(),
+        None,
+    ));
+    let request = Request {
+        command: Cli::try_parse_from(["yard", "--config", "c", "token", "rotate"])
+            .unwrap()
+            .command,
+        stdin: String::new(),
+        token: Some(token),
+    };
+    let servers = [world.server(), world.server()];
+    let responses: Vec<Response> = std::thread::scope(|scope| {
+        let rotates: Vec<_> = servers
+            .iter()
+            .map(|server| scope.spawn(|| server.answer_from(&request, own() + 1)))
+            .collect();
+        rotates
+            .into_iter()
+            .map(|rotate| rotate.join().unwrap())
+            .collect()
+    });
+    let ok = responses
+        .iter()
+        .filter(|response| matches!(response, Response::Ok(_)))
+        .count();
+    assert_eq!(ok, 1, "{responses:?}");
+    let live = world.store.live_tokens().unwrap();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].scope, json!({"review": true}));
+}
+
+#[test]
+fn token_management_is_admin_only_even_with_enforcement_off() {
+    let world = World::new("token-admin");
+    let lane = "yard_lane_secret";
+    world
+        .store
+        .issue_token(
+            &yard::store::NewToken {
+                identity: "lane:t-1".to_string(),
+                hash: yard::service::actor::hash(lane),
+                scope: json!({}),
+                bind_uid: None,
+                ticket: None,
+                claim_gen: None,
+                expires_at: None,
+            },
+            "admin",
+        )
+        .unwrap();
+    for args in [
+        &["token", "issue", "--identity", "worker:mac"][..],
+        &["token", "list"],
+        &["token", "revoke", "--all"],
+    ] {
+        let error = refusal(ask_as(&world, args, own() + 1, Some(lane)));
+        assert!(error.contains("only admin"), "{error}");
+    }
+    let error = refusal(ask_as(&world, &["token", "rotate"], own() + 1, Some(lane)));
+    assert!(error.contains("lane token"), "{error}");
+    let error = refusal(ask_as(&world, &["token", "rotate"], own(), None));
+    assert!(error.contains("none was sent"), "{error}");
+    for name in ["lane:t-1", "owner", "admin", "roles"] {
+        let error = refusal(ask_as(
+            &world,
+            &["token", "issue", "--identity", name],
+            own(),
+            None,
+        ));
+        assert!(error.contains("cannot hold a token"), "{error}");
+    }
+}
+
+#[test]
+fn under_off_a_bad_token_on_an_existing_command_runs_as_before() {
+    let world = World::new("token-off");
+    world.ticket("a", TicketKind::Task);
+    for peer in [own(), own() + 1] {
+        match ask_as(&world, &["ticket", "list"], peer, Some("yard_role_unknown")) {
+            Response::Ok(output) => assert_eq!(output.value.as_array().unwrap().len(), 1),
+            Response::Error(error) => panic!("{error}"),
+        }
+    }
+    let error = refusal(ask_as(
+        &world,
+        &["token", "list"],
+        own(),
+        Some("yard_role_unknown"),
+    ));
+    assert_eq!(error, "unauthorized");
+}
+
+#[test]
+fn a_role_token_needs_a_bound_uid() {
+    let world = World::new("token-role-unbound");
+    let error = refusal(ask_as(
+        &world,
+        &["token", "issue", "--identity", "surveyor"],
+        own(),
+        None,
+    ));
+    assert!(error.contains("--bind-uid"), "{error}");
+    assert!(world.store.live_tokens().unwrap().is_empty());
+    issued(ask_as(
+        &world,
+        &["token", "issue", "--identity", "worker:mac"],
+        own(),
+        None,
+    ));
+}
+
+#[test]
+fn listing_and_revoking_tokens_leave_audit_rows_and_skip_expired_ones() {
+    let world = World::new("token-list-audit");
+    issued(ask_as(
+        &world,
+        &[
+            "token",
+            "issue",
+            "--identity",
+            "worker:mac",
+            "--expires-days",
+            "0",
+        ],
+        own(),
+        None,
+    ));
+    ask_as(&world, &["token", "list"], own(), None);
+    let revoked = ask_as(&world, &["token", "revoke", "--all"], own(), None);
+    let Response::Ok(revoked) = revoked else {
+        panic!()
+    };
+    assert_eq!(revoked.text, "revoked 0");
+    let actions: Vec<String> = world
+        .store
+        .audit_rows()
+        .unwrap()
+        .into_iter()
+        .map(|(_, action, _)| action)
+        .collect();
+    assert_eq!(actions, ["token.issue", "token.list"]);
+}
+
+#[test]
+fn a_busy_database_does_not_stop_an_existing_command_with_a_valid_token() {
+    let world = World::new("token-busy");
+    let token = issued(ask_as(
+        &world,
+        &["token", "issue", "--identity", "worker:mac"],
+        own(),
+        None,
+    ));
+    let lock = rusqlite::Connection::open(&world.config().database).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let response = ask_as(&world, &["pause"], own() + 1, Some(&token));
+    lock.execute_batch("ROLLBACK").unwrap();
+    assert!(matches!(response, Response::Ok(_)), "{response:?}");
 }
