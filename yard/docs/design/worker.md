@@ -20,7 +20,7 @@ Rejected: keeping worktrees on the box and syncing the lane host through GitHub.
 
 ## 1. Transport
 
-One long-lived TCP connection per worker, opened by the worker to `yardd`'s address on the tailnet. Frames are JSON lines, the same framing as the CLI socket. Calls from `yardd` carry an `id`; the worker answers each on its own thread, so a slow `git fetch` does not block a `find`.
+One long-lived TCP connection per worker, opened by the worker to `yardd`'s address on the tailnet. Frames are JSON lines, the same framing as the CLI socket. Calls from `yardd` carry an `id`; the worker answers each on its own thread, so a slow `git fetch` does not block a `find`. Calls about one ticket (`launch`, `cancel`, `git`) take that ticket's lock in the worker first, so two of them never interleave, whatever order their threads run in and whichever connection carried them.
 
 | Option | Verdict |
 |---|---|
@@ -38,19 +38,19 @@ One JSON object per line, with a `type`. Calls from `yardd` have an `id`; the wo
 | Message | From | Fields | When and why |
 |---|---|---|---|
 | `register` | worker | `host`, `token`, `version`, `jobs`: `[{key, state}]`, `state` one of `running`, `ended`, `lost` | First line on every connection. `jobs` lists every job dir under the worker's state root, so `yardd` can rebuild slots and wake waiting passes after either side restarts |
-| `registered` | yardd | none | The worker is accepted |
+| `registered` | yardd | `lease_secs`, `stop`: `[key]` | The worker is accepted. `stop` lists each running job in `register.jobs` whose ticket is closed, being closed, or not placed on this host; the worker stops them before it reads another line. `lease_secs` is `[service] worker_lease_secs`; see section 5 |
 | `refused` | yardd | `reason` | Bad token, unknown host, a host already connected, or a `version` other than `yardd`'s. `yardd` logs it and closes |
 | `capacity` | worker | `lanes`, `builds`, `repos` (`owner/name` with a clone present) | After `registered`, and again after the worker rereads its config (`SIGHUP`). The host's own ceiling; see section 6 |
 | `launch` | yardd | `id`, `key`, `order` (below) | `RemoteJobRunner::start`. The worker writes the job dir and starts `yard supervise`, as `LiveJobRunner::start` does today |
 | `started` | worker | `id`, `key`, `handle` | The reply to `launch`: the job dir is locked and running |
-| `finished` | worker | `key`, `state` (`succeeded`, `failed`), `exit` (the supervisor's `exit` file: `0`, `exit <n>`, `signal`, `timeout`, `cleanup`, or `lost`), `tokens`, `output` (the parsed `JobOutput`), `files` (`[{name, bytes}]` in the job dir: `text`, `stdout`, `stderr`, `base/stdout`) | Sent once when the worker sees a job end. Not acknowledged: after a reconnect `register.jobs` says what ended, and `yardd` asks with `result` |
+| `finished` | worker | `key`, `state` (`succeeded`, `failed`), `exit` (the supervisor's `exit` file: `0`, `exit <n>`, `signal`, `timeout`, `cleanup`, `stopped` or `lost`), `tokens`, `output` (the parsed `JobOutput`), `log` (the name of the file `LiveJobRunner::result` returns: `stdout` for a check, `text` for a model job, `stderr` for a failed launch), `files` (`[{name, bytes}]` in the job dir: `text`, `stdout`, `stderr`, `base/stdout`) | Sent once when the worker sees a job end. Not acknowledged: after a reconnect `register.jobs` says what ended, and `yardd` asks with `result` |
 | `find` | yardd | `id`, `key` | `JobRunner::find`. Reply: `handle` or `null` |
 | `result` | yardd | `id`, `key` | `JobRunner::result`. Reply: the same fields as `finished` |
 | `fetch` | yardd | `id`, `key`, `file`, `offset`, `max` | Copy a job file to `yardd`. Reply: `data` (base64), `eof` |
-| `cancel` | yardd | `id`, `key` | `JobRunner::stop`. Replies once the job no longer runs; a job already ended or never started is left as it is |
-| `git` | yardd | `id`, `op`, `repo`, `ticket`, `worktree`, `args` | One `Git` port call: `op` is the method name (`worktree`, `changed`, `commit`, `current_head`, `push`, `merge_main`, `changed_paths`, `is_ancestor`, `remove_worktree`, `delete_branch`). Reply: the method's return value |
-| `heartbeat` | worker | `running` (jobs running) | Every 15 s |
-| `heartbeat_ack` | yardd | none | Reply to each heartbeat. A worker that sees none for 45 s drops the connection and reconnects; `yardd` drops a worker it has not heard from in 45 s |
+| `cancel` | yardd | `id`, `key`, `kind` | `JobRunner::stop`. Under the ticket's lock: stops a running job; for a key with no job dir, creates the dir and takes its lock with `STOPPED`, a tombstone, so a `launch` for that key handled later starts nothing and reports the job `stopped`. A check also tombstones its base key. Replies once the job no longer runs and the tombstone is on disk |
+| `git` | yardd | `id`, `op`, `repo`, `ticket`, `worktree`, `args` | One `Git` port call: `op` is the method name (`worktree`, `changed`, `commit`, `current_head`, `push`, `merge_main`, `changed_paths`, `is_ancestor`, `remove_worktree`, `delete_branch`). Reply: the method's return value. `remove_worktree` writes `<state>/closed/<ticket>` before it removes anything; after that, every `git` call for the ticket but `remove_worktree` and `delete_branch` fails, so a late `push` or `worktree` from a dead pass cannot bring the branch or worktree back |
+| `heartbeat` | worker | `seq`, `running` (jobs running) | Every 15 s |
+| `heartbeat_ack` | yardd | `seq` | Reply to each heartbeat, renewing the host's lease (section 5). A worker that sees none for 45 s drops the connection and reconnects; `yardd` drops a worker it has not heard from in 45 s |
 
 The `order` in `launch` is everything policy decides, resolved by `yardd`, so the worker needs no models, briefs or repo table:
 
@@ -83,19 +83,26 @@ Git on the lane host authenticates to GitHub for fetch and push. OPEN, owner (cr
 ## 4. Output and findings
 
 - Findings, verify answers, questions and failed tests travel inside `finished` and `result` as the parsed `JobOutput`. The store gets them through the conductor, as today.
-- Files: `RemoteJobRunner::result` copies each file listed in `files` with `fetch` into `yardd`'s own `<jobs.state>/<key>/`, then returns a `JobResult` whose `log` is that local path. Park reports, `fix.done.report` and the roles therefore see box paths, as today. A file over 64 MiB keeps its last 64 MiB, after a line saying so.
+- Files: `RemoteJobRunner::result` copies each file listed in `files` with `fetch` into `yardd`'s own `<jobs.state>/<key>/`, then returns a `JobResult` whose `log` is the copy of the file `finished.log` names, `<jobs.state>/<key>/<log>`: a file, as `LiveJobRunner` returns today, never the directory. Park reports, `fix.done.report` and the roles therefore see box paths, as today. A file over 64 MiB keeps its last 64 MiB, after a line saying so.
 - Two places read a report by path. The verify brief reads the fix report on the box: the copy is there. The build brief names the diagnose report's path, which the build job on the lane host would read: change the build brief to inline the report text, as the verify brief already does for the fix report.
 
 ## 5. Recovery
 
-The rule that makes this work already exists: a job is recorded under a key before it starts (contracts rule 11), its supervisor outlives whoever started it, and its job dir is the truth. The worker keeps no state either: on start it reads its job dirs.
+The rule that makes this work already exists: a job is recorded under a key before it starts (contracts rule 11), its supervisor outlives whoever started it, and its job dir is the truth. The worker keeps no state either: on start it reads its job dirs and its `closed/` tombstones.
+
+Two fences replace what the pass lock gives an in-process runner, since a call can now outlive the pass that sent it:
+
+- Per key: `cancel` leaves a `STOPPED` tombstone and runs under the ticket's lock with `launch` (section 2), so a `launch` still in flight when a close stops the ticket's jobs never starts.
+- Per host, a lease: on each `heartbeat_ack` the worker writes `<state>/lease`, the time it sent the acknowledged heartbeat plus `lease_secs`. Each `yard supervise` the worker starts reads that file every 10 s and stops its job, exit `lost`, once the time is past. A worker cut off from `yardd`, or dead while its supervisors live, therefore runs nothing after the lease ends. `yardd` counts the same lease from the last ack it sent, which is no earlier than the heartbeat it answers, so `yardd`'s view never ends before the host's.
+
+A ticket's host is recorded before anything touches its disk: the Claim step appends the new event `placed {host}` under the claim, then calls `git.worktree` on that host. `LiveGit::worktree` returns a worktree that already exists, so a pass that died between the two finds it again.
 
 | Event | What happens |
 |---|---|
 | Worker restarts mid-job | Supervisors run in their own sessions and outlive it (`KillMode=process` on Linux, `AbandonProcessGroup` on macOS). The worker reconnects and sends `register` with every job dir. A job whose supervisor died with no `exit` is stopped and reported `lost`, as `LiveJobRunner` does today. Waiting passes wake on the `finished` it sends for each job that ended while it was down. |
 | yardd restarts mid-job | Passes die; jobs do not. The worker reconnects with backoff (1 s doubling to 30 s). On `register`, `yardd` runs `reserve_unfinished` for that host against `register.jobs` instead of a local runner. The dispatcher relaunches the host's held tickets; each pass finds its job by key and waits on it. |
-| Network down for an hour | Jobs keep running on the lane host. A pass waiting in `wait_for` gets `None` while the worker is gone and keeps renewing its claim. Any other call to a host with no connection fails with the new `PortError::HostDown { host }`, which the conductor turns into the new `Wait::HostDown`; like `RateLimited`, it does not count toward `pass_failed`. The dispatcher launches nothing for a disconnected host. Claims whose pass ended run out after `lease_secs` (7200), so an hour costs nothing. |
-| Host gone, with a claimed ticket | A ticket runs only on the host named by its last `claim.done` holder (`run@<host>`), read from the event log by `admit`, so a lapsed claim never moves the lane elsewhere. After `[service] host_alert_secs` (default 3600) with no worker, `yard status` shows the host as down and `yardd` logs an alert (a board post once the board exists). If the host will not return, a role runs `yard host forget <host>`: every ticket pinned to it parks with the new reason `host_lost`, and its later `git` calls (cleanup after a close) run on the box's own clone, where removing a worktree that is not there succeeds. The role closes each ticket and files a fresh one. Work not pushed is lost. Moving a lane between hosts is not built: it is rare, and spec 4.4 says a park reason moves into the conductor only once it recurs. |
+| Network down for an hour | Jobs keep running on the lane host until the lease ends (`[service] worker_lease_secs`, default 7200). A pass waiting in `wait_for` gets `None` while the worker is gone and keeps renewing its claim. Any other call to a host with no connection fails with the new `PortError::HostDown { host }`, which the conductor turns into the new `Wait::HostDown`; like `RateLimited`, it does not count toward `pass_failed`. The dispatcher launches nothing for a disconnected host, and a close of a ticket there waits: its `cancel` gets `HostDown`. Claims whose pass ended run out after `lease_secs` (7200), so an hour costs nothing. |
+| Host gone, with a claimed ticket | A ticket runs only on the host in its `placed` event, read from the event log by `admit`, so a lapsed claim, or a crash before `claim.done`, never moves the lane elsewhere. After `[service] host_alert_secs` (default 3600) with no worker, `yard status` shows the host as down and `yardd` logs an alert (a board post once the board exists). If the host will not return, a role runs `yard host forget <host>`. It refuses until the host's lease has ended (`worker_lease_secs` plus 60 s since the last ack), so every job there has stopped even if the host was only cut off. Then every ticket placed on it parks with the new reason `host_lost`, and its later `git` calls (cleanup after a close) run on the box's own clone, where removing a worktree that is not there succeeds. The role closes each ticket and files a fresh one. Work not pushed is lost. If a forgotten host connects again, `registered.stop` names its leftover jobs, and `yardd` sends `remove_worktree` there for each ticket `forget` parked before it sends anything else. Moving a lane between hosts is not built: it is rare, and spec 4.4 says a park reason moves into the conductor only once it recurs. |
 
 ## 6. Lane cap and build slots per host
 
@@ -164,7 +171,7 @@ macOS: OPEN, owner (installing something that keeps running):
 
 - A host whose `[hosts.<name>]` table has no `worker_token` key runs as today: `yardd` uses the in-process `LiveGit` and `LiveJobRunner` for it, with `clones`, `worktrees` and `[jobs]` from `yard.toml`.
 - No `[service] worker_listen`: no listener; nothing new runs.
-- Config, socket, CLI, events and the store schema of today stay valid. New keys are optional. No event changes; the new names are a park reason (`host_lost`) and a wait (`HostDown`), both additions.
+- Config, socket, CLI, events and the store schema of today stay valid. New keys are optional. One new event, `placed`; a ticket with none runs on `[service] host`, as every ticket does today. The other new names are a park reason (`host_lost`) and a wait (`HostDown`), both additions.
 - Moving the box itself to a worker is a config change (slice 1), done when the slice is proven, and reversible by removing `worker_token`.
 
 ## Tickets
@@ -182,7 +189,9 @@ Done when:
 - Messages `register`, `registered`, `refused`, `launch`, `started`, `find`, `result`, `cancel`, `finished`, `heartbeat`, `heartbeat_ack` exist as serde types in `src/worker/protocol.rs`, with a round-trip test each.
 - `RemoteJobRunner` in `src/ports/job_runner/remote.rs` implements `JobRunner` over a connection; `JobResult` and `JobOutput` derive `Serialize` and `Deserialize`.
 - `yardd` uses `RemoteJobRunner` for a host with `worker_token` and the in-process runner otherwise. Git stays in-process for this slice, so `worker.toml`'s `clones` and `worktrees` must equal `yard.toml`'s; config load fails otherwise.
-- A test starts `yardd`'s listener and a worker on `127.0.0.1`, with a fake `delegate` script, and runs one ticket through build and check to `check.done`. A second test sends a wrong token and gets `refused`.
+- The worker takes a ticket's lock for `launch` and `cancel`; `cancel` for a key with no job dir leaves a `STOPPED` tombstone (and one for a check's base key).
+- `finished` and `result` carry `log`; `RemoteJobRunner::result` returns the worker's path to that file until W2 copies it.
+- A test starts `yardd`'s listener and a worker on `127.0.0.1`, with a fake `delegate` script, and runs one ticket through build and check to `check.done`. A second test sends a wrong token and gets `refused`. A third sends `cancel` before `launch` for one key and the job never runs; the reverse order stops it.
 - Spec 4.1's buffering line and 4.4's "children of `yardd`" line are edited to name the worker.
 
 ### W2. Files reach yardd
@@ -190,9 +199,9 @@ Done when:
 Depends on: W1.
 
 Done when:
-- `fetch` exists. `RemoteJobRunner::result` copies each `finished.files` entry into `yardd`'s `<jobs.state>/<key>/` and returns that path as `log`, keeping the last 64 MiB of a larger file.
+- `fetch` exists. `RemoteJobRunner::result` copies each `finished.files` entry into `yardd`'s `<jobs.state>/<key>/`, keeping the last 64 MiB of a larger file, and returns `<jobs.state>/<key>/<finished.log>` as `log`.
 - The build brief inlines the diagnose report's text instead of its path, read on the box from the copy.
-- A test: a verify after a fix reads the fix report copied from the worker; a park after a failed check names a box path that holds the check's output.
+- A test: a verify after a fix reads the fix report, as a file, from the `log` path; a park after a failed check names a box file that holds the check's `stdout`.
 
 ### W3. Git runs in the worker
 
@@ -201,6 +210,7 @@ Depends on: W1.
 Done when:
 - The `git` message and `RemoteGit` (in `src/ports/git/remote.rs`) cover all ten `Git` methods; `PortError` kinds survive the trip.
 - `yardd` uses `RemoteGit` for a worker host. The W1 rule that `clones` and `worktrees` match is removed.
+- `git` calls take the ticket's lock; `remove_worktree` writes the `closed/<ticket>` tombstone and later calls for that ticket, but the two cleanup calls, fail. A test sends `push` after `remove_worktree` and `delete_branch` and the branch stays gone.
 - The W1 end-to-end test runs a ticket from claim through `push.done`, with the worker's roots in a temp dir that `yardd`'s config does not name.
 
 ### W4. Caps and placement per host
@@ -210,10 +220,11 @@ Depends on: W1.
 Done when:
 - `capacity` is sent after `registered` and after `SIGHUP`; `worker.toml` gains optional `lanes`, `builds` (default: no ceiling) and the worker lists `repos` from `<clones>/owner/name`.
 - `Shared` holds one `BuildSlots` per host; `caps()` takes a host and returns the lower of `slots`/config and `capacity`.
-- The dispatcher runs held tickets on their own host and places ready tickets as section 6 says. `admit` pins a ticket to the host of its last `claim.done` holder and counts lanes on that host.
+- The `placed {host}` event exists. The Claim step appends it under the claim before it calls `git.worktree`. The dispatcher runs held tickets on their placed host and places ready tickets as section 6 says. `admit` pins a ticket to its `placed` host, or `[service] host` with none, and counts lanes on that host.
 - `yard run <ticket> --host <host>` through `yardd` runs on any connected host.
 - `yard status` prints and returns, per host: `connected` or `down_since`, `lanes {in_use, cap}`, `builds {in_use, cap}`.
-- Tests with two fake hosts: a ready ticket goes to the host with free lanes; a ticket pinned to a full host waits; a repo no host serves launches nowhere.
+- Tests with two fake hosts: a ready ticket goes to the host with free lanes; a ticket pinned to a full host waits; a repo no host serves launches nowhere; a pass that dies after `git.worktree` but before `claim.done` is followed, once its claim lapses, by a pass on the same host that reuses the worktree.
+- Until W5, a close of a ticket on a disconnected host waits on `HostDown` and nothing can forget a host, so no ticket closes with a job still running.
 
 ### W5. Recovery
 
@@ -221,11 +232,13 @@ Depends on: W3, W4.
 
 Done when:
 - The worker reconnects with backoff 1 s doubling to 30 s; both sides drop a connection silent for 45 s.
+- The lease: `heartbeat` and `heartbeat_ack` carry `seq`; `[service] worker_lease_secs` (default 7200) goes out in `registered`; the worker writes `<state>/lease`; `yard supervise` stops its job, exit `lost`, once the lease is past.
+- `registered.stop` exists and the worker stops those jobs before it serves another call.
 - `register.jobs` replaces the local runner in `reserve_unfinished` for worker hosts.
 - `PortError::HostDown` and `Wait::HostDown` exist; `wait_for` returns `None` while the worker is gone; `HostDown` does not count toward `pass_failed`.
 - `[service] host_alert_secs` (default 3600) drives the `down_since` alert.
-- `yard host forget <host>` parks every ticket pinned there with `host_lost` and routes their later `git` calls to the box's clone; `ParkReason::HostLost` and contracts.md list it.
-- Tests: kill the worker mid-build, restart it, and the pass records the build once; restart `yardd` mid-build and the same; drop the connection for longer than a slice of `wait_for` and the claim is still held; `forget` parks and a close then completes.
+- `yard host forget <host>` refuses until the host's lease has ended, then parks every ticket placed there with `host_lost` and routes their later `git` calls to the box's clone; `ParkReason::HostLost` and contracts.md list it. A forgotten host that connects again gets its leftover jobs in `stop` and `remove_worktree` for each parked ticket.
+- Tests: kill the worker mid-build, restart it, and the pass records the build once; restart `yardd` mid-build and the same; drop the connection for longer than a slice of `wait_for` and the claim is still held; a worker cut off past its lease has stopped its job; `forget` before the lease ends is refused, and after it parks and a close then completes; the forgotten worker reconnecting runs nothing and loses the worktree.
 
 ### W6. Linux units
 
