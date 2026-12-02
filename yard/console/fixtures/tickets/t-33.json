@@ -1,0 +1,26 @@
+{
+  "id": "t-33",
+  "repo": "fiber",
+  "title": "Doc: how tab titles are chosen for unnamed panes",
+  "group": "done",
+  "position": "merged, PR #5288",
+  "tone": "good",
+  "host": "box",
+  "pr": 5288,
+  "issue": null,
+  "review": "doc review, Sonnet",
+  "note": null,
+  "pr_url": "https://github.com/example/fiber/pull/5288",
+  "issue_url": null,
+  "done_when": [],
+  "steps": [
+    {
+      "at": 1796199240000,
+      "text": "Merged, PR #5288",
+      "state": "done"
+    }
+  ],
+  "park": null,
+  "question": null,
+  "decisions": []
+}

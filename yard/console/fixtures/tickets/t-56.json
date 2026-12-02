@@ -1,0 +1,20 @@
+{
+  "id": "t-56",
+  "repo": "yard",
+  "title": "Show a version skew between the box and a Mac lane host",
+  "group": "ready",
+  "position": "ready",
+  "tone": "normal",
+  "host": null,
+  "pr": null,
+  "issue": null,
+  "review": null,
+  "note": "Flywheel holds it until t-38 lands: both touch the dispatcher.",
+  "pr_url": null,
+  "issue_url": null,
+  "done_when": [],
+  "steps": [],
+  "park": null,
+  "question": null,
+  "decisions": []
+}

@@ -1,0 +1,67 @@
+{
+  "name": "switchyard",
+  "doing": "waiting on your answer to Q-2 before installing the boot service",
+  "since": 1796215800000,
+  "waiting": [
+    "your answer to Q-2",
+    "Codex quota reset, Fri 00:00"
+  ],
+  "questions": [
+    {
+      "id": 2,
+      "at": 1796215620000,
+      "title": "May I install yardd as a systemd service on the box, so it starts at boot with no login?"
+    }
+  ],
+  "posts": [
+    {
+      "id": 213,
+      "at": 1796214000000,
+      "sender": "switchyard",
+      "kind": "report",
+      "ticket": null,
+      "lines": [
+        "Codex quota 31%, resets Fri 00:00",
+        "Light-tier reviews move to OpenCode"
+      ],
+      "decision": null
+    },
+    {
+      "id": 212,
+      "at": 1796203800000,
+      "sender": "switchyard",
+      "kind": "decision",
+      "ticket": null,
+      "lines": [
+        "Mac build slots stay at 1 while the Mac is on battery."
+      ],
+      "decision": {
+        "id": "D-yard-8",
+        "ratified_by": "flywheel",
+        "ratified_at": 1796204460000
+      }
+    },
+    {
+      "id": 211,
+      "at": 1796197200000,
+      "sender": "switchyard",
+      "kind": "report",
+      "ticket": null,
+      "lines": [
+        "Nightly backup pushed 03:00",
+        "Store 41 MB"
+      ],
+      "decision": null
+    }
+  ],
+  "notes": [
+    {
+      "id": 103,
+      "at": 1796217000000,
+      "text": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
+      "state": "delivered",
+      "read_at": null,
+      "led_to": null
+    }
+  ]
+}

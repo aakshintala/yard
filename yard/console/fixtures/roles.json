@@ -1,0 +1,19 @@
+{
+  "roles": [
+    {
+      "name": "surveyor",
+      "doing": "triaging 4 new fiber issues",
+      "since": 1796221080000
+    },
+    {
+      "name": "flywheel",
+      "doing": "holding t-56 until t-38 lands",
+      "since": 1796219760000
+    },
+    {
+      "name": "switchyard",
+      "doing": "waiting on your answer to Q-2 before installing the boot service",
+      "since": 1796215800000
+    }
+  ]
+}
