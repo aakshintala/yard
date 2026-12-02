@@ -1,9 +1,7 @@
 //! The traits the conductor and the store reach the outside world through.
 //!
 //! Each port is a directory: the trait and its value types in `mod.rs`, a fake
-//! for tests in `fake.rs`, and the real adapter in `live.rs`. The real adapters
-//! for git and the job runner are not written yet and return
-//! [`PortError::NotImplemented`].
+//! for tests in `fake.rs`, and the real adapter in `live.rs`.
 
 pub mod clock;
 pub mod git;
@@ -33,19 +31,4 @@ pub enum PortError {
         wait: std::time::Duration,
         message: String,
     },
-}
-
-#[cfg(test)]
-mod tests {
-    use super::job_runner::{JobHandle, JobRunner, live::LiveJobRunner};
-
-    #[test]
-    fn the_unwritten_adapters_say_which_call_is_not_implemented() {
-        let errors = [LiveJobRunner.wait(&JobHandle("job-1".to_string())).err()];
-        let messages: Vec<String> = errors
-            .into_iter()
-            .map(|error| error.unwrap().to_string())
-            .collect();
-        assert_eq!(messages, ["job_runner: wait is not implemented yet"]);
-    }
 }

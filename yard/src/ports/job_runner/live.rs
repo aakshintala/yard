@@ -1,30 +1,845 @@
-use super::{JobHandle, JobResult, JobRunner, JobSpec, JobState};
+//! The real job runner. Every job, a `delegate` model job or the local check,
+//! is launched by its own supervisor (`yard supervise`, see [`supervise`]):
+//! a detached process that takes the job's lock, runs the command, enforces
+//! the timeout and records how it ended. This process only starts
+//! supervisors and reads what they wrote, so dying at any point loses no job
+//! and never starts one twice.
+//!
+//! Each job has a dir under `state` named by the caller's idempotency key,
+//! which is also its [`JobHandle`]. Its inputs are written once, before any
+//! supervisor starts: built in a temp dir beside it, then renamed into place
+//! whole. A job dir that already exists keeps its inputs; they are only read.
+//! - `kind`: the job's kind.
+//! - `prompt.md`: the prompt a model job is started with.
+//! - `findings`: the ids of the findings the job was sent, as a JSON list. A
+//!   verify job may only report these as open.
+//!
+//! The supervisor writes `lock`, `stdout`, `stderr` and `exit` (see
+//! [`supervise`]); its own errors go to `supervise.log`. For a model job,
+//! `stdout` holds the `delegate run` output, whose first line is the job id;
+//! once the job has ended this runner writes its final text, raw, to `text`,
+//! which is the job's log. For a check, `stdout` holds the check's output and
+//! is its log.
+//!
+//! A supervisor that died with no `exit` written leaves a job that may still
+//! run. Before it is recorded as `lost`, and so before the ticket can start
+//! another, this runner kills every process in the supervisor's session, whose
+//! id is the pid in `lock`, and sees the session empty, cancels the `delegate` job if its id was recorded and sees it
+//! stopped, and removes the check's temp dir.
+//!
+//! [`supervise`]: super::supervise
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::supervise::{self, LOCKED};
+use super::{JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState};
 use crate::ports::PortError;
+use crate::types::FindingId;
 
-/// The real job runner. Not written yet: every call says so.
-pub struct LiveJobRunner;
+const STATUS: &str = "/status";
+const TEXT: &str = "/result/text";
+const INPUT_TOKENS: &str = "/result/usage/inputTokens";
+const OUTPUT_TOKENS: &str = "/result/usage/outputTokens";
 
-fn not_implemented<T>(operation: &'static str) -> Result<T, PortError> {
-    Err(PortError::NotImplemented {
+/// `delegate watch` exits 0 when every job has ended and 1 when `--timeout`
+/// ran out with a job still `RUNNING`. Any other code is an error.
+const WATCH_TIMED_OUT: i32 = 1;
+const RUNNING: &str = "RUNNING";
+
+/// The environment names a check inherits. Everything else in this process's
+/// environment, which may hold secrets, is left out.
+const CHECK_ENV: [&str; 6] = ["PATH", "HOME", "USER", "LANG", "CARGO_HOME", "RUSTUP_HOME"];
+
+/// How long a supervisor may take to lock its job dir once started.
+const LOCK_WAIT: Duration = Duration::from_secs(10);
+const POLL: Duration = Duration::from_millis(20);
+/// How long a lost job's session has to end after each signal.
+const STOP_WAIT: Duration = Duration::from_secs(2);
+
+/// Every job record field this adapter reads, as JSON pointers into the record
+/// `delegate watch` prints. The only other `delegate` output it reads: `run`
+/// prints the job id on its first stdout line, `watch --timeout` exits 0 once
+/// the job has ended and 1 on a timeout, and `status` prints `<id>: <STATE>`
+/// first, which says whether a job that did not end is still running.
+pub const RECORD_FIELDS: [&str; 4] = [STATUS, TEXT, INPUT_TOKENS, OUTPUT_TOKENS];
+
+/// The fenced block a review job ends with: `{"findings": ["...", ...]}`.
+pub const REVIEW_BLOCK: &str = "yard-review";
+/// The fenced block a verify job ends with: `{"open": [<finding id>, ...]}`.
+pub const VERIFY_BLOCK: &str = "yard-verify";
+
+/// The model a kind of job runs on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Model {
+    /// A `delegate models` id, such as `fiber/codex/gpt-6-luna`.
+    pub model: String,
+    /// `low`, `medium`, `high`, `xhigh` or `max`; the model's default when
+    /// absent.
+    pub effort: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveConfig {
+    /// The `yard` binary, run as `yard supervise` to launch each job.
+    pub yard: PathBuf,
+    /// The `delegate` binary: a bare name is looked up on `path`.
+    pub delegate: PathBuf,
+    /// The `PATH` `delegate` and the check run with: this process's own when
+    /// `None`.
+    pub path: Option<OsString>,
+    /// Where the runner keeps one dir per job.
+    pub state: PathBuf,
+    /// The installed brief templates, one `<kind>.md` per model job kind.
+    pub briefs: PathBuf,
+    /// The model for each model job kind. A kind with none cannot start.
+    pub models: HashMap<JobKind, Model>,
+    /// The repo's check command, run with `/bin/sh -c` in the worktree.
+    pub check: String,
+    /// The root of the per-lane temp directories the check runs with.
+    pub check_tmp: PathBuf,
+    /// Environment names the check inherits besides the built-in list
+    /// (`PATH`, `HOME`, `USER`, `LANG`, `CARGO_HOME`, `RUSTUP_HOME`).
+    pub check_env: Vec<String>,
+    /// How long a check may run before it is killed and fails.
+    pub check_timeout: Duration,
+}
+
+pub struct LiveJobRunner {
+    config: LiveConfig,
+}
+
+fn failed(message: String) -> PortError {
+    PortError::Failed {
         port: "job_runner",
-        operation,
-    })
+        message,
+    }
+}
+
+fn io_failed(path: &Path) -> impl FnOnce(io::Error) -> PortError + '_ {
+    move |error| failed(format!("{}: {error}", path.display()))
+}
+
+/// A file's contents, or `None` when it does not exist.
+fn read(path: &Path) -> Result<Option<String>, PortError> {
+    match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        read => read.map(Some).map_err(io_failed(path)),
+    }
+}
+
+/// What `delegate watch` printed for an ended job: the record, or the raw
+/// output when it is not JSON.
+struct Watched {
+    record: Option<Value>,
+    raw: String,
+}
+
+impl LiveJobRunner {
+    pub fn new(config: LiveConfig) -> LiveJobRunner {
+        LiveJobRunner { config }
+    }
+
+    fn dir(&self, key: &str) -> PathBuf {
+        self.config.state.join(key)
+    }
+
+    fn kind(&self, key: &str) -> Result<JobKind, PortError> {
+        let path = self.dir(key).join("kind");
+        let text = read(&path)?.ok_or_else(|| failed(format!("no job under key {key}")))?;
+        serde_json::from_value(Value::String(text.trim().to_string()))
+            .map_err(|_| failed(format!("{}: not a job kind: {text}", path.display())))
+    }
+
+    /// A `delegate` command: `args`, no stdin, and the configured `PATH`.
+    fn delegate(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(&self.config.delegate);
+        command.args(args).stdin(Stdio::null());
+        if let Some(path) = &self.config.path {
+            command.env("PATH", path);
+        }
+        command
+    }
+
+    /// The `--model` argument for a kind of model job.
+    fn model(&self, kind: JobKind) -> Result<String, PortError> {
+        let model = self.config.models.get(&kind);
+        let model = model.ok_or_else(|| failed(format!("no model configured for {kind} jobs")))?;
+        Ok(match &model.effort {
+            Some(effort) => format!("{}:{effort}", model.model),
+            None => model.model.clone(),
+        })
+    }
+
+    /// Write the job's inputs once: into a temp dir beside the job dir,
+    /// renamed into place whole. When another runner's rename got there
+    /// first, its inputs stand and this one's are dropped.
+    fn write_inputs(&self, key: &str, spec: &JobSpec) -> Result<(), PortError> {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let state = &self.config.state;
+        fs::create_dir_all(state).map_err(io_failed(state))?;
+        // Keys hold no `.`, so this never names a job dir.
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        let temp = state.join(format!(".{key}.{}.{n}.tmp", std::process::id()));
+        let written = self.fill_inputs(&temp, spec);
+        let dir = self.dir(key);
+        let renamed = written.and_then(|()| match fs::rename(&temp, &dir) {
+            Err(_) if dir.join("kind").is_file() => Ok(()),
+            renamed => renamed.map_err(io_failed(&dir)),
+        });
+        let _ = supervise::remove_tree(&temp);
+        renamed
+    }
+
+    fn fill_inputs(&self, temp: &Path, spec: &JobSpec) -> Result<(), PortError> {
+        fs::create_dir(temp).map_err(io_failed(temp))?;
+        let kind_path = temp.join("kind");
+        fs::write(&kind_path, spec.kind.to_string()).map_err(io_failed(&kind_path))?;
+        let sent: Vec<i64> = spec.findings.iter().map(|finding| finding.id.0).collect();
+        let sent_path = temp.join("findings");
+        fs::write(&sent_path, serde_json::to_string(&sent).unwrap_or_default())
+            .map_err(io_failed(&sent_path))?;
+        if spec.kind != JobKind::Check {
+            let template = self.config.briefs.join(format!("{}.md", spec.kind));
+            let template = fs::read_to_string(&template).map_err(io_failed(&template))?;
+            let prompt = temp.join("prompt.md");
+            fs::write(&prompt, fill(&template, spec)).map_err(io_failed(&prompt))?;
+        }
+        Ok(())
+    }
+
+    /// The supervisor command for a model job: `delegate run` with the
+    /// prompt in the job dir.
+    fn model_command(
+        &self,
+        kind: JobKind,
+        dir: &Path,
+        spec: &JobSpec,
+    ) -> Result<Command, PortError> {
+        let model = self.model(kind)?;
+        let prompt = dir.join("prompt.md");
+        let mut command = supervise::command(&self.config.yard, dir);
+        command
+            .arg("--")
+            .arg(&self.config.delegate)
+            .args(["run", "--model", &model, "--cwd"])
+            .arg(&spec.worktree)
+            .arg("--prompt-file")
+            .arg(&prompt);
+        if let Some(path) = &self.config.path {
+            command.env("PATH", path);
+        }
+        Ok(command)
+    }
+
+    /// The supervisor command for the check: a clean environment and a
+    /// per-lane `TMPDIR` the supervisor makes and removes.
+    fn check_command(&self, key: &str, dir: &Path, spec: &JobSpec) -> Command {
+        let tmp = self.config.check_tmp.join(key);
+        let mut command = supervise::command(&self.config.yard, dir);
+        command
+            .arg("--cwd")
+            .arg(&spec.worktree)
+            .arg("--tmp")
+            .arg(&tmp)
+            .arg("--timeout-ms")
+            .arg(self.config.check_timeout.as_millis().to_string())
+            .arg("--merge-stderr")
+            .args(["--", "/bin/sh", "-c", &self.config.check])
+            .env_clear();
+        let names = CHECK_ENV
+            .into_iter()
+            .chain(self.config.check_env.iter().map(String::as_str));
+        for name in names {
+            let value = match (name, &self.config.path) {
+                ("PATH", Some(path)) => Some(path.clone()),
+                _ => std::env::var_os(name),
+            };
+            if let Some(value) = value {
+                command.env(name, value);
+            }
+        }
+        command.env("TMPDIR", &tmp);
+        command
+    }
+
+    /// Start the supervisor and return once it holds the job's lock, or
+    /// another supervisor does.
+    fn launch(&self, dir: &Path, mut command: Command) -> Result<(), PortError> {
+        let log_path = dir.join("supervise.log");
+        let log = fs::File::create(&log_path).map_err(io_failed(&log_path))?;
+        let mut child = command
+            .stderr(log)
+            .spawn()
+            .map_err(|error| failed(format!("starting yard supervise: {error}")))?;
+        let lock = dir.join("lock");
+        let deadline = Instant::now() + LOCK_WAIT;
+        let outcome = loop {
+            if lock.exists() {
+                break Ok(());
+            }
+            let status = child.try_wait();
+            match status.map_err(|e| failed(format!("waiting on yard supervise: {e}")))? {
+                Some(status) if lock.exists() || status.code() == Some(LOCKED) => break Ok(()),
+                Some(status) => {
+                    let log = fs::read_to_string(&log_path).unwrap_or_default();
+                    let log = log.trim();
+                    break Err(failed(format!("yard supervise: {status}: {log}")));
+                }
+                None if Instant::now() >= deadline => {
+                    break Err(failed("yard supervise did not lock its job".to_string()));
+                }
+                None => thread::sleep(POLL / 4),
+            }
+        };
+        // Reap it when it ends, so it never lingers as a zombie of ours.
+        thread::spawn(move || child.wait());
+        outcome
+    }
+
+    /// How the supervisor recorded the job ended, waiting at most `timeout`:
+    /// `None` while it still runs. A supervisor gone with no `exit` written
+    /// is recorded as `lost`.
+    fn supervised(&self, key: &str, timeout: Duration) -> Result<Option<String>, PortError> {
+        let dir = self.dir(key);
+        let exit = dir.join("exit");
+        let until = Instant::now() + timeout;
+        loop {
+            if let Some(ended) = read(&exit)? {
+                return Ok(Some(ended));
+            }
+            let lock = dir.join("lock");
+            let lock = read(&lock)?.ok_or_else(|| failed(format!("no job under key {key}")))?;
+            if !alive(&lock) {
+                // It may have written `exit` just before it ended.
+                if let Some(ended) = read(&exit)? {
+                    return Ok(Some(ended));
+                }
+                self.record_lost(key, &lock)?;
+                return Ok(Some("lost".to_string()));
+            }
+            let now = Instant::now();
+            if now >= until {
+                return Ok(None);
+            }
+            thread::sleep(POLL.min(until - now));
+        }
+    }
+
+    /// Stop what a dead supervisor started, then record the job `lost`. Any
+    /// step that fails is an error and nothing is recorded, so the job is not
+    /// yet ended and no other can start in its place.
+    fn record_lost(&self, key: &str, lock: &str) -> Result<(), PortError> {
+        let dir = self.dir(key);
+        stop_session(lock)?;
+        if self.kind(key)? == JobKind::Check {
+            let tmp = self.config.check_tmp.join(key);
+            supervise::remove_tree(&tmp).map_err(io_failed(&tmp))?;
+        } else if let Some(id) = self.delegate_id(key)? {
+            self.cancel(&id)?;
+        }
+        let note = "\nyard: the job's supervisor ended with no exit recorded\n";
+        let _ = supervise::append(&dir.join("stdout"), note);
+        let exit = dir.join("exit");
+        supervise::write_atomic(&exit, "lost").map_err(io_failed(&exit))
+    }
+
+    /// Cancel the `delegate` job `id` and confirm from its record that it no
+    /// longer runs.
+    fn cancel(&self, id: &str) -> Result<(), PortError> {
+        // Its exit code is not trusted: the state read after it decides.
+        let _ = self
+            .delegate(&["cancel", id])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(io_failed(&self.config.delegate))?;
+        match self.job_state(id)?.as_str() {
+            RUNNING => Err(failed(format!("delegate job {id} still runs after cancel"))),
+            _ => Ok(()),
+        }
+    }
+
+    /// The `delegate` job id of a model job whose `delegate run` succeeded.
+    fn delegate_id(&self, key: &str) -> Result<Option<String>, PortError> {
+        let stdout = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
+        let id = stdout.lines().next().unwrap_or("").trim();
+        Ok((!id.is_empty()).then(|| id.to_string()))
+    }
+
+    /// The ids of the findings the job `key` was sent.
+    fn sent(&self, key: &str) -> Result<Vec<FindingId>, PortError> {
+        let path = self.dir(key).join("findings");
+        let text = fs::read_to_string(&path).map_err(io_failed(&path))?;
+        let ids: Vec<i64> = serde_json::from_str(&text)
+            .map_err(|error| failed(format!("{}: {error}", path.display())))?;
+        Ok(ids.into_iter().map(FindingId).collect())
+    }
+
+    /// The model job's `delegate` id once `delegate run` has ended well,
+    /// `Err(state)` when the job is already decided without one.
+    fn model_id(
+        &self,
+        key: &str,
+        timeout: Duration,
+    ) -> Result<Option<Result<String, JobState>>, PortError> {
+        let Some(ended) = self.supervised(key, timeout)? else {
+            return Ok(None);
+        };
+        if ended.trim() != "0" {
+            return Ok(Some(Err(JobState::Failed)));
+        }
+        Ok(Some(self.delegate_id(key)?.ok_or(JobState::Failed)))
+    }
+
+    /// Wait up to `timeout` for a `delegate` job and return what `watch`
+    /// printed, or `None` while it still runs.
+    ///
+    /// `delegate watch` exits 0 when the job has ended and 1 on a timeout. A
+    /// timeout is not taken as "running" on the exit code alone: the job's own
+    /// state is read from `delegate status`, and a job that has ended is
+    /// watched once more, which returns at once. Never loops.
+    fn watch(&self, id: &str, timeout: Duration) -> Result<Option<Watched>, PortError> {
+        let seconds = timeout.as_millis().div_ceil(1000).max(1).to_string();
+        let out = self.watch_once(id, &seconds)?;
+        match out.status.code() {
+            Some(0) => Ok(Some(watched(&out.stdout))),
+            Some(WATCH_TIMED_OUT) => {
+                let state = self.job_state(id)?;
+                if state == RUNNING {
+                    return Ok(None);
+                }
+                let again = self.watch_once(id, "1")?;
+                match again.status.code() {
+                    Some(0) => Ok(Some(watched(&again.stdout))),
+                    code => Err(failed(format!(
+                        "delegate watch {id}: exit {code:?} though the job is {state}"
+                    ))),
+                }
+            }
+            _ => Err(watch_error(id, &out)),
+        }
+    }
+
+    fn watch_once(&self, id: &str, seconds: &str) -> Result<Output, PortError> {
+        self.delegate(&["watch", id, "--timeout", seconds])
+            // Under Claude Code `delegate watch` ignores `--timeout`, which
+            // would hold the claim unrenewed until the job ends.
+            .env_remove("CLAUDECODE")
+            .env_remove("CLAUDE_CODE_ENTRYPOINT")
+            .output()
+            .map_err(io_failed(&self.config.delegate))
+    }
+
+    /// The state `delegate status` prints for the job: `RUNNING`, `DONE`, ...
+    fn job_state(&self, id: &str) -> Result<String, PortError> {
+        let out = self
+            .delegate(&["status", id])
+            .output()
+            .map_err(io_failed(&self.config.delegate))?;
+        if !out.status.success() {
+            return Err(failed(format!("delegate status {id}: {}", stderr_of(&out))));
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let prefix = format!("{id}: ");
+        let line = text.lines().find_map(|line| line.strip_prefix(&prefix));
+        let state = line.and_then(|line| line.split_whitespace().next());
+        state
+            .map(str::to_string)
+            .ok_or_else(|| failed(format!("delegate status {id}: no state in {text:?}")))
+    }
+
+    /// The findings a verify job was sent; nothing is needed for other kinds.
+    fn sent_for(&self, kind: JobKind, key: &str) -> Result<Vec<FindingId>, PortError> {
+        match kind {
+            JobKind::Verify => self.sent(key),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    fn ended(&self, id: &str) -> Result<Watched, PortError> {
+        let watched = self.watch(id, Duration::from_secs(1))?;
+        watched.ok_or_else(|| failed(format!("job {id} has not ended")))
+    }
+}
+
+fn watched(stdout: &[u8]) -> Watched {
+    Watched {
+        record: serde_json::from_slice(stdout).ok(),
+        raw: String::from_utf8_lossy(stdout).into_owned(),
+    }
+}
+
+fn stderr_of(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).trim().to_string()
+}
+
+fn watch_error(id: &str, out: &Output) -> PortError {
+    failed(format!("delegate watch {id}: {}", stderr_of(out)))
+}
+
+/// Whether the process a `lock` file names, `<pid> <start time>`, still runs:
+/// a pid that is gone, or that something else has since taken, does not.
+fn alive(lock: &str) -> bool {
+    let (pid, start) = lock.split_once(' ').unwrap_or((lock, ""));
+    let Ok(pid) = pid.parse::<u32>() else {
+        return false;
+    };
+    !start.is_empty() && process_start(pid).as_deref() == Some(start)
+}
+
+/// When the process `pid` started, as `ps` prints it, or `None` when there is
+/// no such process, or it has ended and only waits to be reaped. With the pid
+/// it names one process: a pid another process has since taken has another
+/// start time.
+pub(super) fn process_start(pid: u32) -> Option<String> {
+    let out = Command::new("ps")
+        .args(["-o", "stat=,lstart=", "-p", &pid.to_string()])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (state, start) = text.trim().split_once(' ')?;
+    let start = start.trim();
+    (out.status.success() && !state.starts_with('Z') && !start.is_empty())
+        .then(|| start.to_string())
+}
+
+/// Kill the process group `pid` leads, then reap its leader when it is ours.
+pub(super) fn kill_group(pid: u32, child: Option<&mut std::process::Child>) {
+    let group = format!("-{pid}");
+    let killed = Command::new("kill")
+        .args(["-KILL", "--", &group])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if let Some(child) = child {
+        if !killed.is_ok_and(|status| status.success()) {
+            let _ = child.kill();
+        }
+        let _ = child.wait();
+    }
+}
+
+unsafe extern "C" {
+    fn getsid(pid: i32) -> i32;
+    fn kill(pid: i32, signal: i32) -> i32;
+}
+
+const SIGKILL: i32 = 9;
+const SIGTERM: i32 = 15;
+
+/// The live processes, zombies left out, whose session id is `sid`. `pgrep`
+/// has no session option on macOS, so this lists every process with `ps` and
+/// asks `getsid` about each; one that ended meanwhile is no member.
+fn session_members(sid: i32) -> Result<Vec<i32>, PortError> {
+    let out = Command::new("ps")
+        .args(["-A", "-o", "pid=,stat="])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|error| failed(format!("ps: {error}")))?;
+    if !out.status.success() {
+        return Err(failed(format!("ps: {}", out.status)));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let live = text.lines().filter_map(|line| {
+        let (pid, state) = line.trim().split_once(' ')?;
+        let pid: i32 = pid.parse().ok()?;
+        (!state.trim_start().starts_with('Z')).then_some(pid)
+    });
+    // SAFETY: getsid takes a plain integer and touches no memory.
+    Ok(live.filter(|pid| unsafe { getsid(*pid) } == sid).collect())
+}
+
+/// Send `signal` to every process in the session `sid` and wait up to `wait`
+/// for it to empty. With `repeat`, members that appear meanwhile are signalled
+/// too, so no process escapes by forking.
+fn end_session(sid: i32, signal: i32, repeat: bool, wait: Duration) -> Result<bool, PortError> {
+    let deadline = Instant::now() + wait;
+    let mut sent = false;
+    loop {
+        let members = session_members(sid)?;
+        if members.is_empty() {
+            return Ok(true);
+        }
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        if repeat || !sent {
+            for pid in members
+                .into_iter()
+                .filter(|pid| *pid != std::process::id() as i32)
+            {
+                // SAFETY: kill takes plain integers and touches no memory.
+                unsafe { kill(pid, signal) };
+            }
+            sent = true;
+        }
+        thread::sleep(POLL / 4);
+    }
+}
+
+/// Stop every process in the session of the supervisor a `lock` file names,
+/// `<pid> <start time>`: TERM, a bounded wait, then KILL, and confirm the
+/// session is empty. The supervisor's session id is its pid, and no pid is
+/// reused while a session of that id has members. So a process now running
+/// under that pid with another start time is a stranger and the session is
+/// empty; a pid whose process cannot be told from the supervisor is an error.
+fn stop_session(lock: &str) -> Result<(), PortError> {
+    let (sid, start) = lock.trim().split_once(' ').unwrap_or((lock.trim(), ""));
+    let sid: i32 = sid
+        .parse()
+        .ok()
+        .filter(|sid| *sid > 1)
+        .ok_or_else(|| failed(format!("not a supervisor lock: {lock:?}")))?;
+    match process_start(sid as u32) {
+        Some(_) if start.is_empty() => {
+            return Err(failed(format!(
+                "cannot tell process {sid} from the supervisor"
+            )));
+        }
+        Some(now) if now != start => return Ok(()),
+        _ => {}
+    }
+    if end_session(sid, SIGTERM, false, STOP_WAIT)? || end_session(sid, SIGKILL, true, STOP_WAIT)? {
+        return Ok(());
+    }
+    Err(failed(format!("session {sid} outlived SIGKILL")))
+}
+
+fn check_state(ended: &str) -> JobState {
+    match ended.trim() {
+        "0" => JobState::Succeeded,
+        _ => JobState::Failed,
+    }
+}
+
+/// The prompt for a model job: the kind's template with its placeholders
+/// filled. The brief goes in last, so text in it is never taken for a
+/// placeholder.
+fn fill(template: &str, spec: &JobSpec) -> String {
+    let findings: String = spec
+        .findings
+        .iter()
+        .map(|finding| format!("- [{}] {}\n", finding.id.0, finding.body))
+        .collect();
+    template
+        .replace("{{ticket}}", &spec.ticket.to_string())
+        .replace("{{findings}}", &findings)
+        .replace("{{brief}}", &spec.brief)
+}
+
+/// The JSON in the fenced block tagged `tag`, when the text holds exactly one
+/// such block and nothing follows it but blank lines and at most one
+/// `STATUS: <WORD>` line, which `delegate` tells every model to end with. An
+/// example block before a different conclusion, two blocks, or anything else
+/// after the block, is no output.
+fn block<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let text = text.trim_end();
+    let text = match text.rsplit_once('\n') {
+        Some((before, last)) if status_line(last) => before.trim_end(),
+        _ => text,
+    };
+    let open = format!("```{tag}\n");
+    if text.matches(&open).count() != 1 {
+        return None;
+    }
+    let start = text.find(&open)? + open.len();
+    let body = text[start..].strip_suffix("```")?;
+    (!body.contains("```")).then_some(body)
+}
+
+/// Whether `line` is a `STATUS: <WORD>` line: one word of capitals and
+/// underscores, such as `DONE` or `DONE_WITH_CONCERNS`.
+fn status_line(line: &str) -> bool {
+    let word = line.strip_prefix("STATUS: ").unwrap_or("");
+    !word.is_empty() && word.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewBlock {
+    findings: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VerifyBlock {
+    open: Vec<i64>,
+}
+
+/// The output a kind of job ends with, or `None` when its text does not hold
+/// one that parses. A verify job may only name findings it was `sent`.
+fn parse_output(kind: JobKind, text: &str, sent: &[FindingId]) -> Option<JobOutput> {
+    match kind {
+        JobKind::Review => {
+            let parsed: ReviewBlock = serde_json::from_str(block(text, REVIEW_BLOCK)?).ok()?;
+            Some(JobOutput::Review {
+                findings: parsed.findings,
+            })
+        }
+        JobKind::Verify => {
+            let parsed: VerifyBlock = serde_json::from_str(block(text, VERIFY_BLOCK)?).ok()?;
+            let open: Vec<FindingId> = parsed.open.into_iter().map(FindingId).collect();
+            let known = open.iter().all(|id| sent.contains(id));
+            known.then_some(JobOutput::Verify { open })
+        }
+        _ => Some(JobOutput::None),
+    }
+}
+
+/// The record's final text, when it has one that is a string.
+fn text(record: &Value) -> Option<&str> {
+    record.pointer(TEXT).and_then(Value::as_str)
+}
+
+/// The token count: input plus output. `Ok(None)` when the record does not
+/// give one, `Err` when it gives one that is not a whole number.
+fn tokens(record: &Value) -> Result<Option<u64>, ()> {
+    let count = |field| match record.pointer(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value.as_u64().map(Some).ok_or(()),
+    };
+    match (count(INPUT_TOKENS)?, count(OUTPUT_TOKENS)?) {
+        (Some(input), Some(output)) => input.checked_add(output).map(Some).ok_or(()),
+        _ => Ok(None),
+    }
+}
+
+/// A job succeeded only when `delegate` printed a record that says `DONE`,
+/// its text is a string holding the output its kind must end with, and its
+/// token count, if it has one, is well formed. Anything else failed: never a
+/// guess.
+fn record_state(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> JobState {
+    let Some(record) = record else {
+        return JobState::Failed;
+    };
+    let done = record.pointer(STATUS).and_then(Value::as_str) == Some("DONE");
+    let output = text(record).and_then(|text| parse_output(kind, text, sent));
+    match done && output.is_some() && tokens(record).is_ok() {
+        true => JobState::Succeeded,
+        false => JobState::Failed,
+    }
+}
+
+/// Keys name dirs, so only plain names are accepted.
+fn check_key(key: &str) -> Result<(), PortError> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    match !key.is_empty() && key.chars().all(plain) {
+        true => Ok(()),
+        false => Err(failed(format!("not a usable job key: {key:?}"))),
+    }
 }
 
 impl JobRunner for LiveJobRunner {
-    fn start(&self, _key: &str, _spec: &JobSpec) -> Result<JobHandle, PortError> {
-        not_implemented("start")
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        check_key(key)?;
+        if let Some(started) = self.find(key)? {
+            return Ok(started);
+        }
+        let dir = self.dir(key);
+        if !dir.exists() {
+            if spec.kind != JobKind::Check {
+                self.model(spec.kind)?;
+            }
+            self.write_inputs(key, spec)?;
+        }
+        // The inputs on disk decide, whoever wrote them.
+        let kind = self.kind(key)?;
+        let command = match kind {
+            JobKind::Check => self.check_command(key, &dir, spec),
+            _ => self.model_command(kind, &dir, spec)?,
+        };
+        self.launch(&dir, command)?;
+        Ok(JobHandle(key.to_string()))
     }
 
-    fn find(&self, _key: &str) -> Result<Option<JobHandle>, PortError> {
-        not_implemented("find")
+    /// A job exists once its supervisor has taken the job dir's lock.
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        check_key(key)?;
+        let found = self.dir(key).join("lock").exists();
+        Ok(found.then(|| JobHandle(key.to_string())))
     }
 
-    fn wait(&self, _job: &JobHandle) -> Result<JobState, PortError> {
-        not_implemented("wait")
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        loop {
+            if let Some(state) = self.wait_for(job, Duration::from_secs(3600))? {
+                return Ok(state);
+            }
+        }
     }
 
-    fn result(&self, _job: &JobHandle) -> Result<JobResult, PortError> {
-        not_implemented("result")
+    fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        let kind = self.kind(key)?;
+        if kind == JobKind::Check {
+            return Ok(self.supervised(key, timeout)?.map(|e| check_state(&e)));
+        }
+        let begun = Instant::now();
+        let id = match self.model_id(key, timeout)? {
+            None => return Ok(None),
+            Some(Err(state)) => return Ok(Some(state)),
+            Some(Ok(id)) => id,
+        };
+        let Some(watched) = self.watch(&id, timeout.saturating_sub(begun.elapsed()))? else {
+            return Ok(None);
+        };
+        let sent = self.sent_for(kind, key)?;
+        Ok(Some(record_state(kind, watched.record.as_ref(), &sent)))
+    }
+
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        let kind = self.kind(key)?;
+        let dir = self.dir(key);
+        let failed_launch = |log: &str| JobResult {
+            log: dir.join(log).display().to_string(),
+            tokens: None,
+            output: JobOutput::None,
+        };
+        if kind == JobKind::Check {
+            return Ok(failed_launch("stdout"));
+        }
+        let id = match self.model_id(key, Duration::ZERO)? {
+            None => return Err(failed(format!("job {key} has not ended"))),
+            Some(Err(_)) => return Ok(failed_launch("stderr")),
+            Some(Ok(id)) => id,
+        };
+        let watched = self.ended(&id)?;
+        let record = watched.record.as_ref();
+        let kept = record.and_then(text).unwrap_or(&watched.raw);
+        let log = dir.join("text");
+        fs::write(&log, kept).map_err(io_failed(&log))?;
+        let sent = self.sent_for(kind, key)?;
+        let output = match record_state(kind, record, &sent) {
+            JobState::Succeeded => record
+                .and_then(text)
+                .and_then(|t| parse_output(kind, t, &sent)),
+            JobState::Failed => None,
+        };
+        Ok(JobResult {
+            log: log.display().to_string(),
+            tokens: record.and_then(|record| tokens(record).ok().flatten()),
+            output: output.unwrap_or(JobOutput::None),
+        })
     }
 }
+
+#[cfg(test)]
+mod tests;
