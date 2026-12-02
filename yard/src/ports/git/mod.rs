@@ -41,4 +41,11 @@ pub trait Git {
 
     /// Merge main into the branch.
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError>;
+
+    /// Delete the ticket's worktree and everything in it, build output
+    /// included, and return the worktree that was removed. The branch is
+    /// kept. The worktree's path and branch depend only on the repo and the
+    /// ticket, so this needs no record of having made it: a worktree that
+    /// does not exist, or is already gone, is removed with success.
+    fn remove_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
 }

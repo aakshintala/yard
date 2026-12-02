@@ -22,11 +22,11 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use ureq::http::{Request, Response};
 
-use super::{Check, CheckState, GitHub, OpenPr, PrSnapshot, PrState, ReviewStatus};
+use super::{Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, ReviewStatus};
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
 use crate::store::{GithubCall, StoreError};
-use crate::types::{CommitSha, PrNumber, TicketId, Timestamp};
+use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId, Timestamp};
 
 /// The commit status context the review status is posted under. The ruleset
 /// on `main` requires it, pinned to the reviewer App.
@@ -82,6 +82,14 @@ impl App {
     }
 }
 
+/// An App's installation on a repo: its id, and the login the App's own
+/// comments carry (`<slug>[bot]`).
+#[derive(Clone)]
+struct Installation {
+    id: i64,
+    login: String,
+}
+
 struct Token {
     value: String,
     renew_at: Timestamp,
@@ -99,7 +107,7 @@ pub struct LiveGitHub {
     /// The ticket calls are made for now, set by `ForTicket`.
     ticket: Cell<Option<TicketId>>,
     /// Installation ids by App and repo; they do not change.
-    installations: RefCell<HashMap<(App, String), i64>>,
+    installations: RefCell<HashMap<(App, String), Installation>>,
     tokens: RefCell<HashMap<(App, String), Token>>,
 }
 
@@ -216,6 +224,23 @@ impl LiveGitHub {
         Ok(open.first().map(|pull| PrNumber(pull.number)))
     }
 
+    /// The login `app`'s own comments carry on `repo`. Known once a call as
+    /// `app` on `repo` has made its token.
+    fn login(&self, app: App, repo: &str) -> Result<String, PortError> {
+        let found = self
+            .installations
+            .borrow()
+            .get(&(app, repo.to_string()))
+            .cloned();
+        match found {
+            Some(installation) => Ok(installation.login),
+            None => {
+                self.token(app, repo)?;
+                self.login(app, repo)
+            }
+        }
+    }
+
     fn app(&self, app: App) -> &AppConfig {
         match app {
             App::Agents => &self.config.agents,
@@ -249,12 +274,14 @@ impl LiveGitHub {
         }
         let config = self.app(app);
         let jwt = auth::jwt(config.app_id, &config.key_path, now)?;
-        let installation = match self.installations.borrow().get(&key) {
-            Some(id) => *id,
+        let cached = self.installations.borrow().get(&key).cloned();
+        let installation = match cached {
+            Some(installation) => installation,
             None => {
                 #[derive(Deserialize)]
-                struct Installation {
+                struct Found {
                     id: i64,
+                    app_slug: String,
                 }
                 let what = format!("find the {} App's installation on {repo}", app.name());
                 let answer = self
@@ -267,9 +294,14 @@ impl LiveGitHub {
                         None,
                     )?
                     .expect_ok(&what)?;
-                answer.json::<Installation>(&what)?.id
+                let found = answer.json::<Found>(&what)?;
+                Installation {
+                    id: found.id,
+                    login: format!("{}[bot]", found.app_slug),
+                }
             }
         };
+        let installation_id = installation.id;
         self.installations
             .borrow_mut()
             .insert(key.clone(), installation);
@@ -286,7 +318,7 @@ impl LiveGitHub {
                 &jwt,
                 "POST",
                 "/app/installations/{installation_id}/access_tokens",
-                &format!("/app/installations/{installation}/access_tokens"),
+                &format!("/app/installations/{installation_id}/access_tokens"),
                 Some(&json!({ "repositories": [name] })),
             )?
             .expect_ok(&what)?;
@@ -719,6 +751,96 @@ impl GitHub for LiveGitHub {
                 Ok(CommitSha(merged.sha))
             }
         }
+    }
+
+    /// Reads the issue's comments, a page of 100 at a time, and posts only
+    /// when none is the agents App's own with `marker` as its first line.
+    /// Anyone can write the marker into a comment, so neither a comment by
+    /// another author nor a marker that is only quoted or mentioned counts.
+    fn post_resolution(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<(), PortError> {
+        #[derive(Deserialize)]
+        struct Author {
+            login: String,
+        }
+        #[derive(Deserialize)]
+        struct Comment {
+            body: Option<String>,
+            user: Option<Author>,
+        }
+        let route = "/repos/{owner}/{repo}/issues/{issue_number}/comments";
+        let path = format!("/repos/{repo}/issues/{issue}/comments");
+        let what = format!("read the comments on #{issue}");
+        for page in 1.. {
+            let comments: Vec<Comment> = self
+                .call(
+                    App::Agents,
+                    repo,
+                    "GET",
+                    route,
+                    &format!(
+                        "{path}?{}",
+                        query(&[("per_page", &PAGE.to_string()), ("page", &page.to_string())])
+                    ),
+                    None,
+                )?
+                .expect_ok(&what)?
+                .json(&what)?;
+            // The calls above have found the installation, so its login is known.
+            let me = self.login(App::Agents, repo)?;
+            let posted = comments.iter().any(|comment| {
+                let mine = comment.user.as_ref().is_some_and(|user| user.login == me);
+                let marked = comment
+                    .body
+                    .as_deref()
+                    .and_then(|text| text.lines().next())
+                    .is_some_and(|line| line == marker);
+                mine && marked
+            });
+            if posted {
+                return Ok(());
+            }
+            if comments.len() < PAGE {
+                break;
+            }
+        }
+        self.call(
+            App::Agents,
+            repo,
+            "POST",
+            route,
+            &path,
+            Some(&json!({ "body": format!("{marker}\n\n{body}") })),
+        )?
+        .expect_ok(&format!("comment the resolution on #{issue}"))?;
+        Ok(())
+    }
+
+    fn close_issue(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        how: IssueClose,
+    ) -> Result<(), PortError> {
+        let reason = match how {
+            IssueClose::Completed => "completed",
+            IssueClose::NotPlanned => "not_planned",
+        };
+        self.call(
+            App::Agents,
+            repo,
+            "PATCH",
+            "/repos/{owner}/{repo}/issues/{issue_number}",
+            &format!("/repos/{repo}/issues/{issue}"),
+            Some(&json!({ "state": "closed", "state_reason": reason })),
+        )?
+        .expect_ok(&format!("close #{issue}"))?;
+        Ok(())
     }
 
     fn set_ticket(&self, ticket: Option<TicketId>) {

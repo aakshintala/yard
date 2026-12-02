@@ -68,14 +68,39 @@ impl Store {
         holder: &str,
         lease: Duration,
     ) -> Result<Claim, StoreError> {
+        self.claim_ticket(ticket, holder, lease, true)
+    }
+
+    /// [`Store::claim`] for closing the ticket and nothing else: the same
+    /// atomic claim, lease and single holder, but open blockers do not stop
+    /// it. A ticket asked to close as a duplicate or won't-do needs its note
+    /// and its close whatever its blockers are doing.
+    pub fn claim_for_close(
+        &self,
+        ticket: TicketId,
+        holder: &str,
+        lease: Duration,
+    ) -> Result<Claim, StoreError> {
+        self.claim_ticket(ticket, holder, lease, false)
+    }
+
+    fn claim_ticket(
+        &self,
+        ticket: TicketId,
+        holder: &str,
+        lease: Duration,
+        unblocked: bool,
+    ) -> Result<Claim, StoreError> {
         let now = self.now();
         let tx = self.transaction()?;
         if self.ticket(ticket)?.state == TicketState::Closed {
             return Err(StoreError::Closed(ticket));
         }
-        let by = self.open_blockers(ticket)?;
-        if !by.is_empty() {
-            return Err(StoreError::Blocked { ticket, by });
+        if unblocked {
+            let by = self.open_blockers(ticket)?;
+            if !by.is_empty() {
+                return Err(StoreError::Blocked { ticket, by });
+            }
         }
         let live = tx
             .query_row(
@@ -230,5 +255,30 @@ mod tests {
             Err(StoreError::NoTicket(_))
         ));
         assert!(store.claim(blocked, "lane-a", LEASE).is_ok());
+    }
+
+    #[test]
+    fn a_claim_for_close_ignores_blockers_and_is_otherwise_the_same_claim() {
+        let (store, clock) = store();
+        let base = ticket(&store, "base", &[]).id;
+        let blocked = ticket(&store, "blocked", &[base]).id;
+
+        let claim = store.claim_for_close(blocked, "lane-a", LEASE).unwrap();
+        assert_eq!(claim.expires_at, Timestamp(61_000));
+        for holder in ["lane-b", "lane-a"] {
+            assert!(matches!(
+                store.claim_for_close(blocked, holder, LEASE),
+                Err(StoreError::AlreadyClaimed { .. })
+            ));
+        }
+
+        clock.advance(LEASE);
+        assert!(store.claim_for_close(blocked, "lane-b", LEASE).is_ok());
+
+        store.close_ticket(blocked).unwrap();
+        assert!(matches!(
+            store.claim_for_close(blocked, "lane-a", LEASE),
+            Err(StoreError::Closed(_))
+        ));
     }
 }
