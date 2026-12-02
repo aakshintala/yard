@@ -769,15 +769,17 @@ mod tests {
         let hooks = sandbox.run(&worktree.path, &["rev-parse", "--git-path", "hooks"]);
         let hook = worktree.path.join(hooks).join("pre-commit");
         fs::create_dir_all(hook.parent().unwrap()).unwrap();
-        // The background sleep inherits git's stdout and stderr.
-        fs::write(&hook, "#!/bin/sh\nsleep 5 &\n").unwrap();
+        // The background sleep inherits git's stdout and stderr, and runs far
+        // past the limit below: a call that waits for it cannot pass.
+        fs::write(&hook, "#!/bin/sh\nsleep 120 &\n").unwrap();
         fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
         sandbox.write(&worktree.path, "work", "one\n");
 
         let start = Instant::now();
         sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        // Generous enough for a loaded host; a wait on the child takes 120 s.
         assert!(
-            start.elapsed() < Duration::from_secs(3),
+            start.elapsed() < Duration::from_secs(30),
             "{:?}",
             start.elapsed()
         );
