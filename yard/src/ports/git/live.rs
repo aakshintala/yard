@@ -392,6 +392,12 @@ impl Git for LiveGit {
         })
     }
 
+    fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
+        let main = format!("refs/remotes/{REMOTE}/{}...HEAD", self.main);
+        let names = self.git(&worktree.path, &["diff", "--name-only", &main])?;
+        Ok(names.lines().map(str::to_string).collect())
+    }
+
     fn is_ancestor(
         &self,
         worktree: &Worktree,

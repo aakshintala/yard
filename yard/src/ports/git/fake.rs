@@ -22,6 +22,7 @@ pub struct FakeGit {
     fail_remove: Cell<bool>,
     deleted: RefCell<Vec<String>>,
     unchanged: Cell<bool>,
+    changed_paths: RefCell<Vec<String>>,
 }
 
 impl FakeGit {
@@ -36,6 +37,7 @@ impl FakeGit {
             fail_remove: Cell::new(false),
             deleted: RefCell::new(Vec::new()),
             unchanged: Cell::new(false),
+            changed_paths: RefCell::new(Vec::new()),
         }
     }
 
@@ -48,6 +50,12 @@ impl FakeGit {
     /// after a fix job that refuted every finding.
     pub fn leave_unchanged(&self) {
         self.unchanged.set(true);
+    }
+
+    /// What `changed_paths` returns from now on: the files the branch changes
+    /// against main.
+    pub fn set_changed_paths(&self, paths: &[&str]) {
+        *self.changed_paths.borrow_mut() = paths.iter().map(|path| path.to_string()).collect();
     }
 
     /// What `merge_main` returns from now on. The default is `UpToDate`. A
@@ -109,6 +117,10 @@ impl Default for FakeGit {
 impl Git for FakeGit {
     fn worktree(&self, _repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
         Ok(located(ticket))
+    }
+
+    fn changed_paths(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {
+        Ok(self.changed_paths.borrow().clone())
     }
 
     fn changed(&self, _worktree: &Worktree) -> Result<bool, PortError> {

@@ -13,7 +13,7 @@ use yard::ports::github::fake::FakeGitHub;
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState};
 use yard::store::{NewTicket, Store, StoreError, TicketKind};
-use yard::types::{TicketId, Timestamp};
+use yard::types::{TicketId, Tier, Timestamp};
 
 const LEASE: Duration = Duration::from_secs(600);
 
@@ -107,6 +107,7 @@ impl World {
             kind: TicketKind::Task,
             internal: false,
             blocked_by: Vec::new(),
+            tier: Tier::Normal,
         };
         self.store.new_ticket(&new).unwrap().id
     }
@@ -122,6 +123,7 @@ impl World {
                 host: "test-host".to_string(),
                 lease: LEASE,
                 passes: self.passes.clone(),
+                deep_paths: Vec::new(),
             },
         };
         conductor.run(ticket).map(|report| report.outcome)

@@ -19,6 +19,10 @@ worktrees = "worktrees"
 base_branch = "main"
 # The local check, run with /bin/sh -c in the worktree.
 check = "cargo test"
+# Optional: path prefixes relative to the repo root. A change to any file
+# under one, tests and fakes included, raises a ticket's review tier to
+# deep. Default none. Yard's own repo lists its core directories.
+deep_paths = ["yard/src/conductor", "yard/src/store", "yard/src/service", "yard/src/ports"]
 
 # One table per host lanes run on.
 [hosts.lane-host]
@@ -60,14 +64,46 @@ check_env = []
 # The model per model job kind, as a `delegate models` id, with an
 # optional effort (low, medium, high, xhigh or max) and the model's family.
 # review, behaviour and verify must be of another family than build and fix.
+# A ticket's review tier picks one model of each of those three: small,
+# normal or deep. All three tiers are required.
 [models]
 diagnose = { model = "model-a", effort = "high", family = "family-a" }
 build = { model = "model-a", family = "family-a" }
 questions = { model = "model-a", family = "family-a" }
-review = { model = "model-b", family = "family-b" }
-behaviour = { model = "model-b", family = "family-b" }
 fix = { model = "model-a", family = "family-a" }
-verify = { model = "model-b", family = "family-b" }
+
+[models.review.small]
+model = "model-b"
+family = "family-b"
+[models.review.normal]
+model = "model-b"
+family = "family-b"
+[models.review.deep]
+model = "model-b"
+effort = "high"
+family = "family-b"
+
+[models.behaviour.small]
+model = "model-b"
+family = "family-b"
+[models.behaviour.normal]
+model = "model-b"
+family = "family-b"
+[models.behaviour.deep]
+model = "model-b"
+effort = "high"
+family = "family-b"
+
+[models.verify.small]
+model = "model-b"
+family = "family-b"
+[models.verify.normal]
+model = "model-b"
+family = "family-b"
+[models.verify.deep]
+model = "model-b"
+effort = "high"
+family = "family-b"
 
 # yardd: the service that owns the database and runs passes.
 [service]

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{EventRow, Held, Store, StoreError, parsed, text};
-use crate::types::{IssueNumber, TicketId, Timestamp};
+use crate::types::{IssueNumber, TicketId, Tier, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,6 +36,9 @@ pub struct Ticket {
     pub kind: TicketKind,
     /// An internal ticket is never published to GitHub.
     pub internal: bool,
+    /// The tier a role set. The effective tier also takes any raise the
+    /// conductor recorded; see [`crate::conductor::Facts`].
+    pub tier: Tier,
     pub created_at: Timestamp,
 }
 
@@ -49,9 +52,11 @@ pub struct NewTicket {
     pub internal: bool,
     /// Tickets that must close before this one is ready.
     pub blocked_by: Vec<TicketId>,
+    pub tier: Tier,
 }
 
-const COLUMNS: &str = "id, github_issue, repo, title, body, state, kind, internal, created_at";
+const COLUMNS: &str =
+    "id, github_issue, repo, title, body, state, kind, internal, created_at, tier";
 
 fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {
     Ok(Ticket {
@@ -64,6 +69,7 @@ fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {
         kind: parsed(row, 6)?,
         internal: row.get(7)?,
         created_at: Timestamp(row.get(8)?),
+        tier: parsed(row, 9)?,
     })
 }
 
@@ -81,8 +87,8 @@ impl Store {
         let tx = &self.conn;
         let ticket = tx.query_row(
             &format!(
-                "INSERT INTO tickets (github_issue, repo, title, body, state, kind, internal, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                "INSERT INTO tickets (github_issue, repo, title, body, state, kind, internal, created_at, tier)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  RETURNING {COLUMNS}"
             ),
             params![
@@ -94,6 +100,7 @@ impl Store {
                 text(&new.kind)?,
                 new.internal,
                 self.now().0,
+                text(&new.tier)?,
             ],
             ticket_from,
         )?;
@@ -123,6 +130,26 @@ impl Store {
             )
             .optional()?
             .ok_or(StoreError::NoTicket(id))
+    }
+
+    /// Set a ticket's review tier and record who set it, in one transaction.
+    /// A closed ticket keeps its tier, so it is refused.
+    pub fn set_tier(&self, id: TicketId, tier: Tier, by: &str) -> Result<EventRow, StoreError> {
+        let tx = self.transaction()?;
+        if self.ticket(id)?.state == TicketState::Closed {
+            return Err(StoreError::Closed(id));
+        }
+        self.conn.execute(
+            "UPDATE tickets SET tier = ?1 WHERE id = ?2",
+            params![text(&tier)?, id.0],
+        )?;
+        let row = self.append_event(
+            id,
+            "tier.set",
+            &serde_json::json!({ "tier": tier, "by": by }),
+        )?;
+        tx.commit()?;
+        Ok(row)
     }
 
     /// Every ticket, oldest first.
@@ -414,6 +441,28 @@ mod tests {
         store.unblock(c, a).unwrap();
         store.block(a, c).unwrap();
         assert_eq!(store.open_blockers(a).unwrap(), vec![c]);
+    }
+
+    #[test]
+    fn a_role_sets_a_tier_and_the_event_names_the_role_and_a_closed_ticket_refuses() {
+        let (store, _) = store();
+        let id = ticket(&store, "base", &[]).id;
+        assert_eq!(store.ticket(id).unwrap().tier, Tier::Normal);
+
+        let row = store.set_tier(id, Tier::Deep, "surveyor").unwrap();
+        assert_eq!(row.name, "tier.set");
+        assert_eq!(
+            row.payload,
+            serde_json::json!({"tier": "deep", "by": "surveyor"})
+        );
+        assert_eq!(store.ticket(id).unwrap().tier, Tier::Deep);
+
+        store.close_ticket(id).unwrap();
+        assert!(matches!(
+            store.set_tier(id, Tier::Small, "surveyor"),
+            Err(StoreError::Closed(_))
+        ));
+        assert_eq!(store.ticket(id).unwrap().tier, Tier::Deep);
     }
 
     #[test]

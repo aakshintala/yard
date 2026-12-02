@@ -13,6 +13,7 @@ use crate::ports::job_runner::{
     JobHandle, JobKind, JobModel, JobResult, JobRunner, JobSpec, JobState,
 };
 use crate::store::{Held, Store, StoreError};
+use crate::types::Tier;
 
 /// The kinds that compile or test, and so take a build slot. A diagnose,
 /// review or verify job reads code and takes none.
@@ -222,8 +223,8 @@ fn failed(message: String) -> PortError {
 }
 
 impl JobRunner for Gated<'_> {
-    fn model(&self, kind: JobKind) -> Option<JobModel> {
-        self.jobs.model(kind)
+    fn model(&self, kind: JobKind, tier: Tier) -> Option<JobModel> {
+        self.jobs.model(kind, tier)
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
@@ -333,7 +334,7 @@ mod tests {
     }
 
     impl JobRunner for Held {
-        fn model(&self, kind: JobKind) -> Option<JobModel> {
+        fn model(&self, kind: JobKind, _tier: Tier) -> Option<JobModel> {
             let model = format!("example/{kind}");
             let family = "example".to_string();
             Some(JobModel { model, family })
@@ -384,6 +385,7 @@ mod tests {
             brief: String::new(),
             findings: Vec::new(),
             authors: Vec::new(),
+            tier: Tier::Normal,
         }
     }
 
@@ -581,7 +583,7 @@ mod tests {
         let jobs = Held::default();
         let slots = BuildSlots::new(1);
         let model = gated(&jobs, &slots, Duration::ZERO, |gate| {
-            gate.model(JobKind::Fix)
+            gate.model(JobKind::Fix, Tier::Normal)
         });
         assert_eq!(model.unwrap().model, "example/fix");
     }

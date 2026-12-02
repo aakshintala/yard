@@ -23,7 +23,7 @@ use std::thread;
 
 use super::*;
 use crate::store::{Finding, FindingState};
-use crate::types::{ReviewId, TicketId};
+use crate::types::{ReviewId, TicketId, Tier};
 
 const FAKE_DELEGATE: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
@@ -89,9 +89,18 @@ impl Setup {
             family: name.to_string(),
         };
         let models = HashMap::from([
-            (JobKind::Build, model("example/builder", None)),
-            (JobKind::Review, model("example/reviewer", Some("medium"))),
-            (JobKind::Verify, model("example/reviewer", Some("medium"))),
+            (
+                (JobKind::Build, Tier::Normal),
+                model("example/builder", None),
+            ),
+            (
+                (JobKind::Review, Tier::Normal),
+                model("example/reviewer", Some("medium")),
+            ),
+            (
+                (JobKind::Verify, Tier::Normal),
+                model("example/reviewer", Some("medium")),
+            ),
         ]);
         // The fake first, then the real `PATH` for the check's own commands.
         let real = std::env::var_os("PATH").unwrap_or_default();
@@ -155,6 +164,7 @@ impl Setup {
             brief: "Add the widget\n\nIt should hold three items.".to_string(),
             findings: vec![finding],
             authors: vec!["example/builder".to_string()],
+            tier: Tier::Normal,
         }
     }
 }
@@ -363,7 +373,7 @@ fn a_kind_with_no_model_configured_does_not_start() {
         .unwrap_err();
     assert_eq!(
         error.to_string(),
-        "job_runner: no model configured for fix jobs"
+        "job_runner: no model configured for fix jobs at tier normal"
     );
     assert_eq!(setup.runs(), 0);
 }
@@ -1243,15 +1253,38 @@ fn a_verify_adds_findings_and_holds_undecided_ones_for_surveyor() {
 fn the_cross_family_check_is_against_the_recorded_authors() {
     let setup = Setup::new("authors");
     let mut config = setup.config();
-    let reviewer = config.models[&JobKind::Review].clone();
-    config.models.insert(JobKind::Build, reviewer.clone());
+    let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
+    config
+        .models
+        .insert((JobKind::Build, Tier::Normal), reviewer.clone());
     let runner = LiveJobRunner::new(config);
     let recorded = ["example/builder".to_string()];
-    assert!(runner.cross_family(JobKind::Review, &recorded).is_ok());
+    assert!(
+        runner
+            .cross_family(JobKind::Review, Tier::Normal, &recorded)
+            .is_ok()
+    );
 
     let runner = LiveJobRunner::new(setup.config());
     let wrote = [reviewer.family.clone()];
-    let error = runner.cross_family(JobKind::Verify, &wrote).unwrap_err();
+    let error = runner
+        .cross_family(JobKind::Verify, Tier::Normal, &wrote)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("another model family"),
+        "{error}"
+    );
+
+    // Every tier holds the rule: a deep verify on the builder's family is refused.
+    let mut config = setup.config();
+    let builder = config.models[&(JobKind::Build, Tier::Normal)].clone();
+    config
+        .models
+        .insert((JobKind::Verify, Tier::Deep), builder.clone());
+    let runner = LiveJobRunner::new(config);
+    let error = runner
+        .cross_family(JobKind::Verify, Tier::Deep, &[builder.family])
+        .unwrap_err();
     assert!(
         error.to_string().contains("another model family"),
         "{error}"
@@ -1288,8 +1321,10 @@ fn a_verify_names_preexisting_findings_it_was_sent_and_closes() {
 fn a_review_on_the_builder_family_does_not_start() {
     let setup = Setup::new("family");
     let mut config = setup.config();
-    let builder = config.models[&JobKind::Build].clone();
-    config.models.insert(JobKind::Behaviour, builder);
+    let builder = config.models[&(JobKind::Build, Tier::Normal)].clone();
+    config
+        .models
+        .insert((JobKind::Behaviour, Tier::Normal), builder);
     let runner = LiveJobRunner::new(config);
     let error = runner
         .start("t-3-behaviour-1-1", &setup.spec(JobKind::Behaviour))

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::PortError;
 use crate::store::Finding;
-use crate::types::{FindingId, TicketId};
+use crate::types::{FindingId, TicketId, Tier};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -54,6 +54,9 @@ pub struct JobSpec {
     /// The model families recorded on the ticket's build and fix jobs, which
     /// wrote the change. A review or verify job may not run on any of them.
     pub authors: Vec<String>,
+    /// The ticket's effective review tier when the job starts. It picks the
+    /// model of a review, behaviour or verify job.
+    pub tier: Tier,
 }
 
 /// The model a job runs on and that model's family.
@@ -116,11 +119,11 @@ pub enum JobOutput {
 }
 
 pub trait JobRunner {
-    /// The model a job of `kind` starts on, recorded on the job's row before
-    /// it starts. `None` for a kind that runs no model, or a runner that
-    /// cannot tell.
-    fn model(&self, kind: JobKind) -> Option<JobModel> {
-        let _ = kind;
+    /// The model a job of `kind` at review `tier` starts on, recorded on the
+    /// job's row before it starts. `None` for a kind that runs no model, or a
+    /// runner that cannot tell.
+    fn model(&self, kind: JobKind, tier: Tier) -> Option<JobModel> {
+        let _ = (kind, tier);
         None
     }
 
