@@ -465,6 +465,8 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::ChecksPending => "checks are still running".to_string(),
         Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
         Wait::PassRunning => "another pass over the ticket is running on this host".to_string(),
+        Wait::Rerun => "CI was asked to rerun the failed jobs".to_string(),
+        Wait::FailedRunNotDone => "a failed run still has jobs running".to_string(),
     }
 }
 

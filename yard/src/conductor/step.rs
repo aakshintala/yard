@@ -20,6 +20,9 @@ pub enum Step {
     Push,
     OpenPr,
     WaitCi,
+    /// Ask CI to rerun the failed jobs on the pushed commit: once per commit,
+    /// off the common path.
+    RerunCi,
     Review,
     Fix,
     /// The scoped verify of a fix.
@@ -50,6 +53,12 @@ pub enum Wait {
     RateLimited(std::time::Duration),
     /// Another pass over the ticket holds its pass lock on this host.
     PassRunning,
+    /// CI was asked to rerun the failed jobs, and the PR still shows the
+    /// attempt before; read the PR again later.
+    Rerun,
+    /// A failed Actions run has jobs still running, so it cannot be rerun
+    /// yet; nothing was asked.
+    FailedRunNotDone,
 }
 
 /// Why the conductor left the common path.

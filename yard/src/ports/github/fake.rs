@@ -1,10 +1,14 @@
 use std::cell::{Cell, RefCell};
 
-use super::{Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, ReviewStatus};
+use super::{
+    Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, Rerun, ReviewStatus,
+    RunAttempt,
+};
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber};
 
-/// GitHub held in memory. A PR opens with one passing check, `ci`, unless the
+/// GitHub held in memory. A PR opens with one check, `ci`, passing unless a
+/// test says otherwise with [`FakeGitHub::open_with`], unless the
 /// branch already has an open PR, which is returned instead; a test
 /// changes what later reads see with [`FakeGitHub::set_pr`]. Like the real
 /// ruleset, `merge` refuses a head with no approved review status; like the
@@ -16,6 +20,11 @@ pub struct FakeGitHub {
     comments: RefCell<Vec<(IssueNumber, String)>>,
     closed: RefCell<Vec<(IssueNumber, IssueClose)>>,
     fail_close: Cell<bool>,
+    failed_tests: RefCell<Vec<(CommitSha, Vec<String>)>>,
+    reruns: RefCell<Vec<CommitSha>>,
+    next_rerun: RefCell<Option<Rerun>>,
+    base_green: Cell<bool>,
+    opens_with: Cell<CheckState>,
 }
 
 fn failed(message: String) -> PortError {
@@ -34,19 +43,36 @@ impl FakeGitHub {
             comments: RefCell::new(Vec::new()),
             closed: RefCell::new(Vec::new()),
             fail_close: Cell::new(false),
+            failed_tests: RefCell::new(Vec::new()),
+            reruns: RefCell::new(Vec::new()),
+            next_rerun: RefCell::new(None),
+            base_green: Cell::new(true),
+            opens_with: Cell::new(CheckState::Passed),
         }
     }
 
-    /// An open PR at `head` whose one check, `ci`, is in `state`.
+    /// An open PR at `head` whose one check, `ci`, is in `state`, on the
+    /// first attempt of Actions run 1.
     pub fn snapshot(head: &CommitSha, state: CheckState) -> PrSnapshot {
+        FakeGitHub::snapshot_at(head, state, 1)
+    }
+
+    /// [`FakeGitHub::snapshot`] with `ci` on `attempt` of run 1.
+    pub fn snapshot_at(head: &CommitSha, state: CheckState, attempt: u32) -> PrSnapshot {
         PrSnapshot {
             head: head.clone(),
             state: PrState::Open,
             checks: vec![Check {
                 name: "ci".to_string(),
                 state,
+                run: Some(RunAttempt { run: 1, attempt }),
             }],
         }
+    }
+
+    /// Make the next `rerun_failed` answer `answer` and do nothing else.
+    pub fn answer_next_rerun(&self, answer: Rerun) {
+        self.next_rerun.replace(Some(answer));
     }
 
     /// Replace what GitHub shows for `pr`.
@@ -81,6 +107,27 @@ impl FakeGitHub {
         self.fail_close.set(true);
     }
 
+    /// The test names the failed jobs' logs give for `commit`.
+    pub fn set_failed_tests(&self, commit: &CommitSha, tests: &[&str]) {
+        let tests = tests.iter().map(|name| name.to_string()).collect();
+        self.failed_tests.borrow_mut().push((commit.clone(), tests));
+    }
+
+    /// Every commit whose failed jobs were rerun, oldest first.
+    pub fn reruns(&self) -> Vec<CommitSha> {
+        self.reruns.borrow().clone()
+    }
+
+    /// PRs opened from now on start with their `ci` check in `state`.
+    pub fn open_with(&self, state: CheckState) {
+        self.opens_with.set(state);
+    }
+
+    /// Set what [`GitHub::base_ci_green`] answers. True at first.
+    pub fn set_base_green(&self, green: bool) {
+        self.base_green.set(green);
+    }
+
     fn index(&self, pr: PrNumber) -> Result<usize, PortError> {
         usize::try_from(pr.0 - 1)
             .ok()
@@ -108,7 +155,7 @@ impl GitHub for FakeGitHub {
         let number = open.map_or(prs.len() + 1, |index| index + 1);
         if open.is_none() {
             opened.push(request.clone());
-            prs.push(FakeGitHub::snapshot(&request.head, CheckState::Passed));
+            prs.push(FakeGitHub::snapshot(&request.head, self.opens_with.get()));
         }
         i64::try_from(number)
             .map(PrNumber)
@@ -192,5 +239,44 @@ impl GitHub for FakeGitHub {
             closed.push((issue, how));
         }
         Ok(())
+    }
+
+    /// Reruns once per commit: the failed checks on PRs at `commit` go back
+    /// to pending on their run's next attempt. Every call reports the runs
+    /// rerun on `commit`.
+    fn rerun_failed(&self, _repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
+        if let Some(answer) = self.next_rerun.take() {
+            return Ok(answer);
+        }
+        let mut runs = Vec::new();
+        let first = !self.reruns.borrow().contains(commit);
+        for pr in self.prs.borrow_mut().iter_mut() {
+            if pr.head != *commit {
+                continue;
+            }
+            for check in pr.checks.iter_mut() {
+                let Some(run) = check.run.as_mut() else {
+                    continue;
+                };
+                if first && check.state == CheckState::Failed {
+                    check.state = CheckState::Pending;
+                    run.attempt += 1;
+                }
+                if run.attempt > 1 && !runs.contains(run) {
+                    runs.push(*run);
+                }
+            }
+        }
+        if first {
+            self.reruns.borrow_mut().push(commit.clone());
+        }
+        let tests = self.failed_tests.borrow();
+        let found = tests.iter().find(|(on, _)| on == commit);
+        let tests = found.map(|(_, tests)| tests.clone()).unwrap_or_default();
+        Ok(Rerun::Requested { runs, tests })
+    }
+
+    fn base_ci_green(&self, _repo: &str) -> Result<bool, PortError> {
+        Ok(self.base_green.get())
     }
 }

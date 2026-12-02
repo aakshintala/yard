@@ -6,6 +6,7 @@
 mod claims;
 mod decisions;
 mod events;
+mod filings;
 mod github_calls;
 mod reviews;
 mod runs;

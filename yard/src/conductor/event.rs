@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use super::step::ParkReport;
 use crate::ports::git::Worktree;
+use crate::ports::github::RunAttempt;
 use crate::store::EventRow;
 use crate::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, ReviewId, TicketId};
 
@@ -29,6 +30,26 @@ pub enum Event {
     PrOpened { pr: PrNumber },
     #[serde(rename = "wait_ci.done")]
     CiPassed { commit: CommitSha },
+    /// GitHub accepted a rerun of the failed jobs on `commit`. `runs` are
+    /// the Actions runs rerun and the attempt each is to show; `tests` are
+    /// the failed tests the first attempt's logs named.
+    #[serde(rename = "wait_ci.rerun")]
+    RerunRequested {
+        commit: CommitSha,
+        tests: Vec<String>,
+        #[serde(default)]
+        runs: Vec<RunAttempt>,
+    },
+    /// `test` failed in CI on `commit` and passed when rerun.
+    #[serde(rename = "flake.seen")]
+    FlakeSeen { test: String, commit: CommitSha },
+    /// A flake ticket was filed for `test`: it was seen a second time.
+    #[serde(rename = "flake.filed")]
+    FlakeFiled { test: String, ticket: TicketId },
+    /// A host ticket was filed for `test`: it failed the local check on the
+    /// branch and on the base while CI on the base was green.
+    #[serde(rename = "host.filed")]
+    HostFiled { test: String, ticket: TicketId },
     #[serde(rename = "review.done")]
     Reviewed {
         job: JobId,
