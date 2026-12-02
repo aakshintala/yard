@@ -802,7 +802,12 @@ impl LiveJobRunner {
         if !dir.exists() {
             self.write_order(key, order)?;
         }
-        // The inputs on disk decide, whoever wrote them.
+        // The inputs on disk decide, whoever wrote them: the order a job dir
+        // recorded is the one that runs, so the settings the worker reads back
+        // from it to process the result are the ones the job ran with.
+        let recorded = read(&dir.join(ORDER))?;
+        let recorded: Option<Order> = recorded.and_then(|text| serde_json::from_str(&text).ok());
+        let order = recorded.as_ref().unwrap_or(order);
         let kind = self.kind(key)?;
         let command = match (kind, &order.check) {
             (JobKind::Check, Some(check)) => {

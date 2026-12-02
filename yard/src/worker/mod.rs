@@ -154,6 +154,10 @@ pub struct Worker {
     /// The number of the live connection; 0 while none is.
     live: AtomicU64,
     connections: AtomicU64,
+    /// Calls that reached a ticket lock, and calls that have run under one and
+    /// let it go. The gap between them is the calls queued on a lock.
+    queued: AtomicU64,
+    served: AtomicU64,
     /// The live connection's writer, by its number.
     writer: Mutex<Option<(u64, TcpStream)>>,
 }
@@ -170,6 +174,8 @@ impl Worker {
             config,
             live: AtomicU64::new(0),
             connections: AtomicU64::new(0),
+            queued: AtomicU64::new(0),
+            served: AtomicU64::new(0),
             writer: Mutex::new(None),
         })
     }
@@ -304,10 +310,12 @@ impl Worker {
     /// Hold `ticket`'s lock while `f` runs.
     fn locked<T>(&self, ticket: &str, f: impl FnOnce() -> T) -> Result<T, PortError> {
         let file = ticket_lock(&self.config.state, ticket)?;
+        self.queued.fetch_add(1, Ordering::SeqCst);
         file.lock()
             .map_err(|e| failed(format!("locking {ticket}: {e}")))?;
         let out = f();
         let _ = file.unlock();
+        self.served.fetch_add(1, Ordering::SeqCst);
         Ok(out)
     }
 
@@ -380,28 +388,35 @@ impl Worker {
     fn watch(&self, key: &str) {
         let runner = self.runner(key);
         let handle = JobHandle(key.to_string());
-        if runner.wait(&handle).is_err() {
-            return;
-        }
-        if let Ok(ended) = self.ended(key) {
-            let key = key.to_string();
-            self.send(&Message::Finished { key, ended });
+        let ended = runner
+            .wait(&handle)
+            .and_then(|_| self.ended(key))
+            .and_then(|ended| ended.ok_or_else(|| failed(format!("job {key} has not ended"))));
+        // No `finished` for a failure: yardd asks with `result`, which fails
+        // the same way and says why.
+        match ended {
+            Ok(ended) => {
+                let key = key.to_string();
+                self.send(&Message::Finished { key, ended });
+            }
+            Err(error) => eprintln!("yard worker: waiting on {key}: {error}"),
         }
     }
 
-    fn ended(&self, key: &str) -> Result<Ended, PortError> {
+    /// How the job under `key` ended, or `None` while it runs.
+    fn ended(&self, key: &str) -> Result<Option<Ended>, PortError> {
         let runner = self.runner(key);
         let handle = JobHandle(key.to_string());
-        let state = runner
-            .wait_for(&handle, Duration::ZERO)?
-            .ok_or_else(|| failed(format!("job {key} has not ended")))?;
+        let Some(state) = runner.wait_for(&handle, Duration::ZERO)? else {
+            return Ok(None);
+        };
         let result = runner.result(&handle)?;
         let exit = fs::read_to_string(self.config.state.join(key).join("exit")).unwrap_or_default();
-        Ok(Ended {
+        Ok(Some(Ended {
             state,
             exit: exit.trim().to_string(),
             result,
-        })
+        }))
     }
 
     fn find(&self, key: &str) -> Result<Answer, PortError> {
@@ -412,7 +427,9 @@ impl Worker {
     }
 
     fn result(&self, key: &str) -> Result<Answer, PortError> {
-        let ended = self.ended(key)?;
+        let Some(ended) = self.ended(key)? else {
+            return Ok(Answer::Value(serde_json::Value::Null));
+        };
         serde_json::to_value(ended)
             .map(Answer::Value)
             .map_err(|e| failed(e.to_string()))

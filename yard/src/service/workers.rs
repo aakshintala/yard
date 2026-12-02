@@ -6,6 +6,7 @@ use std::io::BufReader;
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::{ServiceError, Shared, reserve_unfinished};
 use crate::cli::live_ports;
@@ -18,6 +19,9 @@ use crate::worker::read;
 
 /// How long a worker's jobs may outlive its last heartbeat ack.
 pub const LEASE_SECS: u64 = 7200;
+
+/// How long a failed reservation waits before it tries again.
+const RESERVE_RETRY: Duration = Duration::from_secs(2);
 
 /// The listener and what it needs to accept and serve workers.
 pub struct Listener {
@@ -75,7 +79,7 @@ impl Listener {
             self.workers.remove(&connection);
             return;
         }
-        self.reserve(&host);
+        self.reserve(&host, connection.clone());
         loop {
             match read(&mut reader) {
                 Ok(Some(Message::Heartbeat { seq, .. })) => {
@@ -130,36 +134,90 @@ impl Listener {
 
     /// On a host's first registration, hold its unfinished jobs' build slots
     /// through the worker, then let passes launch there. Runs on its own
-    /// thread: its calls need this connection's reader running.
-    fn reserve(&self, host: &str) {
+    /// thread: its calls need this connection's reader running. A failure is
+    /// retried while `connection` lives; a new connection starts it again.
+    fn reserve(&self, host: &str, connection: Arc<Connection>) {
         if !self.shared.lock().awaiting.contains(host) {
             return;
         }
         let (config, yard) = (self.config.clone(), self.yard.clone());
         let (shared, workers, host) = (self.shared.clone(), self.workers.clone(), host.to_string());
         std::thread::spawn(move || {
-            let reserved = (|| -> Result<(), ServiceError> {
+            let attempt = || -> Result<(), ServiceError> {
                 let store = Store::open(&config.database, Arc::new(SystemClock))?;
                 let policy = live_ports(&config, &yard, None)?.jobs;
                 let jobs = RemoteJobRunner {
-                    workers,
+                    workers: workers.clone(),
                     host: host.clone(),
                     policy,
                 };
                 reserve_unfinished(&store, &host, &shared.slots, &jobs)
-            })();
-            match reserved {
-                Ok(()) => {
-                    shared.lock().awaiting.remove(&host);
-                }
-                Err(error) => eprintln!("yardd: reserving jobs on {host}: {error}"),
+            };
+            let what = format!("reserving jobs on {host}");
+            if retry_while(|| connection.alive(), RESERVE_RETRY, &what, attempt) {
+                shared.lock().awaiting.remove(&host);
             }
         });
     }
+}
+
+/// Run `attempt` until it succeeds (`true`), pausing `pause` after each
+/// failure, or until `alive` is false (`false`).
+fn retry_while<E: std::fmt::Display>(
+    alive: impl Fn() -> bool,
+    pause: Duration,
+    what: &str,
+    mut attempt: impl FnMut() -> Result<(), E>,
+) -> bool {
+    while alive() {
+        match attempt() {
+            Ok(()) => return true,
+            Err(error) => eprintln!("yardd: {what}: {error}"),
+        }
+        std::thread::sleep(pause);
+    }
+    false
 }
 
 /// Whether two byte strings are equal, in time that depends only on their
 /// lengths.
 fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn a_failed_reservation_is_tried_again_while_the_connection_lives() {
+        let tries = Cell::new(0);
+        let done = retry_while(
+            || true,
+            Duration::ZERO,
+            "reserving",
+            || {
+                tries.set(tries.get() + 1);
+                match tries.get() {
+                    1 => Err("a transient error"),
+                    _ => Ok(()),
+                }
+            },
+        );
+        assert!(done);
+        assert_eq!(tries.get(), 2);
+    }
+
+    #[test]
+    fn a_reservation_stops_trying_once_the_connection_is_gone() {
+        let tries = Cell::new(0);
+        let alive = || tries.get() < 3;
+        let done = retry_while(alive, Duration::ZERO, "reserving", || {
+            tries.set(tries.get() + 1);
+            Err("still failing")
+        });
+        assert!(!done);
+        assert_eq!(tries.get(), 3);
+    }
 }

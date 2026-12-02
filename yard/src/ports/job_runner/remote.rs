@@ -144,15 +144,18 @@ impl Connection {
         }
     }
 
-    fn ended(&self, key: &str) -> Result<Ended, PortError> {
+    /// How the job ended, or `None` while it runs. The worker answers a job
+    /// that has not ended with null; any other failure is an error.
+    fn ended(&self, key: &str) -> Result<Option<Ended>, PortError> {
         if let Some(ended) = self.lock_finished().get(key) {
-            return Ok(ended.clone());
+            return Ok(Some(ended.clone()));
         }
         let key = key.to_string();
         match self.call(|id| Message::Result { id, key })? {
-            Message::Reply { ok, .. } => {
-                serde_json::from_value(ok).map_err(|e| failed(format!("a result: {e}")))
-            }
+            Message::Reply { ok, .. } if ok.is_null() => Ok(None),
+            Message::Reply { ok, .. } => serde_json::from_value(ok)
+                .map(Some)
+                .map_err(|e| failed(format!("a result: {e}"))),
             other => Err(failed(format!("unexpected reply to result: {other:?}"))),
         }
     }
@@ -268,8 +271,15 @@ impl JobRunner for RemoteJobRunner {
             std::thread::sleep(timeout.min(Duration::from_secs(1)));
             return Ok(None);
         };
-        if let Ok(ended) = connection.ended(&job.0) {
-            return Ok(Some(ended.state));
+        match connection.ended(&job.0) {
+            Ok(Some(ended)) => return Ok(Some(ended.state)),
+            Ok(None) => {}
+            // The connection dropped under the call: wait for the next one.
+            Err(_) if !connection.alive() => {
+                std::thread::sleep(timeout.min(Duration::from_secs(1)));
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
         }
         Ok(connection
             .wait_finished(&job.0, timeout)
@@ -278,6 +288,8 @@ impl JobRunner for RemoteJobRunner {
 
     /// The log is the worker's path to the job's log file.
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
-        Ok(self.connection()?.ended(&job.0)?.result)
+        let ended = self.connection()?.ended(&job.0)?;
+        let ended = ended.ok_or_else(|| failed(format!("job {} has not ended", job.0)))?;
+        Ok(ended.result)
     }
 }

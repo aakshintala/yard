@@ -4,12 +4,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::protocol::Message;
+use super::protocol::{CallError, Message};
 use super::*;
 use crate::config::{Config, testing};
 use crate::ports::clock::SystemClock;
 use crate::ports::job_runner::live::CheckOrder;
-use crate::ports::job_runner::remote::Workers;
+use crate::ports::job_runner::remote::{RemoteJobRunner, Workers};
 use crate::service::Shared;
 use crate::service::workers::Listener;
 use crate::store::{NewTicket, Store, TicketKind};
@@ -174,6 +174,11 @@ fn worker_toml_requires_every_key_refuses_unknown_ones_and_reads_paths_against_t
     assert_eq!(config.state, PathBuf::from("/etc/yard/worker-jobs"));
     assert_eq!(config.token_file, PathBuf::from("/etc/yard/worker.token"));
     assert_eq!(config.delegate, PathBuf::from("delegate"));
+    // A path that names a directory, as `./delegate` does, is read against
+    // the file; only a bare name is looked up on PATH.
+    let beside = example.replacen("delegate = \"delegate\"", "delegate = \"./delegate\"", 1);
+    let config = WorkerConfig::parse(&beside, Path::new("/etc/yard")).unwrap();
+    assert_eq!(config.delegate, PathBuf::from("/etc/yard/./delegate"));
     let unknown = format!("{example}\nlanes = 2\n");
     let error = WorkerConfig::parse(&unknown, Path::new("")).unwrap_err();
     assert!(error.to_string().contains("unknown field"), "{error}");
@@ -253,8 +258,9 @@ fn a_cancel_before_launch_tombstones_the_key_and_one_after_stops_the_job() {
         key: key.clone(),
         order: check_order(&lane),
     };
+    // The error is the reply to a launch that was refused under the lock, so
+    // nothing was started by the time it arrives.
     assert!(matches!(yardd.call(launch, 2), Message::Error { .. }));
-    std::thread::sleep(Duration::from_millis(500));
     assert!(!lane.join("ran").exists(), "the cancelled job ran");
 
     let key = "t-1-check-1000-2".to_string();
@@ -265,6 +271,15 @@ fn a_cancel_before_launch_tombstones_the_key_and_one_after_stops_the_job() {
     };
     assert!(matches!(yardd.call(launch, 3), Message::Started { .. }));
     wait_until("the job to run", || lane.join("ran").exists());
+    // While it runs, `result` answers null: not an error.
+    let running = Message::Result {
+        id: 6,
+        key: key.clone(),
+    };
+    match yardd.call(running, 6) {
+        Message::Reply { ok, .. } => assert!(ok.is_null(), "{ok}"),
+        other => panic!("{other:?}"),
+    }
     let cancel = Message::Cancel {
         id: 4,
         key: key.clone(),
@@ -297,7 +312,9 @@ fn a_launch_held_on_the_ticket_lock_across_a_reconnect_never_starts() {
         key: key.clone(),
         order: check_order(&lane),
     });
-    std::thread::sleep(Duration::from_millis(300));
+    wait_until("the launch to queue on the ticket lock", || {
+        worker.queued.load(Ordering::SeqCst) == 1
+    });
     yardd.drop_connection();
     thread.join().unwrap();
     let serving = worker.clone();
@@ -308,7 +325,9 @@ fn a_launch_held_on_the_ticket_lock_across_a_reconnect_never_starts() {
     });
     lock.unlock().unwrap();
 
-    std::thread::sleep(Duration::from_secs(1));
+    wait_until("the queued launch to be handled", || {
+        worker.served.load(Ordering::SeqCst) == 1
+    });
     assert!(!lane.join("ran").exists(), "the job ran");
     assert!(!state.join(&key).join("lock").exists(), "the job started");
     let _ = fs::remove_dir_all(&dir);
@@ -384,7 +403,6 @@ fn git(dir: &Path, args: &[&str]) {
 fn a_ticket_runs_through_build_and_check_with_its_jobs_in_the_worker() {
     use crate::ports::git::live::LiveGit;
     use crate::ports::github::fake::FakeGitHub;
-    use crate::ports::job_runner::remote::RemoteJobRunner;
     use crate::service::{Ports, run_pass};
 
     let dir = temp_dir("e2e");
@@ -492,4 +510,68 @@ fn a_ticket_runs_through_build_and_check_with_its_jobs_in_the_worker() {
     assert!(ran.iter().any(|key| key.contains("-check-")), "{ran:?}");
     assert!(!config.jobs.state.join(&ran[0]).exists());
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// A `RemoteJobRunner` on a connection whose worker answers `result` with
+/// `answer`.
+fn runner_whose_result_is(answer: fn(u64) -> Message) -> RemoteJobRunner {
+    use crate::ports::job_runner::remote::Connection;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new("lane-host", client.try_clone().unwrap()));
+    let receiving = connection.clone();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(client);
+        while let Ok(Some(message)) = read(&mut reader) {
+            receiving.receive(message);
+        }
+    });
+    let mut replies = server.try_clone().unwrap();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(server);
+        while let Ok(Some(Message::Result { id, .. })) = read(&mut reader) {
+            replies.write_all(answer(id).line().as_bytes()).unwrap();
+        }
+    });
+    let workers = Arc::new(Workers::default());
+    assert!(workers.insert(connection));
+    let dir = temp_dir("remote");
+    RemoteJobRunner {
+        workers,
+        host: "lane-host".to_string(),
+        policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", "right").live()),
+    }
+}
+
+#[test]
+fn a_result_error_from_the_worker_ends_the_wait_and_a_running_job_does_not() {
+    let job = JobHandle("t-1-build-1000-1".to_string());
+    let broken = runner_whose_result_is(|id| Message::Error {
+        id,
+        error: CallError {
+            kind: "failed".to_string(),
+            message: "delegate watch exploded".to_string(),
+        },
+    });
+    let error = broken
+        .wait_for(&job, Duration::from_millis(50))
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("delegate watch exploded"),
+        "{error}"
+    );
+    assert!(broken.result(&job).is_err());
+
+    let running = runner_whose_result_is(|id| Message::Reply {
+        id,
+        ok: serde_json::Value::Null,
+    });
+    assert_eq!(
+        running.wait_for(&job, Duration::from_millis(50)).unwrap(),
+        None
+    );
+    let error = running.result(&job).unwrap_err();
+    assert!(error.to_string().contains("has not ended"), "{error}");
 }

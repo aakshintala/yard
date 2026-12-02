@@ -113,7 +113,7 @@ pub enum Message {
         id: u64,
         key: String,
     },
-    /// yardd: the result of the job under `key`, which has ended.
+    /// yardd: the result of the job under `key`; null while it runs.
     Result {
         id: u64,
         key: String,
@@ -125,7 +125,8 @@ pub enum Message {
         kind: JobKind,
     },
     /// Worker: the reply to any call but `launch` that went well. `find`
-    /// gets a handle or null, `result` an [`Ended`], `cancel` null.
+    /// gets a handle or null, `result` an [`Ended`] or null while the job
+    /// runs, `cancel` null.
     Reply {
         id: u64,
         #[serde(default)]
