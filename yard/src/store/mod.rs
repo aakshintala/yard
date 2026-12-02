@@ -1,7 +1,7 @@
 //! The store: the SQLite database and the only code that touches SQL.
 //!
 //! Each table group has its own file with its row types and its `impl Store`
-//! block. The schema lives in `migrations/`, applied in order at open.
+//! block. The schema lives in `migrations/`, applied in name order at open.
 
 mod claims;
 mod decisions;
@@ -39,23 +39,15 @@ pub use service::{Spend, UnfinishedJob};
 pub use slots::Caps;
 pub use tickets::{NewTicket, Ticket, TicketKind, TicketState};
 
-/// Applied in order at open; `PRAGMA user_version` counts how many have run.
-/// Add a file and a line here. Never edit a migration that has merged.
-const MIGRATIONS: &[&str] = &[
-    include_str!("migrations/0001_tickets.sql"),
-    include_str!("migrations/0002_claims.sql"),
-    include_str!("migrations/0003_runs.sql"),
-    include_str!("migrations/0004_events.sql"),
-    include_str!("migrations/0005_slots.sql"),
-    include_str!("migrations/0006_reviews.sql"),
-    include_str!("migrations/0007_github_calls.sql"),
-    include_str!("migrations/0008_decisions.sql"),
-    include_str!("migrations/0009_job_models.sql"),
-    include_str!("migrations/0010_role_decisions.sql"),
-    include_str!("migrations/0011_tiers.sql"),
-    include_str!("migrations/0012_job_commits.sql"),
-    include_str!("migrations/0013_posts.sql"),
-];
+/// Every migration as `(name, sql)`, in name order: each file in
+/// `migrations/`, listed by `build.rs`. The `migrations` table records which
+/// names have run. Add a file named `<YYYYMMDDHHMM>_<slug>.sql` (UTC); never
+/// edit one that has merged.
+const MIGRATIONS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/migrations.rs"));
+
+/// `user_version` once a store records migrations by name. A binary from
+/// before that counted migrations in `user_version`, so this refuses it.
+const BY_NAME: i64 = 1_000_000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -67,6 +59,8 @@ pub enum StoreError {
     NotWal(String),
     #[error("the database has schema version {found}; this build knows up to {known}")]
     SchemaTooNew { found: i64, known: usize },
+    #[error("the database has migration {0} applied, which this build does not know: it is newer")]
+    UnknownMigration(String),
     #[error("ticket {0} does not exist")]
     NoTicket(TicketId),
     #[error("ticket {0} is closed")]
@@ -150,22 +144,80 @@ impl Store {
     }
 
     fn migrate(&self) -> Result<(), StoreError> {
-        let found: i64 = self
+        self.migrate_with(MIGRATIONS)
+    }
+
+    /// Record by name a store that counted its migrations in `user_version`,
+    /// then apply in name order each migration not recorded, each in its own
+    /// transaction with its record. A recorded name not in `migrations` is
+    /// refused.
+    fn migrate_with(&self, migrations: &[(&str, &str)]) -> Result<(), StoreError> {
+        self.adopt(migrations)?;
+        let mut statement = self
             .conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        let applied = usize::try_from(found)
-            .ok()
-            .filter(|applied| *applied <= MIGRATIONS.len())
-            .ok_or(StoreError::SchemaTooNew {
-                found,
-                known: MIGRATIONS.len(),
-            })?;
-        for (version, sql) in (1_i64..).zip(MIGRATIONS).skip(applied) {
+            .prepare("SELECT name FROM migrations ORDER BY name")?;
+        let recorded: Vec<String> = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        if let Some(unknown) = recorded
+            .iter()
+            .find(|name| !migrations.iter().any(|(known, _)| known == name))
+        {
+            return Err(StoreError::UnknownMigration(unknown.clone()));
+        }
+        for (name, sql) in migrations {
             let tx = self.transaction()?;
-            tx.execute_batch(sql)?;
-            tx.pragma_update(None, "user_version", version)?;
+            let applied: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM migrations WHERE name = ?1)",
+                [name],
+                |row| row.get(0),
+            )?;
+            if !applied {
+                tx.execute_batch(sql)?;
+                tx.execute(
+                    "INSERT INTO migrations (name, applied_at) VALUES (?1, ?2)",
+                    rusqlite::params![name, self.now().0],
+                )?;
+            }
             tx.commit()?;
         }
+        Ok(())
+    }
+
+    /// Create the `migrations` table when it is missing, recording as applied
+    /// the first `user_version` names: the count the code before it kept.
+    fn adopt(&self, migrations: &[(&str, &str)]) -> Result<(), StoreError> {
+        let tx = self.transaction()?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'migrations')",
+            [],
+            |row| row.get(0),
+        )?;
+        if exists {
+            return Ok(());
+        }
+        let found: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let applied = usize::try_from(found)
+            .ok()
+            .filter(|applied| *applied <= migrations.len())
+            .ok_or(StoreError::SchemaTooNew {
+                found,
+                known: migrations.len(),
+            })?;
+        tx.execute_batch(
+            "CREATE TABLE migrations (
+                 name TEXT PRIMARY KEY,
+                 applied_at INTEGER NOT NULL
+             ) STRICT",
+        )?;
+        for (name, _) in &migrations[..applied] {
+            tx.execute(
+                "INSERT INTO migrations (name, applied_at) VALUES (?1, ?2)",
+                rusqlite::params![name, self.now().0],
+            )?;
+        }
+        tx.pragma_update(None, "user_version", BY_NAME)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -263,23 +315,163 @@ mod tests {
         }
     }
 
+    fn names(store: &Store) -> Vec<String> {
+        let mut statement = store
+            .conn
+            .prepare("SELECT name FROM migrations ORDER BY name")
+            .unwrap();
+        statement
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn known() -> Vec<String> {
+        MIGRATIONS
+            .iter()
+            .map(|(name, _)| name.to_string())
+            .collect()
+    }
+
+    /// A copy of `testdata/user_version_13.db`, which the code before
+    /// migrations were tracked by name wrote: thirteen migrations counted in
+    /// `user_version`, and one ticket.
+    fn store_from_before(dir: &Path) -> std::path::PathBuf {
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join("yard.db");
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store/testdata/user_version_13.db"),
+            &path,
+        )
+        .unwrap();
+        path
+    }
+
     #[test]
-    fn every_migration_is_applied_once() {
+    fn a_fresh_store_records_every_migration_once() {
         let (store, _) = testing::store();
+        assert_eq!(names(&store), known());
+        store.migrate().unwrap();
+        assert_eq!(names(&store), known());
+    }
+
+    #[test]
+    fn the_list_is_every_file_in_the_directory_in_name_order() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store/migrations");
+        let mut files: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter_map(|name| name.strip_suffix(".sql").map(str::to_string))
+            .collect();
+        files.sort();
+        assert_eq!(known(), files);
+    }
+
+    #[test]
+    fn a_store_from_before_is_adopted_and_nothing_runs_twice() {
+        let dir = std::env::temp_dir().join(format!("yard-adopt-{}", std::process::id()));
+        let path = store_from_before(&dir);
+        let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
+        assert_eq!(names(&store), known());
+        assert_eq!(store.list_tickets().unwrap().len(), 1);
         let version: i64 = store
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(usize::try_from(version).unwrap(), MIGRATIONS.len());
-        store.migrate().unwrap();
+        assert_eq!(version, BY_NAME);
+        drop(store);
+        let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
+        assert_eq!(names(&store), known());
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn a_database_from_a_newer_build_is_refused() {
+    fn adoption_records_only_the_counted_migrations() {
+        let conn = Connection::open_in_memory().unwrap();
+        let store = Store {
+            conn,
+            clock: Arc::new(SystemClock),
+        };
+        store
+            .conn
+            .execute_batch("CREATE TABLE a (x INTEGER); PRAGMA user_version = 1;")
+            .unwrap();
+        let list = [
+            ("0001_a", "CREATE TABLE a (x INTEGER);"),
+            ("0002_b", "CREATE TABLE b (x INTEGER);"),
+        ];
+        store.migrate_with(&list).unwrap();
+        assert_eq!(names(&store), ["0001_a", "0002_b"]);
+    }
+
+    #[test]
+    fn a_backup_of_an_adopted_store_opens_and_keeps_its_records() {
+        let dir = std::env::temp_dir().join(format!("yard-adopt-backup-{}", std::process::id()));
+        let path = store_from_before(&dir);
+        let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
+        let copy = dir.join("copy.db");
+        store.backup_into(&copy).unwrap();
+        drop(store);
+        let restored = Store::open(&copy, Arc::new(SystemClock)).unwrap();
+        assert_eq!(names(&restored), known());
+        assert_eq!(restored.list_tickets().unwrap().len(), 1);
+        drop(restored);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_migration_that_sorts_before_an_applied_one_is_still_applied() {
         let (store, _) = testing::store();
-        store.conn.pragma_update(None, "user_version", 99).unwrap();
+        let mut list = MIGRATIONS.to_vec();
+        list.push((
+            "202612021200_later",
+            "CREATE TABLE later (x INTEGER) STRICT;",
+        ));
+        store.migrate_with(&list).unwrap();
+        list.insert(
+            MIGRATIONS.len(),
+            (
+                "202612011200_earlier",
+                "CREATE TABLE earlier (x INTEGER) STRICT;",
+            ),
+        );
+        store.migrate_with(&list).unwrap();
+        let recorded = names(&store);
+        assert!(recorded.contains(&"202612011200_earlier".to_string()));
+        store
+            .conn
+            .execute("INSERT INTO earlier (x) VALUES (1)", [])
+            .unwrap();
+        store.migrate_with(&list).unwrap();
+        assert_eq!(names(&store).len(), MIGRATIONS.len() + 2);
+    }
+
+    #[test]
+    fn a_recorded_name_this_build_does_not_know_is_refused() {
+        let (store, _) = testing::store();
+        store
+            .conn
+            .execute(
+                "INSERT INTO migrations (name, applied_at) VALUES ('209901010000_future', 0)",
+                [],
+            )
+            .unwrap();
+        let error = store.migrate().unwrap_err();
+        assert!(
+            matches!(&error, StoreError::UnknownMigration(name) if name == "209901010000_future")
+        );
+        assert!(error.to_string().contains("209901010000_future"));
+    }
+
+    #[test]
+    fn a_counted_database_from_a_newer_build_is_refused() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "user_version", 99).unwrap();
         assert!(matches!(
-            store.migrate(),
+            Store::prepare(conn, Arc::new(SystemClock)),
             Err(StoreError::SchemaTooNew { found: 99, .. })
         ));
     }
