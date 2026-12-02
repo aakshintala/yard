@@ -34,9 +34,78 @@ pub struct Config {
     pub jobs: Jobs,
     pub models: Models,
     pub service: Service,
+    #[serde(default)]
+    pub identity: Identity,
+    #[serde(default)]
+    pub client: Client,
     /// Optional: the console over HTTP. Absent, `yardd` opens no TCP port.
     #[serde(default)]
     pub console: Option<Console>,
+}
+
+/// Who is asking: whether yardd enforces what an actor may do, and the
+/// default lifetimes of the tokens it issues.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Identity {
+    #[serde(default, deserialize_with = "enforce_not_on_yet")]
+    pub enforce: Enforce,
+    #[serde(default = "default_role_token_days")]
+    pub role_token_days: u32,
+    #[serde(default = "default_worker_token_days")]
+    pub worker_token_days: u32,
+}
+
+impl Default for Identity {
+    fn default() -> Identity {
+        Identity {
+            enforce: Enforce::default(),
+            role_token_days: default_role_token_days(),
+            worker_token_days: default_worker_token_days(),
+        }
+    }
+}
+
+/// How far yardd holds an actor to what it may do. `off`: every request
+/// runs as before tokens. `warn`: the same, and a `--by` or `--holder` that
+/// differs from the actor is logged. `on`: refused at load until the rules
+/// it would enforce exist.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Enforce {
+    #[default]
+    Off,
+    Warn,
+    On,
+}
+
+fn enforce_not_on_yet<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Enforce, D::Error> {
+    use serde::de::Error;
+    match Enforce::deserialize(deserializer)? {
+        Enforce::On => Err(D::Error::custom(
+            "enforce = \"on\" is not supported yet: use \"off\" or \"warn\"",
+        )),
+        enforce => Ok(enforce),
+    }
+}
+
+fn default_role_token_days() -> u32 {
+    90
+}
+
+fn default_worker_token_days() -> u32 {
+    30
+}
+
+/// What the `yard` command sends with each request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Client {
+    /// A file holding this caller's token, read when `YARD_TOKEN` is unset.
+    #[serde(default)]
+    pub token_file: Option<PathBuf>,
 }
 
 /// The console `yardd` serves over HTTP.
@@ -345,6 +414,9 @@ impl Config {
                  its worker has nowhere to connect"
             )));
         }
+        if let Some(path) = &mut config.client.token_file {
+            resolve(path);
+        }
         // A bare `delegate` is looked up on `PATH`, not beside the file.
         if jobs.delegate.components().count() > 1 {
             resolve(&mut jobs.delegate);
@@ -524,6 +596,44 @@ mod tests {
             let error = Config::parse(&text, Path::new("")).unwrap_err();
             assert!(error.to_string().contains("unknown field"), "{error}");
         }
+    }
+
+    #[test]
+    fn identity_defaults_to_off_and_refuses_on_and_unknown_values() {
+        let full = testing::text("yard.db");
+        let text = &full[..full.find("\n# Optional: who is asking").unwrap()];
+        let config = Config::parse(text, Path::new("etc")).unwrap();
+        assert_eq!(config.identity, Identity::default());
+        let example = Config::parse(&full, Path::new("etc")).unwrap();
+        assert_eq!(example.identity, Identity::default());
+        assert_eq!(config.identity.enforce, Enforce::Off);
+        assert_eq!(
+            (
+                config.identity.role_token_days,
+                config.identity.worker_token_days
+            ),
+            (90, 30)
+        );
+        assert_eq!(config.client.token_file, None);
+
+        let with = |table: &str| Config::parse(&format!("{text}\n{table}"), Path::new("etc"));
+        let warn = with("[identity]\nenforce = \"warn\"\nrole_token_days = 7\n").unwrap();
+        assert_eq!(warn.identity.enforce, Enforce::Warn);
+        assert_eq!(warn.identity.role_token_days, 7);
+        let on = with("[identity]\nenforce = \"on\"\n").unwrap_err();
+        assert!(on.to_string().contains("not supported yet"), "{on}");
+        for bad in [
+            "enforce = \"strict\"",
+            "enforce = \"Off\"",
+            "token_days = 3",
+        ] {
+            assert!(with(&format!("[identity]\n{bad}\n")).is_err(), "{bad}");
+        }
+        let client = with("[client]\ntoken_file = \"surveyor.token\"\n").unwrap();
+        assert_eq!(
+            client.client.token_file,
+            Some(PathBuf::from("etc/surveyor.token"))
+        );
     }
 
     #[test]

@@ -20,7 +20,7 @@ use super::{Shared, holder};
 use crate::config::Config;
 use crate::ports::clock::Clock;
 use crate::store::{Caps, Store};
-use crate::types::Timestamp;
+use crate::types::{TicketId, Timestamp};
 
 /// Connections served at once.
 pub const MAX_CONNECTIONS: usize = 16;
@@ -181,7 +181,32 @@ impl Console {
                     Answer::error(500, true)
                 }
             },
-            _ => Answer::error(404, api),
+            "/api/tickets" => self.read("/api/tickets", |store| tickets::list(store).map(Some)),
+            _ => match path.strip_prefix("/api/tickets/") {
+                Some(id) => match id.parse::<TicketId>() {
+                    Ok(id) => self.read("/api/tickets/{id}", |store| tickets::one(store, id)),
+                    Err(_) => Answer::error(404, true),
+                },
+                None => Answer::error(404, api),
+            },
+        }
+    }
+
+    /// Answer a read of the store: 200 with the value, 404 for `None`, 500
+    /// when the store fails.
+    fn read(
+        &self,
+        what: &str,
+        read: impl FnOnce(&Store) -> Result<Option<Value>, crate::store::StoreError>,
+    ) -> Answer {
+        let value = Store::open(&self.config.database, self.clock.clone()).and_then(|s| read(&s));
+        match value {
+            Ok(Some(value)) => Answer::json(200, &value),
+            Ok(None) => Answer::error(404, true),
+            Err(error) => {
+                eprintln!("yardd: console {what}: {error}");
+                Answer::error(500, true)
+            }
         }
     }
 
@@ -353,6 +378,8 @@ fn write(
     }
     stream.flush()
 }
+
+mod tickets;
 
 #[cfg(test)]
 mod tests;

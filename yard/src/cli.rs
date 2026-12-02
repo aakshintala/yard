@@ -230,6 +230,42 @@ pub enum Command {
     Resume,
     /// Print yardd's state: paused, red mains, running passes, build slots.
     Status,
+    /// Issue, list, revoke and rotate tokens.
+    Token {
+        #[command(subcommand)]
+        command: TokenCommand,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenCommand {
+    /// Issue a token and print it. It is shown this once; yardd keeps only
+    /// its hash. Admin only.
+    Issue {
+        /// surveyor, flywheel, switchyard, worker:<host> or worker:review.
+        #[arg(long)]
+        identity: String,
+        /// The only Unix uid the token is accepted from.
+        #[arg(long)]
+        bind_uid: Option<u32>,
+        /// Days until it expires. Default from [identity] in the config.
+        #[arg(long)]
+        expires_days: Option<u32>,
+    },
+    /// Print the live tokens, never their hashes. Admin only.
+    List,
+    /// Revoke a token by id, every live token of an identity, or all. Admin only.
+    Revoke {
+        #[arg(required_unless_present_any = ["identity", "all"], conflicts_with_all = ["identity", "all"])]
+        id: Option<i64>,
+        #[arg(long, conflicts_with = "all")]
+        identity: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+    /// Replace the token this request carries with a new one and print it.
+    Rotate,
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -415,7 +451,26 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
         return run_live(cli, &yard);
     }
     let config = Config::load(&cli.config)?;
-    server::ask(&config.service.socket, &request(&cli.command)?)
+    let mut request = request(&cli.command)?;
+    request.token = token(&config)?;
+    server::ask(&config.service.socket, &request)
+}
+
+/// The caller's token: `YARD_TOKEN`, else the config's `[client]
+/// token_file`, else none.
+fn token(config: &Config) -> Result<Option<String>, CliError> {
+    if let Some(token) = std::env::var("YARD_TOKEN")
+        .ok()
+        .filter(|token| !token.is_empty())
+    {
+        return Ok(Some(token));
+    }
+    let Some(path) = &config.client.token_file else {
+        return Ok(None);
+    };
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| CliError::Usage(format!("token file {}: {error}", path.display())))?;
+    Ok(Some(text.trim().to_string()).filter(|token| !token.is_empty()))
 }
 
 /// Refuse the arguments that are wrong on their face, before the config or
@@ -461,7 +516,11 @@ fn request(command: &Command) -> Result<Request, CliError> {
             false => std::fs::read_to_string(path).map_err(CliError::Body)?,
         };
     }
-    Ok(Request { command, stdin })
+    Ok(Request {
+        command,
+        stdin,
+        token: None,
+    })
 }
 
 /// [`run`], with `yard` as the binary the job runner starts supervisors with.
@@ -614,6 +673,7 @@ pub fn execute_store(
         Command::Pause => Err(CliError::NeedsService("pause")),
         Command::Resume => Err(CliError::NeedsService("resume")),
         Command::Status => Err(CliError::NeedsService("status")),
+        Command::Token { .. } => Err(CliError::NeedsService("token")),
         Command::Post {
             from,
             to,
@@ -1774,7 +1834,7 @@ mod tests {
         let claimed = world.yard(&claim).unwrap();
         assert_eq!(
             claimed.value,
-            json!({"ticket": "t-1", "holder": "lane-a", "claimed_at": 1_000, "expires_at": 61_000})
+            json!({"ticket": "t-1", "holder": "lane-a", "claimed_at": 1_000, "expires_at": 61_000, "gen": 1})
         );
         assert_eq!(claimed.text, "t-1 claimed by lane-a until 61000");
         assert_eq!(world.value(&["ticket", "ready"]), json!([]));

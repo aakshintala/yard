@@ -6,10 +6,12 @@
 //! [`crate::conductor::Conductor::run`] with two wrappers around its ports,
 //! the build cap ([`gate`]) and the merge hold ([`hold`]).
 
+pub mod actor;
 pub mod console;
 pub mod gate;
 pub mod hold;
 pub mod server;
+pub mod tokens;
 pub mod workers;
 
 use std::collections::{BTreeSet, HashMap};

@@ -64,7 +64,7 @@ An open ticket that is blocked and unclaimed is in none of the groups and is lef
 
 ### GET /api/tickets/{id}
 
-One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404.
+One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket the store has gets a detail, listed or not: one closed before today has `group` `done`, and an open ticket that is blocked and unclaimed has `group` `null` and `position` `blocked by t-<n>`.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
