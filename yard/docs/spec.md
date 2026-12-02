@@ -1,6 +1,6 @@
 # Yard: spec
 
-Status: draft 2, 2026-12-02. Draft 1 was reviewed by the three roles (surveyor, flywheel, switchyard); this draft folds their reviews in. Nothing here is built yet. Items marked OPEN are not decided. Items marked UNVERIFIED are claims nobody has checked.
+Status: draft 2, 2026-12-02. Draft 1 was reviewed by the three roles (surveyor, flywheel, switchyard); this draft folds their reviews in. The store, the conductor, the live git, GitHub and job runner adapters, and the CLI are built; the service, the board and the console are not yet. Items marked OPEN are not decided. Items marked UNVERIFIED are claims nobody has checked.
 
 ## 1. Purpose
 
