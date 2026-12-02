@@ -2,13 +2,15 @@
 //! fakes for GitHub, git and the job runner. No network, no child process.
 
 use std::cell::Cell;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use yard::conductor::{
     Conductor, ConductorError, Config, Event, Outcome, ParkReason, Report, Step, Wait,
 };
 use yard::ports::PortError;
+use yard::ports::clock::Clock;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
 use yard::ports::git::{Git, MergeMain, Worktree};
@@ -109,6 +111,61 @@ impl World {
     fn job_kinds(&self) -> Vec<JobKind> {
         self.jobs.started().iter().map(|spec| spec.kind).collect()
     }
+}
+
+/// A clock that appends `unparked` on its `at`-th read, through a second
+/// connection to the same file. The read is the one a CI window check makes
+/// after it has read the record, so the unpark lands between the two.
+struct UnparkOnRead {
+    clock: Arc<FakeClock>,
+    reads: AtomicUsize,
+    at: usize,
+    armed: AtomicBool,
+    other: Mutex<Store>,
+    ticket: OnceLock<TicketId>,
+}
+
+impl Clock for UnparkOnRead {
+    fn now(&self) -> Timestamp {
+        let armed = self.armed.load(Ordering::SeqCst);
+        if armed && self.reads.fetch_add(1, Ordering::SeqCst) + 1 == self.at {
+            let ticket = *self.ticket.get().unwrap();
+            self.other
+                .lock()
+                .unwrap()
+                .append_event(ticket, "unparked", &serde_json::json!({"by": "test"}))
+                .unwrap();
+        }
+        self.clock.now()
+    }
+}
+
+/// A world whose record is a file, so a second connection can write to it
+/// while the conductor is between its read and its write.
+fn racing_world(at: usize) -> (World, Arc<UnparkOnRead>) {
+    let dir = passes_dir("race");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("yard.db");
+    let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+    let other = Store::open(&path, clock.clone()).unwrap();
+    let hook = Arc::new(UnparkOnRead {
+        clock: clock.clone(),
+        reads: AtomicUsize::new(0),
+        at,
+        armed: AtomicBool::new(false),
+        other: Mutex::new(other),
+        ticket: OnceLock::new(),
+    });
+    let store = Store::open(&path, hook.clone()).unwrap();
+    let world = World {
+        passes: dir,
+        clock,
+        store,
+        github: FakeGitHub::new(),
+        jobs: FakeJobRunner::new(),
+        git: FakeGit::new(),
+    };
+    (world, hook)
 }
 
 fn sha(text: &str) -> CommitSha {
@@ -438,6 +495,33 @@ fn an_unpark_gives_ci_the_full_window_again() {
         panic!("expected a park");
     };
     assert_eq!(report.reason, ParkReason::CiMissing);
+    assert_eq!(report.seen, "no check started on c1 in 16 minutes");
+}
+
+#[test]
+fn an_unpark_that_lands_between_the_window_check_and_the_park_gives_ci_the_window_again() {
+    // Read 4 after the arm is the CI window check's clock read: the pass has
+    // read the record and is about to park. The unpark commits there.
+    let (world, hook) = racing_world(4);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    hook.ticket.set(ticket).unwrap();
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    let mut snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Pending);
+    snapshot.checks.clear();
+    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+
+    // Past the window: the pass sees the window run out, and the unpark that
+    // lands as it does starts the window again. The result is a wait.
+    hook.armed.store(true, Ordering::SeqCst);
+    world.clock.advance(CI_START + Duration::from_secs(90));
+    assert_eq!(world.run(ticket).outcome, no_checks_wait());
+    assert_eq!(world.record(ticket).last().unwrap(), "unparked");
+
+    world.clock.advance(CI_START + Duration::from_secs(60));
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
     assert_eq!(report.seen, "no check started on c1 in 16 minutes");
 }
 
