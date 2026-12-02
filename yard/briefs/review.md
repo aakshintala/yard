@@ -8,10 +8,8 @@ Review on two axes, following the `code-review` skill: Standards (does the code 
 
 {{brief}}
 
-End your reply with exactly one block in this form, with one string per finding, and an empty list when you approve:
+Write no other `yard-review` block anywhere in your reply: a second block, or any text after the block, fails the job. End your reply with exactly one block in this form, as the very last thing you write (no `STATUS:` line after it), with one string per finding, and an empty list when you approve:
 
 ```yard-review
 {"findings": ["src/widget.rs:42: drops the fourth item when the list is full"]}
 ```
-
-Then one line: `STATUS: DONE`.

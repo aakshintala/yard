@@ -3,6 +3,7 @@
 
 pub mod fake;
 pub mod live;
+pub mod supervise;
 
 use std::fmt;
 use std::path::PathBuf;

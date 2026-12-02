@@ -11,10 +11,8 @@ A finding is closed when the branch fixes it with a test that would fail without
 
 {{brief}}
 
-End your reply with exactly one block in this form, listing the ids of the findings still open, and an empty list when all are closed:
+Write no other `yard-verify` block anywhere in your reply: a second block, or any text after the block, fails the job. End your reply with exactly one block in this form, as the very last thing you write (no `STATUS:` line after it), listing the ids of the findings still open, and an empty list when all are closed:
 
 ```yard-verify
 {"open": [12]}
 ```
-
-Then one line: `STATUS: DONE`.
