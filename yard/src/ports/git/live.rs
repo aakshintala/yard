@@ -5,9 +5,11 @@
 //! `yard/t-<n>`.
 
 use std::ffi::OsStr;
-use std::io::Read;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -53,14 +55,18 @@ impl LiveGit {
     }
 
     fn run<S: AsRef<OsStr>>(&self, dir: &Path, args: &[S]) -> Result<Output, PortError> {
+        let shown = describe(args);
+        // Output goes to unlinked temp files, not pipes: a hook's background
+        // child can inherit them, but nothing here waits for it to let go.
+        let (stdout, stderr) = (capture_file(&shown)?, capture_file(&shown)?);
         let mut command = Command::new("git");
         command
             .arg("-C")
             .arg(dir)
             .args(args)
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stdout(duplicate(&stdout, &shown)?)
+            .stderr(duplicate(&stderr, &shown)?)
             // Stable messages, and never wait on a credential prompt.
             .env("LC_ALL", "C")
             .env("GIT_TERMINAL_PROMPT", "0");
@@ -69,12 +75,9 @@ impl LiveGit {
                 command.env_remove(name);
             }
         }
-        let shown = describe(args);
         let mut child = command
             .spawn()
             .map_err(|error| failed(format!("{shown}: cannot start git: {error}")))?;
-        let stdout = drain(child.stdout.take());
-        let stderr = drain(child.stderr.take());
         let deadline = Instant::now() + self.timeout;
         let status = loop {
             match child.try_wait() {
@@ -83,7 +86,6 @@ impl LiveGit {
                 Ok(None) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    // The readers are left behind: a grandchild may still hold the pipes.
                     return Err(failed(format!(
                         "{shown}: timed out after {:?}",
                         self.timeout
@@ -94,9 +96,16 @@ impl LiveGit {
         };
         Ok(Output {
             success: status.success(),
-            stdout: stdout.join().unwrap_or_default(),
-            stderr: stderr.join().unwrap_or_default(),
+            stdout: read_all(stdout),
+            stderr: read_all(stderr),
         })
+    }
+
+    /// Push exactly `commit` to the branch, so a moving `HEAD` cannot change what is sent.
+    fn push_commit(&self, worktree: &Worktree, commit: &CommitSha) -> Result<(), PortError> {
+        let refspec = format!("{}:refs/heads/{}", commit.0, worktree.branch);
+        self.git(&worktree.path, &["push", "--quiet", REMOTE, &refspec])?;
+        Ok(())
     }
 
     fn head(&self, dir: &Path) -> Result<CommitSha, PortError> {
@@ -124,14 +133,35 @@ impl Output {
     }
 }
 
-fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<String> {
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut bytes);
-        }
-        String::from_utf8_lossy(&bytes).into_owned()
-    })
+/// An empty file that is already unlinked, so it cannot outlive the call.
+fn capture_file(shown: &str) -> Result<File, PortError> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "yard-git-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|error| failed(format!("{shown}: cannot capture output: {error}")))?;
+    let _ = fs::remove_file(&path);
+    Ok(file)
+}
+
+fn duplicate(file: &File, shown: &str) -> Result<Stdio, PortError> {
+    file.try_clone()
+        .map(Stdio::from)
+        .map_err(|error| failed(format!("{shown}: cannot capture output: {error}")))
+}
+
+fn read_all(mut file: File) -> String {
+    let mut bytes = Vec::new();
+    let _ = file.seek(SeekFrom::Start(0));
+    let _ = file.read_to_end(&mut bytes);
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 fn describe<S: AsRef<OsStr>>(args: &[S]) -> String {
@@ -229,8 +259,7 @@ impl Git for LiveGit {
 
     fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
         let head = self.head(&worktree.path)?;
-        let refspec = format!("{0}:refs/heads/{0}", worktree.branch);
-        self.git(&worktree.path, &["push", "--quiet", REMOTE, &refspec])?;
+        self.push_commit(worktree, &head)?;
         Ok(head)
     }
 
@@ -474,6 +503,18 @@ mod tests {
     }
 
     #[test]
+    fn push_sends_the_named_commit_not_whatever_the_branch_has_become() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "work", "one\n");
+        let first = sandbox.git.commit(&worktree, "t-7: one").unwrap();
+        sandbox.write(&worktree.path, "work", "two\n");
+        sandbox.git.commit(&worktree, "t-7: two").unwrap();
+        sandbox.git.push_commit(&worktree, &first).unwrap();
+        assert_eq!(sandbox.remote_head("yard/t-7"), first.0);
+    }
+
+    #[test]
     fn a_rejected_push_fails_with_stderr_and_never_forces() {
         let sandbox = Sandbox::new();
         let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
@@ -541,6 +582,30 @@ mod tests {
         assert_eq!(sandbox.git.head(path).unwrap(), mine);
         assert_eq!(sandbox.run(path, &["status", "--porcelain"]), "");
         assert_eq!(fs::read_to_string(path.join("README")).unwrap(), "mine\n");
+    }
+
+    #[test]
+    fn a_hook_child_holding_the_output_does_not_hold_the_call() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::Instant;
+
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let hooks = sandbox.run(&worktree.path, &["rev-parse", "--git-path", "hooks"]);
+        let hook = worktree.path.join(hooks).join("pre-commit");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        // The background sleep inherits git's stdout and stderr.
+        fs::write(&hook, "#!/bin/sh\nsleep 5 &\n").unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        sandbox.write(&worktree.path, "work", "one\n");
+
+        let start = Instant::now();
+        sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     #[test]
