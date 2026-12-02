@@ -910,9 +910,9 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
             "--direct",
             "post",
             "--from",
-            "surveyor",
-            "--to",
             "owner",
+            "--to",
+            "all",
             "--kind",
             "answer",
             "--reply-to",
@@ -929,7 +929,9 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
     assert!(
         flywheel
             .text
-            .ends_with(&format!("\towner\tall\tquestion\t{t}\t-\tTier?")),
+            .lines()
+            .next()
+            .is_some_and(|line| line.ends_with(&format!("\towner\tall\tquestion\t{t}\t-\tTier?"))),
         "{}",
         flywheel.text
     );
@@ -1006,7 +1008,8 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
         );
     }
     let everyone = cli::run(&cli(path, &["--direct", "read", "--for", "all"])).unwrap();
-    assert_eq!(everyone.text.lines().count(), 1);
+    // The question and its answer: the refused posts wrote nothing.
+    assert_eq!(everyone.text.lines().count(), 2);
 }
 
 #[test]

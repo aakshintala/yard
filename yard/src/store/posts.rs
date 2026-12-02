@@ -62,6 +62,9 @@ pub struct Post {
     /// Kept exactly as written.
     pub body: String,
     /// The root's id, on a reply, answer or close; none on any other post.
+    /// Left out of JSON when none, so a post outside a reply keeps the shape
+    /// it had before topics.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub topic: Option<i64>,
 }
 
@@ -210,15 +213,25 @@ impl Store {
             (PostKind::Reply, None) => return Err(StoreError::ReplyWithoutPost),
             (PostKind::Answer | PostKind::Reply, Some(id)) => {
                 let root = match (new.kind, self.topic_root(id)) {
-                    (PostKind::Answer, Ok(root)) if root.kind != PostKind::Question => {
-                        return Err(StoreError::NotAQuestion(id));
-                    }
                     (PostKind::Answer, Err(StoreError::NotInTopic(_))) => {
                         return Err(StoreError::NotAQuestion(id));
                     }
                     (_, root) => root?,
                 };
                 self.refuse_closed(root.id)?;
+                if new.kind == PostKind::Answer && root.kind != PostKind::Question {
+                    return Err(StoreError::NotAQuestion(id));
+                }
+                // An answer closes the topic, so it follows the close rule.
+                if new.kind == PostKind::Answer
+                    && root.addressee == "all"
+                    && new.sender != root.sender
+                {
+                    return Err(StoreError::MayNotClose {
+                        name: new.sender.clone(),
+                        topic: root.id,
+                    });
+                }
                 let derived = other_party(&root, &new.sender)?;
                 if let Some(given) = &new.addressee
                     && *given != derived
@@ -301,6 +314,12 @@ impl Store {
     /// everyone who has written in it.
     pub fn open_topics(&self, name: &str) -> Result<Vec<Topic>, StoreError> {
         check_name(name)?;
+        // One snapshot for the roots and their replies, so a close that lands
+        // between the two reads cannot leave a closed topic in the list.
+        let _snapshot = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Deferred,
+        )?;
         let roots: Vec<Post> = self
             .conn
             .prepare(
@@ -801,6 +820,49 @@ mod tests {
             store.new_post(&answer("owner", in_note.id, "z")),
             Err(StoreError::NotAQuestion(id)) if id == in_note.id
         ));
+    }
+
+    #[test]
+    fn only_the_author_may_answer_a_question_for_all_because_an_answer_closes() {
+        let (store, _) = store();
+        let root = store
+            .new_post(&post("owner", "all", PostKind::Question, "who?"))
+            .unwrap();
+        assert!(matches!(
+            store.new_post(&answer("lane-t-3", root.id, "me")),
+            Err(StoreError::MayNotClose { name, topic }) if name == "lane-t-3" && topic == root.id
+        ));
+        assert!(store.topic(root.id).unwrap().open);
+        let made = store.new_post(&answer("owner", root.id, "none")).unwrap();
+        assert_eq!(made.addressee, "all");
+        assert!(!store.topic(root.id).unwrap().open);
+    }
+
+    #[test]
+    fn an_answer_on_a_closed_note_names_the_root_and_says_closed() {
+        let (store, _) = store();
+        let note = store
+            .new_post(&post("owner", "surveyor", PostKind::Note, "x"))
+            .unwrap();
+        let in_note = store.new_post(&reply("surveyor", note.id, "y")).unwrap();
+        store.close_topic(note.id, "owner", None).unwrap();
+        for target in [note.id, in_note.id] {
+            let error = store.new_post(&answer("owner", target, "z")).unwrap_err();
+            assert!(matches!(error, StoreError::TopicClosed(id) if id == note.id));
+            assert_eq!(error.to_string(), format!("topic {} is closed", note.id));
+        }
+    }
+
+    #[test]
+    fn a_post_outside_a_reply_serialises_without_a_topic_field() {
+        let (store, _) = store();
+        let root = store
+            .new_post(&post("surveyor", "owner", PostKind::Question, "tier?"))
+            .unwrap();
+        let json = serde_json::to_value(&root).unwrap();
+        assert_eq!(json.as_object().unwrap().len(), 8, "{json}");
+        let reply = store.new_post(&reply("owner", root.id, "why?")).unwrap();
+        assert_eq!(serde_json::to_value(&reply).unwrap()["topic"], root.id);
     }
 
     #[test]
