@@ -1,0 +1,162 @@
+//! What `yardd` reads to schedule passes: the claims a holder has, what a
+//! ticket has spent, and the backup copy.
+
+use std::path::Path;
+
+use rusqlite::params;
+use serde::Serialize;
+
+use super::{Store, StoreError};
+use crate::types::TicketId;
+
+/// What a ticket has spent so far: tokens over all its jobs, and wall clock
+/// over all its finished conductor passes, in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub struct Spend {
+    pub tokens: i64,
+    pub wall_ms: i64,
+}
+
+const SPEND: &str = "
+    (SELECT COALESCE(SUM(jobs.tokens), 0) FROM jobs
+     JOIN runs ON runs.id = jobs.run_id WHERE runs.ticket_id = tickets.id),
+    (SELECT COALESCE(SUM(runs.ended_at - runs.started_at), 0) FROM runs
+     WHERE runs.ticket_id = tickets.id AND runs.ended_at IS NOT NULL)";
+
+impl Store {
+    /// The tickets `holder` has a live claim on, oldest first.
+    pub fn held_by(&self, holder: &str) -> Result<Vec<TicketId>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT ticket_id FROM claims WHERE holder = ?1 AND expires_at > ?2
+             ORDER BY ticket_id",
+        )?;
+        let held = statement
+            .query_map(params![holder, self.now().0], |row| {
+                Ok(TicketId(row.get(0)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(held)
+    }
+
+    /// What one ticket has spent.
+    pub fn spend(&self, ticket: TicketId) -> Result<Spend, StoreError> {
+        let spend = self.conn.query_row(
+            &format!("SELECT {SPEND} FROM tickets WHERE id = ?1"),
+            [ticket.0],
+            |row| {
+                Ok(Spend {
+                    tokens: row.get(0)?,
+                    wall_ms: row.get(1)?,
+                })
+            },
+        );
+        match spend {
+            Err(rusqlite::Error::QueryReturnedNoRows) => Err(StoreError::NoTicket(ticket)),
+            other => Ok(other?),
+        }
+    }
+
+    /// What each merged ticket spent: every ticket whose record has
+    /// `merge.done`.
+    pub fn merged_spends(&self) -> Result<Vec<Spend>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {SPEND} FROM tickets WHERE EXISTS (
+                 SELECT 1 FROM events
+                 WHERE events.ticket_id = tickets.id AND events.name = 'merge.done')"
+        ))?;
+        let spends = statement
+            .query_map([], |row| {
+                Ok(Spend {
+                    tokens: row.get(0)?,
+                    wall_ms: row.get(1)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(spends)
+    }
+
+    /// Write a consistent copy of the database to `path` with `VACUUM INTO`.
+    /// A plain copy of a WAL database can be torn. Fails when `path` exists.
+    pub fn backup_into(&self, path: &Path) -> Result<(), StoreError> {
+        self.conn
+            .execute("VACUUM INTO ?1", [path.to_string_lossy()])?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::ports::clock::fake::FakeClock;
+    use crate::ports::job_runner::{JobKind, JobState};
+    use crate::store::testing::{store, ticket};
+    use crate::types::Timestamp;
+
+    const LEASE: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn held_by_lists_only_the_holders_live_claims() {
+        let (store, clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        let c = ticket(&store, "c", &[]).id;
+        store.claim(a, "run@h", LEASE).unwrap();
+        store.claim(b, "other", LEASE).unwrap();
+        store.claim(c, "run@h", Duration::from_secs(1)).unwrap();
+        clock.advance(Duration::from_secs(2));
+        assert_eq!(store.held_by("run@h").unwrap(), [a]);
+    }
+
+    #[test]
+    fn spend_sums_job_tokens_and_finished_pass_time() {
+        let (store, clock) = store();
+        let t = ticket(&store, "t", &[]).id;
+        let merged = ticket(&store, "m", &[]).id;
+        for id in [t, merged] {
+            let run = store.start_run(id, "h").unwrap();
+            let job = store.new_job(run, id, JobKind::Build).unwrap();
+            store
+                .finish_job(job.id, JobState::Succeeded, "log", Some(100))
+                .unwrap();
+            clock.advance(Duration::from_secs(3));
+            store.end_run(run, "wait").unwrap();
+        }
+        let open = store.start_run(t, "h").unwrap();
+        store.new_job(open, t, JobKind::Check).unwrap();
+        store
+            .append_event(merged, "merge.done", &json!({"pr": 1, "commit": "m1"}))
+            .unwrap();
+
+        let want = Spend {
+            tokens: 100,
+            wall_ms: 3_000,
+        };
+        assert_eq!(store.spend(t).unwrap(), want);
+        assert_eq!(store.merged_spends().unwrap(), [want]);
+        assert!(matches!(
+            store.spend(TicketId(99)),
+            Err(StoreError::NoTicket(_))
+        ));
+    }
+
+    #[test]
+    fn backup_into_writes_a_database_that_opens() {
+        let dir = std::env::temp_dir().join(format!("yard-backup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (store, _) = store();
+        ticket(&store, "kept", &[]);
+        let copy = dir.join("copy.db");
+        store.backup_into(&copy).unwrap();
+        assert!(store.backup_into(&copy).is_err());
+        let clock = Arc::new(FakeClock::new(Timestamp(0)));
+        let opened = Store::open(&copy, clock).unwrap();
+        assert_eq!(opened.list_tickets().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

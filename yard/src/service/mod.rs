@@ -1,0 +1,244 @@
+//! `yardd`: the one process that writes the database. It serves the CLI on a
+//! Unix socket ([`server`]), runs the [`crate::dispatcher`], which launches
+//! conductor passes from the ready list, and makes the backups.
+//!
+//! The service schedules passes and reimplements no step: a pass is
+//! [`crate::conductor::Conductor::run`] with two wrappers around its ports,
+//! the build cap ([`gate`]) and the merge hold ([`hold`]).
+
+pub mod gate;
+pub mod hold;
+pub mod server;
+
+use std::collections::{BTreeSet, HashMap};
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use clap::Parser;
+use serde::Serialize;
+
+use crate::cli::live_ports;
+use crate::conductor::{self, Conductor, ConductorError, Report};
+use crate::config::{Config, ConfigError};
+use crate::dispatcher::Dispatcher;
+use crate::ports::clock::{Clock, SystemClock};
+use crate::ports::git::Git;
+use crate::ports::github::GitHub;
+use crate::ports::job_runner::JobRunner;
+use crate::store::{Store, StoreError};
+use crate::types::{TicketId, Timestamp};
+
+use gate::{BuildSlots, Gated};
+use hold::HoldMerges;
+
+/// The name passes on `host` hold their claims under. `yard run` uses the
+/// same one, so a pass run by hand and one `yardd` runs share the claim and
+/// the host's pass lock.
+pub fn holder(host: &str) -> String {
+    format!("run@{host}")
+}
+
+/// What the dispatcher, the server and the passes share in memory.
+pub struct Shared {
+    state: Mutex<State>,
+    pub slots: BuildSlots,
+}
+
+/// The service's state. It is not stored: a restart resumes launching and
+/// rereads main's CI.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct State {
+    /// Launching is paused: no pass starts until it is resumed.
+    pub paused: bool,
+    /// Repos whose main is red: nothing new launches there and merges wait.
+    pub red: BTreeSet<String>,
+    /// Tickets with a pass running in this process.
+    pub running: BTreeSet<TicketId>,
+    /// When a ticket whose last pass ended in a wait or an error may run again.
+    #[serde(skip)]
+    pub not_before: HashMap<TicketId, Timestamp>,
+}
+
+impl Shared {
+    pub fn new(build_cap: u32) -> Shared {
+        Shared {
+            state: Mutex::new(State::default()),
+            slots: BuildSlots::new(build_cap),
+        }
+    }
+
+    pub fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What the service runs passes and reads main through. The live one wires
+/// the real adapters from the config; tests use the fakes.
+pub trait Lanes: Send + Sync {
+    /// Run one conductor pass over the ticket on this host, through
+    /// [`run_pass`].
+    fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError>;
+
+    /// Whether CI is green on the head of the repo's base branch.
+    fn main_green(&self, repo: &str) -> Result<bool, ConductorError>;
+}
+
+/// The ports one pass runs with.
+pub struct Ports<'a> {
+    pub store: &'a Store,
+    pub github: &'a dyn GitHub,
+    pub jobs: &'a dyn JobRunner,
+    pub git: &'a dyn Git,
+}
+
+/// One conductor pass over `ticket` on the service's host, its builds and
+/// checks under the build cap and its merge held while main is red.
+pub fn run_pass(
+    ports: Ports<'_>,
+    config: &Config,
+    shared: &Shared,
+    ticket: TicketId,
+) -> Result<Report, ConductorError> {
+    let host = &config.service.host;
+    let github = HoldMerges {
+        github: ports.github,
+        shared,
+        wait: Duration::from_secs(config.service.wait_secs),
+    };
+    let jobs = Gated {
+        jobs: ports.jobs,
+        slots: &shared.slots,
+    };
+    let conductor = Conductor {
+        store: ports.store,
+        github: &github,
+        jobs: &jobs,
+        git: ports.git,
+        config: conductor::Config {
+            holder: holder(host),
+            host: host.clone(),
+            lease: config.lease(),
+            passes: config.jobs.state.join("passes"),
+        },
+    };
+    conductor.run(ticket)
+}
+
+/// The real adapters, built per pass for the ticket's repo.
+pub struct LiveLanes {
+    pub config: Config,
+    /// The `yard` binary the job runner starts supervisors with.
+    pub yard: PathBuf,
+}
+
+impl Lanes for LiveLanes {
+    fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
+        let store = Store::open(&self.config.database, Arc::new(SystemClock))?;
+        let repo = store.ticket(ticket)?.repo;
+        let live = live_ports(&self.config, &self.yard, Some(&repo))?;
+        let ports = Ports {
+            store: &store,
+            github: &live.github,
+            jobs: &live.jobs,
+            git: &live.git,
+        };
+        run_pass(ports, &self.config, shared, ticket)
+    }
+
+    fn main_green(&self, repo: &str) -> Result<bool, ConductorError> {
+        let live = live_ports(&self.config, &self.yard, Some(repo))?;
+        Ok(live.github.base_ci_green(repo)?)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ServiceError {
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("host {0}, named in [service], is not in [hosts]")]
+    UnknownHost(String),
+    #[error("socket {path}: {source}")]
+    Socket {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("socket {0}: another yardd is serving it")]
+    Running(PathBuf),
+    #[error("the yard binary: {0}")]
+    Exe(std::io::Error),
+}
+
+/// Bind the CLI's socket. A socket file nobody answers on is left from a
+/// yardd that died, and is replaced; one that answers is another yardd.
+/// The socket is readable and writable by its owner and group, so lanes
+/// running as another user in the group can reach it.
+pub fn bind(path: &Path) -> Result<UnixListener, ServiceError> {
+    let error = |source| ServiceError::Socket {
+        path: path.to_path_buf(),
+        source,
+    };
+    if path.exists() {
+        if std::os::unix::net::UnixStream::connect(path).is_ok() {
+            return Err(ServiceError::Running(path.to_path_buf()));
+        }
+        std::fs::remove_file(path).map_err(error)?;
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(error)?;
+    }
+    let listener = UnixListener::bind(path).map_err(error)?;
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o660);
+    std::fs::set_permissions(path, mode).map_err(error)?;
+    Ok(listener)
+}
+
+/// The build cap the config gives `host`, before any set in the store.
+fn configured_build_cap(config: &Config) -> Result<u32, ServiceError> {
+    let host = &config.service.host;
+    match config.hosts.get(host) {
+        Some(caps) => Ok(caps.builds),
+        None => Err(ServiceError::UnknownHost(host.clone())),
+    }
+}
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "yardd",
+    version,
+    about = "The yard service: owns the database, serves the CLI, launches passes"
+)]
+struct Args {
+    /// The config file.
+    #[arg(long, env = "YARD_CONFIG")]
+    config: PathBuf,
+}
+
+/// Run `yardd` until it is killed: bind the socket, start the dispatcher
+/// and serve the CLI. Work in flight survives a kill, since each pass
+/// derives its position afresh.
+pub fn main() -> Result<(), ServiceError> {
+    let args = Args::parse();
+    let config = Config::load(&args.config)?;
+    let yard = std::env::current_exe().map_err(ServiceError::Exe)?;
+    let shared = Arc::new(Shared::new(configured_build_cap(&config)?));
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let lanes: Arc<dyn Lanes> = Arc::new(LiveLanes {
+        config: config.clone(),
+        yard,
+    });
+    let listener = bind(&config.service.socket)?;
+    let dispatcher = Dispatcher::new(config.clone(), clock.clone(), lanes.clone(), shared.clone())?;
+    std::thread::spawn(move || dispatcher.run());
+    let server = server::Server {
+        config,
+        clock,
+        lanes,
+        shared,
+    };
+    server.serve(listener);
+    Ok(())
+}
