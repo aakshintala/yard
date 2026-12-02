@@ -286,6 +286,31 @@ impl Git for LiveGit {
             MergeMain::Merged(after)
         })
     }
+
+    fn remove_worktree(&self, repo: &str, worktree: &Worktree) -> Result<(), PortError> {
+        let clone = self.clones.join(repo_path(repo)?);
+        let path = &worktree.path;
+        if path.exists() {
+            // Twice `--force`: also a locked worktree, and untracked and
+            // ignored files such as build output.
+            let args = [
+                "worktree".as_ref(),
+                "remove".as_ref(),
+                "--force".as_ref(),
+                "--force".as_ref(),
+                path.as_os_str(),
+            ];
+            let removed = self.run(&clone, &args)?;
+            // A directory git no longer knows as a worktree is still the lane's.
+            if !removed.success && path.exists() {
+                fs::remove_dir_all(path).map_err(|error| {
+                    failed(format!("cannot remove {}: {error}", path.display()))
+                })?;
+            }
+        }
+        self.git(&clone, &["worktree", "prune"])?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -606,6 +631,25 @@ mod tests {
             "{:?}",
             start.elapsed()
         );
+    }
+
+    #[test]
+    fn removing_a_worktree_deletes_it_and_its_build_output_and_keeps_the_branch() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, ".gitignore", "target/\n");
+        let commit = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        fs::create_dir(worktree.path.join("target")).unwrap();
+        sandbox.write(&worktree.path, "target/out", "built\n");
+        sandbox.write(&worktree.path, "scratch", "untracked\n");
+
+        sandbox.git.remove_worktree(REPO, &worktree).unwrap();
+        assert!(!worktree.path.exists());
+        let clone = sandbox.git.clones.join(REPO);
+        assert_eq!(sandbox.run(&clone, &["rev-parse", "yard/t-7"]), commit.0);
+        // Gone already: a second removal succeeds, and the ticket can start again.
+        sandbox.git.remove_worktree(REPO, &worktree).unwrap();
+        assert_eq!(sandbox.git.worktree(REPO, TICKET).unwrap(), worktree);
     }
 
     #[test]

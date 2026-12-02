@@ -11,6 +11,8 @@ pub struct FakeGit {
     head: RefCell<Option<CommitSha>>,
     pushed: RefCell<Vec<CommitSha>>,
     merge_main: RefCell<MergeMain>,
+    removed: RefCell<Vec<Worktree>>,
+    fail_remove: Cell<bool>,
 }
 
 impl FakeGit {
@@ -20,12 +22,24 @@ impl FakeGit {
             head: RefCell::new(None),
             pushed: RefCell::new(Vec::new()),
             merge_main: RefCell::new(MergeMain::UpToDate),
+            removed: RefCell::new(Vec::new()),
+            fail_remove: Cell::new(false),
         }
     }
 
     /// What `merge_main` returns from now on. The default is `UpToDate`.
     pub fn set_merge_main(&self, result: MergeMain) {
         *self.merge_main.borrow_mut() = result;
+    }
+
+    /// Every worktree removed so far, oldest first.
+    pub fn removed(&self) -> Vec<Worktree> {
+        self.removed.borrow().clone()
+    }
+
+    /// Make the next `remove_worktree` fail, as a crash partway would.
+    pub fn fail_next_remove(&self) {
+        self.fail_remove.set(true);
     }
 
     /// Every commit pushed so far, oldest first.
@@ -66,5 +80,16 @@ impl Git for FakeGit {
 
     fn merge_main(&self, _worktree: &Worktree) -> Result<MergeMain, PortError> {
         Ok(self.merge_main.borrow().clone())
+    }
+
+    fn remove_worktree(&self, _repo: &str, worktree: &Worktree) -> Result<(), PortError> {
+        if self.fail_remove.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "remove_worktree failed".to_string(),
+            });
+        }
+        self.removed.borrow_mut().push(worktree.clone());
+        Ok(())
     }
 }
