@@ -10,6 +10,7 @@ use crate::ports::PortError;
 pub struct FakeJobRunner {
     scripted: RefCell<HashMap<JobKind, VecDeque<(JobState, JobOutput)>>>,
     jobs: RefCell<Vec<(JobSpec, JobState, JobOutput)>>,
+    keys: RefCell<Vec<String>>,
 }
 
 impl FakeJobRunner {
@@ -17,6 +18,7 @@ impl FakeJobRunner {
         FakeJobRunner {
             scripted: RefCell::new(HashMap::new()),
             jobs: RefCell::new(Vec::new()),
+            keys: RefCell::new(Vec::new()),
         }
     }
 
@@ -69,7 +71,8 @@ fn default_output(kind: JobKind) -> JobOutput {
 }
 
 impl JobRunner for FakeJobRunner {
-    fn start(&self, spec: &JobSpec) -> Result<JobHandle, PortError> {
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        self.keys.borrow_mut().push(key.to_string());
         let (state, output) = self
             .scripted
             .borrow_mut()
@@ -79,6 +82,12 @@ impl JobRunner for FakeJobRunner {
         let mut jobs = self.jobs.borrow_mut();
         jobs.push((spec.clone(), state, output));
         Ok(JobHandle(format!("job-{}", jobs.len())))
+    }
+
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        let keys = self.keys.borrow();
+        let index = keys.iter().position(|known| known == key);
+        Ok(index.map(|index| JobHandle(format!("job-{}", index + 1))))
     }
 
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {

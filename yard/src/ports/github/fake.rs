@@ -4,7 +4,8 @@ use super::{Check, CheckState, GitHub, OpenPr, PrSnapshot, PrState, ReviewStatus
 use crate::ports::PortError;
 use crate::types::{CommitSha, PrNumber};
 
-/// GitHub held in memory. A PR opens with one passing check, `ci`; a test
+/// GitHub held in memory. A PR opens with one passing check, `ci`, unless the
+/// branch already has an open PR, which is returned instead; a test
 /// changes what later reads see with [`FakeGitHub::set_pr`]. Like the real
 /// ruleset, `merge` refuses a head with no approved review status.
 pub struct FakeGitHub {
@@ -74,10 +75,20 @@ impl Default for FakeGitHub {
 
 impl GitHub for FakeGitHub {
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
-        self.opened.borrow_mut().push(request.clone());
+        let mut opened = self.opened.borrow_mut();
         let mut prs = self.prs.borrow_mut();
-        prs.push(FakeGitHub::snapshot(&request.head, CheckState::Passed));
-        i64::try_from(prs.len())
+        // `opened` and `prs` run in step: entry n is pull request n + 1.
+        let open = opened.iter().zip(prs.iter()).position(|(earlier, pr)| {
+            earlier.repo == request.repo
+                && earlier.branch == request.branch
+                && pr.state == PrState::Open
+        });
+        let number = open.map_or(prs.len() + 1, |index| index + 1);
+        if open.is_none() {
+            opened.push(request.clone());
+            prs.push(FakeGitHub::snapshot(&request.head, CheckState::Passed));
+        }
+        i64::try_from(number)
             .map(PrNumber)
             .map_err(|error| failed(error.to_string()))
     }

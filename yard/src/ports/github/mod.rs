@@ -63,11 +63,15 @@ pub enum PrRead {
 }
 
 impl PrRead {
-    /// The rule every PR read obeys: a head that differs from the pushed
-    /// commit, or an empty check list, means "wait". GitHub can return the old
-    /// head just after a push.
+    /// The rule every PR read obeys: while the PR is open, a head that differs
+    /// from the pushed commit, or an empty check list, means "wait". GitHub
+    /// can return the old head just after a push. A PR that is merged or
+    /// closed is `Ready` whatever its head and checks: that state is final,
+    /// and a wait would hide it for good.
     pub fn judge(snapshot: PrSnapshot, pushed: &CommitSha) -> PrRead {
-        if snapshot.head != *pushed {
+        if snapshot.state != PrState::Open {
+            PrRead::Ready(snapshot)
+        } else if snapshot.head != *pushed {
             PrRead::Wait(PrWait::StaleHead {
                 seen: snapshot.head,
                 pushed: pushed.clone(),
@@ -88,6 +92,9 @@ pub enum ReviewStatus {
 }
 
 pub trait GitHub {
+    /// Open a PR for the branch. Idempotent by repo and branch: when the
+    /// branch already has an open PR, an adapter returns that PR and opens
+    /// nothing, so a caller that lost the number can ask again.
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError>;
 
     /// The PR as GitHub returns it, unjudged. Callers use [`GitHub::read_pr`].
@@ -147,6 +154,20 @@ mod tests {
         let pushed = CommitSha("c1".to_string());
         let read = PrRead::judge(snapshot("c1", Vec::new()), &pushed);
         assert_eq!(read, PrRead::Wait(PrWait::NoChecks));
+    }
+
+    #[test]
+    fn a_merged_or_closed_pr_is_ready_whatever_its_head_and_checks() {
+        let pushed = CommitSha("c2".to_string());
+        for state in [PrState::Merged, PrState::Closed] {
+            for checks in [Vec::new(), vec![check(CheckState::Pending)]] {
+                let seen = PrSnapshot {
+                    state,
+                    ..snapshot("c1", checks)
+                };
+                assert_eq!(PrRead::judge(seen.clone(), &pushed), PrRead::Ready(seen));
+            }
+        }
     }
 
     #[test]

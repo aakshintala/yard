@@ -12,8 +12,12 @@ fn not_implemented<T>(operation: &'static str) -> Result<T, PortError> {
 }
 
 impl JobRunner for LiveJobRunner {
-    fn start(&self, _spec: &JobSpec) -> Result<JobHandle, PortError> {
+    fn start(&self, _key: &str, _spec: &JobSpec) -> Result<JobHandle, PortError> {
         not_implemented("start")
+    }
+
+    fn find(&self, _key: &str) -> Result<Option<JobHandle>, PortError> {
+        not_implemented("find")
     }
 
     fn wait(&self, _job: &JobHandle) -> Result<JobState, PortError> {

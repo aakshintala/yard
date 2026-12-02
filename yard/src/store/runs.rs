@@ -1,6 +1,6 @@
 //! Runs and the jobs they start.
 
-use rusqlite::{Row, params};
+use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 
 use super::{Store, StoreError, parsed, text};
@@ -25,8 +25,12 @@ pub struct Job {
     pub id: JobId,
     pub run: RunId,
     pub kind: JobKind,
-    /// The job runner's own name for the job.
-    pub handle: String,
+    /// The name this attempt is started under, so a job whose handle was lost
+    /// can be asked for again.
+    pub key: String,
+    /// The job runner's own name for the job. Empty until the runner returned
+    /// it and it was recorded.
+    pub handle: Option<String>,
     /// Empty while the job runs.
     pub state: Option<JobState>,
     /// Where the job's log or report is.
@@ -36,20 +40,24 @@ pub struct Job {
     pub ended_at: Option<Timestamp>,
 }
 
+const JOB_COLUMNS: &str = "jobs.id, run_id, kind, key, handle, state, log, tokens,
+                           jobs.started_at, jobs.ended_at";
+
 fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
     Ok(Job {
         id: JobId(row.get(0)?),
         run: RunId(row.get(1)?),
         kind: parsed(row, 2)?,
-        handle: row.get(3)?,
-        state: match row.get::<_, Option<String>>(4)? {
-            Some(_) => Some(parsed(row, 4)?),
+        key: row.get(3)?,
+        handle: row.get(4)?,
+        state: match row.get::<_, Option<String>>(5)? {
+            Some(_) => Some(parsed(row, 5)?),
             None => None,
         },
-        log: row.get(5)?,
-        tokens: row.get(6)?,
-        started_at: Timestamp(row.get(7)?),
-        ended_at: row.get::<_, Option<i64>>(8)?.map(Timestamp),
+        log: row.get(6)?,
+        tokens: row.get(7)?,
+        started_at: Timestamp(row.get(8)?),
+        ended_at: row.get::<_, Option<i64>>(9)?.map(Timestamp),
     })
 }
 
@@ -93,15 +101,60 @@ impl Store {
         Ok(runs)
     }
 
-    /// Record a job the runner has started.
-    pub fn start_job(&self, run: RunId, kind: JobKind, handle: &str) -> Result<JobId, StoreError> {
-        let id = self.conn.query_row(
-            "INSERT INTO jobs (run_id, kind, handle, started_at) VALUES (?1, ?2, ?3, ?4)
-             RETURNING id",
-            params![run.0, text(&kind)?, handle, self.now().0],
-            |row| row.get(0),
+    /// Record a job before the runner is asked to start it, and give it the
+    /// key it is started under. The key is unique across the store.
+    pub fn new_job(&self, run: RunId, ticket: TicketId, kind: JobKind) -> Result<Job, StoreError> {
+        let started_at = self.now();
+        let prefix = format!("{ticket}-{kind}-{}", started_at.0);
+        let (id, key) = self.conn.query_row(
+            "INSERT INTO jobs (run_id, kind, key, started_at)
+             VALUES (?1, ?2, ?3 || '-' || (SELECT COALESCE(MAX(id), 0) + 1 FROM jobs), ?4)
+             RETURNING id, key",
+            params![run.0, text(&kind)?, prefix, started_at.0],
+            |row| Ok((JobId(row.get(0)?), row.get(1)?)),
         )?;
-        Ok(JobId(id))
+        Ok(Job {
+            id,
+            run,
+            kind,
+            key,
+            handle: None,
+            state: None,
+            log: None,
+            tokens: None,
+            started_at,
+            ended_at: None,
+        })
+    }
+
+    /// Record the runner's name for a job it has started.
+    pub fn set_job_handle(&self, job: JobId, handle: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE jobs SET handle = ?2 WHERE id = ?1",
+            params![job.0, handle],
+        )?;
+        Ok(())
+    }
+
+    /// The ticket's newest job of `kind` that has not ended, from any run.
+    pub fn unfinished_job(
+        &self,
+        ticket: TicketId,
+        kind: JobKind,
+    ) -> Result<Option<Job>, StoreError> {
+        let job = self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {JOB_COLUMNS} FROM jobs JOIN runs ON runs.id = jobs.run_id
+                     WHERE runs.ticket_id = ?1 AND kind = ?2 AND state IS NULL
+                     ORDER BY jobs.id DESC LIMIT 1"
+                ),
+                params![ticket.0, text(&kind)?],
+                job_from,
+            )
+            .optional()?;
+        Ok(job)
     }
 
     /// Record how a job ended.
@@ -127,12 +180,10 @@ impl Store {
 
     /// Every job of every run of a ticket, oldest first.
     pub fn jobs(&self, ticket: TicketId) -> Result<Vec<Job>, StoreError> {
-        let mut statement = self.conn.prepare(
-            "SELECT jobs.id, run_id, kind, handle, state, log, tokens,
-                    jobs.started_at, jobs.ended_at
-             FROM jobs JOIN runs ON runs.id = jobs.run_id
-             WHERE runs.ticket_id = ?1 ORDER BY jobs.id",
-        )?;
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {JOB_COLUMNS} FROM jobs JOIN runs ON runs.id = jobs.run_id
+             WHERE runs.ticket_id = ?1 ORDER BY jobs.id"
+        ))?;
         let jobs = statement
             .query_map([ticket.0], job_from)?
             .collect::<Result<_, _>>()?;
@@ -153,8 +204,24 @@ mod tests {
         let id = ticket(&store, "work", &[]).id;
 
         let run = store.start_run(id, "test-host").unwrap();
-        let job = store.start_job(run, JobKind::Build, "job-1").unwrap();
-        assert_eq!(store.jobs(id).unwrap()[0].state, None);
+        let job = store.new_job(run, id, JobKind::Build).unwrap();
+        assert_eq!(job.key, "t-1-build-1000-1");
+        assert_eq!(store.jobs(id).unwrap(), vec![job.clone()]);
+        assert_eq!(store.unfinished_job(id, JobKind::Check).unwrap(), None);
+        assert_eq!(
+            store.unfinished_job(id, JobKind::Build).unwrap(),
+            Some(job.clone())
+        );
+        let job = job.id;
+        store.set_job_handle(job, "job-1").unwrap();
+        let unfinished = store.unfinished_job(id, JobKind::Build).unwrap().unwrap();
+        assert_eq!(unfinished.handle.as_deref(), Some("job-1"));
+        // A second job of the kind gets its own key.
+        let second = store.new_job(run, id, JobKind::Build).unwrap();
+        assert_eq!(second.key, "t-1-build-1000-2");
+        store
+            .finish_job(second.id, JobState::Succeeded, "logs/job-2.log", 0)
+            .unwrap();
 
         clock.advance(Duration::from_millis(250));
         store
@@ -162,13 +229,15 @@ mod tests {
             .unwrap();
         store.end_run(run, "park").unwrap();
 
+        assert_eq!(store.unfinished_job(id, JobKind::Build).unwrap(), None);
         assert_eq!(
-            store.jobs(id).unwrap(),
-            vec![Job {
+            store.jobs(id).unwrap()[..1],
+            [Job {
                 id: job,
                 run,
                 kind: JobKind::Build,
-                handle: "job-1".to_string(),
+                key: "t-1-build-1000-1".to_string(),
+                handle: Some("job-1".to_string()),
                 state: Some(JobState::Failed),
                 log: Some("logs/job-1.log".to_string()),
                 tokens: Some(1_200),

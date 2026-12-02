@@ -1,5 +1,7 @@
 -- A run is one conductor invocation on a ticket. A job is one piece of work
--- the run started through the job runner.
+-- the run started through the job runner. A job's row is written before the
+-- runner is asked to start it: `key` names the attempt to the runner, and
+-- `handle` is empty until the runner's name for the job is known.
 CREATE TABLE runs (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     ticket_id  INTEGER NOT NULL REFERENCES tickets (id),
@@ -15,7 +17,8 @@ CREATE TABLE jobs (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id     INTEGER NOT NULL REFERENCES runs (id),
     kind       TEXT    NOT NULL,
-    handle     TEXT    NOT NULL,
+    key        TEXT    NOT NULL UNIQUE,
+    handle     TEXT,
     state      TEXT,
     log        TEXT,
     tokens     INTEGER,

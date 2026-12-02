@@ -3,7 +3,9 @@
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Store, StoreError, parsed, text};
+use serde_json::Value;
+
+use super::{Held, Store, StoreError, parsed, text};
 use crate::types::{IssueNumber, TicketId, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,8 +172,33 @@ impl Store {
     /// Close a ticket and return the open tickets this leaves with no open
     /// blocker. Closing a closed ticket changes nothing and returns the same.
     pub fn close_ticket(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
-        let open = text(&TicketState::Open)?;
         let tx = self.transaction()?;
+        let unblocked = self.close(id)?;
+        tx.commit()?;
+        Ok(unblocked)
+    }
+
+    /// Finish a merged ticket: close it, append the event `event` builds from
+    /// the tickets this unblocks, and release the claim. One transaction under
+    /// the claim, so a closed ticket always has its event.
+    pub fn finish_ticket(
+        &self,
+        held: Held<'_>,
+        event: impl FnOnce(&[TicketId]) -> Result<(String, Value), serde_json::Error>,
+    ) -> Result<Vec<TicketId>, StoreError> {
+        self.while_held(held, || {
+            let unblocked = self.close(held.ticket)?;
+            let (name, payload) = event(&unblocked)?;
+            self.append_event(held.ticket, &name, &payload)?;
+            self.release_claim(held.ticket, held.holder)?;
+            Ok(unblocked)
+        })
+    }
+
+    /// The writes of [`Store::close_ticket`], for a caller's transaction.
+    fn close(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
+        let open = text(&TicketState::Open)?;
+        let tx = &self.conn;
         let changed = tx.execute(
             "UPDATE tickets SET state = ?2 WHERE id = ?1",
             params![id.0, text(&TicketState::Closed)?],
@@ -194,7 +221,6 @@ impl Store {
                 .query_map(params![id.0, open], |row| row.get(0).map(TicketId))?
                 .collect::<Result<_, _>>()?
         };
-        tx.commit()?;
         Ok(unblocked)
     }
 }
@@ -237,6 +263,53 @@ mod tests {
             Err(StoreError::NoTicket(TicketId(9)))
         ));
         assert_eq!(store.list_tickets().unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn finishing_closes_the_ticket_records_it_and_frees_the_claim_or_does_none_of_them() {
+        use std::time::Duration;
+
+        let (store, clock) = store();
+        let base = ticket(&store, "base", &[]).id;
+        let blocked = ticket(&store, "blocked", &[base]).id;
+        let lease = Duration::from_secs(60);
+        let held = Held {
+            ticket: base,
+            holder: "lane-a",
+            lease,
+        };
+        let event = |unblocked: &[TicketId]| {
+            let payload = serde_json::json!({ "unblocked": unblocked });
+            Ok(("after_merge.done".to_string(), payload))
+        };
+
+        // Without the claim nothing happens: the ticket stays open.
+        store.claim(base, "lane-a", lease).unwrap();
+        clock.advance(lease);
+        assert!(matches!(
+            store.finish_ticket(held, event),
+            Err(StoreError::ClaimLost { .. })
+        ));
+        assert_eq!(store.ticket(base).unwrap().state, TicketState::Open);
+        assert_eq!(store.events(base).unwrap(), Vec::new());
+
+        // Nor when the event cannot be built.
+        store.claim(base, "lane-a", lease).unwrap();
+        let broken = |_: &[TicketId]| Err(serde::de::Error::custom("no event"));
+        assert!(store.finish_ticket(held, broken).is_err());
+        assert_eq!(store.ticket(base).unwrap().state, TicketState::Open);
+
+        assert_eq!(store.finish_ticket(held, event).unwrap(), vec![blocked]);
+        assert_eq!(store.ticket(base).unwrap().state, TicketState::Closed);
+        let events = store.events(base).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].payload, serde_json::json!({"unblocked": ["t-2"]}));
+        // The claim is gone, not merely left to expire.
+        let claims: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM claims", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(claims, 0);
     }
 
     #[test]

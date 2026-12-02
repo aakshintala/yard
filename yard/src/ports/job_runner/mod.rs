@@ -80,7 +80,13 @@ pub enum JobOutput {
 }
 
 pub trait JobRunner {
-    fn start(&self, spec: &JobSpec) -> Result<JobHandle, PortError>;
+    /// Start a job under `key`, the caller's own name for this attempt. The
+    /// caller records the key before it calls, so a handle lost in a crash
+    /// can be had again from [`JobRunner::find`].
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError>;
+
+    /// The job that was started under `key`, when there is one.
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError>;
 
     /// Block until the job ends.
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError>;

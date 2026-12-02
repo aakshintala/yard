@@ -4,7 +4,7 @@ use rusqlite::params;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{Store, StoreError};
+use super::{Held, Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -41,6 +41,20 @@ impl Store {
             payload: payload.clone(),
             at,
         })
+    }
+
+    /// Append one event as the holder of the ticket's claim, renewing the
+    /// claim in the same transaction. Fails with [`StoreError::ClaimLost`],
+    /// and appends nothing, when the holder has no live claim. Every append
+    /// the conductor makes goes through here or through a call that says it
+    /// writes under the claim.
+    pub fn append_held(
+        &self,
+        held: Held<'_>,
+        name: &str,
+        payload: &Value,
+    ) -> Result<EventRow, StoreError> {
+        self.while_held(held, || self.append_event(held.ticket, name, payload))
     }
 
     /// A ticket's events, oldest first.
@@ -97,6 +111,40 @@ mod tests {
         assert_eq!(third.at, Timestamp(1_005));
         assert!(first.seq < third.seq);
         assert_eq!(store.events(one).unwrap(), vec![first, third]);
+    }
+
+    #[test]
+    fn an_append_under_a_lost_claim_is_refused_and_a_held_one_renews_the_lease() {
+        let (store, clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let lease = Duration::from_secs(60);
+        let held = |holder| Held {
+            ticket: id,
+            holder,
+            lease,
+        };
+        store.claim(id, "lane-a", lease).unwrap();
+
+        // Each append renews: two 59-second gaps do not lose the claim.
+        for _ in 0..2 {
+            clock.advance(Duration::from_secs(59));
+            store
+                .append_held(held("lane-a"), "build.done", &json!({}))
+                .unwrap();
+        }
+
+        // The lease runs out and another lane takes the ticket.
+        clock.advance(lease);
+        let lost = |result| {
+            assert!(matches!(
+                result,
+                Err(StoreError::ClaimLost { ticket, holder }) if ticket == id && holder == "lane-a"
+            ));
+        };
+        lost(store.append_held(held("lane-a"), "check.done", &json!({})));
+        store.claim(id, "lane-b", lease).unwrap();
+        lost(store.append_held(held("lane-a"), "check.done", &json!({})));
+        assert_eq!(store.events(id).unwrap().len(), 2);
     }
 
     #[test]

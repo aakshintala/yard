@@ -23,7 +23,7 @@ use serde_json::Value;
 use crate::ports::clock::Clock;
 use crate::types::{TicketId, Timestamp};
 
-pub use claims::Claim;
+pub use claims::{Claim, Held};
 pub use events::EventRow;
 pub use reviews::{Finding, FindingState, ReviewKind};
 pub use runs::{Job, Run};
@@ -63,6 +63,8 @@ pub enum StoreError {
         holder: String,
         expires_at: Timestamp,
     },
+    #[error("{holder} no longer holds the claim on ticket {ticket}")]
+    ClaimLost { ticket: TicketId, holder: String },
 }
 
 fn list(tickets: &[TicketId]) -> String {

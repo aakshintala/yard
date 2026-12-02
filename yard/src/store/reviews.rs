@@ -2,8 +2,9 @@
 
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use super::{Store, StoreError, parsed, text};
+use super::{Held, Store, StoreError, parsed, text};
 use crate::types::{CommitSha, FindingId, JobId, ReviewId, TicketId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,35 +32,42 @@ pub struct Finding {
 }
 
 impl Store {
-    /// Record a review of `commit` and one open finding per entry of
-    /// `findings`. A review with no findings approves.
+    /// Record a review of `commit`, one open finding per entry of `findings`,
+    /// and the event `event` builds from their ids: one transaction under the
+    /// claim, so the record never shows a review without its findings or
+    /// findings without their review. A review with no findings approves.
     pub fn record_review(
         &self,
-        ticket: TicketId,
+        held: Held<'_>,
         kind: ReviewKind,
         commit: &CommitSha,
         job: JobId,
         findings: &[String],
+        event: impl FnOnce(ReviewId, &[FindingId]) -> Result<(String, Value), serde_json::Error>,
     ) -> Result<(ReviewId, Vec<FindingId>), StoreError> {
         let open = text(&FindingState::Open)?;
-        let tx = self.transaction()?;
-        let review: i64 = tx.query_row(
-            "INSERT INTO reviews (ticket_id, kind, commit_id, job_id, at)
-             VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
-            params![ticket.0, text(&kind)?, commit.0, job.0, self.now().0],
-            |row| row.get(0),
-        )?;
-        let mut ids = Vec::with_capacity(findings.len());
-        for body in findings {
-            let id = tx.query_row(
-                "INSERT INTO findings (review_id, body, state) VALUES (?1, ?2, ?3) RETURNING id",
-                params![review, body, open],
+        let kind = text(&kind)?;
+        self.while_held(held, || {
+            let review: i64 = self.conn.query_row(
+                "INSERT INTO reviews (ticket_id, kind, commit_id, job_id, at)
+                 VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
+                params![held.ticket.0, kind, commit.0, job.0, self.now().0],
                 |row| row.get(0),
             )?;
-            ids.push(FindingId(id));
-        }
-        tx.commit()?;
-        Ok((ReviewId(review), ids))
+            let mut ids = Vec::with_capacity(findings.len());
+            for body in findings {
+                let id = self.conn.query_row(
+                    "INSERT INTO findings (review_id, body, state) VALUES (?1, ?2, ?3)
+                     RETURNING id",
+                    params![review, body, open],
+                    |row| row.get(0),
+                )?;
+                ids.push(FindingId(id));
+            }
+            let (name, payload) = event(ReviewId(review), &ids)?;
+            self.append_event(held.ticket, &name, &payload)?;
+            Ok((ReviewId(review), ids))
+        })
     }
 
     /// A ticket's open findings, oldest first.
@@ -82,43 +90,95 @@ impl Store {
         Ok(findings)
     }
 
-    pub fn close_finding(&self, finding: FindingId) -> Result<(), StoreError> {
-        self.conn.execute(
-            "UPDATE findings SET state = ?2 WHERE id = ?1",
-            params![finding.0, text(&FindingState::Closed)?],
-        )?;
-        Ok(())
+    /// Record a verify: close the findings in `closed` and append the verify's
+    /// event, as one transaction under the claim.
+    pub fn record_verify(
+        &self,
+        held: Held<'_>,
+        closed: &[FindingId],
+        name: &str,
+        payload: &Value,
+    ) -> Result<(), StoreError> {
+        let state = text(&FindingState::Closed)?;
+        self.while_held(held, || {
+            for finding in closed {
+                self.conn.execute(
+                    "UPDATE findings SET state = ?2 WHERE id = ?1",
+                    params![finding.0, state],
+                )?;
+            }
+            self.append_event(held.ticket, name, payload)?;
+            Ok(())
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use serde_json::json;
+
     use super::*;
     use crate::ports::job_runner::JobKind;
     use crate::store::testing::{store, ticket};
 
+    const LEASE: Duration = Duration::from_secs(60);
+
+    fn held(ticket: TicketId) -> Held<'static> {
+        Held {
+            ticket,
+            holder: "lane-a",
+            lease: LEASE,
+        }
+    }
+
+    fn reviewed(review: ReviewId, findings: &[FindingId]) -> serde_json::Result<(String, Value)> {
+        let payload = json!({"review": review, "findings": findings});
+        Ok(("review.done".to_string(), payload))
+    }
+
     #[test]
-    fn findings_stay_open_until_closed() {
+    fn findings_stay_open_until_a_verify_closes_them() {
         let (store, _) = store();
         let id = ticket(&store, "work", &[]).id;
         let other = ticket(&store, "other", &[]).id;
         let run = store.start_run(id, "test-host").unwrap();
-        let job = store.start_job(run, JobKind::Review, "job-1").unwrap();
+        let job = store.new_job(run, id, JobKind::Review).unwrap().id;
         let commit = CommitSha("c1".to_string());
         let bodies = ["off by one".to_string(), "missing test".to_string()];
+        store.claim(id, "lane-a", LEASE).unwrap();
+        store.claim(other, "lane-a", LEASE).unwrap();
 
         let (review, findings) = store
-            .record_review(id, ReviewKind::Code, &commit, job, &bodies)
+            .record_review(held(id), ReviewKind::Code, &commit, job, &bodies, reviewed)
             .unwrap();
         let (_, none) = store
-            .record_review(other, ReviewKind::Behaviour, &commit, job, &[])
+            .record_review(
+                held(other),
+                ReviewKind::Behaviour,
+                &commit,
+                job,
+                &[],
+                reviewed,
+            )
             .unwrap();
 
         assert_eq!(none, Vec::new());
         assert_eq!(findings.len(), 2);
         assert_eq!(store.open_findings(other).unwrap(), Vec::new());
 
-        store.close_finding(findings[0]).unwrap();
+        // The review's event went in with it and carries the ids it made.
+        let events = store.events(id).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].payload,
+            json!({"review": review, "findings": findings})
+        );
+
+        store
+            .record_verify(held(id), &findings[..1], "verify.done", &json!({}))
+            .unwrap();
         assert_eq!(
             store.open_findings(id).unwrap(),
             vec![Finding {
@@ -128,5 +188,37 @@ mod tests {
                 state: FindingState::Open,
             }]
         );
+        assert_eq!(store.events(id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_review_or_verify_writes_all_of_itself_or_nothing() {
+        let (store, clock) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Review).unwrap().id;
+        let commit = CommitSha("c1".to_string());
+        let bodies = ["off by one".to_string()];
+        store.claim(id, "lane-a", LEASE).unwrap();
+
+        // The event cannot be built: no review and no finding is left behind.
+        let broken = |_: ReviewId, _: &[FindingId]| Err(serde::de::Error::custom("no event"));
+        let result = store.record_review(held(id), ReviewKind::Code, &commit, job, &bodies, broken);
+        assert!(matches!(result, Err(StoreError::Json(_))));
+        assert_eq!(store.open_findings(id).unwrap(), Vec::new());
+
+        let (_, findings) = store
+            .record_review(held(id), ReviewKind::Code, &commit, job, &bodies, reviewed)
+            .unwrap();
+
+        // The claim is lost: neither call writes anything.
+        clock.advance(LEASE);
+        let review =
+            store.record_review(held(id), ReviewKind::Code, &commit, job, &bodies, reviewed);
+        assert!(matches!(review, Err(StoreError::ClaimLost { .. })));
+        let verify = store.record_verify(held(id), &findings, "verify.done", &json!({}));
+        assert!(matches!(verify, Err(StoreError::ClaimLost { .. })));
+        assert_eq!(store.open_findings(id).unwrap().len(), 1);
+        assert_eq!(store.events(id).unwrap().len(), 1);
     }
 }

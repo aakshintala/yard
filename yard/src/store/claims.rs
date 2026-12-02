@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use super::{Store, StoreError, TicketState};
@@ -17,7 +17,46 @@ pub struct Claim {
     pub expires_at: Timestamp,
 }
 
+/// The claim a conductor writes under: the ticket, who holds it, and the
+/// lease each write renews it for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Held<'a> {
+    pub ticket: TicketId,
+    pub holder: &'a str,
+    pub lease: Duration,
+}
+
+fn renew(conn: &Connection, held: Held<'_>, now: Timestamp) -> rusqlite::Result<bool> {
+    let changed = conn.execute(
+        "UPDATE claims SET expires_at = ?4
+         WHERE ticket_id = ?1 AND holder = ?2 AND expires_at > ?3",
+        params![held.ticket.0, held.holder, now.0, now.plus(held.lease).0],
+    )?;
+    Ok(changed == 1)
+}
+
 impl Store {
+    /// Run `write` under the claim, as one transaction: renew `held`, then
+    /// write. When the holder has no live claim the transaction fails with
+    /// [`StoreError::ClaimLost`] before `write` runs, and nothing is written.
+    /// `write` must not open a transaction of its own.
+    pub(super) fn while_held<T>(
+        &self,
+        held: Held<'_>,
+        write: impl FnOnce() -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let tx = self.transaction()?;
+        if !renew(&tx, held, self.now())? {
+            return Err(StoreError::ClaimLost {
+                ticket: held.ticket,
+                holder: held.holder.to_string(),
+            });
+        }
+        let written = write()?;
+        tx.commit()?;
+        Ok(written)
+    }
+
     /// Claim a ticket for `lease`. Atomic: of two callers, one gets the claim
     /// and the other gets [`StoreError::AlreadyClaimed`]. It fails while any
     /// live claim exists, the caller's own included; a claim whose lease has
@@ -80,13 +119,12 @@ impl Store {
         holder: &str,
         lease: Duration,
     ) -> Result<bool, StoreError> {
-        let now = self.now();
-        let changed = self.conn.execute(
-            "UPDATE claims SET expires_at = ?4
-             WHERE ticket_id = ?1 AND holder = ?2 AND expires_at > ?3",
-            params![ticket.0, holder, now.0, now.plus(lease).0],
-        )?;
-        Ok(changed == 1)
+        let held = Held {
+            ticket,
+            holder,
+            lease,
+        };
+        Ok(renew(&self.conn, held, self.now())?)
     }
 
     /// Give up `holder`'s claim. Does nothing when `holder` has none.

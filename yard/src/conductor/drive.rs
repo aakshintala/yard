@@ -9,9 +9,11 @@ use super::step::{Outcome, ParkReason, ParkReport, Step};
 use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Worktree};
 use crate::ports::github::{GitHub, OpenPr, PrRead, ReviewStatus};
-use crate::ports::job_runner::{JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState};
-use crate::store::{ReviewKind, Store, StoreError, Ticket};
-use crate::types::{JobId, RunId, TicketId};
+use crate::ports::job_runner::{
+    JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
+};
+use crate::store::{Held, ReviewKind, Store, StoreError, Ticket};
+use crate::types::{FindingId, JobId, RunId, TicketId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -139,9 +141,20 @@ impl Conductor<'_> {
         rows.into_iter().map(read).collect()
     }
 
+    fn held(&self, ticket: TicketId) -> Held<'_> {
+        Held {
+            ticket,
+            holder: &self.config.holder,
+            lease: self.config.lease,
+        }
+    }
+
+    /// Append under the claim. When the claim is lost (a step outlasted its
+    /// lease and another lane took the ticket) this fails with
+    /// [`StoreError::ClaimLost`], nothing is appended and the pass ends.
     fn append(&self, ticket: TicketId, event: &Event) -> Result<(), ConductorError> {
         let (name, payload) = event.to_row().map_err(StoreError::Json)?;
-        self.store.append_event(ticket, &name, &payload)?;
+        self.store.append_held(self.held(ticket), &name, &payload)?;
         Ok(())
     }
 
@@ -234,19 +247,22 @@ impl Conductor<'_> {
                 let JobOutput::Review { findings } = result.output else {
                     return Err(unusable(step, JobKind::Review, result));
                 };
-                let (review, findings) = self.store.record_review(
-                    ticket.id,
-                    ReviewKind::Code,
-                    &commit,
-                    job,
-                    &findings,
-                )?;
-                Event::Reviewed {
-                    job,
-                    review,
-                    commit,
-                    findings,
-                }
+                // The findings and `review.done` go in together, so the record
+                // never shows a review without the findings that block it.
+                let event = |review, findings: &[FindingId]| {
+                    let (commit, findings) = (commit.clone(), findings.to_vec());
+                    Event::Reviewed {
+                        job,
+                        review,
+                        commit,
+                        findings,
+                    }
+                    .to_row()
+                };
+                let held = self.held(ticket.id);
+                self.store
+                    .record_review(held, ReviewKind::Code, &commit, job, &findings, event)?;
+                return Ok(());
             }
             Step::Fix => {
                 let worktree = need(&facts.worktree, "a worktree")?;
@@ -265,13 +281,13 @@ impl Conductor<'_> {
                 let JobOutput::Verify { open } = result.output else {
                     return Err(unusable(step, JobKind::Verify, result));
                 };
-                for finding in findings
-                    .iter()
-                    .filter(|finding| !open.contains(&finding.id))
-                {
-                    self.store.close_finding(finding.id)?;
-                }
-                Event::Verified { job, commit, open }
+                let ids = findings.iter().map(|finding| finding.id);
+                let closed: Vec<FindingId> = ids.filter(|id| !open.contains(id)).collect();
+                let event = Event::Verified { job, commit, open };
+                let (name, payload) = event.to_row().map_err(StoreError::Json)?;
+                self.store
+                    .record_verify(self.held(ticket.id), &closed, &name, &payload)?;
+                return Ok(());
             }
             Step::Merge => {
                 let pr = *need(&facts.pr, "a pull request")?;
@@ -282,20 +298,49 @@ impl Conductor<'_> {
                 Event::Merged { pr, commit }
             }
             Step::AfterMerge => {
-                let unblocked = self.store.close_ticket(ticket.id)?;
-                self.append(ticket.id, &Event::AfterMerge { unblocked })?;
-                self.store.release_claim(ticket.id, &self.config.holder)?;
+                // Closing, the event and the release are one transaction: a
+                // closed ticket with no `after_merge.done` could never be
+                // claimed again to finish.
+                let event = |unblocked: &[TicketId]| {
+                    let unblocked = unblocked.to_vec();
+                    Event::AfterMerge { unblocked }.to_row()
+                };
+                self.store.finish_ticket(self.held(ticket.id), event)?;
                 return Ok(());
             }
         };
         Ok(self.append(ticket.id, &event)?)
     }
 
-    /// Start a job, wait for it and record it. A job that fails parks the step.
+    /// Run the step's job and record it. A job that fails parks the step.
+    ///
+    /// The job's row and key are recorded before the runner is asked to start
+    /// it, and the handle after. An earlier pass that died partway left an
+    /// unfinished job of this kind: this pass waits on that job instead of
+    /// starting a second one in the same worktree, asking the runner for it by
+    /// key when the handle was never recorded.
     fn job(&self, step: Step, run: RunId, spec: &JobSpec) -> Result<(JobId, JobResult), Halt> {
         let kind = spec.kind;
-        let handle = self.jobs.start(spec)?;
-        let job = self.store.start_job(run, kind, &handle.0)?;
+        let (job, left_behind) = match self.store.unfinished_job(spec.ticket, kind)? {
+            Some(job) => (job, true),
+            None => (self.store.new_job(run, spec.ticket, kind)?, false),
+        };
+        let handle = match job.handle {
+            Some(handle) => JobHandle(handle),
+            None => {
+                let started = match left_behind {
+                    true => self.jobs.find(&job.key)?,
+                    false => None,
+                };
+                let handle = match started {
+                    Some(handle) => handle,
+                    None => self.jobs.start(&job.key, spec)?,
+                };
+                self.store.set_job_handle(job.id, &handle.0)?;
+                handle
+            }
+        };
+        let job = job.id;
         let state = self.jobs.wait(&handle)?;
         let result = self.jobs.result(&handle)?;
         self.store

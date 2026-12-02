@@ -5,7 +5,7 @@ use super::event::Event;
 use super::rounds::Rounds;
 use super::step::{ParkReason, ParkReport, Step, Wait};
 use crate::ports::git::Worktree;
-use crate::ports::github::{CheckState, PrRead, PrState};
+use crate::ports::github::{CheckState, PrRead, PrSnapshot, PrState};
 use crate::store::TicketKind;
 use crate::types::{CommitSha, FindingId, PrNumber};
 
@@ -113,6 +113,12 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 "the pull request was closed without merging".to_string(),
             ),
             Step::WaitCi => judge_ci(pr),
+            // Review may run on a read that says "wait" once CI passed on the
+            // head. Merge may not: it acts on the PR, so it needs to see it.
+            Step::Merge => match trusted(Step::Merge, pr) {
+                Ok(_) => Position::Run(Step::Merge),
+                Err(wait) => wait,
+            },
             Step::Fix => {
                 rounds = Rounds::starting(facts.fixes + 1, facts.acknowledged);
                 if rounds.stop {
@@ -165,15 +171,25 @@ fn next_step(kind: TicketKind, facts: &Facts) -> Step {
     }
 }
 
+/// The PR as read, or the wait at `step` when the read is absent or says
+/// "wait".
+fn trusted(step: Step, pr: Option<&PrRead>) -> Result<&PrSnapshot, Position> {
+    let on = match pr {
+        Some(PrRead::Ready(snapshot)) => return Ok(snapshot),
+        Some(PrRead::Wait(reason)) => Wait::Pr(reason.clone()),
+        None => Wait::PrNotRead,
+    };
+    Err(Position::Wait { step, on })
+}
+
 fn judge_ci(pr: Option<&PrRead>) -> Position {
     let wait = |on| Position::Wait {
         step: Step::WaitCi,
         on,
     };
-    let checks = match pr {
-        None => return wait(Wait::PrNotRead),
-        Some(PrRead::Wait(reason)) => return wait(Wait::Pr(reason.clone())),
-        Some(PrRead::Ready(snapshot)) => &snapshot.checks,
+    let checks = match trusted(Step::WaitCi, pr) {
+        Ok(snapshot) => &snapshot.checks,
+        Err(wait) => return wait,
     };
     let named = |state| -> Vec<&str> {
         let in_state = checks.iter().filter(|check| check.state == state);
@@ -207,7 +223,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::ports::github::{Check, PrSnapshot, PrWait};
+    use crate::ports::github::{Check, PrWait};
     use crate::types::{JobId, ReviewId, TicketId};
 
     fn sha(text: &str) -> CommitSha {
@@ -373,7 +389,34 @@ mod tests {
             commit: sha("c2"),
             open: Vec::new(),
         });
-        assert_eq!(at(&events, None), Position::Run(Step::Merge));
+        let green = pr_read("c2", PrState::Open, &[CheckState::Passed]);
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
+    }
+
+    #[test]
+    fn merge_waits_on_a_pr_read_that_is_absent_or_says_wait() {
+        let events = up_to_review(&[]);
+        let stale = PrWait::StaleHead {
+            seen: sha("c0"),
+            pushed: sha("c1"),
+        };
+        let cases = [
+            (None, Wait::PrNotRead),
+            (Some(PrRead::Wait(stale.clone())), Wait::Pr(stale)),
+            (
+                Some(PrRead::Wait(PrWait::NoChecks)),
+                Wait::Pr(PrWait::NoChecks),
+            ),
+        ];
+        for (pr, on) in cases {
+            let step = Step::Merge;
+            assert_eq!(at(&events, pr.as_ref()), Position::Wait { step, on });
+        }
+
+        // The same reads do not hold a review back once CI passed on the head.
+        let mut events = events;
+        events.pop();
+        assert_eq!(at(&events, None), Position::Run(Step::Review));
     }
 
     #[test]
