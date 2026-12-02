@@ -87,7 +87,10 @@ impl Server {
                         "yardd runs passes on {host}; run on another host with --direct"
                     )));
                 }
-                if as_holder.as_ref().is_some_and(|as_holder| *as_holder != holder(host)) {
+                if as_holder
+                    .as_ref()
+                    .is_some_and(|as_holder| *as_holder != holder(host))
+                {
                     return Err(CliError::Service(format!(
                         "yardd runs passes as {}; use another holder with --direct",
                         holder(host)

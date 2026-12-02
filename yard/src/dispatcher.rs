@@ -164,7 +164,10 @@ impl Dispatcher {
                 continue;
             }
             let events = self.store.events(id)?;
-            if events.last().is_some_and(|last| STOPS.contains(&last.name.as_str())) {
+            if events
+                .last()
+                .is_some_and(|last| STOPS.contains(&last.name.as_str()))
+            {
                 continue;
             }
             if new
@@ -214,7 +217,8 @@ impl Dispatcher {
             "median_tokens": median.tokens,
             "median_wall_ms": median.wall_ms,
         });
-        self.store.append_event(ticket.id, SPEND_STOPPED, &payload)?;
+        self.store
+            .append_event(ticket.id, SPEND_STOPPED, &payload)?;
         Ok(true)
     }
 
@@ -276,7 +280,11 @@ impl Dispatcher {
             .filter_map(|entry| {
                 let path = entry.ok()?.path();
                 let name = path.file_name()?.to_str()?;
-                let at = name.strip_prefix("yard-")?.strip_suffix(".db")?.parse().ok()?;
+                let at = name
+                    .strip_prefix("yard-")?
+                    .strip_suffix(".db")?
+                    .parse()
+                    .ok()?;
                 Some((at, path))
             })
             .collect();

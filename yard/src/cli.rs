@@ -313,7 +313,11 @@ pub struct LivePorts {
 /// Wire the live adapters from the config for a ticket in `repo`, with
 /// `yard` as the binary the job runner starts supervisors with. GitHub calls
 /// are logged through a connection of their own.
-pub fn live_ports(config: &Config, yard: &Path, repo: Option<&str>) -> Result<LivePorts, StoreError> {
+pub fn live_ports(
+    config: &Config,
+    yard: &Path,
+    repo: Option<&str>,
+) -> Result<LivePorts, StoreError> {
     // The base branch and check are the ticket's repo's; with no ticket, or
     // one in a repo the config does not name, nothing runs that reads them.
     let repo = repo.and_then(|repo| config.repos.get(repo).cloned());
