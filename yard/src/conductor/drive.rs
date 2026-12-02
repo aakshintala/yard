@@ -8,7 +8,7 @@ use super::position::{Facts, Position, next_step, place};
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Worktree};
-use crate::ports::github::{GitHub, IssueClose, OpenPr, PrRead, ReviewStatus};
+use crate::ports::github::{GitHub, IssueClose, OpenPr, PrRead, Rerun, ReviewStatus};
 use crate::ports::job_runner::{
     JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
 };
@@ -60,9 +60,11 @@ pub enum ConductorError {
     Missing(&'static str),
 }
 
-/// Why a step did not finish: a park is an outcome, an error is not.
+/// Why a step did not finish: a park or a wait is an outcome, an error is not.
 enum Halt {
     Park(ParkReport),
+    /// Nothing was done; wait at wait-CI on this.
+    Wait(Wait),
     Error(ConductorError),
 }
 
@@ -131,6 +133,10 @@ impl Conductor<'_> {
                     },
                     Ok(()) => continue,
                     Err(Halt::Park(report)) => Outcome::Park(report),
+                    Err(Halt::Wait(on)) => Outcome::Wait {
+                        step: Step::WaitCi,
+                        on,
+                    },
                     // A wait is not an error: the ticket is fine and the pass
                     // is tried again after the time GitHub gave.
                     Err(Halt::Error(ConductorError::Port(PortError::RateLimited {
@@ -298,8 +304,22 @@ impl Conductor<'_> {
             Step::RerunCi => {
                 let commit = need(&facts.pushed, "a pushed commit")?.clone();
                 let github = self.github.for_ticket(ticket.id);
-                let tests = github.rerun_failed(&ticket.repo, &commit)?;
-                Event::RerunRequested { commit, tests }
+                match github.rerun_failed(&ticket.repo, &commit)? {
+                    Rerun::Requested { runs, tests } => Event::RerunRequested {
+                        commit,
+                        tests,
+                        runs,
+                    },
+                    Rerun::NotYet => return Err(Halt::Wait(Wait::FailedRunNotDone)),
+                    Rerun::Refused(reason) => {
+                        return Err(Halt::Park(ParkReport {
+                            step: Step::WaitCi,
+                            reason: ParkReason::CiFailed,
+                            seen: format!("failed checks cannot be rerun: {reason}"),
+                            logs: Vec::new(),
+                        }));
+                    }
+                }
             }
             Step::Review => {
                 let worktree = need(&facts.worktree, "a worktree")?;

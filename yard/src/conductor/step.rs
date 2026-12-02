@@ -51,8 +51,12 @@ pub enum Wait {
     /// GitHub rate limited a call and asked for a wait longer than the adapter
     /// sleeps. Run the pass again after this long.
     RateLimited(std::time::Duration),
-    /// CI was asked to rerun the failed jobs; read the PR again later.
+    /// CI was asked to rerun the failed jobs, and the PR still shows the
+    /// attempt before; read the PR again later.
     Rerun,
+    /// A failed Actions run has jobs still running, so it cannot be rerun
+    /// yet; nothing was asked.
+    FailedRunNotDone,
 }
 
 /// Why the conductor left the common path.

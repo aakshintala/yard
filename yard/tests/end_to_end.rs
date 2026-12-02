@@ -14,7 +14,7 @@ use yard::ports::git::fake::FakeGit;
 use yard::ports::git::{Git, MergeMain, Worktree};
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::github::{
-    CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, PrWait, ReviewStatus,
+    CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, PrWait, Rerun, ReviewStatus,
 };
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
@@ -760,7 +760,7 @@ impl GitHub for Limited<'_> {
         self.inner.close_issue(repo, issue, how)
     }
 
-    fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Vec<String>, PortError> {
+    fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
         self.inner.rerun_failed(repo, commit)
     }
 
@@ -1141,7 +1141,8 @@ fn a_failed_check_is_rerun_once_and_a_second_failure_parks_with_its_name() {
     };
     assert_eq!(world.run(ticket).outcome, pending);
 
-    let snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Failed);
+    // The rerun's own attempt fails.
+    let snapshot = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
     for _ in 0..2 {
         let Outcome::Park(report) = world.run(ticket).outcome else {
@@ -1159,6 +1160,39 @@ fn a_failed_check_is_rerun_once_and_a_second_failure_parks_with_its_name() {
             .filter(|name| *name == "wait_ci.rerun")
             .count(),
         1
+    );
+}
+
+#[test]
+fn a_rerun_not_yet_possible_waits_and_one_refused_parks_and_neither_is_recorded() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Failed);
+    world.github.answer_next_rerun(Rerun::NotYet);
+    assert_eq!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::WaitCi,
+            on: Wait::FailedRunNotDone,
+        }
+    );
+
+    world.github.answer_next_rerun(Rerun::Refused(
+        "GitHub refused to rerun CI run 1".to_string(),
+    ));
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::CiFailed);
+    assert_eq!(
+        report.seen,
+        "failed checks cannot be rerun: GitHub refused to rerun CI run 1"
+    );
+    assert!(
+        !world
+            .record(ticket)
+            .iter()
+            .any(|name| name == "wait_ci.rerun")
     );
 }
 

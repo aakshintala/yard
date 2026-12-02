@@ -1,6 +1,9 @@
 use std::cell::{Cell, RefCell};
 
-use super::{Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, ReviewStatus};
+use super::{
+    Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, Rerun, ReviewStatus,
+    RunAttempt,
+};
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber};
 
@@ -19,6 +22,7 @@ pub struct FakeGitHub {
     fail_close: Cell<bool>,
     failed_tests: RefCell<Vec<(CommitSha, Vec<String>)>>,
     reruns: RefCell<Vec<CommitSha>>,
+    next_rerun: RefCell<Option<Rerun>>,
     base_green: Cell<bool>,
     opens_with: Cell<CheckState>,
 }
@@ -41,21 +45,34 @@ impl FakeGitHub {
             fail_close: Cell::new(false),
             failed_tests: RefCell::new(Vec::new()),
             reruns: RefCell::new(Vec::new()),
+            next_rerun: RefCell::new(None),
             base_green: Cell::new(true),
             opens_with: Cell::new(CheckState::Passed),
         }
     }
 
-    /// An open PR at `head` whose one check, `ci`, is in `state`.
+    /// An open PR at `head` whose one check, `ci`, is in `state`, on the
+    /// first attempt of Actions run 1.
     pub fn snapshot(head: &CommitSha, state: CheckState) -> PrSnapshot {
+        FakeGitHub::snapshot_at(head, state, 1)
+    }
+
+    /// [`FakeGitHub::snapshot`] with `ci` on `attempt` of run 1.
+    pub fn snapshot_at(head: &CommitSha, state: CheckState, attempt: u32) -> PrSnapshot {
         PrSnapshot {
             head: head.clone(),
             state: PrState::Open,
             checks: vec![Check {
                 name: "ci".to_string(),
                 state,
+                run: Some(RunAttempt { run: 1, attempt }),
             }],
         }
+    }
+
+    /// Make the next `rerun_failed` answer `answer` and do nothing else.
+    pub fn answer_next_rerun(&self, answer: Rerun) {
+        self.next_rerun.replace(Some(answer));
     }
 
     /// Replace what GitHub shows for `pr`.
@@ -225,23 +242,38 @@ impl GitHub for FakeGitHub {
     }
 
     /// Reruns once per commit: the failed checks on PRs at `commit` go back
-    /// to pending.
-    fn rerun_failed(&self, _repo: &str, commit: &CommitSha) -> Result<Vec<String>, PortError> {
-        if !self.reruns.borrow().contains(commit) {
-            self.reruns.borrow_mut().push(commit.clone());
-            for pr in self.prs.borrow_mut().iter_mut() {
-                let failed = pr
-                    .checks
-                    .iter_mut()
-                    .filter(|c| c.state == CheckState::Failed);
-                if pr.head == *commit {
-                    failed.for_each(|check| check.state = CheckState::Pending);
+    /// to pending on their run's next attempt. Every call reports the runs
+    /// rerun on `commit`.
+    fn rerun_failed(&self, _repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
+        if let Some(answer) = self.next_rerun.take() {
+            return Ok(answer);
+        }
+        let mut runs = Vec::new();
+        let first = !self.reruns.borrow().contains(commit);
+        for pr in self.prs.borrow_mut().iter_mut() {
+            if pr.head != *commit {
+                continue;
+            }
+            for check in pr.checks.iter_mut() {
+                let Some(run) = check.run.as_mut() else {
+                    continue;
+                };
+                if first && check.state == CheckState::Failed {
+                    check.state = CheckState::Pending;
+                    run.attempt += 1;
+                }
+                if run.attempt > 1 && !runs.contains(run) {
+                    runs.push(*run);
                 }
             }
         }
+        if first {
+            self.reruns.borrow_mut().push(commit.clone());
+        }
         let tests = self.failed_tests.borrow();
         let found = tests.iter().find(|(on, _)| on == commit);
-        Ok(found.map(|(_, tests)| tests.clone()).unwrap_or_default())
+        let tests = found.map(|(_, tests)| tests.clone()).unwrap_or_default();
+        Ok(Rerun::Requested { runs, tests })
     }
 
     fn base_ci_green(&self, _repo: &str) -> Result<bool, PortError> {

@@ -4,6 +4,8 @@
 pub mod fake;
 pub mod live;
 
+use serde::{Deserialize, Serialize};
+
 use super::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId};
 
@@ -25,10 +27,23 @@ pub enum CheckState {
     Failed,
 }
 
+/// A GitHub Actions workflow run and one attempt of it. A rerun of a run's
+/// failed jobs makes its next attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunAttempt {
+    pub run: i64,
+    pub attempt: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check {
     pub name: String,
     pub state: CheckState,
+    /// The Actions run and attempt a failed check belongs to. `None` for a
+    /// check that is not an Actions job, such as a status or another App's
+    /// check run: it counts as attempt 1 and cannot be rerun. Adapters need
+    /// only fill it in for a failed check.
+    pub run: Option<RunAttempt>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +98,23 @@ impl PrRead {
             PrRead::Ready(snapshot)
         }
     }
+}
+
+/// What asking for a rerun came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rerun {
+    /// GitHub accepted a rerun of these runs, each to show `attempt`, now or
+    /// on an earlier call. `tests` are the failed tests the logs of their
+    /// first attempts' failed jobs name.
+    Requested {
+        runs: Vec<RunAttempt>,
+        tests: Vec<String>,
+    },
+    /// A failed run has not completed, so its failed jobs cannot be rerun
+    /// yet. Nothing was asked; ask again later.
+    NotYet,
+    /// The failed checks cannot be rerun, and why.
+    Refused(String),
 }
 
 /// The review status yard posts on a commit. The ruleset on `main` requires it
@@ -144,12 +176,13 @@ pub trait GitHub {
     fn close_issue(&self, repo: &str, issue: IssueNumber, how: IssueClose)
     -> Result<(), PortError>;
 
-    /// Rerun the failed jobs of every CI run on `commit`, once: a run that
-    /// has been rerun already is left alone, so a caller that crashed after
-    /// asking can ask again and nothing is rerun twice. Returns the names of
-    /// the tests the first attempt's failed jobs' logs say failed, as
-    /// [`failed_tests`] reads them; empty when no log names one.
-    fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Vec<String>, PortError>;
+    /// Rerun the failed jobs of every failed CI run on `commit`, once: a run
+    /// that has been rerun already is left alone and reported as requested,
+    /// so a caller that crashed after asking can ask again and nothing is
+    /// rerun twice. Asks for nothing while a failed run has not completed.
+    /// The tests named are those [`failed_tests`] reads in the first
+    /// attempt's failed jobs' logs; empty when no log names one.
+    fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError>;
 
     /// Whether every check on the head of the base branch passed. False when
     /// any failed or is still running, or there are none.
@@ -227,7 +260,7 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.close_issue(repo, issue, how))
     }
 
-    fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Vec<String>, PortError> {
+    fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
         self.scoped(|github| github.rerun_failed(repo, commit))
     }
 
@@ -272,6 +305,7 @@ mod tests {
         Check {
             name: "ci".to_string(),
             state,
+            run: None,
         }
     }
 
