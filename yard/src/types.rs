@@ -103,6 +103,35 @@ impl fmt::Display for CommitSha {
     }
 }
 
+/// A ticket's review tier: how much review its change gets. Ordered from the
+/// least to the most review, so the effective tier is the larger of two.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Tier {
+    Small,
+    #[default]
+    Normal,
+    Deep,
+}
+
+impl Tier {
+    /// Every tier, least review first.
+    pub const ALL: [Tier; 3] = [Tier::Small, Tier::Normal, Tier::Deep];
+}
+
+impl fmt::Display for Tier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let word = match self {
+            Tier::Small => "small",
+            Tier::Normal => "normal",
+            Tier::Deep => "deep",
+        };
+        f.write_str(word)
+    }
+}
+
 /// Milliseconds since the Unix epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]

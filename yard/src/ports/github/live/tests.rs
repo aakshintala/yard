@@ -1135,6 +1135,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_calls() {
             kind: TicketKind::Task,
             internal: false,
             blocked_by: Vec::new(),
+            tier: crate::types::Tier::Normal,
         })
         .unwrap()
         .id;
@@ -1149,6 +1150,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_calls() {
             host: "test-host".to_string(),
             lease: Duration::from_secs(600),
             passes: std::env::temp_dir().join(format!("yard-gh-passes-{}", std::process::id())),
+            deep_paths: Vec::new(),
         },
     };
 

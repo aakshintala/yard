@@ -7,7 +7,7 @@ use super::step::{ParkReason, ParkReport, Step, Wait};
 use crate::ports::git::Worktree;
 use crate::ports::github::{Check, CheckState, PrRead, PrSnapshot, PrState, RunAttempt};
 use crate::store::{ReviewKind, TicketKind};
-use crate::types::{CommitSha, FindingId, PrNumber};
+use crate::types::{CommitSha, FindingId, PrNumber, Tier};
 
 /// What the event record says, folded into one value.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -70,9 +70,18 @@ pub struct Facts {
     pub pr_closed: bool,
     pub branch_deleted: bool,
     pub finished: bool,
+    /// The tier the conductor raised the ticket to, when the diff first
+    /// touched a deep path. See [`Facts::tier`].
+    pub raised: Option<Tier>,
 }
 
 impl Facts {
+    /// The effective review tier: the set tier, or the conductor's raise when
+    /// that is higher. A raise never lowers the tier.
+    pub fn tier(&self, set: Tier) -> Tier {
+        self.raised.map_or(set, |raised| raised.max(set))
+    }
+
     pub fn fold(events: &[Event]) -> Facts {
         let mut facts = Facts::default();
         for event in events {
@@ -83,6 +92,7 @@ impl Facts {
                     facts.questions = questions.clone();
                 }
                 Event::QuestionsAnswered { .. } => facts.questions_answered = true,
+                Event::TierRaised { to, .. } => facts.raised = Some(*to),
                 Event::Diagnosed { report, .. } => facts.diagnosis = Some(report.clone()),
                 Event::Built { commit, .. } => facts.head = Some(commit.clone()),
                 Event::Checked { commit, .. } => facts.checked = Some(commit.clone()),
@@ -986,6 +996,19 @@ mod tests {
 
     /// Surveyor settles a held finding while a verify sent it is running;
     /// that verify's answer, recorded after, names it open and held.
+    #[test]
+    fn a_raise_is_the_higher_tier_and_never_lowers_the_set_one() {
+        let raised = Facts::fold(&[Event::TierRaised {
+            to: Tier::Deep,
+            paths: vec!["yard/src/store/mod.rs".to_string()],
+        }]);
+        assert_eq!(raised.tier(Tier::Small), Tier::Deep);
+        assert_eq!(raised.tier(Tier::Deep), Tier::Deep);
+        let unraised = Facts::fold(&[]);
+        assert_eq!(unraised.tier(Tier::Small), Tier::Small);
+        assert_eq!(unraised.tier(Tier::Normal), Tier::Normal);
+    }
+
     #[test]
     fn a_settlement_is_final_whatever_a_verify_says_after_it() {
         let mut events = up_to_review(&[1, 2]);
