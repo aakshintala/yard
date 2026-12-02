@@ -39,7 +39,7 @@ const RETRIES: u32 = 3;
 /// ticket, and a sleep that outlasts it lets another lane take the ticket.
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// The wait GitHub asks for when a secondary rate limit gives no time.
-const DEFAULT_WAIT: Duration = Duration::from_secs(60);
+const DEFAULT_WAIT: Duration = Duration::from_secs(20);
 /// An installation token lasts an hour; it is renewed after this long.
 const TOKEN_LIFE: Duration = Duration::from_secs(50 * 60);
 
@@ -313,6 +313,9 @@ impl LiveGitHub {
     ) -> Result<Answer, PortError> {
         let url = format!("{}{path}", self.config.api.trim_end_matches('/'));
         let mut attempt = 0;
+        // All the retries of one call sleep no longer than this in total, so a
+        // call cannot outlast the conductor's claim.
+        let mut slept = Duration::ZERO;
         loop {
             let sent = self.send_once(bearer, method, &url, body);
             self.log_call(GithubCall {
@@ -325,8 +328,9 @@ impl LiveGitHub {
             });
             let (answer, wait) = sent.result?;
             match wait {
-                Some(wait) if attempt < RETRIES && wait <= LONGEST_WAIT => {
+                Some(wait) if attempt < RETRIES && slept + wait <= LONGEST_WAIT => {
                     (self.sleep)(wait);
+                    slept += wait;
                     attempt += 1;
                 }
                 Some(wait) => {

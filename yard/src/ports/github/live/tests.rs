@@ -398,7 +398,7 @@ fn a_rate_limited_answer_is_retried_after_the_wait_it_gives() {
         *h.slept.borrow(),
         [
             Duration::from_secs(7),
-            Duration::from_secs(60),
+            Duration::from_secs(20),
             Duration::from_secs(31),
         ]
     );
@@ -784,4 +784,21 @@ fn one_ticket_from_open_pr_to_merge_logs_seventeen_calls() {
         .count();
     assert_eq!(for_ticket, 17, "{:?}", stub.lines());
     assert_eq!(calls.len(), for_ticket, "a call was logged for no ticket");
+}
+
+#[test]
+fn the_retries_of_one_call_never_sleep_longer_than_a_minute_in_total() {
+    let get = "GET /repos/example/widgets/pulls/7";
+    let mut script = vec![installation(), token(1)];
+    for _ in 0..2 {
+        script.push(
+            reply(get, 429, r#"{"message": "Too many requests"}"#).header("retry-after", "40"),
+        );
+    }
+    let stub = Stub::start(script);
+    let h = harness(&stub, "budget");
+
+    let limited = h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err();
+    assert!(limited.to_string().contains("rate limited"), "{limited}");
+    assert_eq!(*h.slept.borrow(), [Duration::from_secs(40)]);
 }
