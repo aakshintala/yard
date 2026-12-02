@@ -109,11 +109,13 @@ fn a_ticket_runs_from_claim_to_after_merge_with_each_step_in_the_record_once() {
 
     let record = [
         "claim.done",
+        "questions.done",
         "build.done",
         "check.done",
         "push.done",
         "open_pr.done",
         "wait_ci.done",
+        "review.done",
         "review.done",
         "merge.done",
         "after_merge.worktree_removed",
@@ -122,7 +124,13 @@ fn a_ticket_runs_from_claim_to_after_merge_with_each_step_in_the_record_once() {
     assert_eq!(world.record(ticket), record);
     assert_eq!(
         world.job_kinds(),
-        [JobKind::Build, JobKind::Check, JobKind::Review]
+        [
+            JobKind::Questions,
+            JobKind::Build,
+            JobKind::Check,
+            JobKind::Review,
+            JobKind::Behaviour
+        ]
     );
 
     // The PR was opened for the pushed commit and merged with the review
@@ -159,7 +167,7 @@ fn a_ticket_runs_from_claim_to_after_merge_with_each_step_in_the_record_once() {
     // A finished ticket stays finished: another pass does nothing.
     assert_eq!(world.run(ticket), done());
     assert_eq!(world.record(ticket), record);
-    assert_eq!(world.jobs.started().len(), 3);
+    assert_eq!(world.jobs.started().len(), 5);
 }
 
 #[test]
@@ -195,11 +203,13 @@ fn a_review_finding_is_fixed_and_verified_before_the_merge() {
         world.record(ticket),
         [
             "claim.done",
+            "questions.done",
             "build.done",
             "check.done",
             "push.done",
             "open_pr.done",
             "wait_ci.done",
+            "review.done",
             "review.done",
             "fix.done",
             "check.done",
@@ -247,6 +257,10 @@ fn a_pr_read_with_a_stale_head_or_no_checks_is_a_wait() {
         Event::Claimed {
             holder: "lane-a".to_string(),
             worktree,
+        },
+        Event::QuestionsAsked {
+            job,
+            questions: Vec::new(),
         },
         Event::Built {
             job,
@@ -304,6 +318,7 @@ fn a_pr_read_with_a_stale_head_or_no_checks_is_a_wait() {
         [
             "wait_ci.done",
             "review.done",
+            "review.done",
             "merge.done",
             "after_merge.worktree_removed",
             "after_merge.done"
@@ -335,21 +350,27 @@ fn a_failed_job_parks_with_a_report_and_the_next_pass_tries_the_step_again() {
     assert_eq!(report.step, Step::Check);
     assert_eq!(report.reason, ParkReason::JobFailed);
     assert_eq!(report.seen, "the check job failed");
-    assert_eq!(report.logs, ["logs/job-2.log"]);
+    assert_eq!(report.logs, ["logs/job-3.log"]);
 
     // The report is the last thing in the record.
     let last = world.store.events(ticket).unwrap().pop().unwrap();
     assert_eq!(last.name, "parked");
     assert_eq!(last.payload["step"], "check");
     assert_eq!(last.payload["reason"], "job_failed");
-    assert_eq!(last.payload["logs"][0], "logs/job-2.log");
+    assert_eq!(last.payload["logs"][0], "logs/job-3.log");
 
     // A park is a record, not a state: the next pass reruns the check.
     assert_eq!(world.run(ticket), done());
     let record = world.record(ticket);
     assert_eq!(
-        record[..4],
-        ["claim.done", "build.done", "parked", "check.done"]
+        record[..5],
+        [
+            "claim.done",
+            "questions.done",
+            "build.done",
+            "parked",
+            "check.done"
+        ]
     );
     assert_eq!(record.last().unwrap(), "after_merge.done");
 }
@@ -362,10 +383,15 @@ fn a_bug_is_diagnosed_first_and_the_build_is_told_where_the_report_is() {
     assert_eq!(world.run(ticket), done());
 
     assert_eq!(
-        world.record(ticket)[..3],
-        ["claim.done", "diagnose.done", "build.done"]
+        world.record(ticket)[..4],
+        [
+            "claim.done",
+            "questions.done",
+            "diagnose.done",
+            "build.done"
+        ]
     );
-    let started = world.jobs.started();
+    let started = &world.jobs.started()[1..];
     assert_eq!(started[0].kind, JobKind::Diagnose);
     assert_eq!(started[1].kind, JobKind::Build);
     assert!(
@@ -376,7 +402,7 @@ fn a_bug_is_diagnosed_first_and_the_build_is_told_where_the_report_is() {
     assert!(
         started[1]
             .brief
-            .ends_with("Diagnosis report: logs/job-1.log")
+            .ends_with("Diagnosis report: logs/job-2.log")
     );
 }
 
@@ -545,7 +571,7 @@ fn a_step_that_outlasts_its_lease_appends_nothing_once_another_lane_holds_the_ti
     let ticket = world.ticket(TicketKind::Task, &[]);
 
     assert!(claim_lost(outlasted(&world, ticket, JobKind::Build)));
-    assert_eq!(world.record(ticket), ["claim.done"]);
+    assert_eq!(world.record(ticket), ["claim.done", "questions.done"]);
 
     // The lane that holds the ticket now carries it to the end, and the
     // record shows one build: its own.
@@ -636,14 +662,21 @@ fn a_pass_that_dies_with_a_job_running_does_not_start_that_job_twice() {
             Some(JobHandle("job-1".to_string()))
         );
 
-        // The next pass waits on that build instead of starting another.
+        // The next pass waits on that job (the question pass) instead of
+        // starting another.
         assert_eq!(world.run(ticket), done());
         assert_eq!(
             world.job_kinds(),
-            [JobKind::Build, JobKind::Check, JobKind::Review]
+            [
+                JobKind::Questions,
+                JobKind::Build,
+                JobKind::Check,
+                JobKind::Review,
+                JobKind::Behaviour
+            ]
         );
         let jobs = world.store.jobs(ticket).unwrap();
-        assert_eq!(jobs.len(), 3);
+        assert_eq!(jobs.len(), 5);
         assert_eq!(jobs[0].handle.as_deref(), Some("job-1"));
         assert!(
             jobs.iter()
@@ -778,9 +811,9 @@ impl GitHub for Limited<'_> {
 #[test]
 fn a_rate_limited_call_ends_the_pass_as_a_wait_and_the_next_pass_goes_on() {
     for (on_open, step, record) in [
-        (true, Step::OpenPr, 4),
+        (true, Step::OpenPr, 5),
         // The PR opens; the read after it is limited.
-        (false, Step::WaitCi, 5),
+        (false, Step::WaitCi, 6),
     ] {
         let world = World::new();
         let ticket = world.ticket(TicketKind::Task, &[]);
@@ -1276,7 +1309,7 @@ fn a_local_failure_the_base_shares_while_base_ci_is_green_files_one_host_ticket_
         assert_eq!(host_tickets(), 1);
     }
     let first = world.record(TicketId(1));
-    assert_eq!(first[1..4], ["build.done", "host.filed", "check.done"]);
+    assert_eq!(first[2..5], ["build.done", "host.filed", "check.done"]);
     assert!(
         !world
             .record(TicketId(3))
