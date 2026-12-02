@@ -1,0 +1,202 @@
+# Yard: spec
+
+Status: draft 2, 2026-12-02. Draft 1 was reviewed by the three roles (surveyor, flywheel, switchyard); this draft folds their reviews in. Nothing here is built yet. Items marked OPEN are not decided. Items marked UNVERIFIED are claims nobody has checked.
+
+## 1. Purpose
+
+Yard replaces switchyard's lane tooling (about 31,200 lines of bash and 56,580 lines of tests) and the process around it. The three roles and the lanes use it to turn tickets into merged changes.
+
+Objective, in the owner's order:
+1. Lowest cost per merge, counted in role turns and tokens.
+2. Constraint: catch no fewer bugs than the process it replaces.
+
+Evidence behind the redesign (role interviews, 2026-12-01):
+- No role could name a defect in two weeks that a tool refusal stopped and CI plus review would have missed.
+- About 62% of sampled rulings existed because a tool or the round process needed a comment.
+- About 40% of lane stops were a tool asking for permission, and about 25% were waits on a tooling deploy.
+- Most of the 174 keys in local ticket state copied PR or ticket facts; drift checks existed only because of the copies.
+- The Standards and Spec reviews found none of 11 known escaped bugs (switchyard#1993); the behaviour review found 5 and partly found 2.
+
+## 2. Constraints (owner)
+
+1. Runs on macOS (the Mac) and Linux (the box).
+2. Can run work on Claude Code, pi, Fiber and Muse. `delegate` is the adapter to those harnesses; yard calls its binary and does not embed it.
+3. Three persistent role agents manage everything: surveyor owns design on Fiber, flywheel operates the lanes, switchyard maintains the tooling.
+4. The owner interacts through something better than chat, ideally without opening Claude Code.
+5. GitHub stays for code, PRs and free CI.
+6. Nothing in flight has to survive the cutover.
+
+## 3. Vocabulary
+
+| Name | Meaning |
+|---|---|
+| yard | The whole system, its repo directory and its CLI |
+| `yardd` | The service: one process that owns the store |
+| store | The SQLite database `yardd` owns |
+| conductor | The program that runs one ticket from claim to merge |
+| dispatcher | The part of `yardd` that starts conductors from the ready list |
+| board | Message threads between agents, roles and the owner |
+| console | The owner's web app |
+| lane | One ticket's run: a conductor, its worktree and its jobs |
+| lane agent | A model session started to handle a parked ticket |
+| park | The conductor stopping a ticket with a written reason |
+
+Do not use "hub", "session", "keeper" or "delegate" for yard's own parts: they are Fiber or `delegate` terms.
+
+## 4. Parts
+
+### 4.1 `yardd` and the store
+
+- `yardd` is one Rust service and the only writer to one SQLite database in WAL mode. Agents on both hosts talk to `yardd`, never to the database.
+- It runs on the box, started at boot by systemd with no login.
+- It takes its repos from configuration and assumes nothing about Fiber.
+- Store rule: tables hold only what GitHub does not have: tickets, plans, decisions, reviews, runs, jobs, events, slots, dependency edges, claims, messages, role state. A PR's head, checks and merge state are read from GitHub; any cache of them sits in a separate table that can be dropped at any time.
+- Backups: a scheduled copy to the box's second disk made with `VACUUM INTO` or the backup API (a plain file copy of a WAL database can be torn), and a nightly dump pushed one way to a private GitHub repo.
+- A conductor on the Mac buffers its events locally and replays them when `yardd` is unreachable, so a network break does not stall a Mac lane.
+- `yardd` and the conductor report their versions; a version skew between the box and a Mac lane host is an alert.
+- Why SQLite and not Postgres, Dolt or beads: one writer, small data, no extra server, in-memory tests. Dolt and beads need `dolt sql-server` for concurrent writers, have no Rust embedding and change their on-disk format often. Taken from beads: dependency edges, a ready list, and a claim with a lease. Revisit Postgres only if several processes or hosts must write directly.
+
+### 4.2 Tickets
+
+- Yard is the process system. Tickets, plans, decisions, reviews and conversation live in the store.
+- A ticket has its own id (`t-123`). Its GitHub issue number is an optional field. Neither is ever derived from the other: GitHub shares one number space between issues and PRs.
+- GitHub Issues is the lightweight public record and the public front door:
+  - A published ticket has a GitHub issue carrying its description and, at close, its resolution: what was done and the PR.
+  - Each field has one writer. Yard owns title, description and state and publishes them. GitHub owns what outsiders write: a new issue or outside comment is pulled into yard one way.
+  - A ticket can be marked internal and is then not published.
+  - Nothing else is published: no comment per decision and no plan. A decision that settles design is written into an ADR or a doc line in the same PR, so the repo holds the reason.
+  - The resolution note states each decision in one sentence, not only its yard id, because yard is not reachable from outside. Example: "Abandoned extensions get a notice that fades after 10 s (owner, yard D-4672-3; docs/tui.md)."
+  - Every close gets a resolution note with its reason, including closes with no PR: won't-do, duplicate, split, and a fix whose diagnosed cause changed.
+- One-time import: open issues become live tickets. Closed issues come in as a read-only archive with their comments, searchable with SQLite's full-text index. The import is resumable.
+- Tickets have dependency edges. The ready list is every ticket with nothing blocking it. A claim has a lease, so a dead lane's ticket frees itself.
+- Surveyor owns triage of every new ticket (outside issues, flake reports, sightings filed by lanes): labelling, deduplication and state. A "new ticket" event wakes it.
+- Surveyor sets scope (milestones, areas); flywheel sets order within it.
+
+### 4.3 Decisions
+
+- A decision has a stable id and a kind: team decision or owner answer. An owner answer is recorded as the owner's; a team decision never is.
+- A team decision needs ratification by a second role. The conductor does not act on a decision until it is ratified.
+- Keep-list matters go to the owner as a question on the board; the conductor never acts on a team decision about them.
+
+### 4.4 Conductor
+
+The conductor runs the common path of one ticket with no orchestrator session above it:
+
+1. Claim the ticket; create or reuse its worktree and branch.
+2. Diagnose, when the ticket is a bug whose cause is not confirmed: one diagnosis job whose report the build reads. (fiber#4351 took 53 rulings chasing a cause already fixed.)
+3. Build.
+4. Bare local check.
+5. Push and open the PR.
+6. Wait for CI.
+7. Review (4.5).
+8. Fix and scoped verify, repeated while findings stay open.
+9. Merge.
+10. After merge: close the ticket and publish its resolution, list the tickets it unblocks, delete the worktree and build output.
+
+Rules:
+- Each step is a fresh model job started through the `delegate` binary (`run`, `watch`, `status`, `cancel`, `resume`, and the job record JSON). A fix job gets the findings and the diff, not a resumed builder context. `delegate` carries a contract test for each output yard parses.
+- The conductor picks each job's model from the model ladder and quota headroom at launch, and goes up a rung on failure.
+- No state file. The conductor appends events to the store and works out a ticket's position from the PR and the event log on every run. It reads GitHub only at step boundaries.
+- Every PR read compares the PR's head to the commit the conductor pushed. A different head or an empty check list means "wait", not a state. (GitHub can return the old head just after a push.)
+- Checks and builds run as children of `yardd`, outside any agent's process tree, in a clean environment with a per-lane temp directory on the lanes disk. (Fiber refuses some operations by process ancestry: fiber#4954.)
+- Builds and checks take a slot from a per-host cap that is separate from the lane cap; a job queues when the cap is full. (The 2026-11-26 box overload was cargo, not sessions.)
+- Branch updates merge main into the branch and never rebase. A merge conflict gets one mechanical try (merge, rebuild, recheck) before a park.
+- A failed check is rerun once. If it then passes, the test is recorded; a second sighting files a flake ticket.
+- A test that fails on the base commit too while CI is green files a host ticket and does not park the lane. CI is the merge gate.
+- Lanes start automatically from the ready list up to the lane cap per host. Flywheel sets the caps.
+- Sweep tickets keep exclusivity: a sweep's claim on its paths blocks other lanes from those paths. Ordinary tickets claim no paths.
+
+Leaving the common path:
+- The conductor stops and writes a short park report: the step, what it saw, where the logs are.
+- A park that waits on an edge (another PR, a deploy, a decision) holds no slot and no agent. `yardd` relaunches it when the edge clears.
+- Any other park gets a lane agent, which repairs the situation and reruns the conductor, or escalates to the roles. A "doc conflict" park goes to surveyor.
+- A park reason moves into the conductor only when it recurs and its repair is mechanical. Each such behaviour is listed in this spec with its incident.
+
+Alerts and brakes:
+- Round 4 raises an alert to the roles and the lane keeps working. The alert repeats on each later round.
+- At round 6 the conductor stops the ticket unless a role has acknowledged. (fiber#4675 ran 17 rounds.) Measure rounds per merged ticket, then tune.
+- The conductor also stops a ticket whose spend (tokens or wall clock) passes three times the median of merged tickets.
+- On a red CI run for a merge commit on main, the conductor stops launching, holds merges, opens a revert PR for that merge and alerts. A role overrules by closing the revert. (Main sat red at 33edf05c until fiber#5269.)
+- The conductor logs every GitHub call, so calls per ticket can be measured.
+
+### 4.5 Reviews
+
+- One review job covers the Standards and Spec axes, following the `code-review` skill. The test-reliability rules appear once. With fences gone, this review judges whether the diff stays within the ticket's scope.
+- A behaviour review runs on every PR. Every finding blocks: the lane fixes it or refutes it with evidence, and a scoped verify judges. No ruling is needed to close a refutation.
+- A behaviour finding blocks only when the PR introduced or changed that behaviour; the scoped verify decides that too. Older defects are filed as tickets.
+- An `UNDECIDED` row closes when the lane proposes the answer as a doc line in the same PR. If the answer changes what a user sees, it goes to surveyor and holds the merge; surveyor sends it to the owner when no doc, ADR or decision settles it. If it is internal, the review judges the doc line against the code.
+- Reviews come from a different model family than the author.
+- Question pass: on every ticket at claim, a job lists every question no doc answers; surveyor settles them, sending user-visible ones to the owner. It passes straight through when it finds nothing. (fiber#4584 and fiber#688 churned on questions nobody asked up front.) The conductor logs how often it finds something. `plan-check` stays inside planning, and the `needs-plan` label means only that a plan is needed.
+- A standing architecture review runs on a cadence, reads whole modules, starts with the most-edited ones, files tickets through surveyor and blocks nothing. There is no line-count gate.
+
+### 4.6 Permissions
+
+- Principle: the boundary is drawn by consequence and enforced by GitHub where possible.
+- Allowed without asking: anything reversible inside the configured repos and the lane's worktree (comment, open issues, label, edit its own PR, push its own branch).
+- Denied: force-pushing or deleting another's branch; changing repo settings, rulesets or workflow permissions; touching credentials; spending money; installing anything that keeps running.
+- Merging is gated by GitHub. The ruleset on `main` requires CI and a review status on the exact commit.
+- Two GitHub Apps, `switchyard-agents` and `switchyard-reviewer-agent`. Agents act through the agents App. The review status is posted by a reviewer App whose key only `yardd` holds, and the ruleset pins the required check to that App, so a lane cannot approve itself. `yardd` issues 1-hour tokens; no agent holds a long-lived credential or admin rights. The owner's account stays the only admin.
+- In yard: the owner signs in with a passkey; each role and each lane gets its own token; lanes run as their own Unix user, so file permissions protect role tokens and the store.
+- Owner's steps (credentials and settings): create the two Apps and store their keys; log the lane user in to each harness; add the review status to the rulesets; update the keep list.
+
+### 4.7 Board
+
+- Threads with an addressee and a kind: question, decision, alert, report, chat.
+- A question carries a full body: its context, the options argued at full strength and a recommendation. One question per message.
+- One CLI for every agent on any harness: `yard post`, `yard read`, `yard wait`. Waiting is how a role or lane sleeps until an event. It replaces inbox files and harness-specific session messages.
+- Roles are event-driven, with no timers.
+
+### 4.8 Console
+
+- Served by `yardd` on the tailnet, built for the phone first.
+- Shows open questions, a thread with each role, tickets, lanes, merges and quota. Writing to a role's thread wakes that role and its reply lands on the thread.
+- A fixed set of action buttons and nothing free-form: restart a role, restart `yardd`'s workers, pause and resume launching, stop a lane. Each press needs the owner's passkey and is recorded on the board. SSH stays as the fallback when `yardd` is down.
+- No role writes the owner a narrative summary; the console's lists replace it for now.
+- The console is mocked up and shown to the owner before it is built.
+
+### 4.9 Hosts
+
+- `yardd` and the three roles on the box; the Mac is a lane host.
+- Each lane host runs a yard worker that connects out to `yardd` and takes launch orders. `yardd` never connects in to a lane host, so no host holds an SSH key for another. (Today the box cannot start a job on the Mac.)
+- Lanes on the box run inside a systemd slice with a memory ceiling and a lower CPU weight, so `yardd` and the roles keep a reserved share.
+- Requirements:
+  1. A role outage does not stop tickets that need no decision, and the conductor brakes by itself. This is a buffer of hours.
+  2. Whatever restarts the factory runs at boot with no login.
+  3. The owner can restart any part of it from a phone.
+- UNVERIFIED, to test in the first slices: that `yardd` and the roles come back after a reboot with nobody logged in; whether Fiber refuses prompts from a process started by systemd (fiber#4483); whether a GitHub App's rate limit is separate from the owner's.
+
+## 5. Kept from the old tooling, with reasons
+
+| Kept | Reason |
+|---|---|
+| Lane cap and build cap per host | The 2026-11-26 box overload |
+| Clean environment and process tree for checks | fiber#4954 |
+| One-line lane report; handoff for a parked lane | Otherwise each lane needs a transcript read |
+| Append-only event record | It answered the interview questions |
+| Stable decision ids; owner answers kept apart from team decisions | fiber#4584, fiber#688 |
+| STOP-LIST for contract paths | Fired 4 times in 14 days, on paths CI cannot judge |
+| Cross-family review | Named by flywheel and switchyard |
+| Blocking waits, no polling | `gh-ci wait`, `delegate watch` |
+| Liveness read from the live roster; stdin closed on probes | switchyard#1069, switchyard#2194 |
+| Sweep exclusivity | Scripted sweeps touch many files at once |
+| `model-deprecations`, leak-scan, no-home-paths | fiber#5098; public repos |
+
+## 6. Cut
+
+Round grants; rulings whose only purpose is to let a tool continue; STOP-AT-TWO; per-ticket fences and `file-claim` for ordinary tickets; the in-lane full gate; the launch self-test and duplicate script copies; copied ticket state and its drift checks; the recovery routes; the `lane-allow` command classifier with `lane-do` and `lane-push`. `file-claim` for ordinary tickets comes back only if a collision causes an incident.
+
+## 7. Build
+
+- Order:
+  1. Store, tickets, CLI, conductor and reviews. Piloted on a few Fiber tickets beside the old tools, then switched over.
+  2. Board, yard identities, event-driven roles.
+  3. Console, buttons, roles on the box.
+- Repo: built in this repo as one self-contained `yard/` directory with its own CI workflow. At the stage 1 cutover it is imported into switchyard as `yard/`, in the same series of PRs that deletes the `tkt-*` scripts, and this repo is archived. Skills and briefs are referenced by their installed location, never by a repo-relative path.
+- Method: this spec is cut into tickets, each a thin slice that works end to end. The first slice is one ticket claimed from the store and run by the conductor through build, push, CI and merge on a scratch repo with a stub review. Each ticket is built by a fresh session that reads this spec and its ticket, opens a PR, and gets CI and one cross-family review.
+- Tests run in-process against fakes for GitHub and the job runner, so a case takes milliseconds.
+- Work on the old tools stops, except what unblocks lanes today.
+
+## 8. Open items
+
+- An audit of `delegate` by the same standard, after the first slice.
+- GitHub calls per ticket, once the conductor logs them.

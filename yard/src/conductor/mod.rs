@@ -1,0 +1,17 @@
+//! The conductor: runs one ticket along the common path from claim to merge.
+//!
+//! There is no state file. Every pass reads the ticket's events and its PR and
+//! works out where the ticket is ([`position`]), runs that step, appends what
+//! happened and starts again.
+
+mod drive;
+mod event;
+mod position;
+mod rounds;
+mod step;
+
+pub use drive::{Conductor, ConductorError, Config, Report};
+pub use event::Event;
+pub use position::{Derived, Facts, Position, place, position};
+pub use rounds::{ALERT_AT, Rounds, STOP_AT};
+pub use step::{Outcome, ParkReason, ParkReport, Step, Wait};

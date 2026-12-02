@@ -1,0 +1,70 @@
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+
+use super::{Git, MergeMain, Worktree};
+use crate::ports::PortError;
+use crate::types::{CommitSha, TicketId};
+
+/// Git with no repository behind it. Commits are named `c1`, `c2`, and so on.
+pub struct FakeGit {
+    commits: Cell<u32>,
+    head: RefCell<Option<CommitSha>>,
+    pushed: RefCell<Vec<CommitSha>>,
+    merge_main: RefCell<MergeMain>,
+}
+
+impl FakeGit {
+    pub fn new() -> FakeGit {
+        FakeGit {
+            commits: Cell::new(0),
+            head: RefCell::new(None),
+            pushed: RefCell::new(Vec::new()),
+            merge_main: RefCell::new(MergeMain::UpToDate),
+        }
+    }
+
+    /// What `merge_main` returns from now on. The default is `UpToDate`.
+    pub fn set_merge_main(&self, result: MergeMain) {
+        *self.merge_main.borrow_mut() = result;
+    }
+
+    /// Every commit pushed so far, oldest first.
+    pub fn pushed(&self) -> Vec<CommitSha> {
+        self.pushed.borrow().clone()
+    }
+}
+
+impl Default for FakeGit {
+    fn default() -> FakeGit {
+        FakeGit::new()
+    }
+}
+
+impl Git for FakeGit {
+    fn worktree(&self, _repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
+        Ok(Worktree {
+            path: PathBuf::from(format!("worktrees/{ticket}")),
+            branch: format!("yard/{ticket}"),
+        })
+    }
+
+    fn commit(&self, _worktree: &Worktree, _message: &str) -> Result<CommitSha, PortError> {
+        self.commits.set(self.commits.get() + 1);
+        let head = CommitSha(format!("c{}", self.commits.get()));
+        *self.head.borrow_mut() = Some(head.clone());
+        Ok(head)
+    }
+
+    fn push(&self, _worktree: &Worktree) -> Result<CommitSha, PortError> {
+        let head = self.head.borrow().clone().ok_or(PortError::Failed {
+            port: "git",
+            message: "nothing to push: the branch has no commit".to_string(),
+        })?;
+        self.pushed.borrow_mut().push(head.clone());
+        Ok(head)
+    }
+
+    fn merge_main(&self, _worktree: &Worktree) -> Result<MergeMain, PortError> {
+        Ok(self.merge_main.borrow().clone())
+    }
+}

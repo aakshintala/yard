@@ -1,0 +1,234 @@
+//! Claims: who is working a ticket, and until when.
+
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+
+use super::{Store, StoreError, TicketState};
+use crate::types::{TicketId, Timestamp};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Claim {
+    pub ticket: TicketId,
+    pub holder: String,
+    pub claimed_at: Timestamp,
+    /// The claim is live while the clock is before this.
+    pub expires_at: Timestamp,
+}
+
+/// The claim a conductor writes under: the ticket, who holds it, and the
+/// lease each write renews it for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Held<'a> {
+    pub ticket: TicketId,
+    pub holder: &'a str,
+    pub lease: Duration,
+}
+
+fn renew(conn: &Connection, held: Held<'_>, now: Timestamp) -> rusqlite::Result<bool> {
+    let changed = conn.execute(
+        "UPDATE claims SET expires_at = ?4
+         WHERE ticket_id = ?1 AND holder = ?2 AND expires_at > ?3",
+        params![held.ticket.0, held.holder, now.0, now.plus(held.lease).0],
+    )?;
+    Ok(changed == 1)
+}
+
+impl Store {
+    /// Run `write` under the claim, as one transaction: renew `held`, then
+    /// write. When the holder has no live claim the transaction fails with
+    /// [`StoreError::ClaimLost`] before `write` runs, and nothing is written.
+    /// `write` must not open a transaction of its own.
+    pub(super) fn while_held<T>(
+        &self,
+        held: Held<'_>,
+        write: impl FnOnce() -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let tx = self.transaction()?;
+        if !renew(&tx, held, self.now())? {
+            return Err(StoreError::ClaimLost {
+                ticket: held.ticket,
+                holder: held.holder.to_string(),
+            });
+        }
+        let written = write()?;
+        tx.commit()?;
+        Ok(written)
+    }
+
+    /// Claim a ticket for `lease`. Atomic: of two callers, one gets the claim
+    /// and the other gets [`StoreError::AlreadyClaimed`]. It fails while any
+    /// live claim exists, the caller's own included; a claim whose lease has
+    /// run out is dead and is replaced. A closed or blocked ticket cannot be
+    /// claimed.
+    pub fn claim(
+        &self,
+        ticket: TicketId,
+        holder: &str,
+        lease: Duration,
+    ) -> Result<Claim, StoreError> {
+        let now = self.now();
+        let tx = self.transaction()?;
+        if self.ticket(ticket)?.state == TicketState::Closed {
+            return Err(StoreError::Closed(ticket));
+        }
+        let by = self.open_blockers(ticket)?;
+        if !by.is_empty() {
+            return Err(StoreError::Blocked { ticket, by });
+        }
+        let live = tx
+            .query_row(
+                "SELECT holder, expires_at FROM claims WHERE ticket_id = ?1 AND expires_at > ?2",
+                [ticket.0, now.0],
+                |row| Ok((row.get(0)?, Timestamp(row.get(1)?))),
+            )
+            .optional()?;
+        if let Some((holder, expires_at)) = live {
+            return Err(StoreError::AlreadyClaimed {
+                ticket,
+                holder,
+                expires_at,
+            });
+        }
+        let claim = Claim {
+            ticket,
+            holder: holder.to_string(),
+            claimed_at: now,
+            expires_at: now.plus(lease),
+        };
+        tx.execute(
+            "INSERT OR REPLACE INTO claims (ticket_id, holder, claimed_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                ticket.0,
+                claim.holder,
+                claim.claimed_at.0,
+                claim.expires_at.0
+            ],
+        )?;
+        tx.commit()?;
+        Ok(claim)
+    }
+
+    /// Extend `holder`'s live claim to `lease` from now. Returns false, and
+    /// changes nothing, when `holder` has no live claim on the ticket.
+    pub fn renew_claim(
+        &self,
+        ticket: TicketId,
+        holder: &str,
+        lease: Duration,
+    ) -> Result<bool, StoreError> {
+        let held = Held {
+            ticket,
+            holder,
+            lease,
+        };
+        Ok(renew(&self.conn, held, self.now())?)
+    }
+
+    /// Give up `holder`'s claim. Does nothing when `holder` has none.
+    pub fn release_claim(&self, ticket: TicketId, holder: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM claims WHERE ticket_id = ?1 AND holder = ?2",
+            params![ticket.0, holder],
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::testing::{store, ticket};
+
+    const LEASE: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn a_live_claim_blocks_every_other_claim() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+
+        let claim = store.claim(id, "lane-a", LEASE).unwrap();
+        assert_eq!(claim.expires_at, Timestamp(61_000));
+
+        for holder in ["lane-b", "lane-a"] {
+            match store.claim(id, holder, LEASE) {
+                Err(StoreError::AlreadyClaimed {
+                    holder, expires_at, ..
+                }) => {
+                    assert_eq!(holder, "lane-a");
+                    assert_eq!(expires_at, Timestamp(61_000));
+                }
+                other => panic!("expected AlreadyClaimed, got {other:?}"),
+            }
+        }
+        assert_eq!(store.ready_list().unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn an_expired_lease_frees_the_ticket() {
+        let (store, clock) = store();
+        let id = ticket(&store, "work", &[]).id;
+        store.claim(id, "lane-a", LEASE).unwrap();
+
+        clock.advance(LEASE);
+
+        assert_eq!(store.ready_list().unwrap().len(), 1);
+        assert!(!store.renew_claim(id, "lane-a", LEASE).unwrap());
+        let claim = store.claim(id, "lane-b", LEASE).unwrap();
+        assert_eq!(claim.holder, "lane-b");
+    }
+
+    #[test]
+    fn renewing_extends_only_the_holders_own_claim() {
+        let (store, clock) = store();
+        let id = ticket(&store, "work", &[]).id;
+        store.claim(id, "lane-a", LEASE).unwrap();
+
+        clock.advance(Duration::from_secs(59));
+        assert!(!store.renew_claim(id, "lane-b", LEASE).unwrap());
+        assert!(store.renew_claim(id, "lane-a", LEASE).unwrap());
+
+        clock.advance(Duration::from_secs(59));
+        assert!(matches!(
+            store.claim(id, "lane-b", LEASE),
+            Err(StoreError::AlreadyClaimed { .. })
+        ));
+    }
+
+    #[test]
+    fn releasing_frees_the_ticket_for_the_holder_only() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        store.claim(id, "lane-a", LEASE).unwrap();
+
+        store.release_claim(id, "lane-b").unwrap();
+        assert!(store.claim(id, "lane-b", LEASE).is_err());
+
+        store.release_claim(id, "lane-a").unwrap();
+        assert!(store.claim(id, "lane-b", LEASE).is_ok());
+    }
+
+    #[test]
+    fn a_closed_blocked_or_missing_ticket_cannot_be_claimed() {
+        let (store, _) = store();
+        let base = ticket(&store, "base", &[]).id;
+        let blocked = ticket(&store, "blocked", &[base]).id;
+
+        assert!(matches!(
+            store.claim(blocked, "lane-a", LEASE),
+            Err(StoreError::Blocked { by, .. }) if by == vec![base]
+        ));
+        store.close_ticket(base).unwrap();
+        assert!(matches!(
+            store.claim(base, "lane-a", LEASE),
+            Err(StoreError::Closed(_))
+        ));
+        assert!(matches!(
+            store.claim(TicketId(9), "lane-a", LEASE),
+            Err(StoreError::NoTicket(_))
+        ));
+        assert!(store.claim(blocked, "lane-a", LEASE).is_ok());
+    }
+}
