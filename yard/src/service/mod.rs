@@ -60,6 +60,9 @@ pub struct State {
     /// When a ticket whose last pass ended in a wait or an error may run again.
     #[serde(skip)]
     pub not_before: HashMap<TicketId, Timestamp>,
+    /// How many passes in a row over a ticket ended in an error.
+    #[serde(skip)]
+    pub errors: HashMap<TicketId, u32>,
 }
 
 impl Shared {

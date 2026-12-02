@@ -49,6 +49,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0007_github_calls.sql"),
     include_str!("migrations/0008_decisions.sql"),
     include_str!("migrations/0009_job_models.sql"),
+    include_str!("migrations/0010_role_decisions.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -82,6 +83,13 @@ pub enum StoreError {
         ticket: TicketId,
         finding: crate::types::FindingId,
     },
+    #[error("finding {finding} is not held for surveyor on ticket {ticket}")]
+    NotHeld {
+        ticket: TicketId,
+        finding: crate::types::FindingId,
+    },
+    #[error("{reason}")]
+    Refused { ticket: TicketId, reason: String },
 }
 
 fn list(tickets: &[TicketId]) -> String {

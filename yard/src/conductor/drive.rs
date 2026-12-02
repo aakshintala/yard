@@ -75,6 +75,8 @@ pub enum ConductorError {
 /// Why a step did not finish: a park or a wait is an outcome, an error is not.
 enum Halt {
     Park(ParkReport),
+    /// Park, with the park already recorded by the step.
+    Parked(ParkReport),
     /// Nothing was done; wait at wait-CI on this.
     Wait(Wait),
     Error(ConductorError),
@@ -201,6 +203,12 @@ impl Conductor<'_> {
                     },
                     Ok(()) => continue,
                     Err(Halt::Park(report)) => Outcome::Park(report),
+                    Err(Halt::Parked(report)) => {
+                        return Ok(Report {
+                            outcome: Outcome::Park(report),
+                            alerts,
+                        });
+                    }
                     Err(Halt::Wait(on)) => Outcome::Wait {
                         step: Step::WaitCi,
                         on,
@@ -320,7 +328,25 @@ impl Conductor<'_> {
                 let JobOutput::Questions { questions } = result.output else {
                     return Err(unusable(step, JobKind::Questions, result));
                 };
-                Event::QuestionsAsked { job, questions }
+                let asked = Event::QuestionsAsked { job, questions };
+                // Questions park the ticket. `questions.done` and the park go
+                // in together, so an answer cannot land between them and be
+                // parked over.
+                let mut events = self.events(ticket.id)?;
+                events.push(asked.clone());
+                match place(ticket.kind, &Facts::fold(&events), None).position {
+                    Position::Park(report) => {
+                        let rows = [
+                            asked.to_row().map_err(StoreError::Json)?,
+                            Event::Parked(report.clone())
+                                .to_row()
+                                .map_err(StoreError::Json)?,
+                        ];
+                        self.store.append_held_all(self.held(ticket.id), &rows)?;
+                        return Err(Halt::Parked(report));
+                    }
+                    _ => asked,
+                }
             }
             Step::Diagnose => {
                 let worktree = need(&facts.worktree, "a worktree")?;
@@ -745,6 +771,7 @@ impl Conductor<'_> {
             let who = match decision.kind {
                 DecisionKind::Owner => "owner",
                 DecisionKind::Team => "team",
+                DecisionKind::Role => "role",
             };
             let text = decision.text.trim_end_matches('.');
             let doc = decision

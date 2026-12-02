@@ -33,7 +33,7 @@ A step that finishes appends `<step>.done` to the ticket's record. The store kee
 |---|---|
 | `claim.done` | `holder`, `worktree` {`path`, `branch`} |
 | `questions.done` | `job`, `questions`: the question pass ran at claim; empty passes straight through, otherwise the ticket parks with `questions` |
-| `questions.answered` | `by`: surveyor settled the questions (its answers are decisions on the ticket); the lane goes on |
+| `questions.answered` | `by`: surveyor settled the questions (its answers are decisions on the ticket); the lane goes on. `yard answer` appends it with `unparked`, after recording the answer as a `role` decision, in one transaction |
 | `diagnose.done` | `job`, `report` (where the report is) |
 | `build.done` | `job`, `commit` |
 | `check.done` | `job`, `commit` |
@@ -48,7 +48,7 @@ A step that finishes appends `<step>.done` to the ticket's record. The store kee
 | `review.done` | `job`, `review`, `commit`, `findings` (ids; empty means approved), `kind` (`code` for Standards and Spec, `behaviour`; `code` when absent). The first review is done once both kinds are recorded |
 | `fix.done` | `job`, `commit` (the new head, or the head before when the fix changed no file), `round`, `report` (where the fix job's final text is; absent in older records) |
 | `verify.done` | `job`, `commit`, `open` (finding ids still open, including any the verify added), `surveyor` (of `open`, the `UNDECIDED` findings whose proposed doc line changes what a user sees; empty when absent) |
-| `findings.settled` | `findings`, `by`: surveyor settled findings held for it; written by `Store::settle_findings` with closing them |
+| `findings.settled` | `findings`, `by`: surveyor settled findings held for it; written by `Store::settle_findings` with closing them; `yard settle` also records the ruling as a `role` decision in that transaction |
 | `merge.done` | `pr`, `commit` (the merge commit) |
 | `close.requested` | `reason`, `by`: close with no merge (won't-do, duplicate, split, abandoned). Appended by anyone, or by `yard ticket close`, which also drops any live claim in the same transaction; the next step is after-merge |
 | `after_merge.noted` | `issue`: the resolution note is on the issue |
@@ -58,9 +58,9 @@ A step that finishes appends `<step>.done` to the ticket's record. The store kee
 | `parked` | `step`, `reason`, `seen`, `logs` |
 | `rounds.acknowledged` | `by` |
 | `spend.stopped` | `tokens`, `median_tokens`: the spend brake stopped the ticket, at launch or before one of its jobs starts; appended by `yardd`, not the conductor. The brake counts tokens only: wall time is not spend |
-| `unparked` | `by`: `yard unpark`; `yardd` launches a ticket whose last record is `parked` or `spend.stopped` only once this follows |
+| `unparked` | `by`: `yard unpark` or `yard answer`; `yardd` launches a ticket whose last record is `parked` or `spend.stopped` only once this follows |
 
-`job`, `review` and finding ids are row ids in the store. `reason` is one of `job_failed`, `merge_conflict`, `ci_failed`, `pr_closed`, `round_limit`, `questions`, `surveyor`. `review.done` is written in one transaction with the review and its findings, `verify.done` with the findings it closes, the tickets it files for pre-existing findings (`finding.filed`) and the findings it adds, and `after_merge.done` with closing the ticket and releasing its claim. The conductor skips any name it does not know, so another module may append its own events to a ticket.
+`job`, `review` and finding ids are row ids in the store. `reason` is one of `job_failed`, `merge_conflict`, `ci_failed`, `pr_closed`, `round_limit`, `questions`, `surveyor`, `pass_failed` (appended by `yardd` after three passes in a row end in an error; `seen` carries the last error). `review.done` is written in one transaction with the review and its findings, `verify.done` with the findings it closes, the tickets it files for pre-existing findings (`finding.filed`) and the findings it adds, and `after_merge.done` with closing the ticket and releasing its claim. The conductor skips any name it does not know, so another module may append its own events to a ticket.
 
 A failed check on the pushed commit is rerun once: the conductor calls `GitHub::rerun_failed` and, when GitHub accepted the rerun, appends `wait_ci.rerun`, and the pass ends as a wait. When a failed run has not completed, `rerun_failed` asks for nothing and the pass ends as a wait with nothing appended. A failed check that is not an Actions job, or a rerun GitHub refuses, parks with `ci_failed` and the reason, with no rerun recorded. Each check in a PR read carries the Actions run and attempt it belongs to; a check with none counts as attempt 1. After a rerun, a failure on an attempt below the one `wait_ci.rerun` asked for is the old attempt still showing, and the pass waits; a failure on that attempt or later parks with `ci_failed`. Failed means completed with any conclusion but success, neutral or skipped. `rerun_failed` is idempotent by run attempt, so a pass that died between asking and appending reruns nothing twice. When CI then passes, the pass appends a `flake.seen` per test `wait_ci.rerun` named, a flake ticket with `flake.filed` for each test some record shows seen before, and `wait_ci.done`, in one transaction. A failed local check whose every failed test also fails on the base (`JobOutput::Check`) while CI on the base branch is green files a host ticket with `host.filed` per test and appends `check.done` in one transaction, and does not park. `Store::file_once` files each test name once across every record, for flake and host tickets alike.
 
