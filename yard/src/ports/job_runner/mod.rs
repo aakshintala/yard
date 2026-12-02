@@ -1,0 +1,96 @@
+//! Jobs: one fresh piece of work per step. The real runner will shell out to
+//! the `delegate` binary; yard never embeds it.
+
+pub mod fake;
+pub mod live;
+
+use std::fmt;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use super::PortError;
+use crate::store::Finding;
+use crate::types::{FindingId, TicketId};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobKind {
+    Diagnose,
+    Build,
+    /// The bare local check.
+    Check,
+    Review,
+    Fix,
+    /// The scoped verify that judges a fix or a refutation.
+    Verify,
+}
+
+impl fmt::Display for JobKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.serialize(f)
+    }
+}
+
+/// What a job is started with. A job gets this and nothing else: never an
+/// earlier job's context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobSpec {
+    pub ticket: TicketId,
+    pub kind: JobKind,
+    pub worktree: PathBuf,
+    /// The ticket's text and, for a build, where the diagnosis report is.
+    pub brief: String,
+    /// The open findings a fix or verify job works on. Empty for other kinds.
+    pub findings: Vec<Finding>,
+}
+
+/// The runner's own name for a job it started.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct JobHandle(pub String);
+
+/// How a job ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobState {
+    Succeeded,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobResult {
+    /// Where the job's log or report is.
+    pub log: String,
+    pub tokens: u64,
+    pub output: JobOutput,
+}
+
+/// The part of a job's result the conductor parses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobOutput {
+    None,
+    /// A review: one entry per finding. No findings means it approves.
+    Review {
+        findings: Vec<String>,
+    },
+    /// A verify: the findings that are still open.
+    Verify {
+        open: Vec<FindingId>,
+    },
+}
+
+pub trait JobRunner {
+    /// Start a job under `key`, the caller's own name for this attempt. The
+    /// caller records the key before it calls, so a handle lost in a crash
+    /// can be had again from [`JobRunner::find`].
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError>;
+
+    /// The job that was started under `key`, when there is one.
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError>;
+
+    /// Block until the job ends.
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError>;
+
+    /// The result of a job that has ended.
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError>;
+}

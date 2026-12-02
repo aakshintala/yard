@@ -1,0 +1,19 @@
+//! Yard: tickets, the conductor that runs one ticket from claim to merge, and
+//! the ports it reaches the outside world through. `docs/contracts.md` is the
+//! module map and the rules.
+
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
+
+pub mod cli;
+pub mod conductor;
+pub mod ports;
+pub mod store;
+pub mod types;

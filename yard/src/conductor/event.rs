@@ -1,0 +1,147 @@
+//! The conductor's events: the names it appends to a ticket's record and the
+//! payload each carries. `docs/contracts.md` lists them; keep the two in step.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::step::ParkReport;
+use crate::ports::git::Worktree;
+use crate::store::EventRow;
+use crate::types::{CommitSha, FindingId, JobId, PrNumber, ReviewId, TicketId};
+
+/// A step that finishes appends `<step>.done`. A name this build does not know
+/// reads as [`Event::Other`] and is skipped, so other modules can add events to
+/// a ticket's record without breaking the conductor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "name", content = "payload")]
+pub enum Event {
+    #[serde(rename = "claim.done")]
+    Claimed { holder: String, worktree: Worktree },
+    #[serde(rename = "diagnose.done")]
+    Diagnosed { job: JobId, report: String },
+    #[serde(rename = "build.done")]
+    Built { job: JobId, commit: CommitSha },
+    #[serde(rename = "check.done")]
+    Checked { job: JobId, commit: CommitSha },
+    #[serde(rename = "push.done")]
+    Pushed { commit: CommitSha },
+    #[serde(rename = "open_pr.done")]
+    PrOpened { pr: PrNumber },
+    #[serde(rename = "wait_ci.done")]
+    CiPassed { commit: CommitSha },
+    #[serde(rename = "review.done")]
+    Reviewed {
+        job: JobId,
+        review: ReviewId,
+        commit: CommitSha,
+        findings: Vec<FindingId>,
+    },
+    #[serde(rename = "fix.done")]
+    Fixed {
+        job: JobId,
+        commit: CommitSha,
+        round: u32,
+    },
+    #[serde(rename = "verify.done")]
+    Verified {
+        job: JobId,
+        commit: CommitSha,
+        open: Vec<FindingId>,
+    },
+    #[serde(rename = "merge.done")]
+    Merged { pr: PrNumber, commit: CommitSha },
+    #[serde(rename = "after_merge.done")]
+    AfterMerge { unblocked: Vec<TicketId> },
+    /// The conductor stopped. This is a record, not a state: the next pass
+    /// derives the same step and tries it again.
+    #[serde(rename = "parked")]
+    Parked(ParkReport),
+    /// A role has seen the round alert; the stop at round 6 no longer applies.
+    #[serde(rename = "rounds.acknowledged")]
+    RoundsAcknowledged { by: String },
+    #[serde(other)]
+    Other,
+}
+
+impl Event {
+    /// The name and payload to append to the record.
+    pub fn to_row(&self) -> Result<(String, Value), serde_json::Error> {
+        #[derive(Deserialize)]
+        struct Parts {
+            name: String,
+            #[serde(default)]
+            payload: Value,
+        }
+        let parts: Parts = serde_json::from_value(serde_json::to_value(self)?)?;
+        Ok((parts.name, parts.payload))
+    }
+
+    /// Read a stored event. Fails when a known name has a payload this build
+    /// cannot read.
+    pub fn from_row(row: &EventRow) -> Result<Event, serde_json::Error> {
+        // `Other` carries no payload, so an unknown name is told by the name alone.
+        if let Ok(Event::Other) = serde_json::from_value(json!({ "name": row.name })) {
+            return Ok(Event::Other);
+        }
+        serde_json::from_value(json!({ "name": row.name, "payload": row.payload }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::conductor::{ParkReason, Step};
+    use crate::types::Timestamp;
+
+    fn row(name: &str, payload: Value) -> EventRow {
+        EventRow {
+            seq: 1,
+            ticket: TicketId(1),
+            name: name.to_string(),
+            payload,
+            at: Timestamp(0),
+        }
+    }
+
+    #[test]
+    fn an_event_is_stored_as_its_name_and_a_payload_object() {
+        let event = Event::Fixed {
+            job: JobId(7),
+            commit: CommitSha("c2".to_string()),
+            round: 1,
+        };
+        let (name, payload) = event.to_row().unwrap();
+        assert_eq!(name, "fix.done");
+        assert_eq!(payload, json!({"job": 7, "commit": "c2", "round": 1}));
+        assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), event);
+    }
+
+    #[test]
+    fn a_park_report_is_the_parked_payload() {
+        let event = Event::Parked(ParkReport {
+            step: Step::WaitCi,
+            reason: ParkReason::CiFailed,
+            seen: "failed checks: ci".to_string(),
+            logs: vec!["logs/job-1.log".to_string()],
+        });
+        let (name, payload) = event.to_row().unwrap();
+        assert_eq!(name, "parked");
+        assert_eq!(
+            payload,
+            json!({
+                "step": "wait_ci",
+                "reason": "ci_failed",
+                "seen": "failed checks: ci",
+                "logs": ["logs/job-1.log"],
+            })
+        );
+        assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), event);
+    }
+
+    #[test]
+    fn an_unknown_name_is_skipped_and_a_bad_payload_is_an_error() {
+        let unknown = row("board.posted", json!({"thread": 3}));
+        assert_eq!(Event::from_row(&unknown).unwrap(), Event::Other);
+        assert!(Event::from_row(&row("push.done", json!({"commit": 5}))).is_err());
+    }
+}
