@@ -457,7 +457,9 @@ impl Conductor<'_> {
                 }
             }
             // The check, push and CI wait then run on the new head as after
-            // a fix. A conflict parks with the worktree as it was, as at claim.
+            // a fix; a merge of main asks for no new review or verify, so a
+            // ticket at the merge step goes back to it. A conflict parks with
+            // the worktree as it was, as at claim.
             Step::MergeMain => {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let seen = match self.git.merge_main(worktree)? {
@@ -484,8 +486,9 @@ impl Conductor<'_> {
                             .to_string()
                     }
                 };
+                // The step that read the conflict: the CI wait or the merge.
                 return Err(Halt::Park(ParkReport {
-                    step: Step::WaitCi,
+                    step: next_step(ticket.kind, facts),
                     reason: ParkReason::MergeConflict,
                     seen,
                     logs: Vec::new(),
