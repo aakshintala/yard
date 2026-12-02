@@ -13,6 +13,9 @@ use crate::ports::github::PrWait;
 pub enum Step {
     /// Take the ticket; create or reuse its worktree and branch.
     Claim,
+    /// The question pass: one cheap job that lists every question no doc
+    /// answers. Runs on every ticket, after the claim.
+    Questions,
     Diagnose,
     Build,
     /// The bare local check.
@@ -75,6 +78,11 @@ pub enum ParkReason {
     PrClosed,
     /// Round 6 would start and no role has acknowledged the alert.
     RoundLimit,
+    /// The question pass found questions; surveyor settles them.
+    Questions,
+    /// An `UNDECIDED` finding's proposed doc line changes what a user sees;
+    /// surveyor settles it, and the merge waits.
+    Surveyor,
 }
 
 /// The short report the conductor writes when it stops a ticket: the step,

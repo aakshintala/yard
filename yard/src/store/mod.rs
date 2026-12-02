@@ -31,7 +31,7 @@ pub use claims::{Claim, Held};
 pub use decisions::{Decision, DecisionKind};
 pub use events::EventRow;
 pub use github_calls::GithubCall;
-pub use reviews::{Finding, FindingState, ReviewKind};
+pub use reviews::{Finding, FindingState, ReviewKind, Verdict};
 pub use runs::{Job, Run};
 pub use service::{Spend, UnfinishedJob};
 pub use slots::Caps;
@@ -48,6 +48,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0006_reviews.sql"),
     include_str!("migrations/0007_github_calls.sql"),
     include_str!("migrations/0008_decisions.sql"),
+    include_str!("migrations/0009_job_models.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -76,6 +77,11 @@ pub enum StoreError {
     Cycle { ticket: TicketId, by: TicketId },
     #[error("{holder} no longer holds the claim on ticket {ticket}")]
     ClaimLost { ticket: TicketId, holder: String },
+    #[error("finding {finding} is not an open finding of ticket {ticket}")]
+    NotOpen {
+        ticket: TicketId,
+        finding: crate::types::FindingId,
+    },
 }
 
 fn list(tickets: &[TicketId]) -> String {

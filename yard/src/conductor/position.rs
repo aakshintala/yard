@@ -6,13 +6,19 @@ use super::rounds::Rounds;
 use super::step::{ParkReason, ParkReport, Step, Wait};
 use crate::ports::git::Worktree;
 use crate::ports::github::{Check, CheckState, PrRead, PrSnapshot, PrState, RunAttempt};
-use crate::store::TicketKind;
+use crate::store::{ReviewKind, TicketKind};
 use crate::types::{CommitSha, FindingId, PrNumber};
 
 /// What the event record says, folded into one value.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Facts {
     pub worktree: Option<Worktree>,
+    /// The question pass ran.
+    pub questions_asked: bool,
+    /// The questions it found; none means it passed straight through.
+    pub questions: Vec<String>,
+    /// Surveyor settled the questions.
+    pub questions_answered: bool,
     /// Where the diagnosis report is.
     pub diagnosis: Option<String>,
     /// The newest commit on the branch: the build's, then each fix's.
@@ -30,8 +36,20 @@ pub struct Facts {
     pub rerun_runs: Vec<RunAttempt>,
     /// The commit CI was last seen green on.
     pub ci_passed: Option<CommitSha>,
-    pub reviewed: bool,
+    /// The kinds of review recorded: the first review is done once both the
+    /// code (Standards and Spec) and the behaviour review are.
+    pub reviewed: Vec<ReviewKind>,
     pub open_findings: Vec<FindingId>,
+    /// Of the open findings, the `UNDECIDED` ones the last verify held for
+    /// surveyor. The merge waits on them.
+    pub surveyor: Vec<FindingId>,
+    /// The head before the last fix: the fix diff is from here to `head`.
+    pub fix_base: Option<CommitSha>,
+    /// Where the last fix job's report is.
+    pub fix_report: Option<String>,
+    /// The findings surveyor settled. Settlement is final: a verify that
+    /// names one, before or after, does not open it again.
+    pub settled: Vec<FindingId>,
     /// A fix was made since the findings were last judged.
     pub fix_unverified: bool,
     pub fixes: u32,
@@ -53,6 +71,11 @@ impl Facts {
         for event in events {
             match event {
                 Event::Claimed { worktree, .. } => facts.worktree = Some(worktree.clone()),
+                Event::QuestionsAsked { questions, .. } => {
+                    facts.questions_asked = true;
+                    facts.questions = questions.clone();
+                }
+                Event::QuestionsAnswered { .. } => facts.questions_answered = true,
                 Event::Diagnosed { report, .. } => facts.diagnosis = Some(report.clone()),
                 Event::Built { commit, .. } => facts.head = Some(commit.clone()),
                 Event::Checked { commit, .. } => facts.checked = Some(commit.clone()),
@@ -81,18 +104,32 @@ impl Facts {
                         facts.rerun_runs.push(*run);
                     }
                 }
-                Event::Reviewed { findings, .. } => {
-                    facts.reviewed = true;
-                    facts.open_findings = findings.clone();
+                Event::Reviewed { findings, kind, .. } => {
+                    facts.reviewed.push(*kind);
+                    facts.open_findings.extend(findings.iter().copied());
                 }
-                Event::Fixed { commit, .. } => {
-                    facts.head = Some(commit.clone());
+                Event::Fixed { commit, report, .. } => {
+                    facts.fix_base = facts.head.replace(commit.clone());
+                    facts.fix_report = report.clone();
                     facts.fix_unverified = true;
                     facts.fixes += 1;
                 }
-                Event::Verified { open, .. } => {
-                    facts.open_findings = open.clone();
+                Event::Verified { open, surveyor, .. } => {
+                    let live = |ids: &[FindingId]| -> Vec<FindingId> {
+                        let settled = &facts.settled;
+                        ids.iter()
+                            .copied()
+                            .filter(|id| !settled.contains(id))
+                            .collect()
+                    };
+                    facts.open_findings = live(open);
+                    facts.surveyor = live(surveyor);
                     facts.fix_unverified = false;
+                }
+                Event::FindingsSettled { findings, .. } => {
+                    facts.settled.extend(findings.iter().copied());
+                    facts.open_findings.retain(|id| !findings.contains(id));
+                    facts.surveyor.retain(|id| !findings.contains(id));
                 }
                 Event::Merged { commit, .. } => {
                     facts.merged = true;
@@ -109,6 +146,7 @@ impl Facts {
                 Event::FlakeSeen { .. }
                 | Event::FlakeFiled { .. }
                 | Event::HostFiled { .. }
+                | Event::FindingFiled { .. }
                 | Event::Parked(_)
                 | Event::Other => {}
             }
@@ -167,6 +205,29 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 Ok(_) => Position::Run(Step::Merge),
                 Err(wait) => wait,
             },
+            Step::Questions if facts.questions_asked => park(
+                Step::Questions,
+                ParkReason::Questions,
+                format!(
+                    "questions no doc answers, for surveyor: {}",
+                    facts.questions.join(" | ")
+                ),
+            ),
+            Step::Fix
+                if facts
+                    .open_findings
+                    .iter()
+                    .all(|id| facts.surveyor.contains(id)) =>
+            {
+                park(
+                    Step::Fix,
+                    ParkReason::Surveyor,
+                    format!(
+                        "UNDECIDED findings whose doc line changes what a user sees wait on surveyor: {}",
+                        ids(&facts.surveyor)
+                    ),
+                )
+            }
             Step::Fix => {
                 rounds = Rounds::starting(facts.fixes + 1, facts.acknowledged);
                 if rounds.stop {
@@ -174,9 +235,9 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                         Step::Fix,
                         ParkReason::RoundLimit,
                         format!(
-                            "round {} would start with {} findings open and no role has acknowledged",
+                            "round {} would start and no role has acknowledged; open findings: {}",
                             rounds.round,
-                            facts.open_findings.len()
+                            ids(&facts.open_findings)
                         ),
                     )
                 } else {
@@ -194,6 +255,8 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
 pub(super) fn next_step(kind: TicketKind, facts: &Facts) -> Step {
     if facts.worktree.is_none() {
         Step::Claim
+    } else if !facts.questions_asked || (!facts.questions.is_empty() && !facts.questions_answered) {
+        Step::Questions
     } else if facts.head.is_none() {
         if kind == TicketKind::Bug && facts.diagnosis.is_none() {
             Step::Diagnose
@@ -208,7 +271,7 @@ pub(super) fn next_step(kind: TicketKind, facts: &Facts) -> Step {
         Step::OpenPr
     } else if facts.ci_passed != facts.head {
         Step::WaitCi
-    } else if !facts.reviewed {
+    } else if !REVIEWS.iter().all(|kind| facts.reviewed.contains(kind)) {
         Step::Review
     } else if facts.open_findings.is_empty() {
         Step::Merge
@@ -298,6 +361,14 @@ fn judge_ci(facts: &Facts, pr: Option<&PrRead>) -> Position {
     }
 }
 
+/// The reviews every PR gets before its first fix.
+pub(super) const REVIEWS: [ReviewKind; 2] = [ReviewKind::Code, ReviewKind::Behaviour];
+
+fn ids(findings: &[FindingId]) -> String {
+    let names: Vec<String> = findings.iter().map(FindingId::to_string).collect();
+    names.join(", ")
+}
+
 fn park(step: Step, reason: ParkReason, seen: String) -> Position {
     Position::Park(ParkReport {
         step,
@@ -346,11 +417,23 @@ mod tests {
     }
 
     fn reviewed(findings: &[i64]) -> Event {
+        review(ReviewKind::Code, findings)
+    }
+
+    fn review(kind: ReviewKind, findings: &[i64]) -> Event {
         Event::Reviewed {
             job: JobId(3),
             review: ReviewId(1),
             commit: sha("c1"),
             findings: findings.iter().copied().map(FindingId).collect(),
+            kind,
+        }
+    }
+
+    fn asked(questions: &[&str]) -> Event {
+        Event::QuestionsAsked {
+            job: JobId(9),
+            questions: questions.iter().map(|q| q.to_string()).collect(),
         }
     }
 
@@ -358,6 +441,7 @@ mod tests {
     fn up_to_review(findings: &[i64]) -> Vec<Event> {
         let mut events = vec![
             claimed(),
+            asked(&[]),
             Event::Built {
                 job: JobId(1),
                 commit: sha("c1"),
@@ -366,6 +450,7 @@ mod tests {
         ];
         events.extend(shipped("c1"));
         events.push(reviewed(findings));
+        events.push(review(ReviewKind::Behaviour, &[]));
         events
     }
 
@@ -376,12 +461,14 @@ mod tests {
             job: JobId(4),
             commit: sha(&commit),
             round: number,
+            report: None,
         }];
         events.extend(shipped(&commit));
         events.push(Event::Verified {
             job: JobId(5),
             commit: sha(&commit),
             open: vec![FindingId(1)],
+            surveyor: Vec::new(),
         });
         events
     }
@@ -415,7 +502,8 @@ mod tests {
     fn the_common_path_advances_one_step_per_event() {
         let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
         let path = [
-            (claimed(), Step::Build),
+            (claimed(), Step::Questions),
+            (asked(&[]), Step::Build),
             (
                 Event::Built {
                     job: JobId(1),
@@ -433,7 +521,8 @@ mod tests {
             (Event::Pushed { commit: sha("c1") }, Step::OpenPr),
             (Event::PrOpened { pr: PrNumber(5) }, Step::WaitCi),
             (Event::CiPassed { commit: sha("c1") }, Step::Review),
-            (reviewed(&[]), Step::Merge),
+            (reviewed(&[]), Step::Review),
+            (review(ReviewKind::Behaviour, &[]), Step::Merge),
             (
                 Event::Merged {
                     pr: PrNumber(5),
@@ -458,7 +547,7 @@ mod tests {
 
     #[test]
     fn a_bug_is_diagnosed_before_it_is_built() {
-        let mut events = vec![claimed()];
+        let mut events = vec![claimed(), asked(&[])];
         let bug = |events: &[Event]| position(TicketKind::Bug, events, None).position;
         assert_eq!(bug(&events), Position::Run(Step::Diagnose));
         events.push(Event::Diagnosed {
@@ -476,6 +565,7 @@ mod tests {
         events.push(Event::Fixed {
             job: JobId(4),
             commit: sha("c2"),
+            report: None,
             round: 1,
         });
         assert_eq!(at(&events, None), Position::Run(Step::Check));
@@ -486,6 +576,7 @@ mod tests {
             job: JobId(5),
             commit: sha("c2"),
             open: Vec::new(),
+            surveyor: Vec::new(),
         });
         let green = pr_read("c2", PrState::Open, &[CheckState::Passed]);
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
@@ -575,6 +666,7 @@ mod tests {
         events.push(Event::Fixed {
             job: JobId(4),
             commit: sha("f5"),
+            report: None,
             round: 5,
         });
         let derived = position(TicketKind::Task, &events, None);
@@ -584,7 +676,7 @@ mod tests {
 
     fn waiting_for_ci() -> Vec<Event> {
         let mut events = up_to_review(&[]);
-        events.truncate(5);
+        events.truncate(6);
         events
     }
 
@@ -745,5 +837,91 @@ mod tests {
         }));
         events.push(Event::Other);
         assert_eq!(Facts::fold(&events), before);
+    }
+
+    #[test]
+    fn the_question_pass_parks_until_surveyor_answers() {
+        let mut events = vec![claimed()];
+        assert_eq!(at(&events, None), Position::Run(Step::Questions));
+        events.push(asked(&["Which flag name?"]));
+        let Position::Park(report) = at(&events, None) else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.reason, ParkReason::Questions);
+        assert!(report.seen.contains("Which flag name?"));
+        events.push(Event::QuestionsAnswered {
+            by: "surveyor".to_string(),
+        });
+        assert_eq!(at(&events, None), Position::Run(Step::Build));
+    }
+
+    #[test]
+    fn findings_from_both_reviews_block_and_both_reviews_run_first() {
+        let mut events = up_to_review(&[1]);
+        events.pop();
+        assert_eq!(at(&events, None), Position::Run(Step::Review));
+        events.push(review(ReviewKind::Behaviour, &[2]));
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.open_findings, [FindingId(1), FindingId(2)]);
+        assert_eq!(at(&events, None), Position::Run(Step::Fix));
+    }
+
+    #[test]
+    fn an_undecided_finding_held_for_surveyor_parks_until_settled() {
+        let mut events = up_to_review(&[1, 2]);
+        events.push(Event::Fixed {
+            job: JobId(4),
+            commit: sha("c2"),
+            report: None,
+            round: 1,
+        });
+        events.extend(shipped("c2"));
+        assert_eq!(Facts::fold(&events).fix_base, Some(sha("c1")));
+        // 1 is fixed; 2 proposed a user-visible doc line.
+        events.push(Event::Verified {
+            job: JobId(5),
+            commit: sha("c2"),
+            open: vec![FindingId(2)],
+            surveyor: vec![FindingId(2)],
+        });
+        let Position::Park(report) = at(&events, None) else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.reason, ParkReason::Surveyor);
+        events.push(Event::FindingsSettled {
+            findings: vec![FindingId(2)],
+            by: "surveyor".to_string(),
+        });
+        let green = pr_read("c2", PrState::Open, &[CheckState::Passed]);
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
+    }
+
+    /// Surveyor settles a held finding while a verify sent it is running;
+    /// that verify's answer, recorded after, names it open and held.
+    #[test]
+    fn a_settlement_is_final_whatever_a_verify_says_after_it() {
+        let mut events = up_to_review(&[1, 2]);
+        events.push(Event::Fixed {
+            job: JobId(4),
+            commit: sha("c2"),
+            report: None,
+            round: 1,
+        });
+        events.extend(shipped("c2"));
+        events.push(Event::FindingsSettled {
+            findings: vec![FindingId(1)],
+            by: "surveyor".to_string(),
+        });
+        events.push(Event::Verified {
+            job: JobId(5),
+            commit: sha("c2"),
+            open: vec![FindingId(1)],
+            surveyor: vec![FindingId(1)],
+        });
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.open_findings, Vec::new());
+        assert_eq!(facts.surveyor, Vec::new());
+        let green = pr_read("c2", PrState::Open, &[CheckState::Passed]);
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
     }
 }

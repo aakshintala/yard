@@ -1,0 +1,19 @@
+# Review {{ticket}}: behaviour
+
+You are reviewing what the change on this branch makes the program do, against `main`. You only answer: do not edit any file, commit, push or comment on GitHub. Do not delegate further.
+
+Read the diff, then the code paths it touches. Find behaviour that is wrong: inputs or states that give a wrong result, a crash, lost data, a hang, a race, or an error that is swallowed. Try the edge cases: empty, one, full, repeated, interrupted halfway, run twice.
+
+Report only behaviour this change introduced or changed. Each finding names the file and line, the input or state, and what goes wrong. When the right behaviour is not settled by any doc, ADR or amendment, start the finding with `UNDECIDED:` and say what must be decided. Do not report style or naming.
+
+The ticket ends with its amendments: decisions and answers recorded after it was written. They override the ticket text. Never report a settled amendment as a finding.
+
+## Ticket
+
+{{brief}}
+
+Write no other `yard-review` block anywhere in your reply: a second block, or any text after the block other than the one `STATUS:` line, fails the job. End your reply with exactly one block in this form, followed only by the single `STATUS:` line you are asked to end with, with one string per finding, and an empty list when you find nothing:
+
+```yard-review
+{"findings": ["src/widget.rs:42: a fifth item is dropped with no error when the list is full"]}
+```

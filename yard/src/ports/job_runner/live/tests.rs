@@ -86,6 +86,7 @@ impl Setup {
         let model = |name: &str, effort: Option<&str>| Model {
             model: name.to_string(),
             effort: effort.map(str::to_string),
+            family: name.to_string(),
         };
         let models = HashMap::from([
             (JobKind::Build, model("example/builder", None)),
@@ -153,6 +154,7 @@ impl Setup {
             worktree: self.root.join("worktree"),
             brief: "Add the widget\n\nIt should hold three items.".to_string(),
             findings: vec![finding],
+            authors: vec!["example/builder".to_string()],
         }
     }
 }
@@ -248,7 +250,12 @@ fn a_verify_job_lists_the_findings_in_its_prompt_and_returns_the_open_ids() {
     let open = vec![FindingId(7)];
     assert_eq!(
         runner.result(&job).unwrap().output,
-        JobOutput::Verify { open }
+        JobOutput::Verify {
+            open,
+            new: vec![],
+            surveyor: vec![],
+            preexisting: vec![],
+        }
     );
     let prompt = fs::read_to_string(setup.root.join("state/t-3-verify-1-1/prompt.md")).unwrap();
     assert!(prompt.contains("- [7] The widget drops its fourth item.\n"));
@@ -486,15 +493,65 @@ fn each_model_job_kind_has_a_brief_and_the_examples_in_them_parse() {
     for kind in [
         JobKind::Diagnose,
         JobKind::Build,
+        JobKind::Questions,
         JobKind::Review,
+        JobKind::Behaviour,
         JobKind::Fix,
         JobKind::Verify,
     ] {
         let brief = fs::read_to_string(briefs.join(format!("{kind}.md"))).unwrap();
         assert!(brief.contains("{{brief}}"), "{kind}");
         assert!(brief.contains("Do not delegate further."), "{kind}");
-        let sent = [FindingId(12)];
+        let sent = [FindingId(12), FindingId(14)];
         assert!(parse_output(kind, &brief, &sent).is_some(), "{kind}");
+    }
+}
+
+/// The question pass runs after every claim and usually finds nothing, so its
+/// brief stays short: under 120 words around the ticket.
+#[test]
+fn the_question_brief_is_short() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/questions.md");
+    let brief = fs::read_to_string(path).unwrap();
+    let words = brief.replace("{{brief}}", "").split_whitespace().count();
+    assert!(words < 120, "{words} words");
+}
+
+/// The first real run: `delegate` gave a review's text as the block, a
+/// newline and `STATUS: DONE`, with no newline after it. Every kind that ends
+/// in a block reads that shape.
+#[test]
+fn every_block_kind_reads_a_status_line_with_no_trailing_newline() {
+    let sent = [FindingId(7)];
+    for (kind, block, output) in [
+        (
+            JobKind::Review,
+            "```yard-review\n{\"findings\": []}\n```",
+            JobOutput::Review { findings: vec![] },
+        ),
+        (
+            JobKind::Behaviour,
+            "```yard-review\n{\"findings\": []}\n```",
+            JobOutput::Review { findings: vec![] },
+        ),
+        (
+            JobKind::Questions,
+            "```yard-questions\n{\"questions\": []}\n```",
+            JobOutput::Questions { questions: vec![] },
+        ),
+        (
+            JobKind::Verify,
+            "```yard-verify\n{\"open\": [7]}\n```",
+            JobOutput::Verify {
+                open: vec![FindingId(7)],
+                new: vec![],
+                surveyor: vec![],
+                preexisting: vec![],
+            },
+        ),
+    ] {
+        let text = format!("Read it.\n\n{block}\nSTATUS: DONE");
+        assert_eq!(parse_output(kind, &text, &sent), Some(output), "{kind}");
     }
 }
 
@@ -876,7 +933,12 @@ fn an_existing_job_dirs_inputs_are_never_rewritten() {
     let open = vec![FindingId(7)];
     assert_eq!(
         runner.result(&job).unwrap().output,
-        JobOutput::Verify { open }
+        JobOutput::Verify {
+            open,
+            new: vec![],
+            surveyor: vec![],
+            preexisting: vec![],
+        }
     );
     // No temp dir is left beside the job dirs.
     let left: Vec<_> = fs::read_dir(setup.root.join("state")).unwrap().collect();
@@ -1046,7 +1108,12 @@ fn only_a_single_block_at_the_end_of_the_output_is_accepted() {
     let review = |text: &str| parse_output(JobKind::Review, text, &sent);
     let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
     let approve = Some(JobOutput::Review { findings: vec![] });
-    let closed = Some(JobOutput::Verify { open: vec![] });
+    let closed = Some(JobOutput::Verify {
+        open: vec![],
+        new: vec![],
+        surveyor: vec![],
+        preexisting: vec![],
+    });
 
     assert_eq!(
         review("Fine.\n```yard-review\n{\"findings\": []}\n```\n \n"),
@@ -1131,6 +1198,107 @@ fn a_failed_job_keeps_its_token_count() {
         .unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
     assert_eq!(runner.result(&job).unwrap().tokens, Some(1200));
+}
+
+/// A verify may add findings and hold open ones for surveyor; a held finding
+/// must be one it leaves open. A question pass lists its questions.
+#[test]
+fn a_verify_adds_findings_and_holds_undecided_ones_for_surveyor() {
+    let sent = [FindingId(7), FindingId(8)];
+    let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
+    let block =
+        "```yard-verify\n{\"open\": [7], \"new\": [\"a.rs:3: leaks\"], \"surveyor\": [7]}\n```";
+    assert_eq!(
+        verify(block),
+        Some(JobOutput::Verify {
+            open: vec![FindingId(7)],
+            new: vec!["a.rs:3: leaks".to_string()],
+            surveyor: vec![FindingId(7)],
+            preexisting: vec![],
+        })
+    );
+    assert_eq!(
+        verify("```yard-verify\n{\"open\": [7], \"surveyor\": [8]}\n```"),
+        None
+    );
+    let questions = "```yard-questions\n{\"questions\": [\"Which flag?\"]}\n```\nSTATUS: DONE";
+    assert_eq!(
+        parse_output(JobKind::Questions, questions, &[]),
+        Some(JobOutput::Questions {
+            questions: vec!["Which flag?".to_string()],
+        })
+    );
+    let behaviour = "```yard-review\n{\"findings\": []}\n```";
+    assert_eq!(
+        parse_output(JobKind::Behaviour, behaviour, &[]),
+        Some(JobOutput::Review { findings: vec![] })
+    );
+}
+
+/// The cross-family check reads the families recorded on the ticket's build
+/// and fix jobs, not the config's build model now: a config changed since the
+/// build neither blocks a review on another family nor lets one through on
+/// the family that wrote the change.
+#[test]
+fn the_cross_family_check_is_against_the_recorded_authors() {
+    let setup = Setup::new("authors");
+    let mut config = setup.config();
+    let reviewer = config.models[&JobKind::Review].clone();
+    config.models.insert(JobKind::Build, reviewer.clone());
+    let runner = LiveJobRunner::new(config);
+    let recorded = ["example/builder".to_string()];
+    assert!(runner.cross_family(JobKind::Review, &recorded).is_ok());
+
+    let runner = LiveJobRunner::new(setup.config());
+    let wrote = [reviewer.family.clone()];
+    let error = runner.cross_family(JobKind::Verify, &wrote).unwrap_err();
+    assert!(
+        error.to_string().contains("another model family"),
+        "{error}"
+    );
+}
+
+/// A verify may close a finding as older than the change; it must be one it
+/// was sent, and not also left open.
+#[test]
+fn a_verify_names_preexisting_findings_it_was_sent_and_closes() {
+    let sent = [FindingId(7), FindingId(8)];
+    let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
+    assert_eq!(
+        verify("```yard-verify\n{\"open\": [8], \"preexisting\": [7]}\n```"),
+        Some(JobOutput::Verify {
+            open: vec![FindingId(8)],
+            new: vec![],
+            surveyor: vec![],
+            preexisting: vec![FindingId(7)],
+        })
+    );
+    assert_eq!(
+        verify("```yard-verify\n{\"open\": [], \"preexisting\": [9]}\n```"),
+        None
+    );
+    assert_eq!(
+        verify("```yard-verify\n{\"open\": [7], \"preexisting\": [7]}\n```"),
+        None
+    );
+}
+
+/// A review or verify job never runs on the family that writes the change.
+#[test]
+fn a_review_on_the_builder_family_does_not_start() {
+    let setup = Setup::new("family");
+    let mut config = setup.config();
+    let builder = config.models[&JobKind::Build].clone();
+    config.models.insert(JobKind::Behaviour, builder);
+    let runner = LiveJobRunner::new(config);
+    let error = runner
+        .start("t-3-behaviour-1-1", &setup.spec(JobKind::Behaviour))
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("another model family"),
+        "{error}"
+    );
+    assert!(!setup.root.join("state/t-3-behaviour-1-1").exists());
 }
 
 #[test]

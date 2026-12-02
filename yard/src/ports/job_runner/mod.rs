@@ -22,7 +22,13 @@ pub enum JobKind {
     Build,
     /// The bare local check.
     Check,
+    /// The Standards and Spec review.
     Review,
+    /// The behaviour review.
+    #[serde(rename = "review-behaviour")]
+    Behaviour,
+    /// The question pass at claim: every question no doc answers.
+    Questions,
     Fix,
     /// The scoped verify that judges a fix or a refutation.
     Verify,
@@ -45,6 +51,16 @@ pub struct JobSpec {
     pub brief: String,
     /// The open findings a fix or verify job works on. Empty for other kinds.
     pub findings: Vec<Finding>,
+    /// The model families recorded on the ticket's build and fix jobs, which
+    /// wrote the change. A review or verify job may not run on any of them.
+    pub authors: Vec<String>,
+}
+
+/// The model a job runs on and that model's family.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobModel {
+    pub model: String,
+    pub family: String,
 }
 
 /// The runner's own name for a job it started.
@@ -76,9 +92,20 @@ pub enum JobOutput {
     Review {
         findings: Vec<String>,
     },
-    /// A verify: the findings that are still open.
+    /// A verify: the findings that are still open; new findings the fix
+    /// diff itself introduced; of the open ones, the `UNDECIDED` ones whose
+    /// proposed doc line changes what a user sees, for surveyor; and the
+    /// findings about behaviour this change did not introduce, which close
+    /// and are filed as tickets of their own.
     Verify {
         open: Vec<FindingId>,
+        new: Vec<String>,
+        surveyor: Vec<FindingId>,
+        preexisting: Vec<FindingId>,
+    },
+    /// A question pass: one entry per question no doc answers.
+    Questions {
+        questions: Vec<String>,
     },
     /// A local check: the tests that failed, and of those the ones that fail
     /// on the base commit too. Both empty when the log names none.
@@ -89,6 +116,14 @@ pub enum JobOutput {
 }
 
 pub trait JobRunner {
+    /// The model a job of `kind` starts on, recorded on the job's row before
+    /// it starts. `None` for a kind that runs no model, or a runner that
+    /// cannot tell.
+    fn model(&self, kind: JobKind) -> Option<JobModel> {
+        let _ = kind;
+        None
+    }
+
     /// Start a job under `key`, the caller's own name for this attempt. The
     /// caller records the key before it calls, so a handle lost in a crash
     /// can be had again from [`JobRunner::find`].

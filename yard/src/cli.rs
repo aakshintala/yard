@@ -362,11 +362,14 @@ fn models(models: &crate::config::Models) -> HashMap<JobKind, live_jobs::Model> 
     let model = |model: &crate::config::Model| live_jobs::Model {
         model: model.model.clone(),
         effort: model.effort.clone(),
+        family: model.family.clone(),
     };
     HashMap::from([
         (JobKind::Diagnose, model(&models.diagnose)),
         (JobKind::Build, model(&models.build)),
         (JobKind::Review, model(&models.review)),
+        (JobKind::Behaviour, model(&models.behaviour)),
+        (JobKind::Questions, model(&models.questions)),
         (JobKind::Fix, model(&models.fix)),
         (JobKind::Verify, model(&models.verify)),
     ])
@@ -638,7 +641,7 @@ mod tests {
     use crate::ports::github::live::stub::{Reply, Stub, reply};
     use crate::ports::github::live::tests::key_file;
     use crate::ports::job_runner::fake::FakeJobRunner;
-    use crate::ports::job_runner::{JobHandle, JobOutput, JobResult, JobSpec, JobState};
+    use crate::ports::job_runner::{JobHandle, JobModel, JobOutput, JobResult, JobSpec, JobState};
     use crate::types::Timestamp;
 
     /// A temp directory with a config file and its database, the fakes, and
@@ -714,6 +717,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// `yard run` starts every model job kind from the config file, and each
+    /// model keeps the family the cross-family check reads.
+    #[test]
+    fn the_config_names_a_model_for_every_model_job_kind() {
+        let config = Config::parse(&testing::text("yard.db"), Path::new("")).unwrap();
+        let models = models(&config.models);
+        for kind in [
+            JobKind::Diagnose,
+            JobKind::Build,
+            JobKind::Review,
+            JobKind::Behaviour,
+            JobKind::Questions,
+            JobKind::Fix,
+            JobKind::Verify,
+        ] {
+            assert!(models.contains_key(&kind), "{kind}");
+        }
+        assert_eq!(models.len(), 7);
+        assert_eq!(models[&JobKind::Behaviour].family, "family-b");
+        assert_eq!(models[&JobKind::Build].family, "family-a");
     }
 
     #[test]
@@ -883,6 +908,9 @@ mod tests {
     }
 
     impl JobRunner for During<'_> {
+        fn model(&self, kind: JobKind) -> Option<JobModel> {
+            self.jobs.model(kind)
+        }
         fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
             let handle = self.jobs.start(key, spec)?;
             if let Some(during) = self.during.borrow_mut().take() {
@@ -1127,7 +1155,7 @@ mod tests {
         assert_eq!(park.value["report"]["reason"], "job_failed");
         assert_eq!(
             park.text,
-            "park at check: job_failed\nthe check job failed\nlogs: logs/job-2.log"
+            "park at check: job_failed\nthe check job failed\nlogs: logs/job-3.log"
         );
     }
 
@@ -1172,8 +1200,11 @@ mod tests {
     /// prints the job id; `watch` prints a finished record.
     const FAKE_DELEGATE: &str = r#"#!/bin/sh
 case "$1" in
-run) echo built > "$5/widget.txt"; echo job-1 ;;
-watch) printf '%s\n' '{"status":"DONE","result":{"status":"DONE","text":"Built.\n\nSTATUS: DONE"}}' ;;
+run)
+  if grep -q yard-questions "$7"; then echo job-q; else echo built > "$5/widget.txt"; echo job-1; fi ;;
+watch)
+  if [ "$2" = job-q ]; then text='```yard-questions\n{\"questions\": []}\n```\nSTATUS: DONE'; else text='Built.\n\nSTATUS: DONE'; fi
+  printf '%s\n' "{\"status\":\"DONE\",\"result\":{\"status\":\"DONE\",\"text\":\"$text\"}}" ;;
 *) exit 2 ;;
 esac
 "#;
@@ -1294,14 +1325,15 @@ esac
             names,
             [
                 "claim.done",
+                "questions.done",
                 "build.done",
                 "check.done",
                 "push.done",
                 "open_pr.done"
             ]
         );
-        assert_eq!(events[4]["payload"]["pr"], 1);
-        let pushed = events[3]["payload"]["commit"].as_str().unwrap();
+        assert_eq!(events[5]["payload"]["pr"], 1);
+        let pushed = events[4]["payload"]["commit"].as_str().unwrap();
         let remote = std::process::Command::new("git")
             .args([
                 "-C",

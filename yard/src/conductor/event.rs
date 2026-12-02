@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::step::ParkReport;
 use crate::ports::git::Worktree;
 use crate::ports::github::RunAttempt;
-use crate::store::EventRow;
+use crate::store::{EventRow, ReviewKind};
 use crate::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, ReviewId, TicketId};
 
 /// A step that finishes appends `<step>.done`. A name this build does not know
@@ -18,6 +18,14 @@ use crate::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, ReviewId,
 pub enum Event {
     #[serde(rename = "claim.done")]
     Claimed { holder: String, worktree: Worktree },
+    /// The question pass ran; `questions` are the ones no doc answers. Empty
+    /// passes straight through; otherwise the ticket parks until
+    /// `questions.answered`.
+    #[serde(rename = "questions.done")]
+    QuestionsAsked { job: JobId, questions: Vec<String> },
+    /// Surveyor settled the question pass's questions.
+    #[serde(rename = "questions.answered")]
+    QuestionsAnswered { by: String },
     #[serde(rename = "diagnose.done")]
     Diagnosed { job: JobId, report: String },
     #[serde(rename = "build.done")]
@@ -50,24 +58,48 @@ pub enum Event {
     /// branch and on the base while CI on the base was green.
     #[serde(rename = "host.filed")]
     HostFiled { test: String, ticket: TicketId },
+    /// A ticket was filed for `finding`: a verify found it is about behaviour
+    /// this change did not introduce, so it closed here.
+    #[serde(rename = "finding.filed")]
+    FindingFiled {
+        finding: FindingId,
+        ticket: TicketId,
+    },
     #[serde(rename = "review.done")]
     Reviewed {
         job: JobId,
         review: ReviewId,
         commit: CommitSha,
         findings: Vec<FindingId>,
+        /// Absent in records from before the behaviour review: `code`.
+        #[serde(default)]
+        kind: ReviewKind,
     },
+    /// A fix job ended. `commit` is the new head, or the head before when
+    /// the fix changed no file (it refuted every finding). `report` is where
+    /// the fix job's final text is: the verify is given it.
     #[serde(rename = "fix.done")]
     Fixed {
         job: JobId,
         commit: CommitSha,
         round: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        report: Option<String>,
     },
     #[serde(rename = "verify.done")]
     Verified {
         job: JobId,
         commit: CommitSha,
         open: Vec<FindingId>,
+        /// Of `open`, the `UNDECIDED` findings held for surveyor.
+        #[serde(default)]
+        surveyor: Vec<FindingId>,
+    },
+    /// Surveyor settled `UNDECIDED` findings held for it; they are closed.
+    #[serde(rename = "findings.settled")]
+    FindingsSettled {
+        findings: Vec<FindingId>,
+        by: String,
     },
     #[serde(rename = "merge.done")]
     Merged { pr: PrNumber, commit: CommitSha },
@@ -145,6 +177,7 @@ mod tests {
             job: JobId(7),
             commit: CommitSha("c2".to_string()),
             round: 1,
+            report: None,
         };
         let (name, payload) = event.to_row().unwrap();
         assert_eq!(name, "fix.done");

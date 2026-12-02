@@ -876,7 +876,7 @@ fn one_ticket_router(line: &str) -> Reply {
 /// merge, on fake git and a fake job runner, against the live adapter on the
 /// HTTP stub. Every row logged for the ticket is counted.
 #[test]
-fn one_ticket_from_open_pr_to_merge_logs_seventeen_calls() {
+fn one_ticket_from_open_pr_to_merge_logs_twenty_calls() {
     let stub = Stub::serve(one_ticket_router);
     let h = harness(&stub, "conductor");
     let ticket = h
@@ -914,7 +914,8 @@ fn one_ticket_from_open_pr_to_merge_logs_seventeen_calls() {
         .iter()
         .filter(|(_, call)| call.ticket == Some(ticket))
         .count();
-    assert_eq!(for_ticket, 17, "{:?}", stub.lines());
+    // The behaviour review is a second pass at the review step: one more PR read.
+    assert_eq!(for_ticket, 20, "{:?}", stub.lines());
     assert_eq!(calls.len(), for_ticket, "a call was logged for no ticket");
 }
 

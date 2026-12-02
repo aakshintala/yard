@@ -504,6 +504,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
         worktree: PathBuf::from("w"),
         brief: String::new(),
         findings: Vec::new(),
+        authors: Vec::new(),
     };
     jobs.start(&build.key, &spec).unwrap();
     world.store.new_job(here, a, JobKind::Review).unwrap();
@@ -565,7 +566,8 @@ fn the_spend_brake_stops_a_ticket_between_its_jobs() {
             .unwrap();
         world.store.close_ticket(merged).unwrap();
     }
-    // Under the brake at launch; the build's 100 tokens put it over.
+    // Under the brake at launch; the question pass's 100 tokens, the first
+    // job, put it over.
     let costly = world.ticket("costly", TicketKind::Task);
     spent(costly, 250);
 
@@ -574,17 +576,17 @@ fn the_spend_brake_stops_a_ticket_between_its_jobs() {
     let stop = events.last().unwrap();
     assert_eq!(stop.name, "spend.stopped");
     assert_eq!(stop.payload["tokens"], 350);
-    assert!(events.iter().any(|event| event.name == "build.done"));
-    assert!(!events.iter().any(|event| event.name == "check.done"));
-    // The check the conductor recorded is ended as not started, so nothing
+    assert!(events.iter().any(|event| event.name == "questions.done"));
+    assert!(!events.iter().any(|event| event.name == "build.done"));
+    // The build the conductor recorded is ended as not started, so nothing
     // unfinished is left behind the stop.
     assert_eq!(world.store.unfinished_jobs(costly).unwrap(), []);
-    let check = world.store.jobs(costly).unwrap().pop().unwrap();
+    let build = world.store.jobs(costly).unwrap().pop().unwrap();
     assert_eq!(
-        (check.kind, check.state),
-        (JobKind::Check, Some(JobState::Failed))
+        (build.kind, build.state),
+        (JobKind::Build, Some(JobState::Failed))
     );
-    assert!(check.log.unwrap().starts_with("not started"));
+    assert!(build.log.unwrap().starts_with("not started"));
     world.clock.advance(WAIT);
     assert_eq!(world.tick(), []);
 }

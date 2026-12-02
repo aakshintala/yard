@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use crate::dispatcher::brake;
 use crate::ports::PortError;
-use crate::ports::job_runner::{JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState};
+use crate::ports::job_runner::{
+    JobHandle, JobKind, JobModel, JobResult, JobRunner, JobSpec, JobState,
+};
 use crate::store::{Held, Store, StoreError};
 
 /// The kinds that compile or test, and so take a build slot. A diagnose,
@@ -220,6 +222,10 @@ fn failed(message: String) -> PortError {
 }
 
 impl JobRunner for Gated<'_> {
+    fn model(&self, kind: JobKind) -> Option<JobModel> {
+        self.jobs.model(kind)
+    }
+
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         self.brake(key, spec)?;
         if !takes_a_slot(spec.kind) {
@@ -327,6 +333,11 @@ mod tests {
     }
 
     impl JobRunner for Held {
+        fn model(&self, kind: JobKind) -> Option<JobModel> {
+            let model = format!("example/{kind}");
+            let family = "example".to_string();
+            Some(JobModel { model, family })
+        }
         fn start(&self, key: &str, _: &JobSpec) -> Result<JobHandle, PortError> {
             let _ended = self.ended.lock().unwrap();
             let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
@@ -372,6 +383,7 @@ mod tests {
             worktree: PathBuf::from("w"),
             brief: String::new(),
             findings: Vec::new(),
+            authors: Vec::new(),
         }
     }
 
@@ -560,5 +572,17 @@ mod tests {
         assert_eq!(jobs.running.load(Ordering::SeqCst), 0);
         assert_eq!(slots.in_use(), 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The gate passes the runner's model through, so a job started behind
+    /// it still records the model and family it runs on.
+    #[test]
+    fn the_gate_reports_the_runner_s_model() {
+        let jobs = Held::default();
+        let slots = BuildSlots::new(1);
+        let model = gated(&jobs, &slots, Duration::ZERO, |gate| {
+            gate.model(JobKind::Fix)
+        });
+        assert_eq!(model.unwrap().model, "example/fix");
     }
 }

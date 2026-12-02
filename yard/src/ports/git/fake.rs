@@ -13,6 +13,7 @@ pub struct FakeGit {
     merge_main: RefCell<MergeMain>,
     removed: RefCell<Vec<Worktree>>,
     fail_remove: Cell<bool>,
+    unchanged: Cell<bool>,
 }
 
 impl FakeGit {
@@ -24,7 +25,14 @@ impl FakeGit {
             merge_main: RefCell::new(MergeMain::UpToDate),
             removed: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
+            unchanged: Cell::new(false),
         }
+    }
+
+    /// Make the next `changed` say the worktree has nothing to commit, as
+    /// after a fix job that refuted every finding.
+    pub fn leave_unchanged(&self) {
+        self.unchanged.set(true);
     }
 
     /// What `merge_main` returns from now on. The default is `UpToDate`.
@@ -59,11 +67,22 @@ impl Git for FakeGit {
         Ok(located(ticket))
     }
 
+    fn changed(&self, _worktree: &Worktree) -> Result<bool, PortError> {
+        Ok(!self.unchanged.replace(false))
+    }
+
     fn commit(&self, _worktree: &Worktree, _message: &str) -> Result<CommitSha, PortError> {
         self.commits.set(self.commits.get() + 1);
         let head = CommitSha(format!("c{}", self.commits.get()));
         *self.head.borrow_mut() = Some(head.clone());
         Ok(head)
+    }
+
+    fn current_head(&self, _worktree: &Worktree) -> Result<CommitSha, PortError> {
+        self.head.borrow().clone().ok_or(PortError::Failed {
+            port: "git",
+            message: "the branch has no commit".to_string(),
+        })
     }
 
     fn push(&self, _worktree: &Worktree) -> Result<CommitSha, PortError> {
