@@ -13,13 +13,15 @@ use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
 use yard::ports::git::{Git, MergeMain, Worktree};
 use yard::ports::github::fake::FakeGitHub;
-use yard::ports::github::{CheckState, GitHub, OpenPr, PrSnapshot, PrState, PrWait, ReviewStatus};
+use yard::ports::github::{
+    CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, PrWait, ReviewStatus,
+};
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
     JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
 };
 use yard::store::{NewTicket, Store, StoreError, TicketKind, TicketState};
-use yard::types::{CommitSha, FindingId, JobId, PrNumber, TicketId, Timestamp};
+use yard::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, TicketId, Timestamp};
 
 const REPO: &str = "example/widgets";
 const LEASE: Duration = Duration::from_secs(600);
@@ -114,6 +116,7 @@ fn a_ticket_runs_from_claim_to_after_merge_with_each_step_in_the_record_once() {
         "wait_ci.done",
         "review.done",
         "merge.done",
+        "after_merge.worktree_removed",
         "after_merge.done",
     ];
     assert_eq!(world.record(ticket), record);
@@ -204,6 +207,7 @@ fn a_review_finding_is_fixed_and_verified_before_the_merge() {
             "wait_ci.done",
             "verify.done",
             "merge.done",
+            "after_merge.worktree_removed",
             "after_merge.done",
         ]
     );
@@ -301,6 +305,7 @@ fn a_pr_read_with_a_stale_head_or_no_checks_is_a_wait() {
             "wait_ci.done",
             "review.done",
             "merge.done",
+            "after_merge.worktree_removed",
             "after_merge.done"
         ]
     );
@@ -578,8 +583,13 @@ fn a_verify_whose_claim_is_lost_closes_no_finding() {
     assert_eq!(world.store.open_findings(ticket).unwrap(), Vec::new());
     let record = world.record(ticket);
     assert_eq!(
-        record[record.len() - 3..],
-        ["verify.done", "merge.done", "after_merge.done"]
+        record[record.len() - 4..],
+        [
+            "verify.done",
+            "merge.done",
+            "after_merge.worktree_removed",
+            "after_merge.done"
+        ]
     );
 }
 
@@ -729,6 +739,25 @@ impl GitHub for Limited<'_> {
 
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
         self.inner.merge(repo, pr, head)
+    }
+
+    fn post_resolution(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<(), PortError> {
+        self.inner.post_resolution(repo, issue, marker, body)
+    }
+
+    fn close_issue(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        how: IssueClose,
+    ) -> Result<(), PortError> {
+        self.inner.close_issue(repo, issue, how)
     }
 }
 
