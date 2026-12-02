@@ -781,6 +781,9 @@ struct Pull {
     state: String,
     merged_at: Option<String>,
     head: Head,
+    /// `null` while GitHub is still computing it.
+    #[serde(default)]
+    mergeable: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -927,6 +930,7 @@ impl GitHub for LiveGitHub {
             head: CommitSha(head),
             state,
             checks,
+            conflicting: pull.mergeable == Some(false),
         })
     }
 

@@ -1985,3 +1985,110 @@ fn a_job_records_its_model_and_a_review_is_sent_the_authors() {
     let review = started.iter().find(|s| s.kind == JobKind::Review).unwrap();
     assert_eq!(review.authors, ["builders"]);
 }
+
+/// A ticket at the CI wait on `c1`, its PR now conflicting with main.
+fn conflicting_at_ci_wait(world: &World) -> TicketId {
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    conflict_on(world, "c1");
+    ticket
+}
+
+/// GitHub shows PR 1 at `head`, conflicting with main and so with no checks.
+fn conflict_on(world: &World, head: &str) {
+    let mut snapshot = FakeGitHub::snapshot(&sha(head), CheckState::Pending);
+    snapshot.checks.clear();
+    snapshot.conflicting = true;
+    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+}
+
+#[test]
+fn a_pr_that_conflicts_at_the_ci_wait_gets_main_merged_and_ships_the_new_head() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    let before = world.record(ticket).len();
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+
+    // GitHub still shows c1 after the push of the merge: a wait.
+    let report = world.run(ticket);
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                step: Step::WaitCi,
+                on: Wait::Pr(PrWait::StaleHead { .. })
+            }
+        ),
+        "{report:?}"
+    );
+    assert_eq!(
+        world.record(ticket)[before..],
+        ["wait_ci.merged_main", "check.done", "push.done"]
+    );
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("m1")]);
+
+    let green = FakeGitHub::snapshot(&sha("m1"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+    assert_eq!(world.run(ticket), done());
+}
+
+#[test]
+fn a_merge_of_main_made_by_a_pass_that_died_is_recorded_once_and_shipped() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    let before = world.record(ticket).len();
+    // The pass merged main as m1 and died before its event: git now says
+    // there is nothing to merge.
+    world.git.set_head(sha("m1"));
+
+    world.run(ticket);
+    assert_eq!(
+        world.record(ticket)[before..],
+        ["wait_ci.merged_main", "check.done", "push.done"]
+    );
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("m1")]);
+}
+
+#[test]
+fn a_conflict_merging_main_at_the_ci_wait_parks_with_the_paths() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    world.git.set_merge_main(MergeMain::Conflict {
+        paths: vec!["src/widget.rs".to_string()],
+    });
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::WaitCi);
+    assert_eq!(report.reason, ParkReason::MergeConflict);
+    assert_eq!(report.seen, "merging main conflicts in src/widget.rs");
+    let record = world.record(ticket);
+    assert_eq!(record.last().unwrap(), "parked");
+    assert!(!record.contains(&"wait_ci.merged_main".to_string()));
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+}
+
+#[test]
+fn a_third_conflicting_read_parks_without_merging_main_again() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    for (merge, head) in [("m1", "m1"), ("m2", "m2")] {
+        world.git.set_merge_main(MergeMain::Merged(sha(merge)));
+        world.run(ticket);
+        conflict_on(&world, head);
+    }
+    // Were main merged a third time, it would push m3.
+    world.git.set_merge_main(MergeMain::Merged(sha("m3")));
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::WaitCi);
+    assert_eq!(report.reason, ParkReason::MergeConflict);
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("m1"), sha("m2")]);
+    let merges = world.record(ticket);
+    let merges = merges.iter().filter(|name| *name == "wait_ci.merged_main");
+    assert_eq!(merges.count(), 2);
+}

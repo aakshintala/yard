@@ -42,9 +42,16 @@ impl FakeGit {
         self.unchanged.set(true);
     }
 
-    /// What `merge_main` returns from now on. The default is `UpToDate`.
+    /// What `merge_main` returns from now on. The default is `UpToDate`. A
+    /// `Merged` commit becomes the branch head.
     pub fn set_merge_main(&self, result: MergeMain) {
         *self.merge_main.borrow_mut() = result;
+    }
+
+    /// Move the branch head with no record of it, as a pass that died after
+    /// a commit and before its event leaves it.
+    pub fn set_head(&self, head: CommitSha) {
+        *self.head.borrow_mut() = Some(head);
     }
 
     /// Every worktree removed so far, oldest first.
@@ -102,7 +109,11 @@ impl Git for FakeGit {
     }
 
     fn merge_main(&self, _worktree: &Worktree) -> Result<MergeMain, PortError> {
-        Ok(self.merge_main.borrow().clone())
+        let result = self.merge_main.borrow().clone();
+        if let MergeMain::Merged(commit) = &result {
+            *self.head.borrow_mut() = Some(commit.clone());
+        }
+        Ok(result)
     }
 
     fn remove_worktree(&self, _repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {

@@ -509,6 +509,7 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
                 check("lint", CheckState::Failed),
                 check("deploy", CheckState::Pending),
             ],
+            conflicting: false,
         }
     );
     let merged = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
@@ -516,6 +517,24 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
     assert_eq!(merged.checks, [check("build", CheckState::Failed)]);
     let closed = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
     assert_eq!(closed.state, PrState::Closed);
+}
+
+#[test]
+fn fetch_pr_reads_a_conflict_and_takes_an_unknown_mergeable_as_no_conflict() {
+    let mergeable = |value: &str| {
+        pull(7, "open", "null", "c1").replacen('{', &format!(r#"{{"mergeable": {value}, "#), 1)
+    };
+    let mut script = vec![installation(), token(1)];
+    for value in ["false", "null", "true"] {
+        script.extend(read(mergeable(value), check_runs(&[]), statuses(&[])));
+    }
+    let stub = Stub::start(script);
+    let h = harness(&stub, "mergeable");
+
+    let seen: Vec<bool> = (0..3)
+        .map(|_| h.github.fetch_pr(REPO, PrNumber(7)).unwrap().conflicting)
+        .collect();
+    assert_eq!(seen, [true, false, false]);
 }
 
 #[test]
