@@ -1,0 +1,82 @@
+{
+  "id": "t-39",
+  "repo": "yard",
+  "title": "Base-commit check uses the right commit",
+  "group": "done",
+  "position": "merged, PR #48",
+  "tone": "good",
+  "host": "box",
+  "pr": 48,
+  "issue": null,
+  "review": "full review, Codex",
+  "note": null,
+  "pr_url": "https://github.com/example/yard/pull/48",
+  "issue_url": null,
+  "done_when": [
+    "The base run checks out the base branch's tip, not the merge base",
+    "A failure on the base files a host ticket and does not park"
+  ],
+  "steps": [
+    {
+      "at": 1796200200000,
+      "text": "Claimed on the box",
+      "state": "done"
+    },
+    {
+      "at": 1796200260000,
+      "text": "Questions: 1, settled by surveyor",
+      "state": "done"
+    },
+    {
+      "at": 1796202600000,
+      "text": "Built",
+      "state": "done"
+    },
+    {
+      "at": 1796202960000,
+      "text": "Checked locally",
+      "state": "done"
+    },
+    {
+      "at": 1796203080000,
+      "text": "PR #48 opened",
+      "state": "done"
+    },
+    {
+      "at": 1796205300000,
+      "text": "CI green",
+      "state": "done"
+    },
+    {
+      "at": 1796205900000,
+      "text": "Code review: 2 findings",
+      "state": "done"
+    },
+    {
+      "at": 1796208000000,
+      "text": "Fixed",
+      "state": "done"
+    },
+    {
+      "at": 1796208720000,
+      "text": "Verified",
+      "state": "done"
+    },
+    {
+      "at": 1796210880000,
+      "text": "Merged",
+      "state": "done"
+    }
+  ],
+  "park": null,
+  "question": null,
+  "decisions": [
+    {
+      "id": "D-39-1",
+      "text": "The base run uses the base branch's tip.",
+      "kind": "team",
+      "decided_by": "surveyor",
+      "ratified_by": "flywheel"
+    }
+  ]
+}

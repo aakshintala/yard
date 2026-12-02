@@ -1,0 +1,49 @@
+{
+  "id": "t-47",
+  "repo": "fiber",
+  "title": "Scrollback search keeps the current match in view",
+  "group": "flight",
+  "position": "building",
+  "tone": "normal",
+  "host": "box",
+  "pr": null,
+  "issue": 5281,
+  "review": null,
+  "note": null,
+  "pr_url": null,
+  "issue_url": "https://github.com/example/fiber/issues/5281",
+  "done_when": [
+    "The current match is scrolled into view on next and previous",
+    "The match is never hidden under the search bar"
+  ],
+  "steps": [
+    {
+      "at": 1796219520000,
+      "text": "Claimed on the box",
+      "state": "done"
+    },
+    {
+      "at": 1796219640000,
+      "text": "Questions: none",
+      "state": "done"
+    },
+    {
+      "at": 1796219700000,
+      "text": "Building (25 min so far)",
+      "state": "now"
+    },
+    {
+      "at": null,
+      "text": "Local check",
+      "state": "todo"
+    },
+    {
+      "at": null,
+      "text": "PR",
+      "state": "todo"
+    }
+  ],
+  "park": null,
+  "question": null,
+  "decisions": []
+}

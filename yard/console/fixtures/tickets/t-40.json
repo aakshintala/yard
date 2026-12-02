@@ -1,0 +1,26 @@
+{
+  "id": "t-40",
+  "repo": "fiber",
+  "title": "Keep pane focus after closing a split",
+  "group": "done",
+  "position": "merged, PR #5296",
+  "tone": "good",
+  "host": "box",
+  "pr": 5296,
+  "issue": null,
+  "review": "full review, Codex",
+  "note": null,
+  "pr_url": "https://github.com/example/fiber/pull/5296",
+  "issue_url": null,
+  "done_when": [],
+  "steps": [
+    {
+      "at": 1796213700000,
+      "text": "Merged, PR #5296",
+      "state": "done"
+    }
+  ],
+  "park": null,
+  "question": null,
+  "decisions": []
+}

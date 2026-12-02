@@ -1,0 +1,73 @@
+{
+  "id": "t-41",
+  "repo": "fiber",
+  "title": "Fade the abandoned-extension notice after 10 s",
+  "group": "flight",
+  "position": "waiting on CI",
+  "tone": "normal",
+  "host": "box",
+  "pr": 5302,
+  "issue": 5277,
+  "review": null,
+  "note": null,
+  "pr_url": "https://github.com/example/fiber/pull/5302",
+  "issue_url": "https://github.com/example/fiber/issues/5277",
+  "done_when": [
+    "An abandoned extension shows a notice that fades after 10 s",
+    "The notice stays while the pointer is over it",
+    "docs/tui.md states the 10 s rule"
+  ],
+  "steps": [
+    {
+      "at": 1796216280000,
+      "text": "Claimed on the box",
+      "state": "done"
+    },
+    {
+      "at": 1796216460000,
+      "text": "Questions: none",
+      "state": "done"
+    },
+    {
+      "at": 1796218800000,
+      "text": "Built",
+      "state": "done"
+    },
+    {
+      "at": 1796219160000,
+      "text": "Checked locally",
+      "state": "done"
+    },
+    {
+      "at": 1796219340000,
+      "text": "PR #5302 opened",
+      "state": "done"
+    },
+    {
+      "at": 1796219340000,
+      "text": "Waiting on CI (started 31 min ago, usual 35 min)",
+      "state": "now"
+    },
+    {
+      "at": null,
+      "text": "Code review",
+      "state": "todo"
+    },
+    {
+      "at": null,
+      "text": "Merge",
+      "state": "todo"
+    }
+  ],
+  "park": null,
+  "question": null,
+  "decisions": [
+    {
+      "id": "D-41-1",
+      "text": "The 10 s timer restarts when the pointer leaves the notice.",
+      "kind": "team",
+      "decided_by": "surveyor",
+      "ratified_by": "flywheel"
+    }
+  ]
+}

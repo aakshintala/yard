@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'">
+<title>Yard console</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="app">
+  <header class="top"><h1 id="screen-title">Needs you</h1><span class="sub" id="screen-sub"></span></header>
+  <main id="main"></main>
+  <div class="foot" id="foot" role="status"></div>
+</div>
+
+<nav class="tabs" aria-label="Sections"><div class="inner" id="tabbar"></div></nav>
+
+<section id="detail" hidden role="region" aria-label="Detail"><div class="wrap" id="detail-body"></div></section>
+
+<dialog class="sheet" id="sheet" aria-labelledby="sheet-title"><div class="sh" id="sheet-body"></div></dialog>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>
