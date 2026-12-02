@@ -6,8 +6,9 @@ use super::rounds::Rounds;
 use super::step::{ParkReason, ParkReport, Step, Wait};
 use crate::ports::git::Worktree;
 use crate::ports::github::{Check, CheckState, PrRead, PrSnapshot, PrState, RunAttempt};
+use crate::ports::job_runner::JobKind;
 use crate::store::{ReviewKind, TicketKind};
-use crate::types::{CommitSha, FindingId, PrNumber, Tier};
+use crate::types::{CommitSha, FindingId, JobId, PrNumber, Tier};
 
 /// What the event record says, folded into one value.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -26,6 +27,13 @@ pub struct Facts {
     pub head: Option<CommitSha>,
     /// The commit the local check last passed on.
     pub checked: Option<CommitSha>,
+    /// The kind of job that made the head, a build or a fix; `None` for a
+    /// head no job made (a commit by hand, a merge of main).
+    pub head_job: Option<JobKind>,
+    /// The head's build or fix round has used its one check repair.
+    pub repaired: bool,
+    /// The local check failed on the head and a repair job is due.
+    pub check_failed: Option<CheckFailed>,
     /// The commit last pushed.
     pub pushed: Option<CommitSha>,
     /// Every commit the record shows pushed, oldest first.
@@ -81,6 +89,17 @@ pub struct Facts {
     pub repeated: Option<(Event, u32)>,
 }
 
+/// A failed local check waiting on its repair job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckFailed {
+    /// The check job that failed. A repair job started for this failure has a
+    /// later id.
+    pub job: JobId,
+    pub commit: CommitSha,
+    pub tests: Vec<String>,
+    pub log: String,
+}
+
 /// How many equal events in a row park a ticket with `no_progress`.
 pub const NO_PROGRESS: u32 = 3;
 
@@ -111,10 +130,38 @@ impl Facts {
                 Event::QuestionsAnswered { .. } => facts.questions_answered = true,
                 Event::TierRaised { to, .. } => facts.raised = Some(*to),
                 Event::Diagnosed { report, .. } => facts.diagnosis = Some(report.clone()),
-                Event::Built { commit, .. } => facts.head = Some(commit.clone()),
-                Event::Checked { commit, .. } => facts.checked = Some(commit.clone()),
+                Event::Built { commit, .. } => {
+                    facts.head = Some(commit.clone());
+                    facts.head_job = Some(JobKind::Build);
+                    facts.repaired = false;
+                    facts.check_failed = None;
+                }
+                Event::Checked { commit, .. } => {
+                    facts.checked = Some(commit.clone());
+                    facts.check_failed = None;
+                }
+                Event::CheckFailed {
+                    job,
+                    commit,
+                    tests,
+                    log,
+                } => {
+                    facts.check_failed = Some(CheckFailed {
+                        job: *job,
+                        commit: commit.clone(),
+                        tests: tests.clone(),
+                        log: log.clone(),
+                    });
+                }
+                Event::CheckRepaired { commit, .. } => {
+                    facts.head = Some(commit.clone());
+                    facts.repaired = true;
+                    facts.check_failed = None;
+                }
                 Event::WorktreeMoved { commit } => {
                     facts.head = Some(commit.clone());
+                    facts.head_job = None;
+                    facts.check_failed = None;
                     facts.checked = None;
                 }
                 Event::Pushed { commit } => {
@@ -125,6 +172,8 @@ impl Facts {
                 Event::CiPassed { commit } => facts.ci_passed = Some(commit.clone()),
                 Event::MainMerged { commit } => {
                     facts.head = Some(commit.clone());
+                    facts.head_job = None;
+                    facts.check_failed = None;
                     facts.main_merges += 1;
                 }
                 Event::RerunRequested {
@@ -155,6 +204,9 @@ impl Facts {
                 }
                 Event::Fixed { commit, report, .. } => {
                     facts.fix_base = facts.head.replace(commit.clone());
+                    facts.head_job = Some(JobKind::Fix);
+                    facts.repaired = false;
+                    facts.check_failed = None;
                     facts.fix_report = report.clone();
                     facts.fix_unverified = true;
                     facts.fixes += 1;

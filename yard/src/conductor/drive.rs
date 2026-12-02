@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::event::Event;
-use super::position::{Facts, Position, REVIEWS, next_step, place};
+use super::position::{CheckFailed, Facts, Position, REVIEWS, next_step, place};
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::touches_deep;
 use crate::dispatcher::UNPARKED;
@@ -16,7 +16,7 @@ use crate::ports::github::{
     GitHub, IssueClose, OpenPr, PrRead, PrState, PrWait, Rerun, ReviewStatus,
 };
 use crate::ports::job_runner::{
-    JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
+    CheckFailure, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
 };
 use crate::store::{
     DecisionKind, EventRow, Finding, Held, NewTicket, ReviewKind, Store, StoreError, Ticket,
@@ -378,6 +378,7 @@ impl Conductor<'_> {
                 findings,
                 authors: authors.clone(),
                 tier: self.tier(ticket.id, step)?,
+                repair: None,
             };
             self.job(step, run, &spec)
         };
@@ -434,10 +435,7 @@ impl Conductor<'_> {
             }
             Step::Build => {
                 let worktree = need(&facts.worktree, "a worktree")?;
-                let brief = match &facts.diagnosis {
-                    Some(report) => format!("{brief}\n\nDiagnosis report: {report}"),
-                    None => brief,
-                };
+                let brief = with_diagnosis(brief, facts);
                 let (job, _) = job(JobKind::Build, worktree, brief, Vec::new())?;
                 let message = format!("{}: {}", ticket.id, ticket.title);
                 let commit = self.git.commit(worktree, &message)?;
@@ -446,6 +444,11 @@ impl Conductor<'_> {
             Step::Check => {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let commit = need(&facts.head, "a commit")?;
+                // The head's job is sent back to repair a failed check.
+                if let Some(failure) = facts.check_failed.as_ref() {
+                    let authors = authors.clone();
+                    return self.repair(ticket, run, facts, worktree, failure, brief, authors);
+                }
                 if self.worktree_moved(ticket.id, worktree, commit)? {
                     return Ok(());
                 }
@@ -458,6 +461,7 @@ impl Conductor<'_> {
                     findings: Vec::new(),
                     authors: Vec::new(),
                     tier: self.tier(ticket.id, step)?,
+                    repair: None,
                 };
                 let (job, state, result) = self.run_job(run, &spec, Some(&commit))?;
                 // A commit made while the check ran was not checked.
@@ -465,7 +469,7 @@ impl Conductor<'_> {
                     return Ok(());
                 }
                 if state == JobState::Failed {
-                    return self.host_failure(ticket, job, commit, result);
+                    return self.check_failed(ticket, facts, job, commit, result);
                 }
                 Event::Checked { job, commit }
             }
@@ -805,6 +809,133 @@ impl Conductor<'_> {
         Ok(())
     }
 
+    /// The local check on `commit` failed. When the lane can repair it (a
+    /// failed test the base does not share, or no test named), the head was
+    /// made by a build or fix job, and that round has not used its repair,
+    /// record `check.failed`: the next position sends the job back. Otherwise
+    /// as [`Conductor::host_failure`].
+    fn check_failed(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+        job: JobId,
+        commit: CommitSha,
+        result: JobResult,
+    ) -> Result<(), Halt> {
+        let tests = match &result.output {
+            JobOutput::Check {
+                failed,
+                failed_on_base,
+            } if failed.is_empty() || failed.iter().any(|test| !failed_on_base.contains(test)) => {
+                Some(failed.clone())
+            }
+            _ => None,
+        };
+        match tests {
+            Some(tests) if facts.head_job.is_some() && !facts.repaired => {
+                let log = result.log;
+                let event = Event::CheckFailed {
+                    job,
+                    commit,
+                    tests,
+                    log,
+                };
+                Ok(self.append(ticket.id, &event)?)
+            }
+            _ => self.host_failure(ticket, job, commit, result),
+        }
+    }
+
+    /// Start the job that made the head again, with its brief and the failed
+    /// check, and record its commit as `check.repaired`. A repair that leaves
+    /// the head where it was parks: nothing is recorded and the check is not
+    /// run again. A pass that died while the job ran waits on that job, and one
+    /// that died after it finished takes its commit. A head that no build or
+    /// fix job made, with no repair job started, is not sent back: it is
+    /// recorded as moved and the check runs on it.
+    #[allow(clippy::too_many_arguments)]
+    fn repair(
+        &self,
+        ticket: &Ticket,
+        run: RunId,
+        facts: &Facts,
+        worktree: &Worktree,
+        failure: &CheckFailed,
+        brief: String,
+        authors: Vec<String>,
+    ) -> Result<(), Halt> {
+        let kind = *need(&facts.head_job, "a build or fix that made the head")?;
+        // A repair job of an earlier pass: still running, or finished with its
+        // event not yet recorded. Either way it is this failure's one repair,
+        // and the head may already be its commit. Only a fresh repair needs the
+        // head to be the one the record gives.
+        let recovered = self
+            .store
+            .jobs(ticket.id)?
+            .into_iter()
+            .rev()
+            .find(|job| job.kind == kind && job.id > failure.job);
+        let running = recovered.as_ref().is_some_and(|job| job.state.is_none());
+        let recovered = recovered.filter(|job| job.state == Some(JobState::Succeeded));
+        if !running
+            && recovered.is_none()
+            && self.worktree_moved(ticket.id, worktree, &failure.commit)?
+        {
+            return Ok(());
+        }
+        let (brief, findings) = match kind {
+            JobKind::Fix => {
+                let mut findings = self.store.open_findings(ticket.id)?;
+                findings.retain(|finding| !facts.surveyor.contains(&finding.id));
+                (brief, findings)
+            }
+            _ => (with_diagnosis(brief, facts), Vec::new()),
+        };
+        let spec = JobSpec {
+            ticket: ticket.id,
+            kind,
+            worktree: worktree.path.clone(),
+            brief,
+            findings,
+            authors,
+            tier: self.tier(ticket.id, Step::Check)?,
+            repair: Some(CheckFailure {
+                tests: failure.tests.clone(),
+                log: failure.log.clone(),
+            }),
+        };
+        let (job, log, tokens) = match recovered {
+            Some(done) => {
+                let tokens = done.tokens.and_then(|tokens| u64::try_from(tokens).ok());
+                (done.id, done.log.unwrap_or_default(), tokens)
+            }
+            None => {
+                let (job, result) = self.job(Step::Check, run, &spec)?;
+                (job, result.log, result.tokens)
+            }
+        };
+        let commit = match self.git.changed(worktree)? {
+            true => {
+                let message = format!("{}: repair the local check", ticket.id);
+                self.git.commit(worktree, &message)?
+            }
+            false => self.git.current_head(worktree)?,
+        };
+        if commit == failure.commit {
+            // The job is spent: a run after an unpark starts a new one.
+            self.store.finish_job(job, JobState::Failed, &log, tokens)?;
+            return Err(Halt::Park(ParkReport {
+                step: Step::Check,
+                reason: ParkReason::JobFailed,
+                seen: format!(
+                    "the {kind} job sent back to repair the failed local check changed nothing"
+                ),
+                logs: vec![log, failure.log.clone()],
+            }));
+        }
+        Ok(self.append(ticket.id, &Event::CheckRepaired { job, commit })?)
+    }
+
     /// The local check failed. When every test it names fails on the base
     /// too and CI on the base is green, the host is at fault: file a host
     /// ticket per test and record the check as done in one transaction, and
@@ -1095,6 +1226,14 @@ impl Conductor<'_> {
         self.store
             .finish_job(job, state, &result.log, result.tokens)?;
         Ok((job, state, result))
+    }
+}
+
+/// A build's brief: the ticket's, and where the diagnosis report is.
+fn with_diagnosis(brief: String, facts: &Facts) -> String {
+    match &facts.diagnosis {
+        Some(report) => format!("{brief}\n\nDiagnosis report: {report}"),
+        None => brief,
     }
 }
 

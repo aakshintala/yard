@@ -35,6 +35,21 @@ pub enum Event {
     /// check started; the head did not move while it ran.
     #[serde(rename = "check.done")]
     Checked { job: JobId, commit: CommitSha },
+    /// The local check on `commit` failed in a way the lane can repair: a
+    /// failed test the base does not share, or no test named. `tests` are the
+    /// failed tests, `log` the check's full output. The job that made
+    /// `commit` runs again next, once, to repair it.
+    #[serde(rename = "check.failed")]
+    CheckFailed {
+        job: JobId,
+        commit: CommitSha,
+        tests: Vec<String>,
+        log: String,
+    },
+    /// The repair job `job` made `commit`, the head from here on, not yet
+    /// checked.
+    #[serde(rename = "check.repaired")]
+    CheckRepaired { job: JobId, commit: CommitSha },
     /// Before the check or the push, the worktree's head was `commit`, not
     /// the head the record gives: someone committed there by hand. `commit`
     /// is the head from here on, not yet checked.

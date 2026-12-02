@@ -224,6 +224,7 @@ impl Setup {
             findings: vec![finding],
             authors: vec!["example/builder".to_string()],
             tier: Tier::Normal,
+            repair: None,
         }
     }
 }
@@ -1969,6 +1970,7 @@ fn a_left_behind_job_dir_is_checked_at_the_tier_it_launches_at() {
 
     let deep = JobSpec {
         tier: Tier::Deep,
+        repair: None,
         ..setup.spec(JobKind::Review)
     };
     let error = runner.start(key, &deep).unwrap_err();
@@ -1976,4 +1978,31 @@ fn a_left_behind_job_dir_is_checked_at_the_tier_it_launches_at() {
         error.to_string().contains("another model family"),
         "{error}"
     );
+}
+
+#[test]
+fn a_repair_brief_names_the_failed_tests_and_quotes_the_last_200_lines_of_the_check() {
+    let setup = Setup::new("repair");
+    let log = setup.root.join("check-stdout");
+    let lines: Vec<String> = (1..=250).map(|n| format!("line {n}")).collect();
+    fs::write(&log, lines.join("\n")).unwrap();
+    let spec = JobSpec {
+        repair: Some(CheckFailure {
+            tests: vec!["widgets::holds_three".to_string()],
+            log: log.display().to_string(),
+        }),
+        ..setup.spec(JobKind::Build)
+    };
+    let runner = setup.runner();
+    runner.start("t-3-build-1-1", &spec).unwrap();
+
+    let prompt = fs::read_to_string(setup.root.join("state/t-3-build-1-1/prompt.md")).unwrap();
+    assert!(prompt.contains("## The local check failed"));
+    assert!(prompt.contains("- `widgets::holds_three`\n"));
+    assert!(prompt.contains("line 51\n") && prompt.contains("line 250"));
+    assert!(!prompt.contains("line 50\n"));
+    assert!(prompt.contains(&format!("`{}`", log.display())));
+    // The section follows the ticket, inside the build brief.
+    assert!(prompt.find("## The local check failed") > prompt.find("## Ticket"));
+    assert!(!prompt.contains("{{"));
 }
