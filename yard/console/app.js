@@ -182,7 +182,10 @@ function render() {
   document.title = openCount() ? `(${openCount()}) Yard` : "Yard";
   $("#screen-sub").textContent = subtitle();
   const name = TAB_SOURCE[state.tab];
+  const a = document.activeElement, keep = a && a.dataset && a.dataset.open ? [a.dataset.open, a.dataset.id] : null;
   $("#main").innerHTML = data[name] ? SCREENS[state.tab](data[name]) : failed(name);
+  markSelected();
+  if (keep) { const r = listRows().find(b => b.dataset.open === keep[0] && b.dataset.id === keep[1]); if (r) r.focus(); }
 }
 
 /* ---------- screens ---------- */
@@ -262,6 +265,39 @@ const SCREENS = {
   }
 };
 
+/* ---------- routing and selection ----------
+   The hash names the tab and the open item: #tickets, #needs/topic/12, #tickets/t/t-49.
+   Every view change goes through it, so a reload or a pasted link restores the view and Back works. */
+const KINDS = ["t", "r", "topic", "archive"];
+const routeOf = (tab, d) => d ? `${tab}/${d.kind}/${encodeURIComponent(d.id)}` : tab;
+function parseRoute(hash) {
+  const [tab, kind, ...rest] = String(hash || "").replace(/^#\/?/, "").split("/");
+  const id = rest.join("/");
+  let detail = null;
+  if (KINDS.includes(kind) && id) { try { detail = { kind, id: decodeURIComponent(id) }; } catch { /* a bad escape: no detail */ } }
+  return { tab: TABS.some(t => t[0] === tab) ? tab : "needs", detail };
+}
+function navigate(tab, detail) {
+  const h = routeOf(tab, detail);
+  if (location.hash.replace(/^#/, "") === h) applyRoute(parseRoute(h)); else location.hash = h;
+}
+function applyRoute({ tab, detail }) {
+  if (tab !== state.tab) { state.tab = tab; render(); window.scrollTo(0, 0); refresh(); }
+  const d = state.detail;
+  if (detail && (!d || d.kind !== detail.kind || d.id !== detail.id)) openDetail(detail.kind, detail.id);
+  else if (!detail && d) { closeDetail(); refresh(); }
+}
+window.addEventListener("hashchange", () => applyRoute(parseRoute(location.hash)));
+/* Two panes from 900px: the list stays beside the open item. */
+const wide = () => !!(window.matchMedia && window.matchMedia("(min-width: 900px)").matches);
+const listRows = () => [...document.querySelectorAll("#main .row[data-open]")];
+function markSelected() {
+  const d = state.detail;
+  listRows().forEach(b => b.setAttribute("aria-current", d && b.dataset.open === d.kind && b.dataset.id === String(d.id) ? "true" : "false"));
+}
+/* The row index after a j/k step from i of n rows; from no row, j goes to the first and k to the last. */
+const step = (n, i, dir) => !n ? -1 : i < 0 ? (dir > 0 ? 0 : n - 1) : Math.max(0, Math.min(n - 1, i + dir));
+
 /* ---------- detail views ---------- */
 function openDetail(kind, id) {
   if (!state.detail) lastFocus = document.activeElement;
@@ -269,15 +305,18 @@ function openDetail(kind, id) {
   older.length = 0; older.next = undefined;
   renderDetail(true);
   $("#detail").hidden = false; $("#detail").scrollTop = 0;
-  document.body.style.overflow = "hidden";
-  $("#detail [data-back]").focus();
+  markSelected();
+  if (!wide()) { document.body.style.overflow = "hidden"; $("#detail [data-back]").focus(); }
   refresh();
 }
 function closeDetail() {
+  const was = state.detail;
   state.detail = null;
   $("#detail").hidden = true; document.body.style.overflow = "";
   render();
-  if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
+  // The list was redrawn: put focus back on the row that was open, else where it was before.
+  const row = listRows().find(b => b.dataset.open === was.kind && b.dataset.id === String(was.id));
+  if (row) row.focus(); else if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
 }
 /* Closed pages after the first, in the archive and on a ticket page, fetched by "Show older"; polling refreshes only the first. */
 const older = [];
@@ -447,12 +486,12 @@ document.addEventListener("click", async e => {
   const b = e.target.closest("button, a");
   if (!b) return;
   const d = b.dataset;
-  if (d.tab) { state.tab = d.tab; if (state.detail) closeDetail(); render(); window.scrollTo(0, 0); refresh(); return; }
+  if (d.tab) { navigate(d.tab, null); return; }
   if (d.seg) { state.tseg = d.seg; render(); return; }
   if (d.filter) { state.afilter = d.filter; render(); return; }
-  if (d.back !== undefined) { closeDetail(); refresh(); return; }
+  if (d.back !== undefined) { navigate(state.tab, null); return; }
   if (d.ext && FIXTURES) { e.preventDefault(); toast(`Opens ${d.ext} on GitHub`); return; }
-  if (d.open) { openDetail(d.open, d.id); return; }
+  if (d.open) { navigate(state.tab, { kind: d.open, id: d.id }); return; }
   if (d.action) { sheetForAction(d.action, d.lane); return; }
   if (d.older) {
     if (b.disabled) return;
@@ -470,7 +509,7 @@ document.addEventListener("click", async e => {
       <p>This closes the question. ${t.ticket ? `${esc(t.ticket)} relaunches when ${esc(t.from)} records it.` : `${esc(t.from)} acts on it.`}</p>`,
       async () => {
         const sent = await send(`questions/${t.id}/answer`, { option: o.key }, "Answer recorded on the board");
-        if (sent) { draft.set(t.id, ""); $("#sheet").close(); closeDetail(); }
+        if (sent) { draft.set(t.id, ""); $("#sheet").close(); navigate(state.tab, null); }
         return sent;
       }, "Send");
     return;
@@ -495,7 +534,7 @@ document.addEventListener("click", async e => {
       ${text ? `<p><strong>Your last word:</strong> ${esc(text)}</p>` : "<p>Closes it with no text.</p>"}<p>Nothing more can be written in it after this.</p>`,
       async () => {
         const sent = await send(`topics/${d.close}/close`, text ? { text } : {}, "Topic closed");
-        if (sent) { draft.set(d.close, ""); $("#sheet").close(); closeDetail(); }
+        if (sent) { draft.set(d.close, ""); $("#sheet").close(); navigate(state.tab, null); }
         return sent;
       }, "Close it");
     return;
@@ -508,7 +547,7 @@ document.addEventListener("click", async e => {
       <p class="note">Opens a topic and wakes the role. Its reply shows in the topic and under Needs you.</p>`,
       async () => {
         const sent = await send(`roles/${encodeURIComponent(name)}/notes`, { text: $("#note-text").value.trim() }, `Note delivered to ${name}`);
-        if (sent) { draft.set(key, ""); if (sent.topic != null) { $("#sheet").close(); openDetail("topic", sent.topic); } }
+        if (sent) { draft.set(key, ""); if (sent.topic != null) { $("#sheet").close(); navigate(state.tab, { kind: "topic", id: String(sent.topic) }); } }
         return sent;
       }, "Send note", true,
       () => { const ta = $("#note-text"); if (ta.value.trim()) return true; ta.focus(); toast("Write a note first"); return false; });
@@ -528,10 +567,52 @@ document.addEventListener("click", async e => {
     } else s.close();
   }
 });
+/* ---------- keys ----------
+   What a key press does, or null. Keys do nothing while a text field has focus, except Esc and the send chord;
+   the field itself gets no handler, so dictation and paste work as before. */
+const KEYS = [["j or ↓", "Next row"], ["k or ↑", "Previous row"], ["Enter", "Open the row"], ["Esc", "Close a sheet, or clear the selection"],
+  ["g then n, t, r, a, s", "Needs you, Tickets, Roles, Activity, System"], ["r", "Reply box of the open topic"], ["⌘ or Ctrl + Enter", "Send the reply"], ["?", "This list"]];
+const G_TABS = { n: "needs", t: "tickets", r: "roles", a: "activity", s: "system" };
+function keyAction(e, { typing, sheet, g }) {
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) return typing ? "send" : null;
+  if (e.key === "Escape") return sheet ? null : "clear";   // the dialog closes itself on Esc
+  if (typing || sheet || e.metaKey || e.ctrlKey || e.altKey) return null;
+  if (g && G_TABS[e.key]) return `tab:${G_TABS[e.key]}`;
+  return { j: "next", ArrowDown: "next", k: "prev", ArrowUp: "prev", g: "g", r: "reply", "?": "help" }[e.key] || null;
+}
+const isField = el => !!el && (el.tagName === "TEXTAREA" || el.tagName === "SELECT" || (el.tagName === "INPUT" && !["radio", "checkbox", "button"].includes(el.type)) || el.isContentEditable);
+let gAt = 0;
 document.addEventListener("keydown", e => {
-  if (e.key === "Escape" && state.detail && !$("#sheet").open) closeDetail();
+  const act = keyAction(e, { typing: isField(document.activeElement), sheet: $("#sheet").open, g: Date.now() - gAt < 1500 });
+  gAt = 0;
+  if (!act) return;
+  if (act === "g") { gAt = Date.now(); return; }
+  if (act === "send") {
+    const id = document.activeElement.id;
+    const b = id === "reply-text" ? $("#detail [data-reply]") : id === "note-text" ? $('#sheet [data-sheet="ok"]') : null;
+    if (b) { e.preventDefault(); b.click(); }
+    return;
+  }
+  if (act === "clear") { if (state.detail) navigate(state.tab, null); return; }
+  if (act.startsWith("tab:")) { navigate(act.slice(4), null); return; }
+  if (act === "next" || act === "prev") {
+    if (state.detail && !wide()) return;   // the phone's detail covers the list: arrows scroll it
+    const rows = listRows(), cur = rows.indexOf(document.activeElement);
+    const i = step(rows.length, cur >= 0 ? cur : rows.findIndex(b => b.getAttribute("aria-current") === "true"), act === "next" ? 1 : -1);
+    if (i < 0) return;
+    e.preventDefault(); rows[i].focus(); rows[i].scrollIntoView({ block: "nearest" });
+    return;
+  }
+  if (act === "reply") { const ta = $("#reply-text"); if (ta) { e.preventDefault(); ta.focus(); } return; }
+  if (act === "help") {
+    $("#sheet-body").innerHTML = `<h3 id="sheet-title">Keys</h3><dl class="kv keys">${KEYS.map(([k, v]) => `<dt><kbd>${esc(k)}</kbd></dt><dd>${esc(v)}</dd>`).join("")}</dl>
+      <p class="note">Keys do nothing while you type, except Esc and the send chord.</p>
+      <div class="acts"><button type="button" class="btn" data-sheet="cancel">Close</button></div>`;
+    $("#sheet").showModal();
+  }
 });
 
 render();
 renderFoot();
+applyRoute(parseRoute(location.hash));
 refresh();

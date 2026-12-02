@@ -156,6 +156,7 @@ Alerts and brakes:
 - A fixed set of action buttons and nothing free-form: restart a role, restart `yardd`'s workers, pause and resume launching, stop a lane. Each press needs the owner's passkey and is recorded on the board. SSH stays as the fallback when `yardd` is down.
 - No role writes the owner a narrative summary; the console's lists replace it for now.
 - This shape was settled on a mock-up, 2026-12-02.
+- On a laptop, from 900px wide, the tabs move to a left sidebar and the list and the open item show side by side; under 900px the phone layout stays as it is. The URL names the tab and the open item, so a link restores the view. Keys move through the list, switch tabs and send a reply; `?` lists them. Rules: design/console-api.md, Layout and keys.
 
 ### 4.9 Hosts
 
