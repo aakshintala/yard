@@ -76,6 +76,14 @@ pub enum PrRead {
     /// Not a state: read again later.
     Wait(PrWait),
     Ready(PrSnapshot),
+    /// The PR is open at `seen`, a commit the record never pushed, and that
+    /// commit is not an ancestor of `pushed`: someone else pushed to the
+    /// branch. Only the conductor makes this read, once it has asked git;
+    /// [`PrRead::judge`] never does. The ticket parks.
+    Moved {
+        seen: CommitSha,
+        pushed: CommitSha,
+    },
 }
 
 impl PrRead {

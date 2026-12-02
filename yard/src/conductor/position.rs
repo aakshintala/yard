@@ -27,6 +27,8 @@ pub struct Facts {
     pub checked: Option<CommitSha>,
     /// The commit last pushed.
     pub pushed: Option<CommitSha>,
+    /// Every commit the record shows pushed, oldest first.
+    pub pushed_all: Vec<CommitSha>,
     pub pr: Option<PrNumber>,
     /// The commit CI was last asked to rerun failed jobs on.
     pub rerun: Option<CommitSha>,
@@ -79,7 +81,10 @@ impl Facts {
                 Event::Diagnosed { report, .. } => facts.diagnosis = Some(report.clone()),
                 Event::Built { commit, .. } => facts.head = Some(commit.clone()),
                 Event::Checked { commit, .. } => facts.checked = Some(commit.clone()),
-                Event::Pushed { commit } => facts.pushed = Some(commit.clone()),
+                Event::Pushed { commit } => {
+                    facts.pushed = Some(commit.clone());
+                    facts.pushed_all.push(commit.clone());
+                }
                 Event::PrOpened { pr } => facts.pr = Some(*pr),
                 Event::CiPassed { commit } => facts.ci_passed = Some(commit.clone()),
                 Event::RerunRequested {
@@ -191,6 +196,8 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
         Position::Finished
     } else if facts.merged || state == Some(PrState::Merged) || facts.close_reason.is_some() {
         Position::Run(Step::AfterMerge)
+    } else if let Some(PrRead::Moved { seen, pushed }) = pr {
+        head_moved(next_step(kind, facts), seen, pushed)
     } else {
         match next_step(kind, facts) {
             step if state == Some(PrState::Closed) => park(
@@ -283,10 +290,11 @@ pub(super) fn next_step(kind: TicketKind, facts: &Facts) -> Step {
 }
 
 /// The PR as read, or the wait at `step` when the read is absent or says
-/// "wait".
+/// "wait"; a moved head parks.
 fn trusted(step: Step, pr: Option<&PrRead>) -> Result<&PrSnapshot, Position> {
     let on = match pr {
         Some(PrRead::Ready(snapshot)) => return Ok(snapshot),
+        Some(PrRead::Moved { seen, pushed }) => return Err(head_moved(step, seen, pushed)),
         Some(PrRead::Wait(reason)) => Wait::Pr(reason.clone()),
         None => Wait::PrNotRead,
     };
@@ -367,6 +375,18 @@ pub(super) const REVIEWS: [ReviewKind; 2] = [ReviewKind::Code, ReviewKind::Behav
 fn ids(findings: &[FindingId]) -> String {
     let names: Vec<String> = findings.iter().map(FindingId::to_string).collect();
     names.join(", ")
+}
+
+/// Someone else pushed: the PR shows `seen`, which the record never pushed and
+/// which is not in the history of `pushed`.
+fn head_moved(step: Step, seen: &CommitSha, pushed: &CommitSha) -> Position {
+    park(
+        step,
+        ParkReason::HeadMoved,
+        format!(
+            "GitHub shows head {seen}, a commit the record never pushed and not an ancestor of the pushed {pushed}: someone pushed to the branch"
+        ),
+    )
 }
 
 fn park(step: Step, reason: ParkReason, seen: String) -> Position {

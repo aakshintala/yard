@@ -105,6 +105,7 @@ impl LiveGit {
         };
         Ok(Output {
             success: status.success(),
+            code: status.code(),
             stdout: read_all(stdout),
             stderr: read_all(stderr),
         })
@@ -132,6 +133,8 @@ impl LiveGit {
 
 struct Output {
     success: bool,
+    /// `None` when git was killed by a signal.
+    code: Option<i32>,
     stdout: String,
     stderr: String,
 }
@@ -328,6 +331,30 @@ impl Git for LiveGit {
         })
     }
 
+    fn is_ancestor(
+        &self,
+        worktree: &Worktree,
+        ancestor: &CommitSha,
+        descendant: &CommitSha,
+    ) -> Result<bool, PortError> {
+        let path = &worktree.path;
+        self.git(path, &["fetch", "--quiet", REMOTE, &worktree.branch])?;
+        let args = [
+            "merge-base",
+            "--is-ancestor",
+            ancestor.0.as_str(),
+            descendant.0.as_str(),
+        ];
+        // Exit 0 is yes and exit 1 is no. Anything else, such as an unknown
+        // commit, is a failure to answer.
+        let output = self.run(path, &args)?;
+        match output.code {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(output.failure(&args)),
+        }
+    }
+
     fn remove_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
         let relative = repo_path(repo)?;
         let clone = self.clones.join(&relative);
@@ -370,7 +397,7 @@ mod tests {
     use super::{LiveGit, NOTHING_TO_COMMIT};
     use crate::ports::PortError;
     use crate::ports::git::{Git, MergeMain, Worktree};
-    use crate::types::TicketId;
+    use crate::types::{CommitSha, TicketId};
 
     const REPO: &str = "example/widgets";
     const TICKET: TicketId = TicketId(7);
@@ -651,6 +678,49 @@ mod tests {
         let main = sandbox.remote_head("main");
         assert_eq!(parents, format!("{} {} {main}", merged.0, mine.0));
         assert!(path.join("upstream").exists());
+    }
+
+    #[test]
+    fn is_ancestor_fetches_a_commit_someone_else_pushed_and_answers_both_ways() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "work", "one\n");
+        let pushed = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        sandbox.git.push(&worktree).unwrap();
+
+        // Someone else adds a commit to the branch. This worktree does not
+        // have it until the ancestry check fetches the branch.
+        let other = sandbox.checkout("other");
+        sandbox.run(&other, &["switch", "--quiet", "yard/t-7"]);
+        sandbox.write(&other, "theirs", "theirs\n");
+        sandbox.run(&other, &["add", "theirs"]);
+        sandbox.run(&other, &["commit", "--quiet", "-m", "theirs"]);
+        sandbox.run(&other, &["push", "--quiet", "origin", "yard/t-7"]);
+        let theirs = CommitSha(sandbox.remote_head("yard/t-7"));
+
+        assert!(
+            !sandbox
+                .git
+                .is_ancestor(&worktree, &theirs, &pushed)
+                .unwrap()
+        );
+        assert!(
+            sandbox
+                .git
+                .is_ancestor(&worktree, &pushed, &theirs)
+                .unwrap()
+        );
+        // The base of the branch is in the history of what was pushed.
+        let base = CommitSha(sandbox.remote_head("main"));
+        assert!(sandbox.git.is_ancestor(&worktree, &base, &pushed).unwrap());
+        // A commit git does not know is a failure to answer, not a no.
+        let unknown = CommitSha("0".repeat(40));
+        assert!(
+            sandbox
+                .git
+                .is_ancestor(&worktree, &unknown, &pushed)
+                .is_err()
+        );
     }
 
     #[test]

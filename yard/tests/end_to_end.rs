@@ -270,7 +270,9 @@ fn a_pr_read_with_a_stale_head_or_no_checks_is_a_wait() {
     let worktree = world.git.worktree(REPO, ticket).unwrap();
     let pr = world.github.open_pr(&open_pr(&worktree, "c0")).unwrap();
     let job = JobId(1);
-    let commit = sha("c1");
+    // Made through the fake git, so its ancestry is known to the fake.
+    let commit = world.git.commit(&worktree, "t-7: work").unwrap();
+    assert_eq!(commit, sha("c1"));
     for event in [
         Event::Claimed {
             holder: "lane-a".to_string(),
@@ -1783,4 +1785,41 @@ fn a_job_records_its_model_and_a_review_is_sent_the_authors() {
     let started = world.jobs.started();
     let review = started.iter().find(|s| s.kind == JobKind::Review).unwrap();
     assert_eq!(review.authors, ["builders"]);
+}
+
+#[test]
+fn a_head_someone_else_pushed_parks_as_head_moved_and_the_pushed_head_resumes_it() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    // The PR opens on the pushed commit, c1, with its checks still running.
+    world.github.open_with(CheckState::Pending);
+    let waiting = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::ChecksPending,
+    };
+    assert_eq!(world.run(ticket).outcome, waiting);
+
+    // Someone pushes c2 to the branch, a commit on top of c1. GitHub shows it.
+    let outside = world.git.commit_from_outside();
+    assert_eq!(outside, sha("c2"));
+    let shows = FakeGitHub::snapshot(&outside, CheckState::Passed);
+    world.github.set_pr(PrNumber(1), shows).unwrap();
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::WaitCi);
+    assert_eq!(report.reason, ParkReason::HeadMoved);
+    assert!(report.seen.contains("c2"), "{}", report.seen);
+    assert!(report.seen.contains("c1"), "{}", report.seen);
+    assert_eq!(world.record(ticket).last().unwrap(), "parked");
+
+    // The conductor neither pushed nor merged over the outside commit.
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+    assert!(world.github.statuses().is_empty());
+
+    // The head goes back to the pushed commit: the same ticket carries on.
+    let back = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), back).unwrap();
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(world.git.pushed(), [sha("c1")]);
 }
