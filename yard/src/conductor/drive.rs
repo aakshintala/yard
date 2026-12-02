@@ -667,26 +667,36 @@ impl Conductor<'_> {
             self.stop_jobs(ticket.id)?;
         }
         let github = self.github.for_ticket(ticket.id);
+        // The record names the PR once its open is recorded. A crash between
+        // the open and that event leaves no number, so a close looks the lane
+        // branch's PR up.
+        let pr = match (facts.pr, &facts.worktree, &facts.close_reason) {
+            (Some(pr), _, _) => Some(pr),
+            (None, Some(lane), Some(_)) => github.find_pr(&ticket.repo, &lane.branch)?,
+            _ => None,
+        };
         // A close request does not say whether its PR merged. GitHub does, and
         // a PR merged by hand makes the ticket merged, not abandoned.
-        let pr_state = match (&facts.close_reason, facts.pr) {
+        let mut pr_state = match (&facts.close_reason, pr) {
             (Some(_), Some(pr)) if !facts.merged => Some(github.fetch_pr(&ticket.repo, pr)?.state),
             _ => None,
         };
+        if let (Some(reason), Some(pr)) = (&facts.close_reason, pr)
+            && pr_state == Some(PrState::Open)
+        {
+            let marker = format!("<!-- yard:pr-closed {} -->", ticket.id);
+            let body = format!("Closed without a merge: {}.", reason.trim_end_matches('.'));
+            github.close_pr(&ticket.repo, pr, &marker, &body)?;
+            // A merge may have landed between the read and the close, and then
+            // the close changed nothing. What GitHub says now is the state.
+            pr_state = Some(github.fetch_pr(&ticket.repo, pr)?.state);
+        }
         let merged =
             facts.close_reason.is_none() || facts.merged || pr_state == Some(PrState::Merged);
-        let closing = facts
-            .close_reason
-            .as_deref()
-            .zip(facts.pr)
-            .filter(|_| !merged && !facts.pr_closed);
-        if let Some((reason, pr)) = closing {
-            // A PR already closed without a merge needs no comment.
-            if pr_state == Some(PrState::Open) {
-                let marker = format!("<!-- yard:pr-closed {} -->", ticket.id);
-                let body = format!("Closed without a merge: {}.", reason.trim_end_matches('.'));
-                github.close_pr(&ticket.repo, pr, &marker, &body)?;
-            }
+        if let (Some(_), Some(pr)) = (&facts.close_reason, pr)
+            && !merged
+            && !facts.pr_closed
+        {
             self.append(ticket.id, &Event::PrClosed { pr })?;
         }
         if let Some(issue) = ticket.github_issue.filter(|_| !ticket.internal) {

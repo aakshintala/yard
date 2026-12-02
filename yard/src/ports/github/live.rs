@@ -426,25 +426,28 @@ impl LiveGitHub {
     }
 
     fn find_open_pr(&self, request: &OpenPr) -> Result<Option<PrNumber>, PortError> {
-        let repo = &request.repo;
-        let owner = repo.split('/').next().unwrap_or(repo);
-        let what = format!("look for an open PR from {}", request.branch);
-        let head = format!("{owner}:{}", request.branch);
-        let open: Vec<Pull> = self
-            .call(
-                App::Agents,
-                repo,
-                "GET",
-                "/repos/{owner}/{repo}/pulls",
-                &format!(
-                    "/repos/{repo}/pulls?{}",
-                    query(&[("state", "open"), ("head", &head)])
-                ),
-                None,
-            )?
-            .expect_ok(&what)?
-            .json(&what)?;
+        let open = self.pulls(&request.repo, &request.branch, "open")?;
         Ok(open.first().map(|pull| PrNumber(pull.number)))
+    }
+
+    /// The PRs whose head is `branch` in `state`, newest first.
+    fn pulls(&self, repo: &str, branch: &str, state: &str) -> Result<Vec<Pull>, PortError> {
+        let owner = repo.split('/').next().unwrap_or(repo);
+        let what = format!("look for the {state} PRs from {branch}");
+        let head = format!("{owner}:{branch}");
+        self.call(
+            App::Agents,
+            repo,
+            "GET",
+            "/repos/{owner}/{repo}/pulls",
+            &format!(
+                "/repos/{repo}/pulls?{}",
+                query(&[("state", state), ("head", &head)])
+            ),
+            None,
+        )?
+        .expect_ok(&what)?
+        .json(&what)
     }
 
     /// The login `app`'s own comments carry on `repo`. Known once a call as
@@ -889,6 +892,12 @@ impl GitHub for LiveGitHub {
         }
         let created: Pull = answer.expect_ok(&what)?.json(&what)?;
         Ok(PrNumber(created.number))
+    }
+
+    fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {
+        let pulls = self.pulls(repo, branch, "all")?;
+        let open = pulls.iter().find(|pull| pull.state == "open");
+        Ok(open.or(pulls.first()).map(|pull| PrNumber(pull.number)))
     }
 
     /// Three calls: the PR, then the check runs and the commit statuses on

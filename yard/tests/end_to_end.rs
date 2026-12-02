@@ -786,6 +786,10 @@ impl GitHub for Limited<'_> {
         self.inner.open_pr(request)
     }
 
+    fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {
+        self.inner.find_pr(repo, branch)
+    }
+
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
         limited(&self.on_read)?;
         self.inner.fetch_pr(repo, pr)
@@ -1095,6 +1099,12 @@ fn a_ticket_asked_to_close_is_closed_while_its_blockers_are_open() {
 
 /// A ticket whose lane pushed and opened PR #1, asked to close with `reason`.
 fn asked_to_close_with_an_open_pr(world: &World, reason: &str) -> TicketId {
+    asked_to_close(world, reason, true)
+}
+
+/// As [`asked_to_close_with_an_open_pr`]; with `recorded` false the PR opened
+/// but its `PrOpened` event was lost, as after a crash between the two.
+fn asked_to_close(world: &World, reason: &str, recorded: bool) -> TicketId {
     let ticket = world.published(false);
     world.append(
         ticket,
@@ -1108,7 +1118,9 @@ fn asked_to_close_with_an_open_pr(world: &World, reason: &str) -> TicketId {
         .github
         .open_pr(&open_pr(&world.worktree(ticket), "c1"))
         .unwrap();
-    world.append(ticket, &Event::PrOpened { pr });
+    if recorded {
+        world.append(ticket, &Event::PrOpened { pr });
+    }
     world.append(
         ticket,
         &Event::CloseRequested {
@@ -1117,6 +1129,60 @@ fn asked_to_close_with_an_open_pr(world: &World, reason: &str) -> TicketId {
         },
     );
     ticket
+}
+
+/// A close request whose PR the record has no number for: the PR is found by
+/// its branch, closed, and its branch deleted.
+#[test]
+fn a_close_request_finds_a_pr_whose_opening_the_record_lost_and_closes_it() {
+    let world = World::new();
+    let ticket = asked_to_close(&world, "won't do.", false);
+
+    assert_eq!(world.run(ticket), done());
+
+    let body = "<!-- yard:pr-closed t-1 -->\n\nClosed without a merge: won't do.";
+    assert_eq!(
+        world.github.pr_comments(),
+        [(PrNumber(1), body.to_string())]
+    );
+    assert_eq!(
+        world.github.fetch_pr(REPO, PrNumber(1)).unwrap().state,
+        PrState::Closed
+    );
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"after_merge.pr_closed".to_string())
+    );
+    assert_eq!(world.git.deleted_branches(), ["yard/t-1"]);
+    assert_eq!(
+        world.github.closed_issues(),
+        [(ISSUE, IssueClose::NotPlanned)]
+    );
+}
+
+/// A merge that lands between the read of the PR and its close wins: the
+/// ticket is merged, not closed without a merge.
+#[test]
+fn a_merge_that_wins_the_race_with_a_close_request_makes_the_ticket_merged() {
+    let world = World::new();
+    let ticket = asked_to_close_with_an_open_pr(&world, "duplicate of t-4.");
+    world.github.merge_during_next_close();
+
+    assert_eq!(world.run(ticket), done());
+
+    assert!(
+        !world
+            .record(ticket)
+            .contains(&"after_merge.pr_closed".to_string())
+    );
+    let note = "<!-- yard:resolution t-1 -->\n\nResolved by #1.";
+    assert_eq!(world.github.comments(), [(ISSUE, note.to_string())]);
+    assert_eq!(
+        world.github.closed_issues(),
+        [(ISSUE, IssueClose::Completed)]
+    );
+    assert_eq!(world.git.deleted_branches(), ["yard/t-1"]);
 }
 
 #[test]
