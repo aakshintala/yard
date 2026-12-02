@@ -152,3 +152,8 @@ worker_token_days = 30
 # A file holding this caller's token (mode 0600), read when YARD_TOKEN is
 # unset. Default none: no token is sent.
 # token_file = "surveyor.token"
+
+# Optional: the console, served over HTTP. Absent, yardd opens no TCP port.
+# The address must be loopback until the console has sign-in.
+# [console]
+# listen = "127.0.0.1:7878"

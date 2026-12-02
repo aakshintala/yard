@@ -136,6 +136,12 @@ Every model job's brief is the ticket's title and body, then an `## Amendments` 
 - Each request resolves an actor: a peer on yardd's own uid is `admin`; otherwise a live token's identity, its `bind_uid` matching the peer; otherwise `uid:<n>`. `yard token issue`, `list` and `revoke` are admin only and `rotate` acts on the token presented, under every `enforce` value; a bad token is `unauthorized` for `yard token` and logged for every other command, which runs as before. Claims carry `gen`, from a store-wide counter, never reused.
 - The socket mode is 0660. The server refuses any request that names a path; a body file goes over the socket as stdin. `yard run` through `yardd` goes through the dispatcher's admission and runs as `run@<host>` (#20). Backups are `VACUUM INTO` every `backup_secs`, keeping the newest `backup_keep` (#20).
 
+## Console
+
+- `[console] listen` is a socket address such as `127.0.0.1:7878`. Absent, `yardd` opens no TCP port. Until the console has sign-in (passkey slice), an address that is not loopback fails to load (#61).
+- `yardd` serves `yard/console/` compiled into the binary: `index.html` at `/`, `app.js` and `app.css` at their names. The fixtures are not served. `GET /api/system` returns the system table of `docs/design/console-api.md`, with `quota: []` (#61).
+- `GET` and `HEAD` only; any other method gets 405. A `..` in the path gets 400, a request line and headers over 8 KiB get 431, a body over 64 KiB gets 413, an unknown path 404. At most 16 connections at once, a thread each; one over the cap is closed unanswered. A client gets 5 seconds to send its request. Every response has `Connection: close`, `X-Content-Type-Options: nosniff` and a CSP starting `default-src 'self'`; `/api/` responses, and every refusal written before the path is known (400, 413, 431), add `Cache-Control: no-store`; a refusal to a `HEAD` request has no body (#61).
+
 ## Board
 
 Posts are what an agent or the owner writes on purpose. They are not events: they sit in the `posts` table (migration 0012), outside every ticket's record, and the conductor never reads them.

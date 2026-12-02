@@ -38,6 +38,9 @@ pub struct Config {
     pub identity: Identity,
     #[serde(default)]
     pub client: Client,
+    /// Optional: the console over HTTP. Absent, `yardd` opens no TCP port.
+    #[serde(default)]
+    pub console: Option<Console>,
 }
 
 /// Who is asking: whether yardd enforces what an actor may do, and the
@@ -103,6 +106,30 @@ pub struct Client {
     /// A file holding this caller's token, read when `YARD_TOKEN` is unset.
     #[serde(default)]
     pub token_file: Option<PathBuf>,
+}
+
+/// The console `yardd` serves over HTTP.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Console {
+    /// The address it listens on. Loopback only until the console has sign-in.
+    #[serde(deserialize_with = "loopback")]
+    pub listen: std::net::SocketAddr,
+}
+
+/// The console has no sign-in yet, so it must not be reachable off the host.
+fn loopback<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<std::net::SocketAddr, D::Error> {
+    use serde::de::Error;
+    let addr = std::net::SocketAddr::deserialize(deserializer)?;
+    match addr.ip().is_loopback() {
+        true => Ok(addr),
+        false => Err(D::Error::custom(format!(
+            "console listen address {addr} is not a loopback address; \
+             the console has no sign-in yet, so it listens on loopback only"
+        ))),
+    }
 }
 
 /// `yardd`: where it listens, the host it runs passes on, how often it
@@ -582,6 +609,29 @@ mod tests {
             client.client.token_file,
             Some(PathBuf::from("etc/surveyor.token"))
         );
+    }
+
+    #[test]
+    fn the_console_is_off_unless_listen_is_set_and_listens_on_loopback_only() {
+        let text = testing::text("yard.db");
+        assert_eq!(Config::parse(&text, Path::new("")).unwrap().console, None);
+
+        let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
+        let console = Config::parse(&on, Path::new("")).unwrap().console.unwrap();
+        assert_eq!(console.listen.to_string(), "127.0.0.1:7878");
+        let six = format!("{text}\n[console]\nlisten = \"[::1]:7878\"\n");
+        assert!(Config::parse(&six, Path::new("")).is_ok());
+
+        for addr in ["0.0.0.0:7878", "100.64.0.1:7878", "[::]:7878"] {
+            let off = format!("{text}\n[console]\nlisten = \"{addr}\"\n");
+            let error = Config::parse(&off, Path::new("")).unwrap_err();
+            assert!(
+                error.to_string().contains("is not a loopback address"),
+                "{error}"
+            );
+        }
+        let junk = format!("{text}\n[console]\nlisten = \"localhost\"\n");
+        assert!(Config::parse(&junk, Path::new("")).is_err());
     }
 
     #[test]
