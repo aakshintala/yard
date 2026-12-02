@@ -1,6 +1,6 @@
 # Design: identities and tokens
 
-Status: draft 2, 2026-12-02. Makes spec 4.6 ("the owner signs in with a passkey; each role and each lane gets its own token; lanes run as their own Unix user") buildable. Items marked OPEN need the owner. Items marked UNVERIFIED are claims nobody has checked.
+Status: draft 3, 2026-12-02. Makes spec 4.6 ("the owner signs in with a passkey; each role and each lane gets its own token; lanes run as their own Unix user") buildable. Items marked OPEN need the owner. Items marked UNVERIFIED are claims nobody has checked.
 
 ## 0. Where we are and the one rule
 
@@ -17,7 +17,7 @@ The rule this design adds: **yardd decides who is asking, from a credential, nev
 | Role | `surveyor`, `flywheel`, `switchyard` | The role's session on the box | Role token, bound to the role's Unix uid | Socket only |
 | Lane | `lane:t-123` | Every job and the lane agent of one ticket's lane | Lane token, valid only while the lane's claim lives | Socket on the box; network from the Mac |
 | Lane-host worker | `worker:<host>` | The yard worker process on one lane host (spec 4.9) | Worker token | Socket on the box; network from the Mac |
-| Review worker | `worker:review` | The process that runs review and verify jobs on the box (ticket 5) | Worker token with the `review` scope | Socket |
+| Review worker | `worker:review` | The process on the box that asks its runner for review and verify jobs and records the results (ticket 6) | Worker token with the `review` scope | Socket |
 
 Admin is the owner reached through SSH. It is not a new trust: the `yard` uid can read the store file anyway, so it is already owner-equivalent. It also means every process `yardd` starts is admin, so `enforce = "on"` is refused while `yardd` still runs jobs or checks as its own children (section 6). Admin can do everything the CLI does except record an owner answer; an owner answer needs the passkey, so the record says which channel made it.
 
@@ -47,8 +47,10 @@ Rejected: one token per host shared by its lanes (a lane could then post as any 
 | Append conductor events | | yes | | | | | held, not `review.done` or `verify.done` | `review.done`, `verify.done` for tickets yardd sent it |
 | `gh-token` (agents App installation token) | | yes | | | | own repo, lane permission set | any configured repo, conductor permission set | repo of a ticket yardd sent it, `contents` read |
 | Console buttons: restart a role, restart workers, stop a lane | yes, with passkey | yes (CLI equivalent) | | | | | | |
-| `token issue`, `list`, `revoke`; `owner enroll` | | yes | | | | | | |
+| `token issue`, `list`, `revoke`; `owner enroll`; `review trust-on` | | yes | | | | | | |
 | Post the `yard/review` status | Nobody asks for it: `yardd` posts it from records whose actor is `worker:review` (section 5) |||||||
+
+Commands this design adds (`token`, `gh-token`, `credential`, `owner`, `review trust-on`) enforce their rows under every `enforce` value. Only commands that exist today get the `warn` period.
 
 The unpark list leaves out `round_limit`, `spend.stopped`, `questions` and `surveyor`: those are brakes or role decisions, and a lane lifting them would defeat them.
 
@@ -81,14 +83,14 @@ The unpark list leaves out `round_limit`, `spend.stopped`, `questions` and `surv
 - Worker tokens: `yard token issue --identity worker:<host> --expires-days 30`. The worker calls `yard token rotate` when less than 7 days remain; rotate revokes the caller's token with `UPDATE ... WHERE id = ? AND revoked_at IS NULL` and issues the new one in the same transaction only when that update changed a row, so two concurrent rotates yield one new token, not two.
 - Lane tokens: issued by `yardd` only, never by a command (section 2, "A lane's token").
 - Every request looks up the hash. Missing, expired or revoked is `unauthorized`, with no detail about which. There is no cache, so revocation is immediate.
-- `yard token revoke <id>` or `yard token revoke --identity <name>` (every live token of that identity). `yard token list` shows live tokens with `last_used_at` and `last_used_from`, never a hash.
+- `yard token revoke <id>`, `yard token revoke --identity <name>` (every live token of that identity) or `yard token revoke --all`. `yard token list` shows live tokens with `last_used_at` and `last_used_from`, never a hash.
 - Default lifetimes are config keys: `[identity] role_token_days = 90`, `worker_token_days = 30`.
 
 ### How the CLI sends it
 
 - `Request` (the socket's JSON line) gains `token: Option<String>`. Over the network the token is the `Authorization: Bearer` header and the body is the same `Request` without it.
 - The CLI reads the token from `YARD_TOKEN`, else from `[client] token_file`. It sends no token when it has none; the admin path needs none.
-- `yardd` reads the socket peer's uid (`SO_PEERCRED` on Linux, `getpeereid` on macOS). Peer uid equal to its own uid is `admin`. Otherwise the token decides, and a token with `bind_uid` must match the peer uid.
+- `yardd` reads the socket peer's uid (`SO_PEERCRED` on Linux, `getpeereid` on macOS). Peer uid equal to its own uid is `admin`. Otherwise the token decides, and a token with `bind_uid` must match the peer uid. No token from another uid is the actor `uid:<n>`, which no rule counts.
 
 ### A lane's token: launch to close
 
@@ -116,13 +118,18 @@ The unpark list leaves out `round_limit`, `spend.stopped`, `questions` and `surv
 | The role user (today's role account) | The three roles | Each role's token file (0600) |
 | `yard-worker` | The box's worker and its conductors | The worker token file (0600) |
 | `yard-lane` | The runner: every job, check and git command in a worktree | Worktrees, per-lane temp, the lanes disk paths (0700) |
-| `yard-review` | The review worker (ticket 5) | Its worker token file (0600), review checkouts |
+| `yard-review` | The review worker (ticket 6) | Its worker token file (0600) |
+| `yard-review-run` | The review runner: every review and verify job | Review checkouts (0700) |
 | root | systemd | The App key files (section 5) |
 
-- `yard-clients` holds the role user, `yard-worker`, `yard-lane` and `yard-review`, so they can reach the socket; the token still decides what each may do.
+- `yard-clients` holds the role user, `yard-worker`, `yard-lane` and `yard-review`, so they can reach the socket; the token still decides what each may do. `yard-review-run` is not in it.
 - Today `yardd` runs checks and jobs as its own children, so they are admin. On the box they move to spec 4.9's worker, split in two units. The worker runs as `yard-worker`, holds the worker token, talks to `yardd` and drives the conductors. The runner runs as `yard-lane`, holds no token of its own, and on the worker's request starts jobs, checks and every git command in a worktree, with that lane's token in the environment. The worker never opens a worktree file; it reads results from the runner's replies. A lane on `yard-lane` can reach the runner, which only runs things as `yard-lane`, but not the worker's process or token file. `yardd` then starts no process that runs repo code.
 - Rejected: one worker process as `yard-lane`. Every lane could then read the worker token from the worker's file or `/proc/<pid>/environ`, claim tickets for the host and get conductor-scoped GitHub tokens.
 - Rejected: `yardd` or the worker starting jobs as `yard-lane` through a sudo rule. Worktrees then need shared group write and a forced umask between two uids, and git refuses a repo owned by another user without `safe.directory`. The runner avoids both: only `yard-lane` touches a worktree.
+- The review worker has the same split. The worker runs as `yard-review`, holds the `worker:review` token, and is the only process that appends `review.done` and `verify.done`. The runner runs as `yard-review-run`, holds no yard token, fetches the pushed commit into a checkout it owns, and runs the review and verify jobs. For the fetch the worker hands it a 1-hour `contents` read token for that one repo, in the git command's environment only. The worker binds each record to the ticket and head `yardd` sent; the runner's reply supplies only the verdict and findings for that job.
+- Rejected: review worker and its jobs on one uid. Repository code a verify job runs could read the worker token and append counting records for any ticket and head.
+- Rejected: the review runner as `yard-lane`. Lanes could then edit review checkouts and running review jobs.
+- The three roles share the role user, so a role session that runs repository code can read the other roles' token files and ratify its own decision under another role's name. Same class as above. OPEN (owner: Unix users and harness logins): one Unix user per role. Recommendation: per-role users before ratification ships (stage 2); until then ratification proves only that some role session acted.
 - The role user must not have passwordless sudo, or it can become `yard` and every line above falls.
 
 OPEN (owner: each Unix user needs harness logins, which are the owner's steps):
@@ -183,7 +190,7 @@ OPEN (owner): how many passkeys and on what. Recommendation: two, the phone and 
   - review worker: `contents` read, for the repo of a ticket `yardd` sent it.
   - neither: `administration`, `workflows`, `statuses` write.
 - `yard credential` is a git credential helper that calls `gh-token` for the remote's repo, so a long lane never holds a stale token. Git sends a helper no URL path by default, so the worker sets `credential.https://github.com.helper = !yard credential` and `credential.https://github.com.useHttpPath = true` in each worktree. The helper answers only `protocol=https`, `host=github.com` and a `path` of `<owner>/<name>` or `<owner>/<name>.git` naming a configured repo; for anything else it prints nothing, so git falls through and gets no token. `gh` gets `GH_TOKEN="$(yard gh-token --repo owner/name)"`.
-- The reviewer key never leaves `yardd` and has no command. `yardd` posts `yard/review` on a commit when the store shows the reviews on that ticket recorded on that exact head with no open finding, counting only `review.done` and `verify.done` records whose actor is `worker:review`. The actor is resolved from the review worker's token, which runs as `yard-review`, so neither a lane nor a lane-host worker can write a record that counts. This rule and the review worker land together (ticket 5); until then `yard/review` is posted as today.
+- The reviewer key never leaves `yardd` and has no command. `yardd` posts `yard/review` on a commit when the store shows the reviews on that ticket recorded on that exact head with no open finding, counting only `review.done` and `verify.done` records whose actor is `worker:review`. The actor is resolved from the review worker's token, which only `yard-review` holds; no job, lane or lane-host worker can read it (section 3). This rule and the review worker land together (ticket 6), and the rule turns on only through `yard review trust-on` (migration step 7); until then `yard/review` is posted as today.
 - Every `gh-token` call goes to `github_calls` with the actor.
 - The Mac holds neither key once the Mac worker uses `gh-token`.
 - Rejected: `systemd-creds encrypt` with the TPM. It protects against a stolen disk, which is not in this threat list, and adds a recovery step.
@@ -198,15 +205,15 @@ UNVERIFIED: that the two Apps' installed permissions match the lists above; that
 
 ## 6. Migration
 
-Each step ships alone and leaves lanes running. Mac lanes start only at step 8; before it, the Mac runs no yard lane.
+Each step ships alone and leaves lanes running, except where step 5 says otherwise. Mac lanes start only at step 8; before it, the Mac runs no yard lane.
 
 1. **Tokens exist, nothing is refused.** `tokens` and `audit` tables, claim `gen`, `yard token` commands, the `token` field, the CLI's token lookup, actor resolution. `[identity] enforce = "off"`. `yardd` logs each request's actor.
 2. **Roles carry tokens.** Admin issues three role tokens; each role's config gets `[client] token_file`. `enforce = "warn"`: a `--by` that differs from the actor, and every request the table would refuse, is logged. Run a day and read the log.
 3. **Lanes carry tokens.** Lane tokens at launch, through `YARD_TOKEN`. Still `warn`.
 4. **Keys move behind yardd on the box.** `key_credential`; `gh-token` and `yard credential` over the socket. The Mac keeps its keys; nothing of yard's uses them.
-5. **Reviews out of lanes' reach.** The review worker records reviews as `yard-review`; `yardd` posts `yard/review` only from its records.
-6. **Lanes leave yardd's uid on the box.** `yard-worker` and `yard-lane`, the worker and runner units, the socket group; checks and jobs run in the runner. Until this step a check's build script can read the store and keys and is admin.
-7. **Enforce.** `enforce = "on"`: a request with no token from a non-admin uid is refused, the table in section 1 is enforced, `--by` must match. `yardd` refuses this setting while it still runs jobs or checks as its own children, so it cannot precede step 6. Rollback is one config line.
+5. **Lanes leave yardd's uid on the box.** `yard-worker` and `yard-lane`, the worker and runner units, the socket group; every check and job, review and verify included, runs in the runner. Until this step a check's build script can read the store and keys and is admin, so it may have issued itself tokens. The step ends, with no lane live, with `yard token revoke --all` and fresh role and worker tokens; it is the one step that stops lanes.
+6. **Enforce.** `enforce = "on"`: a request with no token from a non-admin uid is refused, the table in section 1 is enforced, `--by` must match. `yardd` refuses this setting while it still runs jobs or checks as its own children, so it cannot precede step 5. Rollback is one config line, refused while review trust is on (step 7).
+7. **Reviews out of lanes' reach.** `yard-review` and `yard-review-run`, the review worker and runner units. Admin runs `yard review trust-on`, then issues the `worker:review` token; from then `yardd` posts `yard/review` only from that worker's records. `trust-on` is refused while `enforce` is not `on`, while `yardd` runs jobs as its own children, or while the store holds any `worker:review` token or event: none can be genuine before this step, so one means the store was forged while jobs were admin. Before this step no review record counts.
 8. **Network API.** `POST /v1/command` behind `tailscale serve`; the Mac worker and Mac lanes use it, and get GitHub tokens from `gh-token` over it. Once they do, delete both keys from the Mac.
 9. **Passkey.** With the console (spec 7, stage 3).
 
@@ -214,13 +221,15 @@ Each step ships alone and leaves lanes running. Mac lanes start only at step 8; 
 
 - A lane reads or edits another lane's worktree, or takes its lane token: possible with one `yard-lane` user; it can then act as that lane with the lane permission set, recorded under the victim's name; pushes show in the victim's diff and review; closed by the pool (OPEN in section 3).
 - A lane posts as a role: its lane token resolves to `lane:t-123`; a stolen role token is refused from the lane uid and over the network.
-- A lane approves itself: no lane can reach the reviewer key, and `yardd` posts `yard/review` only from records whose actor is `worker:review`, which runs as `yard-review` on a commit fetched from GitHub. Before migration step 5 the status is posted as today, from reviews a lane on `yardd`'s uid can tamper with.
+- A lane approves itself: no lane can reach the reviewer key, and `yardd` posts `yard/review` only from records whose actor is `worker:review`. That token sits with `yard-review`; the jobs run as `yard-review-run` on a commit fetched from GitHub. Review records count only from migration step 7, after no job is admin (step 5) and every rule is enforced (step 6). Before step 7 the status is posted as today, from reviews a lane can tamper with.
+- A verify job's repository code reads the review worker token: it cannot; the job runs as `yard-review-run`, which holds no yard token. It can shape its own job's verdict, which `yardd` binds to that one ticket and head; that is the prompt-injection case below.
+- A role session reads another role's token and ratifies its own decision: possible while the roles share one Unix user; closed by per-role users (OPEN in section 3).
 - A lane lifts a brake: lane `unpark` excludes `round_limit`, `spend.stopped`, `questions` and `surveyor`.
 - A lane reads the box worker token: it cannot; the token sits with `yard-worker`, and the lane reaches only the runner, which holds none.
 - A stolen worker token: the thief can run tickets claimed for that host, push lane branches, open PRs and comment, all through the rulesets; it cannot post `yard/review`, record an owner answer, issue tokens or edit workflows. `yard token list` shows its use; `yard token revoke --identity worker:<host>` ends it; it expires in 30 days at most.
 - A Mac lane reads the Mac worker token: possible under Mac option A; same as a stolen worker token, limited to that host's tickets. Closed by Mac option B.
 - A stolen lane token: dies with the claim; a later claim on the same ticket has a new `gen`, so the old token never comes back; meanwhile it posts and pushes in that lane's name only.
-- A check's build script reads the store or keys, or acts as admin: true today on the box; removed by migration step 6; enforcement is refused until then.
+- A check's build script reads the store or keys, or acts as admin: true today on the box; removed by migration step 5, which revokes every token issued before it; enforcement and review trust are refused until then.
 - A lane's git asks the credential helper for another host or repo: the helper answers only `https://github.com/<owner>/<name>` for a configured repo, and `gh-token` limits a lane to its ticket's repo.
 - A role is talked into admin actions: admin needs `yardd`'s uid; the role user must have no passwordless sudo.
 - A role ratifies its own decision: ratify refuses when the actor wrote the decision.
@@ -229,26 +238,27 @@ Each step ships alone and leaves lanes running. Mac lanes start only at step 8; 
 - Cross-site request to the console: `SameSite=Strict` cookie, and every write needs a fresh assertion.
 - Token in a log or the nightly dump: the store holds hashes only; `yardd` never logs a request's `token` field; leak-scan matches `yard_`.
 - A lane deletes or force-pushes another's branch: a ruleset blocks force-push on every branch and deletion outside `yard/*`; a deleted `yard/*` branch is restored from its PR.
-- Prompt injection inside a reviewed diff: not solved here; cross-family review is the mitigation.
+- Prompt injection inside a reviewed diff, or repository code a verify job runs that fakes its results: not solved here; cross-family review is the mitigation.
 - A dead `yardd`: workers and lanes cannot get tokens; SSH stays the fallback (spec 4.8).
 
 ## Owner's steps
 
-Credentials and settings this design needs, all on the keep list: create `yard`, `yard-worker`, `yard-lane` and `yard-review` on the box and the socket group; log the lane and review users in to each harness; move both App keys to the root-owned credentials directory and delete them elsewhere; issue the role tokens and the first worker tokens as admin; `tailscale serve` for the console; enrol the passkeys; the force-push and deletion ruleset; the OPEN items above.
+Credentials and settings this design needs, all on the keep list: create `yard`, `yard-worker`, `yard-lane`, `yard-review` and `yard-review-run` on the box and the socket group; log the lane and review-runner users in to each harness; move both App keys to the root-owned credentials directory and delete them elsewhere; issue the role tokens and the first worker tokens as admin, and again after migration step 5; run `yard review trust-on`; `tailscale serve` for the console; enrol the passkeys; the force-push and deletion ruleset; the OPEN items above.
 
 ## Tickets
 
-In build order. No ticket flips `enforce` to `on`; the owner does at migration step 7, and `yardd` refuses it before ticket 6 lands.
+In build order. No ticket flips `enforce` to `on` or turns review trust on; the owner does at migration steps 6 and 7. `yardd` refuses `on` before ticket 5 lands, and refuses review trust before `on`.
 
 ### 1. Tokens and actors on the socket, enforcement off
 
 Done when:
 - Migration `0012_tokens.sql` adds `tokens` (columns as in section 2), `audit` (`seq`, `actor`, `action`, `subject`, `at`, append-only like `events`), and `claims.gen` from a store-wide counter bumped in the claim's transaction.
-- `yard token issue --identity <name> [--bind-uid <uid>] [--expires-days <n>]` prints the token once; `yard token list`; `yard token revoke <id>` and `yard token revoke --identity <name>`; `yard token rotate` (the caller's own token, revoked by a conditional update; no new token unless it changed a row). Each writes an `audit` row in the same transaction.
+- `yard token issue --identity <name> [--bind-uid <uid>] [--expires-days <n>]` prints the token once; `yard token list`; `yard token revoke <id>`, `--identity <name>` and `--all`; `yard token rotate` (the caller's own token, revoked by a conditional update; no new token unless it changed a row). Each writes an `audit` row in the same transaction.
 - `Request` has `token: Option<String>`; the CLI fills it from `YARD_TOKEN`, else `[client] token_file`.
-- `yardd` resolves an `Actor` per request: peer uid equal to its own is `admin`; otherwise the token's identity; `bind_uid` checked against the peer uid; expired or revoked is `unauthorized`.
+- `yardd` resolves an `Actor` per request: peer uid equal to its own is `admin`; otherwise the token's identity; no token is `uid:<n>`; `bind_uid` checked against the peer uid; expired or revoked is `unauthorized`.
+- `token issue`, `list` and `revoke` are admin only, and `rotate` acts only on the caller's own token, under every `enforce` value. Test: under `off`, `token issue` from a non-admin uid with a lane token is refused.
 - Config `[identity] enforce = "off" | "warn" | "on"` (default `off`), `role_token_days = 90`, `worker_token_days = 30`. Unknown values are a config error. `on` is a config error until ticket 2 lands.
-- Under `off` and `warn`, every request runs as today; `warn` logs a `--by` or `--holder` that differs from the actor.
+- Under `off` and `warn`, every request that exists today runs as today; `warn` logs a `--by` or `--holder` that differs from the actor.
 - Tests: hash stored, never the token; revoke takes effect on the next request; a role token from another uid is refused; two concurrent rotates yield one live token; a claim released and retaken at the same clock reading gets a new `gen`; peer uid lookup on Linux and macOS.
 
 Depends on: nothing.
@@ -256,7 +266,7 @@ Depends on: nothing.
 ### 2. The actor decides: the table
 
 Done when:
-- One function `authorize(actor, &Command) -> Result<(), Refusal>` in `src/service/authz.rs` encodes the table in section 1, with a test per row and column. Under `warn` its refusals are logged, not applied.
+- One function `authorize(actor, &Command) -> Result<(), Refusal>` in `src/service/authz.rs` encodes the table in section 1, with a test per row and column. Under `off` and `warn` its refusals are logged, not applied, except for the commands this design adds, which are always applied.
 - Under `enforce = "on"`: no token from a non-admin uid is refused; `--by` that differs from the actor is refused; when `--by` is absent, `yardd` fills `by` from the actor for `ack`, `unpark`, `answer`, `settle`, `ticket close`, `ticket tier`.
 - `enforce = "on"` is a config error while `yardd` runs jobs or checks as its own children. Test: a config with in-process jobs and `on` fails to load.
 - Lane `unpark` succeeds only on its own ticket and only when the last park reason is `job_failed`, `merge_conflict`, `ci_failed`, `head_moved` or `pass_failed`.
@@ -287,25 +297,27 @@ Done when:
 
 Depends on: 2.
 
-### 5. Reviews out of lanes' reach
+### 5. Lanes off yardd's uid on the box
 
 Done when:
-- A worker with `scope.review` runs as `yard-review` on the box and runs `review`, `review-behaviour` and `verify` jobs on a checkout of the pushed commit fetched from GitHub with a `contents` read token.
-- Only `worker:review` may append `review.done` and `verify.done`; a record's actor is always the resolved one, so under `off` and `warn` a record from anyone else is written with its real actor and does not count.
-- The conductor's review and verify steps wait on those events instead of running the jobs.
-- `yardd` posts `yard/review` only from records whose actor is `worker:review`. Test: a `review.done` appended with a lane or worker token, under every `enforce` value, posts nothing.
-
-Depends on: 1, 4, and the worker ticket (spec 4.9).
-
-### 6. Lanes off yardd's uid on the box
-
-Done when:
-- `deploy/systemd/yard-worker.service` runs the worker as `yard-worker` with the socket and its worker token file (0600). `deploy/systemd/yard-runner.service` runs the runner as `yard-lane` with no token. Checks, jobs and git commands in worktrees on the box run in the runner, not as children of `yardd` or the worker; `yardd`'s in-process job path is removed from the box configuration.
+- `deploy/systemd/yard-worker.service` runs the worker as `yard-worker` with the socket and its worker token file (0600). `deploy/systemd/yard-runner.service` runs the runner as `yard-lane` with no token. Checks, jobs (review and verify included) and git commands in worktrees on the box run in the runner, not as children of `yardd` or the worker; `yardd`'s in-process job path is removed from the box configuration.
 - The socket is created mode 0660 with group from `[service] socket_group`.
 - `yard check-perms` prints every path `yardd` relies on (store and its directory, backups, socket, credentials source directory, worktrees root, token files named in config) with owner and mode against the expected value, and exits 1 on any mismatch.
 - Tests on Linux CI: a process as the lane uid cannot open the store, read the credentials directory, read the worker token file or `/proc/<worker pid>/environ`.
 
-Depends on: 3, 4, 5, and the worker ticket (spec 4.9).
+Depends on: 3, 4, and the worker ticket (spec 4.9).
+
+### 6. Reviews out of lanes' reach
+
+Done when:
+- `deploy/systemd/yard-review-worker.service` runs a worker with `scope.review` as `yard-review` with its token file (0600). `deploy/systemd/yard-review-runner.service` runs the review runner as `yard-review-run` with no token. The runner fetches the pushed commit into a checkout it owns, using a 1-hour `contents` read token the worker passes in the git command's environment only, and runs `review`, `review-behaviour` and `verify` jobs there. The worker appends each result bound to the ticket and head `yardd` sent.
+- Only `worker:review` may append `review.done` and `verify.done`; a record's actor is always the resolved one, so a record from anyone else is written with its real actor and does not count.
+- The conductor's review and verify steps wait on those events instead of running the jobs.
+- `yard review trust-on` (admin) is refused while `enforce` is not `on`, while `yardd` runs jobs as its own children, or while the store holds any `worker:review` token or event. It writes the switch; config load then refuses `enforce` other than `on` and in-process jobs.
+- `yardd` posts `yard/review` from records whose actor is `worker:review` only after `trust-on`, and as today before it.
+- Tests: `trust-on` refused under `warn`, with in-process jobs, and with a pre-existing `worker:review` event; after `trust-on`, a `review.done` appended with a lane or worker token posts nothing; on Linux CI a process as `yard-review-run` cannot read the review worker's token file or `/proc/<worker pid>/environ`, and a process as `yard-lane` cannot read review checkouts.
+
+Depends on: 2, 4, 5, and the worker ticket (spec 4.9).
 
 ### 7. The network API
 
