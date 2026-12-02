@@ -71,6 +71,25 @@ impl Store {
         })
     }
 
+    /// [`Store::append_held`] for an event that depends on the record. `decide`
+    /// reads the ticket's events inside the write transaction and returns the
+    /// event to append, or `None` to append nothing; the claim is renewed
+    /// either way. An event another connection commits before the transaction
+    /// starts is among the events `decide` reads; one it commits after waits
+    /// for the write lock and lands after this append.
+    pub fn append_held_if(
+        &self,
+        held: Held<'_>,
+        decide: impl FnOnce(&[EventRow]) -> Result<Option<(String, Value)>, StoreError>,
+    ) -> Result<(), StoreError> {
+        self.while_held(held, || {
+            if let Some((name, payload)) = decide(&self.events(held.ticket)?)? {
+                self.append_event(held.ticket, &name, &payload)?;
+            }
+            Ok(())
+        })
+    }
+
     /// A ticket's events, oldest first.
     pub fn events(&self, ticket: TicketId) -> Result<Vec<EventRow>, StoreError> {
         self.ticket(ticket)?;

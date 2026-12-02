@@ -95,9 +95,42 @@ pub struct Repo {
     /// one raises the ticket's review tier to deep.
     #[serde(default)]
     pub deep_paths: Vec<String>,
+    /// Minutes a PR at the pushed head may wait with no check started on it
+    /// before its ticket parks as `ci_missing`. At least 1.
+    #[serde(
+        default = "default_ci_start_minutes",
+        deserialize_with = "at_least_one_minute"
+    )]
+    pub ci_start_minutes: u32,
 }
 
-impl Repo {}
+/// The default `ci_start_minutes`, and the window for a repo not in the config.
+pub const DEFAULT_CI_START_MINUTES: u32 = 15;
+
+fn default_ci_start_minutes() -> u32 {
+    DEFAULT_CI_START_MINUTES
+}
+
+/// A window of zero would park every PR with no checks as soon as it is pushed.
+fn at_least_one_minute<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    use serde::de::Error;
+    match u32::deserialize(deserializer)? {
+        0 => Err(D::Error::custom("ci_start_minutes must be at least 1")),
+        minutes => Ok(minutes),
+    }
+}
+
+impl Repo {
+    /// How long a PR at the pushed head may wait with no check started on it.
+    pub fn ci_start(&self) -> Duration {
+        Duration::from_secs(60 * u64::from(self.ci_start_minutes))
+    }
+
+    /// [`Repo::ci_start`] at the default window, for a repo not in the config.
+    pub fn default_ci_start() -> Duration {
+        Duration::from_secs(60 * u64::from(DEFAULT_CI_START_MINUTES))
+    }
+}
 
 /// Whether any of `paths` is under one of `deep_paths`. A prefix matches
 /// whole path components: `yard/src/store` covers `yard/src/store/mod.rs`,
@@ -357,12 +390,46 @@ mod tests {
     }
 
     #[test]
+    fn ci_start_minutes_is_read_defaults_to_fifteen_and_rejects_zero() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        let repo = &config.repos["example/widgets"];
+        assert_eq!(repo.ci_start_minutes, 15);
+        assert_eq!(repo.ci_start(), Duration::from_secs(15 * 60));
+
+        let line = "ci_start_minutes = 15\n";
+        let unset = text.replacen(line, "", 1);
+        let config = Config::parse(&unset, Path::new("")).unwrap();
+        assert_eq!(
+            config.repos["example/widgets"].ci_start(),
+            Repo::default_ci_start()
+        );
+
+        let set = text.replacen(line, "ci_start_minutes = 30\n", 1);
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(
+            config.repos["example/widgets"].ci_start(),
+            Duration::from_secs(30 * 60)
+        );
+
+        let zero = text.replacen(line, "ci_start_minutes = 0\n", 1);
+        let error = Config::parse(&zero, Path::new("")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("ci_start_minutes must be at least 1"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn a_deep_path_prefix_matches_whole_components_only() {
         let repo = Repo {
             base_branch: "main".to_string(),
             check: "true".to_string(),
             check_tests: None,
             deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
+            ci_start_minutes: 15,
         };
         let touches = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();

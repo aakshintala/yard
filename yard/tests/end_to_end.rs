@@ -2,13 +2,15 @@
 //! fakes for GitHub, git and the job runner. No network, no child process.
 
 use std::cell::Cell;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use yard::conductor::{
     Conductor, ConductorError, Config, Event, Outcome, ParkReason, Report, Step, Wait,
 };
 use yard::ports::PortError;
+use yard::ports::clock::Clock;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
 use yard::ports::git::{Git, MergeMain, Worktree};
@@ -25,6 +27,8 @@ use yard::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, TicketId, 
 
 const REPO: &str = "example/widgets";
 const LEASE: Duration = Duration::from_secs(600);
+/// The default window: `ci_start_minutes` of 15.
+const CI_START: Duration = Duration::from_secs(15 * 60);
 
 /// A fresh dir for one world's pass locks.
 fn passes_dir(name: &str) -> std::path::PathBuf {
@@ -75,6 +79,7 @@ impl World {
                 lease: LEASE,
                 passes: self.passes.clone(),
                 deep_paths: Vec::new(),
+                ci_start: CI_START,
             },
         }
     }
@@ -106,6 +111,61 @@ impl World {
     fn job_kinds(&self) -> Vec<JobKind> {
         self.jobs.started().iter().map(|spec| spec.kind).collect()
     }
+}
+
+/// A clock that appends `unparked` on its `at`-th read, through a second
+/// connection to the same file. The read is the one a CI window check makes
+/// after it has read the record, so the unpark lands between the two.
+struct UnparkOnRead {
+    clock: Arc<FakeClock>,
+    reads: AtomicUsize,
+    at: usize,
+    armed: AtomicBool,
+    other: Mutex<Store>,
+    ticket: OnceLock<TicketId>,
+}
+
+impl Clock for UnparkOnRead {
+    fn now(&self) -> Timestamp {
+        let armed = self.armed.load(Ordering::SeqCst);
+        if armed && self.reads.fetch_add(1, Ordering::SeqCst) + 1 == self.at {
+            let ticket = *self.ticket.get().unwrap();
+            self.other
+                .lock()
+                .unwrap()
+                .append_event(ticket, "unparked", &serde_json::json!({"by": "test"}))
+                .unwrap();
+        }
+        self.clock.now()
+    }
+}
+
+/// A world whose record is a file, so a second connection can write to it
+/// while the conductor is between its read and its write.
+fn racing_world(at: usize) -> (World, Arc<UnparkOnRead>) {
+    let dir = passes_dir("race");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("yard.db");
+    let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+    let other = Store::open(&path, clock.clone()).unwrap();
+    let hook = Arc::new(UnparkOnRead {
+        clock: clock.clone(),
+        reads: AtomicUsize::new(0),
+        at,
+        armed: AtomicBool::new(false),
+        other: Mutex::new(other),
+        ticket: OnceLock::new(),
+    });
+    let store = Store::open(&path, hook.clone()).unwrap();
+    let world = World {
+        passes: dir,
+        clock,
+        store,
+        github: FakeGitHub::new(),
+        jobs: FakeJobRunner::new(),
+        git: FakeGit::new(),
+    };
+    (world, hook)
 }
 
 fn sha(text: &str) -> CommitSha {
@@ -348,6 +408,147 @@ fn a_pr_read_with_a_stale_head_or_no_checks_is_a_wait() {
             "after_merge.branch_deleted",
             "after_merge.done"
         ]
+    );
+}
+
+/// A ticket whose PR is open at the pushed commit `c1`, with no checks on it.
+fn no_checks_at_the_pushed_head(world: &World) -> TicketId {
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    let mut snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Pending);
+    snapshot.checks.clear();
+    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    ticket
+}
+
+fn no_checks_wait() -> Outcome {
+    Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::Pr(PrWait::NoChecks),
+    }
+}
+
+#[test]
+fn a_pr_with_no_check_parks_as_ci_missing_once_the_window_has_run_out() {
+    let world = World::new();
+    let ticket = no_checks_at_the_pushed_head(&world);
+
+    // Exactly the window after the push is not yet older than it: a wait.
+    world.clock.advance(CI_START);
+    let record = world.record(ticket);
+    assert_eq!(world.run(ticket).outcome, no_checks_wait());
+    assert_eq!(world.record(ticket), record);
+
+    // Past it: parked, with the short sha and the whole minutes, floored.
+    world.clock.advance(Duration::from_secs(90));
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::WaitCi);
+    assert_eq!(report.reason, ParkReason::CiMissing);
+    assert_eq!(report.seen, "no check started on c1 in 16 minutes");
+    let last = world.store.events(ticket).unwrap().pop().unwrap();
+    assert_eq!(last.name, "parked");
+    assert_eq!(last.payload["reason"], "ci_missing");
+}
+
+#[test]
+fn a_pr_with_a_check_never_parks_however_old_the_push() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+
+    world.clock.advance(Duration::from_secs(10 * 60 * 60));
+    assert_eq!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::WaitCi,
+            on: Wait::ChecksPending,
+        }
+    );
+}
+
+#[test]
+fn an_unpark_gives_ci_the_full_window_again() {
+    let world = World::new();
+    let ticket = no_checks_at_the_pushed_head(&world);
+
+    world.clock.advance(Duration::from_secs(20 * 60));
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Park(report) if report.reason == ParkReason::CiMissing
+    ));
+
+    // The window starts at the unpark: 14 minutes later still a wait.
+    world
+        .store
+        .append_event(ticket, "unparked", &serde_json::json!({"by": "test"}))
+        .unwrap();
+    world.clock.advance(Duration::from_secs(14 * 60));
+    assert_eq!(world.run(ticket).outcome, no_checks_wait());
+
+    // Two more minutes and the window has run out again.
+    world.clock.advance(Duration::from_secs(2 * 60));
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::CiMissing);
+    assert_eq!(report.seen, "no check started on c1 in 16 minutes");
+}
+
+#[test]
+fn an_unpark_that_lands_between_the_window_check_and_the_park_gives_ci_the_window_again() {
+    // Read 4 after the arm is the CI window check's clock read: the pass has
+    // read the record and is about to park. The unpark commits there.
+    let (world, hook) = racing_world(4);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    hook.ticket.set(ticket).unwrap();
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    let mut snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Pending);
+    snapshot.checks.clear();
+    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+
+    // Past the window: the pass sees the window run out, and the unpark that
+    // lands as it does starts the window again. The result is a wait.
+    hook.armed.store(true, Ordering::SeqCst);
+    world.clock.advance(CI_START + Duration::from_secs(90));
+    assert_eq!(world.run(ticket).outcome, no_checks_wait());
+    assert_eq!(world.record(ticket).last().unwrap(), "unparked");
+
+    world.clock.advance(CI_START + Duration::from_secs(60));
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.seen, "no check started on c1 in 16 minutes");
+}
+
+#[test]
+fn a_conflicting_pr_with_no_checks_merges_main_and_is_not_ci_missing() {
+    let world = World::new();
+    let ticket = no_checks_at_the_pushed_head(&world);
+    conflict_on(&world, "c1");
+    world.clock.advance(Duration::from_secs(60 * 60));
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+
+    let report = world.run(ticket);
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                step: Step::WaitCi,
+                on: Wait::Pr(PrWait::StaleHead { .. })
+            }
+        ),
+        "{report:?}"
+    );
+    assert!(
+        world
+            .record(ticket)
+            .iter()
+            .any(|name| name == "wait_ci.merged_main")
     );
 }
 
@@ -2337,6 +2538,7 @@ fn run_with_deep_paths(world: &World, ticket: TicketId, deep_paths: &[&str]) -> 
             lease: LEASE,
             passes: world.passes.clone(),
             deep_paths: deep_paths.iter().map(|path| path.to_string()).collect(),
+            ci_start: CI_START,
         },
     };
     conductor.run(ticket).unwrap()

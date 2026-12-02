@@ -159,7 +159,8 @@ impl Store {
         )?)
     }
 
-    fn now(&self) -> Timestamp {
+    /// The store's clock: the one time source a pass reads, so tests control it.
+    pub fn now(&self) -> Timestamp {
         self.clock.now()
     }
 }

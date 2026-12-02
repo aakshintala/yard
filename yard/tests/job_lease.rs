@@ -124,6 +124,7 @@ impl World {
                 lease: LEASE,
                 passes: self.passes.clone(),
                 deep_paths: Vec::new(),
+                ci_start: Duration::from_secs(15 * 60),
             },
         };
         conductor.run(ticket).map(|report| report.outcome)
