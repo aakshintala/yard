@@ -31,6 +31,10 @@ check_tests = "cargo test -- --exact"
 # under one, tests and fakes included, raises a ticket's review tier to
 # deep. Default none. Yard's own repo lists its core directories.
 deep_paths = ["yard/src/conductor", "yard/src/store", "yard/src/service", "yard/src/ports"]
+# Optional: whole minutes (at least 1) a PR at the pushed head may wait with
+# no check started on it before its ticket parks as `ci_missing`. The window
+# restarts at each unpark. Default 15.
+ci_start_minutes = 15
 
 # One table per host lanes run on.
 [hosts.lane-host]

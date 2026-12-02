@@ -80,6 +80,9 @@ pub enum ParkReason {
     MergeConflict,
     /// A check failed on the pushed commit.
     CiFailed,
+    /// No check started on the pushed commit within the repo's
+    /// `ci_start_minutes`: GitHub never created the runs.
+    CiMissing,
     /// The PR was closed without merging.
     PrClosed,
     /// Round 6 would start and no role has acknowledged the alert.

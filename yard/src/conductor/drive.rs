@@ -9,6 +9,7 @@ use super::event::Event;
 use super::position::{Facts, Position, REVIEWS, next_step, place};
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::touches_deep;
+use crate::dispatcher::UNPARKED;
 use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Worktree};
 use crate::ports::github::{
@@ -35,6 +36,9 @@ pub struct Config {
     pub passes: PathBuf,
     /// The repo's deep path prefixes. A diff under one raises the review tier.
     pub deep_paths: Vec<String>,
+    /// How long a PR at the pushed head may wait with no check started on it
+    /// before the ticket parks as `ci_missing`.
+    pub ci_start: Duration,
 }
 
 pub struct Conductor<'a> {
@@ -195,7 +199,19 @@ impl Conductor<'_> {
                     && facts.close_reason.is_some();
                 self.hold_claim(ticket.id, closing)?;
             }
-            let outcome = match derived.position {
+            // Position is pure, so the clock is read here: a PR with no check
+            // is a wait until the window since the push has run out.
+            let position = match derived.position {
+                Position::Wait {
+                    step: Step::WaitCi,
+                    on: Wait::Pr(PrWait::NoChecks),
+                } => match self.ci_missing(ticket.id, facts.pushed.as_ref())? {
+                    Some(report) => Position::Park(report),
+                    None => derived.position,
+                },
+                position => position,
+            };
+            let outcome = match position {
                 Position::Finished => Outcome::Done,
                 Position::Wait { step, on } => Outcome::Wait { step, on },
                 Position::Park(report) => Outcome::Park(report),
@@ -234,6 +250,49 @@ impl Conductor<'_> {
             }
             return Ok(Report { outcome, alerts });
         }
+    }
+
+    /// The park for a PR with no check started on `pushed`, once the window has
+    /// run out. The window starts at the later of the push of `pushed` and the
+    /// latest unpark, so an unpark gives CI the full window again. Both are
+    /// read from the record's stamps; the clock is the store's.
+    fn ci_missing(
+        &self,
+        ticket: TicketId,
+        pushed: Option<&CommitSha>,
+    ) -> Result<Option<ParkReport>, ConductorError> {
+        let Some(commit) = pushed else {
+            return Ok(None);
+        };
+        let rows = self.store.events(ticket)?;
+        let pushed_at = rows
+            .iter()
+            .filter(|row| {
+                row.name == "push.done" && row.payload["commit"].as_str() == Some(&commit.0)
+            })
+            .map(|row| row.at)
+            .max();
+        let unparked_at = rows
+            .iter()
+            .filter(|row| row.name == UNPARKED)
+            .map(|row| row.at)
+            .max();
+        let Some(start) = pushed_at.max(unparked_at) else {
+            return Ok(None);
+        };
+        let waited = u64::try_from(self.store.now().0 - start.0).unwrap_or(0);
+        let waited = Duration::from_millis(waited);
+        if waited <= self.config.ci_start {
+            return Ok(None);
+        }
+        let short: String = commit.0.chars().take(7).collect();
+        let minutes = waited.as_secs() / 60;
+        Ok(Some(ParkReport {
+            step: Step::WaitCi,
+            reason: ParkReason::CiMissing,
+            seen: format!("no check started on {short} in {minutes} minutes"),
+            logs: Vec::new(),
+        }))
     }
 
     /// Renew this conductor's claim, or take the ticket when nobody holds it.

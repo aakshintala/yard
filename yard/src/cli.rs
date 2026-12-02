@@ -385,6 +385,7 @@ pub fn live_ports(
         check: "false".to_string(),
         check_tests: None,
         deep_paths: Vec::new(),
+        ci_start_minutes: crate::config::DEFAULT_CI_START_MINUTES,
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
@@ -671,12 +672,10 @@ fn run_pass(
     if !hosts.contains_key(host) {
         return Err(CliError::UnknownHost(host.to_string()));
     }
-    let deep_paths = env
-        .config
-        .repos
-        .get(&repo)
-        .map(|repo| repo.deep_paths.clone())
-        .unwrap_or_default();
+    let (deep_paths, ci_start) = match env.config.repos.get(&repo) {
+        Some(repo) => (repo.deep_paths.clone(), repo.ci_start()),
+        None => (Vec::new(), crate::config::Repo::default_ci_start()),
+    };
     let conductor = Conductor {
         store: env.store,
         github: env.github,
@@ -688,6 +687,7 @@ fn run_pass(
             lease: env.config.lease(),
             passes: env.config.jobs.state.join("passes"),
             deep_paths,
+            ci_start,
         },
     };
     outcome(&conductor.run(ticket)?)
