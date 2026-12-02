@@ -456,6 +456,7 @@ fn step_text(event: &Event) -> Option<String> {
         Event::PrOpened { pr } => format!("PR #{} opened", pr.0),
         Event::CiPassed { .. } => "CI green".to_string(),
         Event::RerunRequested { .. } => "CI failed: rerun asked".to_string(),
+        Event::JobRetried { kind, .. } => format!("Job retried once: {kind}"),
         Event::MainMerged { .. } => "Merged main into the branch".to_string(),
         Event::FlakeSeen { test, .. } => format!("Flaky test: {test}"),
         Event::FlakeFiled { test, ticket } => format!("Filed {ticket} for flaky {test}"),
