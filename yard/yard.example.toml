@@ -65,3 +65,21 @@ build = { model = "model-a" }
 review = { model = "model-b" }
 fix = { model = "model-a" }
 verify = { model = "model-b" }
+
+# yardd: the service that owns the database and runs passes.
+[service]
+# The Unix socket the CLI talks to yardd on.
+socket = "yardd.sock"
+# The host, from [hosts], yardd runs conductor passes on.
+host = "lane-host"
+# Optional: how often yardd looks for work, in seconds. Default 30.
+tick_secs = 30
+# Optional: how long after a pass ends in a wait before it runs again, in
+# seconds. Default 60.
+wait_secs = 60
+# Where yardd writes backups of the database (VACUUM INTO).
+backup_dir = "backups"
+# Optional: how often, in seconds. Default 3600.
+backup_secs = 3600
+# Optional: how many backups to keep. Default 24.
+backup_keep = 24

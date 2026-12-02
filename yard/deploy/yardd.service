@@ -1,0 +1,20 @@
+# yardd as a system service: started at boot, with no login.
+# Install steps: deploy/INSTALL.md.
+[Unit]
+Description=yard service (yardd)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=yard
+Group=yard
+Environment=YARD_CONFIG=/etc/yard/yard.toml
+ExecStart=/usr/local/bin/yardd
+Restart=on-failure
+RestartSec=5
+# Passes are resumable: a stop kills them and the next start reruns them.
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target

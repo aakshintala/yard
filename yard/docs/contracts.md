@@ -20,6 +20,7 @@ What the stage 1 modules promise each other. `spec.md` says why; this page says 
 | `src/ports/<port>/mod.rs` | The trait and its value types | A change to the port's contract. Update the fake and the adapter in the same PR |
 | `src/ports/<port>/live.rs`, `fake.rs` | The real adapter (`github`, `git`, `job_runner` are unwritten and return `NotImplemented`); the fake | The ticket that builds that adapter |
 | `src/cli.rs`, `src/main.rs` | The `yard` command; one JSON value per command | A new subcommand |
+| `src/service/`, `src/dispatcher.rs`, `src/bin/yardd.rs` | `yardd`: the socket server, the dispatcher, the build cap and merge hold around a pass, backups | Scheduling, caps, brakes, the CLI's socket |
 | `tests/end_to_end.rs` | One ticket through the conductor on fakes | A case for new conductor behaviour |
 
 One ticket owns one row. A ticket that needs another row's file adds to it and changes nothing that is there.
@@ -52,6 +53,8 @@ A step that finishes appends `<step>.done` to the ticket's record. The store kee
 | `after_merge.done` | `unblocked` (ticket ids) |
 | `parked` | `step`, `reason`, `seen`, `logs` |
 | `rounds.acknowledged` | `by` |
+| `spend.stopped` | `tokens`, `median_tokens`: the spend brake stopped the ticket, at launch or before one of its jobs starts; appended by `yardd`, not the conductor. The brake counts tokens only: wall time is not spend |
+| `unparked` | `by`: `yard unpark`; `yardd` launches a ticket whose last record is `parked` or `spend.stopped` only once this follows |
 
 `job`, `review` and finding ids are row ids in the store. `reason` is one of `job_failed`, `merge_conflict`, `ci_failed`, `pr_closed`, `round_limit`. `review.done` is written in one transaction with the review and its findings, `verify.done` with the findings it closes, and `after_merge.done` with closing the ticket and releasing its claim. The conductor skips any name it does not know, so another module may append its own events to a ticket.
 
@@ -71,7 +74,7 @@ After merge runs in sub-steps, each appended after its work: the note, the issue
 
 ## Rules
 
-1. Single writer. Only `src/store/` contains SQL or opens the database, and one process writes it. Until `yardd` exists the `yard` command opens the file itself; after that, nothing but `yardd` does.
+1. Single writer. Only `src/store/` contains SQL or opens the database, and one process writes it. The `yard` command asks `yardd` over its socket; it opens the file itself only with `--direct`, for tests and recovery.
 2. No derived ids. A ticket id is never worked out from a GitHub issue or PR number, nor the reverse. Keep `TicketId`, `IssueNumber` and `PrNumber` as separate types and never convert between them.
 3. No state file. The conductor keeps nothing between passes: no file, no column for "current step", no cache of the PR. A new fact is a new event.
 4. Position comes from the events and the PR. Do not branch on anything else to decide what a ticket does next; `position` stays pure (no clock, store or network).

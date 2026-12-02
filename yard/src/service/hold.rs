@@ -1,0 +1,118 @@
+//! Holding merges while a repo's main is red.
+
+use std::time::Duration;
+
+use super::Shared;
+use crate::ports::PortError;
+use crate::ports::github::{GitHub, IssueClose, OpenPr, PrSnapshot, Rerun, ReviewStatus};
+use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId};
+
+/// A GitHub port that refuses to merge into a repo whose main is red. The
+/// refusal is a [`PortError::RateLimited`] for `wait`, which the conductor
+/// turns into a wait at the merge step, so the ticket keeps its place and
+/// merges on a later pass once main is green.
+pub struct HoldMerges<'a> {
+    pub github: &'a dyn GitHub,
+    pub shared: &'a Shared,
+    pub wait: Duration,
+}
+
+impl GitHub for HoldMerges<'_> {
+    fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
+        self.github.open_pr(request)
+    }
+
+    fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
+        self.github.fetch_pr(repo, pr)
+    }
+
+    fn post_status(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        status: ReviewStatus,
+    ) -> Result<(), PortError> {
+        self.github.post_status(repo, commit, status)
+    }
+
+    fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
+        if self.shared.lock().red.contains(repo) {
+            return Err(PortError::RateLimited {
+                port: "github",
+                wait: self.wait,
+                message: format!("merges into {repo} are held: CI on its main is red"),
+            });
+        }
+        self.github.merge(repo, pr, head)
+    }
+
+    fn post_resolution(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<(), PortError> {
+        self.github.post_resolution(repo, issue, marker, body)
+    }
+
+    fn close_issue(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        how: IssueClose,
+    ) -> Result<(), PortError> {
+        self.github.close_issue(repo, issue, how)
+    }
+
+    fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
+        self.github.rerun_failed(repo, commit)
+    }
+
+    fn base_ci_green(&self, repo: &str) -> Result<bool, PortError> {
+        self.github.base_ci_green(repo)
+    }
+
+    fn set_ticket(&self, ticket: Option<TicketId>) {
+        self.github.set_ticket(ticket);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::github::fake::FakeGitHub;
+
+    #[test]
+    fn a_merge_into_a_red_repo_is_a_wait_and_others_go_through() {
+        let fake = FakeGitHub::new();
+        let shared = Shared::new(1);
+        let hold = HoldMerges {
+            github: &fake,
+            shared: &shared,
+            wait: Duration::from_secs(60),
+        };
+        let pr = hold
+            .open_pr(&OpenPr {
+                repo: "example/widgets".to_string(),
+                branch: "yard/t-1".to_string(),
+                head: CommitSha("c1".to_string()),
+                title: "t".to_string(),
+                body: String::new(),
+            })
+            .unwrap();
+        let head = CommitSha("c1".to_string());
+        hold.post_status("example/widgets", &head, ReviewStatus::Approved)
+            .unwrap();
+        shared.lock().red.insert("example/widgets".to_string());
+
+        let held = hold.merge("example/widgets", pr, &head).unwrap_err();
+        assert!(
+            matches!(held, PortError::RateLimited { wait, .. } if wait.as_secs() == 60),
+            "{held}"
+        );
+
+        shared.lock().red.clear();
+        assert!(hold.merge("example/widgets", pr, &head).is_ok());
+    }
+}
