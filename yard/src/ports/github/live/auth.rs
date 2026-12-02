@@ -11,11 +11,12 @@ use serde_json::json;
 
 use super::failed;
 use crate::ports::PortError;
-use crate::types::Timestamp;
+use crate::ports::clock::Clock;
 
 /// A JWT for `app_id`, valid from a minute ago (GitHub's clock may lag) for
-/// nine minutes (GitHub allows ten).
-pub fn jwt(app_id: u64, key_path: &Path, now: Timestamp) -> Result<String, PortError> {
+/// nine minutes (GitHub allows ten). The time is read after the key is, just
+/// before signing: a slow key read must not leave the claims already expired.
+pub fn jwt(app_id: u64, key_path: &Path, clock: &dyn Clock) -> Result<String, PortError> {
     // Errors name the App and the path, never the key's contents.
     let refuse = |why: &str| {
         failed(format!(
@@ -29,7 +30,7 @@ pub fn jwt(app_id: u64, key_path: &Path, now: Timestamp) -> Result<String, PortE
         .or_else(|_| RsaKeyPair::from_pkcs8(&der))
         .map_err(|_| refuse("not an RSA private key ring accepts"))?;
 
-    let seconds = now.0 / 1_000;
+    let seconds = clock.now().0 / 1_000;
     let header = json!({ "alg": "RS256", "typ": "JWT" });
     let claims = json!({ "iat": seconds - 60, "exp": seconds + 540, "iss": app_id.to_string() });
     let signed = format!(
