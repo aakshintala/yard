@@ -535,7 +535,7 @@ fn a_restart_stops_and_ends_an_unfinished_row_the_runner_cannot_find() {
 
     // The supervisor may yet arrive, so the runner is told to stop the key
     // before anything is admitted; the row is ended and holds no slot.
-    assert_eq!(jobs.stopped(), [build.key.clone()]);
+    assert_eq!(jobs.stopped(), std::slice::from_ref(&build.key));
     assert_eq!(shared.slots.in_use(), 0);
     assert_eq!(world.store.unfinished_jobs(a).unwrap(), []);
     let ended = world.store.jobs(a).unwrap().pop().unwrap();
