@@ -2531,6 +2531,64 @@ fn a_commit_made_while_the_check_runs_is_not_recorded_as_checked() {
 }
 
 #[test]
+fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checked() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for event in [
+        Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: world.worktree(ticket),
+        },
+        Event::QuestionsAsked {
+            job: JobId(1),
+            questions: Vec::new(),
+        },
+        Event::Built {
+            job: JobId(2),
+            commit: sha("A"),
+        },
+    ] {
+        append(&world, ticket, &event);
+    }
+    // A check started on A, then the conductor died with its job unfinished
+    // in the store while the detached check ran on. Someone commits B.
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let stale = world.store.new_job(run, ticket, JobKind::Check).unwrap();
+    world.store.set_job_commit(stale.id, &sha("A")).unwrap();
+    let spec = JobSpec {
+        ticket,
+        kind: JobKind::Check,
+        worktree: world.worktree(ticket).path,
+        brief: String::new(),
+        findings: Vec::new(),
+        authors: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let handle = world.jobs.start(&stale.key, &spec).unwrap();
+    world.store.set_job_handle(stale.id, &handle.0).unwrap();
+    world.git.set_head(sha("B"));
+
+    assert_eq!(world.run(ticket), done());
+
+    // The check on A is not B's pass: it is stopped and ended, and a fresh
+    // check on B is the one recorded.
+    assert_eq!(world.jobs.stopped(), std::slice::from_ref(&stale.key));
+    let jobs = world.store.jobs(ticket).unwrap();
+    let ended = jobs.iter().find(|job| job.id == stale.id).unwrap();
+    assert_eq!(ended.state, Some(JobState::Failed));
+    let checks = world.store.events(ticket).unwrap();
+    let check = checks
+        .iter()
+        .find(|event| event.name == "check.done")
+        .unwrap();
+    assert_ne!(check.payload["job"], stale.id.0);
+    assert_eq!(checked(&world, ticket), ["B"]);
+    let fresh = jobs.iter().find(|job| job.commit == Some(sha("B")));
+    assert_eq!(fresh.unwrap().kind, JobKind::Check);
+    assert_eq!(world.git.pushed(), [sha("B")]);
+}
+
+#[test]
 fn the_push_loop_from_the_incident_parks_and_after_an_unpark_reaches_the_ci_wait() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);

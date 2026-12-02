@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use super::{Held, Store, StoreError, parsed, text};
 use crate::ports::job_runner::{JobKind, JobState};
-use crate::types::{JobId, RunId, TicketId, Timestamp};
+use crate::types::{CommitSha, JobId, RunId, TicketId, Timestamp};
 
 /// One conductor invocation on a ticket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -40,12 +40,15 @@ pub struct Job {
     /// Empty for a check.
     pub model: Option<String>,
     pub family: Option<String>,
+    /// The commit a check was started on, recorded before it starts. Empty
+    /// for other jobs.
+    pub commit: Option<CommitSha>,
     pub started_at: Timestamp,
     pub ended_at: Option<Timestamp>,
 }
 
 const JOB_COLUMNS: &str = "jobs.id, run_id, kind, key, handle, state, log, tokens,
-                           jobs.started_at, jobs.ended_at, model, family";
+                           jobs.started_at, jobs.ended_at, model, family, commit_sha";
 
 fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
     Ok(Job {
@@ -64,6 +67,7 @@ fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
         ended_at: row.get::<_, Option<i64>>(9)?.map(Timestamp),
         model: row.get(10)?,
         family: row.get(11)?,
+        commit: row.get::<_, Option<String>>(12)?.map(CommitSha),
     })
 }
 
@@ -146,6 +150,7 @@ impl Store {
             tokens: None,
             model: None,
             family: None,
+            commit: None,
             started_at,
             ended_at: None,
         })
@@ -175,6 +180,16 @@ impl Store {
             .query_map(params![ticket.0, build, fix], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         Ok(families)
+    }
+
+    /// Record the commit a check is started on, before the runner is asked
+    /// to start it.
+    pub fn set_job_commit(&self, job: JobId, commit: &CommitSha) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE jobs SET commit_sha = ?2 WHERE id = ?1",
+            params![job.0, commit.0],
+        )?;
+        Ok(())
     }
 
     /// Record the runner's name for a job it has started.
@@ -366,6 +381,7 @@ mod tests {
                 tokens: Some(1_200),
                 model: None,
                 family: None,
+                commit: None,
                 started_at: Timestamp(1_000),
                 ended_at: Some(Timestamp(1_250)),
             }]

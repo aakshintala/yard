@@ -410,7 +410,7 @@ impl Conductor<'_> {
                     authors: Vec::new(),
                     tier: self.tier(ticket.id, step)?,
                 };
-                let (job, state, result) = self.run_job(run, &spec)?;
+                let (job, state, result) = self.run_job(run, &spec, Some(&commit))?;
                 // A commit made while the check ran was not checked.
                 if self.worktree_moved(ticket.id, worktree, &commit)? {
                     return Ok(());
@@ -965,7 +965,7 @@ impl Conductor<'_> {
     /// key when the handle was never recorded.
     fn job(&self, step: Step, run: RunId, spec: &JobSpec) -> Result<(JobId, JobResult), Halt> {
         let kind = spec.kind;
-        let (job, state, result) = self.run_job(run, spec)?;
+        let (job, state, result) = self.run_job(run, spec, None)?;
         match state {
             JobState::Succeeded => Ok((job, result)),
             JobState::Failed => Err(Halt::Park(ParkReport {
@@ -979,9 +979,35 @@ impl Conductor<'_> {
 
     /// [`Conductor::job`] without the park: how the job ended, for a step that
     /// reads a failed job's output.
-    fn run_job(&self, run: RunId, spec: &JobSpec) -> Result<(JobId, JobState, JobResult), Halt> {
+    ///
+    /// `on` is the commit a check is for. It is recorded with the job before
+    /// the job starts, and a check left behind on another commit is not
+    /// adopted: it checked that commit, not this one, so it is stopped, ended
+    /// as discarded, and a fresh check starts.
+    fn run_job(
+        &self,
+        run: RunId,
+        spec: &JobSpec,
+        on: Option<&CommitSha>,
+    ) -> Result<(JobId, JobState, JobResult), Halt> {
         let kind = spec.kind;
-        let (job, left_behind) = self.store.reserve_job(self.held(spec.ticket), run, kind)?;
+        let (job, left_behind) = loop {
+            let (job, left_behind) = self.store.reserve_job(self.held(spec.ticket), run, kind)?;
+            match on {
+                Some(commit) if left_behind && job.commit.as_ref() != Some(commit) => {
+                    self.jobs.stop(&job.key)?;
+                    let started = job.commit.as_ref().map_or("an unrecorded commit", |c| &c.0);
+                    let log = format!("discarded: started on {started}, not {commit}");
+                    self.store
+                        .finish_job(job.id, JobState::Failed, &log, None)?;
+                }
+                Some(commit) if !left_behind => {
+                    self.store.set_job_commit(job.id, commit)?;
+                    break (job, left_behind);
+                }
+                _ => break (job, left_behind),
+            }
+        };
         let handle = match job.handle {
             Some(handle) => JobHandle(handle),
             None => {
