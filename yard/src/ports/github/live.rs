@@ -22,11 +22,11 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use ureq::http::{Request, Response};
 
-use super::{Check, CheckState, GitHub, OpenPr, PrSnapshot, PrState, ReviewStatus};
+use super::{Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, ReviewStatus};
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
 use crate::store::{GithubCall, StoreError};
-use crate::types::{CommitSha, PrNumber, TicketId, Timestamp};
+use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId, Timestamp};
 
 /// The commit status context the review status is posted under. The ruleset
 /// on `main` requires it, pinned to the reviewer App.
@@ -719,6 +719,84 @@ impl GitHub for LiveGitHub {
                 Ok(CommitSha(merged.sha))
             }
         }
+    }
+
+    /// Reads the issue's comments, a page of 100 at a time, and posts only
+    /// when none carries `marker`.
+    fn post_resolution(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<(), PortError> {
+        #[derive(Deserialize)]
+        struct Comment {
+            body: Option<String>,
+        }
+        let route = "/repos/{owner}/{repo}/issues/{issue_number}/comments";
+        let path = format!("/repos/{repo}/issues/{issue}/comments");
+        let what = format!("read the comments on #{issue}");
+        for page in 1.. {
+            let comments: Vec<Comment> = self
+                .call(
+                    App::Agents,
+                    repo,
+                    "GET",
+                    route,
+                    &format!(
+                        "{path}?{}",
+                        query(&[("per_page", &PAGE.to_string()), ("page", &page.to_string())])
+                    ),
+                    None,
+                )?
+                .expect_ok(&what)?
+                .json(&what)?;
+            let posted = comments.iter().any(|comment| {
+                comment
+                    .body
+                    .as_deref()
+                    .is_some_and(|text| text.contains(marker))
+            });
+            if posted {
+                return Ok(());
+            }
+            if comments.len() < PAGE {
+                break;
+            }
+        }
+        self.call(
+            App::Agents,
+            repo,
+            "POST",
+            route,
+            &path,
+            Some(&json!({ "body": format!("{body}\n\n{marker}") })),
+        )?
+        .expect_ok(&format!("comment the resolution on #{issue}"))?;
+        Ok(())
+    }
+
+    fn close_issue(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        how: IssueClose,
+    ) -> Result<(), PortError> {
+        let reason = match how {
+            IssueClose::Completed => "completed",
+            IssueClose::NotPlanned => "not_planned",
+        };
+        self.call(
+            App::Agents,
+            repo,
+            "PATCH",
+            "/repos/{owner}/{repo}/issues/{issue_number}",
+            &format!("/repos/{repo}/issues/{issue}"),
+            Some(&json!({ "state": "closed", "state_reason": reason })),
+        )?
+        .expect_ok(&format!("close #{issue}"))?;
+        Ok(())
     }
 
     fn set_ticket(&self, ticket: Option<TicketId>) {

@@ -1,10 +1,11 @@
-//! GitHub: the PR, its checks, the review status and the merge.
+//! GitHub: the PR, its checks, the review status, the merge, and the issue's
+//! resolution note and close.
 
 pub mod fake;
 pub mod live;
 
 use super::PortError;
-use crate::types::{CommitSha, PrNumber, TicketId};
+use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId};
 
 /// A request to open a PR for a pushed branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,6 +92,15 @@ pub enum ReviewStatus {
     Approved,
 }
 
+/// Why an issue is closed, as GitHub records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssueClose {
+    /// The work was done.
+    Completed,
+    /// Closed with no PR: won't-do, duplicate, split.
+    NotPlanned,
+}
+
 pub trait GitHub {
     /// Open a PR for the branch. Idempotent by repo and branch: when the
     /// branch already has an open PR, an adapter returns that PR and opens
@@ -115,6 +125,22 @@ pub trait GitHub {
 
     /// Merge the PR if its head is still `head`. Returns the merge commit.
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError>;
+
+    /// Comment `body` on the issue, followed by `marker` on a line of its
+    /// own, unless a comment carrying `marker` is there already. Idempotent by
+    /// marker: a caller that crashed after posting can ask again and nothing
+    /// is posted twice.
+    fn post_resolution(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<(), PortError>;
+
+    /// Close the issue. Closing a closed issue succeeds.
+    fn close_issue(&self, repo: &str, issue: IssueNumber, how: IssueClose)
+    -> Result<(), PortError>;
 
     /// Name the ticket the next calls are made for, so the call log can count
     /// calls per ticket. `None` clears it. Only [`ForTicket`] calls this; an
@@ -167,6 +193,25 @@ impl GitHub for ForTicket<'_> {
 
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
         self.scoped(|github| github.merge(repo, pr, head))
+    }
+
+    fn post_resolution(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<(), PortError> {
+        self.scoped(|github| github.post_resolution(repo, issue, marker, body))
+    }
+
+    fn close_issue(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        how: IssueClose,
+    ) -> Result<(), PortError> {
+        self.scoped(|github| github.close_issue(repo, issue, how))
     }
 }
 
