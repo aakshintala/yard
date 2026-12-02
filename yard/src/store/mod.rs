@@ -153,20 +153,12 @@ impl Store {
     /// refused.
     fn migrate_with(&self, migrations: &[(&str, &str)]) -> Result<(), StoreError> {
         self.adopt(migrations)?;
-        let mut statement = self
-            .conn
-            .prepare("SELECT name FROM migrations ORDER BY name")?;
-        let recorded: Vec<String> = statement
-            .query_map([], |row| row.get(0))?
-            .collect::<Result<_, _>>()?;
-        if let Some(unknown) = recorded
-            .iter()
-            .find(|name| !migrations.iter().any(|(known, _)| known == name))
-        {
-            return Err(StoreError::UnknownMigration(unknown.clone()));
-        }
         for (name, sql) in migrations {
             let tx = self.transaction()?;
+            // Checked under the write lock in every transaction, so a newer
+            // build that commits between two of ours is seen before we apply
+            // anything more.
+            refuse_unknown(&tx, migrations)?;
             let applied: bool = tx.query_row(
                 "SELECT EXISTS (SELECT 1 FROM migrations WHERE name = ?1)",
                 [name],
@@ -197,12 +189,21 @@ impl Store {
             return Ok(());
         }
         let found: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        // Only the numbered files were ever counted; a dated one that a newer
+        // `user_version` would map onto has not run.
+        let counted = migrations
+            .iter()
+            .filter(|(name, _)| {
+                name.split_once('_')
+                    .is_some_and(|(stamp, _)| stamp.len() == 4)
+            })
+            .count();
         let applied = usize::try_from(found)
             .ok()
-            .filter(|applied| *applied <= migrations.len())
+            .filter(|applied| *applied <= counted)
             .ok_or(StoreError::SchemaTooNew {
                 found,
-                known: migrations.len(),
+                known: counted,
             })?;
         tx.execute_batch(
             "CREATE TABLE migrations (
@@ -233,6 +234,21 @@ impl Store {
     /// The store's clock: the one time source a pass reads, so tests control it.
     pub fn now(&self) -> Timestamp {
         self.clock.now()
+    }
+}
+
+/// Err naming a recorded migration that `migrations` does not list.
+fn refuse_unknown(conn: &Connection, migrations: &[(&str, &str)]) -> Result<(), StoreError> {
+    let mut statement = conn.prepare("SELECT name FROM migrations ORDER BY name")?;
+    let recorded: Vec<String> = statement
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    match recorded
+        .into_iter()
+        .find(|name| !migrations.iter().any(|(known, _)| known == name))
+    {
+        Some(unknown) => Err(StoreError::UnknownMigration(unknown)),
+        None => Ok(()),
     }
 }
 
@@ -464,6 +480,46 @@ mod tests {
             matches!(&error, StoreError::UnknownMigration(name) if name == "209901010000_future")
         );
         assert!(error.to_string().contains("209901010000_future"));
+    }
+
+    #[test]
+    fn a_counted_version_past_the_numbered_files_is_refused() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "user_version", 2).unwrap();
+        let store = Store {
+            conn,
+            clock: Arc::new(SystemClock),
+        };
+        let list = [
+            ("0001_a", "CREATE TABLE a (x INTEGER);"),
+            ("202612021200_dated", "CREATE TABLE dated (x INTEGER);"),
+        ];
+        assert!(matches!(
+            store.migrate_with(&list),
+            Err(StoreError::SchemaTooNew { found: 2, known: 1 })
+        ));
+    }
+
+    #[test]
+    fn a_name_recorded_between_two_migrations_stops_the_rest() {
+        let (store, _) = testing::store();
+        // The first migration stands in for a newer build committing its own
+        // record just before our next transaction begins.
+        let list = [
+            (
+                "202612021200_first",
+                "INSERT INTO migrations (name, applied_at) VALUES ('209901010000_future', 0);",
+            ),
+            ("202612021300_second", "CREATE TABLE second (x INTEGER);"),
+        ];
+        let mut all = MIGRATIONS.to_vec();
+        all.extend(list);
+        // `future` is unknown to `all`, so the check in the second transaction fails.
+        let error = store.migrate_with(&all).unwrap_err();
+        assert!(
+            matches!(&error, StoreError::UnknownMigration(name) if name == "209901010000_future")
+        );
+        assert!(!names(&store).contains(&"202612021300_second".to_string()));
     }
 
     #[test]
