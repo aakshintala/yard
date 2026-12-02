@@ -34,17 +34,21 @@ function detailSource() {
   return !d ? null : d.kind === "t" ? `tickets/${d.id}` : d.kind === "r" ? `roles/${d.id}` : "needs-you";
 }
 /* Polls what is on screen, plus needs-you for the tab badge. */
-let loading = false;
+let loading = false, again = false;
 async function refresh() {
-  if (loading) return;
+  if (loading) { again = true; return; }   // what is on screen may have changed: run once more when this pass ends
   loading = true;
-  const names = new Set(["needs-you", TAB_SOURCE[state.tab]]);
-  if (state.detail) names.add(detailSource());
-  const changed = await Promise.all([...names].map(load));
-  loading = false;
-  if (![...names].some(n => errors[n])) updatedAt = Date.now();
-  if (changed.some(Boolean)) { render(); renderDetail(false); }
-  renderFoot();
+  try {
+    do {
+      again = false;
+      const names = new Set(["needs-you", TAB_SOURCE[state.tab]]);
+      if (state.detail) names.add(detailSource());
+      const changed = await Promise.all([...names].map(load));
+      if (![...names].some(n => errors[n])) updatedAt = Date.now();
+      if (changed.some(Boolean)) { render(); renderDetail(false); }
+      renderFoot();
+    } while (again);
+  } finally { loading = false; }
 }
 setInterval(() => { if (!document.hidden && !$("#sheet").open) refresh(); }, POLL_MS);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
@@ -287,12 +291,12 @@ function questionView(q) {
 function ticketView(t) {
   let h = `<div class="l1"><span class="id">${esc(t.id)}</span><span class="tag plain">${esc(t.repo)}</span>${t.host ? `<span class="meta">on the ${esc(t.host)}</span>` : ""}</div>
     <div class="qtitle">${esc(t.title)}</div><div class="pos ${TONE[t.tone] || ""}">${esc(t.position)}</div>`;
-  if (t.group === "ready") return h + `<div class="card"><h3>Position</h3><p>On the ready list. Nothing blocks it.${t.note ? " " + esc(t.note) : ""}</p></div>`;
+  if (t.group === "ready") h += `<div class="card"><h3>Position</h3><p>On the ready list. Nothing blocks it.${t.note ? " " + esc(t.note) : ""}</p></div>`;
   if (t.park) h += `<div class="card" style="border-color:var(--red)"><h3>Parked</h3><dl class="kv">
       <dt>Reason</dt><dd>${esc(t.park.reason)}</dd><dt>Seen</dt><dd>${esc(t.park.seen)}</dd><dt>Who has it</dt><dd>${esc(t.park.who || "not known")}</dd></dl>
       ${t.question != null ? `<button class="btn primary" type="button" data-open="q" data-id="${esc(t.question)}">Answer the question</button>` : ""}</div>`;
   if (t.done_when.length) h += `<div class="card"><h3>Done when</h3><ul>${t.done_when.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>`;
-  h += `<div class="card"><h3>Steps</h3><ol class="tl">${t.steps.map(s => `<li class="${s.state === "done" ? "" : esc(s.state)}"><span class="t">${hm(s.at)}</span><span class="dot" aria-hidden="true"></span><span class="what">${esc(s.text)}${s.state === "now" ? ' <span class="sr">(current)</span>' : ""}</span></li>`).join("")}</ol></div>`;
+  if (t.steps.length) h += `<div class="card"><h3>Steps</h3><ol class="tl">${t.steps.map(s => `<li class="${s.state === "done" ? "" : esc(s.state)}"><span class="t">${hm(s.at)}</span><span class="dot" aria-hidden="true"></span><span class="what">${esc(s.text)}${s.state === "now" ? ' <span class="sr">(current)</span>' : ""}</span></li>`).join("")}</ol></div>`;
   const links = [];
   if (httpsOnly(t.pr_url)) links.push(`<a href="${esc(t.pr_url)}" target="_blank" rel="noopener noreferrer" data-ext="PR #${esc(t.pr)}">PR #${esc(t.pr)}</a>`);
   if (httpsOnly(t.issue_url)) links.push(`<a href="${esc(t.issue_url)}" target="_blank" rel="noopener noreferrer" data-ext="issue #${esc(t.issue)}">Issue #${esc(t.issue)}</a>`);
@@ -349,12 +353,12 @@ async function sheetForAction(k, lane) {
   if (!H) return;
   openSheet(`<h3 id="sheet-title">${H[0]}</h3>${H[1]}`, v => {
     const body = k === "restart-role" ? { role: v } : k === "stop-lane" ? { ticket: v } : {};
-    send(`actions/${k}`, body, `${H[0]}${v ? " " + v : ""}: recorded on the board`);
+    return send(`actions/${k}`, body, `${H[0]}${v ? " " + v : ""}: recorded on the board`);
   }, "Confirm");
 }
 
 /* ---------- events ---------- */
-document.addEventListener("click", e => {
+document.addEventListener("click", async e => {
   const b = e.target.closest("button, a");
   if (!b) return;
   const d = b.dataset;
@@ -376,7 +380,11 @@ document.addEventListener("click", e => {
     } else { text = `${d.key}. ${q.options.find(o => o.key === d.key).label}`; body = { option: d.key }; }
     openSheet(`<h3 id="sheet-title">Send your answer to ${esc(q.from)}</h3><p class="meta">${esc(q.title)}</p><p><strong>Your answer:</strong> ${esc(text)}</p>
       <p>${q.ticket ? `${esc(q.ticket)} relaunches when ${esc(q.from)} records it.` : `${esc(q.from)} acts on it and posts a report when done.`}</p>`,
-      () => send(`questions/${q.id}/answer`, body, "Answer recorded on the board").then(sent => { if (sent) closeDetail(); }), "Send");
+      async () => {
+        const sent = await send(`questions/${q.id}/answer`, body, "Answer recorded on the board");
+        if (sent) { $("#sheet").close(); closeDetail(); }
+        return sent;
+      }, "Send");
     return;
   }
   if (d.note) {
@@ -394,9 +402,12 @@ document.addEventListener("click", e => {
     if (d.sheet === "ok") {
       if (s._check && !s._check()) return;
       const pick = s.querySelector('input[name="pick"]:checked');
-      const ok = s._ok;
-      ok(pick && pick.value);
-      s.close();
+      if (s._busy) return;
+      s._busy = true; b.disabled = true;
+      // The sheet, and the note typed in it, stay until the write is accepted.
+      let sent;
+      try { sent = await s._ok(pick && pick.value); } finally { s._busy = false; b.disabled = false; }
+      if (sent !== false || FIXTURES) s.close();
     } else s.close();
   }
 });
