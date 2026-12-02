@@ -498,6 +498,9 @@ impl JobRunner for Hooked<'_> {
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
         self.inner.find(key)
     }
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.inner.stop(key)
+    }
 
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
         (self.wait)()?;
@@ -1119,4 +1122,65 @@ fn a_pass_that_dies_after_the_work_but_before_its_event_does_not_repeat_it() {
         world.store.ticket(ticket).unwrap().state,
         TicketState::Closed
     );
+}
+
+/// A ticket whose lane got to its worktree and left a build job running,
+/// then was asked to close. Returns the ticket and the job's key.
+fn abandoned_mid_build(world: &World) -> (TicketId, String) {
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.append(
+        ticket,
+        &Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: world.worktree(ticket),
+        },
+    );
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let spec = JobSpec {
+        ticket,
+        kind: JobKind::Build,
+        worktree: world.worktree(ticket).path,
+        brief: "Add the widget".to_string(),
+        findings: Vec::new(),
+    };
+    let handle = world.jobs.start(&job.key, &spec).unwrap();
+    world.store.set_job_handle(job.id, &handle.0).unwrap();
+    world.append(
+        ticket,
+        &Event::CloseRequested {
+            reason: "Abandoned.".to_string(),
+            by: "surveyor".to_string(),
+        },
+    );
+    (ticket, job.key)
+}
+
+#[test]
+fn a_close_stops_the_tickets_running_job_and_records_it_ended_before_removing_the_worktree() {
+    let world = World::new();
+    let (ticket, key) = abandoned_mid_build(&world);
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(world.jobs.stopped(), [key]);
+    let jobs = world.store.jobs(ticket).unwrap();
+    assert_eq!(jobs[0].state, Some(JobState::Failed));
+    assert!(world.store.unfinished_jobs(ticket).unwrap().is_empty());
+    assert_eq!(world.git.removed(), [world.worktree(ticket)]);
+}
+
+#[test]
+fn a_job_that_cannot_be_stopped_leaves_the_worktree_in_place() {
+    let world = World::new();
+    let (ticket, _) = abandoned_mid_build(&world);
+    world.jobs.fail_next_stop();
+
+    let error = world.conductor("lane-a").run(ticket).unwrap_err();
+
+    assert!(error.to_string().contains("still runs"), "{error}");
+    assert!(world.git.removed().is_empty());
+    assert_eq!(world.store.unfinished_jobs(ticket).unwrap().len(), 1);
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(world.git.removed().len(), 1);
 }

@@ -38,6 +38,9 @@ impl JobRunner for Slow<'_> {
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
         self.inner.find(key)
     }
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.inner.stop(key)
+    }
 
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
         self.inner.wait(job)

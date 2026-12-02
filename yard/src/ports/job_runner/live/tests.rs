@@ -1132,3 +1132,44 @@ fn a_failed_job_keeps_its_token_count() {
     assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
     assert_eq!(runner.result(&job).unwrap().tokens, Some(1200));
 }
+
+#[test]
+fn stopping_a_running_check_kills_it_and_records_it_stopped() {
+    let setup = Setup::new("stop-check");
+    let mut config = setup.config();
+    config.check = "sleep 30 & wait".to_string();
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Check)).unwrap();
+    assert_eq!(runner.wait_for(&job, Duration::ZERO).unwrap(), None);
+
+    runner.stop(key).unwrap();
+
+    let exit = setup.root.join(format!("state/{key}/exit"));
+    assert_eq!(fs::read_to_string(exit).unwrap(), "stopped");
+    assert_eq!(
+        runner.wait_for(&job, Duration::ZERO).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert!(!setup.root.join("tmp").join(key).exists());
+    // Stopping again, or a job never started, changes nothing.
+    runner.stop(key).unwrap();
+    runner.stop("t-3-check-1-2").unwrap();
+}
+
+#[test]
+fn stopping_a_model_job_cancels_its_delegate_job_after_delegate_run_ended() {
+    let setup = Setup::new("stop-model");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("job-1.running"), "").unwrap();
+    let key = "t-3-build-1-1";
+    let runner = setup.runner();
+    runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    let exit = setup.root.join(format!("state/{key}/exit"));
+    wait_for_file(&exit);
+
+    runner.stop(key).unwrap();
+
+    assert!(setup.bin("job-1.cancelled").exists());
+    assert_eq!(fs::read_to_string(exit).unwrap().trim(), "0");
+}

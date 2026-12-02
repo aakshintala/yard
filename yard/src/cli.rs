@@ -797,6 +797,9 @@ mod tests {
         fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
             self.jobs.find(key)
         }
+        fn stop(&self, key: &str) -> Result<(), PortError> {
+            self.jobs.stop(key)
+        }
         fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
             self.jobs.wait(job)
         }
@@ -919,7 +922,10 @@ mod tests {
             second.text,
             "wait at after_merge: another pass over the ticket is running on this host"
         );
-        assert!(first.to_string().contains("no longer holds the claim"), "{first}");
+        assert!(
+            first.to_string().contains("no longer holds the claim"),
+            "{first}"
+        );
         assert_eq!(world.store.runs(TicketId(1)).unwrap().len(), 1);
         assert!(world.git.removed().is_empty());
         let done = pass(&world, &world.jobs).unwrap();

@@ -340,18 +340,33 @@ impl LiveJobRunner {
     /// step that fails is an error and nothing is recorded, so the job is not
     /// yet ended and no other can start in its place.
     fn record_lost(&self, key: &str, lock: &str) -> Result<(), PortError> {
+        let note = "the job's supervisor ended with no exit recorded";
+        self.end(key, lock, "lost", note)
+    }
+
+    /// Stop the supervisor's session and what it started: kill the session
+    /// and see it empty, then remove a check's temp dir, or cancel a model
+    /// job's `delegate` job and see it stopped. Then, unless the supervisor
+    /// wrote `exit`, record `ended` with `note`. Any step that fails is an
+    /// error and nothing is recorded.
+    fn end(&self, key: &str, lock: &str, ended: &str, note: &str) -> Result<(), PortError> {
         let dir = self.dir(key);
-        stop_session(lock)?;
+        let exit = dir.join("exit");
+        if read(&exit)?.is_none() {
+            stop_session(lock)?;
+        }
         if self.kind(key)? == JobKind::Check {
             let tmp = self.config.check_tmp.join(key);
             supervise::remove_tree(&tmp).map_err(io_failed(&tmp))?;
         } else if let Some(id) = self.delegate_id(key)? {
             self.cancel(&id)?;
         }
-        let note = "\nyard: the job's supervisor ended with no exit recorded\n";
-        let _ = supervise::append(&dir.join("stdout"), note);
-        let exit = dir.join("exit");
-        supervise::write_atomic(&exit, "lost").map_err(io_failed(&exit))
+        // The supervisor may have written `exit` just before it was stopped.
+        if read(&exit)?.is_some() {
+            return Ok(());
+        }
+        let _ = supervise::append(&dir.join("stdout"), &format!("\nyard: {note}\n"));
+        supervise::write_atomic(&exit, ended).map_err(io_failed(&exit))
     }
 
     /// Cancel the `delegate` job `id` and confirm from its record that it no
@@ -773,6 +788,16 @@ impl JobRunner for LiveJobRunner {
         check_key(key)?;
         let found = self.dir(key).join("lock").exists();
         Ok(found.then(|| JobHandle(key.to_string())))
+    }
+
+    /// Stops it as a lost job is stopped (see the module docs). A model job
+    /// whose `delegate run` has ended still has its `delegate` job cancelled.
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        check_key(key)?;
+        let Some(lock) = read(&self.dir(key).join("lock"))? else {
+            return Ok(());
+        };
+        self.end(key, &lock, "stopped", "the job was stopped")
     }
 
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {

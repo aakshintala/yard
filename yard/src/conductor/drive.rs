@@ -399,6 +399,9 @@ impl Conductor<'_> {
     /// a pass that died between the post and its event posts nothing twice.
     /// An internal ticket, or one with no issue, publishes nothing.
     fn after_merge(&self, ticket: &Ticket, facts: &Facts) -> Result<(), ConductorError> {
+        if facts.close_reason.is_some() {
+            self.stop_jobs(ticket.id)?;
+        }
         let github = self.github.for_ticket(ticket.id);
         if let Some(issue) = ticket.github_issue.filter(|_| !ticket.internal) {
             if !facts.noted {
@@ -431,6 +434,28 @@ impl Conductor<'_> {
             Event::AfterMerge { unblocked }.to_row()
         };
         self.store.finish_ticket(self.held(ticket.id), event)?;
+        Ok(())
+    }
+
+    /// Stop every job of the ticket that has not ended and record it ended,
+    /// before the abandon path removes anything. A close request drops the
+    /// claim while a job may still run in the worktree. The pass lock keeps
+    /// the old holder's pass on this host from running beside this one, so no
+    /// job starts while these are stopped.
+    fn stop_jobs(&self, ticket: TicketId) -> Result<(), ConductorError> {
+        for job in self.store.unfinished_jobs(ticket)? {
+            self.jobs.stop(&job.key)?;
+            let handle = match job.handle {
+                Some(handle) => Some(JobHandle(handle)),
+                None => self.jobs.find(&job.key)?,
+            };
+            let log = match handle {
+                Some(handle) => self.jobs.result(&handle)?.log,
+                None => String::new(),
+            };
+            self.store
+                .finish_job(job.id, JobState::Failed, &log, None)?;
+        }
         Ok(())
     }
 

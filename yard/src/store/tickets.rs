@@ -182,7 +182,10 @@ impl Store {
     /// `close.requested` event `name`/`payload` and drop any claim, in one
     /// transaction. The holder's next fenced write fails with
     /// [`StoreError::ClaimLost`], so its pass stops; the next pass runs the
-    /// after-merge step, which publishes the note and closes the ticket.
+    /// after-merge step, which stops the ticket's unfinished job before it
+    /// removes anything, then publishes the note and closes the ticket. The
+    /// old holder's pass and the closing pass never run at once on one host:
+    /// each holds the ticket's pass lock (see `Conductor::run`).
     pub fn request_close(
         &self,
         id: TicketId,

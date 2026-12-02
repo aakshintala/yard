@@ -220,9 +220,8 @@ impl LiveGit {
 
     /// Whether `path`, with symlinks resolved, is inside the worktree root.
     fn inside_root(&self, path: &Path) -> Result<bool, PortError> {
-        let root = fs::canonicalize(&self.worktrees).map_err(|error| {
-            failed(format!("{}: {error}", self.worktrees.display()))
-        })?;
+        let root = fs::canonicalize(&self.worktrees)
+            .map_err(|error| failed(format!("{}: {error}", self.worktrees.display())))?;
         Ok(real(path).starts_with(root))
     }
 }

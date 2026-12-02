@@ -91,6 +91,10 @@ pub trait JobRunner {
     /// The job that was started under `key`, when there is one.
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError>;
 
+    /// Stop the job started under `key` and return once it no longer runs.
+    /// A job that already ended, or was never started, is left as it is.
+    fn stop(&self, key: &str) -> Result<(), PortError>;
+
     /// Block until the job ends.
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError>;
 
