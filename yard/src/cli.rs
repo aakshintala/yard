@@ -68,9 +68,10 @@ pub enum Command {
     Run {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
-        /// The configured host this pass runs on.
+        /// The configured host this pass runs on. Defaults to the config's
+        /// only host when it names one.
         #[arg(long, env = "YARD_HOST")]
-        host: String,
+        host: Option<String>,
         /// The name the claim is held under. Defaults to `run@<host>`.
         #[arg(long)]
         holder: Option<String>,
@@ -192,6 +193,8 @@ pub enum CliError {
     UnknownRepo(String),
     #[error("host {0} is not in the config")]
     UnknownHost(String),
+    #[error("name the host with --host or YARD_HOST; the config has: {0}")]
+    NoHost(String),
 }
 
 /// What a command prints, and the exit code.
@@ -318,7 +321,7 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
             ticket,
             host,
             holder,
-        } => run_pass(*ticket, host, holder.as_deref(), env),
+        } => run_pass(*ticket, host.as_deref(), holder.as_deref(), env),
         Command::Events { ticket } => {
             let events = store.events(*ticket)?;
             let text = events.iter().map(event_line).collect::<Vec<_>>().join("\n");
@@ -388,7 +391,7 @@ fn ticket_command(
 
 fn run_pass(
     ticket: TicketId,
-    host: &str,
+    host: Option<&str>,
     holder: Option<&str>,
     env: &Env<'_>,
 ) -> Result<Output, CliError> {
@@ -396,7 +399,16 @@ fn run_pass(
     if !env.config.repos.contains_key(&repo) {
         return Err(CliError::UnknownRepo(repo));
     }
-    if !env.config.hosts.contains_key(host) {
+    let hosts = &env.config.hosts;
+    let host = match (host, hosts.keys().next()) {
+        (Some(host), _) => host,
+        (None, Some(only)) if hosts.len() == 1 => only.as_str(),
+        (None, _) => {
+            let names: Vec<&str> = hosts.keys().map(String::as_str).collect();
+            return Err(CliError::NoHost(names.join(", ")));
+        }
+    };
+    if !hosts.contains_key(host) {
         return Err(CliError::UnknownHost(host.to_string()));
     }
     let conductor = Conductor {
@@ -815,7 +827,7 @@ mod tests {
         };
         let run = Command::Run {
             ticket: TicketId(1),
-            host: "lane-host".to_string(),
+            host: Some("lane-host".to_string()),
             holder: Some("lane-a".to_string()),
         };
 
@@ -954,6 +966,26 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.to_string(), "repo example/other is not in the config");
         assert_eq!(world.value(&["events", "t-1"]), json!([]));
+    }
+
+    #[test]
+    fn run_with_no_host_uses_the_only_host_or_lists_them() {
+        let world = World::new("run-no-host");
+        world.new_ticket("Work", &[]);
+        let done = world.yard(&["run", "t-1"]).unwrap();
+        assert_eq!(done.code, EXIT_DONE);
+        let events = world.value(&["events", "t-1"]);
+        assert_eq!(events[0]["payload"]["holder"], "run@lane-host");
+
+        let mut two = World::new("run-two-hosts");
+        two.new_ticket("Work", &[]);
+        let host = two.config.hosts["lane-host"];
+        two.config.hosts.insert("other-host".to_string(), host);
+        let error = two.yard(&["run", "t-1"]).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "name the host with --host or YARD_HOST; the config has: lane-host, other-host"
+        );
     }
 
     /// A fake `delegate`: `run` writes a file into the `--cwd` worktree and
