@@ -170,6 +170,12 @@ impl Facts {
                 Event::BranchDeleted { .. } => facts.branch_deleted = true,
                 Event::AfterMerge { .. } => facts.finished = true,
                 Event::RoundsAcknowledged { .. } => facts.acknowledged = true,
+                // A conflict park hands the branch to a role or lane agent:
+                // what happens after it is not the mechanical merges the cap
+                // counts, so the count starts again.
+                Event::Parked(report) if report.reason == ParkReason::MergeConflict => {
+                    facts.main_merges = 0;
+                }
                 Event::FlakeSeen { .. }
                 | Event::FlakeFiled { .. }
                 | Event::HostFiled { .. }

@@ -2100,6 +2100,30 @@ fn a_third_conflicting_read_parks_without_merging_main_again() {
     assert_eq!(merges.count(), 2);
 }
 
+#[test]
+fn a_resolution_in_the_worktree_after_the_cap_parked_is_adopted() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    for (merge, head) in [("m1", "m1"), ("m2", "m2")] {
+        world.git.set_merge_main(MergeMain::Merged(sha(merge)));
+        world.run(ticket);
+        conflict_on(&world, head);
+    }
+    assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
+    let before = world.record(ticket).len();
+    // A lane agent merges main by hand as r1 and does not push: GitHub still
+    // shows m2 conflicting, and git has nothing left to merge.
+    world.git.set_merge_main(MergeMain::UpToDate);
+    world.git.set_head(sha("r1"));
+
+    world.run(ticket);
+    assert_eq!(
+        world.record(ticket)[before..],
+        ["wait_ci.merged_main", "check.done", "push.done"]
+    );
+    assert_eq!(world.git.pushed().last(), Some(&sha("r1")));
+}
+
 /// A ticket whose one finding was fixed as c2, with GitHub showing c2 green
 /// and then, once the verify starts, conflicting with main: the conflict is
 /// first seen at the merge step. `merge` is what merging main then gives.
