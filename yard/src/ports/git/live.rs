@@ -422,8 +422,8 @@ impl Git for LiveGit {
             if paths.is_empty() {
                 return Err(merge.failure(&args));
             }
-            self.git(path, &["merge", "--abort"])?;
-            return Ok(MergeMain::Conflict { paths });
+            let main = CommitSha(self.git(path, &["rev-parse", "MERGE_HEAD"])?);
+            return Ok(MergeMain::Conflict { main, paths });
         }
         let after = self.head(path)?;
         Ok(if after == before {
@@ -431,6 +431,61 @@ impl Git for LiveGit {
         } else {
             MergeMain::Merged(after)
         })
+    }
+
+    fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError> {
+        let path = &worktree.path;
+        let merging = ["rev-parse", "-q", "--verify", "MERGE_HEAD"];
+        if self.run(path, &merging)?.success {
+            self.git(path, &["merge", "--abort"])?;
+        }
+        Ok(())
+    }
+
+    fn reset(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError> {
+        self.git(
+            &worktree.path,
+            &["reset", "--quiet", "--hard", to.0.as_str()],
+        )?;
+        Ok(())
+    }
+
+    fn parents(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Vec<CommitSha>, PortError> {
+        let line = self.git(
+            &worktree.path,
+            &["rev-list", "--parents", "-n", "1", &commit.0],
+        )?;
+        Ok(line
+            .split_whitespace()
+            .skip(1)
+            .map(|sha| CommitSha(sha.to_string()))
+            .collect())
+    }
+
+    fn conflict_markers(
+        &self,
+        worktree: &Worktree,
+        paths: &[String],
+    ) -> Result<Vec<String>, PortError> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut args = vec!["grep", "-l", "-E", "^(<<<<<<<|>>>>>>>) ", "HEAD", "--"];
+        args.extend(paths.iter().map(String::as_str));
+        let output = self.run(&worktree.path, &args)?;
+        // `git grep` exits 1 when nothing matches.
+        if !output.success && !output.stdout.trim().is_empty() {
+            return Err(output.failure(&args));
+        }
+        Ok(output
+            .stdout
+            .lines()
+            .map(|line| line.strip_prefix("HEAD:").unwrap_or(line).to_string())
+            .collect())
     }
 
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
@@ -900,23 +955,58 @@ mod tests {
     }
 
     #[test]
-    fn a_conflict_names_the_paths_and_leaves_the_worktree_clean() {
+    fn a_conflict_names_the_paths_and_main_and_is_left_in_progress_until_aborted() {
         let sandbox = Sandbox::new();
         let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
         sandbox.write(&worktree.path, "README", "mine\n");
         let mine = sandbox.git.commit(&worktree, "t-7: work").unwrap();
         sandbox.push_to_main("other", "README", "theirs\n");
 
-        assert_eq!(
-            sandbox.git.merge_main(&worktree).unwrap(),
-            MergeMain::Conflict {
-                paths: vec!["README".to_string()]
-            }
-        );
+        let MergeMain::Conflict { main, paths } = sandbox.git.merge_main(&worktree).unwrap() else {
+            panic!("expected a conflict");
+        };
+        assert_eq!(paths, ["README"]);
         let path = &worktree.path;
+        assert_eq!(sandbox.run(path, &["rev-parse", "MERGE_HEAD"]), main.0);
+        assert!(sandbox.git.changed(&worktree).unwrap());
+
+        sandbox.git.abort_merge(&worktree).unwrap();
+        sandbox.git.abort_merge(&worktree).unwrap();
         assert_eq!(sandbox.git.head(path).unwrap(), mine);
         assert_eq!(sandbox.run(path, &["status", "--porcelain"]), "");
         assert_eq!(fs::read_to_string(path.join("README")).unwrap(), "mine\n");
+    }
+
+    #[test]
+    fn a_merge_committed_with_markers_is_seen_and_reset_drops_it() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "README", "mine\n");
+        let mine = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        sandbox.push_to_main("other", "README", "theirs\n");
+        let MergeMain::Conflict { main, paths } = sandbox.git.merge_main(&worktree).unwrap() else {
+            panic!("expected a conflict");
+        };
+        let merged = sandbox.git.commit(&worktree, "t-7: merge main").unwrap();
+        assert_eq!(
+            sandbox.git.parents(&worktree, &merged).unwrap(),
+            [mine.clone(), main]
+        );
+        assert_eq!(
+            sandbox.git.conflict_markers(&worktree, &paths).unwrap(),
+            ["README"]
+        );
+
+        sandbox.git.reset(&worktree, &mine).unwrap();
+        assert_eq!(sandbox.git.head(&worktree.path).unwrap(), mine);
+        assert_eq!(sandbox.git.parents(&worktree, &mine).unwrap().len(), 1);
+        assert!(
+            sandbox
+                .git
+                .conflict_markers(&worktree, &paths)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

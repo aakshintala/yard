@@ -60,6 +60,18 @@ pub struct JobSpec {
     /// For a build or fix job started again to repair the local check that
     /// failed on its commit: what failed. `None` for every other job.
     pub repair: Option<CheckFailure>,
+    /// For a fix job sent a merge of main that conflicts: the main commit
+    /// and the conflicted files. Its prompt is the merge brief, not the fix
+    /// brief. `None` for every other job.
+    pub conflict: Option<MergeConflict>,
+}
+
+/// A merge of main left in progress with conflicts, as the job sent to
+/// repair it is told of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeConflict {
+    pub main: crate::types::CommitSha,
+    pub files: Vec<String>,
 }
 
 /// A failed local check, as a repair job is told of it.

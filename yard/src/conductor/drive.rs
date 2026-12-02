@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::event::Event;
-use super::position::{CheckFailed, Facts, Position, REVIEWS, next_step, place};
+use super::position::{
+    CheckFailed, Facts, MAIN_MERGES, MERGE_REPAIRS, MergeRepair, Position, REVIEWS, next_step,
+    place,
+};
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::touches_deep;
 use crate::dispatcher::UNPARKED;
@@ -17,6 +20,7 @@ use crate::ports::github::{
 };
 use crate::ports::job_runner::{
     CheckFailure, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
+    MergeConflict,
 };
 use crate::store::{
     DecisionKind, EventRow, Finding, Held, NewTicket, ReviewKind, Store, StoreError, Ticket,
@@ -379,6 +383,7 @@ impl Conductor<'_> {
                 authors: authors.clone(),
                 tier: self.tier(ticket.id, step)?,
                 repair: None,
+                conflict: None,
             };
             self.job(step, run, &spec)
         };
@@ -386,7 +391,8 @@ impl Conductor<'_> {
         let event = match step {
             Step::Claim => {
                 let worktree = self.git.worktree(&ticket.repo, ticket.id)?;
-                if let MergeMain::Conflict { paths } = self.git.merge_main(&worktree)? {
+                if let MergeMain::Conflict { paths, .. } = self.git.merge_main(&worktree)? {
+                    self.git.abort_merge(&worktree)?;
                     return Err(Halt::Park(ParkReport {
                         step,
                         reason: ParkReason::MergeConflict,
@@ -462,6 +468,7 @@ impl Conductor<'_> {
                     authors: Vec::new(),
                     tier: self.tier(ticket.id, step)?,
                     repair: None,
+                    conflict: None,
                 };
                 let (job, state, result, _) = self.run_job(run, &spec, Some(&commit), false)?;
                 // A commit made while the check ran was not checked.
@@ -522,18 +529,42 @@ impl Conductor<'_> {
                 }
             }
             // The check, push and CI wait then run on the new head as after
-            // a fix; a merge of main asks for no new review or verify, so a
-            // ticket at the merge step goes back to it. A conflict parks with
-            // the worktree as it was, as at claim.
+            // a fix; a clean merge of main asks for no new review or verify,
+            // so a ticket at the merge step goes back to it. A conflict is
+            // left in progress and sent to a fix job, once per ticket; past
+            // that, or past the cap on clean merges, the step parks with the
+            // worktree as it was.
             Step::MergeMain => {
                 let worktree = need(&facts.worktree, "a worktree")?;
+                if let Some(pending) = &facts.merge_repair {
+                    return self
+                        .repair_merge(ticket, run, facts, worktree, pending, brief, authors);
+                }
+                let before = self.git.current_head(worktree)?;
                 let seen = match self.git.merge_main(worktree)? {
+                    MergeMain::Merged(_) if facts.main_merges >= MAIN_MERGES => {
+                        self.git.reset(worktree, &before)?;
+                        format!(
+                            "the pull request conflicts with main after {} merges of main",
+                            facts.main_merges
+                        )
+                    }
                     MergeMain::Merged(commit) => {
                         self.append(ticket.id, &Event::MainMerged { commit })?;
                         return Ok(());
                     }
-                    MergeMain::Conflict { paths } => {
-                        format!("merging main conflicts in {}", paths.join(", "))
+                    MergeMain::Conflict { paths, .. } if facts.merge_repairs >= MERGE_REPAIRS => {
+                        self.git.abort_merge(worktree)?;
+                        format!(
+                            "merging main conflicts in {}; a repair was tried already on this \
+                             ticket, its one",
+                            paths.join(", ")
+                        )
+                    }
+                    MergeMain::Conflict { main, paths } => {
+                        let files = paths;
+                        self.append(ticket.id, &Event::MergeRepairStarted { main, files })?;
+                        return Ok(());
                     }
                     MergeMain::UpToDate => {
                         // A pass that died after the merge commit and before
@@ -832,6 +863,21 @@ impl Conductor<'_> {
             _ => None,
         };
         match tests {
+            // A merge a fix job finished that fails the check is the repair
+            // failing: it gets no second one.
+            Some(_) if facts.repaired_merge.is_some() => {
+                let repair = need(&facts.repaired_merge, "a repaired merge")?;
+                Err(Halt::Park(ParkReport {
+                    step: Step::Check,
+                    reason: ParkReason::MergeConflict,
+                    seen: format!(
+                        "the merge of main {} repaired by a fix job fails the local check; a \
+                         repair was tried, its one",
+                        repair.main
+                    ),
+                    logs: vec![result.log],
+                }))
+            }
             Some(tests) if facts.head_job.is_some() && !facts.repaired => {
                 let log = result.log;
                 let event = Event::CheckFailed {
@@ -903,6 +949,7 @@ impl Conductor<'_> {
                 tests: failure.tests.clone(),
                 log: failure.log.clone(),
             }),
+            conflict: None,
         };
         let (job, log, tokens) = match recovered {
             Some(done) => {
@@ -934,6 +981,97 @@ impl Conductor<'_> {
             }));
         }
         Ok(self.append(ticket.id, &Event::CheckRepaired { job, commit })?)
+    }
+
+    /// Send the merge of main left in progress to a fix job with the merge
+    /// brief, and judge the worktree it leaves: a clean tree whose head is a
+    /// merge commit of the head before and `main`, with no conflict marker in
+    /// the conflicted files, is recorded as `merge.repaired`. Anything else
+    /// puts the worktree back at the head before and parks with
+    /// `merge_conflict`. A pass that died while the job ran waits on that job,
+    /// and one that died after it finished judges what it left: the job is
+    /// found by `main`, recorded as its commit.
+    #[allow(clippy::too_many_arguments)]
+    fn repair_merge(
+        &self,
+        ticket: &Ticket,
+        run: RunId,
+        facts: &Facts,
+        worktree: &Worktree,
+        pending: &MergeRepair,
+        brief: String,
+        authors: Vec<String>,
+    ) -> Result<(), Halt> {
+        let head = need(&facts.head, "a commit")?;
+        let main = &pending.main;
+        let finished = self.store.jobs(ticket.id)?.into_iter().rev().find(|job| {
+            job.kind == JobKind::Fix && job.commit.as_ref() == Some(main) && job.state.is_some()
+        });
+        let (job, state, log) = match finished {
+            Some(done) => (done.id, done.state, done.log.unwrap_or_default()),
+            None => {
+                let spec = JobSpec {
+                    ticket: ticket.id,
+                    kind: JobKind::Fix,
+                    worktree: worktree.path.clone(),
+                    brief,
+                    findings: Vec::new(),
+                    authors,
+                    tier: self.tier(ticket.id, Step::MergeMain)?,
+                    repair: None,
+                    conflict: Some(MergeConflict {
+                        main: main.clone(),
+                        files: pending.files.clone(),
+                    }),
+                };
+                let (job, state, result) = loop {
+                    let (job, state, result, retried) =
+                        self.run_job(run, &spec, Some(main), true)?;
+                    if !retried {
+                        break (job, state, result);
+                    }
+                };
+                (job, Some(state), result.log)
+            }
+        };
+        let failed = if state != Some(JobState::Succeeded) {
+            Some("the job failed".to_string())
+        } else if self.git.changed(worktree)? {
+            Some("it left the worktree with uncommitted changes".to_string())
+        } else {
+            let commit = self.git.current_head(worktree)?;
+            let parents = self.git.parents(worktree, &commit)?;
+            let markers = self.git.conflict_markers(worktree, &pending.files)?;
+            if parents != [head.clone(), main.clone()] {
+                Some(format!(
+                    "the head {commit} is not a merge commit of {head} and {main}"
+                ))
+            } else if !markers.is_empty() {
+                Some(format!(
+                    "conflict markers are left in {}",
+                    markers.join(", ")
+                ))
+            } else {
+                let event = Event::MergeRepaired {
+                    job,
+                    commit,
+                    main: main.clone(),
+                    files: pending.files.clone(),
+                };
+                return Ok(self.append(ticket.id, &event)?);
+            }
+        };
+        let why = failed.unwrap_or_default();
+        self.git.reset(worktree, head)?;
+        Err(Halt::Park(ParkReport {
+            step: next_step(ticket.kind, facts),
+            reason: ParkReason::MergeConflict,
+            seen: format!(
+                "merging main {main} conflicts in {}; a repair was tried, its one, and {why}",
+                pending.files.join(", ")
+            ),
+            logs: vec![log],
+        }))
     }
 
     /// The local check failed. When every test it names fails on the base

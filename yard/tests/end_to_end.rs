@@ -12,7 +12,7 @@ use yard::conductor::{
 use yard::ports::PortError;
 use yard::ports::clock::Clock;
 use yard::ports::clock::fake::FakeClock;
-use yard::ports::git::fake::FakeGit;
+use yard::ports::git::fake::{FakeGit, FakeRepair};
 use yard::ports::git::{Git, MergeMain, Worktree};
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::github::{
@@ -20,7 +20,7 @@ use yard::ports::github::{
 };
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
-    JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
+    JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, MergeConflict,
 };
 use yard::store::{NewTicket, Store, StoreError, TicketKind, TicketState};
 use yard::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, TicketId, Tier, Timestamp};
@@ -637,6 +637,7 @@ fn a_conflict_with_main_parks_the_ticket_before_any_job_starts() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.git.set_merge_main(MergeMain::Conflict {
+        main: sha("main1"),
         paths: vec!["src/widget.rs".to_string()],
     });
 
@@ -646,6 +647,7 @@ fn a_conflict_with_main_parks_the_ticket_before_any_job_starts() {
     assert_eq!(report.step, Step::Claim);
     assert_eq!(report.reason, ParkReason::MergeConflict);
     assert_eq!(report.seen, "merging main conflicts in src/widget.rs");
+    assert!(!world.git.merging());
     assert_eq!(world.record(ticket), ["parked"]);
     assert_eq!(world.jobs.started(), Vec::new());
 }
@@ -1240,6 +1242,7 @@ fn a_ticket_abandoned_after_a_claim_conflict_has_its_worktree_removed() {
     let world = World::new();
     let ticket = world.published(false);
     world.git.set_merge_main(MergeMain::Conflict {
+        main: sha("main1"),
         paths: vec!["src/lib.rs".to_string()],
     });
     let parked = world.run(ticket);
@@ -1599,6 +1602,7 @@ fn abandoned_mid_build(world: &World) -> (TicketId, String) {
         authors: Vec::new(),
         tier: Tier::Normal,
         repair: None,
+        conflict: None,
     };
     let handle = world.jobs.start(&job.key, &spec).unwrap();
     world.store.set_job_handle(job.id, &handle.0).unwrap();
@@ -2030,6 +2034,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
         authors: Vec::new(),
         tier: Tier::Normal,
         repair: None,
+        conflict: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
     world.store.set_job_handle(left.id, &handle.0).unwrap();
@@ -2323,6 +2328,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         authors: Vec::new(),
         tier: Tier::Normal,
         repair: None,
+        conflict: None,
     };
     assert_eq!(spec.findings.len(), 2);
     let handle = world.jobs.start(&job.key, &spec).unwrap();
@@ -2558,12 +2564,191 @@ fn a_merge_of_main_made_by_a_pass_that_died_is_recorded_once_and_shipped() {
     assert_eq!(world.git.pushed(), [sha("c1"), sha("m1")]);
 }
 
+/// Merging main conflicts in `src/widget.rs`, against main commit `main1`.
+fn conflict_in_widget(world: &World) {
+    world.git.set_merge_main(MergeMain::Conflict {
+        main: sha("main1"),
+        paths: vec!["src/widget.rs".to_string()],
+    });
+}
+
+/// The names in the record from `merge.repair_started` on.
+fn from_repair(world: &World, ticket: TicketId) -> Vec<String> {
+    let record = world.record(ticket);
+    let start = record
+        .iter()
+        .position(|name| name == "merge.repair_started")
+        .expect("a merge.repair_started");
+    record[start..].to_vec()
+}
+
 #[test]
-fn a_conflict_merging_main_at_the_ci_wait_parks_with_the_paths() {
+fn a_conflict_merging_main_at_the_ci_wait_is_repaired_by_a_fix_job_and_the_ticket_merges() {
     let world = World::new();
     let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+
+    // The fix job finishes the merge as c2; it is checked and pushed, and
+    // GitHub still shows c1: a wait.
+    let report = world.run(ticket);
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                step: Step::WaitCi,
+                ..
+            }
+        ),
+        "{report:?}"
+    );
+    assert_eq!(
+        from_repair(&world, ticket),
+        [
+            "merge.repair_started",
+            "merge.repaired",
+            "check.done",
+            "push.done"
+        ]
+    );
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1);
+    assert_eq!(
+        fixes[0].conflict,
+        Some(MergeConflict {
+            main: sha("main1"),
+            files: vec!["src/widget.rs".to_string()],
+        })
+    );
+    let events = world.store.events(ticket).unwrap();
+    let repaired = events.iter().find(|e| e.name == "merge.repaired").unwrap();
+    assert_eq!(repaired.payload["main"], "main1");
+    assert_eq!(repaired.payload["commit"], "c2");
+    assert_eq!(
+        repaired.payload["files"],
+        serde_json::json!(["src/widget.rs"])
+    );
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("c2")]);
+
+    let green = FakeGitHub::snapshot(&sha("c2"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+    assert_eq!(world.run(ticket), done());
+}
+
+#[test]
+fn a_repair_that_commits_no_merge_parks_with_the_worktree_as_it_was() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    world.git.set_repair(FakeRepair::NoCommit);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::WaitCi);
+    assert_eq!(report.reason, ParkReason::MergeConflict);
+    assert!(
+        report.seen.contains("a repair was tried"),
+        "{}",
+        report.seen
+    );
+    assert!(report.seen.contains("uncommitted"), "{}", report.seen);
+    assert!(!world.git.merging());
+    assert_eq!(
+        world.git.current_head(&world.worktree(ticket)).unwrap(),
+        sha("c1")
+    );
+    assert_eq!(
+        from_repair(&world, ticket),
+        ["merge.repair_started", "parked"]
+    );
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+}
+
+#[test]
+fn a_repaired_merge_that_fails_the_local_check_parks_as_a_merge_conflict() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::Check);
+    assert_eq!(report.reason, ParkReason::MergeConflict);
+    assert!(
+        report.seen.contains("a repair was tried"),
+        "{}",
+        report.seen
+    );
+    assert_eq!(
+        from_repair(&world, ticket),
+        ["merge.repair_started", "merge.repaired", "parked"]
+    );
+    // No repair of the check: the fix job is the merge's one.
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+}
+
+#[test]
+fn a_pass_that_died_while_the_merge_repair_ran_waits_on_that_job_and_starts_no_second() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    let started = |kind| match kind {
+        JobKind::Fix => Err(died()),
+        _ => Ok(()),
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    assert!(conductor.run(ticket).is_err());
+    assert_eq!(from_repair(&world, ticket), ["merge.repair_started"]);
+    assert!(world.git.merging());
+
+    // yardd starts again: the next pass finds the job and waits on it.
+    world.run(ticket);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+    let fixes: Vec<_> = world
+        .store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|job| job.kind == JobKind::Fix)
+        .collect();
+    assert_eq!(fixes.len(), 1);
+    let events = world.store.events(ticket).unwrap();
+    let repaired = events.iter().find(|e| e.name == "merge.repaired").unwrap();
+    assert_eq!(repaired.payload["job"], fixes[0].id.0);
+    assert_eq!(
+        from_repair(&world, ticket),
+        [
+            "merge.repair_started",
+            "merge.repaired",
+            "check.done",
+            "push.done"
+        ]
+    );
+}
+
+#[test]
+fn a_second_conflict_after_a_repaired_merge_parks_with_one_repair_per_ticket() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    world.run(ticket);
+    // Main moves on and conflicts again with the repaired merge c2.
+    conflict_on(&world, "c2");
     world.git.set_merge_main(MergeMain::Conflict {
-        paths: vec!["src/widget.rs".to_string()],
+        main: sha("main2"),
+        paths: vec!["src/lib.rs".to_string()],
     });
 
     let Outcome::Park(report) = world.run(ticket).outcome else {
@@ -2571,11 +2756,41 @@ fn a_conflict_merging_main_at_the_ci_wait_parks_with_the_paths() {
     };
     assert_eq!(report.step, Step::WaitCi);
     assert_eq!(report.reason, ParkReason::MergeConflict);
-    assert_eq!(report.seen, "merging main conflicts in src/widget.rs");
+    assert!(report.seen.contains("src/lib.rs"), "{}", report.seen);
+    assert!(
+        report.seen.contains("a repair was tried"),
+        "{}",
+        report.seen
+    );
+    assert!(!world.git.merging());
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
     let record = world.record(ticket);
-    assert_eq!(record.last().unwrap(), "parked");
-    assert!(!record.contains(&"wait_ci.merged_main".to_string()));
-    assert_eq!(world.git.pushed(), [sha("c1")]);
+    let starts = record.iter().filter(|name| *name == "merge.repair_started");
+    assert_eq!(starts.count(), 1);
+}
+
+#[test]
+fn a_conflict_after_two_clean_merges_of_main_is_still_repaired() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    for (merge, head) in [("m1", "m1"), ("m2", "m2")] {
+        world.git.set_merge_main(MergeMain::Merged(sha(merge)));
+        world.run(ticket);
+        conflict_on(&world, head);
+    }
+    conflict_in_widget(&world);
+
+    world.run(ticket);
+    assert_eq!(
+        from_repair(&world, ticket),
+        [
+            "merge.repair_started",
+            "merge.repaired",
+            "check.done",
+            "push.done"
+        ]
+    );
+    assert_eq!(world.git.pushed().len(), 4);
 }
 
 #[test]
@@ -2711,11 +2926,57 @@ fn a_pr_that_conflicts_at_the_merge_step_gets_main_merged_and_merges_with_no_new
 }
 
 #[test]
-fn a_conflict_merging_main_at_the_merge_step_parks_and_a_resolution_in_the_worktree_is_adopted() {
+fn a_conflict_at_the_merge_step_is_repaired_and_both_reviews_run_again_on_the_merge() {
     let world = World::new();
     let conflict = MergeMain::Conflict {
+        main: sha("main1"),
         paths: vec!["src/widget.rs".to_string()],
     };
+    let (ticket, report) = conflicting_at_merge(&world, conflict);
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                step: Step::WaitCi,
+                ..
+            }
+        ),
+        "{report:?}"
+    );
+    assert_eq!(
+        from_repair(&world, ticket),
+        [
+            "merge.repair_started",
+            "merge.repaired",
+            "check.done",
+            "push.done"
+        ]
+    );
+
+    let green = FakeGitHub::snapshot(&sha("c3"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(
+        from_repair(&world, ticket)[4..7],
+        ["wait_ci.done", "review.done", "review.done"]
+    );
+    // A model wrote the merge: the code and behaviour reviews read it again.
+    let kinds = world.job_kinds();
+    let count = |kind| kinds.iter().filter(|seen| **seen == kind).count();
+    assert_eq!(count(JobKind::Review), 2);
+    assert_eq!(count(JobKind::Behaviour), 2);
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("c2"), sha("c3")]);
+}
+
+#[test]
+fn a_repair_at_the_merge_step_that_leaves_markers_parks_and_a_resolution_in_the_worktree_is_adopted()
+ {
+    let world = World::new();
+    let conflict = MergeMain::Conflict {
+        main: sha("main1"),
+        paths: vec!["src/widget.rs".to_string()],
+    };
+    world.git.set_repair(FakeRepair::Markers);
     let (ticket, report) = conflicting_at_merge(&world, conflict);
 
     let Outcome::Park(report) = report.outcome else {
@@ -2723,7 +2984,16 @@ fn a_conflict_merging_main_at_the_merge_step_parks_and_a_resolution_in_the_workt
     };
     assert_eq!(report.step, Step::Merge);
     assert_eq!(report.reason, ParkReason::MergeConflict);
-    assert_eq!(report.seen, "merging main conflicts in src/widget.rs");
+    assert_eq!(
+        report.seen,
+        "merging main main1 conflicts in src/widget.rs; a repair was tried, its one, and \
+         conflict markers are left in src/widget.rs"
+    );
+    // The merge commit the job left is dropped: the worktree is at c2.
+    assert_eq!(
+        world.git.current_head(&world.worktree(ticket)).unwrap(),
+        sha("c2")
+    );
     assert!(
         !world
             .record(ticket)
@@ -3066,6 +3336,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
         authors: Vec::new(),
         tier: Tier::Normal,
         repair: None,
+        conflict: None,
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
     world.store.set_job_handle(stale.id, &handle.0).unwrap();
