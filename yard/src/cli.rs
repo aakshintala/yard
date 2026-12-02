@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::conductor::{self, Conductor, ConductorError, Event, Outcome, ParkReason, Report, Wait};
 use crate::config::{Config, ConfigError};
-use crate::ports::clock::SystemClock;
+use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
 use crate::ports::github::live::{self as live_github, AppConfig, LiveGitHub};
@@ -24,7 +24,7 @@ use crate::service::server::{self, Request};
 use crate::store::{
     EventRow, NewPost, NewTicket, Post, PostFilter, PostKind, Store, StoreError, Ticket, TicketKind,
 };
-use crate::types::{BadTicketId, FindingId, IssueNumber, TicketId, Tier};
+use crate::types::{BadTicketId, FindingId, IssueNumber, TicketId, Tier, Timestamp};
 
 /// Exit codes of `yard run`, one per outcome.
 pub const EXIT_DONE: u8 = 0;
@@ -350,6 +350,9 @@ pub struct Output {
     pub value: Value,
     pub text: String,
     pub code: u8,
+    /// Print `text` exactly, with no newline added: a body from `read --id`.
+    #[serde(default)]
+    pub raw: bool,
 }
 
 impl Output {
@@ -358,6 +361,14 @@ impl Output {
             value: serde_json::to_value(value)?,
             text,
             code: 0,
+            raw: false,
+        })
+    }
+
+    fn raw(value: impl Serialize, text: String) -> Result<Output, CliError> {
+        Ok(Output {
+            raw: true,
+            ..Output::new(value, text)?
         })
     }
 }
@@ -374,12 +385,29 @@ pub struct Env<'a> {
 /// Run the command: by asking the yardd the config names, or with
 /// `--direct` by opening the store and wiring the live adapters here.
 pub fn run(cli: &Cli) -> Result<Output, CliError> {
+    check_arguments(&cli.command)?;
     if cli.direct {
         let yard = std::env::current_exe().map_err(CliError::Exe)?;
         return run_live(cli, &yard);
     }
     let config = Config::load(&cli.config)?;
     server::ask(&config.service.socket, &request(&cli.command)?)
+}
+
+/// Refuse the arguments that are wrong on their face, before the config or
+/// yardd is needed to find out.
+fn check_arguments(command: &Command) -> Result<(), CliError> {
+    match command {
+        Command::Read {
+            open_questions: true,
+            kind: Some(kind),
+            ..
+        } if *kind != PostKind::Question => Err(CliError::Usage(format!(
+            "--open-questions keeps questions, so --kind must be question, not {}",
+            kind.word()
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// The command as yardd gets it. A body or answer file is read here, by
@@ -596,7 +624,7 @@ pub fn execute_store(
             (Some(id), _) => {
                 let post = store.post(*id)?;
                 let text = post.body.clone();
-                Output::new(post, text)
+                Output::raw(post, text)
             }
             (None, Some(name)) => {
                 let posts = store.read_posts(&PostFilter {
@@ -613,7 +641,14 @@ pub fn execute_store(
             for_name,
             after,
             timeout,
-        } => wait_output(store, for_name, *after, *timeout, &mut || false),
+        } => wait_output(
+            store,
+            &Pace::real(),
+            for_name,
+            *after,
+            *timeout,
+            &mut || false,
+        ),
         Command::Unpark { ticket, by } => {
             let payload = json!({ "by": by });
             let row = store.append_event(*ticket, crate::dispatcher::UNPARKED, &payload)?;
@@ -703,18 +738,88 @@ pub fn execute_store(
     }
 }
 
+/// How often a wait reads the board: two a second at most.
+const POLL: Duration = Duration::from_millis(500);
+
+/// Where a wait takes its time from: the clock that sets its deadline, and
+/// the sleep between reads. A test passes its own, so it moves both.
+pub struct Pace<'a> {
+    pub clock: &'a dyn Clock,
+    pub sleep: &'a dyn Fn(Duration),
+}
+
+impl Pace<'static> {
+    /// The host's clock and real sleeps.
+    pub fn real() -> Pace<'static> {
+        Pace {
+            clock: &SystemClock,
+            sleep: &std::thread::sleep,
+        }
+    }
+}
+
 /// `yard wait`: the posts for `for_name` once there are any, or nothing at
 /// the timeout. `gone` reports that the waiter has left, so it stops.
 pub fn wait_output(
     store: &Store,
+    pace: &Pace<'_>,
     for_name: &str,
     after: i64,
     timeout: Option<u64>,
     gone: &mut dyn FnMut() -> bool,
 ) -> Result<Output, CliError> {
     let timeout = timeout.map(Duration::from_secs);
-    let posts = store.wait_for_posts(for_name, after, timeout, gone)?;
+    let posts = wait_for_posts(store, pace, for_name, after, timeout, gone)?;
     Output::new(posts.clone(), post_lines(&posts))
+}
+
+/// The posts for `addressee` or `all` with an id above `after` that were
+/// written by the deadline, oldest first. The deadline is the clock's time
+/// at the start plus the timeout, and a post was written by it when its `at`
+/// is no later. So a read that comes after the deadline still returns a post
+/// written before it, and leaves out one written after it.
+fn wait_for_posts(
+    store: &Store,
+    pace: &Pace<'_>,
+    addressee: &str,
+    after: i64,
+    timeout: Option<Duration>,
+    gone: &mut dyn FnMut() -> bool,
+) -> Result<Vec<Post>, CliError> {
+    let deadline = timeout
+        .map(|timeout| {
+            i64::try_from(timeout.as_millis())
+                .ok()
+                .and_then(|millis| pace.clock.now().0.checked_add(millis))
+                .map(Timestamp)
+                .ok_or_else(|| {
+                    CliError::Usage(format!(
+                        "--timeout {} is too long to count from now",
+                        timeout.as_secs()
+                    ))
+                })
+        })
+        .transpose()?;
+    let filter = PostFilter {
+        addressee,
+        after,
+        kind: None,
+        open_questions: false,
+    };
+    loop {
+        let posts: Vec<Post> = store
+            .read_posts(&filter)?
+            .into_iter()
+            .filter(|post| deadline.is_none_or(|deadline| post.at.0 <= deadline.0))
+            .collect();
+        if !posts.is_empty() {
+            return Ok(posts);
+        }
+        if gone() || deadline.is_some_and(|deadline| pace.clock.now().0 >= deadline.0) {
+            return Ok(Vec::new());
+        }
+        (pace.sleep)(POLL);
+    }
 }
 
 /// The posts as `yard read` prints them: one line each.
@@ -894,6 +999,7 @@ pub(crate) fn outcome(report: &Report) -> Result<Output, CliError> {
         value,
         text: alerts.collect::<String>() + &text,
         code,
+        raw: false,
     })
 }
 
@@ -986,6 +1092,7 @@ fn word<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::path::Path;
 
     use super::*;
@@ -1947,5 +2054,159 @@ esac
         );
         assert!(!fields[7].contains(['\n', '\t', '\r']));
         assert_eq!(unescape(fields[7]), body);
+    }
+
+    fn board_post(sender: &str, addressee: &str, body: &str) -> NewPost {
+        NewPost {
+            sender: sender.to_string(),
+            addressee: addressee.to_string(),
+            kind: PostKind::Note,
+            ticket: None,
+            reply_to: None,
+            body: body.to_string(),
+        }
+    }
+
+    fn board_wait(
+        store: &Store,
+        clock: &FakeClock,
+        sleep: &dyn Fn(Duration),
+        timeout: Option<Duration>,
+    ) -> Result<Vec<Post>, CliError> {
+        let pace = Pace { clock, sleep };
+        wait_for_posts(store, &pace, "owner", 0, timeout, &mut || false)
+    }
+
+    #[test]
+    fn a_read_of_questions_with_another_kind_is_a_usage_error_before_the_config_is_read() {
+        let cli = Cli::try_parse_from([
+            "yard",
+            "--config",
+            "/nonexistent/yard.toml",
+            "--direct",
+            "read",
+            "--for",
+            "owner",
+            "--open-questions",
+            "--kind",
+            "note",
+        ])
+        .unwrap();
+        assert!(matches!(run(&cli), Err(CliError::Usage(_))));
+    }
+
+    #[test]
+    fn a_timeout_too_long_to_count_from_now_is_a_usage_error_not_a_panic() {
+        let world = World::new("board-timeout");
+        for secs in ["18446744073709551615", "9223372036854775"] {
+            let refused =
+                world.yard(&["wait", "--for", "owner", "--after", "0", "--timeout", secs]);
+            assert!(matches!(refused, Err(CliError::Usage(_))), "{secs}");
+        }
+    }
+
+    #[test]
+    fn a_wait_with_a_timeout_returns_a_post_written_before_the_deadline_during_the_last_sleep() {
+        let (store, clock) = crate::store::testing::store();
+        let written = Cell::new(false);
+        let sleep = |by: Duration| {
+            if clock.now() == Timestamp(1_500) && !written.replace(true) {
+                // The post is written at 1990, inside the last sleep before
+                // the deadline at 2000, and the read after that sleep sees it.
+                clock.advance(Duration::from_millis(490));
+                store
+                    .new_post(&board_post("surveyor", "owner", "early"))
+                    .unwrap();
+                clock.advance(Duration::from_millis(10));
+            } else {
+                clock.advance(by);
+            }
+        };
+        let got = board_wait(&store, &clock, &sleep, Some(Duration::from_millis(1_000))).unwrap();
+        assert_eq!(
+            got.iter().map(|p| p.body.as_str()).collect::<Vec<_>>(),
+            ["early"]
+        );
+    }
+
+    #[test]
+    fn a_post_written_after_the_deadline_is_not_returned_even_when_a_read_comes_after_it() {
+        let (store, clock) = crate::store::testing::store();
+        let written = Cell::new(false);
+        let sleep = |by: Duration| {
+            clock.advance(by);
+            if clock.now() >= Timestamp(2_000) && !written.replace(true) {
+                clock.advance(Duration::from_millis(1));
+                store
+                    .new_post(&board_post("surveyor", "owner", "late"))
+                    .unwrap();
+            }
+        };
+        let got = board_wait(&store, &clock, &sleep, Some(Duration::from_millis(1_000))).unwrap();
+        assert!(
+            got.is_empty(),
+            "a post written after the deadline was returned"
+        );
+        assert_eq!(
+            store
+                .read_posts(&PostFilter {
+                    addressee: "owner",
+                    after: 0,
+                    kind: None,
+                    open_questions: false
+                })
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_wait_returns_at_once_with_posts_already_there_and_at_a_timeout_with_none() {
+        let (store, clock) = crate::store::testing::store();
+        let idle = |_: Duration| {};
+        assert!(
+            board_wait(&store, &clock, &idle, Some(Duration::ZERO))
+                .unwrap()
+                .is_empty()
+        );
+        let made = store.new_post(&board_post("owner", "all", "hi")).unwrap();
+        assert_eq!(
+            board_wait(&store, &clock, &idle, None).unwrap(),
+            vec![made.clone()]
+        );
+        assert_eq!(
+            board_wait(&store, &clock, &idle, Some(Duration::ZERO)).unwrap(),
+            vec![made]
+        );
+    }
+
+    #[test]
+    fn a_waiter_that_has_gone_returns_without_waiting_for_a_post() {
+        let (store, clock) = crate::store::testing::store();
+        let idle = |_: Duration| {};
+        let pace = Pace {
+            clock: &*clock,
+            sleep: &idle,
+        };
+        let mut gone = || true;
+        assert!(
+            wait_for_posts(&store, &pace, "owner", 0, None, &mut gone)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_read_by_id_prints_the_body_as_stored_with_no_newline_added() {
+        let world = World::new("board-raw");
+        world
+            .yard(&[
+                "post", "--from", "owner", "--to", "all", "--kind", "note", "--text", "hello\n",
+            ])
+            .unwrap();
+        let body = world.yard(&["read", "--id", "1"]).unwrap();
+        assert!(body.raw);
+        assert_eq!(body.text, "hello\n");
     }
 }

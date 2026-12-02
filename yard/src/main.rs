@@ -31,6 +31,7 @@ fn main() -> ExitCode {
             let printed = match cli.json {
                 true => writeln!(std::io::stdout(), "{}", output.value),
                 false if output.text.is_empty() => Ok(()),
+                false if output.raw => write!(std::io::stdout(), "{}", output.text),
                 false => writeln!(std::io::stdout(), "{}", output.text),
             };
             match printed {

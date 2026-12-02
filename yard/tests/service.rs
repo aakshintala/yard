@@ -830,6 +830,33 @@ fn a_wait_through_the_socket_returns_a_post_written_after_it_began() {
 }
 
 #[test]
+fn a_wait_with_a_timeout_too_long_to_count_gets_an_error_response_through_the_socket() {
+    let world = World::new("board-timeout-socket");
+    let socket = world.config().service.socket.clone();
+    let listener = yard::service::bind(&socket).unwrap();
+    let server = world.server();
+    std::thread::spawn(move || server.serve(listener));
+
+    let refused = cli::run(&cli(
+        &world.config_path,
+        &[
+            "wait",
+            "--for",
+            "owner",
+            "--after",
+            "0",
+            "--timeout",
+            "18446744073709551615",
+        ],
+    ));
+    let message = refused.unwrap_err().to_string();
+    assert!(message.contains("too long"), "{message}");
+    wait_until("the wait has stopped", || {
+        world.shared.waits.load(Ordering::SeqCst) == 0
+    });
+}
+
+#[test]
 fn a_waiting_client_that_disconnects_leaves_nothing_running_in_yardd() {
     let world = World::new("board-gone");
     let socket = world.config().service.socket.clone();

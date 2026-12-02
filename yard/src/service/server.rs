@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{Lanes, Shared, holder};
-use crate::cli::{CliError, Command, Output, TicketCommand, execute_store, outcome, wait_output};
+use crate::cli::{
+    CliError, Command, Output, Pace, TicketCommand, execute_store, outcome, wait_output,
+};
 use crate::config::Config;
 use crate::dispatcher::{admit, pass};
 use crate::ports::clock::Clock;
@@ -142,7 +144,11 @@ impl Server {
             } => {
                 let _waiting = Waiting::begin(&self.shared.waits);
                 let store = Store::open(&self.config.database, self.clock.clone())?;
-                wait_output(&store, for_name, *after, *timeout, gone)
+                let pace = Pace {
+                    clock: self.clock.as_ref(),
+                    sleep: &std::thread::sleep,
+                };
+                wait_output(&store, &pace, for_name, *after, *timeout, gone)
             }
             command => {
                 let store = Store::open(&self.config.database, self.clock.clone())?;
@@ -177,6 +183,7 @@ impl Server {
             value,
             text,
             code: 0,
+            raw: false,
         })
     }
 }

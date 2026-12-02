@@ -1,8 +1,6 @@
 //! The board: posts an agent or the owner writes on purpose. A post is not an
 //! event and the conductor never reads one.
 
-use std::time::{Duration, Instant};
-
 use rusqlite::{Row, params};
 use serde::{Deserialize, Serialize};
 
@@ -70,9 +68,6 @@ pub struct PostFilter<'a> {
     /// Only questions that no answer replies to.
     pub open_questions: bool,
 }
-
-/// How long a wait sleeps between reads: two a second at most.
-const POLL: Duration = Duration::from_millis(500);
 
 /// A name is lowercase letters, digits and hyphens, starting with a letter.
 fn check_name(name: &str) -> Result<(), StoreError> {
@@ -203,38 +198,6 @@ impl Store {
             row_post,
         )?;
         Ok(rows.collect::<Result<_, _>>()?)
-    }
-
-    /// Block until a post for `addressee` or `all` has an id above `after`,
-    /// and return every such post, oldest first. With no `timeout` it blocks;
-    /// at the timeout, or when `gone` reports that the waiter has left, it
-    /// returns nothing. It holds no transaction and reads at most twice a
-    /// second. The wait is real time, not a stored timestamp, so it takes no
-    /// time from the clock.
-    pub fn wait_for_posts(
-        &self,
-        addressee: &str,
-        after: i64,
-        timeout: Option<Duration>,
-        gone: &mut dyn FnMut() -> bool,
-    ) -> Result<Vec<Post>, StoreError> {
-        let filter = PostFilter {
-            addressee,
-            after,
-            kind: None,
-            open_questions: false,
-        };
-        let deadline = timeout.map(|timeout| Instant::now() + timeout);
-        loop {
-            let posts = self.read_posts(&filter)?;
-            if !posts.is_empty() || gone() {
-                return Ok(posts);
-            }
-            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                return Ok(Vec::new());
-            }
-            std::thread::sleep(POLL);
-        }
     }
 }
 
@@ -451,36 +414,5 @@ mod tests {
             .unwrap();
         assert_eq!(store.post(made.id).unwrap(), made);
         assert!(matches!(store.post(42), Err(StoreError::NoPost(42))));
-    }
-
-    #[test]
-    fn a_wait_returns_at_once_with_posts_already_there_and_at_a_timeout_with_none() {
-        let (store, _) = store();
-        let mut never_gone = || false;
-        assert!(
-            store
-                .wait_for_posts("owner", 0, Some(Duration::ZERO), &mut never_gone)
-                .unwrap()
-                .is_empty()
-        );
-        let made = store
-            .new_post(&post("owner", "all", PostKind::Note, "hi"))
-            .unwrap();
-        let posts = store
-            .wait_for_posts("owner", 0, None, &mut never_gone)
-            .unwrap();
-        assert_eq!(posts, vec![made]);
-    }
-
-    #[test]
-    fn a_waiter_that_has_gone_returns_without_waiting_for_a_post() {
-        let (store, _) = store();
-        let mut gone = || true;
-        assert!(
-            store
-                .wait_for_posts("owner", 0, None, &mut gone)
-                .unwrap()
-                .is_empty()
-        );
     }
 }
