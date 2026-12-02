@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use super::event::Event;
-use super::position::{Facts, Position, next_step, place};
+use super::position::{Facts, Position, REVIEWS, next_step, place};
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Worktree};
@@ -225,7 +225,7 @@ impl Conductor<'_> {
             };
             self.job(step, run, &spec)
         };
-        let brief = format!("{}\n\n{}", ticket.title, ticket.body);
+        let brief = self.brief(ticket)?;
         let event = match step {
             Step::Claim => {
                 let worktree = self.git.worktree(&ticket.repo, ticket.id)?;
@@ -241,6 +241,14 @@ impl Conductor<'_> {
                     holder: self.config.holder.clone(),
                     worktree,
                 }
+            }
+            Step::Questions => {
+                let worktree = need(&facts.worktree, "a worktree")?;
+                let (job, result) = job(JobKind::Questions, worktree, brief, Vec::new())?;
+                let JobOutput::Questions { questions } = result.output else {
+                    return Err(unusable(step, JobKind::Questions, result));
+                };
+                Event::QuestionsAsked { job, questions }
             }
             Step::Diagnose => {
                 let worktree = need(&facts.worktree, "a worktree")?;
@@ -324,9 +332,18 @@ impl Conductor<'_> {
             Step::Review => {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let commit = need(&facts.head, "a commit")?.clone();
-                let (job, result) = job(JobKind::Review, worktree, brief, Vec::new())?;
+                // The code review, then the behaviour review: one per pass
+                // of the loop, each recorded with its findings.
+                let Some(kind) = REVIEWS.into_iter().find(|k| !facts.reviewed.contains(k)) else {
+                    return Err(Halt::Error(ConductorError::Missing("a review to run")));
+                };
+                let job_kind = match kind {
+                    ReviewKind::Behaviour => JobKind::Behaviour,
+                    _ => JobKind::Review,
+                };
+                let (job, result) = job(job_kind, worktree, brief, Vec::new())?;
                 let JobOutput::Review { findings } = result.output else {
-                    return Err(unusable(step, JobKind::Review, result));
+                    return Err(unusable(step, job_kind, result));
                 };
                 // The findings and `review.done` go in together, so the record
                 // never shows a review without the findings that block it.
@@ -337,17 +354,20 @@ impl Conductor<'_> {
                         review,
                         commit,
                         findings,
+                        kind,
                     }
                     .to_row()
                 };
                 let held = self.held(ticket.id);
                 self.store
-                    .record_review(held, ReviewKind::Code, &commit, job, &findings, event)?;
+                    .record_review(held, kind, &commit, job, &findings, event)?;
                 return Ok(());
             }
             Step::Fix => {
                 let worktree = need(&facts.worktree, "a worktree")?;
-                let findings = self.store.open_findings(ticket.id)?;
+                // Findings held for surveyor wait on it, not on a fix.
+                let mut findings = self.store.open_findings(ticket.id)?;
+                findings.retain(|finding| !facts.surveyor.contains(&finding.id));
                 let round = facts.fixes + 1;
                 let (job, _) = job(JobKind::Fix, worktree, brief, findings)?;
                 let message = format!("{}: fix review findings, round {round}", ticket.id);
@@ -358,16 +378,39 @@ impl Conductor<'_> {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let commit = need(&facts.head, "a commit")?.clone();
                 let findings = self.store.open_findings(ticket.id)?;
+                let base = need(&facts.fix_base, "the commit before the fix")?;
+                let brief = format!(
+                    "{brief}\n\n## Fix diff\n\n`git diff {base}..{commit}`: judge the findings \
+                     against it, and add only a new P1 that this diff itself introduces."
+                );
                 let (job, result) = job(JobKind::Verify, worktree, brief, findings.clone())?;
-                let JobOutput::Verify { open } = result.output else {
+                let JobOutput::Verify {
+                    open,
+                    new,
+                    surveyor,
+                } = result.output
+                else {
                     return Err(unusable(step, JobKind::Verify, result));
                 };
                 let ids = findings.iter().map(|finding| finding.id);
                 let closed: Vec<FindingId> = ids.filter(|id| !open.contains(id)).collect();
-                let event = Event::Verified { job, commit, open };
-                let (name, payload) = event.to_row().map_err(StoreError::Json)?;
+                // The new findings and `verify.done` go in together, so the
+                // record never shows a verify without what it added.
+                let event = |added: &[FindingId]| {
+                    let mut open = open.clone();
+                    open.extend_from_slice(added);
+                    let (commit, surveyor) = (commit.clone(), surveyor.clone());
+                    Event::Verified {
+                        job,
+                        commit,
+                        open,
+                        surveyor,
+                    }
+                    .to_row()
+                };
+                let held = self.held(ticket.id);
                 self.store
-                    .record_verify(self.held(ticket.id), &closed, &name, &payload)?;
+                    .record_verify(held, &commit, job, &closed, &new, event)?;
                 return Ok(());
             }
             Step::Merge => {
@@ -384,6 +427,29 @@ impl Conductor<'_> {
             }
         };
         Ok(self.append(ticket.id, &event)?)
+    }
+
+    /// What every model job is started with: the ticket, then its settled
+    /// decisions and amendments, which override the ticket text.
+    fn brief(&self, ticket: &Ticket) -> Result<String, StoreError> {
+        let mut brief = format!("{}\n\n{}", ticket.title, ticket.body);
+        let decisions = self.store.decisions(ticket.id)?;
+        let settled: Vec<_> = decisions.iter().filter(|d| d.settled()).collect();
+        brief.push_str("\n\n## Amendments\n\n");
+        if settled.is_empty() {
+            brief.push_str("None.\n");
+        }
+        for decision in settled {
+            let doc = decision.doc.as_deref().map(|doc| format!(" ({doc})"));
+            let line = format!(
+                "- {}: {}{}\n",
+                decision.name(),
+                decision.text,
+                doc.unwrap_or_default()
+            );
+            brief.push_str(&line);
+        }
+        Ok(brief)
     }
 
     /// CI passed on a rerun of `commit`. Record each test that failed the

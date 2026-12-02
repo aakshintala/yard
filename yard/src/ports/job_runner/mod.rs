@@ -22,7 +22,13 @@ pub enum JobKind {
     Build,
     /// The bare local check.
     Check,
+    /// The Standards and Spec review.
     Review,
+    /// The behaviour review.
+    #[serde(rename = "review-behaviour")]
+    Behaviour,
+    /// The question pass at claim: every question no doc answers.
+    Questions,
     Fix,
     /// The scoped verify that judges a fix or a refutation.
     Verify,
@@ -76,9 +82,17 @@ pub enum JobOutput {
     Review {
         findings: Vec<String>,
     },
-    /// A verify: the findings that are still open.
+    /// A verify: the findings that are still open; new findings the fix
+    /// diff itself introduced; and of the open ones, the `UNDECIDED` ones
+    /// whose proposed doc line changes what a user sees, for surveyor.
     Verify {
         open: Vec<FindingId>,
+        new: Vec<String>,
+        surveyor: Vec<FindingId>,
+    },
+    /// A question pass: one entry per question no doc answers.
+    Questions {
+        questions: Vec<String>,
     },
     /// A local check: the tests that failed, and of those the ones that fail
     /// on the base commit too. Both empty when the log names none.

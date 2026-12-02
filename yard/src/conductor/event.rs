@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::step::ParkReport;
 use crate::ports::git::Worktree;
 use crate::ports::github::RunAttempt;
-use crate::store::EventRow;
+use crate::store::{EventRow, ReviewKind};
 use crate::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, ReviewId, TicketId};
 
 /// A step that finishes appends `<step>.done`. A name this build does not know
@@ -18,6 +18,14 @@ use crate::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, ReviewId,
 pub enum Event {
     #[serde(rename = "claim.done")]
     Claimed { holder: String, worktree: Worktree },
+    /// The question pass ran; `questions` are the ones no doc answers. Empty
+    /// passes straight through; otherwise the ticket parks until
+    /// `questions.answered`.
+    #[serde(rename = "questions.done")]
+    QuestionsAsked { job: JobId, questions: Vec<String> },
+    /// Surveyor settled the question pass's questions.
+    #[serde(rename = "questions.answered")]
+    QuestionsAnswered { by: String },
     #[serde(rename = "diagnose.done")]
     Diagnosed { job: JobId, report: String },
     #[serde(rename = "build.done")]
@@ -56,6 +64,9 @@ pub enum Event {
         review: ReviewId,
         commit: CommitSha,
         findings: Vec<FindingId>,
+        /// Absent in records from before the behaviour review: `code`.
+        #[serde(default)]
+        kind: ReviewKind,
     },
     #[serde(rename = "fix.done")]
     Fixed {
@@ -68,6 +79,15 @@ pub enum Event {
         job: JobId,
         commit: CommitSha,
         open: Vec<FindingId>,
+        /// Of `open`, the `UNDECIDED` findings held for surveyor.
+        #[serde(default)]
+        surveyor: Vec<FindingId>,
+    },
+    /// Surveyor settled `UNDECIDED` findings held for it; they are closed.
+    #[serde(rename = "findings.settled")]
+    FindingsSettled {
+        findings: Vec<FindingId>,
+        by: String,
     },
     #[serde(rename = "merge.done")]
     Merged { pr: PrNumber, commit: CommitSha },

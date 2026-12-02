@@ -76,8 +76,11 @@ pub const RECORD_FIELDS: [&str; 4] = [STATUS, TEXT, INPUT_TOKENS, OUTPUT_TOKENS]
 
 /// The fenced block a review job ends with: `{"findings": ["...", ...]}`.
 pub const REVIEW_BLOCK: &str = "yard-review";
-/// The fenced block a verify job ends with: `{"open": [<finding id>, ...]}`.
+/// The fenced block a verify job ends with: `{"open": [<finding id>, ...]}`,
+/// and optionally `"new": ["..."]` and `"surveyor": [<finding id>, ...]`.
 pub const VERIFY_BLOCK: &str = "yard-verify";
+/// The fenced block a question pass ends with: `{"questions": ["...", ...]}`.
+pub const QUESTIONS_BLOCK: &str = "yard-questions";
 
 /// The model a kind of job runs on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +90,9 @@ pub struct Model {
     /// `low`, `medium`, `high`, `xhigh` or `max`; the model's default when
     /// absent.
     pub effort: Option<String>,
+    /// The model family, named in config. A review or verify job never runs
+    /// on the family of the build or fix model, which wrote the change.
+    pub family: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,6 +185,24 @@ impl LiveJobRunner {
             Some(effort) => format!("{}:{effort}", model.model),
             None => model.model.clone(),
         })
+    }
+
+    /// A review or verify job's model must be of another family than the
+    /// models that write the change.
+    fn cross_family(&self, kind: JobKind) -> Result<(), PortError> {
+        if !matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify) {
+            return Ok(());
+        }
+        let models = &self.config.models;
+        let family = models.get(&kind).map(|model| model.family.as_str());
+        for author in [JobKind::Build, JobKind::Fix] {
+            if models.get(&author).map(|model| model.family.as_str()) == family {
+                return Err(failed(format!(
+                    "{kind} jobs must run on another model family than {author} jobs"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Write the job's inputs once: into a temp dir beside the job dir,
@@ -680,13 +704,23 @@ struct ReviewBlock {
 #[serde(deny_unknown_fields)]
 struct VerifyBlock {
     open: Vec<i64>,
+    #[serde(default)]
+    new: Vec<String>,
+    #[serde(default)]
+    surveyor: Vec<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuestionsBlock {
+    questions: Vec<String>,
 }
 
 /// The output a kind of job ends with, or `None` when its text does not hold
 /// one that parses. A verify job may only name findings it was `sent`.
 fn parse_output(kind: JobKind, text: &str, sent: &[FindingId]) -> Option<JobOutput> {
     match kind {
-        JobKind::Review => {
+        JobKind::Review | JobKind::Behaviour => {
             let parsed: ReviewBlock = serde_json::from_str(block(text, REVIEW_BLOCK)?).ok()?;
             Some(JobOutput::Review {
                 findings: parsed.findings,
@@ -695,8 +729,22 @@ fn parse_output(kind: JobKind, text: &str, sent: &[FindingId]) -> Option<JobOutp
         JobKind::Verify => {
             let parsed: VerifyBlock = serde_json::from_str(block(text, VERIFY_BLOCK)?).ok()?;
             let open: Vec<FindingId> = parsed.open.into_iter().map(FindingId).collect();
+            let surveyor: Vec<FindingId> = parsed.surveyor.into_iter().map(FindingId).collect();
             let known = open.iter().all(|id| sent.contains(id));
-            known.then_some(JobOutput::Verify { open })
+            // A finding held for surveyor stays open until surveyor settles it.
+            let held = surveyor.iter().all(|id| open.contains(id));
+            (known && held).then_some(JobOutput::Verify {
+                open,
+                new: parsed.new,
+                surveyor,
+            })
+        }
+        JobKind::Questions => {
+            let block = block(text, QUESTIONS_BLOCK)?;
+            let parsed: QuestionsBlock = serde_json::from_str(block).ok()?;
+            Some(JobOutput::Questions {
+                questions: parsed.questions,
+            })
         }
         _ => Some(JobOutput::None),
     }
@@ -755,6 +803,7 @@ impl JobRunner for LiveJobRunner {
         if !dir.exists() {
             if spec.kind != JobKind::Check {
                 self.model(spec.kind)?;
+                self.cross_family(spec.kind)?;
             }
             self.write_inputs(key, spec)?;
         }

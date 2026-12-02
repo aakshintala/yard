@@ -6,13 +6,19 @@ use super::rounds::Rounds;
 use super::step::{ParkReason, ParkReport, Step, Wait};
 use crate::ports::git::Worktree;
 use crate::ports::github::{Check, CheckState, PrRead, PrSnapshot, PrState, RunAttempt};
-use crate::store::TicketKind;
+use crate::store::{ReviewKind, TicketKind};
 use crate::types::{CommitSha, FindingId, PrNumber};
 
 /// What the event record says, folded into one value.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Facts {
     pub worktree: Option<Worktree>,
+    /// The question pass ran.
+    pub questions_asked: bool,
+    /// The questions it found; none means it passed straight through.
+    pub questions: Vec<String>,
+    /// Surveyor settled the questions.
+    pub questions_answered: bool,
     /// Where the diagnosis report is.
     pub diagnosis: Option<String>,
     /// The newest commit on the branch: the build's, then each fix's.
@@ -30,8 +36,15 @@ pub struct Facts {
     pub rerun_runs: Vec<RunAttempt>,
     /// The commit CI was last seen green on.
     pub ci_passed: Option<CommitSha>,
-    pub reviewed: bool,
+    /// The kinds of review recorded: the first review is done once both the
+    /// code (Standards and Spec) and the behaviour review are.
+    pub reviewed: Vec<ReviewKind>,
     pub open_findings: Vec<FindingId>,
+    /// Of the open findings, the `UNDECIDED` ones the last verify held for
+    /// surveyor. The merge waits on them.
+    pub surveyor: Vec<FindingId>,
+    /// The head before the last fix: the fix diff is from here to `head`.
+    pub fix_base: Option<CommitSha>,
     /// A fix was made since the findings were last judged.
     pub fix_unverified: bool,
     pub fixes: u32,
@@ -53,6 +66,11 @@ impl Facts {
         for event in events {
             match event {
                 Event::Claimed { worktree, .. } => facts.worktree = Some(worktree.clone()),
+                Event::QuestionsAsked { questions, .. } => {
+                    facts.questions_asked = true;
+                    facts.questions = questions.clone();
+                }
+                Event::QuestionsAnswered { .. } => facts.questions_answered = true,
                 Event::Diagnosed { report, .. } => facts.diagnosis = Some(report.clone()),
                 Event::Built { commit, .. } => facts.head = Some(commit.clone()),
                 Event::Checked { commit, .. } => facts.checked = Some(commit.clone()),
@@ -81,18 +99,23 @@ impl Facts {
                         facts.rerun_runs.push(*run);
                     }
                 }
-                Event::Reviewed { findings, .. } => {
-                    facts.reviewed = true;
-                    facts.open_findings = findings.clone();
+                Event::Reviewed { findings, kind, .. } => {
+                    facts.reviewed.push(*kind);
+                    facts.open_findings.extend(findings.iter().copied());
                 }
                 Event::Fixed { commit, .. } => {
-                    facts.head = Some(commit.clone());
+                    facts.fix_base = facts.head.replace(commit.clone());
                     facts.fix_unverified = true;
                     facts.fixes += 1;
                 }
-                Event::Verified { open, .. } => {
+                Event::Verified { open, surveyor, .. } => {
                     facts.open_findings = open.clone();
+                    facts.surveyor = surveyor.clone();
                     facts.fix_unverified = false;
+                }
+                Event::FindingsSettled { findings, .. } => {
+                    facts.open_findings.retain(|id| !findings.contains(id));
+                    facts.surveyor.retain(|id| !findings.contains(id));
                 }
                 Event::Merged { commit, .. } => {
                     facts.merged = true;
@@ -167,6 +190,29 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 Ok(_) => Position::Run(Step::Merge),
                 Err(wait) => wait,
             },
+            Step::Questions if facts.questions_asked => park(
+                Step::Questions,
+                ParkReason::Questions,
+                format!(
+                    "questions no doc answers, for surveyor: {}",
+                    facts.questions.join(" | ")
+                ),
+            ),
+            Step::Fix
+                if facts
+                    .open_findings
+                    .iter()
+                    .all(|id| facts.surveyor.contains(id)) =>
+            {
+                park(
+                    Step::Fix,
+                    ParkReason::Surveyor,
+                    format!(
+                        "UNDECIDED findings whose doc line changes what a user sees wait on surveyor: {}",
+                        ids(&facts.surveyor)
+                    ),
+                )
+            }
             Step::Fix => {
                 rounds = Rounds::starting(facts.fixes + 1, facts.acknowledged);
                 if rounds.stop {
@@ -174,9 +220,9 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                         Step::Fix,
                         ParkReason::RoundLimit,
                         format!(
-                            "round {} would start with {} findings open and no role has acknowledged",
+                            "round {} would start and no role has acknowledged; open findings: {}",
                             rounds.round,
-                            facts.open_findings.len()
+                            ids(&facts.open_findings)
                         ),
                     )
                 } else {
@@ -194,6 +240,8 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
 pub(super) fn next_step(kind: TicketKind, facts: &Facts) -> Step {
     if facts.worktree.is_none() {
         Step::Claim
+    } else if !facts.questions_asked || (!facts.questions.is_empty() && !facts.questions_answered) {
+        Step::Questions
     } else if facts.head.is_none() {
         if kind == TicketKind::Bug && facts.diagnosis.is_none() {
             Step::Diagnose
@@ -208,7 +256,7 @@ pub(super) fn next_step(kind: TicketKind, facts: &Facts) -> Step {
         Step::OpenPr
     } else if facts.ci_passed != facts.head {
         Step::WaitCi
-    } else if !facts.reviewed {
+    } else if !REVIEWS.iter().all(|kind| facts.reviewed.contains(kind)) {
         Step::Review
     } else if facts.open_findings.is_empty() {
         Step::Merge
@@ -296,6 +344,14 @@ fn judge_ci(facts: &Facts, pr: Option<&PrRead>) -> Position {
     } else {
         Position::Run(Step::WaitCi)
     }
+}
+
+/// The reviews every PR gets before its first fix.
+pub(super) const REVIEWS: [ReviewKind; 2] = [ReviewKind::Code, ReviewKind::Behaviour];
+
+fn ids(findings: &[FindingId]) -> String {
+    let names: Vec<String> = findings.iter().map(FindingId::to_string).collect();
+    names.join(", ")
 }
 
 fn park(step: Step, reason: ParkReason, seen: String) -> Position {

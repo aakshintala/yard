@@ -72,6 +72,11 @@ pub enum StoreError {
     },
     #[error("{holder} no longer holds the claim on ticket {ticket}")]
     ClaimLost { ticket: TicketId, holder: String },
+    #[error("finding {finding} is not an open finding of ticket {ticket}")]
+    NotOpen {
+        ticket: TicketId,
+        finding: crate::types::FindingId,
+    },
 }
 
 fn list(tickets: &[TicketId]) -> String {

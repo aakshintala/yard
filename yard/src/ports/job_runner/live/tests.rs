@@ -86,6 +86,7 @@ impl Setup {
         let model = |name: &str, effort: Option<&str>| Model {
             model: name.to_string(),
             effort: effort.map(str::to_string),
+            family: name.to_string(),
         };
         let models = HashMap::from([
             (JobKind::Build, model("example/builder", None)),
@@ -248,7 +249,11 @@ fn a_verify_job_lists_the_findings_in_its_prompt_and_returns_the_open_ids() {
     let open = vec![FindingId(7)];
     assert_eq!(
         runner.result(&job).unwrap().output,
-        JobOutput::Verify { open }
+        JobOutput::Verify {
+            open,
+            new: vec![],
+            surveyor: vec![],
+        }
     );
     let prompt = fs::read_to_string(setup.root.join("state/t-3-verify-1-1/prompt.md")).unwrap();
     assert!(prompt.contains("- [7] The widget drops its fourth item.\n"));
@@ -876,7 +881,11 @@ fn an_existing_job_dirs_inputs_are_never_rewritten() {
     let open = vec![FindingId(7)];
     assert_eq!(
         runner.result(&job).unwrap().output,
-        JobOutput::Verify { open }
+        JobOutput::Verify {
+            open,
+            new: vec![],
+            surveyor: vec![],
+        }
     );
     // No temp dir is left beside the job dirs.
     let left: Vec<_> = fs::read_dir(setup.root.join("state")).unwrap().collect();
@@ -1046,7 +1055,11 @@ fn only_a_single_block_at_the_end_of_the_output_is_accepted() {
     let review = |text: &str| parse_output(JobKind::Review, text, &sent);
     let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
     let approve = Some(JobOutput::Review { findings: vec![] });
-    let closed = Some(JobOutput::Verify { open: vec![] });
+    let closed = Some(JobOutput::Verify {
+        open: vec![],
+        new: vec![],
+        surveyor: vec![],
+    });
 
     assert_eq!(
         review("Fine.\n```yard-review\n{\"findings\": []}\n```\n \n"),
@@ -1131,4 +1144,56 @@ fn a_failed_job_keeps_its_token_count() {
         .unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
     assert_eq!(runner.result(&job).unwrap().tokens, Some(1200));
+}
+
+/// A verify may add findings and hold open ones for surveyor; a held finding
+/// must be one it leaves open. A question pass lists its questions.
+#[test]
+fn a_verify_adds_findings_and_holds_undecided_ones_for_surveyor() {
+    let sent = [FindingId(7), FindingId(8)];
+    let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
+    let block =
+        "```yard-verify\n{\"open\": [7], \"new\": [\"a.rs:3: leaks\"], \"surveyor\": [7]}\n```";
+    assert_eq!(
+        verify(block),
+        Some(JobOutput::Verify {
+            open: vec![FindingId(7)],
+            new: vec!["a.rs:3: leaks".to_string()],
+            surveyor: vec![FindingId(7)],
+        })
+    );
+    assert_eq!(
+        verify("```yard-verify\n{\"open\": [7], \"surveyor\": [8]}\n```"),
+        None
+    );
+    let questions = "```yard-questions\n{\"questions\": [\"Which flag?\"]}\n```\nSTATUS: DONE";
+    assert_eq!(
+        parse_output(JobKind::Questions, questions, &[]),
+        Some(JobOutput::Questions {
+            questions: vec!["Which flag?".to_string()],
+        })
+    );
+    let behaviour = "```yard-review\n{\"findings\": []}\n```";
+    assert_eq!(
+        parse_output(JobKind::Behaviour, behaviour, &[]),
+        Some(JobOutput::Review { findings: vec![] })
+    );
+}
+
+/// A review or verify job never runs on the family that writes the change.
+#[test]
+fn a_review_on_the_builder_family_does_not_start() {
+    let setup = Setup::new("family");
+    let mut config = setup.config();
+    let builder = config.models[&JobKind::Build].clone();
+    config.models.insert(JobKind::Behaviour, builder);
+    let runner = LiveJobRunner::new(config);
+    let error = runner
+        .start("t-3-behaviour-1-1", &setup.spec(JobKind::Behaviour))
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("another model family"),
+        "{error}"
+    );
+    assert!(!setup.root.join("state/t-3-behaviour-1-1").exists());
 }

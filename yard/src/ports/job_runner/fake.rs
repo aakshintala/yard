@@ -62,10 +62,17 @@ impl Default for FakeJobRunner {
 
 fn default_output(kind: JobKind) -> JobOutput {
     match kind {
-        JobKind::Review => JobOutput::Review {
+        JobKind::Review | JobKind::Behaviour => JobOutput::Review {
             findings: Vec::new(),
         },
-        JobKind::Verify => JobOutput::Verify { open: Vec::new() },
+        JobKind::Verify => JobOutput::Verify {
+            open: Vec::new(),
+            new: Vec::new(),
+            surveyor: Vec::new(),
+        },
+        JobKind::Questions => JobOutput::Questions {
+            questions: Vec::new(),
+        },
         _ => JobOutput::None,
     }
 }
