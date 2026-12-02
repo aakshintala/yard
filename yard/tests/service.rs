@@ -767,3 +767,243 @@ fn the_spend_brake_stops_a_ticket_between_its_jobs() {
     world.clock.advance(WAIT);
     assert_eq!(world.tick(), []);
 }
+
+/// Poll `check` for up to five seconds.
+fn wait_until(what: &str, check: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !check() {
+        assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_wait_through_the_socket_returns_a_post_written_after_it_began() {
+    let world = World::new("board-wait");
+    let socket = world.config().service.socket.clone();
+    let listener = yard::service::bind(&socket).unwrap();
+    let server = world.server();
+    std::thread::spawn(move || server.serve(listener));
+    let path = world.config_path.clone();
+
+    let waiter = {
+        let path = path.clone();
+        std::thread::spawn(move || {
+            cli::run(&cli(
+                &path,
+                &["wait", "--for", "owner", "--after", "0", "--timeout", "30"],
+            ))
+        })
+    };
+    wait_until("the wait has begun", || {
+        world.shared.waits.load(Ordering::SeqCst) == 1
+    });
+
+    let body = world.dir.join("question.md");
+    std::fs::write(&body, "Which tier?\nA line two.").unwrap();
+    let posted = cli::run(&cli(
+        &path,
+        &[
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "owner",
+            "--kind",
+            "question",
+            "--text-file",
+            body.to_str().unwrap(),
+        ],
+    ))
+    .unwrap();
+    assert_eq!(posted.text, "1");
+
+    let got = waiter.join().unwrap().unwrap();
+    assert_eq!(
+        got.text,
+        "1\t1000000\tsurveyor\towner\tquestion\t-\t-\tWhich tier?\\nA line two."
+    );
+    assert_eq!(got.code, 0);
+    wait_until("the wait has ended", || {
+        world.shared.waits.load(Ordering::SeqCst) == 0
+    });
+}
+
+#[test]
+fn a_wait_with_a_timeout_too_long_to_count_gets_an_error_response_through_the_socket() {
+    let world = World::new("board-cap");
+    let socket = world.config().service.socket.clone();
+    let listener = yard::service::bind(&socket).unwrap();
+    let server = world.server();
+    std::thread::spawn(move || server.serve(listener));
+
+    let refused = cli::run(&cli(
+        &world.config_path,
+        &[
+            "wait",
+            "--for",
+            "owner",
+            "--after",
+            "0",
+            "--timeout",
+            "18446744073709551615",
+        ],
+    ));
+    let message = refused.unwrap_err().to_string();
+    assert!(message.contains("too long"), "{message}");
+    wait_until("the wait has stopped", || {
+        world.shared.waits.load(Ordering::SeqCst) == 0
+    });
+}
+
+#[test]
+fn a_waiting_client_that_disconnects_leaves_nothing_running_in_yardd() {
+    let world = World::new("board-gone");
+    let socket = world.config().service.socket.clone();
+    let listener = yard::service::bind(&socket).unwrap();
+    let server = world.server();
+    std::thread::spawn(move || server.serve(listener));
+
+    let request = Request {
+        command: cli(
+            &world.config_path,
+            &["wait", "--for", "owner", "--after", "0"],
+        )
+        .command,
+        stdin: String::new(),
+    };
+    let mut client = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    std::io::Write::write_all(
+        &mut client,
+        format!("{}\n", serde_json::to_string(&request).unwrap()).as_bytes(),
+    )
+    .unwrap();
+    wait_until("the wait has begun", || {
+        world.shared.waits.load(Ordering::SeqCst) == 1
+    });
+    drop(client);
+    wait_until("the wait has stopped", || {
+        world.shared.waits.load(Ordering::SeqCst) == 0
+    });
+}
+
+#[test]
+fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
+    let world = World::new("board-direct");
+    let path = &world.config_path;
+    let ticket = world.ticket("one", TicketKind::Task);
+    let t = ticket.to_string();
+
+    let made = cli::run(&cli(
+        path,
+        &[
+            "--direct", "post", "--from", "owner", "--to", "all", "--kind", "question", "--ticket",
+            &t, "--text", "Tier?",
+        ],
+    ))
+    .unwrap();
+    assert_eq!(made.text, "1");
+    let answer = cli::run(&cli(
+        path,
+        &[
+            "--direct",
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "owner",
+            "--kind",
+            "answer",
+            "--reply-to",
+            "1",
+            "--text",
+            "normal",
+        ],
+    ))
+    .unwrap();
+    assert_eq!(answer.value["reply_to"], 1);
+
+    let flywheel = cli::run(&cli(path, &["--direct", "read", "--for", "flywheel"])).unwrap();
+    // `--direct` reads the system clock, so the time is not checked here.
+    assert!(
+        flywheel
+            .text
+            .ends_with(&format!("\towner\tall\tquestion\t{t}\t-\tTier?")),
+        "{}",
+        flywheel.text
+    );
+    let open = cli::run(&cli(
+        path,
+        &["--direct", "read", "--for", "all", "--open-questions"],
+    ))
+    .unwrap();
+    assert_eq!(open.text, "", "the answer closed question 1");
+    let body = cli::run(&cli(path, &["--direct", "read", "--id", "2"])).unwrap();
+    assert_eq!(body.text, "normal");
+
+    // clap refuses these before anything is sent.
+    for args in [
+        vec!["--direct", "read", "--id", "1", "--for", "owner"],
+        vec![
+            "--direct", "post", "--from", "owner", "--to", "owner", "--kind", "shout", "--text",
+            "x",
+        ],
+        vec![
+            "--direct", "post", "--from", "owner", "--to", "owner", "--kind", "note",
+        ],
+    ] {
+        assert!(
+            Cli::try_parse_from(["yard", "--config", "c"].iter().chain(&args)).is_err(),
+            "{args:?} parsed"
+        );
+    }
+    // The command refuses these, and writes nothing.
+    for args in [
+        vec![
+            "--direct",
+            "read",
+            "--for",
+            "owner",
+            "--open-questions",
+            "--kind",
+            "note",
+        ],
+        vec![
+            "--direct", "post", "--from", "all", "--to", "owner", "--kind", "note", "--text", "x",
+        ],
+        vec![
+            "--direct", "post", "--from", "owner", "--to", "owner", "--kind", "note", "--text",
+            "  ",
+        ],
+        vec![
+            "--direct", "post", "--from", "owner", "--to", "owner", "--kind", "note", "--text",
+            "x", "--ticket", "t-99",
+        ],
+        vec![
+            "--direct",
+            "post",
+            "--from",
+            "owner",
+            "--to",
+            "owner",
+            "--kind",
+            "answer",
+            "--reply-to",
+            "2",
+            "--text",
+            "x",
+        ],
+        vec![
+            "--direct", "post", "--from", "owner", "--to", "owner", "--kind", "answer", "--text",
+            "x",
+        ],
+        vec!["--direct", "read", "--id", "77"],
+    ] {
+        assert!(
+            cli::run(&cli(path, &args)).is_err(),
+            "{args:?} was accepted"
+        );
+    }
+    let everyone = cli::run(&cli(path, &["--direct", "read", "--for", "all"])).unwrap();
+    assert_eq!(everyone.text.lines().count(), 1);
+}

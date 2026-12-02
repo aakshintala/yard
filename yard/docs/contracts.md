@@ -13,6 +13,7 @@ What the stage 1 modules promise each other. `spec.md` says why; this page says 
 | `src/store/events.rs` | `append_held` (the conductor's append), `append_event` (for anyone else), `events` | Event queries |
 | `src/store/runs.rs`, `slots.rs`, `reviews.rs` | Runs and jobs; caps per host; reviews and findings | Spend, slot accounting, review records |
 | `src/store/decisions.rs` | Decisions on a ticket (`D-<ticket>-<n>`), owner answer or team decision | What the resolution note states |
+| `src/store/posts.rs` | The board: posts, reads and waits | `yard post`, `yard read`, `yard wait` |
 | `src/conductor/step.rs` | `Step`, `Outcome`, `Wait`, `ParkReason`, `ParkReport` | A new park reason or wait. Additions only |
 | `src/conductor/event.rs` | `Event`: the names and payloads below | A new event. Additions only; update this page |
 | `src/conductor/position.rs`, `rounds.rs` | `position` (pure), `Facts`, `Rounds` | Where a ticket is; the round brakes |
@@ -120,6 +121,16 @@ Every model job's brief is the ticket's title and body, then an `## Amendments` 
 - Build, fix and check jobs take a build slot; diagnose, review, verify and questions do not. A start that finds every slot taken waits at most half the lease, then ends the pass as a wait. A job found again by key after a restart holds a slot only when the runner still has it (#20).
 - A pass that ends in an error is retried after the wait; the third error in a row parks the ticket with `pass_failed`. A `PassRunning` error neither counts nor resets the count. The count is in memory, and `yardd` appends the park without the claim (#32).
 - The socket mode is 0660. The server refuses any request that names a path; a body file goes over the socket as stdin. `yard run` through `yardd` goes through the dispatcher's admission and runs as `run@<host>` (#20). Backups are `VACUUM INTO` every `backup_secs`, keeping the newest `backup_keep` (#20).
+
+## Board
+
+Posts are what an agent or the owner writes on purpose. They are not events: they sit in the `posts` table (migration 0012), outside every ticket's record, and the conductor never reads them.
+
+- Columns: `id` (ascending), `at` (ms), `sender`, `addressee`, `kind`, `ticket` (optional ticket id), `reply_to` (optional post id), `body`. Names match `[a-z][a-z0-9-]*`; `all` is an addressee, never a sender. The body is stored as given.
+- Kinds: `question`, `answer`, `decision`, `alert`, `report`, `note`. An `answer` must carry `reply_to` naming a `question`. Any other kind may carry `reply_to`.
+- A question is open until an `answer` post replies to it. Any answer counts, whoever wrote it.
+- `yardd` is the only writer. `yard post`, `yard read` and `yard wait` go through the socket, or open the file with `--direct`.
+- `yard wait` holds no transaction and reads at most twice a second. A waiter whose client disconnects stops within that interval.
 
 ## Rules
 
