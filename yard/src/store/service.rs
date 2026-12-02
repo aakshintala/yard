@@ -124,20 +124,30 @@ impl Store {
         key: &str,
         log: &str,
     ) -> Result<(), StoreError> {
-        self.while_held(held, || {
-            let job = self
-                .conn
-                .query_row(
-                    "SELECT id FROM jobs WHERE key = ?1 AND state IS NULL",
-                    [key],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if let Some(job) = job {
-                self.finish_job(JobId(job), JobState::Failed, log, None)?;
-            }
-            Ok(())
-        })
+        self.while_held(held, || self.end_unstarted(key, log))
+    }
+
+    /// End the unfinished job under `key` as [`Store::end_unstarted_job`]
+    /// does, with no claim to fence it. For yardd's start only, before it
+    /// serves anything: the row's ticket may hold no claim then, and nothing
+    /// else writes the row.
+    pub fn end_unstarted_job_at_startup(&self, key: &str, log: &str) -> Result<(), StoreError> {
+        self.end_unstarted(key, log)
+    }
+
+    fn end_unstarted(&self, key: &str, log: &str) -> Result<(), StoreError> {
+        let job = self
+            .conn
+            .query_row(
+                "SELECT id FROM jobs WHERE key = ?1 AND state IS NULL",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(job) = job {
+            self.finish_job(JobId(job), JobState::Failed, log, None)?;
+        }
+        Ok(())
     }
 
     /// Write a consistent copy of the database to `path` with `VACUUM INTO`.

@@ -523,6 +523,27 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
 }
 
 #[test]
+fn a_restart_stops_and_ends_an_unfinished_row_the_runner_cannot_find() {
+    let world = World::new("recover-stop");
+    let a = world.ticket("a", TicketKind::Task);
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    let build = world.store.new_job(run, a, JobKind::Build).unwrap();
+    let jobs = world.lanes.jobs.lock().unwrap();
+
+    let shared = Shared::new(1);
+    yard::service::reserve_unfinished(&world.store, "lane-host", &shared.slots, &*jobs).unwrap();
+
+    // The supervisor may yet arrive, so the runner is told to stop the key
+    // before anything is admitted; the row is ended and holds no slot.
+    assert_eq!(jobs.stopped(), [build.key.clone()]);
+    assert_eq!(shared.slots.in_use(), 0);
+    assert_eq!(world.store.unfinished_jobs(a).unwrap(), []);
+    let ended = world.store.jobs(a).unwrap().pop().unwrap();
+    assert_eq!(ended.state, Some(JobState::Failed));
+    assert!(ended.log.unwrap().starts_with("not started"));
+}
+
+#[test]
 fn the_spend_brake_stops_a_ticket_between_its_jobs() {
     let mut world = World::new("brake-jobs");
     let spent = |id: TicketId, tokens: u64| {

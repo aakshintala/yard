@@ -136,8 +136,16 @@ pub fn run_pass(
 /// Hold a build slot for each build or check on `host` that the store shows
 /// unfinished and the runner has a job for, before anything new is admitted.
 /// yardd does this at start, so a job a killed yardd left running counts
-/// against the cap. A row with no job behind it was never started: it holds
-/// no slot, and its next start queues like any other.
+/// against the cap.
+///
+/// A row the runner has no job for holds no slot. The runner spawns a
+/// supervisor before the supervisor takes its lock, and `find` sees only the
+/// lock, so yardd may have died in that window and the supervisor may still
+/// arrive. Each such row is therefore stopped by key first: `stop` takes the
+/// job's lock itself when none exists, so a late supervisor exits without
+/// running, and one that won the race is stopped. The row is then ended as not
+/// started, unfenced, since yardd holds no claim yet and serves nothing; the
+/// conductor's next pass starts a fresh job.
 pub fn reserve_unfinished(
     store: &Store,
     host: &str,
@@ -145,10 +153,16 @@ pub fn reserve_unfinished(
     jobs: &dyn JobRunner,
 ) -> Result<(), ServiceError> {
     for job in store.unfinished_jobs_on(host)? {
-        if gate::takes_a_slot(job.kind)
-            && let Some(handle) = jobs.find(&job.key)?
-        {
-            slots.reserve(&job.key, Some(&handle));
+        if let Some(handle) = jobs.find(&job.key)? {
+            if gate::takes_a_slot(job.kind) {
+                slots.reserve(&job.key, Some(&handle));
+            }
+        } else {
+            jobs.stop(&job.key)?;
+            store.end_unstarted_job_at_startup(
+                &job.key,
+                "not started: yardd restarted before the job began",
+            )?;
         }
     }
     Ok(())
