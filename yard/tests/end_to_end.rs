@@ -1333,3 +1333,156 @@ fn a_local_failure_parks_when_the_base_passes_it_or_base_ci_is_red() {
         assert_eq!(world.store.list_tickets().unwrap().len(), 1);
     }
 }
+
+/// Run passes until the ticket is done or stops, showing GitHub caught up
+/// with each push: every pushed commit's checks are green.
+fn drive(world: &World, ticket: TicketId) -> Outcome {
+    for _ in 0..10 {
+        let outcome = world.run(ticket).outcome;
+        let Outcome::Wait {
+            on: Wait::Pr(PrWait::StaleHead { pushed, .. }),
+            ..
+        } = &outcome
+        else {
+            return outcome;
+        };
+        let green = FakeGitHub::snapshot(pushed, CheckState::Passed);
+        world.github.set_pr(PrNumber(1), green).unwrap();
+    }
+    panic!("the ticket did not settle in ten passes");
+}
+
+fn append(world: &World, ticket: TicketId, event: &Event) {
+    let (name, payload) = event.to_row().unwrap();
+    world.store.append_event(ticket, &name, &payload).unwrap();
+}
+
+#[test]
+fn a_question_pass_with_questions_parks_and_the_answers_reach_the_build() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let questions = JobOutput::Questions {
+        questions: vec!["Does the widget refuse a fifth item or drop it?".to_string()],
+    };
+    world
+        .jobs
+        .script(JobKind::Questions, JobState::Succeeded, questions);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::Questions);
+    assert!(report.seen.contains("fifth item"));
+    assert_eq!(world.job_kinds(), [JobKind::Questions]);
+    // Parked again on the next pass, with no second question pass.
+    assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
+    assert_eq!(world.job_kinds(), [JobKind::Questions]);
+
+    // Surveyor answers with a decision and says so; the lane goes on.
+    let answer = "The widget refuses a fifth item with an error";
+    world
+        .store
+        .record_decision(ticket, yard::store::DecisionKind::Owner, answer, None, None)
+        .unwrap();
+    let by = "surveyor".to_string();
+    append(&world, ticket, &Event::QuestionsAnswered { by });
+    assert_eq!(world.run(ticket), done());
+
+    let started = world.jobs.started();
+    let build = started.iter().find(|s| s.kind == JobKind::Build).unwrap();
+    assert!(
+        build
+            .brief
+            .contains(&format!("## Amendments\n\n- D-1-1: {answer}"))
+    );
+    let review = started.iter().find(|s| s.kind == JobKind::Review).unwrap();
+    assert!(review.brief.contains(answer));
+}
+
+#[test]
+fn a_behaviour_finding_blocks_and_the_scoped_verify_may_add_one_from_the_fix_diff() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let finding = "src/widget.rs:9: a fifth item is dropped silently";
+    let review = JobOutput::Review {
+        findings: vec![finding.to_string()],
+    };
+    world
+        .jobs
+        .script(JobKind::Behaviour, JobState::Succeeded, review);
+    // The first verify closes the finding and adds one the fix introduced;
+    // the second closes that.
+    let first = JobOutput::Verify {
+        open: Vec::new(),
+        new: vec!["src/widget.rs:12: the fix leaks the handle".to_string()],
+        surveyor: Vec::new(),
+    };
+    world
+        .jobs
+        .script(JobKind::Verify, JobState::Succeeded, first);
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let kinds = world.job_kinds();
+    let count = |kind| kinds.iter().filter(|k| **k == kind).count();
+    assert_eq!((count(JobKind::Fix), count(JobKind::Verify)), (2, 2));
+    let started = world.jobs.started();
+    let verifies: Vec<_> = started
+        .iter()
+        .filter(|s| s.kind == JobKind::Verify)
+        .collect();
+    assert!(verifies[0].brief.contains("`git diff c1..c2`"));
+    assert!(verifies[1].brief.contains("`git diff c2..c3`"));
+    assert_eq!(verifies[1].findings.len(), 1);
+    assert!(verifies[1].findings[0].body.contains("leaks the handle"));
+    assert_eq!(world.store.open_findings(ticket).unwrap(), Vec::new());
+    assert_eq!(
+        world.github.statuses(),
+        [(sha("c3"), ReviewStatus::Approved)]
+    );
+}
+
+#[test]
+fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let finding = "UNDECIDED: does a full widget refuse or drop a fifth item?";
+    let review = JobOutput::Review {
+        findings: vec![finding.to_string()],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    // The fix proposed a doc line; it changes what a user sees.
+    let held = JobOutput::Verify {
+        open: vec![FindingId(1)],
+        new: Vec::new(),
+        surveyor: vec![FindingId(1)],
+    };
+    world
+        .jobs
+        .script(JobKind::Verify, JobState::Succeeded, held);
+
+    let Outcome::Park(report) = drive(&world, ticket) else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::Surveyor);
+    assert!(report.seen.contains('1'));
+    assert_eq!(world.github.statuses(), Vec::new());
+    // Parked again on the next pass: no second fix starts.
+    assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
+    let fixes = world.job_kinds().into_iter().filter(|k| *k == JobKind::Fix);
+    assert_eq!(fixes.count(), 1);
+
+    let settled = Event::FindingsSettled {
+        findings: vec![FindingId(1)],
+        by: "surveyor".to_string(),
+    };
+    let (name, payload) = settled.to_row().unwrap();
+    world
+        .store
+        .settle_findings(ticket, &[FindingId(1)], &name, &payload)
+        .unwrap();
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(world.store.open_findings(ticket).unwrap(), Vec::new());
+}
