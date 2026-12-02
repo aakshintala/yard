@@ -13,6 +13,7 @@ pub(crate) mod tests;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::fmt::Display;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -355,26 +356,98 @@ impl LiveGitHub {
     }
 
     /// The open PR from the request's branch, if there is one.
+    /// Comment `body` on issue or PR `number` after `marker`, unless the agents
+    /// App has already commented with `marker` as its first line. Reads the
+    /// comments a page of 100 at a time. Only the App's own comment counts:
+    /// anyone can write a marker, so a forged or quoted one does not suppress
+    /// the post.
+    fn post_once(
+        &self,
+        repo: &str,
+        number: impl Display,
+        marker: &str,
+        body: &str,
+    ) -> Result<(), PortError> {
+        #[derive(Deserialize)]
+        struct Author {
+            login: String,
+        }
+        #[derive(Deserialize)]
+        struct Comment {
+            body: Option<String>,
+            user: Option<Author>,
+        }
+        let route = "/repos/{owner}/{repo}/issues/{issue_number}/comments";
+        let path = format!("/repos/{repo}/issues/{number}/comments");
+        let what = format!("read the comments on #{number}");
+        for page in 1.. {
+            let comments: Vec<Comment> = self
+                .call(
+                    App::Agents,
+                    repo,
+                    "GET",
+                    route,
+                    &format!(
+                        "{path}?{}",
+                        query(&[("per_page", &PAGE.to_string()), ("page", &page.to_string())])
+                    ),
+                    None,
+                )?
+                .expect_ok(&what)?
+                .json(&what)?;
+            // The calls above have found the installation, so its login is known.
+            let me = self.login(App::Agents, repo)?;
+            let posted = comments.iter().any(|comment| {
+                let mine = comment.user.as_ref().is_some_and(|user| user.login == me);
+                let marked = comment
+                    .body
+                    .as_deref()
+                    .and_then(|text| text.lines().next())
+                    .is_some_and(|line| line == marker);
+                mine && marked
+            });
+            if posted {
+                return Ok(());
+            }
+            if comments.len() < PAGE {
+                break;
+            }
+        }
+        self.call(
+            App::Agents,
+            repo,
+            "POST",
+            route,
+            &path,
+            Some(&json!({ "body": format!("{marker}\n\n{body}") })),
+        )?
+        .expect_ok(&format!("comment on #{number}"))?;
+        Ok(())
+    }
+
     fn find_open_pr(&self, request: &OpenPr) -> Result<Option<PrNumber>, PortError> {
-        let repo = &request.repo;
-        let owner = repo.split('/').next().unwrap_or(repo);
-        let what = format!("look for an open PR from {}", request.branch);
-        let head = format!("{owner}:{}", request.branch);
-        let open: Vec<Pull> = self
-            .call(
-                App::Agents,
-                repo,
-                "GET",
-                "/repos/{owner}/{repo}/pulls",
-                &format!(
-                    "/repos/{repo}/pulls?{}",
-                    query(&[("state", "open"), ("head", &head)])
-                ),
-                None,
-            )?
-            .expect_ok(&what)?
-            .json(&what)?;
+        let open = self.pulls(&request.repo, &request.branch, "open")?;
         Ok(open.first().map(|pull| PrNumber(pull.number)))
+    }
+
+    /// The PRs whose head is `branch` in `state`, newest first.
+    fn pulls(&self, repo: &str, branch: &str, state: &str) -> Result<Vec<Pull>, PortError> {
+        let owner = repo.split('/').next().unwrap_or(repo);
+        let what = format!("look for the {state} PRs from {branch}");
+        let head = format!("{owner}:{branch}");
+        self.call(
+            App::Agents,
+            repo,
+            "GET",
+            "/repos/{owner}/{repo}/pulls",
+            &format!(
+                "/repos/{repo}/pulls?{}",
+                query(&[("state", state), ("head", &head)])
+            ),
+            None,
+        )?
+        .expect_ok(&what)?
+        .json(&what)
     }
 
     /// The login `app`'s own comments carry on `repo`. Known once a call as
@@ -821,6 +894,12 @@ impl GitHub for LiveGitHub {
         Ok(PrNumber(created.number))
     }
 
+    fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {
+        let pulls = self.pulls(repo, branch, "all")?;
+        let open = pulls.iter().find(|pull| pull.state == "open");
+        Ok(open.or(pulls.first()).map(|pull| PrNumber(pull.number)))
+    }
+
     /// Three calls: the PR, then the check runs and the commit statuses on
     /// its head, plus one more for each further page of 100. The REST API has
     /// no one call that returns all three.
@@ -920,60 +999,26 @@ impl GitHub for LiveGitHub {
         marker: &str,
         body: &str,
     ) -> Result<(), PortError> {
-        #[derive(Deserialize)]
-        struct Author {
-            login: String,
-        }
-        #[derive(Deserialize)]
-        struct Comment {
-            body: Option<String>,
-            user: Option<Author>,
-        }
-        let route = "/repos/{owner}/{repo}/issues/{issue_number}/comments";
-        let path = format!("/repos/{repo}/issues/{issue}/comments");
-        let what = format!("read the comments on #{issue}");
-        for page in 1.. {
-            let comments: Vec<Comment> = self
-                .call(
-                    App::Agents,
-                    repo,
-                    "GET",
-                    route,
-                    &format!(
-                        "{path}?{}",
-                        query(&[("per_page", &PAGE.to_string()), ("page", &page.to_string())])
-                    ),
-                    None,
-                )?
-                .expect_ok(&what)?
-                .json(&what)?;
-            // The calls above have found the installation, so its login is known.
-            let me = self.login(App::Agents, repo)?;
-            let posted = comments.iter().any(|comment| {
-                let mine = comment.user.as_ref().is_some_and(|user| user.login == me);
-                let marked = comment
-                    .body
-                    .as_deref()
-                    .and_then(|text| text.lines().next())
-                    .is_some_and(|line| line == marker);
-                mine && marked
-            });
-            if posted {
-                return Ok(());
-            }
-            if comments.len() < PAGE {
-                break;
-            }
-        }
+        self.post_once(repo, issue, marker, body)
+    }
+
+    fn close_pr(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<(), PortError> {
+        self.post_once(repo, pr, marker, body)?;
         self.call(
             App::Agents,
             repo,
-            "POST",
-            route,
-            &path,
-            Some(&json!({ "body": format!("{marker}\n\n{body}") })),
+            "PATCH",
+            "/repos/{owner}/{repo}/pulls/{pull_number}",
+            &format!("/repos/{repo}/pulls/{pr}"),
+            Some(&json!({ "state": "closed" })),
         )?
-        .expect_ok(&format!("comment the resolution on #{issue}"))?;
+        .expect_ok(&format!("close #{pr}"))?;
         Ok(())
     }
 
