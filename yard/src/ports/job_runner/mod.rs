@@ -77,6 +77,12 @@ pub enum JobOutput {
     Verify {
         open: Vec<FindingId>,
     },
+    /// A local check: the tests that failed, and of those the ones that fail
+    /// on the base commit too. Both empty when the log names none.
+    Check {
+        failed: Vec<String>,
+        failed_on_base: Vec<String>,
+    },
 }
 
 pub trait JobRunner {

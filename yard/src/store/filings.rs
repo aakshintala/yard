@@ -83,7 +83,7 @@ mod tests {
                 held(one, "lane-a"),
                 "flake.filed",
                 &[file("a")],
-                &[done.clone()],
+                std::slice::from_ref(&done),
             )
             .unwrap();
         assert_eq!(first.len(), 1);

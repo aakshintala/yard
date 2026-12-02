@@ -12,8 +12,10 @@ use crate::ports::github::{GitHub, IssueClose, OpenPr, PrRead, ReviewStatus};
 use crate::ports::job_runner::{
     JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
 };
-use crate::store::{DecisionKind, Held, ReviewKind, Store, StoreError, Ticket};
-use crate::types::{FindingId, JobId, RunId, TicketId};
+use crate::store::{
+    DecisionKind, Held, NewTicket, ReviewKind, Store, StoreError, Ticket, TicketKind,
+};
+use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -121,6 +123,12 @@ impl Conductor<'_> {
                 Position::Wait { step, on } => Outcome::Wait { step, on },
                 Position::Park(report) => Outcome::Park(report),
                 Position::Run(step) => match self.step(step, ticket, run, &facts) {
+                    // GitHub can show the old failed checks just after a rerun
+                    // is asked for, so read the PR again on a later pass.
+                    Ok(()) if step == Step::RerunCi => Outcome::Wait {
+                        step: Step::WaitCi,
+                        on: Wait::Rerun,
+                    },
                     Ok(()) => continue,
                     Err(Halt::Park(report)) => Outcome::Park(report),
                     // A wait is not an error: the ticket is fine and the pass
@@ -250,7 +258,17 @@ impl Conductor<'_> {
             Step::Check => {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let commit = need(&facts.head, "a commit")?.clone();
-                let (job, _) = job(JobKind::Check, worktree, brief, Vec::new())?;
+                let spec = JobSpec {
+                    ticket: ticket.id,
+                    kind: JobKind::Check,
+                    worktree: worktree.path.clone(),
+                    brief,
+                    findings: Vec::new(),
+                };
+                let (job, state, result) = self.run_job(run, &spec)?;
+                if state == JobState::Failed {
+                    return self.host_failure(ticket, job, commit, result);
+                }
                 Event::Checked { job, commit }
             }
             Step::Push => {
@@ -269,9 +287,20 @@ impl Conductor<'_> {
             }
             // The position is "run wait-CI" only once the PR read shows every
             // check green on the pushed commit, so all that is left is to say so.
-            Step::WaitCi => Event::CiPassed {
-                commit: need(&facts.pushed, "a pushed commit")?.clone(),
-            },
+            Step::WaitCi => {
+                let commit = need(&facts.pushed, "a pushed commit")?.clone();
+                if facts.rerun.as_ref() == Some(&commit) && !facts.rerun_tests.is_empty() {
+                    self.passed_on_rerun(ticket, &commit, &facts.rerun_tests)?;
+                    return Ok(());
+                }
+                Event::CiPassed { commit }
+            }
+            Step::RerunCi => {
+                let commit = need(&facts.pushed, "a pushed commit")?.clone();
+                let github = self.github.for_ticket(ticket.id);
+                let tests = github.rerun_failed(&ticket.repo, &commit)?;
+                Event::RerunRequested { commit, tests }
+            }
             Step::Review => {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let commit = need(&facts.head, "a commit")?.clone();
@@ -335,6 +364,91 @@ impl Conductor<'_> {
             }
         };
         Ok(self.append(ticket.id, &event)?)
+    }
+
+    /// CI passed on a rerun of `commit`. Record each test that failed the
+    /// first attempt, file a flake ticket for each one seen before, and
+    /// record CI green: one transaction, so a pass that dies writes none of
+    /// it and the next pass counts no sighting twice.
+    fn passed_on_rerun(
+        &self,
+        ticket: &Ticket,
+        commit: &CommitSha,
+        tests: &[String],
+    ) -> Result<(), ConductorError> {
+        let mut file = Vec::new();
+        let mut then = Vec::new();
+        for test in tests {
+            if self.store.sighted("flake.seen", test)? {
+                let body = format!(
+                    "`{test}` failed in CI on {commit} for {} and passed when rerun. \
+                     It had done the same before, so it is flaky.",
+                    ticket.id
+                );
+                file.push((
+                    test.clone(),
+                    filed(ticket, format!("Flaky test: {test}"), body),
+                ));
+            }
+            let (test, commit) = (test.clone(), commit.clone());
+            then.push(row(&Event::FlakeSeen { test, commit })?);
+        }
+        then.push(row(&Event::CiPassed {
+            commit: commit.clone(),
+        })?);
+        let held = self.held(ticket.id);
+        self.store.file_once(held, "flake.filed", &file, &then)?;
+        Ok(())
+    }
+
+    /// The local check failed. When every test it names fails on the base
+    /// too and CI on the base is green, the host is at fault: file a host
+    /// ticket per test and record the check as done in one transaction, and
+    /// go on, since CI is the merge gate. Otherwise park.
+    fn host_failure(
+        &self,
+        ticket: &Ticket,
+        job: JobId,
+        commit: CommitSha,
+        result: JobResult,
+    ) -> Result<(), Halt> {
+        let host = match &result.output {
+            JobOutput::Check {
+                failed,
+                failed_on_base,
+            } if !failed.is_empty() && failed.iter().all(|test| failed_on_base.contains(test)) => {
+                let github = self.github.for_ticket(ticket.id);
+                github.base_ci_green(&ticket.repo)?.then_some(failed)
+            }
+            _ => None,
+        };
+        let Some(failed) = host else {
+            return Err(Halt::Park(ParkReport {
+                step: Step::Check,
+                reason: ParkReason::JobFailed,
+                seen: format!("the {} job failed", JobKind::Check),
+                logs: vec![result.log],
+            }));
+        };
+        let file: Vec<_> = failed
+            .iter()
+            .map(|test| {
+                let body = format!(
+                    "`{test}` fails the local check of {} at {commit} and on the base \
+                     commit, while CI on the base is green, so the host is at fault. \
+                     The lane went on; CI is the merge gate. Log: {}",
+                    ticket.id, result.log
+                );
+                (
+                    test.clone(),
+                    filed(ticket, format!("Host fails test: {test}"), body),
+                )
+            })
+            .collect();
+        let then = [row(&Event::Checked { job, commit })?];
+        self.store
+            .file_once(self.held(ticket.id), "host.filed", &file, &then)?;
+        Ok(())
     }
 
     /// Finish a merged ticket, or one asked to close with no merge, in
@@ -427,6 +541,22 @@ impl Conductor<'_> {
     /// key when the handle was never recorded.
     fn job(&self, step: Step, run: RunId, spec: &JobSpec) -> Result<(JobId, JobResult), Halt> {
         let kind = spec.kind;
+        let (job, state, result) = self.run_job(run, spec)?;
+        match state {
+            JobState::Succeeded => Ok((job, result)),
+            JobState::Failed => Err(Halt::Park(ParkReport {
+                step,
+                reason: ParkReason::JobFailed,
+                seen: format!("the {kind} job failed"),
+                logs: vec![result.log],
+            })),
+        }
+    }
+
+    /// [`Conductor::job`] without the park: how the job ended, for a step that
+    /// reads a failed job's output.
+    fn run_job(&self, run: RunId, spec: &JobSpec) -> Result<(JobId, JobState, JobResult), Halt> {
+        let kind = spec.kind;
         let (job, left_behind) = self.store.reserve_job(self.held(spec.ticket), run, kind)?;
         let handle = match job.handle {
             Some(handle) => JobHandle(handle),
@@ -448,15 +578,26 @@ impl Conductor<'_> {
         let result = self.jobs.result(&handle)?;
         self.store
             .finish_job(job, state, &result.log, result.tokens)?;
-        match state {
-            JobState::Succeeded => Ok((job, result)),
-            JobState::Failed => Err(Halt::Park(ParkReport {
-                step,
-                reason: ParkReason::JobFailed,
-                seen: format!("the {kind} job failed"),
-                logs: vec![result.log],
-            })),
-        }
+        Ok((job, state, result))
+    }
+}
+
+/// An event as the name and payload the store appends.
+fn row(event: &Event) -> Result<(String, serde_json::Value), StoreError> {
+    Ok(event.to_row()?)
+}
+
+/// A ticket the conductor files about `from`: a bug in the same repo, open to
+/// triage like any other.
+fn filed(from: &Ticket, title: String, body: String) -> NewTicket {
+    NewTicket {
+        github_issue: None,
+        repo: from.repo.clone(),
+        title,
+        body: format!("{body}\n\nFiled by the conductor for {}.", from.id),
+        kind: TicketKind::Bug,
+        internal: false,
+        blocked_by: Vec::new(),
     }
 }
 

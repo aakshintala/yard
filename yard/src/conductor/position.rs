@@ -22,6 +22,10 @@ pub struct Facts {
     /// The commit last pushed.
     pub pushed: Option<CommitSha>,
     pub pr: Option<PrNumber>,
+    /// The commit CI was last asked to rerun failed jobs on.
+    pub rerun: Option<CommitSha>,
+    /// The failed tests that rerun's first attempt named.
+    pub rerun_tests: Vec<String>,
     /// The commit CI was last seen green on.
     pub ci_passed: Option<CommitSha>,
     pub reviewed: bool,
@@ -53,6 +57,10 @@ impl Facts {
                 Event::Pushed { commit } => facts.pushed = Some(commit.clone()),
                 Event::PrOpened { pr } => facts.pr = Some(*pr),
                 Event::CiPassed { commit } => facts.ci_passed = Some(commit.clone()),
+                Event::RerunRequested { commit, tests } => {
+                    facts.rerun = Some(commit.clone());
+                    facts.rerun_tests = tests.clone();
+                }
                 Event::Reviewed { findings, .. } => {
                     facts.reviewed = true;
                     facts.open_findings = findings.clone();
@@ -78,7 +86,11 @@ impl Facts {
                 Event::WorktreeRemoved { .. } => facts.worktree_removed = true,
                 Event::AfterMerge { .. } => facts.finished = true,
                 Event::RoundsAcknowledged { .. } => facts.acknowledged = true,
-                Event::Parked(_) | Event::Other => {}
+                Event::FlakeSeen { .. }
+                | Event::FlakeFiled { .. }
+                | Event::HostFiled { .. }
+                | Event::Parked(_)
+                | Event::Other => {}
             }
         }
         facts
@@ -128,7 +140,7 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 ParkReason::PrClosed,
                 "the pull request was closed without merging".to_string(),
             ),
-            Step::WaitCi => judge_ci(pr),
+            Step::WaitCi => judge_ci(facts, pr),
             // Review may run on a read that says "wait" once CI passed on the
             // head. Merge may not: it acts on the PR, so it needs to see it.
             Step::Merge => match trusted(Step::Merge, pr) {
@@ -198,7 +210,9 @@ fn trusted(step: Step, pr: Option<&PrRead>) -> Result<&PrSnapshot, Position> {
     Err(Position::Wait { step, on })
 }
 
-fn judge_ci(pr: Option<&PrRead>) -> Position {
+/// Green: record it. Failed: rerun the failed jobs once per pushed commit,
+/// and park when they fail again. Otherwise wait.
+fn judge_ci(facts: &Facts, pr: Option<&PrRead>) -> Position {
     let wait = |on| Position::Wait {
         step: Step::WaitCi,
         on,
@@ -212,12 +226,14 @@ fn judge_ci(pr: Option<&PrRead>) -> Position {
         in_state.map(|check| check.name.as_str()).collect()
     };
     let failed = named(CheckState::Failed);
-    if !failed.is_empty() {
+    if !failed.is_empty() && facts.rerun.is_some() && facts.rerun == facts.pushed {
         park(
             Step::WaitCi,
             ParkReason::CiFailed,
-            format!("failed checks: {}", failed.join(", ")),
+            format!("failed checks after a rerun: {}", failed.join(", ")),
         )
+    } else if !failed.is_empty() {
+        Position::Run(Step::RerunCi)
     } else if !named(CheckState::Pending).is_empty() {
         wait(Wait::ChecksPending)
     } else {
@@ -533,16 +549,26 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_check_parks_and_names_the_check() {
-        let events = waiting_for_ci();
+    fn a_failed_check_is_rerun_once_then_parks_and_names_the_check() {
+        let mut events = waiting_for_ci();
         let checks = [CheckState::Passed, CheckState::Failed, CheckState::Pending];
         let pr = pr_read("c1", PrState::Open, &checks);
+        assert_eq!(at(&events, Some(&pr)), Position::Run(Step::RerunCi));
+
+        // A rerun on an earlier commit does not count for this one.
+        let rerun = |commit: &str| Event::RerunRequested {
+            commit: sha(commit),
+            tests: Vec::new(),
+        };
+        events.insert(1, rerun("c0"));
+        assert_eq!(at(&events, Some(&pr)), Position::Run(Step::RerunCi));
+        events.push(rerun("c1"));
         assert_eq!(
             at(&events, Some(&pr)),
             Position::Park(ParkReport {
                 step: Step::WaitCi,
                 reason: ParkReason::CiFailed,
-                seen: "failed checks: check-1".to_string(),
+                seen: "failed checks after a rerun: check-1".to_string(),
                 logs: Vec::new(),
             })
         );

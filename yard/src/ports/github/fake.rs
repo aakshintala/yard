@@ -4,7 +4,8 @@ use super::{Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, 
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber};
 
-/// GitHub held in memory. A PR opens with one passing check, `ci`, unless the
+/// GitHub held in memory. A PR opens with one check, `ci`, passing unless a
+/// test says otherwise with [`FakeGitHub::open_with`], unless the
 /// branch already has an open PR, which is returned instead; a test
 /// changes what later reads see with [`FakeGitHub::set_pr`]. Like the real
 /// ruleset, `merge` refuses a head with no approved review status; like the
@@ -19,6 +20,7 @@ pub struct FakeGitHub {
     failed_tests: RefCell<Vec<(CommitSha, Vec<String>)>>,
     reruns: RefCell<Vec<CommitSha>>,
     base_green: Cell<bool>,
+    opens_with: Cell<CheckState>,
 }
 
 fn failed(message: String) -> PortError {
@@ -40,6 +42,7 @@ impl FakeGitHub {
             failed_tests: RefCell::new(Vec::new()),
             reruns: RefCell::new(Vec::new()),
             base_green: Cell::new(true),
+            opens_with: Cell::new(CheckState::Passed),
         }
     }
 
@@ -98,6 +101,11 @@ impl FakeGitHub {
         self.reruns.borrow().clone()
     }
 
+    /// PRs opened from now on start with their `ci` check in `state`.
+    pub fn open_with(&self, state: CheckState) {
+        self.opens_with.set(state);
+    }
+
     /// Set what [`GitHub::base_ci_green`] answers. True at first.
     pub fn set_base_green(&self, green: bool) {
         self.base_green.set(green);
@@ -130,7 +138,7 @@ impl GitHub for FakeGitHub {
         let number = open.map_or(prs.len() + 1, |index| index + 1);
         if open.is_none() {
             opened.push(request.clone());
-            prs.push(FakeGitHub::snapshot(&request.head, CheckState::Passed));
+            prs.push(FakeGitHub::snapshot(&request.head, self.opens_with.get()));
         }
         i64::try_from(number)
             .map(PrNumber)

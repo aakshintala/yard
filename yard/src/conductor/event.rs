@@ -29,6 +29,23 @@ pub enum Event {
     PrOpened { pr: PrNumber },
     #[serde(rename = "wait_ci.done")]
     CiPassed { commit: CommitSha },
+    /// CI was asked to rerun the failed jobs on `commit`. `tests` are the
+    /// failed tests the first attempt's logs named.
+    #[serde(rename = "wait_ci.rerun")]
+    RerunRequested {
+        commit: CommitSha,
+        tests: Vec<String>,
+    },
+    /// `test` failed in CI on `commit` and passed when rerun.
+    #[serde(rename = "flake.seen")]
+    FlakeSeen { test: String, commit: CommitSha },
+    /// A flake ticket was filed for `test`: it was seen a second time.
+    #[serde(rename = "flake.filed")]
+    FlakeFiled { test: String, ticket: TicketId },
+    /// A host ticket was filed for `test`: it failed the local check on the
+    /// branch and on the base while CI on the base was green.
+    #[serde(rename = "host.filed")]
+    HostFiled { test: String, ticket: TicketId },
     #[serde(rename = "review.done")]
     Reviewed {
         job: JobId,

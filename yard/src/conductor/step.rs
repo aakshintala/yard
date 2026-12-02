@@ -20,6 +20,9 @@ pub enum Step {
     Push,
     OpenPr,
     WaitCi,
+    /// Ask CI to rerun the failed jobs on the pushed commit: once per commit,
+    /// off the common path.
+    RerunCi,
     Review,
     Fix,
     /// The scoped verify of a fix.
@@ -48,6 +51,8 @@ pub enum Wait {
     /// GitHub rate limited a call and asked for a wait longer than the adapter
     /// sleeps. Run the pass again after this long.
     RateLimited(std::time::Duration),
+    /// CI was asked to rerun the failed jobs; read the PR again later.
+    Rerun,
 }
 
 /// Why the conductor left the common path.
