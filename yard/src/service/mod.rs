@@ -121,6 +121,12 @@ pub fn run_pass(
         queue: config.lease() / 2,
         retry: Duration::from_secs(config.service.wait_secs),
     };
+    let repo = ports.store.ticket(ticket)?.repo;
+    let deep_paths = config
+        .repos
+        .get(&repo)
+        .map(|repo| repo.deep_paths.clone())
+        .unwrap_or_default();
     let conductor = Conductor {
         store: ports.store,
         github: &github,
@@ -131,6 +137,7 @@ pub fn run_pass(
             host: host.clone(),
             lease: config.lease(),
             passes: config.jobs.state.join("passes"),
+            deep_paths,
         },
     };
     conductor.run(ticket)

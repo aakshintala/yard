@@ -8,6 +8,7 @@ use std::time::Duration;
 use super::event::Event;
 use super::position::{Facts, Position, REVIEWS, next_step, place};
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
+use crate::config::touches_deep;
 use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Worktree};
 use crate::ports::github::{
@@ -20,7 +21,7 @@ use crate::store::{
     DecisionKind, Finding, Held, NewTicket, ReviewKind, Store, StoreError, Ticket, TicketKind,
     Verdict,
 };
-use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId};
+use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -32,6 +33,8 @@ pub struct Config {
     pub lease: Duration,
     /// Where the per-ticket pass locks are kept on this host.
     pub passes: PathBuf,
+    /// The repo's deep path prefixes. A diff under one raises the review tier.
+    pub deep_paths: Vec<String>,
 }
 
 pub struct Conductor<'a> {
@@ -315,6 +318,8 @@ impl Conductor<'_> {
         // The families that wrote the change: a review or verify may not run
         // on one of them.
         let authors = self.store.author_families(ticket.id)?;
+        // Each job reads the tier when it launches: a role may have changed it
+        // since this pass started, and a step may launch more than one job.
         let job = |kind, worktree: &Worktree, brief, findings| {
             let spec = JobSpec {
                 ticket: ticket.id,
@@ -323,6 +328,7 @@ impl Conductor<'_> {
                 brief,
                 findings,
                 authors: authors.clone(),
+                tier: self.tier(ticket.id, step)?,
             };
             self.job(step, run, &spec)
         };
@@ -398,6 +404,7 @@ impl Conductor<'_> {
                     brief,
                     findings: Vec::new(),
                     authors: Vec::new(),
+                    tier: self.tier(ticket.id, step)?,
                 };
                 let (job, state, result) = self.run_job(run, &spec)?;
                 if state == JobState::Failed {
@@ -450,7 +457,9 @@ impl Conductor<'_> {
                 }
             }
             // The check, push and CI wait then run on the new head as after
-            // a fix. A conflict parks with the worktree as it was, as at claim.
+            // a fix; a merge of main asks for no new review or verify, so a
+            // ticket at the merge step goes back to it. A conflict parks with
+            // the worktree as it was, as at claim.
             Step::MergeMain => {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let seen = match self.git.merge_main(worktree)? {
@@ -477,8 +486,9 @@ impl Conductor<'_> {
                             .to_string()
                     }
                 };
+                // The step that read the conflict: the CI wait or the merge.
                 return Err(Halt::Park(ParkReport {
-                    step: Step::WaitCi,
+                    step: next_step(ticket.kind, facts),
                     reason: ParkReason::MergeConflict,
                     seen,
                     logs: Vec::new(),
@@ -626,6 +636,37 @@ impl Conductor<'_> {
             }
         };
         Ok(self.append(ticket.id, &event)?)
+    }
+
+    /// The effective review tier of a job the step launches. The first time the
+    /// branch's diff touches a deep path, the conductor records a raise to deep,
+    /// which holds for the rest of the ticket. Other steps launch no job and
+    /// read the tier as it stands.
+    ///
+    /// Reads the record and the set tier afresh on every call, so a raise or a
+    /// role's change made during this pass is seen by the next job.
+    fn tier(&self, ticket: TicketId, step: Step) -> Result<Tier, Halt> {
+        let facts = Facts::fold(&self.events(ticket)?);
+        let set = self.store.ticket(ticket)?.tier;
+        let launches = matches!(
+            step,
+            Step::Questions
+                | Step::Diagnose
+                | Step::Build
+                | Step::Check
+                | Step::Review
+                | Step::Fix
+                | Step::Verify
+        );
+        if let (Some(worktree), true, None) = (&facts.worktree, launches, facts.raised) {
+            let paths = self.git.changed_paths(worktree)?;
+            if touches_deep(&self.config.deep_paths, &paths) {
+                let to = Tier::Deep;
+                self.append(ticket, &Event::TierRaised { to, paths })?;
+                return Ok(to);
+            }
+        }
+        Ok(facts.tier(set))
     }
 
     /// What every model job is started with: the ticket, then its settled
@@ -922,7 +963,7 @@ impl Conductor<'_> {
                 let handle = match started {
                     Some(handle) => handle,
                     None => {
-                        if let Some(model) = self.jobs.model(kind) {
+                        if let Some(model) = self.jobs.model(kind, spec.tier) {
                             self.store
                                 .set_job_model(job.id, &model.model, &model.family)?;
                         }
@@ -969,6 +1010,7 @@ fn filed(from: &Ticket, title: String, body: String) -> NewTicket {
         kind: TicketKind::Bug,
         internal: false,
         blocked_by: Vec::new(),
+        tier: Tier::Normal,
     }
 }
 

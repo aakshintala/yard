@@ -3,6 +3,7 @@ use std::collections::{HashMap, VecDeque};
 
 use super::{JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState};
 use crate::ports::PortError;
+use crate::types::Tier;
 
 /// A job runner that runs nothing. Every job succeeds at once with empty
 /// output (a review approves, a verify closes every finding) unless a test
@@ -104,7 +105,7 @@ fn default_output(kind: JobKind) -> JobOutput {
 }
 
 impl JobRunner for FakeJobRunner {
-    fn model(&self, kind: JobKind) -> Option<JobModel> {
+    fn model(&self, kind: JobKind, _tier: Tier) -> Option<JobModel> {
         self.models.borrow().get(&kind).cloned()
     }
 

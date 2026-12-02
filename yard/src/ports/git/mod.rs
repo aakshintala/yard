@@ -51,6 +51,10 @@ pub trait Git {
     /// Merge main into the branch.
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError>;
 
+    /// The paths the ticket's branch changes against main: the files its pull
+    /// request's diff holds, whichever commits made them.
+    fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
+
     /// Whether `ancestor` is in the history of `descendant`. Fetches the
     /// ticket's branch from the remote first, so a commit someone pushed to
     /// it from outside is known here.

@@ -178,6 +178,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             | TicketCommand::List
             | TicketCommand::Ready
             | TicketCommand::Close { .. }
+            | TicketCommand::Tier { .. }
             | TicketCommand::Block { .. }
             | TicketCommand::Unblock { .. } => None,
         },

@@ -22,7 +22,7 @@ use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
 use crate::ports::job_runner::{JobKind, JobRunner};
 use crate::service::server::{self, Request};
 use crate::store::{EventRow, NewTicket, Store, StoreError, Ticket, TicketKind};
-use crate::types::{BadTicketId, FindingId, IssueNumber, TicketId};
+use crate::types::{BadTicketId, FindingId, IssueNumber, TicketId, Tier};
 
 /// Exit codes of `yard run`, one per outcome.
 pub const EXIT_DONE: u8 = 0;
@@ -171,6 +171,18 @@ pub enum TicketCommand {
         #[arg(long)]
         by: String,
     },
+    /// Set a ticket's review tier. The conductor may raise it to deep later,
+    /// when the diff touches a deep path; a tier here never lowers that.
+    Tier {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// small, normal or deep.
+        #[arg(value_parser = parse_tier)]
+        tier: Tier,
+        /// The role setting the tier.
+        #[arg(long)]
+        by: String,
+    },
     /// Make a ticket wait on another. Refuses a cycle.
     Block {
         #[arg(value_parser = parse_ticket)]
@@ -201,6 +213,9 @@ pub struct NewArgs {
     /// task, bug or sweep.
     #[arg(long, default_value = "task", value_parser = parse_kind)]
     pub kind: TicketKind,
+    /// small, normal or deep. Default normal.
+    #[arg(long, value_parser = parse_tier)]
+    pub tier: Option<Tier>,
     /// Never publish this ticket to GitHub.
     #[arg(long)]
     pub internal: bool,
@@ -221,6 +236,10 @@ fn parse_note(text: &str) -> Result<String, String> {
 }
 
 fn parse_kind(text: &str) -> Result<TicketKind, serde_json::Error> {
+    serde_json::from_value(Value::String(text.to_string()))
+}
+
+fn parse_tier(text: &str) -> Result<Tier, serde_json::Error> {
     serde_json::from_value(Value::String(text.to_string()))
 }
 
@@ -364,6 +383,7 @@ pub fn live_ports(
     let repo = repo.unwrap_or_else(|| crate::config::Repo {
         base_branch: "main".to_string(),
         check: "false".to_string(),
+        deep_paths: Vec::new(),
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
@@ -401,21 +421,35 @@ pub fn live_ports(
     Ok(LivePorts { git, github, jobs })
 }
 
-fn models(models: &crate::config::Models) -> HashMap<JobKind, live_jobs::Model> {
+/// The model of each model job kind at each review tier. The kinds that take
+/// no tier run the same model at every tier.
+fn models(models: &crate::config::Models) -> HashMap<(JobKind, Tier), live_jobs::Model> {
     let model = |model: &crate::config::Model| live_jobs::Model {
         model: model.model.clone(),
         effort: model.effort.clone(),
         family: model.family.clone(),
     };
-    HashMap::from([
+    let untiered = [
         (JobKind::Diagnose, model(&models.diagnose)),
         (JobKind::Build, model(&models.build)),
-        (JobKind::Review, model(&models.review)),
-        (JobKind::Behaviour, model(&models.behaviour)),
         (JobKind::Questions, model(&models.questions)),
         (JobKind::Fix, model(&models.fix)),
-        (JobKind::Verify, model(&models.verify)),
-    ])
+    ];
+    let tiered = [
+        (JobKind::Review, &models.review),
+        (JobKind::Behaviour, &models.behaviour),
+        (JobKind::Verify, &models.verify),
+    ];
+    let mut map = HashMap::new();
+    for tier in Tier::ALL {
+        for (kind, model) in &untiered {
+            map.insert((*kind, tier), model.clone());
+        }
+        for (kind, tiers) in tiered {
+            map.insert((kind, tier), model(tiers.get(tier)));
+        }
+    }
+    map
 }
 
 /// Run a command and return what it prints. `stdin` is read only for a body
@@ -579,6 +613,7 @@ fn ticket_command(
                 kind: new.kind,
                 internal: new.internal,
                 blocked_by: new.blocked_by.clone(),
+                tier: new.tier.unwrap_or_default(),
             })?;
             let text = ticket_line(&ticket);
             Output::new(ticket, text)
@@ -594,6 +629,11 @@ fn ticket_command(
             let (name, payload) = event.to_row()?;
             let row = store.request_close(*ticket, &name, &payload)?;
             let text = format!("{ticket} close requested; the next `yard run {ticket}` closes it");
+            Output::new(row, text)
+        }
+        TicketCommand::Tier { ticket, tier, by } => {
+            let row = store.set_tier(*ticket, *tier, by)?;
+            let text = format!("{ticket} tier set to {tier} by {by}");
             Output::new(row, text)
         }
         TicketCommand::Block { ticket, by } => {
@@ -629,6 +669,12 @@ fn run_pass(
     if !hosts.contains_key(host) {
         return Err(CliError::UnknownHost(host.to_string()));
     }
+    let deep_paths = env
+        .config
+        .repos
+        .get(&repo)
+        .map(|repo| repo.deep_paths.clone())
+        .unwrap_or_default();
     let conductor = Conductor {
         store: env.store,
         github: env.github,
@@ -639,6 +685,7 @@ fn run_pass(
             host: host.to_string(),
             lease: env.config.lease(),
             passes: env.config.jobs.state.join("passes"),
+            deep_paths,
         },
     };
     outcome(&conductor.run(ticket)?)
@@ -692,6 +739,16 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     let ticket = store.ticket(id)?;
     let blockers = store.open_blockers(id)?;
     let mut text = ticket_line(&ticket);
+    let events = store.events(id)?;
+    let events = events
+        .iter()
+        .map(Event::from_row)
+        .collect::<Result<Vec<_>, _>>()?;
+    let effective = conductor::Facts::fold(&events).tier(ticket.tier);
+    text += &format!("\ntier: {effective}");
+    if effective != ticket.tier {
+        text += &format!(" (set {}, raised by the conductor)", ticket.tier);
+    }
     if let Some(issue) = ticket.github_issue {
         text += &format!("\nissue: #{issue}");
     }
@@ -705,6 +762,7 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
         text += &format!("\n\n{}", ticket.body);
     }
     let mut value = serde_json::to_value(ticket)?;
+    value["effective_tier"] = json!(effective);
     value["blocked_by"] = json!(blockers);
     Output::new(value, text)
 }
@@ -984,11 +1042,45 @@ mod tests {
             JobKind::Fix,
             JobKind::Verify,
         ] {
-            assert!(models.contains_key(&kind), "{kind}");
+            for tier in Tier::ALL {
+                assert!(models.contains_key(&(kind, tier)), "{kind} {tier}");
+            }
         }
-        assert_eq!(models.len(), 7);
-        assert_eq!(models[&JobKind::Behaviour].family, "family-b");
-        assert_eq!(models[&JobKind::Build].family, "family-a");
+        assert_eq!(models.len(), 7 * 3);
+        assert_eq!(
+            models[&(JobKind::Behaviour, Tier::Small)].family,
+            "family-b"
+        );
+        assert_eq!(models[&(JobKind::Build, Tier::Deep)].family, "family-a");
+        assert_eq!(
+            models[&(JobKind::Review, Tier::Deep)].effort.as_deref(),
+            Some("high")
+        );
+        assert_eq!(models[&(JobKind::Review, Tier::Small)].effort, None);
+    }
+
+    #[test]
+    fn a_ticket_takes_a_tier_at_creation_and_a_role_changes_it_on_the_record() {
+        let world = World::new("tier");
+        let small = world.value(&[
+            "ticket",
+            "new",
+            "--repo",
+            "example/widgets",
+            "--title",
+            "Typo",
+            "--tier",
+            "small",
+        ]);
+        assert_eq!(small["tier"], "small");
+        let row = world.value(&["ticket", "tier", "t-1", "deep", "--by", "surveyor"]);
+        assert_eq!(row["name"], "tier.set");
+        assert_eq!(row["payload"], json!({"tier": "deep", "by": "surveyor"}));
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+        assert_eq!(shown.value["tier"], "deep");
+        assert_eq!(shown.value["effective_tier"], "deep");
+        assert!(shown.text.contains("\ntier: deep"), "{}", shown.text);
+        assert!(parse_tier("huge").is_err());
     }
 
     #[test]
@@ -1007,6 +1099,7 @@ mod tests {
                 "kind": "task",
                 "internal": false,
                 "created_at": 1_000,
+                "tier": "normal",
             })
         );
         let body = world.dir.join("body.md");
@@ -1032,7 +1125,7 @@ mod tests {
         assert_eq!(shown.value["blocked_by"], json!(["t-1"]));
         assert_eq!(
             shown.text,
-            "t-2\topen\tsweep\texample/widgets\tSecond\nissue: #12\ninternal\n\
+            "t-2\topen\tsweep\texample/widgets\tSecond\ntier: normal\nissue: #12\ninternal\n\
              blocked by: t-1\n\nSweep the lot."
         );
         let list = world.yard(&["ticket", "list"]).unwrap();
@@ -1158,8 +1251,8 @@ mod tests {
     }
 
     impl JobRunner for During<'_> {
-        fn model(&self, kind: JobKind) -> Option<JobModel> {
-            self.jobs.model(kind)
+        fn model(&self, kind: JobKind, tier: Tier) -> Option<JobModel> {
+            self.jobs.model(kind, tier)
         }
         fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
             let handle = self.jobs.start(key, spec)?;

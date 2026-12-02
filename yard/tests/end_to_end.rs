@@ -21,7 +21,7 @@ use yard::ports::job_runner::{
     JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
 };
 use yard::store::{NewTicket, Store, StoreError, TicketKind, TicketState};
-use yard::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, TicketId, Timestamp};
+use yard::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, TicketId, Tier, Timestamp};
 
 const REPO: &str = "example/widgets";
 const LEASE: Duration = Duration::from_secs(600);
@@ -74,6 +74,7 @@ impl World {
                 host: "test-host".to_string(),
                 lease: LEASE,
                 passes: self.passes.clone(),
+                deep_paths: Vec::new(),
             },
         }
     }
@@ -91,6 +92,7 @@ impl World {
             kind,
             internal: false,
             blocked_by: blocked_by.to_vec(),
+            tier: Tier::Normal,
         };
         self.store.new_ticket(&new).unwrap().id
     }
@@ -903,6 +905,7 @@ impl World {
             kind: TicketKind::Task,
             internal,
             blocked_by: Vec::new(),
+            tier: Tier::Normal,
         };
         self.store.new_ticket(&new).unwrap().id
     }
@@ -1393,6 +1396,7 @@ fn abandoned_mid_build(world: &World) -> (TicketId, String) {
         brief: "Add the widget".to_string(),
         findings: Vec::new(),
         authors: Vec::new(),
+        tier: Tier::Normal,
     };
     let handle = world.jobs.start(&job.key, &spec).unwrap();
     world.store.set_job_handle(job.id, &handle.0).unwrap();
@@ -1817,6 +1821,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         brief: "Add the widget".to_string(),
         findings: world.store.open_findings(ticket).unwrap(),
         authors: Vec::new(),
+        tier: Tier::Normal,
     };
     assert_eq!(spec.findings.len(), 2);
     let handle = world.jobs.start(&job.key, &spec).unwrap();
@@ -2096,6 +2101,173 @@ fn a_third_conflicting_read_parks_without_merging_main_again() {
 }
 
 #[test]
+fn a_resolution_in_the_worktree_after_the_cap_parked_is_adopted() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    for (merge, head) in [("m1", "m1"), ("m2", "m2")] {
+        world.git.set_merge_main(MergeMain::Merged(sha(merge)));
+        world.run(ticket);
+        conflict_on(&world, head);
+    }
+    assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
+    let before = world.record(ticket).len();
+    // A lane agent merges main by hand as r1 and does not push: GitHub still
+    // shows m2 conflicting, and git has nothing left to merge.
+    world.git.set_merge_main(MergeMain::UpToDate);
+    world.git.set_head(sha("r1"));
+
+    world.run(ticket);
+    assert_eq!(
+        world.record(ticket)[before..],
+        ["wait_ci.merged_main", "check.done", "push.done"]
+    );
+    assert_eq!(world.git.pushed().last(), Some(&sha("r1")));
+}
+
+/// A ticket whose one finding was fixed as c2, with GitHub showing c2 green
+/// and then, once the verify starts, conflicting with main: the conflict is
+/// first seen at the merge step. `merge` is what merging main then gives.
+fn conflicting_at_merge(world: &World, merge: MergeMain) -> (TicketId, Report) {
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    one_finding(world);
+    // The first pass stops at the CI wait on the fix: GitHub still shows c1.
+    world.run(ticket);
+    let green = FakeGitHub::snapshot(&sha("c2"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green.clone()).unwrap();
+    world.git.set_merge_main(merge);
+
+    let started = |kind| {
+        if kind == JobKind::Verify {
+            let conflicting = PrSnapshot {
+                conflicting: true,
+                ..green.clone()
+            };
+            world.github.set_pr(PrNumber(1), conflicting)?;
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    (ticket, conductor.run(ticket).unwrap())
+}
+
+#[test]
+fn a_pr_that_conflicts_at_the_merge_step_gets_main_merged_and_merges_with_no_new_review() {
+    let world = World::new();
+    let (ticket, report) = conflicting_at_merge(&world, MergeMain::Merged(sha("m1")));
+
+    // GitHub still shows c2 after the push of the merge: a wait.
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                step: Step::WaitCi,
+                on: Wait::Pr(PrWait::StaleHead { .. })
+            }
+        ),
+        "{report:?}"
+    );
+    let green = FakeGitHub::snapshot(&sha("m1"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+    assert_eq!(world.run(ticket), done());
+
+    let record = world.record(ticket);
+    let verified = record
+        .iter()
+        .position(|name| name == "verify.done")
+        .unwrap();
+    assert_eq!(
+        record[verified..],
+        [
+            "verify.done",
+            "wait_ci.merged_main",
+            "check.done",
+            "push.done",
+            "wait_ci.done",
+            "merge.done",
+            "after_merge.worktree_removed",
+            "after_merge.branch_deleted",
+            "after_merge.done",
+        ]
+    );
+    // One review of each kind and one verify, all before the merge of main.
+    let kinds = world.job_kinds();
+    let count = |kind| kinds.iter().filter(|seen| **seen == kind).count();
+    assert_eq!(count(JobKind::Review), 1);
+    assert_eq!(count(JobKind::Verify), 1);
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("c2"), sha("m1")]);
+    assert_eq!(
+        world.github.statuses(),
+        [(sha("m1"), ReviewStatus::Approved)]
+    );
+}
+
+#[test]
+fn a_conflict_merging_main_at_the_merge_step_parks_and_a_resolution_in_the_worktree_is_adopted() {
+    let world = World::new();
+    let conflict = MergeMain::Conflict {
+        paths: vec!["src/widget.rs".to_string()],
+    };
+    let (ticket, report) = conflicting_at_merge(&world, conflict);
+
+    let Outcome::Park(report) = report.outcome else {
+        panic!("expected a park, got {report:?}");
+    };
+    assert_eq!(report.step, Step::Merge);
+    assert_eq!(report.reason, ParkReason::MergeConflict);
+    assert_eq!(report.seen, "merging main conflicts in src/widget.rs");
+    assert!(
+        !world
+            .record(ticket)
+            .contains(&"wait_ci.merged_main".to_string())
+    );
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("c2")]);
+
+    // A lane resolves the conflict in the worktree as r1 and unparks: the
+    // conductor adopts r1 as the merge of main and ships it.
+    world.git.set_merge_main(MergeMain::UpToDate);
+    world.git.set_head(sha("r1"));
+    let by = serde_json::json!({ "by": "lane" });
+    world.store.append_event(ticket, "unparked", &by).unwrap();
+    let report = world.run(ticket);
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                step: Step::WaitCi,
+                ..
+            }
+        ),
+        "{report:?}"
+    );
+    let record = world.record(ticket);
+    assert_eq!(
+        record[record.len() - 3..],
+        ["wait_ci.merged_main", "check.done", "push.done"]
+    );
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("c2"), sha("r1")]);
+
+    let green = FakeGitHub::snapshot(&sha("r1"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(
+        world
+            .job_kinds()
+            .iter()
+            .filter(|kind| **kind == JobKind::Verify)
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn a_head_someone_else_pushed_parks_as_head_moved_and_the_pushed_head_resumes_it() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -2150,4 +2322,136 @@ fn a_moved_head_on_a_conflicting_pr_parks_before_main_is_merged() {
     assert!(!record.contains(&"wait_ci.merged_main".to_string()));
     assert!(!record.contains(&"wait_ci.rerun".to_string()));
     assert_eq!(world.git.pushed(), [sha("c1")]);
+}
+
+/// Run one ticket to done with `deep_paths` as the repo's deep prefixes.
+fn run_with_deep_paths(world: &World, ticket: TicketId, deep_paths: &[&str]) -> Report {
+    let conductor = Conductor {
+        store: &world.store,
+        github: &world.github,
+        jobs: &world.jobs,
+        git: &world.git,
+        config: Config {
+            holder: "lane-a".to_string(),
+            host: "test-host".to_string(),
+            lease: LEASE,
+            passes: world.passes.clone(),
+            deep_paths: deep_paths.iter().map(|path| path.to_string()).collect(),
+        },
+    };
+    conductor.run(ticket).unwrap()
+}
+
+#[test]
+fn a_diff_under_a_deep_path_raises_the_tier_once_and_its_reviews_run_deep() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .git
+        .set_changed_paths(&["yard/src/store/mod.rs", "README.md"]);
+
+    assert_eq!(
+        run_with_deep_paths(&world, ticket, &["yard/src/store"]),
+        done()
+    );
+
+    let raises: Vec<_> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "tier.raised")
+        .collect();
+    assert_eq!(raises.len(), 1);
+    assert_eq!(
+        raises[0].payload,
+        serde_json::json!({"to": "deep", "paths": ["yard/src/store/mod.rs", "README.md"]})
+    );
+    let specs = world.jobs.started();
+    for spec in &specs {
+        if matches!(spec.kind, JobKind::Review | JobKind::Behaviour) {
+            assert_eq!(spec.tier, Tier::Deep, "{}", spec.kind);
+        }
+    }
+    assert!(specs.iter().any(|spec| spec.kind == JobKind::Behaviour));
+}
+
+#[test]
+fn a_diff_outside_the_deep_paths_keeps_the_set_tier_and_records_no_raise() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.set_changed_paths(&["yard/src/storefront.rs"]);
+
+    assert_eq!(
+        run_with_deep_paths(&world, ticket, &["yard/src/store"]),
+        done()
+    );
+
+    assert!(
+        !world
+            .record(ticket)
+            .iter()
+            .any(|name| name == "tier.raised")
+    );
+    assert!(
+        world
+            .jobs
+            .started()
+            .iter()
+            .all(|spec| spec.tier == Tier::Normal)
+    );
+}
+
+#[test]
+fn a_tier_set_while_the_build_runs_is_the_tier_of_the_reviews_after_it() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.set_changed_paths(&["README.md"]);
+    let set_deep = |kind: JobKind| {
+        if kind == JobKind::Build {
+            world
+                .store
+                .set_tier(ticket, Tier::Deep, "surveyor")
+                .unwrap();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &set_deep,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+
+    let mut outcome = conductor.run(ticket).unwrap().outcome;
+    for _ in 0..10 {
+        let Outcome::Wait {
+            on: Wait::Pr(PrWait::StaleHead { pushed, .. }),
+            ..
+        } = &outcome
+        else {
+            break;
+        };
+        let green = FakeGitHub::snapshot(pushed, CheckState::Passed);
+        world.github.set_pr(PrNumber(1), green).unwrap();
+        outcome = conductor.run(ticket).unwrap().outcome;
+    }
+
+    let specs = world.jobs.started();
+    let build = specs
+        .iter()
+        .find(|spec| spec.kind == JobKind::Build)
+        .unwrap();
+    assert_eq!(build.tier, Tier::Normal);
+    let reviews: Vec<_> = specs
+        .iter()
+        .filter(|spec| matches!(spec.kind, JobKind::Review | JobKind::Behaviour))
+        .collect();
+    assert!(!reviews.is_empty(), "{outcome:?}");
+    for spec in reviews {
+        assert_eq!(spec.tier, Tier::Deep, "{}", spec.kind);
+    }
 }

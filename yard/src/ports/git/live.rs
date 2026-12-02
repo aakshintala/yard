@@ -433,6 +433,26 @@ impl Git for LiveGit {
         })
     }
 
+    fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
+        let main = format!("refs/remotes/{REMOTE}/{}...HEAD", self.main);
+        // `-z`: each path is written as stored, with no quoting for non-ASCII,
+        // tabs or newlines, and NUL-terminated. `--no-renames`: a rename shows
+        // as the source's deletion and the destination's addition, so a move
+        // out of a deep path is seen. Not trimmed: a path may begin or end in
+        // whitespace.
+        let args = ["diff", "--name-only", "-z", "--no-renames", main.as_str()];
+        let output = self.run(&worktree.path, &args)?;
+        if !output.success {
+            return Err(output.failure(&args));
+        }
+        Ok(output
+            .stdout
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .collect())
+    }
+
     fn is_ancestor(
         &self,
         worktree: &Worktree,
@@ -596,7 +616,9 @@ mod tests {
         }
 
         fn write(&self, dir: &Path, file: &str, text: &str) {
-            fs::write(dir.join(file), text).unwrap();
+            let path = dir.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
         }
 
         /// Commit `file` with `text` on `main` in a fresh clone and push it.
@@ -1066,6 +1088,35 @@ mod tests {
                     assert!(failed.is_empty(), "round {round}: {failed:?}");
                 }
             });
+        }
+    }
+
+    #[test]
+    fn changed_paths_names_both_sides_of_a_rename_and_paths_git_would_quote() {
+        let sandbox = Sandbox::new();
+        sandbox.push_to_main("other", "yard/src/store/old.rs", "old\n");
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let path = worktree.path.clone();
+        fs::create_dir_all(path.join("docs")).unwrap();
+        fs::create_dir_all(path.join("yard/src/store")).unwrap();
+        sandbox.write(&path, "yard/src/store/caf\u{e9}.rs", "x\n");
+        sandbox.write(&path, "yard/src/store/tab\tname.rs", "x\n");
+        // Last: git mv prunes the directory it empties.
+        sandbox.run(&path, &["mv", "yard/src/store/old.rs", "docs/old.rs"]);
+        sandbox.run(&path, &["add", "-A"]);
+        sandbox.run(&path, &["commit", "--quiet", "-m", "move and add"]);
+
+        let paths = sandbox.git.changed_paths(&worktree).unwrap();
+        for expected in [
+            "yard/src/store/old.rs",
+            "docs/old.rs",
+            "yard/src/store/caf\u{e9}.rs",
+            "yard/src/store/tab\tname.rs",
+        ] {
+            assert!(
+                paths.contains(&expected.to_string()),
+                "{expected} not in {paths:?}"
+            );
         }
     }
 }

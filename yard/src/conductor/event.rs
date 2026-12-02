@@ -8,7 +8,7 @@ use super::step::ParkReport;
 use crate::ports::git::Worktree;
 use crate::ports::github::RunAttempt;
 use crate::store::{EventRow, ReviewKind};
-use crate::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, ReviewId, TicketId};
+use crate::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, ReviewId, TicketId, Tier};
 
 /// A step that finishes appends `<step>.done`. A name this build does not know
 /// reads as [`Event::Other`] and is skipped, so other modules can add events to
@@ -48,8 +48,8 @@ pub enum Event {
         #[serde(default)]
         runs: Vec<RunAttempt>,
     },
-    /// The PR conflicted with main at the CI wait, and merging main into the
-    /// branch made `commit`, the new head.
+    /// The PR conflicted with main at the CI wait or the merge step, and
+    /// merging main into the branch made `commit`, the new head.
     #[serde(rename = "wait_ci.merged_main")]
     MainMerged { commit: CommitSha },
     /// `test` failed in CI on `commit` and passed when rerun.
@@ -132,6 +132,12 @@ pub enum Event {
     BranchDeleted { branch: String },
     #[serde(rename = "after_merge.done")]
     AfterMerge { unblocked: Vec<TicketId> },
+    /// The conductor found the diff touches a deep path and raised the
+    /// ticket's review tier to `to`, the first time the diff does. It holds
+    /// for the rest of the ticket; the effective tier is the higher of the set
+    /// tier and this raise.
+    #[serde(rename = "tier.raised")]
+    TierRaised { to: Tier, paths: Vec<String> },
     /// The conductor stopped. This is a record, not a state: the next pass
     /// derives the same step and tries it again.
     #[serde(rename = "parked")]
