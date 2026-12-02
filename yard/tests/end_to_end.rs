@@ -2034,6 +2034,23 @@ fn a_pr_that_conflicts_at_the_ci_wait_gets_main_merged_and_ships_the_new_head() 
 }
 
 #[test]
+fn a_merge_of_main_made_by_a_pass_that_died_is_recorded_once_and_shipped() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    let before = world.record(ticket).len();
+    // The pass merged main as m1 and died before its event: git now says
+    // there is nothing to merge.
+    world.git.set_head(sha("m1"));
+
+    world.run(ticket);
+    assert_eq!(
+        world.record(ticket)[before..],
+        ["wait_ci.merged_main", "check.done", "push.done"]
+    );
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("m1")]);
+}
+
+#[test]
 fn a_conflict_merging_main_at_the_ci_wait_parks_with_the_paths() {
     let world = World::new();
     let ticket = conflicting_at_ci_wait(&world);

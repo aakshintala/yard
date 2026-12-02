@@ -48,6 +48,12 @@ impl FakeGit {
         *self.merge_main.borrow_mut() = result;
     }
 
+    /// Move the branch head with no record of it, as a pass that died after
+    /// a commit and before its event leaves it.
+    pub fn set_head(&self, head: CommitSha) {
+        *self.head.borrow_mut() = Some(head);
+    }
+
     /// Every worktree removed so far, oldest first.
     pub fn removed(&self) -> Vec<Worktree> {
         self.removed.borrow().clone()

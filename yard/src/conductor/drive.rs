@@ -440,11 +440,21 @@ impl Conductor<'_> {
                     MergeMain::Conflict { paths } => {
                         format!("merging main conflicts in {}", paths.join(", "))
                     }
-                    // GitHub's view of main is ahead of the fetch, or its
-                    // answer is stale: merging again would loop in this pass.
-                    MergeMain::UpToDate => "GitHub reports the pull request conflicts with \
-                                            main, and main is already merged into the branch"
-                        .to_string(),
+                    MergeMain::UpToDate => {
+                        // A pass that died after the merge commit and before
+                        // its event left the worktree ahead of the record:
+                        // the merge is recorded now and the pass goes on.
+                        let head = self.git.current_head(worktree)?;
+                        if facts.head.as_ref() != Some(&head) {
+                            self.append(ticket.id, &Event::MainMerged { commit: head })?;
+                            return Ok(());
+                        }
+                        // GitHub's view of main is ahead of the fetch, or its
+                        // answer is stale: merging again would loop in this pass.
+                        "GitHub reports the pull request conflicts with main, and main is \
+                         already merged into the branch"
+                            .to_string()
+                    }
                 };
                 return Err(Halt::Park(ParkReport {
                     step: Step::WaitCi,
