@@ -2,6 +2,7 @@
 
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::{Store, StoreError, parsed, text};
 use crate::types::TicketId;
@@ -13,6 +14,9 @@ pub enum DecisionKind {
     Owner,
     /// A team decision; it counts once a second role ratifies it.
     Team,
+    /// A role's answer to the question pass, or its ruling on findings held
+    /// for it. Settled when recorded.
+    Role,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -37,7 +41,7 @@ impl Decision {
 
     /// An owner answer, or a team decision that has been ratified.
     pub fn settled(&self) -> bool {
-        self.kind == DecisionKind::Owner || self.ratified_by.is_some()
+        self.kind != DecisionKind::Team || self.ratified_by.is_some()
     }
 }
 
@@ -52,8 +56,40 @@ impl Store {
         ratified_by: Option<&str>,
     ) -> Result<Decision, StoreError> {
         let tx = self.transaction()?;
+        let decision = self.insert_decision(ticket, kind, sentence, doc, ratified_by)?;
+        tx.commit()?;
+        Ok(decision)
+    }
+
+    /// Record a role's decision on `ticket` and append `events` after it, in
+    /// one transaction: `yard answer` records the answer with
+    /// `questions.answered` and `unparked`.
+    pub fn record_answer(
+        &self,
+        ticket: TicketId,
+        sentence: &str,
+        events: &[(String, Value)],
+    ) -> Result<Decision, StoreError> {
+        let tx = self.transaction()?;
+        let decision = self.insert_decision(ticket, DecisionKind::Role, sentence, None, None)?;
+        for (name, payload) in events {
+            self.append_event(ticket, name, payload)?;
+        }
+        tx.commit()?;
+        Ok(decision)
+    }
+
+    /// Insert a decision, inside the caller's transaction.
+    pub(super) fn insert_decision(
+        &self,
+        ticket: TicketId,
+        kind: DecisionKind,
+        sentence: &str,
+        doc: Option<&str>,
+        ratified_by: Option<&str>,
+    ) -> Result<Decision, StoreError> {
         self.ticket(ticket)?;
-        let n: i64 = tx.query_row(
+        let n: i64 = self.conn.query_row(
             "INSERT INTO decisions (ticket_id, n, kind, text, doc, ratified_by, at)
              SELECT ?1, COALESCE(MAX(n), 0) + 1, ?2, ?3, ?4, ?5, ?6
              FROM decisions WHERE ticket_id = ?1
@@ -68,7 +104,6 @@ impl Store {
             ],
             |row| row.get(0),
         )?;
-        tx.commit()?;
         Ok(Decision {
             ticket,
             n,

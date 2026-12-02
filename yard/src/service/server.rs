@@ -181,7 +181,12 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             | TicketCommand::Block { .. }
             | TicketCommand::Unblock { .. } => None,
         },
+        Command::Answer { text_file, .. } => text_file
+            .as_ref()
+            .filter(|path| path.as_os_str() != "-")
+            .map(|_| "text_file"),
         Command::Claim { .. }
+        | Command::Settle { .. }
         | Command::Run { .. }
         | Command::Events { .. }
         | Command::Ack { .. }

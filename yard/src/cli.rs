@@ -22,7 +22,7 @@ use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
 use crate::ports::job_runner::{JobKind, JobRunner};
 use crate::service::server::{self, Request};
 use crate::store::{EventRow, NewTicket, Store, StoreError, Ticket, TicketKind};
-use crate::types::{BadTicketId, IssueNumber, TicketId};
+use crate::types::{BadTicketId, FindingId, IssueNumber, TicketId};
 
 /// Exit codes of `yard run`, one per outcome.
 pub const EXIT_DONE: u8 = 0;
@@ -102,6 +102,40 @@ pub enum Command {
         /// The role unparking it.
         #[arg(long)]
         by: String,
+    },
+    /// Answer the questions a ticket parked on: record the answer as a
+    /// decision its briefs carry, and let it run again.
+    Answer {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The role answering.
+        #[arg(long)]
+        by: String,
+        /// The answer.
+        #[arg(
+            long,
+            required_unless_present = "text_file",
+            conflicts_with = "text_file"
+        )]
+        text: Option<String>,
+        /// A file holding the answer, or `-` for stdin.
+        #[arg(long)]
+        text_file: Option<PathBuf>,
+    },
+    /// Settle findings held for surveyor: close them and record the ruling
+    /// as a decision the briefs carry.
+    Settle {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The role ruling.
+        #[arg(long)]
+        by: String,
+        /// The findings settled, by id.
+        #[arg(required = true)]
+        findings: Vec<i64>,
+        /// The ruling.
+        #[arg(long)]
+        text: String,
     },
     /// Stop yardd launching passes. Passes running go on.
     Pause,
@@ -260,15 +294,21 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     server::ask(&config.service.socket, &request(&cli.command)?)
 }
 
-/// The command as yardd gets it. A body file is read here, by the caller,
-/// and sent as stdin, so yardd needs no access to the caller's files.
+/// The command as yardd gets it. A body or answer file is read here, by
+/// the caller, and sent as stdin, so yardd needs no access to the caller's
+/// files.
 fn request(command: &Command) -> Result<Request, CliError> {
     let mut command = command.clone();
     let mut stdin = String::new();
-    if let Command::Ticket {
-        command: TicketCommand::New(new),
-    } = &mut command
-        && let Some(path) = new.body_file.replace(PathBuf::from("-"))
+    let file = match &mut command {
+        Command::Ticket {
+            command: TicketCommand::New(new),
+        } => Some(&mut new.body_file),
+        Command::Answer { text_file, .. } => Some(text_file),
+        _ => None,
+    };
+    if let Some(file) = file
+        && let Some(path) = file.replace(PathBuf::from("-"))
     {
         stdin = match path.as_os_str() == "-" {
             true => {
@@ -431,7 +471,70 @@ pub fn execute_store(
             let text = event_line(&row);
             Output::new(row, text)
         }
+        Command::Answer {
+            ticket,
+            by,
+            text,
+            text_file,
+        } => {
+            let answer = match (text, text_file.as_deref()) {
+                (Some(text), _) => text.clone(),
+                (None, Some(path)) => read_text(path, stdin)?,
+                (None, None) => String::new(),
+            };
+            if answer.trim().is_empty() {
+                return Err(CliError::Service("the answer is blank".to_string()));
+            }
+            let rows = store.events(*ticket)?;
+            let events: Vec<Event> = rows.iter().map(Event::from_row).collect::<Result<_, _>>()?;
+            let facts = conductor::Facts::fold(&events);
+            if facts.questions.is_empty() || facts.questions_answered {
+                return Err(CliError::Service(format!(
+                    "{ticket} has no unanswered questions"
+                )));
+            }
+            let answered = Event::QuestionsAnswered { by: by.clone() }.to_row()?;
+            let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
+            let decision = store.record_answer(*ticket, answer.trim(), &[answered, unparked])?;
+            let text = format!("{} recorded; {ticket} may run again", decision.name());
+            Output::new(decision, text)
+        }
+        Command::Settle {
+            ticket,
+            by,
+            findings,
+            text,
+        } => {
+            if text.trim().is_empty() {
+                return Err(CliError::Service("the ruling is blank".to_string()));
+            }
+            let findings: Vec<FindingId> = findings.iter().copied().map(FindingId).collect();
+            let event = Event::FindingsSettled {
+                findings: findings.clone(),
+                by: by.clone(),
+            };
+            let (name, payload) = event.to_row()?;
+            let decision = store.settle_findings_with_ruling(
+                *ticket,
+                &findings,
+                text.trim(),
+                &name,
+                &payload,
+            )?;
+            let text = format!("{} recorded; findings settled on {ticket}", decision.name());
+            Output::new(decision, text)
+        }
     }
+}
+
+/// A file's text, or stdin's when the path is `-`.
+fn read_text(path: &Path, stdin: &mut dyn Read) -> Result<String, CliError> {
+    if path.as_os_str() == "-" {
+        let mut text = String::new();
+        stdin.read_to_string(&mut text).map_err(CliError::Body)?;
+        return Ok(text);
+    }
+    std::fs::read_to_string(path).map_err(CliError::Body)
 }
 
 fn ticket_command(

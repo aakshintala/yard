@@ -4,7 +4,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Held, NewTicket, Store, StoreError, parsed, text};
+use super::{Decision, DecisionKind, Held, NewTicket, Store, StoreError, parsed, text};
 use crate::types::{CommitSha, FindingId, JobId, ReviewId, TicketId};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,6 +202,35 @@ impl Store {
         payload: &Value,
     ) -> Result<(), StoreError> {
         let tx = self.transaction()?;
+        self.settle(ticket, findings, name, payload)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// [`Store::settle_findings`], recording `ruling` as a role's decision
+    /// in the same transaction, so the briefs' amendments carry it.
+    pub fn settle_findings_with_ruling(
+        &self,
+        ticket: TicketId,
+        findings: &[FindingId],
+        ruling: &str,
+        name: &str,
+        payload: &Value,
+    ) -> Result<Decision, StoreError> {
+        let tx = self.transaction()?;
+        self.settle(ticket, findings, name, payload)?;
+        let decision = self.insert_decision(ticket, DecisionKind::Role, ruling, None, None)?;
+        tx.commit()?;
+        Ok(decision)
+    }
+
+    fn settle(
+        &self,
+        ticket: TicketId,
+        findings: &[FindingId],
+        name: &str,
+        payload: &Value,
+    ) -> Result<(), StoreError> {
         let open = self.open_findings(ticket)?;
         if let Some(stray) = findings
             .iter()
@@ -220,7 +249,6 @@ impl Store {
             )?;
         }
         self.append_event(ticket, name, payload)?;
-        tx.commit()?;
         Ok(())
     }
 }

@@ -745,6 +745,7 @@ impl Conductor<'_> {
             let who = match decision.kind {
                 DecisionKind::Owner => "owner",
                 DecisionKind::Team => "team",
+                DecisionKind::Role => "role",
             };
             let text = decision.text.trim_end_matches('.');
             let doc = decision
