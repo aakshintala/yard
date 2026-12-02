@@ -1,0 +1,190 @@
+//! `yard token`: issue, list, revoke and rotate. These rules hold under every
+//! `enforce` value: issue, list and revoke are admin only, rotate acts on the
+//! caller's own token, and a bad token is refused.
+
+use std::time::Duration;
+
+use serde_json::json;
+
+use super::actor::{self, Actor, Caller, Kind, Presented};
+use crate::cli::{CliError, Output, TokenCommand};
+use crate::config::Identity;
+use crate::store::{NewToken, Revoke, Store, Token};
+use crate::types::Timestamp;
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn unauthorized() -> CliError {
+    CliError::Service("unauthorized".to_string())
+}
+
+fn refused(reason: &str) -> CliError {
+    CliError::Service(reason.to_string())
+}
+
+/// Run a `yard token` command as `caller`.
+pub fn token_command(
+    command: &TokenCommand,
+    caller: &Caller,
+    store: &Store,
+    identity: &Identity,
+) -> Result<Output, CliError> {
+    if caller.token == Presented::Bad {
+        return Err(unauthorized());
+    }
+    let actor = caller.actor.name();
+    if !matches!(command, TokenCommand::Rotate) && caller.actor != Actor::Admin {
+        return Err(refused("only admin manages tokens"));
+    }
+    match command {
+        TokenCommand::Issue {
+            identity: name,
+            bind_uid,
+            expires_days,
+        } => {
+            let kind = match Kind::of(name) {
+                Some(kind @ (Kind::Role | Kind::Worker)) => kind,
+                _ => {
+                    return Err(refused(&format!(
+                        "{name} cannot hold a token: use surveyor, flywheel, switchyard, \
+                         worker:<host> or worker:review"
+                    )));
+                }
+            };
+            let days = expires_days.unwrap_or(default_days(kind, identity));
+            let scope = match name.as_str() {
+                "worker:review" => json!({"review": true}),
+                _ => json!({}),
+            };
+            let (token, row) = mint(store, kind, name, scope, *bind_uid, days, &actor, None)?;
+            let value = json!({"token": token, "issued": row});
+            Ok(Output {
+                value,
+                text: token,
+                code: 0,
+                raw: false,
+            })
+        }
+        TokenCommand::List => {
+            let tokens = store.live_tokens()?;
+            let text = tokens.iter().map(line).collect::<Vec<_>>().join("\n");
+            Ok(Output {
+                value: serde_json::to_value(tokens)?,
+                text,
+                code: 0,
+                raw: false,
+            })
+        }
+        TokenCommand::Revoke { id, identity, all } => {
+            let which = match (id, identity, all) {
+                (Some(id), None, false) => Revoke::Id(*id),
+                (None, Some(identity), false) => Revoke::Identity(identity),
+                (None, None, true) => Revoke::All,
+                _ => {
+                    return Err(CliError::Usage(
+                        "give one of <id>, --identity, --all".into(),
+                    ));
+                }
+            };
+            let revoked = store.revoke_tokens(&which, &actor)?;
+            if let Revoke::Id(id) = which
+                && revoked.is_empty()
+            {
+                return Err(refused(&format!("token {id} is not live")));
+            }
+            let text = format!("revoked {}", revoked.len());
+            Ok(Output {
+                value: serde_json::to_value(revoked)?,
+                text,
+                code: 0,
+                raw: false,
+            })
+        }
+        TokenCommand::Rotate => {
+            let Presented::Valid(old) = &caller.token else {
+                return Err(refused("rotate needs the token it replaces: none was sent"));
+            };
+            let kind = match Kind::of(&old.identity) {
+                Some(kind @ (Kind::Role | Kind::Worker)) => kind,
+                _ => return Err(refused("a lane token is not rotated")),
+            };
+            let days = default_days(kind, identity);
+            let scope = old.scope.clone();
+            let (token, row) = mint(
+                store,
+                kind,
+                &old.identity,
+                scope,
+                old.bind_uid,
+                days,
+                &actor,
+                Some(old.id),
+            )?;
+            Ok(Output {
+                value: json!({"token": token, "issued": row, "revoked": old.id}),
+                text: token,
+                code: 0,
+                raw: false,
+            })
+        }
+    }
+}
+
+fn default_days(kind: Kind, identity: &Identity) -> u32 {
+    match kind {
+        Kind::Role => identity.role_token_days,
+        _ => identity.worker_token_days,
+    }
+}
+
+/// Make a token and store its hash: a fresh issue, or with `replaces` a
+/// rotate, which is refused when `replaces` was already revoked.
+#[allow(clippy::too_many_arguments)]
+fn mint(
+    store: &Store,
+    kind: Kind,
+    name: &str,
+    scope: serde_json::Value,
+    bind_uid: Option<u32>,
+    days: u32,
+    actor: &str,
+    replaces: Option<i64>,
+) -> Result<(String, Token), CliError> {
+    let token = actor::generate(kind).map_err(|_| refused("no random bytes for a token"))?;
+    let expires_at = store.now().0.saturating_add(
+        i64::try_from(DAY.as_millis())
+            .unwrap_or(i64::MAX)
+            .saturating_mul(i64::from(days)),
+    );
+    let new = NewToken {
+        identity: name.to_string(),
+        hash: actor::hash(&token),
+        scope,
+        bind_uid,
+        ticket: None,
+        claim_gen: None,
+        expires_at: Some(Timestamp(expires_at)),
+    };
+    let row = match replaces {
+        None => store.issue_token(&new, actor)?,
+        Some(old) => store
+            .rotate_token(old, &new, actor)?
+            .ok_or_else(|| refused("the token was already rotated or revoked"))?,
+    };
+    Ok((token, row))
+}
+
+/// One token as `yard token list` prints it: id, identity, bound uid or
+/// `-`, expiry or `-`, last use or `-`, where from or `-`.
+fn line(token: &Token) -> String {
+    let or_dash = |value: Option<String>| value.unwrap_or_else(|| "-".to_string());
+    format!(
+        "{}\t{}\t{}\t{}\t{}\t{}",
+        token.id,
+        token.identity,
+        or_dash(token.bind_uid.map(|uid| uid.to_string())),
+        or_dash(token.expires_at.map(|at| at.0.to_string())),
+        or_dash(token.last_used_at.map(|at| at.0.to_string())),
+        or_dash(token.last_used_from.clone()),
+    )
+}

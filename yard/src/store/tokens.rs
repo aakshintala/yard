@@ -1,0 +1,295 @@
+//! Tokens and the audit record. The store sees a token's hash only: it never
+//! receives, keeps or returns the token itself.
+
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::Serialize;
+use serde_json::Value;
+
+use super::{Store, StoreError};
+use crate::types::{TicketId, Timestamp};
+
+/// A token's row, without its hash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Token {
+    pub id: i64,
+    pub identity: String,
+    pub scope: Value,
+    pub bind_uid: Option<u32>,
+    pub ticket: Option<TicketId>,
+    pub claim_gen: Option<i64>,
+    pub created_at: Timestamp,
+    pub expires_at: Option<Timestamp>,
+    pub revoked_at: Option<Timestamp>,
+    pub revoked_by: Option<String>,
+    pub last_used_at: Option<Timestamp>,
+    pub last_used_from: Option<String>,
+}
+
+impl Token {
+    /// Not revoked, and not past its expiry at `now`.
+    pub fn live(&self, now: Timestamp) -> bool {
+        self.revoked_at.is_none() && self.expires_at.is_none_or(|expires| now.0 < expires.0)
+    }
+}
+
+/// A token to insert: everything but the times the store sets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewToken {
+    pub identity: String,
+    /// SHA-256 of the token, as lowercase hex.
+    pub hash: String,
+    pub scope: Value,
+    pub bind_uid: Option<u32>,
+    pub ticket: Option<TicketId>,
+    pub claim_gen: Option<i64>,
+    pub expires_at: Option<Timestamp>,
+}
+
+/// Which live tokens a revoke ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Revoke<'a> {
+    Id(i64),
+    Identity(&'a str),
+    All,
+}
+
+const COLUMNS: &str = "id, identity, scope, bind_uid, ticket_id, claim_gen, created_at, \
+     expires_at, revoked_at, revoked_by, last_used_at, last_used_from";
+
+fn token_from(row: &Row<'_>) -> rusqlite::Result<Token> {
+    let scope: String = row.get(2)?;
+    let scope = serde_json::from_str(&scope).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(error))
+    })?;
+    let time = |index| -> rusqlite::Result<Option<Timestamp>> {
+        Ok(row.get::<_, Option<i64>>(index)?.map(Timestamp))
+    };
+    Ok(Token {
+        id: row.get(0)?,
+        identity: row.get(1)?,
+        scope,
+        bind_uid: row.get(3)?,
+        ticket: row.get::<_, Option<i64>>(4)?.map(TicketId),
+        claim_gen: row.get(5)?,
+        created_at: Timestamp(row.get(6)?),
+        expires_at: time(7)?,
+        revoked_at: time(8)?,
+        revoked_by: row.get(9)?,
+        last_used_at: time(10)?,
+        last_used_from: row.get(11)?,
+    })
+}
+
+fn audit(
+    conn: &Connection,
+    actor: &str,
+    action: &str,
+    subject: &str,
+    at: Timestamp,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO audit (actor, action, subject, at) VALUES (?1, ?2, ?3, ?4)",
+        params![actor, action, subject, at.0],
+    )?;
+    Ok(())
+}
+
+fn subject(token: &Token) -> String {
+    format!("token {} {}", token.id, token.identity)
+}
+
+impl Store {
+    fn insert_token(&self, conn: &Connection, new: &NewToken) -> Result<Token, StoreError> {
+        let id: i64 = conn.query_row(
+            "INSERT INTO tokens (identity, hash, scope, bind_uid, ticket_id, claim_gen,
+                                 created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id",
+            params![
+                new.identity,
+                new.hash,
+                new.scope.to_string(),
+                new.bind_uid,
+                new.ticket.map(|ticket| ticket.0),
+                new.claim_gen,
+                self.now().0,
+                new.expires_at.map(|at| at.0),
+            ],
+            |row| row.get(0),
+        )?;
+        Ok(conn.query_row(
+            &format!("SELECT {COLUMNS} FROM tokens WHERE id = ?1"),
+            [id],
+            token_from,
+        )?)
+    }
+
+    /// Insert a token and its `token.issue` audit row, in one transaction.
+    pub fn issue_token(&self, new: &NewToken, actor: &str) -> Result<Token, StoreError> {
+        let tx = self.transaction()?;
+        let token = self.insert_token(&tx, new)?;
+        audit(&tx, actor, "token.issue", &subject(&token), self.now())?;
+        tx.commit()?;
+        Ok(token)
+    }
+
+    /// The token whose hash is `hash`, live or not.
+    pub fn token_by_hash(&self, hash: &str) -> Result<Option<Token>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM tokens WHERE hash = ?1"),
+                [hash],
+                token_from,
+            )
+            .optional()?)
+    }
+
+    /// Record that token `id` was just used, from `from`.
+    pub fn token_used(&self, id: i64, from: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE tokens SET last_used_at = ?2, last_used_from = ?3 WHERE id = ?1",
+            params![id, self.now().0, from],
+        )?;
+        Ok(())
+    }
+
+    /// Every live token, oldest first.
+    pub fn live_tokens(&self) -> Result<Vec<Token>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM tokens
+             WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?1)
+             ORDER BY id"
+        ))?;
+        let tokens = statement
+            .query_map([self.now().0], token_from)?
+            .collect::<Result<_, _>>()?;
+        Ok(tokens)
+    }
+
+    /// Revoke the live tokens `which` names, each with a `token.revoke` audit
+    /// row, in one transaction. Returns the tokens revoked.
+    pub fn revoke_tokens(&self, which: &Revoke<'_>, actor: &str) -> Result<Vec<Token>, StoreError> {
+        let tx = self.transaction()?;
+        let now = self.now();
+        let (filter, value): (&str, Option<rusqlite::types::Value>) = match which {
+            Revoke::Id(id) => ("AND id = ?3", Some((*id).into())),
+            Revoke::Identity(identity) => ("AND identity = ?3", Some(identity.to_string().into())),
+            Revoke::All => ("AND ?3 IS NULL", None),
+        };
+        let mut statement = tx.prepare(&format!(
+            "UPDATE tokens SET revoked_at = ?1, revoked_by = ?2
+             WHERE revoked_at IS NULL {filter}
+             RETURNING {COLUMNS}"
+        ))?;
+        let revoked: Vec<Token> = statement
+            .query_map(params![now.0, actor, value], token_from)?
+            .collect::<Result<_, _>>()?;
+        drop(statement);
+        for token in &revoked {
+            audit(&tx, actor, "token.revoke", &subject(token), now)?;
+        }
+        tx.commit()?;
+        Ok(revoked)
+    }
+
+    /// Revoke token `old` and insert `new` in its place, in one transaction,
+    /// with a `token.rotate` audit row. The revoke is conditional on `old`
+    /// being unrevoked, and `new` goes in only when it changed a row: of two
+    /// rotates of one token, one gets `Some` and the other `None`.
+    pub fn rotate_token(
+        &self,
+        old: i64,
+        new: &NewToken,
+        actor: &str,
+    ) -> Result<Option<Token>, StoreError> {
+        let tx = self.transaction()?;
+        let now = self.now();
+        let changed = tx.execute(
+            "UPDATE tokens SET revoked_at = ?2, revoked_by = ?3
+             WHERE id = ?1 AND revoked_at IS NULL",
+            params![old, now.0, actor],
+        )?;
+        if changed != 1 {
+            return Ok(None);
+        }
+        let token = self.insert_token(&tx, new)?;
+        let what = format!("token {old} to {}", subject(&token));
+        audit(&tx, actor, "token.rotate", &what, now)?;
+        tx.commit()?;
+        Ok(Some(token))
+    }
+
+    /// The audit record as `(actor, action, subject)`, oldest first.
+    pub fn audit_rows(&self) -> Result<Vec<(String, String, String)>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT actor, action, subject FROM audit ORDER BY seq")?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::testing::store;
+    use serde_json::json;
+
+    fn new(identity: &str, hash: &str) -> NewToken {
+        NewToken {
+            identity: identity.to_string(),
+            hash: hash.to_string(),
+            scope: json!({}),
+            bind_uid: None,
+            ticket: None,
+            claim_gen: None,
+            expires_at: None,
+        }
+    }
+
+    #[test]
+    fn revoke_by_identity_ends_only_that_identitys_live_tokens_and_audits_each() {
+        let (store, _) = store();
+        let a = store.issue_token(&new("surveyor", "h1"), "admin").unwrap();
+        store.issue_token(&new("surveyor", "h2"), "admin").unwrap();
+        let other = store.issue_token(&new("flywheel", "h3"), "admin").unwrap();
+        store.revoke_tokens(&Revoke::Id(a.id), "admin").unwrap();
+
+        let revoked = store
+            .revoke_tokens(&Revoke::Identity("surveyor"), "admin")
+            .unwrap();
+        assert_eq!(revoked.len(), 1);
+        assert_eq!(store.live_tokens().unwrap(), vec![other]);
+        let actions: Vec<String> = store
+            .audit_rows()
+            .unwrap()
+            .into_iter()
+            .map(|(_, action, _)| action)
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                "token.issue",
+                "token.issue",
+                "token.issue",
+                "token.revoke",
+                "token.revoke"
+            ]
+        );
+        assert!(store.conn.execute("DELETE FROM audit", []).is_err());
+    }
+
+    #[test]
+    fn an_expired_token_is_not_live() {
+        let (store, clock) = store();
+        let mut short = new("worker:mac", "h1");
+        short.expires_at = Some(store.now().plus(std::time::Duration::from_secs(1)));
+        let token = store.issue_token(&short, "admin").unwrap();
+        assert!(token.live(store.now()));
+        clock.advance(std::time::Duration::from_secs(1));
+        assert!(!token.live(store.now()));
+        assert!(store.live_tokens().unwrap().is_empty());
+    }
+}

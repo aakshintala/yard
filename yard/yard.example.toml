@@ -134,3 +134,21 @@ backup_dir = "backups"
 backup_secs = 3600
 # Optional: how many backups to keep. Default 24.
 backup_keep = 24
+
+# Optional: who is asking. yardd resolves an actor for each request: a peer
+# on yardd's own uid is admin; otherwise the token the request carries.
+[identity]
+# off: every request runs as before tokens. warn: the same, and a --by or
+# --holder that is not the actor is logged. "on" is not supported yet.
+# `yard token` holds to its own rules under every value. Default off.
+enforce = "off"
+# Days a role token issued without --expires-days lasts. Default 90.
+role_token_days = 90
+# Days a worker token lasts. Default 30.
+worker_token_days = 30
+
+# Optional: what the yard command sends.
+[client]
+# A file holding this caller's token (mode 0600), read when YARD_TOKEN is
+# unset. Default none: no token is sent.
+# token_file = "surveyor.token"

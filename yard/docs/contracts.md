@@ -14,6 +14,7 @@ What the stage 1 modules promise each other. `spec.md` says why; this page says 
 | `src/store/runs.rs`, `slots.rs`, `reviews.rs` | Runs and jobs; caps per host; reviews and findings | Spend, slot accounting, review records |
 | `src/store/decisions.rs` | Decisions on a ticket (`D-<ticket>-<n>`), owner answer or team decision | What the resolution note states |
 | `src/store/posts.rs` | The board: posts, reads and waits | `yard post`, `yard read`, `yard wait` |
+| `src/store/tokens.rs` | Tokens (hash only, never the token), revoke, the conditional rotate, the append-only `audit` record | Token storage |
 | `src/conductor/step.rs` | `Step`, `Outcome`, `Wait`, `ParkReason`, `ParkReport` | A new park reason or wait. Additions only |
 | `src/conductor/event.rs` | `Event`: the names and payloads below | A new event. Additions only; update this page |
 | `src/conductor/position.rs`, `rounds.rs` | `position` (pure), `Facts`, `Rounds` | Where a ticket is; the round brakes |
@@ -22,6 +23,7 @@ What the stage 1 modules promise each other. `spec.md` says why; this page says 
 | `src/ports/<port>/live.rs`, `fake.rs` | The real adapter; the fake | The ticket that builds that adapter |
 | `src/cli.rs`, `src/main.rs` | The `yard` command; one JSON value per command | A new subcommand |
 | `src/service/`, `src/dispatcher.rs`, `src/bin/yardd.rs` | `yardd`: the socket server, the dispatcher, the build cap and merge hold around a pass, backups | Scheduling, caps, brakes, the CLI's socket |
+| `src/service/actor.rs`, `src/service/tokens.rs` | The actor per request (peer uid, token), token format and hash; `yard token` | Who is asking (design: `docs/design/identities.md`) |
 | `tests/end_to_end.rs` | One ticket through the conductor on fakes | A case for new conductor behaviour |
 
 One ticket owns one row. A ticket that needs another row's file adds to it and changes nothing that is there.
@@ -131,6 +133,7 @@ Every model job's brief is the ticket's title and body, then an `## Amendments` 
 - The spend brake needs at least 3 merged tickets and uses their upper median. It is checked at launch and before each job starts, and does not stop a ticket again once `spend.stopped` is in its record (#20).
 - Build, fix and check jobs take a build slot; diagnose, review, verify and questions do not. A start that finds every slot taken waits at most half the lease, then ends the pass as a wait. A job found again by key after a restart holds a slot only when the runner still has it (#20).
 - A pass that ends in an error is retried after the wait; the third error in a row parks the ticket with `pass_failed`. A `PassRunning` error neither counts nor resets the count. The count is in memory, and `yardd` appends the park without the claim (#32).
+- Each request resolves an actor: a peer on yardd's own uid is `admin`; otherwise a live token's identity, its `bind_uid` matching the peer; otherwise `uid:<n>`. `yard token issue`, `list` and `revoke` are admin only and `rotate` acts on the token presented, under every `enforce` value; a bad token is `unauthorized` for `yard token` and logged for every other command, which runs as before. Claims carry `gen`, from a store-wide counter, never reused.
 - The socket mode is 0660. The server refuses any request that names a path; a body file goes over the socket as stdin. `yard run` through `yardd` goes through the dispatcher's admission and runs as `run@<host>` (#20). Backups are `VACUUM INTO` every `backup_secs`, keeping the newest `backup_keep` (#20).
 
 ## Board

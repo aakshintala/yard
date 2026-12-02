@@ -15,6 +15,11 @@ pub struct Claim {
     pub claimed_at: Timestamp,
     /// The claim is live while the clock is before this.
     pub expires_at: Timestamp,
+    /// The claim's generation: taken from a store-wide counter when the claim
+    /// is made, never reused, so a later claim on the same ticket always has
+    /// a different one.
+    #[serde(rename = "gen")]
+    pub generation: i64,
 }
 
 /// The claim a conductor writes under: the ticket, who holds it, and the
@@ -116,20 +121,27 @@ impl Store {
                 expires_at,
             });
         }
+        let generation = tx.query_row(
+            "UPDATE counters SET value = value + 1 WHERE name = 'claim_gen' RETURNING value",
+            [],
+            |row| row.get(0),
+        )?;
         let claim = Claim {
             ticket,
             holder: holder.to_string(),
             claimed_at: now,
             expires_at: now.plus(lease),
+            generation,
         };
         tx.execute(
-            "INSERT OR REPLACE INTO claims (ticket_id, holder, claimed_at, expires_at)
-             VALUES (?1, ?2, ?3, ?4)",
+            "INSERT OR REPLACE INTO claims (ticket_id, holder, claimed_at, expires_at, gen)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 ticket.0,
                 claim.holder,
                 claim.claimed_at.0,
-                claim.expires_at.0
+                claim.expires_at.0,
+                claim.generation
             ],
         )?;
         tx.commit()?;
@@ -233,6 +245,32 @@ mod tests {
 
         store.release_claim(id, "lane-a").unwrap();
         assert!(store.claim(id, "lane-b", LEASE).is_ok());
+    }
+
+    #[test]
+    fn a_claim_released_and_retaken_at_the_same_clock_reading_gets_a_new_gen() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let other = ticket(&store, "other", &[]).id;
+
+        let first = store.claim(id, "lane-a", LEASE).unwrap();
+        store.release_claim(id, "lane-a").unwrap();
+        let second = store.claim(id, "lane-a", LEASE).unwrap();
+        assert_eq!(first.claimed_at, second.claimed_at);
+        assert!(second.generation > first.generation);
+
+        // The counter is store-wide: another ticket's claim takes the next one.
+        let third = store.claim(other, "lane-b", LEASE).unwrap();
+        assert!(third.generation > second.generation);
+        let stored: i64 = store
+            .conn
+            .query_row(
+                "SELECT gen FROM claims WHERE ticket_id = ?1",
+                [id.0],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, second.generation);
     }
 
     #[test]

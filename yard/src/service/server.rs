@@ -10,20 +10,35 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::actor::{self, Caller, Presented};
+use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
     CliError, Command, Output, Pace, TicketCommand, execute_store, outcome, wait_output,
 };
-use crate::config::Config;
+use crate::config::{Config, Enforce};
 use crate::dispatcher::{admit, pass};
 use crate::ports::clock::Clock;
 use crate::store::Store;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Request {
     pub command: Command,
     /// What the command reads from stdin: a ticket body given as `-`.
     pub stdin: String,
+    /// The caller's token. Never logged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+}
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Request")
+            .field("command", &self.command)
+            .field("stdin", &self.stdin)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,9 +74,15 @@ impl Server {
     fn connection(&self, stream: UnixStream) {
         let mut line = String::new();
         let response = match BufReader::new(&stream).read_line(&mut line) {
-            Ok(_) => match serde_json::from_str::<Request>(&line) {
-                Ok(request) => self.respond(&request, &mut || peer_closed(&stream)),
-                Err(error) => Response::Error(format!("bad request: {error}")),
+            Ok(_) => match (
+                serde_json::from_str::<Request>(&line),
+                actor::peer_uid(&stream),
+            ) {
+                (Ok(request), Ok(peer)) => {
+                    self.respond(&request, peer, &mut || peer_closed(&stream))
+                }
+                (Err(error), _) => Response::Error(format!("bad request: {error}")),
+                (_, Err(error)) => Response::Error(format!("the peer's uid: {error}")),
             },
             Err(error) => Response::Error(format!("reading the request: {error}")),
         };
@@ -70,23 +91,57 @@ impl Server {
         let _ = stream.write_all(b"\n");
     }
 
-    /// Run one command and say how it went.
+    /// Run one command, as a peer on yardd's own uid, and say how it went.
     pub fn answer(&self, request: &Request) -> Response {
-        self.respond(request, &mut || false)
+        self.answer_from(request, actor::own_uid())
     }
 
-    /// [`Server::answer`], for a waiter whose client may leave: `gone` tells
-    /// the command to stop once nothing reads its answer.
-    fn respond(&self, request: &Request, gone: &mut dyn FnMut() -> bool) -> Response {
-        match self.execute(request, gone) {
+    /// [`Server::answer`] for a peer running as `peer`.
+    pub fn answer_from(&self, request: &Request, peer: u32) -> Response {
+        self.respond(request, peer, &mut || false)
+    }
+
+    /// [`Server::answer_from`], for a waiter whose client may leave: `gone`
+    /// tells the command to stop once nothing reads its answer.
+    fn respond(&self, request: &Request, peer: u32, gone: &mut dyn FnMut() -> bool) -> Response {
+        let result = self
+            .caller(request, peer)
+            .and_then(|caller| self.execute(request, &caller, gone));
+        match result {
             Ok(output) => Response::Ok(output),
             Err(error) => Response::Error(error.to_string()),
         }
     }
 
+    /// Resolve who sent `request`, and log it. Under `warn`, also log a bad
+    /// token and a `--by` or `--holder` that is not the actor.
+    fn caller(&self, request: &Request, peer: u32) -> Result<Caller, CliError> {
+        let caller = match &request.token {
+            None => actor::resolve_without_token(peer, actor::own_uid()),
+            Some(token) => {
+                let store = Store::open(&self.config.database, self.clock.clone())?;
+                actor::resolve(&store, Some(token), peer, actor::own_uid())?
+            }
+        };
+        let name = caller.actor.name();
+        let word = command_word(&request.command);
+        eprintln!("yardd: {word} from {name}");
+        if caller.token == Presented::Bad {
+            eprintln!("yardd: {word} from {name} carried a token that is not valid");
+        }
+        if self.config.identity.enforce == Enforce::Warn
+            && let Some(claimed) = claimed_name(&request.command)
+            && claimed != name
+        {
+            eprintln!("yardd: warn: {word} names {claimed} but the actor is {name}");
+        }
+        Ok(caller)
+    }
+
     fn execute(
         &self,
         request: &Request,
+        caller: &Caller,
         gone: &mut dyn FnMut() -> bool,
     ) -> Result<Output, CliError> {
         if let Some(field) = names_a_path(&request.command) {
@@ -96,6 +151,10 @@ impl Server {
         }
         let host = &self.config.service.host;
         match &request.command {
+            Command::Token { command } => {
+                let store = Store::open(&self.config.database, self.clock.clone())?;
+                token_command(command, caller, &store, &self.config.identity)
+            }
             Command::Run {
                 ticket,
                 host: asked,
@@ -223,7 +282,35 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Resume
         | Command::Status
         | Command::Read { .. }
-        | Command::Wait { .. } => None,
+        | Command::Wait { .. }
+        | Command::Token { .. } => None,
+    }
+}
+
+/// The command's name, as it is serialized: `ticket`, `claim`, `token`.
+fn command_word(command: &Command) -> String {
+    match serde_json::to_value(command) {
+        Ok(serde_json::Value::String(word)) => word,
+        Ok(serde_json::Value::Object(map)) => map.keys().next().cloned().unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// The actor a command names by argument, when it names one: `--by` on
+/// `ack`, `unpark`, `answer`, `settle`, `ticket close` and `ticket tier`, and
+/// `--holder` on `claim` and `run`.
+fn claimed_name(command: &Command) -> Option<&str> {
+    match command {
+        Command::Ack { by, .. }
+        | Command::Unpark { by, .. }
+        | Command::Answer { by, .. }
+        | Command::Settle { by, .. }
+        | Command::Ticket {
+            command: TicketCommand::Close { by, .. } | TicketCommand::Tier { by, .. },
+        } => Some(by),
+        Command::Claim { holder, .. } => Some(holder),
+        Command::Run { holder, .. } => holder.as_deref(),
+        _ => None,
     }
 }
 
