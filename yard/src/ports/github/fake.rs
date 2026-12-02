@@ -228,12 +228,12 @@ impl GitHub for FakeGitHub {
                 message: format!("#{pr} is at {}, not {head}", snapshot.head),
             });
         }
-        if snapshot.state != PrState::Open || !green || !approved {
+        if snapshot.state != PrState::Open || !green || !approved || snapshot.conflicting {
             return Err(PortError::NotMergeable {
                 port: "github",
                 message: format!(
-                    "#{pr} at {head} needs to be open, with passing checks and an \
-                     approved review status"
+                    "#{pr} at {head} needs to be open, with passing checks, an \
+                     approved review status and no conflict with its base"
                 ),
             });
         }

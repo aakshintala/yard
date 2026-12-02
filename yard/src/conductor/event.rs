@@ -48,8 +48,8 @@ pub enum Event {
         #[serde(default)]
         runs: Vec<RunAttempt>,
     },
-    /// The PR conflicted with main at the CI wait, and merging main into the
-    /// branch made `commit`, the new head.
+    /// The PR conflicted with main at the CI wait or the merge step, and
+    /// merging main into the branch made `commit`, the new head.
     #[serde(rename = "wait_ci.merged_main")]
     MainMerged { commit: CommitSha },
     /// `test` failed in CI on `commit` and passed when rerun.

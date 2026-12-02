@@ -56,7 +56,8 @@ pub struct Facts {
     /// A fix was made since the findings were last judged.
     pub fix_unverified: bool,
     pub fixes: u32,
-    /// How many times main was merged into the branch at the CI wait.
+    /// How many times main was merged into the branch, at the CI wait or the
+    /// merge step.
     pub main_merges: u32,
     pub acknowledged: bool,
     pub merged: bool,
@@ -169,6 +170,12 @@ impl Facts {
                 Event::BranchDeleted { .. } => facts.branch_deleted = true,
                 Event::AfterMerge { .. } => facts.finished = true,
                 Event::RoundsAcknowledged { .. } => facts.acknowledged = true,
+                // A conflict park hands the branch to a role or lane agent:
+                // what happens after it is not the mechanical merges the cap
+                // counts, so the count starts again.
+                Event::Parked(report) if report.reason == ParkReason::MergeConflict => {
+                    facts.main_merges = 0;
+                }
                 Event::FlakeSeen { .. }
                 | Event::FlakeFiled { .. }
                 | Event::HostFiled { .. }
@@ -229,7 +236,10 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
             Step::WaitCi => judge_ci(facts, pr),
             // Review may run on a read that says "wait" once CI passed on the
             // head. Merge may not: it acts on the PR, so it needs to see it.
+            // A PR that began to conflict after CI passed merges main as at
+            // the CI wait: the reviews and verifies on the head still count.
             Step::Merge => match trusted(Step::Merge, pr) {
+                Ok(snapshot) if snapshot.conflicting => merge_main(Step::Merge, facts),
                 Ok(_) => Position::Run(Step::Merge),
                 Err(wait) => wait,
             },
@@ -322,9 +332,25 @@ fn trusted(step: Step, pr: Option<&PrRead>) -> Result<&PrSnapshot, Position> {
     Err(Position::Wait { step, on })
 }
 
-/// How many times the CI wait merges main into a conflicting branch before a
-/// conflicting read parks the ticket.
+/// How many times the CI wait and the merge step together merge main into a
+/// conflicting branch before a conflicting read parks the ticket.
 pub const MAIN_MERGES: u32 = 2;
+
+/// The PR conflicts with main at `step`: merge main, up to [`MAIN_MERGES`]
+/// times per ticket, then park.
+fn merge_main(step: Step, facts: &Facts) -> Position {
+    if facts.main_merges < MAIN_MERGES {
+        return Position::Run(Step::MergeMain);
+    }
+    park(
+        step,
+        ParkReason::MergeConflict,
+        format!(
+            "the pull request conflicts with main after {} merges of main",
+            facts.main_merges
+        ),
+    )
+}
 
 /// Conflicting with main: merge main, up to [`MAIN_MERGES`] times, then park.
 /// Green: record it. Failed: rerun the failed jobs once per pushed commit,
@@ -344,17 +370,7 @@ fn judge_ci(facts: &Facts, pr: Option<&PrRead>) -> Position {
         Err(wait) => return wait,
     };
     if snapshot.conflicting {
-        return match facts.main_merges < MAIN_MERGES {
-            true => Position::Run(Step::MergeMain),
-            false => park(
-                Step::WaitCi,
-                ParkReason::MergeConflict,
-                format!(
-                    "the pull request conflicts with main after {} merges of main",
-                    facts.main_merges
-                ),
-            ),
-        };
+        return merge_main(Step::WaitCi, facts);
     }
     let checks = &snapshot.checks;
     let rerun: &[RunAttempt] = match &facts.rerun {
@@ -901,6 +917,42 @@ mod tests {
         match at(&events, Some(&conflicting())) {
             Position::Park(report) => {
                 assert_eq!(report.step, Step::WaitCi);
+                assert_eq!(report.reason, ParkReason::MergeConflict);
+            }
+            other => panic!("expected a park, got {other:?}"),
+        }
+    }
+
+    /// A PR at `head` with its checks green that GitHub now says conflicts.
+    fn conflicting_green(head: &str) -> PrRead {
+        let PrRead::Ready(mut snapshot) = pr_read(head, PrState::Open, &[CheckState::Passed])
+        else {
+            unreachable!()
+        };
+        snapshot.conflicting = true;
+        PrRead::Ready(snapshot)
+    }
+
+    #[test]
+    fn a_conflict_at_the_merge_step_merges_main_and_comes_back_with_no_new_review() {
+        let mut events = up_to_review(&[]);
+        assert_eq!(
+            at(&events, Some(&conflicting_green("c1"))),
+            Position::Run(Step::MergeMain)
+        );
+
+        events.push(Event::MainMerged { commit: sha("m1") });
+        assert_eq!(at(&events, None), Position::Run(Step::Check));
+        events.extend(shipped("m1"));
+        let green = pr_read("m1", PrState::Open, &[CheckState::Passed]);
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
+
+        // The cap is shared with the CI wait: the third conflict parks.
+        events.push(Event::MainMerged { commit: sha("m2") });
+        events.extend(shipped("m2"));
+        match at(&events, Some(&conflicting_green("m2"))) {
+            Position::Park(report) => {
+                assert_eq!(report.step, Step::Merge);
                 assert_eq!(report.reason, ParkReason::MergeConflict);
             }
             other => panic!("expected a park, got {other:?}"),
