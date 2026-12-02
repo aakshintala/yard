@@ -1,15 +1,31 @@
-//! The `yard` command surface. Every command prints one JSON value.
+//! The `yard` command surface. Every command builds one JSON value and a
+//! plain-text rendering of it; `--json` prints the value.
 
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
+use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::conductor::{self, Conductor, ConductorError, Event, Outcome, Report, Wait};
+use crate::config::{Config, ConfigError};
 use crate::ports::clock::SystemClock;
-use crate::store::{NewTicket, Store, StoreError, TicketKind};
-use crate::types::{IssueNumber, TicketId};
+use crate::ports::git::Git;
+use crate::ports::git::live::LiveGit;
+use crate::ports::github::live::LiveGitHub;
+use crate::ports::github::{GitHub, PrWait};
+use crate::ports::job_runner::JobRunner;
+use crate::ports::job_runner::live::LiveJobRunner;
+use crate::store::{EventRow, NewTicket, Store, StoreError, Ticket, TicketKind};
+use crate::types::{BadTicketId, IssueNumber, TicketId};
+
+/// Exit codes of `yard run`, one per outcome.
+pub const EXIT_DONE: u8 = 0;
+pub const EXIT_WAIT: u8 = 10;
+pub const EXIT_PARK: u8 = 20;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -18,22 +34,26 @@ use crate::types::{IssueNumber, TicketId};
     about = "Tickets and the conductor that runs them"
 )]
 pub struct Cli {
-    /// The store's database file.
-    #[arg(long, env = "YARD_DB")]
-    pub db: PathBuf,
+    /// The config file.
+    #[arg(long, env = "YARD_CONFIG")]
+    pub config: PathBuf,
+    /// Print one JSON value instead of text.
+    #[arg(long, global = true)]
+    pub json: bool,
     #[command(subcommand)]
     pub command: Command,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Create, show and list tickets.
+    /// Create, show, list, close and link tickets.
     Ticket {
         #[command(subcommand)]
         command: TicketCommand,
     },
     /// Claim a ticket for a holder. Fails while a live claim exists.
     Claim {
+        #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
         /// Who is taking the ticket.
         #[arg(long)]
@@ -42,8 +62,31 @@ pub enum Command {
         #[arg(long)]
         lease_secs: u64,
     },
+    /// Run one conductor pass over a ticket. Exits 0 when done, 10 on a wait,
+    /// 20 on a park.
+    Run {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The configured host this pass runs on.
+        #[arg(long, env = "YARD_HOST")]
+        host: String,
+        /// The name the claim is held under. Defaults to `run@<host>`.
+        #[arg(long)]
+        holder: Option<String>,
+    },
     /// Print a ticket's events, oldest first.
-    Events { ticket: TicketId },
+    Events {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+    },
+    /// Acknowledge a ticket's round alert, so round 6 does not stop it.
+    Ack {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The role acknowledging.
+        #[arg(long)]
+        by: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -51,11 +94,37 @@ pub enum TicketCommand {
     /// Create a ticket.
     New(NewArgs),
     /// Print one ticket and the open tickets that block it.
-    Show { ticket: TicketId },
+    Show {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+    },
     /// Print every ticket.
     List,
     /// Print the ready list: open tickets with no open blocker and no live claim.
     Ready,
+    /// Close a ticket with its resolution note. Works with or without a PR.
+    Close {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// Why it closed: what was done, or won't-do, duplicate, split.
+        #[arg(long)]
+        note: String,
+    },
+    /// Make a ticket wait on another. Refuses a cycle.
+    Block {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The ticket that must close first.
+        #[arg(long, value_parser = parse_ticket)]
+        by: TicketId,
+    },
+    /// Remove a ticket's wait on another.
+    Unblock {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        #[arg(long, value_parser = parse_ticket)]
+        by: TicketId,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -65,8 +134,9 @@ pub struct NewArgs {
     pub repo: String,
     #[arg(long)]
     pub title: String,
-    #[arg(long, default_value = "")]
-    pub body: String,
+    /// A file holding the body, or `-` for stdin. No file means no body.
+    #[arg(long)]
+    pub body_file: Option<PathBuf>,
     /// task, bug or sweep.
     #[arg(long, default_value = "task", value_parser = parse_kind)]
     pub kind: TicketKind,
@@ -77,7 +147,7 @@ pub struct NewArgs {
     #[arg(long)]
     pub github_issue: Option<i64>,
     /// A ticket that must close first. Repeat for several.
-    #[arg(long = "blocked-by")]
+    #[arg(long = "blocked-by", value_parser = parse_ticket)]
     pub blocked_by: Vec<TicketId>,
 }
 
@@ -85,74 +155,381 @@ fn parse_kind(text: &str) -> Result<TicketKind, serde_json::Error> {
     serde_json::from_value(Value::String(text.to_string()))
 }
 
+/// A ticket id, written `t-<n>` or `<n>`.
+fn parse_ticket(text: &str) -> Result<TicketId, BadTicketId> {
+    text.parse()
+        .or_else(|error| format!("t-{text}").parse().map_err(|_| error))
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
     #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error(transparent)]
     Store(#[from] StoreError),
+    #[error(transparent)]
+    Conductor(#[from] ConductorError),
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("body: {0}")]
+    Body(std::io::Error),
+    #[error("repo {0} is not in the config")]
+    UnknownRepo(String),
+    #[error("host {0} is not in the config")]
+    UnknownHost(String),
 }
 
-/// Open the store and run the command.
-pub fn run(cli: &Cli) -> Result<Value, CliError> {
-    let store = Store::open(&cli.db, Arc::new(SystemClock))?;
-    execute(&cli.command, &store)
+/// What a command prints, and the exit code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Output {
+    pub value: Value,
+    pub text: String,
+    pub code: u8,
 }
 
-/// Run a command against an open store and return what it prints.
-pub fn execute(command: &Command, store: &Store) -> Result<Value, CliError> {
-    let value = match command {
-        Command::Ticket { command } => match command {
-            TicketCommand::New(new) => serde_json::to_value(store.new_ticket(&NewTicket {
-                github_issue: new.github_issue.map(IssueNumber),
-                repo: new.repo.clone(),
-                title: new.title.clone(),
-                body: new.body.clone(),
-                kind: new.kind,
-                internal: new.internal,
-                blocked_by: new.blocked_by.clone(),
-            })?)?,
-            TicketCommand::Show { ticket } => {
-                let mut value = serde_json::to_value(store.ticket(*ticket)?)?;
-                value["blocked_by"] = json!(store.open_blockers(*ticket)?);
-                value
-            }
-            TicketCommand::List => serde_json::to_value(store.list_tickets()?)?,
-            TicketCommand::Ready => serde_json::to_value(store.ready_list()?)?,
-        },
+impl Output {
+    fn new(value: impl Serialize, text: String) -> Result<Output, CliError> {
+        Ok(Output {
+            value: serde_json::to_value(value)?,
+            text,
+            code: 0,
+        })
+    }
+}
+
+/// What a command runs against: the store, the config and the ports.
+pub struct Env<'a> {
+    pub store: &'a Store,
+    pub config: &'a Config,
+    pub github: &'a dyn GitHub,
+    pub jobs: &'a dyn JobRunner,
+    pub git: &'a dyn Git,
+}
+
+/// Load the config, open the store, wire the live adapters and run the command.
+pub fn run(cli: &Cli) -> Result<Output, CliError> {
+    let config = Config::load(&cli.config)?;
+    let store = Store::open(&config.database, Arc::new(SystemClock))?;
+    let env = Env {
+        store: &store,
+        config: &config,
+        github: &LiveGitHub,
+        jobs: &LiveJobRunner,
+        git: &LiveGit,
+    };
+    execute(&cli.command, &env, &mut std::io::stdin())
+}
+
+/// Run a command and return what it prints. `stdin` is read only for a body
+/// given as `-`.
+pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result<Output, CliError> {
+    let store = env.store;
+    match command {
+        Command::Ticket { command } => ticket_command(command, store, stdin),
         Command::Claim {
             ticket,
             holder,
             lease_secs,
         } => {
-            let lease = Duration::from_secs(*lease_secs);
-            serde_json::to_value(store.claim(*ticket, holder, lease)?)?
+            let claim = store.claim(*ticket, holder, Duration::from_secs(*lease_secs))?;
+            let text = format!(
+                "{} claimed by {} until {}",
+                claim.ticket, claim.holder, claim.expires_at.0
+            );
+            Output::new(claim, text)
         }
-        Command::Events { ticket } => serde_json::to_value(store.events(*ticket)?)?,
+        Command::Run {
+            ticket,
+            host,
+            holder,
+        } => run_pass(*ticket, host, holder.as_deref(), env),
+        Command::Events { ticket } => {
+            let events = store.events(*ticket)?;
+            let text = events.iter().map(event_line).collect::<Vec<_>>().join("\n");
+            Output::new(events, text)
+        }
+        Command::Ack { ticket, by } => {
+            let event = Event::RoundsAcknowledged { by: by.clone() };
+            let (name, payload) = event.to_row()?;
+            let row = store.append_event(*ticket, &name, &payload)?;
+            let text = event_line(&row);
+            Output::new(row, text)
+        }
+    }
+}
+
+fn ticket_command(
+    command: &TicketCommand,
+    store: &Store,
+    stdin: &mut dyn Read,
+) -> Result<Output, CliError> {
+    match command {
+        TicketCommand::New(new) => {
+            let body = match new.body_file.as_deref() {
+                None => String::new(),
+                Some(path) if path.as_os_str() == "-" => {
+                    let mut body = String::new();
+                    stdin.read_to_string(&mut body).map_err(CliError::Body)?;
+                    body
+                }
+                Some(path) => std::fs::read_to_string(path).map_err(CliError::Body)?,
+            };
+            let ticket = store.new_ticket(&NewTicket {
+                github_issue: new.github_issue.map(IssueNumber),
+                repo: new.repo.clone(),
+                title: new.title.clone(),
+                body,
+                kind: new.kind,
+                internal: new.internal,
+                blocked_by: new.blocked_by.clone(),
+            })?;
+            let text = ticket_line(&ticket);
+            Output::new(ticket, text)
+        }
+        TicketCommand::Show { ticket } => show(store, *ticket),
+        TicketCommand::List => tickets(store.list_tickets()?),
+        TicketCommand::Ready => tickets(store.ready_list()?),
+        TicketCommand::Close { ticket, note } => {
+            let unblocked = store.close_with_note(*ticket, note)?;
+            let mut value = serde_json::to_value(store.ticket(*ticket)?)?;
+            value["unblocked"] = json!(unblocked);
+            let mut text = format!("{ticket} closed");
+            if !unblocked.is_empty() {
+                text += &format!("\nunblocked: {}", ids(&unblocked));
+            }
+            Output::new(value, text)
+        }
+        TicketCommand::Block { ticket, by } => {
+            store.block(*ticket, *by)?;
+            show(store, *ticket)
+        }
+        TicketCommand::Unblock { ticket, by } => {
+            store.unblock(*ticket, *by)?;
+            show(store, *ticket)
+        }
+    }
+}
+
+fn run_pass(
+    ticket: TicketId,
+    host: &str,
+    holder: Option<&str>,
+    env: &Env<'_>,
+) -> Result<Output, CliError> {
+    let repo = env.store.ticket(ticket)?.repo;
+    if !env.config.repos.contains_key(&repo) {
+        return Err(CliError::UnknownRepo(repo));
+    }
+    if !env.config.hosts.contains_key(host) {
+        return Err(CliError::UnknownHost(host.to_string()));
+    }
+    let conductor = Conductor {
+        store: env.store,
+        github: env.github,
+        jobs: env.jobs,
+        git: env.git,
+        config: conductor::Config {
+            holder: holder.map_or_else(|| format!("run@{host}"), str::to_string),
+            host: host.to_string(),
+            lease: env.config.lease(),
+        },
     };
-    Ok(value)
+    outcome(&conductor.run(ticket)?)
+}
+
+fn outcome(report: &Report) -> Result<Output, CliError> {
+    let (mut value, text, code) = match &report.outcome {
+        Outcome::Done => (json!({"outcome": "done"}), "done".to_string(), EXIT_DONE),
+        Outcome::Wait { step, on } => {
+            let on = waiting_on(on);
+            let value = json!({"outcome": "wait", "step": step, "on": on});
+            (value, format!("wait at {step}: {on}"), EXIT_WAIT)
+        }
+        Outcome::Park(park) => {
+            let reason = word(&park.reason)?;
+            let mut text = format!("park at {}: {reason}\n{}", park.step, park.seen);
+            if !park.logs.is_empty() {
+                text += &format!("\nlogs: {}", park.logs.join(", "));
+            }
+            (json!({"outcome": "park", "report": park}), text, EXIT_PARK)
+        }
+    };
+    value["alerts"] = json!(report.alerts);
+    let alerts = report
+        .alerts
+        .iter()
+        .map(|round| format!("alert: round {round}\n"));
+    Ok(Output {
+        value,
+        text: alerts.collect::<String>() + &text,
+        code,
+    })
+}
+
+fn waiting_on(wait: &Wait) -> String {
+    match wait {
+        Wait::Pr(PrWait::StaleHead { seen, pushed }) => {
+            format!("GitHub shows head {seen}, not the pushed {pushed}")
+        }
+        Wait::Pr(PrWait::NoChecks) => "the PR has no checks yet".to_string(),
+        Wait::PrNotRead => "the PR was not read".to_string(),
+        Wait::ChecksPending => "checks are still running".to_string(),
+    }
+}
+
+fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
+    let ticket = store.ticket(id)?;
+    let blockers = store.open_blockers(id)?;
+    let mut text = ticket_line(&ticket);
+    if let Some(issue) = ticket.github_issue {
+        text += &format!("\nissue: #{issue}");
+    }
+    if ticket.internal {
+        text += "\ninternal";
+    }
+    if !blockers.is_empty() {
+        text += &format!("\nblocked by: {}", ids(&blockers));
+    }
+    if !ticket.body.is_empty() {
+        text += &format!("\n\n{}", ticket.body);
+    }
+    let mut value = serde_json::to_value(ticket)?;
+    value["blocked_by"] = json!(blockers);
+    Output::new(value, text)
+}
+
+fn tickets(tickets: Vec<Ticket>) -> Result<Output, CliError> {
+    let text = tickets
+        .iter()
+        .map(ticket_line)
+        .collect::<Vec<_>>()
+        .join("\n");
+    Output::new(tickets, text)
+}
+
+fn ticket_line(ticket: &Ticket) -> String {
+    let state = word(&ticket.state).unwrap_or_default();
+    let kind = word(&ticket.kind).unwrap_or_default();
+    let (id, repo, title) = (ticket.id, &ticket.repo, &ticket.title);
+    format!("{id}\t{state}\t{kind}\t{repo}\t{title}")
+}
+
+fn event_line(event: &EventRow) -> String {
+    let EventRow {
+        seq,
+        name,
+        payload,
+        at,
+        ..
+    } = event;
+    format!("{seq}\t{}\t{name}\t{payload}", at.0)
+}
+
+fn ids(tickets: &[TicketId]) -> String {
+    let names: Vec<String> = tickets.iter().map(TicketId::to_string).collect();
+    names.join(", ")
+}
+
+/// The word a snake_case enum serializes to.
+fn word<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
+    match serde_json::to_value(value)? {
+        Value::String(word) => Ok(word),
+        other => Ok(other.to_string()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
+    use crate::config::testing;
     use crate::ports::clock::fake::FakeClock;
+    use crate::ports::git::fake::FakeGit;
+    use crate::ports::github::fake::FakeGitHub;
+    use crate::ports::job_runner::fake::FakeJobRunner;
+    use crate::ports::job_runner::{JobKind, JobOutput, JobState};
     use crate::types::Timestamp;
 
-    fn store() -> Store {
-        Store::in_memory(Arc::new(FakeClock::new(Timestamp(1_000)))).unwrap()
+    /// A temp directory with a config file and its database, the fakes, and
+    /// a clock the test controls.
+    struct World {
+        dir: PathBuf,
+        config: Config,
+        store: Store,
+        github: FakeGitHub,
+        jobs: FakeJobRunner,
+        git: FakeGit,
     }
 
-    fn yard(store: &Store, args: &[&str]) -> Result<Value, CliError> {
-        let args = ["yard", "--db", "unused.db"].iter().chain(args);
-        execute(&Cli::try_parse_from(args).unwrap().command, store)
+    impl World {
+        fn new(name: &str) -> World {
+            let dir = temp_dir(name);
+            let path = dir.join("yard.toml");
+            std::fs::write(&path, testing::text("yard.db")).unwrap();
+            let config = Config::load(&path).unwrap();
+            let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+            World {
+                store: Store::open(&config.database, clock).unwrap(),
+                config,
+                dir,
+                github: FakeGitHub::new(),
+                jobs: FakeJobRunner::new(),
+                git: FakeGit::new(),
+            }
+        }
+
+        fn yard(&self, args: &[&str]) -> Result<Output, CliError> {
+            self.yard_with_stdin(args, "")
+        }
+
+        fn yard_with_stdin(&self, args: &[&str], stdin: &str) -> Result<Output, CliError> {
+            let env = Env {
+                store: &self.store,
+                config: &self.config,
+                github: &self.github,
+                jobs: &self.jobs,
+                git: &self.git,
+            };
+            let args = ["yard", "--config", "unused.toml"].iter().chain(args);
+            let cli = Cli::try_parse_from(args).unwrap();
+            execute(&cli.command, &env, &mut stdin.as_bytes())
+        }
+
+        fn value(&self, args: &[&str]) -> Value {
+            self.yard(args).unwrap().value
+        }
+
+        fn new_ticket(&self, title: &str, more: &[&str]) -> Value {
+            let new = [
+                "ticket",
+                "new",
+                "--repo",
+                "example/widgets",
+                "--title",
+                title,
+            ];
+            self.value(&[&new[..], more].concat())
+        }
+    }
+
+    impl Drop for World {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("yard-cli-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
 
     #[test]
     fn ticket_new_show_list_and_ready_print_tickets() {
-        let store = store();
-        let new = ["ticket", "new", "--repo", "example/widgets", "--title"];
-        let first = yard(&store, &[&new[..], &["First"]].concat()).unwrap();
+        let world = World::new("new");
+        let first = world.new_ticket("First", &[]);
         assert_eq!(
             first,
             json!({
@@ -167,53 +544,138 @@ mod tests {
                 "created_at": 1_000,
             })
         );
+        let body = world.dir.join("body.md");
+        std::fs::write(&body, "Sweep the lot.").unwrap();
         let options = [
-            "Second",
-            "--body",
-            "Sweep the lot.",
+            "--body-file",
+            body.to_str().unwrap(),
             "--kind",
             "sweep",
             "--internal",
             "--github-issue",
             "12",
             "--blocked-by",
-            "t-1",
+            "1",
         ];
-        let second = yard(&store, &[&new[..], &options].concat()).unwrap();
+        let second = world.new_ticket("Second", &options);
         assert_eq!(second["kind"], "sweep");
         assert_eq!(second["internal"], true);
         assert_eq!(second["github_issue"], 12);
 
-        let shown = yard(&store, &["ticket", "show", "t-2"]).unwrap();
-        assert_eq!(shown["body"], "Sweep the lot.");
-        assert_eq!(shown["blocked_by"], json!(["t-1"]));
+        let shown = world.yard(&["ticket", "show", "t-2"]).unwrap();
+        assert_eq!(shown.value["body"], "Sweep the lot.");
+        assert_eq!(shown.value["blocked_by"], json!(["t-1"]));
         assert_eq!(
-            yard(&store, &["ticket", "list"]).unwrap(),
-            json!([first, second])
+            shown.text,
+            "t-2\topen\tsweep\texample/widgets\tSecond\nissue: #12\ninternal\n\
+             blocked by: t-1\n\nSweep the lot."
         );
-        assert_eq!(yard(&store, &["ticket", "ready"]).unwrap(), json!([first]));
+        let list = world.yard(&["ticket", "list"]).unwrap();
+        assert_eq!(list.value, json!([first, second]));
+        assert_eq!(
+            list.text,
+            "t-1\topen\ttask\texample/widgets\tFirst\nt-2\topen\tsweep\texample/widgets\tSecond"
+        );
+        assert_eq!(world.value(&["ticket", "ready"]), json!([first]));
     }
 
     #[test]
-    fn claim_prints_the_claim_and_takes_the_ticket_off_the_ready_list() {
-        let store = store();
+    fn a_body_of_dash_is_read_from_stdin() {
+        let world = World::new("stdin");
         let new = [
             "ticket",
             "new",
             "--repo",
-            "example/widgets",
+            "r/r",
             "--title",
-            "Work",
+            "T",
+            "--body-file",
+            "-",
         ];
-        yard(&store, &new).unwrap();
+        let ticket = world.yard_with_stdin(&new, "From stdin.\n").unwrap();
+        assert_eq!(ticket.value["body"], "From stdin.\n");
+        let missing = [
+            "ticket",
+            "new",
+            "--repo",
+            "r/r",
+            "--title",
+            "T",
+            "--body-file",
+        ];
+        let error = world
+            .yard(&[&missing[..], &["no-such-file"]].concat())
+            .unwrap_err();
+        assert!(error.to_string().starts_with("body: "), "{error}");
+    }
+
+    #[test]
+    fn block_and_unblock_edit_edges_and_refuse_a_cycle() {
+        let world = World::new("block");
+        world.new_ticket("A", &[]);
+        world.new_ticket("B", &["--blocked-by", "t-1"]);
+
+        let error = world
+            .yard(&["ticket", "block", "t-1", "--by", "2"])
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "ticket t-1 cannot be blocked by t-2: t-2 already waits on t-1"
+        );
+        assert!(world.yard(&["ticket", "block", "1", "--by", "1"]).is_err());
+
+        let unblocked = world.value(&["ticket", "unblock", "t-2", "--by", "t-1"]);
+        assert_eq!(unblocked["blocked_by"], json!([]));
+        let blocked = world
+            .yard(&["ticket", "block", "t-1", "--by", "t-2"])
+            .unwrap();
+        assert_eq!(blocked.value["blocked_by"], json!(["t-2"]));
+        assert!(blocked.text.ends_with("blocked by: t-2"));
+        let ready: Vec<Value> = serde_json::from_value(world.value(&["ticket", "ready"])).unwrap();
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0]["id"], "t-2");
+    }
+
+    #[test]
+    fn close_records_the_note_and_lists_what_it_unblocks() {
+        let world = World::new("close");
+        world.new_ticket("A", &[]);
+        world.new_ticket("B", &["--blocked-by", "t-1"]);
+
+        let closed = world
+            .yard(&[
+                "ticket",
+                "close",
+                "t-1",
+                "--note",
+                "Won't do: superseded by t-2.",
+            ])
+            .unwrap();
+        assert_eq!(closed.value["state"], "closed");
+        assert_eq!(closed.value["unblocked"], json!(["t-2"]));
+        assert_eq!(closed.text, "t-1 closed\nunblocked: t-2");
+        let events = world.value(&["events", "t-1"]);
+        assert_eq!(events[0]["name"], "ticket.closed");
+        assert_eq!(events[0]["payload"]["note"], "Won't do: superseded by t-2.");
+
+        let again = world.yard(&["ticket", "close", "t-1", "--note", "x"]);
+        assert_eq!(again.unwrap_err().to_string(), "ticket t-1 is closed");
+    }
+
+    #[test]
+    fn claim_prints_the_claim_and_takes_the_ticket_off_the_ready_list() {
+        let world = World::new("claim");
+        world.new_ticket("Work", &[]);
         let claim = ["claim", "t-1", "--holder", "lane-a", "--lease-secs", "60"];
 
+        let claimed = world.yard(&claim).unwrap();
         assert_eq!(
-            yard(&store, &claim).unwrap(),
+            claimed.value,
             json!({"ticket": "t-1", "holder": "lane-a", "claimed_at": 1_000, "expires_at": 61_000})
         );
-        assert_eq!(yard(&store, &["ticket", "ready"]).unwrap(), json!([]));
-        let error = yard(&store, &claim).unwrap_err();
+        assert_eq!(claimed.text, "t-1 claimed by lane-a until 61000");
+        assert_eq!(world.value(&["ticket", "ready"]), json!([]));
+        let error = world.yard(&claim).unwrap_err();
         assert_eq!(
             error.to_string(),
             "ticket t-1 is claimed by lane-a until 61000"
@@ -221,44 +683,147 @@ mod tests {
     }
 
     #[test]
-    fn events_prints_a_tickets_record() {
-        let store = store();
-        let new = [
-            "ticket",
-            "new",
-            "--repo",
-            "example/widgets",
-            "--title",
-            "Work",
-        ];
-        yard(&store, &new).unwrap();
-        store
+    fn events_and_ack_print_the_record() {
+        let world = World::new("events");
+        world.new_ticket("Work", &[]);
+        world
+            .store
             .append_event(TicketId(1), "push.done", &json!({"commit": "c1"}))
             .unwrap();
+        let ack = world.yard(&["ack", "1", "--by", "flywheel"]).unwrap();
+        assert_eq!(ack.value["name"], "rounds.acknowledged");
         assert_eq!(
-            yard(&store, &["events", "t-1"]).unwrap(),
-            json!([{
-                "seq": 1,
-                "ticket": "t-1",
-                "name": "push.done",
-                "payload": {"commit": "c1"},
-                "at": 1_000,
-            }])
+            ack.text,
+            "2\t1000\trounds.acknowledged\t{\"by\":\"flywheel\"}"
         );
+
+        let events = world.yard(&["events", "t-1"]).unwrap();
+        assert_eq!(
+            events.value,
+            json!([
+                {"seq": 1, "ticket": "t-1", "name": "push.done", "payload": {"commit": "c1"}, "at": 1_000},
+                {"seq": 2, "ticket": "t-1", "name": "rounds.acknowledged", "payload": {"by": "flywheel"}, "at": 1_000},
+            ])
+        );
+        assert_eq!(
+            events.text,
+            "1\t1000\tpush.done\t{\"commit\":\"c1\"}\n2\t1000\trounds.acknowledged\t{\"by\":\"flywheel\"}"
+        );
+    }
+
+    #[test]
+    fn run_prints_done_and_exits_zero() {
+        let world = World::new("run-done");
+        world.new_ticket("Work", &[]);
+        let done = world.yard(&["run", "t-1", "--host", "lane-host"]).unwrap();
+        assert_eq!(
+            (done.value, done.text.as_str(), done.code),
+            (json!({"outcome": "done", "alerts": []}), "done", EXIT_DONE)
+        );
+        assert_eq!(world.value(&["ticket", "show", "t-1"])["state"], "closed");
+        let events = world.value(&["events", "t-1"]);
+        assert_eq!(events[0]["payload"]["holder"], "run@lane-host");
+    }
+
+    #[test]
+    fn run_prints_a_wait_and_exits_ten() {
+        let world = World::new("run-wait");
+        world.new_ticket("Work", &[]);
+        let review = JobOutput::Review {
+            findings: vec!["The widget drops its fourth item.".to_string()],
+        };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
+        let wait = world.yard(&args).unwrap();
+        assert_eq!(wait.code, EXIT_WAIT);
+        assert_eq!(wait.value["outcome"], "wait");
+        assert_eq!(wait.value["step"], "wait_ci");
+        assert!(
+            wait.text.starts_with("wait at wait_ci: GitHub shows head "),
+            "{}",
+            wait.text
+        );
+    }
+
+    #[test]
+    fn run_prints_a_park_report_and_exits_twenty() {
+        let world = World::new("run-park");
+        world.new_ticket("Work", &[]);
+        world
+            .jobs
+            .script(JobKind::Check, JobState::Failed, JobOutput::None);
+        let park = world.yard(&["run", "t-1", "--host", "lane-host"]).unwrap();
+        assert_eq!(park.code, EXIT_PARK);
+        assert_eq!(park.value["outcome"], "park");
+        assert_eq!(park.value["report"]["reason"], "job_failed");
+        assert_eq!(
+            park.text,
+            "park at check: job_failed\nthe check job failed\nlogs: logs/job-2.log"
+        );
+    }
+
+    #[test]
+    fn run_refuses_a_host_or_repo_the_config_does_not_name() {
+        let world = World::new("run-refused");
+        world.new_ticket("Work", &[]);
+        let new = ["ticket", "new", "--repo", "example/other", "--title", "X"];
+        world.yard(&new).unwrap();
+        let error = world
+            .yard(&["run", "t-1", "--host", "elsewhere"])
+            .unwrap_err();
+        assert_eq!(error.to_string(), "host elsewhere is not in the config");
+        let error = world
+            .yard(&["run", "t-2", "--host", "lane-host"])
+            .unwrap_err();
+        assert_eq!(error.to_string(), "repo example/other is not in the config");
+        assert_eq!(world.value(&["events", "t-1"]), json!([]));
+    }
+
+    #[test]
+    fn run_loads_the_config_and_opens_the_database_it_names() {
+        let dir = temp_dir("live");
+        let path = dir.join("yard.toml");
+        std::fs::write(&path, testing::text("yard.db")).unwrap();
+        let cli = |args: &[&str]| {
+            let base = ["yard", "--config", path.to_str().unwrap()];
+            Cli::try_parse_from(base.iter().chain(args)).unwrap()
+        };
+        let new = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
+        run(&cli(&new)).unwrap();
+        let listed = run(&cli(&["ticket", "list", "--json"])).unwrap();
+        assert_eq!(listed.value[0]["id"], "t-1");
+        assert!(Path::new(&dir.join("yard.db")).exists());
+        // The live adapters are not written yet; the pass says which call.
+        let error = run(&cli(&["run", "t-1", "--host", "lane-host"])).unwrap_err();
+        assert_eq!(error.to_string(), "git: worktree is not implemented yet");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn bad_arguments_are_refused_before_the_store_is_touched() {
         for args in [
-            &["ticket", "show", "12"][..],
+            &["ticket", "show", "t-x"][..],
+            &["ticket", "show", "0"],
             &[
                 "ticket", "new", "--repo", "r", "--title", "t", "--kind", "epic",
             ],
+            &["ticket", "close", "t-1"],
+            &["ticket", "block", "t-1"],
             &["claim", "t-1", "--holder", "lane-a"],
+            &["ack", "t-1"],
             &["post"],
         ] {
-            let args = ["yard", "--db", "unused.db"].iter().chain(args);
+            let args = ["yard", "--config", "unused.toml"].iter().chain(args);
             assert!(Cli::try_parse_from(args).is_err());
         }
+    }
+
+    #[test]
+    fn ticket_ids_parse_with_or_without_the_prefix() {
+        assert_eq!(parse_ticket("t-7"), Ok(TicketId(7)));
+        assert_eq!(parse_ticket("7"), Ok(TicketId(7)));
+        assert_eq!(parse_ticket("x7"), Err(BadTicketId("x7".to_string())));
     }
 }

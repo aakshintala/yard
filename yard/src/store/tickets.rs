@@ -178,6 +178,60 @@ impl Store {
         Ok(unblocked)
     }
 
+    /// Close an open ticket with its resolution note, recorded as the
+    /// `ticket.closed` event in the same transaction. For closes with no PR:
+    /// won't-do, duplicate, split. Returns the tickets this unblocks.
+    pub fn close_with_note(&self, id: TicketId, note: &str) -> Result<Vec<TicketId>, StoreError> {
+        let tx = self.transaction()?;
+        if self.ticket(id)?.state == TicketState::Closed {
+            return Err(StoreError::Closed(id));
+        }
+        let unblocked = self.close(id)?;
+        self.append_event(id, "ticket.closed", &serde_json::json!({ "note": note }))?;
+        tx.commit()?;
+        Ok(unblocked)
+    }
+
+    /// Add the edge "`ticket` is blocked by `by`". Refuses an edge that would
+    /// close a cycle, including a ticket blocking itself. Adding an edge that
+    /// exists changes nothing.
+    pub fn block(&self, ticket: TicketId, by: TicketId) -> Result<(), StoreError> {
+        let tx = self.transaction()?;
+        self.ticket(ticket)?;
+        self.ticket(by)?;
+        let cycle = ticket == by
+            || tx.query_row(
+                "WITH RECURSIVE waits_on(id) AS (
+                     SELECT blocked_by FROM deps WHERE ticket_id = ?1
+                     UNION
+                     SELECT deps.blocked_by FROM deps JOIN waits_on ON deps.ticket_id = waits_on.id)
+                 SELECT EXISTS (SELECT 1 FROM waits_on WHERE id = ?2)",
+                [by.0, ticket.0],
+                |row| row.get::<_, bool>(0),
+            )?;
+        if cycle {
+            return Err(StoreError::Cycle { ticket, by });
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO deps (ticket_id, blocked_by) VALUES (?1, ?2)",
+            [ticket.0, by.0],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Remove the edge "`ticket` is blocked by `by`". Removing an edge that
+    /// does not exist changes nothing.
+    pub fn unblock(&self, ticket: TicketId, by: TicketId) -> Result<(), StoreError> {
+        self.ticket(ticket)?;
+        self.ticket(by)?;
+        self.conn.execute(
+            "DELETE FROM deps WHERE ticket_id = ?1 AND blocked_by = ?2",
+            [ticket.0, by.0],
+        )?;
+        Ok(())
+    }
+
     /// Finish a merged ticket: close it, append the event `event` builds from
     /// the tickets this unblocks, and release the claim. One transaction under
     /// the claim, so a closed ticket always has its event.
@@ -310,6 +364,64 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM claims", [], |row| row.get(0))
             .unwrap();
         assert_eq!(claims, 0);
+    }
+
+    #[test]
+    fn edges_can_be_added_and_removed_but_never_close_a_cycle() {
+        let (store, _) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[a]).id;
+        let c = ticket(&store, "c", &[b]).id;
+
+        for (blocked, by) in [(a, a), (a, b), (a, c)] {
+            assert!(
+                matches!(store.block(blocked, by), Err(StoreError::Cycle { .. })),
+                "{blocked} by {by}"
+            );
+        }
+        assert_eq!(store.open_blockers(a).unwrap(), Vec::new());
+        assert!(matches!(
+            store.block(a, TicketId(9)),
+            Err(StoreError::NoTicket(TicketId(9)))
+        ));
+
+        store.block(c, a).unwrap();
+        store.block(c, a).unwrap();
+        assert_eq!(store.open_blockers(c).unwrap(), vec![a, b]);
+        store.unblock(c, b).unwrap();
+        store.unblock(c, b).unwrap();
+        assert_eq!(store.open_blockers(c).unwrap(), vec![a]);
+        // With the edge b -> a gone, a may now wait on c.
+        store.unblock(b, a).unwrap();
+        store.unblock(c, a).unwrap();
+        store.block(a, c).unwrap();
+        assert_eq!(store.open_blockers(a).unwrap(), vec![c]);
+    }
+
+    #[test]
+    fn closing_with_a_note_records_it_once() {
+        let (store, _) = store();
+        let base = ticket(&store, "base", &[]).id;
+        let blocked = ticket(&store, "blocked", &[base]).id;
+
+        assert_eq!(
+            store.close_with_note(base, "Duplicate of t-9.").unwrap(),
+            vec![blocked]
+        );
+        assert_eq!(store.ticket(base).unwrap().state, TicketState::Closed);
+        let events = store.events(base).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].name, "ticket.closed");
+        assert_eq!(
+            events[0].payload,
+            serde_json::json!({"note": "Duplicate of t-9."})
+        );
+
+        assert!(matches!(
+            store.close_with_note(base, "again"),
+            Err(StoreError::Closed(_))
+        ));
+        assert_eq!(store.events(base).unwrap().len(), 1);
     }
 
     #[test]

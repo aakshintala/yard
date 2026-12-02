@@ -14,6 +14,7 @@
 
 pub mod cli;
 pub mod conductor;
+pub mod config;
 pub mod ports;
 pub mod store;
 pub mod types;

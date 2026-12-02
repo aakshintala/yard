@@ -43,6 +43,7 @@ A step that finishes appends `<step>.done` to the ticket's record. The store kee
 | `after_merge.done` | `unblocked` (ticket ids) |
 | `parked` | `step`, `reason`, `seen`, `logs` |
 | `rounds.acknowledged` | `by` |
+| `ticket.closed` | `note` (the resolution note; written by `yard ticket close`, in one transaction with the close) |
 
 `job`, `review` and finding ids are row ids in the store. `reason` is one of `job_failed`, `merge_conflict`, `ci_failed`, `pr_closed`, `round_limit`. `review.done` is written in one transaction with the review and its findings, `verify.done` with the findings it closes, and `after_merge.done` with closing the ticket and releasing its claim. The conductor skips any name it does not know, so another module may append its own events to a ticket.
 
