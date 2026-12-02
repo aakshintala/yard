@@ -4,7 +4,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Decision, DecisionKind, Held, NewTicket, Store, StoreError, parsed, text};
+use super::{Decision, DecisionKind, EventRow, Held, NewTicket, Store, StoreError, parsed, text};
 use crate::types::{CommitSha, FindingId, JobId, ReviewId, TicketId};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,16 +208,28 @@ impl Store {
     }
 
     /// [`Store::settle_findings`], recording `ruling` as a role's decision
-    /// in the same transaction, so the briefs' amendments carry it.
+    /// in the same transaction, so the briefs' amendments carry it. `held`
+    /// reads the ticket's record inside the transaction and names the
+    /// findings held for surveyor; when one of `findings` is not among them,
+    /// this fails with [`StoreError::NotHeld`] and writes nothing.
     pub fn settle_findings_with_ruling(
         &self,
         ticket: TicketId,
         findings: &[FindingId],
+        held: impl FnOnce(&[EventRow]) -> Result<Vec<FindingId>, String>,
         ruling: &str,
         name: &str,
         payload: &Value,
     ) -> Result<Decision, StoreError> {
         let tx = self.transaction()?;
+        let held =
+            held(&self.events(ticket)?).map_err(|reason| StoreError::Refused { ticket, reason })?;
+        if let Some(stray) = findings.iter().find(|id| !held.contains(id)) {
+            return Err(StoreError::NotHeld {
+                ticket,
+                finding: *stray,
+            });
+        }
         self.settle(ticket, findings, name, payload)?;
         let decision = self.insert_decision(ticket, DecisionKind::Role, ruling, None, None)?;
         tx.commit()?;

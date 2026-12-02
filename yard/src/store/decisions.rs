@@ -4,7 +4,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Store, StoreError, parsed, text};
+use super::{EventRow, Store, StoreError, parsed, text};
 use crate::types::TicketId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,14 +63,17 @@ impl Store {
 
     /// Record a role's decision on `ticket` and append `events` after it, in
     /// one transaction: `yard answer` records the answer with
-    /// `questions.answered` and `unparked`.
+    /// `questions.answered` and `unparked`. `check` reads the ticket's record
+    /// inside the transaction; when it refuses, nothing is written.
     pub fn record_answer(
         &self,
         ticket: TicketId,
         sentence: &str,
+        check: impl FnOnce(&[EventRow]) -> Result<(), String>,
         events: &[(String, Value)],
     ) -> Result<Decision, StoreError> {
         let tx = self.transaction()?;
+        check(&self.events(ticket)?).map_err(|reason| StoreError::Refused { ticket, reason })?;
         let decision = self.insert_decision(ticket, DecisionKind::Role, sentence, None, None)?;
         for (name, payload) in events {
             self.append_event(ticket, name, payload)?;

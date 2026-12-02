@@ -83,6 +83,13 @@ pub enum StoreError {
         ticket: TicketId,
         finding: crate::types::FindingId,
     },
+    #[error("finding {finding} is not held for surveyor on ticket {ticket}")]
+    NotHeld {
+        ticket: TicketId,
+        finding: crate::types::FindingId,
+    },
+    #[error("{reason}")]
+    Refused { ticket: TicketId, reason: String },
 }
 
 fn list(tickets: &[TicketId]) -> String {

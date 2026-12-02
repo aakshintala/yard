@@ -294,7 +294,9 @@ pub fn admit(
 /// running and note when it may run again: after the time GitHub asked for
 /// on a rate limit, after the configured wait on any other wait or an
 /// error, at once otherwise. The [`MAX_ERRORS`]th error in a row parks the
-/// ticket with `pass_failed` and the error's text.
+/// ticket with `pass_failed` and the error's text; the ticket counts as
+/// running until the park is written, and the error count clears only once
+/// it is.
 pub fn pass(
     lanes: &dyn Lanes,
     shared: &Shared,
@@ -322,7 +324,6 @@ pub fn pass(
     };
     let now = clock.now();
     let mut state = shared.lock();
-    state.running.remove(&id);
     match again {
         Some(after) => state.not_before.insert(id, now.plus(after)),
         None => state.not_before.remove(&id),
@@ -340,14 +341,26 @@ pub fn pass(
             None
         }
     };
-    if failed.is_some() {
-        state.errors.remove(&id);
-    }
+    // A ticket being parked still counts as running, so no pass starts
+    // before the park is in the record.
+    let Some(error) = failed else {
+        state.running.remove(&id);
+        return result;
+    };
     drop(state);
-    if let Some(error) = failed
-        && let Err(park) = park_failed(config, clock, id, &error)
-    {
-        eprintln!("yardd: parking {id} after {MAX_ERRORS} errors: {park}");
+    let parked = park_failed(config, clock, id, &error);
+    let mut state = shared.lock();
+    state.running.remove(&id);
+    match parked {
+        // The count clears only once the park is in: a park that failed is
+        // tried again on the next error.
+        Ok(()) => {
+            state.errors.remove(&id);
+        }
+        Err(park) => {
+            drop(state);
+            eprintln!("yardd: parking {id} after {MAX_ERRORS} errors: {park}");
+        }
     }
     result
 }
@@ -448,7 +461,112 @@ fn median(spends: &[Spend]) -> Option<Spend> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+    use std::sync::Mutex;
+
     use super::*;
+    use crate::ports::PortError;
+    use crate::store::testing::{new_ticket, ticket};
+
+    /// Every pass ends in an error before reaching the conductor.
+    struct Failing;
+
+    impl Lanes for Failing {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            Err(ConductorError::Port(PortError::Failed {
+                port: "git",
+                message: "cannot lock ref".to_string(),
+            }))
+        }
+
+        fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
+            Ok(true)
+        }
+    }
+
+    /// A clock that notes, each time it is read, whether the ticket counts
+    /// as running: the store reads it as it appends the park.
+    struct Watching {
+        shared: Arc<Shared>,
+        ticket: TicketId,
+        running: Mutex<Vec<bool>>,
+    }
+
+    impl Clock for Watching {
+        fn now(&self) -> Timestamp {
+            let running = self.shared.lock().running.contains(&self.ticket);
+            self.running.lock().unwrap().push(running);
+            Timestamp(1_000_000)
+        }
+    }
+
+    fn config(name: &str) -> Config {
+        let dir = std::env::temp_dir().join(format!("yard-disp-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Config::parse(&crate::config::testing::text("yard.db"), Path::new(&dir)).unwrap()
+    }
+
+    /// Run passes that error until the error count reaches [`MAX_ERRORS`].
+    fn fail_out(config: &Config, shared: &Shared, clock: &Arc<dyn Clock>, id: TicketId) {
+        for _ in 0..MAX_ERRORS {
+            shared.lock().running.insert(id);
+            assert!(pass(&Failing, shared, clock, config, id).is_err());
+        }
+    }
+
+    #[test]
+    fn a_ticket_counts_as_running_until_its_pass_failed_park_is_written() {
+        let config = config("running");
+        let shared = Arc::new(Shared::new(1));
+        let watching = Arc::new(Watching {
+            shared: shared.clone(),
+            ticket: TicketId(1),
+            running: Mutex::new(Vec::new()),
+        });
+        let clock: Arc<dyn Clock> = watching.clone();
+        let id = ticket(
+            &Store::open(&config.database, clock.clone()).unwrap(),
+            "a",
+            &[],
+        )
+        .id;
+        watching.running.lock().unwrap().clear();
+
+        fail_out(&config, &shared, &clock, id);
+
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        assert_eq!(store.events(id).unwrap().last().unwrap().name, "parked");
+        // The last read is the park's append.
+        assert_eq!(watching.running.lock().unwrap().last(), Some(&true));
+        assert!(!shared.lock().running.contains(&id));
+        assert!(!shared.lock().errors.contains_key(&id));
+    }
+
+    #[test]
+    fn a_park_that_fails_keeps_the_count_so_the_next_error_parks_again() {
+        let config = config("park-fails");
+        let shared = Shared::new(1);
+        let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+            1_000_000,
+        )));
+        // No such ticket in the store: the park cannot be written.
+        let missing = TicketId(1);
+        Store::open(&config.database, clock.clone()).unwrap();
+
+        fail_out(&config, &shared, &clock, missing);
+        assert_eq!(shared.lock().errors.get(&missing), Some(&MAX_ERRORS));
+        assert!(!shared.lock().running.contains(&missing));
+
+        // The ticket appears; the next error parks it.
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = store.new_ticket(&new_ticket("a", &[])).unwrap().id;
+        assert_eq!(id, missing);
+        shared.lock().running.insert(id);
+        assert!(pass(&Failing, &shared, &clock, &config, id).is_err());
+        assert_eq!(store.events(id).unwrap().last().unwrap().name, "parked");
+        assert!(!shared.lock().errors.contains_key(&id));
+    }
 
     fn spend(tokens: i64, wall_ms: i64) -> Spend {
         Spend { tokens, wall_ms }
