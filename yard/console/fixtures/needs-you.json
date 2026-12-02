@@ -1,69 +1,5 @@
 {
-  "topics": [
-    {
-      "id": 2,
-      "kind": "question",
-      "at": 1796215620000,
-      "last_at": 1796215620000,
-      "from": "switchyard",
-      "to": "owner",
-      "ticket": null,
-      "label": "Install yardd as a boot service on the box",
-      "keep_list": true,
-      "title": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
-      "state": "open",
-      "owes": "owner",
-      "replies": 0,
-      "last": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
-      "closed_at": null,
-      "closed_by": null
-    },
-    {
-      "id": 100,
-      "kind": "note",
-      "at": 1796206000000,
-      "last_at": 1796216000000,
-      "from": "owner",
-      "to": "flywheel",
-      "ticket": null,
-      "label": "note",
-      "keep_list": false,
-      "title": "Can t-55 go before t-56?",
-      "state": "open",
-      "owes": "owner",
-      "replies": 1,
-      "last": "Yes. t-55 takes the next free lane; t-56 still waits on t-38. Say if you want t-56 first instead.",
-      "closed_at": null,
-      "closed_by": null
-    },
-    {
-      "id": 1,
-      "kind": "question",
-      "at": 1796209320000,
-      "last_at": 1796218500000,
-      "from": "surveyor",
-      "to": "owner",
-      "ticket": "t-49",
-      "label": "fiber",
-      "keep_list": false,
-      "title": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
-      "state": "open",
-      "owes": "owner",
-      "replies": 2,
-      "last": "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code.",
-      "closed_at": null,
-      "closed_by": null
-    }
-  ],
   "alerts": [
-    {
-      "at": 1796217000000,
-      "kind": "note",
-      "state": "open",
-      "text": "switchyard has not replied to your note for 70 min.",
-      "ticket": null,
-      "topic": 103
-    },
     {
       "at": 1796219700000,
       "kind": "alert",
@@ -73,20 +9,84 @@
       "topic": null
     },
     {
-      "at": 1796207460000,
+      "at": 1796216000000,
       "kind": "alert",
-      "state": "clear",
-      "text": "Red main on yard held launches for 12 minutes. Clear now; flywheel closed the revert PR #47.",
-      "ticket": null,
+      "state": "open",
+      "text": "t-44 is starting review round 4; round 6 waits for a role to acknowledge.",
+      "ticket": "t-44",
       "topic": null
     },
     {
-      "at": 1796202720000,
-      "kind": "alert",
-      "state": "info",
-      "text": "t-44 reached review round 2 of 6. No action unless it reaches round 4.",
-      "ticket": "t-44",
-      "topic": null
+      "at": 1796202000000,
+      "kind": "note",
+      "state": "open",
+      "text": "switchyard has not replied to your note for 315 min.",
+      "ticket": null,
+      "topic": 103
+    },
+    {
+      "at": 1796200000000,
+      "kind": "note",
+      "state": "open",
+      "text": "flywheel has not replied to your note for 348 min.",
+      "ticket": "t-58",
+      "topic": 102
+    }
+  ],
+  "topics": [
+    {
+      "at": 1796190000000,
+      "closed_at": null,
+      "closed_by": null,
+      "from": "switchyard",
+      "id": 2,
+      "keep_list": true,
+      "kind": "question",
+      "label": "Install yardd as a boot service on the box",
+      "last": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
+      "last_at": 1796190000000,
+      "owes": "owner",
+      "replies": 0,
+      "state": "open",
+      "ticket": null,
+      "title": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
+      "to": "owner"
+    },
+    {
+      "at": 1796195000000,
+      "closed_at": null,
+      "closed_by": null,
+      "from": "owner",
+      "id": 100,
+      "keep_list": false,
+      "kind": "note",
+      "label": "note",
+      "last": "Yes. t-55 takes the next free lane; t-56 still waits on t-38. Say if you want t-56 first instead.",
+      "last_at": 1796210000000,
+      "owes": "owner",
+      "replies": 1,
+      "state": "open",
+      "ticket": null,
+      "title": "Can t-55 go before t-56? It is the smaller change.",
+      "to": "flywheel"
+    },
+    {
+      "at": 1796188000000,
+      "closed_at": null,
+      "closed_by": null,
+      "from": "surveyor",
+      "id": 1,
+      "keep_list": false,
+      "kind": "question",
+      "label": "fiber",
+      "last": "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code.",
+      "last_at": 1796218500000,
+      "owes": "owner",
+      "replies": 2,
+      "state": "open",
+      "ticket": "t-49",
+      "title": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
+      "to": "owner"
     }
   ]
 }
