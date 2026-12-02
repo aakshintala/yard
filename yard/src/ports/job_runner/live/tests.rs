@@ -1944,7 +1944,7 @@ fn a_late_supervisor_for_a_base_run_stopped_after_its_checkout_is_made_runs_noth
     runner.stop(key).unwrap();
     let shell = ["-c".to_string(), "true".to_string()];
     let late = runner.check_command(&base, &dir, &checkout, &shell);
-    runner.launch(&dir, late).unwrap();
+    runner.spawn_supervisor(&dir, late).unwrap();
 
     assert_eq!(fs::read_to_string(dir.join("lock")).unwrap(), STOPPED);
     assert!(!dir.join("stdout").exists());

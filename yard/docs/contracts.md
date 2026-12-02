@@ -19,8 +19,9 @@ What the stage 1 modules promise each other. `spec.md` says why; this page says 
 | `src/conductor/position.rs`, `rounds.rs` | `position` (pure), `Facts`, `Rounds` | Where a ticket is; the round brakes |
 | `src/conductor/drive.rs` | `Conductor::run`: what each step does | Step behaviour: reruns, model choice, after-merge work |
 | `src/ports/<port>/mod.rs` | The trait and its value types | A change to the port's contract. Update the fake and the adapter in the same PR |
-| `src/ports/<port>/live.rs`, `fake.rs` | The real adapter; the fake | The ticket that builds that adapter |
+| `src/ports/<port>/live.rs`, `fake.rs`, `remote.rs` | The real adapter; the fake; the adapter over a worker's connection | The ticket that builds that adapter |
 | `src/cli.rs`, `src/main.rs` | The `yard` command; one JSON value per command | A new subcommand |
+| `src/worker/` | `yard worker` and its messages with `yardd` (`protocol.rs`) | The worker protocol; `docs/design/worker.md` |
 | `src/service/`, `src/dispatcher.rs`, `src/bin/yardd.rs` | `yardd`: the socket server, the dispatcher, the build cap and merge hold around a pass, backups | Scheduling, caps, brakes, the CLI's socket |
 | `tests/end_to_end.rs` | One ticket through the conductor on fakes | A case for new conductor behaviour |
 

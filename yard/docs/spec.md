@@ -52,7 +52,7 @@ Do not use "hub", "session", "keeper" or "delegate" for yard's own parts: they a
 - It takes its repos from configuration and assumes nothing about Fiber.
 - Store rule: tables hold only what GitHub does not have: tickets, plans, decisions, reviews, runs, jobs, events, slots, dependency edges, claims, messages, role state. A PR's head, checks and merge state are read from GitHub; any cache of them sits in a separate table that can be dropped at any time.
 - Backups: a scheduled copy to the box's second disk made with `VACUUM INTO` or the backup API (a plain file copy of a WAL database can be torn), and a nightly dump pushed one way to a private GitHub repo.
-- A conductor on the Mac buffers its events locally and replays them when `yardd` is unreachable, so a network break does not stall a Mac lane.
+- Every conductor pass runs in `yardd`; a lane host runs only a worker (`yard worker`, see `docs/design/worker.md`), which writes no events. A network break does not stop a Mac lane's running jobs: they keep running in the worker's supervisors and their passes resume when the worker reconnects.
 - `yardd` and the conductor report their versions; a version skew between the box and a Mac lane host is an alert.
 - Why SQLite and not Postgres, Dolt or beads: one writer, small data, no extra server, in-memory tests. Dolt and beads need `dolt sql-server` for concurrent writers, have no Rust embedding and change their on-disk format often. Taken from beads: dependency edges, a ready list, and a claim with a lease. Revisit Postgres only if several processes or hosts must write directly.
 
@@ -98,7 +98,7 @@ Rules:
 - The conductor picks each job's model from the model ladder and quota headroom at launch, and goes up a rung on failure.
 - No state file. The conductor appends events to the store and works out a ticket's position from the PR and the event log on every run. It reads GitHub only at step boundaries.
 - Every PR read compares the PR's head to the commit the conductor pushed. A different head or an empty check list means "wait", not a state. (GitHub can return the old head just after a push.)
-- Checks and builds run as children of `yardd`, outside any agent's process tree, in a clean environment with a per-lane temp directory on the lanes disk. (Fiber refuses some operations by process ancestry: fiber#4954.)
+- Checks and builds run as children of the host's worker (`yard worker`), or of `yardd` on a host with no worker, outside any agent's process tree, in a clean environment with a per-lane temp directory on the lanes disk. (Fiber refuses some operations by process ancestry: fiber#4954.)
 - Builds and checks take a slot from a per-host cap that is separate from the lane cap; a job queues when the cap is full. (The 2026-11-26 box overload was cargo, not sessions.)
 - Branch updates merge main into the branch and never rebase. A merge conflict gets one mechanical try (merge, rebuild, recheck) before a park.
 - A failed check is rerun once. If it then passes, the test is recorded; a second sighting files a flake ticket.

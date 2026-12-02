@@ -1,0 +1,283 @@
+//! The job runner for a host whose jobs run in its worker (`yard worker`):
+//! each call goes over the worker's connection. Policy stays here: the
+//! in-process [`LiveJobRunner`] picks the model and fills the brief
+//! ([`LiveJobRunner::prepare`]); the worker launches the resulting order.
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use super::live::LiveJobRunner;
+use super::{JobHandle, JobKind, JobModel, JobResult, JobRunner, JobSpec, JobState};
+use crate::ports::PortError;
+use crate::types::Tier;
+use crate::worker::key_kind;
+use crate::worker::protocol::{Ended, Message};
+
+const PORT: &str = "job_runner";
+
+fn failed(message: String) -> PortError {
+    PortError::Failed {
+        port: PORT,
+        message,
+    }
+}
+
+/// One worker's connection, as `yardd` holds it.
+pub struct Connection {
+    pub host: String,
+    writer: Mutex<TcpStream>,
+    next: AtomicU64,
+    alive: AtomicBool,
+    /// Calls waiting on their reply, by id.
+    pending: Mutex<HashMap<u64, Sender<Message>>>,
+    /// Jobs the worker said ended, by key.
+    finished: Mutex<HashMap<String, Ended>>,
+    changed: Condvar,
+}
+
+impl Connection {
+    pub fn new(host: &str, writer: TcpStream) -> Connection {
+        Connection {
+            host: host.to_string(),
+            writer: Mutex::new(writer),
+            next: AtomicU64::new(1),
+            alive: AtomicBool::new(true),
+            pending: Mutex::new(HashMap::new()),
+            finished: Mutex::new(HashMap::new()),
+            changed: Condvar::new(),
+        }
+    }
+
+    pub fn alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
+
+    fn lock_finished(&self) -> MutexGuard<'_, HashMap<String, Ended>> {
+        self.finished.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lock_pending(&self) -> MutexGuard<'_, HashMap<u64, Sender<Message>>> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Send a line that needs no reply.
+    pub fn send(&self, message: &Message) -> Result<(), PortError> {
+        let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        writer
+            .write_all(message.line().as_bytes())
+            .map_err(|e| failed(format!("worker {}: {e}", self.host)))
+    }
+
+    /// Send the call `make` builds with a fresh id and wait for its reply.
+    pub fn call(&self, make: impl FnOnce(u64) -> Message) -> Result<Message, PortError> {
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        let (sent, received) = mpsc::channel();
+        self.lock_pending().insert(id, sent);
+        if !self.alive() {
+            self.lock_pending().remove(&id);
+            return Err(self.gone());
+        }
+        if let Err(error) = self.send(&make(id)) {
+            self.lock_pending().remove(&id);
+            return Err(error);
+        }
+        match received.recv() {
+            Ok(Message::Error { error, .. }) => Err(error.into_port(PORT)),
+            Ok(reply) => Ok(reply),
+            Err(_) => Err(self.gone()),
+        }
+    }
+
+    fn gone(&self) -> PortError {
+        failed(format!("the worker for {} is not connected", self.host))
+    }
+
+    /// Take in a line the worker sent.
+    pub fn receive(&self, message: Message) {
+        let id = match &message {
+            Message::Started { id, .. } | Message::Reply { id, .. } | Message::Error { id, .. } => {
+                *id
+            }
+            Message::Finished { key, ended } => {
+                self.lock_finished().insert(key.clone(), ended.clone());
+                self.changed.notify_all();
+                return;
+            }
+            _ => return,
+        };
+        if let Some(sent) = self.lock_pending().remove(&id) {
+            let _ = sent.send(message);
+        }
+    }
+
+    /// The connection dropped: every call in flight fails.
+    pub fn close(&self) {
+        self.alive.store(false, Ordering::SeqCst);
+        self.lock_pending().clear();
+        self.changed.notify_all();
+        let writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = writer.shutdown(std::net::Shutdown::Both);
+    }
+
+    /// Wait up to `timeout` for a `finished` about `key`.
+    fn wait_finished(&self, key: &str, timeout: Duration) -> Option<Ended> {
+        let until = Instant::now() + timeout;
+        let mut finished = self.lock_finished();
+        loop {
+            if let Some(ended) = finished.get(key) {
+                return Some(ended.clone());
+            }
+            let now = Instant::now();
+            if now >= until || !self.alive() {
+                return None;
+            }
+            finished = self
+                .changed
+                .wait_timeout(finished, until - now)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    fn ended(&self, key: &str) -> Result<Ended, PortError> {
+        if let Some(ended) = self.lock_finished().get(key) {
+            return Ok(ended.clone());
+        }
+        let key = key.to_string();
+        match self.call(|id| Message::Result { id, key })? {
+            Message::Reply { ok, .. } => {
+                serde_json::from_value(ok).map_err(|e| failed(format!("a result: {e}")))
+            }
+            other => Err(failed(format!("unexpected reply to result: {other:?}"))),
+        }
+    }
+}
+
+/// The live connections, by host.
+#[derive(Default)]
+pub struct Workers {
+    by_host: Mutex<HashMap<String, Arc<Connection>>>,
+}
+
+impl Workers {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Arc<Connection>>> {
+        self.by_host.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn get(&self, host: &str) -> Option<Arc<Connection>> {
+        self.lock().get(host).filter(|c| c.alive()).cloned()
+    }
+
+    /// Hold `connection` as its host's; `false` when another live one is.
+    pub fn insert(&self, connection: Arc<Connection>) -> bool {
+        let mut by_host = self.lock();
+        if by_host.get(&connection.host).is_some_and(|c| c.alive()) {
+            return false;
+        }
+        by_host.insert(connection.host.clone(), connection);
+        true
+    }
+
+    /// Drop `connection`, if it is still its host's.
+    pub fn remove(&self, connection: &Arc<Connection>) {
+        connection.close();
+        let mut by_host = self.lock();
+        if by_host
+            .get(&connection.host)
+            .is_some_and(|held| Arc::ptr_eq(held, connection))
+        {
+            by_host.remove(&connection.host);
+        }
+    }
+}
+
+/// [`JobRunner`] over a host's worker connection.
+pub struct RemoteJobRunner {
+    pub workers: Arc<Workers>,
+    pub host: String,
+    /// Picks models and fills briefs; never launches.
+    pub policy: LiveJobRunner,
+}
+
+impl RemoteJobRunner {
+    fn connection(&self) -> Result<Arc<Connection>, PortError> {
+        self.workers
+            .get(&self.host)
+            .ok_or_else(|| failed(format!("the worker for {} is not connected", self.host)))
+    }
+}
+
+impl JobRunner for RemoteJobRunner {
+    fn model(&self, kind: JobKind, tier: Tier) -> Option<JobModel> {
+        JobRunner::model(&self.policy, kind, tier)
+    }
+
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        let connection = self.connection()?;
+        if let Some(handle) = self.find(key)? {
+            return Ok(handle);
+        }
+        let order = self.policy.prepare(spec)?;
+        let key = key.to_string();
+        match connection.call(|id| Message::Launch { id, key, order })? {
+            Message::Started { handle, .. } => Ok(JobHandle(handle)),
+            other => Err(failed(format!("unexpected reply to launch: {other:?}"))),
+        }
+    }
+
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        let key = key.to_string();
+        match self.connection()?.call(|id| Message::Find { id, key })? {
+            Message::Reply { ok, .. } => Ok(ok.as_str().map(|h| JobHandle(h.to_string()))),
+            other => Err(failed(format!("unexpected reply to find: {other:?}"))),
+        }
+    }
+
+    /// The kind goes with the call, read from the store's key, so a key with
+    /// no job dir yet can be tombstoned (and a check's base key with it).
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        let kind = key_kind(key).ok_or_else(|| failed(format!("key {key} names no job kind")))?;
+        let key = key.to_string();
+        match self
+            .connection()?
+            .call(|id| Message::Cancel { id, key, kind })?
+        {
+            Message::Reply { .. } => Ok(()),
+            other => Err(failed(format!("unexpected reply to cancel: {other:?}"))),
+        }
+    }
+
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        loop {
+            if let Some(state) = self.wait_for(job, Duration::from_secs(3600))? {
+                return Ok(state);
+            }
+        }
+    }
+
+    /// `finished` ends the wait; a job that ended before this connection was
+    /// made is asked for with `result`. While no worker is connected this
+    /// waits out `timeout` and returns `None`.
+    fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
+        let Some(connection) = self.workers.get(&self.host) else {
+            std::thread::sleep(timeout.min(Duration::from_secs(1)));
+            return Ok(None);
+        };
+        if let Ok(ended) = connection.ended(&job.0) {
+            return Ok(Some(ended.state));
+        }
+        Ok(connection
+            .wait_finished(&job.0, timeout)
+            .map(|ended| ended.state))
+    }
+
+    /// The log is the worker's path to the job's log file.
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        Ok(self.connection()?.ended(&job.0)?.result)
+    }
+}
