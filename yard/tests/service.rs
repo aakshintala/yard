@@ -1234,3 +1234,70 @@ fn under_off_a_bad_token_on_an_existing_command_runs_as_before() {
     ));
     assert_eq!(error, "unauthorized");
 }
+
+#[test]
+fn a_role_token_needs_a_bound_uid() {
+    let world = World::new("token-role-unbound");
+    let error = refusal(ask_as(
+        &world,
+        &["token", "issue", "--identity", "surveyor"],
+        own(),
+        None,
+    ));
+    assert!(error.contains("--bind-uid"), "{error}");
+    assert!(world.store.live_tokens().unwrap().is_empty());
+    issued(ask_as(
+        &world,
+        &["token", "issue", "--identity", "worker:mac"],
+        own(),
+        None,
+    ));
+}
+
+#[test]
+fn listing_and_revoking_tokens_leave_audit_rows_and_skip_expired_ones() {
+    let world = World::new("token-list-audit");
+    issued(ask_as(
+        &world,
+        &[
+            "token",
+            "issue",
+            "--identity",
+            "worker:mac",
+            "--expires-days",
+            "0",
+        ],
+        own(),
+        None,
+    ));
+    ask_as(&world, &["token", "list"], own(), None);
+    let revoked = ask_as(&world, &["token", "revoke", "--all"], own(), None);
+    let Response::Ok(revoked) = revoked else {
+        panic!()
+    };
+    assert_eq!(revoked.text, "revoked 0");
+    let actions: Vec<String> = world
+        .store
+        .audit_rows()
+        .unwrap()
+        .into_iter()
+        .map(|(_, action, _)| action)
+        .collect();
+    assert_eq!(actions, ["token.issue", "token.list"]);
+}
+
+#[test]
+fn a_busy_database_does_not_stop_an_existing_command_with_a_valid_token() {
+    let world = World::new("token-busy");
+    let token = issued(ask_as(
+        &world,
+        &["token", "issue", "--identity", "worker:mac"],
+        own(),
+        None,
+    ));
+    let lock = rusqlite::Connection::open(&world.config().database).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let response = ask_as(&world, &["pause"], own() + 1, Some(&token));
+    lock.execute_batch("ROLLBACK").unwrap();
+    assert!(matches!(response, Response::Ok(_)), "{response:?}");
+}

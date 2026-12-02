@@ -51,6 +51,11 @@ pub fn token_command(
                     )));
                 }
             };
+            if kind == Kind::Role && bind_uid.is_none() {
+                return Err(CliError::Usage(format!(
+                    "{name} is a role token: give --bind-uid <uid>"
+                )));
+            }
             let days = expires_days.unwrap_or(default_days(kind, identity));
             let scope = match name.as_str() {
                 "worker:review" => json!({"review": true}),
@@ -66,7 +71,7 @@ pub fn token_command(
             })
         }
         TokenCommand::List => {
-            let tokens = store.live_tokens()?;
+            let tokens = store.list_tokens(&actor)?;
             let text = tokens.iter().map(line).collect::<Vec<_>>().join("\n");
             Ok(Output {
                 value: serde_json::to_value(tokens)?,

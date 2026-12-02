@@ -119,8 +119,25 @@ impl Server {
         let caller = match &request.token {
             None => actor::resolve_without_token(peer, actor::own_uid()),
             Some(token) => {
-                let store = Store::open(&self.config.database, self.clock.clone())?;
-                actor::resolve(&store, Some(token), peer, actor::own_uid())?
+                let looked_up = Store::open(&self.config.database, self.clock.clone())
+                    .map_err(CliError::from)
+                    .and_then(|store| {
+                        Ok(actor::resolve(&store, Some(token), peer, actor::own_uid())?)
+                    });
+                match looked_up {
+                    Ok(caller) => caller,
+                    // Opening the store takes the write lock. Under `off` and
+                    // `warn` a busy store must not stop a command that does
+                    // not need it, so run it as it would run with no token.
+                    Err(error)
+                        if !matches!(request.command, Command::Token { .. })
+                            && self.config.identity.enforce != Enforce::On =>
+                    {
+                        eprintln!("yardd: the token was not checked: {error}");
+                        actor::resolve_without_token(peer, actor::own_uid())
+                    }
+                    Err(error) => return Err(error),
+                }
             }
         };
         let name = caller.actor.name();

@@ -155,7 +155,21 @@ impl Store {
 
     /// Every live token, oldest first.
     pub fn live_tokens(&self) -> Result<Vec<Token>, StoreError> {
-        let mut statement = self.conn.prepare(&format!(
+        self.live_tokens_in(&self.conn)
+    }
+
+    /// [`Store::live_tokens`], with a `token.list` audit row in the same
+    /// transaction.
+    pub fn list_tokens(&self, actor: &str) -> Result<Vec<Token>, StoreError> {
+        let tx = self.transaction()?;
+        let tokens = self.live_tokens_in(&tx)?;
+        audit(&tx, actor, "token.list", "all tokens", self.now())?;
+        tx.commit()?;
+        Ok(tokens)
+    }
+
+    fn live_tokens_in(&self, conn: &Connection) -> Result<Vec<Token>, StoreError> {
+        let mut statement = conn.prepare(&format!(
             "SELECT {COLUMNS} FROM tokens
              WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?1)
              ORDER BY id"
@@ -178,7 +192,7 @@ impl Store {
         };
         let mut statement = tx.prepare(&format!(
             "UPDATE tokens SET revoked_at = ?1, revoked_by = ?2
-             WHERE revoked_at IS NULL {filter}
+             WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?1) {filter}
              RETURNING {COLUMNS}"
         ))?;
         let revoked: Vec<Token> = statement
@@ -279,6 +293,44 @@ mod tests {
             ]
         );
         assert!(store.conn.execute("DELETE FROM audit", []).is_err());
+    }
+
+    #[test]
+    fn revoke_ends_live_tokens_only_not_expired_ones() {
+        let (store, clock) = store();
+        let mut short = new("surveyor", "h1");
+        short.expires_at = Some(store.now().plus(std::time::Duration::from_secs(1)));
+        let expired = store.issue_token(&short, "admin").unwrap();
+        let live = store.issue_token(&new("surveyor", "h2"), "admin").unwrap();
+        clock.advance(std::time::Duration::from_secs(1));
+
+        assert!(
+            store
+                .revoke_tokens(&Revoke::Id(expired.id), "admin")
+                .unwrap()
+                .is_empty()
+        );
+        let revoked = store
+            .revoke_tokens(&Revoke::Identity("surveyor"), "admin")
+            .unwrap();
+        assert_eq!(revoked.len(), 1);
+        assert_eq!(revoked[0].id, live.id);
+        assert!(
+            store
+                .revoke_tokens(&Revoke::All, "admin")
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn listing_tokens_writes_an_audit_row() {
+        let (store, _) = store();
+        store.issue_token(&new("surveyor", "h1"), "admin").unwrap();
+        assert_eq!(store.list_tokens("admin").unwrap().len(), 1);
+        let rows = store.audit_rows().unwrap();
+        assert_eq!(rows.last().unwrap().1, "token.list");
+        assert_eq!(rows.last().unwrap().0, "admin");
     }
 
     #[test]
