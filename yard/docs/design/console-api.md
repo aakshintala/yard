@@ -1,51 +1,93 @@
 # Console API
 
-Status: proposal, 2026-12-02. Nothing here is served yet. The front end in `yard/console/` reads this API, and runs today against `yard/console/fixtures/` (open `index.html?fixtures=1` from any static file server). Spec 4.7 and 4.8 say what the console is; this page says what it reads and writes, and where yardd finds each field.
+Status: slices 1 and 2 below are served; the rest is a proposal, 2026-12-02. The front end in `yard/console/` reads this API, and runs today against `yard/console/fixtures/` (open `index.html?fixtures=1` from any static file server). Spec 4.7 and 4.8 say what the console is; this page says what it reads and writes, and where yardd finds each field.
 
 ## Rules
 
 - `yardd` serves the console's static files and this API on the tailnet, under one origin: `/` for the files, `/api/` for the endpoints.
 - Every response is one JSON object. Every field in the tables below is always present; an empty value is `null` or `[]`, never a missing key. `yard/console/check.sh` holds the fixtures to this.
 - Times are Unix milliseconds, as in the store (`Timestamp`). The app shows them as `HH:MM` in the phone's time zone.
-- A ticket id is the string `t-<tickets.id>`. A question id is the post id of the question (an integer); the app shows it as `Q-<id>`. A decision id is `D-<ticket number>-<n>` from the `decisions` table.
+- A ticket id is the string `t-<tickets.id>`. A topic id is the post id of its root, a question or a note (an integer); the app shows a question's as `Q-<id>` and a note's as `N-<id>`. A decision id is `D-<ticket number>-<n>` from the `decisions` table.
 - `repo` in a response is the name part of `tickets.repo` (`owner/name` → `name`).
 - "Today" means since 00:00 on `yardd`'s clock.
 - Lists come newest first, except where a table says otherwise.
-- Refresh: the app polls every 10 seconds. It fetches the endpoint behind what is on screen (the current tab, or the open ticket or role) and `needs-you` for the tab badge. It stops while the page is hidden or a confirm sheet is open, and fetches at once when the page shows again or the owner changes tab. It redraws only when a response changed, and never over text the owner is typing. Rejected: server-sent events or a websocket. They need a second code path in `yardd` for a page one person reads; polling a handful of small reads is cheap.
+- Refresh: the app polls every 10 seconds, and every 5 seconds while a topic is open on screen, so a role's reply shows without a reload. It fetches the endpoints behind what is on screen (the current tab, or the open ticket, role, topic or archive) and `needs-you` for the tab badge. It stops while the page is hidden or a confirm sheet is open, and fetches at once when the page shows again or the owner changes tab. It redraws only when a response changed, and never over text the owner is typing: in a topic it redraws the posts and leaves the reply box alone. Rejected: server-sent events or a websocket. They need a second code path in `yardd` for a page one person reads; polling a handful of small reads is cheap.
+- Text entry: every place the owner writes is a plain `<textarea>`, with no key handlers, autocorrect overrides or custom input of any kind, so the system's dictation and dictation tools that paste text work in it. A half-written reply is kept in `localStorage` under `yard.draft.<topic id>` (a new note under `yard.draft.note.<role>`) on every `input` event, restored when the topic opens again, and cleared when yardd accepts the write. Rejected: a chat stream. A topic view is a list of posts and one reply box.
 - Source words used below: "tickets", "events", "claims", "jobs", "runs", "slots", "reviews", "decisions" are the store tables of those names. "posts" is the board's table from issue #50 (`id`, `at`, `sender`, `addressee`, `kind`, `ticket`, `reply_to`, `body`). "memory" is state `yardd` holds only in memory (see contracts.md, Service). "not stored yet" means nothing holds it today; the ticket that adds it is in Tickets below.
 
 ## Read endpoints
 
 ### GET /api/needs-you
 
-Open questions to the owner and alerts. Fixture: `fixtures/needs-you.json`.
+Open topics in which the owner owes the next post, then alerts. Fixture: `fixtures/needs-you.json`.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
-| `questions[].id` | integer | Question id | posts.id, kind `question`, addressee `owner`, with no `answer` post replying to it |
-| `questions[].at` | ms | When it was asked | posts.at |
-| `questions[].from` | string | The asking role | posts.sender |
-| `questions[].ticket` | string or null | The ticket it is about | posts.ticket |
-| `questions[].topic` | string | Short label: the repo when there is a ticket, else a few words | question body (format not stored yet, see below) |
-| `questions[].keep_list` | bool | It asks approval for a keep-list matter | question body |
-| `questions[].title` | string | The question in one sentence | question body |
-| `questions[].context` | string[] | Facts the owner needs | question body |
-| `questions[].options[].key` | string | `A`, `B`, … | question body |
-| `questions[].options[].label` | string | The option in a few words | question body |
-| `questions[].options[].recommended` | bool | The asking role recommends it | question body |
-| `questions[].options[].for` | string[] | Arguments for | question body |
-| `questions[].options[].against` | string[] | Arguments against | question body |
-| `questions[].recommendation` | string | The recommendation and why | question body |
-| `alerts[].at` | ms | When it was raised | posts.at, or the note's posts.at |
-| `alerts[].kind` | `alert` or `note` | An alert post, or the owner's note a role has not read for over an hour | posts.kind; `note`: posts plus read state (not stored yet) |
+| `topics[].id` | integer | The topic's id: its root post's id | posts.id |
+| `topics[].kind` | `question` or `note` | The root's kind | posts.kind |
+| `topics[].at` | ms | When the root was written | posts.at |
+| `topics[].last_at` | ms | When the newest post in the topic was written | posts.at |
+| `topics[].from` | string | The root's sender | posts.sender |
+| `topics[].to` | string | The root's addressee | posts.addressee |
+| `topics[].ticket` | string or null | The ticket it is about | posts.ticket of the root |
+| `topics[].label` | string | Short label: the repo when there is a ticket, else a few words | question body `topic`; for a note, the ticket's repo or `note` |
+| `topics[].keep_list` | bool | It asks approval for a keep-list matter | question body; `false` for a note |
+| `topics[].title` | string | The question in one sentence, or the note's first line | question body `title`; note body |
+| `topics[].state` | `open` or `closed` | Whether more may be written | an `answer` or `closed` post in the topic closes it |
+| `topics[].owes` | string or null | Who writes next while open; `null` once closed | contracts.md, Board |
+| `topics[].replies` | integer | Posts after the root | posts with topic = id |
+| `topics[].last` | string | First line of the newest post | posts.body |
+| `topics[].closed_at` | ms or null | When it was closed | the `answer` or `closed` post |
+| `topics[].closed_by` | string or null | Who closed it | that post's sender |
+| `alerts[].at` | ms | When it was raised | posts.at, or the note's last post |
+| `alerts[].kind` | `alert` or `note` | An alert post, or the owner's note a role has owed a reply to for over an hour | posts.kind; `note`: the topic's owes and last post |
 | `alerts[].state` | `open`, `info`, `clear` | Whether it still needs attention | not stored yet: an alert post has no state. Until it is, every alert post of today is `open` |
 | `alerts[].text` | string | One line | posts.body; for `note`, written by yardd |
 | `alerts[].ticket` | string or null | Ticket the alert names; the row opens it | posts.ticket |
-| `alerts[].role` | string or null | For `note`: the role it was sent to; the row opens it | posts.addressee |
+| `alerts[].topic` | integer or null | For `note`: the note's topic; the row opens it | posts.id of the note |
 
-Questions come oldest first. Alerts are alert posts addressed to `owner` or `all` from today, plus yardd's own: round 4 or later on a ticket (from the events, as `position` counts rounds) and notes unread after an hour.
+`topics` holds every open topic whose `owes` is `owner`: a question to the owner, or the owner's note a role has replied to. Its rows are topic summaries, the shape `GET /api/topics` lists. Topics come oldest first by `last_at`, so the one that has waited longest on the owner is on top. A topic stays here until the owner replies, answers or closes it, however long the asker has been doing other things. Alerts are alert posts addressed to `owner` or `all` from today, plus yardd's own: round 4 or later on a ticket (from the events, as `position` counts rounds) and notes a role has owed a reply to for over an hour.
 
-The question body. Issue #50 stores a post body as text. The console needs the parts above, so a question's body is a JSON object with the fields `topic`, `keep_list`, `title`, `context`, `options` and `recommendation`, checked by `yard post --kind question` (ticket "Question bodies" below). Rejected: parsing headings out of free text, which breaks on the first role that writes them differently.
+The question body. Issue #50 stores a post body as text. The console needs the parts of a question's root, so a question's body is a JSON object with the fields `topic`, `keep_list`, `title`, `context`, `options` and `recommendation` (see `GET /api/topics/{id}`, `question`), checked by `yard post --kind question` (slice 3 below). Replies, answers, closes and notes are plain text. Rejected: parsing headings out of free text, which breaks on the first role that writes them differently.
+
+### GET /api/topics/{id}
+
+One topic: its root, every post after it, and who owes the next. Fixture: `fixtures/topics/*.json`. `{id}` may be any post in the topic, as with `yard read --topic`; the reply names the root. A post in no topic, or a topic the owner takes no part in: 404.
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `id`, `kind`, `at`, `last_at`, `from`, `to`, `ticket`, `label`, `keep_list`, `title`, `state`, `owes`, `closed_at`, `closed_by` | | As in a topic summary | As in a topic summary |
+| `live_session` | bool | A role's live session is attached to the topic | nothing attaches one yet: always `false` |
+| `question` | object or null | The structured body of a question's root; `null` for a note | the root's body |
+| `question.context` | string[] | Facts the owner needs | question body |
+| `question.options[].key` | string | `A`, `B`, … | question body |
+| `question.options[].label` | string | The option in a few words | question body |
+| `question.options[].recommended` | bool | The asking role recommends it | question body |
+| `question.options[].for` | string[] | Arguments for | question body |
+| `question.options[].against` | string[] | Arguments against | question body |
+| `question.recommendation` | string | The recommendation and why | question body |
+| `posts[].id` | integer | Post id | posts.id |
+| `posts[].at` | ms | When | posts.at |
+| `posts[].sender` | string | Who wrote it | posts.sender |
+| `posts[].kind` | `question`, `note`, `reply`, `answer`, `closed` | Kind | posts.kind |
+| `posts[].text` | string | The post. For a question's root, its title; for a `closed` post, the closing text, which may be empty | posts.body |
+
+`posts` is the root and then every post in the topic, oldest first. The question body's `topic`, `keep_list` and `title` are the summary's `label`, `keep_list` and `title`.
+
+### GET /api/topics
+
+Lists of topic summaries for the Roles and Tickets tabs and the archive. Fixture: `fixtures/topics.json` (every topic; in fixtures mode the app applies the query itself).
+
+Query: `state=open|closed` (default `open`), `role=<name>` (topics between the owner and that role), `ticket=t-<n>` (topics about that ticket), `before=<id>` (closed only: the next page). Filters combine. An unknown role or ticket gives an empty list, not 404.
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `topics[].id`, `topics[].kind`, `topics[].at`, `topics[].last_at`, `topics[].from`, `topics[].to`, `topics[].ticket`, `topics[].label`, `topics[].keep_list`, `topics[].title`, `topics[].state`, `topics[].owes`, `topics[].replies`, `topics[].last`, `topics[].closed_at`, `topics[].closed_by` | | A topic summary, as in needs-you | As in needs-you |
+| `next_before` | integer or null | Pass as `before` for the next page of closed topics; `null` on the last page and for open lists | the id of the post that closed the page's last topic |
+
+Open topics come oldest first by `last_at`, unpaged: the owner has few open at a time. Closed topics are the archive: newest first by the post that closed them, 20 to a page; `before=<id>` returns those closed by a post with a smaller id.
+
+The console shows only topics the owner takes part in: the owner wrote the root, is its addressee, or wrote in a topic for `all`. Topics between roles stay off it; the roles' own posts reach the console through activity.
 
 ### GET /api/tickets
 
@@ -85,12 +127,14 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `park.reason` | string | Why | `parked`.reason, in words |
 | `park.seen` | string | What the conductor saw | `parked`.seen |
 | `park.who` | string or null | Who has it: the owner, a role, or a lane agent | not stored yet: no record names the lane agent |
-| `question` | integer or null | Open question about this ticket, if any | posts (as in needs-you) |
+| `question` | integer or null | The open question topic about this ticket, if any | posts (as in needs-you) |
 | `decisions[].id` | string | `D-<n>-<k>` | decisions.ticket_id, decisions.n |
 | `decisions[].text` | string | The decision in one sentence | decisions.text |
 | `decisions[].kind` | `owner`, `team`, `role` | Kind | decisions.kind |
 | `decisions[].decided_by` | string or null | Role that decided | not stored yet: decisions has no decider column |
 | `decisions[].ratified_by` | string or null | Role that ratified | decisions.ratified_by |
+
+The ticket's page also lists its topics with the owner, open first, from `GET /api/topics?state=open&ticket=<id>` and then `GET /api/topics?state=closed&ticket=<id>`.
 
 ### GET /api/roles
 
@@ -110,9 +154,6 @@ A role's status sheet. Fixture: `fixtures/roles/*.json`. Unknown role: 404.
 |---|---|---|---|
 | `name`, `doing`, `since` | | As in the list | As in the list |
 | `waiting` | string[] | What it waits on, as the role wrote it | not stored yet |
-| `questions[].id` | integer | Its open questions to the owner | posts, as in needs-you |
-| `questions[].at` | ms | When asked | posts.at |
-| `questions[].title` | string | The question | question body |
 | `posts[].id` | integer | Post id | posts.id |
 | `posts[].at` | ms | When posted | posts.at |
 | `posts[].sender` | string | The role | posts.sender |
@@ -123,18 +164,8 @@ A role's status sheet. Fixture: `fixtures/roles/*.json`. Unknown role: 404.
 | `posts[].decision.id` | string or null | Decision id | decisions, when the post names a ticket decision; a decision with no ticket has no id in the store (not stored yet) |
 | `posts[].decision.ratified_by` | string or null | Ratifying role | decisions.ratified_by |
 | `posts[].decision.ratified_at` | ms or null | When ratified | not stored yet: decisions has no ratification time |
-| `notes[].id` | integer | The owner's note to this role | posts.id, sender `owner`, kind `note` |
-| `notes[].at` | ms | When sent | posts.at |
-| `notes[].text` | string | The note | posts.body |
-| `notes[].state` | `delivered`, `read`, `done` | Spec 4.8 | `done`: a post by the role with reply_to this note. `read`: not stored yet (needs a read mark when the role's `yard read` or `yard wait` returns the note). Otherwise `delivered` |
-| `notes[].read_at` | ms or null | When read | not stored yet |
-| `notes[].led_to` | object or null | The post the note led to | the replying post |
-| `notes[].led_to.id` | integer | Its id | posts.id |
-| `notes[].led_to.at` | ms | When | posts.at |
-| `notes[].led_to.kind` | string | Its kind | posts.kind |
-| `notes[].led_to.text` | string | Its first line | posts.body |
 
-Posts are today's posts sent by the role, of kinds `decision`, `alert` and `report`. Notes are every note to the role from today, plus older ones not yet done.
+Posts are today's posts sent by the role, of kinds `decision`, `alert` and `report`. The sheet's open topics with the owner come from `GET /api/topics?state=open&role=<name>`, each showing who owes the next post; they take the place of separate lists of questions and notes.
 
 ### GET /api/activity
 
@@ -149,7 +180,7 @@ Today's record: yardd's events and every role's posts, newest first. Fixture: `f
 | `items[].text` | string or null | One line, for a yardd row | written by yardd from the event |
 | `items[].post` | object or null | For a role's post: the post, as in `roles/{name}`.posts | posts |
 
-yardd rows come from: `merge.done` (merge); `parked`, `unparked`, `spend.stopped` (park); `push.done`, `wait_ci.done`, `wait_ci.rerun`, a red main (ci; red main is memory only, so it is not stored yet and shows only while yardd runs); and the owner's own writes: answers, notes and button presses (button; presses are not stored yet, see the Actions ticket).
+yardd rows come from: `merge.done` (merge); `parked`, `unparked`, `spend.stopped` (park); `push.done`, `wait_ci.done`, `wait_ci.rerun`, a red main (ci; red main is memory only, so it is not stored yet and shows only while yardd runs); and the owner's own writes: replies, answers, closes, notes and button presses (button; presses are not stored yet, see the Actions ticket).
 
 ### GET /api/system
 
@@ -181,23 +212,41 @@ Until quota is stored, `quota` is `[]` and the app shows "Not known".
 
 Every write is `POST` with `Content-Type: application/json`. `yardd` refuses any other content type with 415, so a page on another origin cannot send one without a CORS preflight, which `yardd` never grants. The reply is `{"ok": true, "text": "<what happened>"}` or `{"ok": false, "error": "<why>"}` with a 4xx status. The app shows `text` or `error` in a toast and refetches. In fixtures mode the app sends nothing and shows "fixtures: nothing was sent".
 
+Every topic write is a post from `owner`, made under the board's rules (contracts.md, Board), so the console and `yard post` can never disagree about who may write.
+
 | Endpoint | Body | Effect |
 |---|---|---|
-| `POST /api/questions/{id}/answer` | `{"option": "A"}` or `{"text": "..."}` | Writes an `answer` post from `owner` to the asker with `reply_to` = `{id}`. The text is the option's key and label, or the words. Fails when the question is already answered. The role records the decision (`yard answer`), which unparks the ticket |
-| `POST /api/roles/{name}/notes` | `{"text": "..."}` | Writes a `note` post from `owner` to `{name}`. Fails on an empty text or unknown role |
+| `POST /api/topics/{id}/reply` | `{"text": "..."}` | Writes a `reply` from `owner` in the topic of post `{id}`, to the other party. The app sends a reply without a confirm sheet; an answer or a close asks first. Replies `{"ok": true, "text": ..., "post": <id>}` |
+| `POST /api/topics/{id}/close` | `{}` or `{"text": "..."}` | Closes the topic: writes a `closed` post from `owner` with the text, empty when none |
+| `POST /api/questions/{id}/answer` | `{"option": "A"}` | Answers a question with one of its options: writes an `answer` from `owner` to the asker whose text is the option's key and label, which closes the topic. The role records the decision (`yard answer`), which unparks the ticket. An answer in words is a reply, then a close |
+| `POST /api/roles/{name}/notes` | `{"text": "..."}` | Writes a `note` from `owner` to `{name}`, which opens a topic. Replies `{"ok": true, "text": ..., "topic": <id>}` |
 | `POST /api/actions/pause` | `{}` | Pauses launching (memory) |
 | `POST /api/actions/resume` | `{}` | Resumes launching |
 | `POST /api/actions/restart-role` | `{"role": "..."}` | Restarts the role's process |
 | `POST /api/actions/restart-workers` | `{}` | Restarts the worker on each lane host |
 | `POST /api/actions/stop-lane` | `{"ticket": "t-<n>"}` | Cancels the ticket's running job and parks it with reason `stopped` |
 
-Each button press is recorded on the board as a post from `owner`. Later: each press, and each answer, needs a passkey assertion (WebAuthn) in the request; `yardd` checks it before acting. This slice sends none, and the confirm sheet says so.
+Status codes for the topic writes:
+
+| Status | When |
+|---|---|
+| 200 | Written |
+| 400 | The body is not the JSON above; `text` is empty or only spaces (reply, note); `option` is not one of the question's keys |
+| 403 | The owner may not write this: not a party to the topic, or closing a topic for `all` someone else opened |
+| 404 | No such post or topic; for an answer, `{id}` is not in a question's topic; no such role |
+| 409 | The topic is closed. Nothing is written |
+| 413 | The body is over the size limit |
+| 415 | Not `application/json` |
+
+Each button press is recorded on the board as a post from `owner`. Later: each press, and each answer and close, needs a passkey assertion (WebAuthn) in the request; `yardd` checks it before acting. This slice sends none, and the confirm sheet says so.
 
 ## Tickets
 
 Rust slices that serve this API from `yardd`. Each depends on issue #50 (posts) unless it says otherwise.
 
 ### 1. HTTP server and static files
+
+Built (#63).
 
 Done when:
 - [ ] `yardd` listens on a configured tailnet address and serves `yard/console/` at `/`, with no new runtime dependency unless the PR body gives a reason (std `TcpListener` and a small HTTP/1.1 reader are enough for one reader).
@@ -207,35 +256,52 @@ Done when:
 
 ### 2. Ticket reads
 
+Built (#70).
+
 Done when:
 - [ ] `GET /api/tickets` and `GET /api/tickets/{id}` return the tables above, with every field present.
 - [ ] `group`, `position`, `tone` and `steps` come from `position()` and the events, with a test per group.
 - [ ] `done_when` is parsed from the body's `## Done when` list; a body without one gives `[]`.
 - [ ] The fixture files for t-41, t-49 and t-39 are rebuilt from a store seeded in a test, and the test compares field names with the fixtures.
 
-### 3. Question bodies
+### 3. Needs you and topic reads
 
 Done when:
-- [ ] `yard post --kind question` fails, writing nothing, unless the body is a JSON object with the fields in the needs-you table.
-- [ ] `GET /api/needs-you` returns open questions and alerts; a question with an `answer` post is gone from it.
-- [ ] `POST /api/questions/{id}/answer` writes the answer post, and refuses a second answer with 409.
+- [ ] `yard post --kind question` fails, writing nothing, unless the body is a JSON object with `topic` (string), `keep_list` (bool), `title` (string), `context` (string[]), `options` (objects with `key`, `label`, `recommended`, `for`, `against`) and `recommendation` (string). Every other kind keeps a plain-text body.
+- [ ] `GET /api/needs-you` returns `topics[]` with `id`, `kind`, `at`, `last_at`, `from`, `to`, `ticket`, `label`, `keep_list`, `title`, `state`, `owes`, `replies`, `last`, `closed_at`, `closed_by`: every open topic the owner takes part in whose `owes` is `owner`, oldest first by `last_at`. A test shows a question leave the list when the owner replies and come back when the role replies.
+- [ ] `GET /api/needs-you` returns `alerts[]` with `at`, `kind`, `state`, `text`, `ticket`, `topic`: today's alert posts to `owner` or `all`, ticket rounds of 4 or more, and note topics the role has owed a reply to for over an hour.
+- [ ] `GET /api/topics/{id}` returns the summary fields plus `live_session` (`false`), `question` (`context`, `options[]` with `key`, `label`, `recommended`, `for`, `against`, and `recommendation`; `null` for a note) and `posts[]` (`id`, `at`, `sender`, `kind`, `text`), for any post id in the topic; 404 for a post in no topic or a topic without the owner.
+- [ ] `GET /api/topics` takes `state`, `role`, `ticket` and `before`, and returns `topics[]` and `next_before`: open oldest first, unpaged; closed newest first by the closing post, 20 to a page. A test pages through 45 closed topics.
+- [ ] `needs-you.json`, `topics.json` and one fixture under `topics/` for each kind are rebuilt from a store seeded in a test, as slice 2 does for tickets.
 
-### 4. Role sheets and notes
+### 4. Topic writes
+
+Depends on 3.
+
+Done when:
+- [ ] `POST /api/topics/{id}/reply` with `{"text"}` writes a `reply` from `owner` to the other party and returns its `post` id.
+- [ ] `POST /api/topics/{id}/close` with `{}` or `{"text"}` writes a `closed` post from `owner`.
+- [ ] `POST /api/questions/{id}/answer` with `{"option"}` writes an `answer` from `owner` whose text is the option's key and label, closing the topic.
+- [ ] `POST /api/roles/{name}/notes` with `{"text"}` writes a `note` from `owner` and returns its `topic` id.
+- [ ] Each endpoint returns the status codes in the table above, with a test per code, including 409 on a closed topic for reply, close and answer, and 403 on closing a topic for `all` the owner did not open.
+- [ ] Each write goes through the same store calls as `yard post` and `yard close`, so the board's checks are not written twice.
+
+### 5. Role sheets
 
 Done when:
 - [ ] A migration adds role status: `doing`, `since`, `waiting`, set by a new `yard status --role <name> --doing <s> [--waiting <s>]...`.
-- [ ] A note gets a read time when `yard read` or `yard wait` first returns it to its addressee.
-- [ ] `GET /api/roles`, `GET /api/roles/{name}` and `POST /api/roles/{name}/notes` match the tables, and a test walks a note through delivered, read and done.
-- [ ] needs-you lists a note unread after an hour as an alert.
+- [ ] `GET /api/roles` returns `roles[]` with `name`, `doing`, `since`.
+- [ ] `GET /api/roles/{name}` returns `name`, `doing`, `since`, `waiting` and `posts[]` (`id`, `at`, `sender`, `kind`, `ticket`, `lines`, `decision` with `id`, `ratified_by`, `ratified_at`); 404 for an unknown role.
+- [ ] The role sheet lists `GET /api/topics?state=open&role=<name>`; nothing in `roles/{name}` repeats it.
 
-### 5. Activity
+### 6. Activity
 
 Done when:
 - [ ] `GET /api/activity` merges today's events and posts, newest first, with the kind mapping above.
 - [ ] A red main on a repo is appended as an event-like record that survives a restart (it is memory only today).
 - [ ] Decisions get `decided_by` and `ratified_at` columns in a new migration, and the activity and ticket reads use them.
 
-### 6. Action buttons
+### 7. Action buttons
 
 Done when:
 - [ ] The five action endpoints work and each press writes an owner post of a new kind `action` (contracts.md updated in the same PR).
@@ -243,16 +309,16 @@ Done when:
 - [ ] `restart-role` and `restart-workers` restart through the service manager on the box and the worker's connection on a lane host; a test with fakes shows the order of calls.
 - [ ] `launching.paused_by` reports `owner` after a pause.
 
-### 7. Passkey
+### 8. Passkey
 
-Depends on 1, 3, 4 and 6.
+Depends on 1, 4 and 7.
 
 Done when:
 - [ ] The owner registers one passkey from a phone; its public key is in the store.
 - [ ] Every write endpoint refuses a request without a valid assertion with 401.
 - [ ] The confirm sheet asks for the passkey and the "comes in a later slice" line is gone.
 
-### 8. Quota and nightly push
+### 9. Quota and nightly push
 
 Done when:
 - [ ] `yardd` stores the last quota reading per subscription and the last nightly push time and result.

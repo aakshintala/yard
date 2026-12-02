@@ -12,12 +12,25 @@ let updatedAt = null;
 let lastFocus = null;
 
 /* ---------- loading ---------- */
-const source = name => FIXTURES ? `fixtures/${name}.json` : `api/${name}`;
+const PAGE = 20; // closed topics per page, as yardd pages them
+const source = name => !FIXTURES ? `api/${name}` : name.startsWith("topics?") ? "fixtures/topics.json" : `fixtures/${name}.json`;
+/* Fixtures mode: fixtures/topics.json holds every topic, so the app applies a list query itself, as yardd would. */
+function fixtureTopics(name, text) {
+  const q = new URLSearchParams(name.split("?")[1]);
+  const st = q.get("state") || "open", role = q.get("role"), ticket = q.get("ticket"), before = q.get("before");
+  let ts = JSON.parse(text).topics.filter(t => t.state === st && (!role || t.from === role || t.to === role) && (!ticket || t.ticket === ticket));
+  if (st === "open") return JSON.stringify({ topics: ts.sort((a, b) => a.last_at - b.last_at), next_before: null });
+  ts = ts.sort((a, b) => b.closed_at - a.closed_at).filter(t => !before || t.closed_at < Number(before));
+  const page = ts.slice(0, PAGE);
+  // yardd's cursor is the closing post's id; the summaries do not carry it, so fixtures page by closed_at.
+  return JSON.stringify({ topics: page, next_before: ts.length > PAGE ? page[PAGE - 1].closed_at : null });
+}
 async function load(name) {
   try {
     const r = await fetch(source(name), { cache: "no-store", headers: { Accept: "application/json" } });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const text = await r.text();
+    let text = await r.text();
+    if (FIXTURES && name.startsWith("topics?")) text = fixtureTopics(name, text);
     const parsed = JSON.parse(text);
     delete errors[name];
     if (raw[name] === text) return false;
@@ -29,9 +42,15 @@ async function load(name) {
   }
 }
 const TAB_SOURCE = { needs: "needs-you", tickets: "tickets", roles: "roles", activity: "activity", system: "system" };
-function detailSource() {
+/* The endpoints behind the open detail view; the first is its main one. */
+function detailSources() {
   const d = state.detail;
-  return !d ? null : d.kind === "t" ? `tickets/${d.id}` : d.kind === "r" ? `roles/${d.id}` : "needs-you";
+  if (!d) return [];
+  const id = encodeURIComponent(d.id);
+  if (d.kind === "t") return [`tickets/${id}`, `topics?state=open&ticket=${id}`, `topics?state=closed&ticket=${id}`];
+  if (d.kind === "r") return [`roles/${id}`, `topics?state=open&role=${id}`];
+  if (d.kind === "topic") return [`topics/${id}`];
+  return ["topics?state=closed"];
 }
 /* Polls what is on screen, plus needs-you for the tab badge. */
 let loading = false, again = false;
@@ -42,7 +61,7 @@ async function refresh() {
     do {
       again = false;
       const names = new Set(["needs-you", TAB_SOURCE[state.tab]]);
-      if (state.detail) names.add(detailSource());
+      detailSources().forEach(n => names.add(n));
       const changed = await Promise.all([...names].map(load));
       if (![...names].some(n => errors[n])) updatedAt = Date.now();
       if (changed.some(Boolean)) { render(); renderDetail(false); }
@@ -50,11 +69,17 @@ async function refresh() {
     } while (again);
   } finally { loading = false; }
 }
-setInterval(() => { if (!document.hidden && !$("#sheet").open) refresh(); }, POLL_MS);
+/* Every 10 s; every 5 s while a topic is open, so a role's reply shows without a reload. */
+let tick = 0;
+setInterval(() => {
+  tick++;
+  if (document.hidden || $("#sheet").open) return;
+  if (tick % 2 === 0 || (state.detail && state.detail.kind === "topic")) refresh();
+}, POLL_MS / 2);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 
 /* ---------- writes ---------- */
-/* Resolves true when yardd accepted the write. */
+/* Resolves to yardd's reply when it accepted the write, else false. */
 async function send(path, body, done) {
   if (FIXTURES) { toast("fixtures: nothing was sent"); return false; }
   try {
@@ -63,7 +88,7 @@ async function send(path, body, done) {
     if (!r.ok || !j.ok) { toast(`Not sent: ${j.error || "HTTP " + r.status}`); return false; }
     toast(j.text || done);
     refresh();
-    return true;
+    return j;
   } catch (e) { toast(`Not sent: ${e.message}`); return false; }
 }
 
@@ -71,10 +96,33 @@ async function send(path, body, done) {
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const hm = ms => ms == null ? "" : new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-const qid = id => `Q-${id}`;
+const tid = t => `${t.kind === "note" ? "N" : "Q"}-${t.id}`;
+/* Drafts: a half-written reply survives a reload. Kept on every input event, cleared when yardd accepts the write. */
+const DRAFT = k => `yard.draft.${k}`;
+const draft = {
+  get: k => { try { return localStorage.getItem(DRAFT(k)) || ""; } catch { return ""; } },
+  set: (k, v) => { try { v ? localStorage.setItem(DRAFT(k), v) : localStorage.removeItem(DRAFT(k)); } catch { /* storage off: no draft */ } }
+};
+document.addEventListener("input", e => { const k = e.target.dataset && e.target.dataset.draft; if (k) draft.set(k, e.target.value); });
 const TONE = { normal: "", warn: "amber", bad: "red", good: "green" };
 const tagFor = k => ({ decision: "green", alert: "red", report: "plain" }[k] || "plain");
-const roleTag = q => q.keep_list ? "red" : "amber";
+const roleTag = t => t.keep_list ? "red" : t.kind === "note" ? "plain" : "amber";
+function owesTag(t) {
+  if (t.state === "closed") return `<span class="tag green">closed</span>`;
+  return t.owes === "owner" ? `<span class="tag amber">you owe a reply</span>` : `<span class="tag plain">${esc(t.owes)} owes a reply</span>`;
+}
+/* One topic summary as a row. */
+function topicRow(t) {
+  const who = t.from === "owner" ? `you → ${esc(t.to)}` : esc(t.from);
+  return `<button class="row" type="button" data-open="topic" data-id="${esc(t.id)}">
+    <div class="l1"><span class="tag ${roleTag(t)}">${who}</span><span class="id">${tid(t)}</span>
+      <span class="meta">${t.ticket ? `${esc(t.ticket)} · ${esc(t.label)}` : esc(t.label)}</span><span class="meta" style="margin-left:auto">${hm(t.state === "closed" ? t.closed_at : t.last_at)}</span></div>
+    <div class="title" style="margin-top:4px">${esc(t.title)}</div>
+    <div class="l1" style="margin-top:2px">${owesTag(t)}${t.replies ? `<span class="meta last">${t.replies} more · ${esc(t.last)}</span>` : ""}</div>
+    ${t.keep_list && t.state === "open" ? '<div class="meta">Keep list: needs your approval</div>' : ""}
+  </button>`;
+}
+const topicList = (ts, none) => `<div class="list">${ts.length ? ts.map(topicRow).join("") : `<div class="row meta">${none}</div>`}</div>`;
 const httpsOnly = u => typeof u === "string" && u.startsWith("https://") ? u : null;
 const failed = name => `<div class="list"><div class="empty">${errors[name] ? `Could not load: ${esc(errors[name])}` : "Loading…"}</div></div>`;
 
@@ -98,12 +146,6 @@ function postHtml(p) {
   const by = d ? `<div class="by">Decided by ${esc(p.sender)} ${hm(p.at)}; ${d.ratified_by ? `ratified by ${esc(d.ratified_by)} ${hm(d.ratified_at)}` : "not yet ratified"}</div>` : "";
   return body + by;
 }
-function noteState(n) {
-  if (n.state === "delivered") return `<span class="tag amber">delivered</span><span class="meta">not read yet</span>`;
-  if (n.state === "read") return `<span class="tag">read</span><span class="meta">${hm(n.read_at)}</span>`;
-  const l = n.led_to;
-  return `<span class="tag green">done</span><span class="meta">${l ? `${esc(l.kind)} ${hm(l.at)}: ${esc(l.text)}` : ""}</span>`;
-}
 
 /* ---------- tabs ---------- */
 const ICONS = {
@@ -114,7 +156,7 @@ const ICONS = {
   system: '<rect x="4" y="4" width="16" height="6" rx="1.5"/><rect x="4" y="14" width="16" height="6" rx="1.5"/><path d="M8 7h.01M8 17h.01"/>'
 };
 const TABS = [["needs", "Needs you"], ["tickets", "Tickets"], ["roles", "Roles"], ["activity", "Activity"], ["system", "System"]];
-const openCount = () => data["needs-you"] ? data["needs-you"].questions.length : 0;
+const openCount = () => data["needs-you"] ? data["needs-you"].topics.length : 0;
 
 function renderTabs() {
   const n = openCount();
@@ -146,24 +188,17 @@ function render() {
 /* ---------- screens ---------- */
 const SCREENS = {
   needs(d) {
-    const qs = [...d.questions].sort((a, b) => a.at - b.at);
-    let h = `<h2 class="sec">Questions, oldest first</h2>`;
-    h += qs.length ? `<div class="list">${qs.map(q => `
-      <button class="row" type="button" data-open="q" data-id="${esc(q.id)}">
-        <div class="l1"><span class="tag ${roleTag(q)}">${esc(q.from)}</span>
-        <span class="id">${qid(q.id)}</span><span class="meta">${q.ticket ? `${esc(q.ticket)} · ${esc(q.topic)}` : esc(q.topic)}</span><span class="meta" style="margin-left:auto">${hm(q.at)}</span></div>
-        <div class="title" style="margin-top:4px">${esc(q.title)}</div>
-        ${q.keep_list ? '<div class="meta">Keep list: needs your approval</div>' : ""}
-      </button>`).join("")}</div>`
-      : `<div class="list"><div class="empty">Nothing needs you.</div></div>`;
-    const label = a => a.kind === "note" ? ["amber", "note unread"] : { open: ["amber", "open"], info: ["plain", "info"], clear: ["green", "clear"] }[a.state];
+    let h = `<h2 class="sec">Waiting on you, oldest first</h2>`;
+    h += d.topics.length ? topicList(d.topics) : `<div class="list"><div class="empty">Nothing needs you.</div></div>`;
+    const label = a => a.kind === "note" ? ["amber", "no reply"] : { open: ["amber", "open"], info: ["plain", "info"], clear: ["green", "clear"] }[a.state];
     h += `<h2 class="sec">Alerts</h2><div class="list">${d.alerts.length ? d.alerts.map(a => {
       const [tone, text] = label(a);
       const inner = `<div class="l1"><span class="meta">${hm(a.at)}</span><span class="tag ${tone}">${text}</span></div><div class="pos">${esc(a.text)}</div>`;
-      if (a.role) return `<button class="row" type="button" data-open="r" data-id="${esc(a.role)}">${inner}</button>`;
+      if (a.topic != null) return `<button class="row" type="button" data-open="topic" data-id="${esc(a.topic)}">${inner}</button>`;
       if (a.ticket) return `<button class="row" type="button" data-open="t" data-id="${esc(a.ticket)}">${inner}</button>`;
       return `<div class="row">${inner}</div>`;
     }).join("") : `<div class="row meta">None.</div>`}</div>`;
+    h += `<h2 class="sec">Archive</h2><div class="list"><button class="row" type="button" data-open="archive" data-id="closed"><div class="title">Closed topics</div><div class="meta">Every topic you took part in, newest first</div></button></div>`;
     return h;
   },
   tickets(d) {
@@ -229,9 +264,9 @@ const SCREENS = {
 
 /* ---------- detail views ---------- */
 function openDetail(kind, id) {
-  if (kind === "q" && !findQuestion(id)) { toast("Already answered"); return; }
   if (!state.detail) lastFocus = document.activeElement;
   state.detail = { kind, id };
+  older.length = 0; older.next = undefined;
   renderDetail(true);
   $("#detail").hidden = false; $("#detail").scrollTop = 0;
   document.body.style.overflow = "hidden";
@@ -244,23 +279,34 @@ function closeDetail() {
   render();
   if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
 }
-const findQuestion = id => data["needs-you"] && data["needs-you"].questions.find(q => String(q.id) === String(id));
+/* Archive pages after the first, fetched by "Show older"; polling refreshes only the first. */
+const older = [];
 function detailLabel() {
-  const d = state.detail;
-  if (d.kind === "q") { const q = findQuestion(d.id); return q ? `Question from ${q.from}` : "Question"; }
+  const d = state.detail, t = data[`topics/${d.id}`];
+  if (d.kind === "topic") return t ? `${t.kind === "note" ? "Note to" : "Question from"} ${t.kind === "note" ? t.to : t.from}` : "Topic";
+  if (d.kind === "archive") return "Closed topics";
   return d.id;
 }
-/* full: rebuild the header too. A poll never redraws over text the owner is typing. */
+/* full: rebuild the header too. A poll never redraws over text the owner is typing:
+   in a topic it redraws the posts and leaves the reply box alone. */
 function renderDetail(full) {
   const d = state.detail;
   if (!d) return;
-  const typing = [...document.querySelectorAll("#detail textarea")].some(t => t.value || t === document.activeElement);
+  const [name, ...more] = detailSources();
+  const v = data[name];
+  if (!full && d.kind === "topic" && v) {
+    const shown = $("#detail .topic");
+    if (shown && shown.dataset.state === v.state && $("#reply-text")) {
+      $("#detail .tposts").innerHTML = postsHtml(v);
+      $("#detail .tstate").innerHTML = owesTag(v);
+      return;
+    }
+  }
+  const typing = [...document.querySelectorAll("#detail textarea")].some(t => t === document.activeElement);
   if (!full && typing) return;
   const label = detailLabel();
-  const name = detailSource();
-  let body;
-  if (d.kind === "q") { const q = findQuestion(d.id); body = q ? questionView(q) : `<div class="empty">This question is answered.</div>`; }
-  else body = data[name] ? (d.kind === "t" ? ticketView(data[name]) : roleView(data[name])) : failed(name);
+  const body = !v ? failed(name) : d.kind === "t" ? ticketView(v, more.map(n => data[n])) : d.kind === "r" ? roleView(v, data[more[0]])
+    : d.kind === "topic" ? topicView(v) : archiveView(v);
   if (full) {
     $("#detail-body").innerHTML = `<header class="top"><button class="back" type="button" data-back aria-label="Back"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>Back</button><h1 style="font-size:17px" id="detail-title"></h1></header><div class="screen"></div>`;
   }
@@ -269,32 +315,59 @@ function renderDetail(full) {
   $("#detail .screen").innerHTML = body;
 }
 
-function questionView(q) {
-  return `<div class="l1"><span class="tag ${roleTag(q)}">${esc(q.from)}</span><span class="meta">asked ${hm(q.at)}${q.ticket ? ` · ${esc(q.ticket)}, ${esc(q.topic)}` : ""}</span></div>
-    <div class="qtitle">${esc(q.title)}</div>
-    <div class="card"><h3>Context</h3><ul>${q.context.map(c => `<li>${esc(c)}</li>`).join("")}</ul>
-      ${q.ticket ? `<button class="btn" type="button" data-open="t" data-id="${esc(q.ticket)}">Open ${esc(q.ticket)}</button>` : ""}</div>
-    <h2 class="sec">Options</h2>
-    ${q.options.map(o => `<div class="opt ${o.recommended ? "rec" : ""}">
-      <h4>${esc(o.key)}. ${esc(o.label)} ${o.recommended ? `<span class="tag">${esc(q.from)} recommends</span>` : ""}</h4>
-      <div class="meta">For</div><ul>${o.for.map(x => `<li>${esc(x)}</li>`).join("")}</ul>
-      <div class="meta">Against</div><ul>${o.against.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>`).join("")}
-    <div class="card"><h3>Recommendation</h3><p>${esc(q.recommendation)}</p></div>
-    <h2 class="sec">Answer</h2>
-    ${q.options.map(o => `<button type="button" class="btn ${o.recommended ? "primary" : ""}" data-answer="${esc(q.id)}" data-key="${esc(o.key)}">${esc(o.key)}. ${esc(o.label)}</button>`).join("")}
-    <label class="lab" for="reply-text">Reply in words</label>
-    <textarea id="reply-text" placeholder="Ask a follow-up or give a different answer"></textarea>
-    <button type="button" class="btn" data-answer="${esc(q.id)}" data-key="">Send reply</button>
-    <p class="note">Your answer is recorded as an owner answer on the board and wakes ${esc(q.from)}.</p>`;
+const KIND_WORD = { question: "asked", note: "note", reply: "reply", answer: "answer", closed: "closed" };
+function postsHtml(t) {
+  return t.posts.map(p => `<div class="row post ${p.sender === "owner" ? "mine" : ""}"><div class="l1"><span class="meta" style="min-width:42px">${hm(p.at)}</span>
+      <span class="src">${p.sender === "owner" ? "you" : esc(p.sender)}</span>${p.kind === "reply" ? "" : `<span class="tag ${p.kind === "answer" || p.kind === "closed" ? "green" : "plain"}">${KIND_WORD[p.kind] || esc(p.kind)}</span>`}</div>
+      ${p.kind === "closed" && !p.text ? "" : `<div class="ptext">${esc(p.text)}</div>`}</div>`).join("");
+}
+function topicView(t) {
+  const q = t.question, open = t.state === "open";
+  const asker = t.from === "owner" ? t.to : t.from;
+  let h = `<div class="topic" data-state="${esc(t.state)}"><div class="l1"><span class="tag ${roleTag(t)}">${t.from === "owner" ? `you → ${esc(t.to)}` : esc(t.from)}</span><span class="id">${tid(t)}</span>
+      <span class="meta">${t.ticket ? `${esc(t.ticket)} · ${esc(t.label)}` : esc(t.label)}</span><span class="tstate" style="margin-left:auto">${owesTag(t)}</span></div>
+    <div class="qtitle">${esc(t.title)}</div>`;
+  if (t.ticket) h += `<button class="btn" type="button" data-open="t" data-id="${esc(t.ticket)}">Open ${esc(t.ticket)}</button>`;
+  if (q) {
+    h += `<div class="card"><h3>Context</h3><ul>${q.context.map(c => `<li>${esc(c)}</li>`).join("")}</ul></div>
+      <h2 class="sec">Options</h2>
+      ${q.options.map(o => `<div class="opt ${o.recommended ? "rec" : ""}">
+        <h4>${esc(o.key)}. ${esc(o.label)} ${o.recommended ? `<span class="tag">${esc(t.from)} recommends</span>` : ""}</h4>
+        <div class="meta">For</div><ul>${o.for.map(x => `<li>${esc(x)}</li>`).join("")}</ul>
+        <div class="meta">Against</div><ul>${o.against.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>`).join("")}
+      <div class="card"><h3>Recommendation</h3><p>${esc(q.recommendation)}</p></div>`;
+  }
+  h += `<h2 class="sec">Posts, oldest first</h2><div class="list tposts">${postsHtml(t)}</div>`;
+  if (!open) {
+    h += `<p class="note">Closed by ${t.closed_by === "owner" ? "you" : esc(t.closed_by)} at ${hm(t.closed_at)}. Nothing more can be written in it.</p></div>`;
+    return h;
+  }
+  if (q && t.to === "owner") {
+    h += `<h2 class="sec">Answer with an option</h2>
+      ${q.options.map(o => `<button type="button" class="btn ${o.recommended ? "primary" : ""}" data-answer="${esc(t.id)}" data-key="${esc(o.key)}">${esc(o.key)}. ${esc(o.label)}</button>`).join("")}
+      <p class="note">An option answers and closes the question.</p>`;
+  }
+  h += `<label class="lab" for="reply-text">Reply to ${esc(asker)}</label>
+    <textarea id="reply-text" data-draft="${esc(t.id)}" placeholder="Type, dictate or paste">${esc(draft.get(t.id))}</textarea>
+    <button type="button" class="btn primary" data-reply="${esc(t.id)}">Send reply</button>
+    <button type="button" class="btn" data-close="${esc(t.id)}">Close the topic</button>
+    <p class="note">A reply keeps the topic open and wakes ${esc(asker)}. Close sends the text above, if any, as your last word.</p></div>`;
+  return h;
+}
+function archiveView(v) {
+  const ts = v.topics.concat(older);
+  const next = older.next === undefined ? v.next_before : older.next;
+  return `${topicList(ts, "No closed topics yet.")}
+    ${next != null ? `<button type="button" class="btn" data-older="${esc(next)}">Show older</button>` : ""}`;
 }
 
-function ticketView(t) {
+function ticketView(t, [openTs, closedTs]) {
   let h = `<div class="l1"><span class="id">${esc(t.id)}</span><span class="tag plain">${esc(t.repo)}</span>${t.host ? `<span class="meta">on the ${esc(t.host)}</span>` : ""}</div>
     <div class="qtitle">${esc(t.title)}</div><div class="pos ${TONE[t.tone] || ""}">${esc(t.position)}</div>`;
   if (t.group === "ready") h += `<div class="card"><h3>Position</h3><p>On the ready list. Nothing blocks it.${t.note ? " " + esc(t.note) : ""}</p></div>`;
   if (t.park) h += `<div class="card" style="border-color:var(--red)"><h3>Parked</h3><dl class="kv">
       <dt>Reason</dt><dd>${esc(t.park.reason)}</dd><dt>Seen</dt><dd>${esc(t.park.seen)}</dd><dt>Who has it</dt><dd>${esc(t.park.who || "not known")}</dd></dl>
-      ${t.question != null ? `<button class="btn primary" type="button" data-open="q" data-id="${esc(t.question)}">Answer the question</button>` : ""}</div>`;
+      ${t.question != null ? `<button class="btn primary" type="button" data-open="topic" data-id="${esc(t.question)}">Answer the question</button>` : ""}</div>`;
   if (t.done_when.length) h += `<div class="card"><h3>Done when</h3><ul>${t.done_when.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>`;
   if (t.steps.length) h += `<div class="card"><h3>Steps</h3><ol class="tl">${t.steps.map(s => `<li class="${s.state === "done" ? "" : esc(s.state)}"><span class="t">${hm(s.at)}</span><span class="dot" aria-hidden="true"></span><span class="what">${esc(s.text)}${s.state === "now" ? ' <span class="sr">(current)</span>' : ""}</span></li>`).join("")}</ol></div>`;
   const links = [];
@@ -306,24 +379,21 @@ function ticketView(t) {
   h += `<div class="card"><h3>Decisions</h3>${t.decisions.length
     ? t.decisions.map(d => `<p><span class="id">${esc(d.id)}</span> ${esc(d.text)}<br><span class="meta">${who(d)}</span></p>`).join("")
     : `<p class="meta">None recorded.</p>`}</div>`;
+  h += `<h2 class="sec">Topics, open first</h2>${openTs && closedTs ? topicList(openTs.topics.concat(closedTs.topics), "None.") : failed(detailSources()[1])}`;
   if (t.group === "flight" || t.group === "parked") h += `<button type="button" class="btn danger" data-action="stop-lane" data-lane="${esc(t.id)}">Stop this lane</button>`;
   return h;
 }
 
-function roleView(r) {
+function roleView(r, topics) {
   return `<h2 class="sec" style="margin-top:8px">Doing</h2>
     <div class="card" style="margin-top:0"><div class="doing">${esc(r.doing || "no status set")}</div><div class="meta">${r.since ? `since ${hm(r.since)}, set by ${esc(r.name)}` : ""}</div></div>
     <h2 class="sec">Waiting on</h2>
     <div class="list">${r.waiting.length ? r.waiting.map(w => `<div class="row" style="min-height:44px">${esc(w)}</div>`).join("") : `<div class="row meta">Nothing.</div>`}</div>
-    <h2 class="sec">Open questions to you</h2>
-    <div class="list">${r.questions.length ? r.questions.map(q => `<button class="row" type="button" data-open="q" data-id="${esc(q.id)}">
-        <div class="l1"><span class="id">${qid(q.id)}</span><span class="meta" style="margin-left:auto">${hm(q.at)}</span></div>
-        <div class="title" style="margin-top:4px">${esc(q.title)}</div></button>`).join("") : `<div class="row meta">None open.</div>`}</div>
+    <h2 class="sec">Open topics with you</h2>
+    ${topics ? topicList(topics.topics, "None open.") : failed(detailSources()[1])}
+    <button type="button" class="btn primary" style="margin-top:10px" data-note="${esc(r.name)}">Leave a note</button>
     <h2 class="sec">Posted today, newest first</h2>
-    <div class="list">${r.posts.length ? r.posts.map(p => `<div class="row"><div class="l1"><span class="meta" style="min-width:42px">${hm(p.at)}</span><span class="tag ${tagFor(p.kind)}">${esc(p.kind)}</span>${p.decision && p.decision.id ? `<span class="id">${esc(p.decision.id)}</span>` : ""}</div>${postHtml(p)}</div>`).join("") : `<div class="row meta">Nothing yet.</div>`}</div>
-    ${r.notes.length ? `<h2 class="sec">Your notes</h2>
-    <div class="list">${r.notes.map(n => `<div class="row"><div class="l1"><span class="meta" style="min-width:42px">${hm(n.at)}</span>${noteState(n)}</div><div class="pos">${esc(n.text)}</div></div>`).join("")}</div>` : ""}
-    <button type="button" class="btn primary" style="margin-top:16px" data-note="${esc(r.name)}">Leave a note</button>`;
+    <div class="list">${r.posts.length ? r.posts.map(p => `<div class="row"><div class="l1"><span class="meta" style="min-width:42px">${hm(p.at)}</span><span class="tag ${tagFor(p.kind)}">${esc(p.kind)}</span>${p.decision && p.decision.id ? `<span class="id">${esc(p.decision.id)}</span>` : ""}</div>${postHtml(p)}</div>`).join("") : `<div class="row meta">Nothing yet.</div>`}</div>`;
 }
 
 /* ---------- confirm sheet ---------- */
@@ -369,31 +439,59 @@ document.addEventListener("click", async e => {
   if (d.ext && FIXTURES) { e.preventDefault(); toast(`Opens ${d.ext} on GitHub`); return; }
   if (d.open) { openDetail(d.open, d.id); return; }
   if (d.action) { sheetForAction(d.action, d.lane); return; }
+  if (d.older) {
+    const r = await fetch(source(`topics?state=closed&before=${encodeURIComponent(d.older)}`)).then(x => x.text()).catch(() => null);
+    if (r == null) { toast("Could not load older topics"); return; }
+    const j = JSON.parse(FIXTURES ? fixtureTopics(`topics?state=closed&before=${d.older}`, r) : r);
+    older.push(...j.topics); older.next = j.next_before;
+    renderDetail(false);
+    return;
+  }
   if (d.answer !== undefined) {
-    const q = findQuestion(d.answer);
-    if (!q) { toast("Already answered"); return; }
-    let text, body;
-    if (!d.key) {
-      text = $("#reply-text").value.trim();
-      if (!text) { $("#reply-text").focus(); toast("Write a reply first"); return; }
-      body = { text };
-    } else { text = `${d.key}. ${q.options.find(o => o.key === d.key).label}`; body = { option: d.key }; }
-    openSheet(`<h3 id="sheet-title">Send your answer to ${esc(q.from)}</h3><p class="meta">${esc(q.title)}</p><p><strong>Your answer:</strong> ${esc(text)}</p>
-      <p>${q.ticket ? `${esc(q.ticket)} relaunches when ${esc(q.from)} records it.` : `${esc(q.from)} acts on it and posts a report when done.`}</p>`,
+    const t = data[`topics/${d.answer}`];
+    if (!t || t.state !== "open") { toast("Already closed"); return; }
+    const o = t.question.options.find(x => x.key === d.key);
+    openSheet(`<h3 id="sheet-title">Answer ${esc(t.from)} with ${esc(o.key)}</h3><p class="meta">${esc(t.title)}</p><p><strong>Your answer:</strong> ${esc(o.key)}. ${esc(o.label)}</p>
+      <p>This closes the question. ${t.ticket ? `${esc(t.ticket)} relaunches when ${esc(t.from)} records it.` : `${esc(t.from)} acts on it.`}</p>`,
       async () => {
-        const sent = await send(`questions/${q.id}/answer`, body, "Answer recorded on the board");
-        if (sent) { $("#sheet").close(); closeDetail(); }
+        const sent = await send(`questions/${t.id}/answer`, { option: o.key }, "Answer recorded on the board");
+        if (sent) { draft.set(t.id, ""); $("#sheet").close(); closeDetail(); }
         return sent;
       }, "Send");
     return;
   }
+  if (d.reply) {
+    const ta = $("#reply-text"), text = ta.value.trim();
+    if (!text) { ta.focus(); toast("Write a reply first"); return; }
+    if (b.disabled) return;
+    b.disabled = true;
+    const sent = await send(`topics/${d.reply}/reply`, { text }, "Reply sent").finally(() => { b.disabled = false; });
+    if (sent) { draft.set(d.reply, ""); ta.value = ""; }
+    return;
+  }
+  if (d.close) {
+    const t = data[`topics/${d.close}`];
+    const text = $("#reply-text").value.trim();
+    openSheet(`<h3 id="sheet-title">Close this topic</h3><p class="meta">${esc(t ? t.title : "")}</p>
+      ${text ? `<p><strong>Your last word:</strong> ${esc(text)}</p>` : "<p>Closes it with no text.</p>"}<p>Nothing more can be written in it after this.</p>`,
+      async () => {
+        const sent = await send(`topics/${d.close}/close`, text ? { text } : {}, "Topic closed");
+        if (sent) { draft.set(d.close, ""); $("#sheet").close(); closeDetail(); }
+        return sent;
+      }, "Close it");
+    return;
+  }
   if (d.note) {
-    const name = d.note;
+    const name = d.note, key = `note.${name}`;
     openSheet(`<h3 id="sheet-title">Leave a note for ${esc(name)}</h3>
       <label class="lab" for="note-text" style="margin-top:4px">Note</label>
-      <textarea id="note-text" placeholder="What should ${esc(name)} look at?"></textarea>
-      <p class="note">Wakes the role. It answers by posting or by changing its status, not by replying here.</p>`,
-      () => send(`roles/${name}/notes`, { text: $("#note-text").value.trim() }, `Note delivered to ${name}`), "Send note", true,
+      <textarea id="note-text" data-draft="${esc(key)}" placeholder="What should ${esc(name)} look at?">${esc(draft.get(key))}</textarea>
+      <p class="note">Opens a topic and wakes the role. Its reply shows in the topic and under Needs you.</p>`,
+      async () => {
+        const sent = await send(`roles/${encodeURIComponent(name)}/notes`, { text: $("#note-text").value.trim() }, `Note delivered to ${name}`);
+        if (sent) { draft.set(key, ""); if (sent.topic != null) { $("#sheet").close(); openDetail("topic", sent.topic); } }
+        return sent;
+      }, "Send note", true,
       () => { const ta = $("#note-text"); if (ta.value.trim()) return true; ta.focus(); toast("Write a note first"); return false; });
     return;
   }

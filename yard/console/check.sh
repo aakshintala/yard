@@ -2,7 +2,7 @@
 # Checks the console without a browser or a dependency:
 #   - app.js parses (when node is installed);
 #   - every fixture parses and has every field docs/design/console-api.md names;
-#   - every ticket and role in a list has its detail fixture;
+#   - every ticket, role and topic in a list has its detail fixture;
 #   - a null appears only where the contract says "or null";
 #   - no fixture names a home directory;
 #   - bad fixtures, written to a temp directory, are rejected (self-test).
@@ -62,6 +62,14 @@ def check_all(root, doc):
     for r in ids("roles", "name"):
         if not os.path.exists(os.path.join(root, "fixtures", "roles", r + ".json")):
             errors.append(f"roles.json lists {r} but fixtures/roles/{r}.json is missing")
+    for t in ids("topics", "id"):
+        if not os.path.exists(os.path.join(root, "fixtures", "topics", f"{t}.json")):
+            errors.append(f"topics.json lists {t} but fixtures/topics/{t}.json is missing")
+    needs = json.load(open(os.path.join(root, "fixtures", "needs-you.json")))
+    listed = set(ids("topics", "id"))
+    for t in [x["id"] for x in needs["topics"]] + [a["topic"] for a in needs["alerts"] if a["topic"] is not None]:
+        if t not in listed:
+            errors.append(f"needs-you.json names topic {t} but topics.json does not list it")
 
     for f in glob.glob(os.path.join(root, "fixtures", "**", "*.json"), recursive=True):
         if HOME_RE.search(open(f).read()):
@@ -114,12 +122,14 @@ def selftest(root, doc):
             return check_all(tmp, doc)[0]
 
     cases = [
-        ("questions[].options null", "needs-you.json", lambda d: d["questions"][0].update(options=None), "options"),
-        ("option for/against null", "needs-you.json", lambda d: d["questions"][0]["options"][0].update({"for": None}), "for"),
+        ("question.options null", "topics/1.json", lambda d: d["question"].update(options=None), "options"),
+        ("option for/against null", "topics/1.json", lambda d: d["question"]["options"][0].update({"for": None}), "for"),
+        ("posts[].text missing", "topics/1.json", lambda d: d["posts"][0].pop("text"), "posts[].text"),
+        ("topic detail missing", "topics.json", lambda d: d["topics"].append(dict(d["topics"][0], id=9999)), "topics/9999.json"),
         ("non-nullable object null", "system.json", lambda d: d.update(launching=None), "launching"),
-        ("non-nullable leaf null", "needs-you.json", lambda d: d["questions"][0].update(title=None), "title"),
-        ("home dir without slash", "needs-you.json", lambda d: d["questions"][0]["context"].append("/Users/alice"), "home directory"),
-        ("home dir /home/bob", "needs-you.json", lambda d: d["questions"][0]["context"].append("see /home/bob"), "home directory"),
+        ("non-nullable leaf null", "needs-you.json", lambda d: d["topics"][0].update(title=None), "title"),
+        ("home dir without slash", "topics/1.json", lambda d: d["question"]["context"].append("/Users/alice"), "home directory"),
+        ("home dir /home/bob", "topics/1.json", lambda d: d["question"]["context"].append("see /home/bob"), "home directory"),
     ]
     for label, fix, mutate, want in cases:
         errs = set_at(fix, mutate)

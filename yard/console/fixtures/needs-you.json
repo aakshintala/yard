@@ -1,90 +1,58 @@
 {
-  "questions": [
-    {
-      "id": 1,
-      "at": 1796209320000,
-      "from": "surveyor",
-      "ticket": "t-49",
-      "topic": "fiber",
-      "keep_list": false,
-      "title": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
-      "context": [
-        "t-49 makes a renamed pane's tab title follow the new name. Today the tab keeps the command name.",
-        "No doc, ADR or decision says what the tab shows after a rename. docs/tabs.md covers unnamed panes only.",
-        "The lane is parked on this answer. It holds no slot while it waits."
-      ],
-      "options": [
-        {
-          "key": "A",
-          "label": "New name only",
-          "recommended": true,
-          "for": [
-            "The name is what you chose; showing it alone respects that.",
-            "Short titles fit: with 6 tabs open, a 'name · command' title truncates at about 9 characters on a laptop screen.",
-            "The running command is one hover away in the tab tooltip, which t-49 keeps."
-          ],
-          "against": [
-            "You lose at-a-glance sight of which renamed pane is running a build."
-          ]
-        },
-        {
-          "key": "B",
-          "label": "Name plus running command",
-          "recommended": false,
-          "for": [
-            "You see both who the pane is and what it is doing without hovering.",
-            "Matches how unnamed panes look today, so renamed and unnamed tabs read the same way."
-          ],
-          "against": [
-            "Titles truncate early with many tabs; the name you chose may be cut.",
-            "Adds a setting question later: people will ask to hide the command."
-          ]
-        }
-      ],
-      "recommendation": "A. Renaming is an explicit choice, and the tooltip keeps the command available. Surveyor would write the answer into docs/tabs.md in the same PR."
-    },
+  "topics": [
     {
       "id": 2,
+      "kind": "question",
       "at": 1796215620000,
+      "last_at": 1796215620000,
       "from": "switchyard",
+      "to": "owner",
       "ticket": null,
-      "topic": "Install yardd as a boot service on the box",
+      "label": "Install yardd as a boot service on the box",
       "keep_list": true,
       "title": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
-      "context": [
-        "Keep list: anything that keeps running after a session ends is yours to approve.",
-        "The unit starts yardd at boot under its own user, restarts it on crash, and puts lanes in a slice with a memory ceiling.",
-        "Without it, a reboot stops every lane until someone logs in and starts yardd by hand. Spec 4.9 requirement 2."
-      ],
-      "options": [
-        {
-          "key": "A",
-          "label": "Install it now",
-          "recommended": true,
-          "for": [
-            "Meets the boot requirement today; the next reboot will not stop lanes.",
-            "Removal is one command and leaves no data behind.",
-            "Lets the first slice test the open item: do the roles come back with nobody logged in."
-          ],
-          "against": [
-            "A unit with a wrong memory ceiling could starve lanes until it is tuned."
-          ]
-        },
-        {
-          "key": "B",
-          "label": "Wait until the slice test passes on a spare user",
-          "recommended": false,
-          "for": [
-            "Tests the unit file without touching the live service.",
-            "No change to the box until the result is known."
-          ],
-          "against": [
-            "Takes about a day longer, and a reboot meanwhile stops all lanes.",
-            "The spare user does not have the real lane permissions, so the test proves less."
-          ]
-        }
-      ],
-      "recommendation": "A. The unit is reversible in one step, and the risk it removes (a reboot stopping the factory) is the larger one."
+      "state": "open",
+      "owes": "owner",
+      "replies": 0,
+      "last": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
+      "closed_at": null,
+      "closed_by": null
+    },
+    {
+      "id": 100,
+      "kind": "note",
+      "at": 1796206000000,
+      "last_at": 1796216000000,
+      "from": "owner",
+      "to": "flywheel",
+      "ticket": null,
+      "label": "note",
+      "keep_list": false,
+      "title": "Can t-55 go before t-56?",
+      "state": "open",
+      "owes": "owner",
+      "replies": 1,
+      "last": "Yes. t-55 takes the next free lane; t-56 still waits on t-38. Say if you want t-56 first instead.",
+      "closed_at": null,
+      "closed_by": null
+    },
+    {
+      "id": 1,
+      "kind": "question",
+      "at": 1796209320000,
+      "last_at": 1796218500000,
+      "from": "surveyor",
+      "to": "owner",
+      "ticket": "t-49",
+      "label": "fiber",
+      "keep_list": false,
+      "title": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
+      "state": "open",
+      "owes": "owner",
+      "replies": 2,
+      "last": "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code.",
+      "closed_at": null,
+      "closed_by": null
     }
   ],
   "alerts": [
@@ -92,9 +60,9 @@
       "at": 1796217000000,
       "kind": "note",
       "state": "open",
-      "text": "Your note to switchyard is not read after 70 min.",
+      "text": "switchyard has not replied to your note for 70 min.",
       "ticket": null,
-      "role": "switchyard"
+      "topic": 103
     },
     {
       "at": 1796219700000,
@@ -102,7 +70,7 @@
       "state": "open",
       "text": "t-38 parked twice on the same step: merge conflict after updating from main.",
       "ticket": "t-38",
-      "role": null
+      "topic": null
     },
     {
       "at": 1796207460000,
@@ -110,7 +78,7 @@
       "state": "clear",
       "text": "Red main on yard held launches for 12 minutes. Clear now; flywheel closed the revert PR #47.",
       "ticket": null,
-      "role": null
+      "topic": null
     },
     {
       "at": 1796202720000,
@@ -118,7 +86,7 @@
       "state": "info",
       "text": "t-44 reached review round 2 of 6. No action unless it reaches round 4.",
       "ticket": "t-44",
-      "role": null
+      "topic": null
     }
   ]
 }
