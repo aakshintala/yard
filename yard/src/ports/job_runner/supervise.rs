@@ -6,13 +6,17 @@
 //! holds the job's inputs: `kind` and `findings`, and `prompt.md` for any
 //! kind but `check`.
 //!
+//! The supervisor leads its own session, so its session id is its pid. The
+//! command leads its own process group, so a timeout can kill the group
+//! without killing the supervisor, but stays in the session. A runner that
+//! finds the supervisor dead stops everything it started by that session id
+//! alone, so nothing written after the spawn matters to it.
+//!
 //! In the job dir it writes:
-//! - `lock`: `<pid> <start time>`, made atomically before anything else. When
-//!   it exists the supervisor exits at once with [`LOCKED`]: one key never
-//!   runs two jobs.
-//! - `child`: `<process group id> <start time>` of the command, which leads
-//!   its own process group, written before the supervisor waits on it, so a
-//!   runner that finds the supervisor dead can stop what it started.
+//! - `lock`: `<pid> <start time>`, made atomically before anything else but
+//!   taking the session, so the pid in it is the session id. When it exists
+//!   the supervisor exits at once with [`LOCKED`]: one key never runs two
+//!   jobs.
 //! - `stdout`, `stderr`: the command's output (both in `stdout` with
 //!   `--merge-stderr`).
 //! - `exit`: how the command ended, `0`, `exit <n>`, `signal` or `timeout`,
@@ -30,6 +34,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::live::{kill_group, process_start};
+
+/// Test builds only: when set, the supervisor kills itself with SIGKILL right
+/// after it spawns the command.
+#[cfg(debug_assertions)]
+pub const DIE_AFTER_SPAWN: &str = "YARD_TEST_DIE_AFTER_SPAWN";
 
 /// The exit code when another supervisor already holds the job dir.
 pub const LOCKED: i32 = 3;
@@ -91,6 +100,10 @@ pub fn main(args: &[OsString]) -> i32 {
     };
     if let Err(message) = inputs(&args.dir) {
         let _ = writeln!(io::stderr(), "yard supervise: {message}");
+        return BROKEN;
+    }
+    if let Err(error) = lead_session() {
+        let _ = writeln!(io::stderr(), "yard supervise: session: {error}");
         return BROKEN;
     }
     match lock(&args.dir) {
@@ -201,12 +214,10 @@ fn run(args: &Args) -> io::Result<String> {
         command.current_dir(cwd);
     }
     let mut child = command.spawn()?;
-    // Its pid is its process group id.
-    let pid = child.id();
-    let start = process_start(pid).unwrap_or_default();
-    if let Err(error) = write_atomic(&args.dir.join("child"), &format!("{pid} {start}")) {
-        kill_group(pid, Some(&mut child));
-        return Err(error);
+    #[cfg(debug_assertions)]
+    if std::env::var_os(DIE_AFTER_SPAWN).is_some() {
+        // SAFETY: kill takes plain integers and touches no memory.
+        unsafe { kill(std::process::id() as i32, 9) };
     }
     let Some(timeout) = args.timeout else {
         return child.wait().map(ended);
@@ -257,6 +268,21 @@ pub(super) fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
 
 unsafe extern "C" {
     fn setsid() -> i32;
+    fn getsid(pid: i32) -> i32;
+    #[cfg(debug_assertions)]
+    fn kill(pid: i32, signal: i32) -> i32;
+}
+
+/// Make this process the leader of its own session, so its session id is its
+/// pid. It is already the leader when `command` started it.
+fn lead_session() -> io::Result<()> {
+    // SAFETY: getsid and setsid take plain integers and touch no memory.
+    unsafe {
+        if getsid(0) == std::process::id() as i32 || setsid() != -1 {
+            return Ok(());
+        }
+    }
+    Err(io::Error::last_os_error())
 }
 
 /// A command that starts a supervisor through the `yard` binary at `yard`,

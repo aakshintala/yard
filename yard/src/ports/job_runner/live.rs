@@ -14,7 +14,7 @@
 //! - `findings`: the ids of the findings the job was sent, as a JSON list. A
 //!   verify job may only report these as open.
 //!
-//! The supervisor writes `lock`, `child`, `stdout`, `stderr` and `exit` (see
+//! The supervisor writes `lock`, `stdout`, `stderr` and `exit` (see
 //! [`supervise`]); its own errors go to `supervise.log`. For a model job,
 //! `stdout` holds the `delegate run` output, whose first line is the job id;
 //! once the job has ended this runner writes its final text, raw, to `text`,
@@ -23,8 +23,8 @@
 //!
 //! A supervisor that died with no `exit` written leaves a job that may still
 //! run. Before it is recorded as `lost`, and so before the ticket can start
-//! another, this runner kills the process group recorded in `child` and sees
-//! it gone, cancels the `delegate` job if its id was recorded and sees it
+//! another, this runner kills every process in the supervisor's session, whose
+//! id is the pid in `lock`, and sees the session empty, cancels the `delegate` job if its id was recorded and sees it
 //! stopped, and removes the check's temp dir.
 //!
 //! [`supervise`]: super::supervise
@@ -64,7 +64,7 @@ const CHECK_ENV: [&str; 6] = ["PATH", "HOME", "USER", "LANG", "CARGO_HOME", "RUS
 /// How long a supervisor may take to lock its job dir once started.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(20);
-/// How long a lost job's process group has to end after each signal.
+/// How long a lost job's session has to end after each signal.
 const STOP_WAIT: Duration = Duration::from_secs(2);
 
 /// Every job record field this adapter reads, as JSON pointers into the record
@@ -325,7 +325,7 @@ impl LiveJobRunner {
                 if let Some(ended) = read(&exit)? {
                     return Ok(Some(ended));
                 }
-                self.record_lost(key)?;
+                self.record_lost(key, &lock)?;
                 return Ok(Some("lost".to_string()));
             }
             let now = Instant::now();
@@ -339,11 +339,9 @@ impl LiveJobRunner {
     /// Stop what a dead supervisor started, then record the job `lost`. Any
     /// step that fails is an error and nothing is recorded, so the job is not
     /// yet ended and no other can start in its place.
-    fn record_lost(&self, key: &str) -> Result<(), PortError> {
+    fn record_lost(&self, key: &str, lock: &str) -> Result<(), PortError> {
         let dir = self.dir(key);
-        if let Some(child) = read(&dir.join("child"))? {
-            stop_group(&child)?;
-        }
+        stop_session(lock)?;
         if self.kind(key)? == JobKind::Check {
             let tmp = self.config.check_tmp.join(key);
             supervise::remove_tree(&tmp).map_err(io_failed(&tmp))?;
@@ -536,53 +534,91 @@ pub(super) fn kill_group(pid: u32, child: Option<&mut std::process::Child>) {
 }
 
 unsafe extern "C" {
+    fn getsid(pid: i32) -> i32;
     fn kill(pid: i32, signal: i32) -> i32;
 }
 
 const SIGKILL: i32 = 9;
 const SIGTERM: i32 = 15;
 
-/// Whether any process is left in the process group `group`.
-fn group_exists(group: i32) -> bool {
-    // SAFETY: signal 0 only checks that the group exists.
-    unsafe { kill(-group, 0) == 0 || io::Error::last_os_error().raw_os_error() == Some(1) }
+/// The live processes, zombies left out, whose session id is `sid`. `pgrep`
+/// has no session option on macOS, so this lists every process with `ps` and
+/// asks `getsid` about each; one that ended meanwhile is no member.
+fn session_members(sid: i32) -> Result<Vec<i32>, PortError> {
+    let out = Command::new("ps")
+        .args(["-A", "-o", "pid=,stat="])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|error| failed(format!("ps: {error}")))?;
+    if !out.status.success() {
+        return Err(failed(format!("ps: {}", out.status)));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let live = text.lines().filter_map(|line| {
+        let (pid, state) = line.trim().split_once(' ')?;
+        let pid: i32 = pid.parse().ok()?;
+        (!state.trim_start().starts_with('Z')).then_some(pid)
+    });
+    // SAFETY: getsid takes a plain integer and touches no memory.
+    Ok(live.filter(|pid| unsafe { getsid(*pid) } == sid).collect())
 }
 
-/// Whether the group `group` is empty within `wait`.
-fn group_ends(group: i32, wait: Duration) -> bool {
+/// Send `signal` to every process in the session `sid` and wait up to `wait`
+/// for it to empty. With `repeat`, members that appear meanwhile are signalled
+/// too, so no process escapes by forking.
+fn end_session(sid: i32, signal: i32, repeat: bool, wait: Duration) -> Result<bool, PortError> {
     let deadline = Instant::now() + wait;
-    while group_exists(group) {
+    let mut sent = false;
+    loop {
+        let members = session_members(sid)?;
+        if members.is_empty() {
+            return Ok(true);
+        }
         if Instant::now() >= deadline {
-            return false;
+            return Ok(false);
+        }
+        if repeat || !sent {
+            for pid in members
+                .into_iter()
+                .filter(|pid| *pid != std::process::id() as i32)
+            {
+                // SAFETY: kill takes plain integers and touches no memory.
+                unsafe { kill(pid, signal) };
+            }
+            sent = true;
         }
         thread::sleep(POLL / 4);
     }
-    true
 }
 
-/// Stop the process group a `child` file names, `<group id> <start time>`:
-/// TERM, a bounded wait, then KILL, and confirm it is gone. A leader that
-/// still runs with another start time took a reused pid, so the group is not
-/// the job's and is left alone. A gone leader whose group still has members
-/// is the job's: no pid is reused while its group exists.
-fn stop_group(child: &str) -> Result<(), PortError> {
-    let (group, start) = child.trim().split_once(' ').unwrap_or((child.trim(), ""));
-    let group: i32 = group
+/// Stop every process in the session of the supervisor a `lock` file names,
+/// `<pid> <start time>`: TERM, a bounded wait, then KILL, and confirm the
+/// session is empty. The supervisor's session id is its pid, and no pid is
+/// reused while a session of that id has members. So a process now running
+/// under that pid with another start time is a stranger and the session is
+/// empty; a pid whose process cannot be told from the supervisor is an error.
+fn stop_session(lock: &str) -> Result<(), PortError> {
+    let (sid, start) = lock.trim().split_once(' ').unwrap_or((lock.trim(), ""));
+    let sid: i32 = sid
         .parse()
         .ok()
-        .filter(|group| *group > 1)
-        .ok_or_else(|| failed(format!("not a process group: {child:?}")))?;
-    if process_start(group as u32).is_some_and(|now| now != start) {
+        .filter(|sid| *sid > 1)
+        .ok_or_else(|| failed(format!("not a supervisor lock: {lock:?}")))?;
+    match process_start(sid as u32) {
+        Some(_) if start.is_empty() => {
+            return Err(failed(format!(
+                "cannot tell process {sid} from the supervisor"
+            )));
+        }
+        Some(now) if now != start => return Ok(()),
+        _ => {}
+    }
+    if end_session(sid, SIGTERM, false, STOP_WAIT)? || end_session(sid, SIGKILL, true, STOP_WAIT)? {
         return Ok(());
     }
-    for signal in [SIGTERM, SIGKILL] {
-        // SAFETY: kill takes plain integers and touches no memory.
-        unsafe { kill(-group, signal) };
-        if group_ends(group, STOP_WAIT) {
-            return Ok(());
-        }
-    }
-    Err(failed(format!("process group {group} outlived SIGKILL")))
+    Err(failed(format!("session {sid} outlived SIGKILL")))
 }
 
 fn check_state(ended: &str) -> JobState {

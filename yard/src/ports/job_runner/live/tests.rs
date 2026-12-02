@@ -778,6 +778,42 @@ fn a_check_whose_supervisor_died_is_killed_before_it_is_reported_failed() {
     assert!(!setup.root.join("tmp").join(key).exists());
 }
 
+/// Round 4: the supervisor is killed right after it spawns the check, before
+/// anything else about the check could be recorded. It was not started by
+/// `command`, so it also takes its own session first. Recovery stops what is
+/// left in that session, by the pid in `lock` alone, and reports failure.
+#[cfg(debug_assertions)]
+#[test]
+fn a_supervisor_killed_right_after_the_spawn_leaves_nothing_running() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let setup = Setup::new("killed-after-spawn");
+    let key = "t-3-check-1-1";
+    let dir = setup.root.join("state").join(key);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("kind"), "check").unwrap();
+    fs::write(dir.join("findings"), "[]").unwrap();
+    let status = Command::new(yard_binary())
+        .args(["supervise", "--dir"])
+        .arg(&dir)
+        .args(["--", "/bin/sh", "-c", "sleep 300"])
+        .env(super::supervise::DIE_AFTER_SPAWN, "1")
+        .status()
+        .unwrap();
+    assert_eq!(status.signal(), Some(9));
+
+    let lock = fs::read_to_string(dir.join("lock")).unwrap();
+    let sid: i32 = lock.split(' ').next().unwrap().parse().unwrap();
+    let in_session = || session_members(sid).unwrap();
+    assert!(!in_session().is_empty(), "the check should still run");
+
+    let runner = setup.runner();
+    let job = JobHandle(key.to_string());
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
+    assert_eq!(in_session(), Vec::<i32>::new());
+    assert_eq!(fs::read_to_string(dir.join("exit")).unwrap(), "lost");
+}
+
 /// Finding 2: the supervisor of a model job dies after `delegate run`
 /// printed the job id. Recovery cancels that `delegate` job and reports
 /// failure only once `delegate` says it has stopped.
