@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::step::ParkReport;
 use crate::ports::git::Worktree;
 use crate::store::EventRow;
-use crate::types::{CommitSha, FindingId, JobId, PrNumber, ReviewId, TicketId};
+use crate::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, ReviewId, TicketId};
 
 /// A step that finishes appends `<step>.done`. A name this build does not know
 /// reads as [`Event::Other`] and is skipped, so other modules can add events to
@@ -50,6 +50,21 @@ pub enum Event {
     },
     #[serde(rename = "merge.done")]
     Merged { pr: PrNumber, commit: CommitSha },
+    /// Close the ticket with no merge: won't-do, duplicate, split, a cause
+    /// that changed, an abandoned lane. Appended by whoever decides it; the
+    /// conductor then runs the after-merge step with `reason` as the
+    /// resolution.
+    #[serde(rename = "close.requested")]
+    CloseRequested { reason: String, by: String },
+    /// After merge, first sub-step: the resolution note is on the issue.
+    #[serde(rename = "after_merge.noted")]
+    ResolutionNoted { issue: IssueNumber },
+    /// After merge, second sub-step: the issue is closed.
+    #[serde(rename = "after_merge.issue_closed")]
+    IssueClosed { issue: IssueNumber },
+    /// After merge, third sub-step: the worktree and its build output are gone.
+    #[serde(rename = "after_merge.worktree_removed")]
+    WorktreeRemoved { path: std::path::PathBuf },
     #[serde(rename = "after_merge.done")]
     AfterMerge { unblocked: Vec<TicketId> },
     /// The conductor stopped. This is a record, not a state: the next pass

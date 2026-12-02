@@ -22,7 +22,7 @@ use crate::ports::git::fake::FakeGit;
 use crate::ports::job_runner::fake::FakeJobRunner;
 use crate::store::testing::store;
 use crate::store::{NewTicket, Store, StoreError, TicketKind};
-use crate::types::TicketId;
+use crate::types::{IssueNumber, TicketId};
 
 const REPO: &str = "example/widgets";
 const AGENTS_APP: u64 = 101;
@@ -91,7 +91,7 @@ fn installation() -> Reply {
     reply(
         "GET /repos/example/widgets/installation",
         200,
-        r#"{"id": 42, "app_id": 101, "account": {"login": "example"}}"#,
+        r#"{"id": 42, "app_id": 101, "app_slug": "agents", "account": {"login": "example"}}"#,
     )
 }
 
@@ -362,6 +362,130 @@ fn merge_squashes_at_the_head_and_tells_a_moved_head_from_an_unmergeable_pr() {
     let sent: Value = serde_json::from_str(&stub.sent()[2].body).unwrap();
     assert_eq!(sent["sha"], "c1");
     assert_eq!(sent["merge_method"], "squash");
+}
+
+const MARKER: &str = "<!-- yard:resolution t-1 -->";
+
+#[test]
+fn a_resolution_is_posted_with_its_marker_when_no_comment_carries_it() {
+    let comments = "GET /repos/example/widgets/issues/9/comments?per_page=100&page=1";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            comments,
+            200,
+            r#"[{"id": 1, "body": "an outside comment"}, {"id": 2, "body": null}]"#,
+        ),
+        reply(
+            "POST /repos/example/widgets/issues/9/comments",
+            201,
+            r#"{"id": 3}"#,
+        ),
+    ]);
+    let h = harness(&stub, "post-resolution");
+    h.github
+        .post_resolution(REPO, IssueNumber(9), MARKER, "Resolved by #7.")
+        .unwrap();
+    let sent: Value = serde_json::from_str(&stub.sent()[3].body).unwrap();
+    assert_eq!(sent["body"], format!("{MARKER}\n\nResolved by #7."));
+}
+
+#[test]
+fn a_resolution_already_posted_on_a_later_page_is_not_posted_again() {
+    let page =
+        |n: u32| format!("GET /repos/example/widgets/issues/9/comments?per_page=100&page={n}");
+    let full: Vec<String> = (0..100)
+        .map(|n| format!(r#"{{"id": {n}, "body": "comment {n}"}}"#))
+        .collect();
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(&page(1), 200, &format!("[{}]", full.join(","))),
+        reply(
+            &page(2),
+            200,
+            &serde_json::json!([{
+                "id": 100,
+                "user": { "login": "agents[bot]" },
+                "body": format!("{MARKER}\n\nResolved.")
+            }])
+            .to_string(),
+        ),
+    ]);
+    let h = harness(&stub, "post-resolution-again");
+    h.github
+        .post_resolution(REPO, IssueNumber(9), MARKER, "Resolved.")
+        .unwrap();
+    assert_eq!(stub.lines().len(), 4, "{:?}", stub.lines());
+}
+
+/// A marker anyone can write: the App's login is the only proof of who posted.
+#[test]
+fn a_forged_or_quoted_marker_does_not_suppress_the_note() {
+    let comments = "GET /repos/example/widgets/issues/9/comments?per_page=100&page=1";
+    let forged = serde_json::json!([
+        // An outsider's comment that is exactly the marked note.
+        { "id": 1, "user": { "login": "outsider" }, "body": format!("{MARKER}\n\nResolved.") },
+        // The marker quoted inside a reply, by the outsider and by the App.
+        { "id": 2, "user": { "login": "outsider" }, "body": format!("> {MARKER}\n\nno") },
+        { "id": 3, "user": { "login": "agents[bot]" }, "body": format!("see\n{MARKER}") },
+        // The reviewer App is not the agents App.
+        { "id": 4, "user": { "login": "reviewer[bot]" }, "body": format!("{MARKER}\n\nx") },
+        { "id": 5, "user": null, "body": MARKER },
+    ]);
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(comments, 200, &forged.to_string()),
+        reply(
+            "POST /repos/example/widgets/issues/9/comments",
+            201,
+            r#"{"id": 6}"#,
+        ),
+    ]);
+    let h = harness(&stub, "forged-marker");
+    h.github
+        .post_resolution(REPO, IssueNumber(9), MARKER, "Resolved by #7.")
+        .unwrap();
+    assert_eq!(stub.lines().len(), 4, "{:?}", stub.lines());
+}
+
+#[test]
+fn close_issue_patches_the_state_and_its_reason() {
+    let close = "PATCH /repos/example/widgets/issues/9";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(close, 200, r#"{"number": 9, "state": "closed"}"#),
+        reply(close, 200, r#"{"number": 9, "state": "closed"}"#),
+        reply(
+            close,
+            403,
+            r#"{"message": "Resource not accessible by integration"}"#,
+        ),
+    ]);
+    let h = harness(&stub, "close-issue");
+    h.github
+        .close_issue(REPO, IssueNumber(9), IssueClose::Completed)
+        .unwrap();
+    h.github
+        .close_issue(REPO, IssueNumber(9), IssueClose::NotPlanned)
+        .unwrap();
+    let error = h
+        .github
+        .close_issue(REPO, IssueNumber(9), IssueClose::Completed)
+        .unwrap_err();
+    assert!(error.to_string().contains("403"), "{error}");
+    let sent: Vec<Value> = stub.sent()[2..4]
+        .iter()
+        .map(|sent| serde_json::from_str(&sent.body).unwrap())
+        .collect();
+    assert_eq!(
+        sent[0],
+        serde_json::json!({"state": "closed", "state_reason": "completed"})
+    );
+    assert_eq!(sent[1]["state_reason"], "not_planned");
 }
 
 #[test]

@@ -8,11 +8,11 @@ use super::position::{Facts, Position, next_step, place};
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Worktree};
-use crate::ports::github::{GitHub, OpenPr, PrRead, ReviewStatus};
+use crate::ports::github::{GitHub, IssueClose, OpenPr, PrRead, ReviewStatus};
 use crate::ports::job_runner::{
     JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
 };
-use crate::store::{Held, ReviewKind, Store, StoreError, Ticket};
+use crate::store::{DecisionKind, Held, ReviewKind, Store, StoreError, Ticket};
 use crate::types::{FindingId, JobId, RunId, TicketId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,7 +111,10 @@ impl Conductor<'_> {
                 alerts.push(derived.rounds.round);
             }
             if derived.position != Position::Finished {
-                self.hold_claim(ticket.id)?;
+                // A requested close claims without regard to blockers.
+                let closing = derived.position == Position::Run(Step::AfterMerge)
+                    && facts.close_reason.is_some();
+                self.hold_claim(ticket.id, closing)?;
             }
             let outcome = match derived.position {
                 Position::Finished => Outcome::Done,
@@ -139,11 +142,15 @@ impl Conductor<'_> {
     }
 
     /// Renew this conductor's claim, or take the ticket when nobody holds it.
-    /// Fails when another holder has a live claim.
-    fn hold_claim(&self, ticket: TicketId) -> Result<(), StoreError> {
+    /// Fails when another holder has a live claim. A ticket being closed on
+    /// request is taken even while it has open blockers.
+    fn hold_claim(&self, ticket: TicketId, closing: bool) -> Result<(), StoreError> {
         let Config { holder, lease, .. } = &self.config;
         if !self.store.renew_claim(ticket, holder, *lease)? {
-            self.store.claim(ticket, holder, *lease)?;
+            match closing {
+                true => self.store.claim_for_close(ticket, holder, *lease)?,
+                false => self.store.claim(ticket, holder, *lease)?,
+            };
         }
         Ok(())
     }
@@ -179,7 +186,11 @@ impl Conductor<'_> {
 
     /// Read the PR once it is open and until the record shows it merged.
     fn read_pr(&self, ticket: &Ticket, facts: &Facts) -> Result<Option<PrRead>, PortError> {
-        match (facts.pr, &facts.pushed, facts.merged || facts.finished) {
+        match (
+            facts.pr,
+            &facts.pushed,
+            facts.merged || facts.finished || facts.close_reason.is_some(),
+        ) {
             (Some(pr), Some(pushed), false) => Ok(Some(
                 self.github
                     .for_ticket(ticket.id)
@@ -319,18 +330,92 @@ impl Conductor<'_> {
                 Event::Merged { pr, commit }
             }
             Step::AfterMerge => {
-                // Closing, the event and the release are one transaction: a
-                // closed ticket with no `after_merge.done` could never be
-                // claimed again to finish.
-                let event = |unblocked: &[TicketId]| {
-                    let unblocked = unblocked.to_vec();
-                    Event::AfterMerge { unblocked }.to_row()
-                };
-                self.store.finish_ticket(self.held(ticket.id), event)?;
+                self.after_merge(ticket, facts)?;
                 return Ok(());
             }
         };
         Ok(self.append(ticket.id, &event)?)
+    }
+
+    /// Finish a merged ticket, or one asked to close with no merge, in
+    /// sub-steps: post the resolution note, close the issue, remove the
+    /// worktree, then close the ticket. Each sub-step's event is appended
+    /// after its work, so a pass that dies resumes at the first sub-step the
+    /// record does not show. Posting the note is idempotent by its marker, so
+    /// a pass that died between the post and its event posts nothing twice.
+    /// An internal ticket, or one with no issue, publishes nothing.
+    fn after_merge(&self, ticket: &Ticket, facts: &Facts) -> Result<(), ConductorError> {
+        let github = self.github.for_ticket(ticket.id);
+        if let Some(issue) = ticket.github_issue.filter(|_| !ticket.internal) {
+            if !facts.noted {
+                let marker = format!("<!-- yard:resolution {} -->", ticket.id);
+                let note = self.resolution(ticket, facts)?;
+                github.post_resolution(&ticket.repo, issue, &marker, &note)?;
+                self.append(ticket.id, &Event::ResolutionNoted { issue })?;
+            }
+            if !facts.issue_closed {
+                let how = match facts.close_reason {
+                    Some(_) => IssueClose::NotPlanned,
+                    None => IssueClose::Completed,
+                };
+                github.close_issue(&ticket.repo, issue, how)?;
+                self.append(ticket.id, &Event::IssueClosed { issue })?;
+            }
+        }
+        // The record may not name the worktree: the claim step makes it before
+        // it merges main, so a conflict or a crash leaves one with no
+        // `claim.done`. The git port finds it by repo and ticket.
+        if !facts.worktree_removed {
+            let Worktree { path, .. } = self.git.remove_worktree(&ticket.repo, ticket.id)?;
+            self.append(ticket.id, &Event::WorktreeRemoved { path })?;
+        }
+        // Closing, the event and the release are one transaction: a closed
+        // ticket with no `after_merge.done` could never be claimed again to
+        // finish.
+        let event = |unblocked: &[TicketId]| {
+            let unblocked = unblocked.to_vec();
+            Event::AfterMerge { unblocked }.to_row()
+        };
+        self.store.finish_ticket(self.held(ticket.id), event)?;
+        Ok(())
+    }
+
+    /// The resolution note: what was done, then each settled decision in its
+    /// own sentence, since yard is not reachable from outside.
+    fn resolution(&self, ticket: &Ticket, facts: &Facts) -> Result<String, StoreError> {
+        let mut note = match (&facts.close_reason, facts.pr, &facts.merge_commit) {
+            (Some(reason), _, _) => {
+                format!("Closed without a merge: {}.", reason.trim_end_matches('.'))
+            }
+            (None, Some(pr), Some(commit)) => format!("Resolved by #{pr}, merged as {commit}."),
+            (None, Some(pr), None) => format!("Resolved by #{pr}."),
+            (None, None, _) => "Resolved.".to_string(),
+        };
+        let decisions = self.store.decisions(ticket.id)?;
+        let settled: Vec<_> = decisions
+            .iter()
+            .filter(|decision| decision.settled())
+            .collect();
+        if !settled.is_empty() {
+            note.push_str("\n\nDecisions:");
+        }
+        for decision in settled {
+            let who = match decision.kind {
+                DecisionKind::Owner => "owner",
+                DecisionKind::Team => "team",
+            };
+            let text = decision.text.trim_end_matches('.');
+            let doc = decision
+                .doc
+                .as_ref()
+                .map(|doc| format!("; {doc}"))
+                .unwrap_or_default();
+            note.push_str(&format!(
+                "\n- {text} ({who}, yard {}{doc}).",
+                decision.name()
+            ));
+        }
+        Ok(note)
     }
 
     /// Run the step's job and record it. A job that fails parks the step.

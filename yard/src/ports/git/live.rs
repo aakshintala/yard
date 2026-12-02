@@ -44,6 +44,15 @@ impl LiveGit {
         }
     }
 
+    /// Where the ticket's worktree is and the branch it is on: a function of
+    /// the repo path and the ticket alone.
+    fn located(&self, relative: &Path, ticket: TicketId) -> Worktree {
+        Worktree {
+            path: self.worktrees.join(relative).join(ticket.to_string()),
+            branch: format!("yard/{ticket}"),
+        }
+    }
+
     /// Run `git -C dir args`, returning trimmed stdout or an error carrying stderr.
     fn git<S: AsRef<OsStr>>(&self, dir: &Path, args: &[S]) -> Result<String, PortError> {
         let output = self.run(dir, args)?;
@@ -202,8 +211,7 @@ impl Git for LiveGit {
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
         let relative = repo_path(repo)?;
         let clone = self.clones.join(&relative);
-        let path = self.worktrees.join(&relative).join(ticket.to_string());
-        let branch = format!("yard/{ticket}");
+        let Worktree { path, branch } = self.located(&relative, ticket);
 
         if path.exists() {
             let current = self.git(&path, &["symbolic-ref", "--short", "HEAD"])?;
@@ -285,6 +293,33 @@ impl Git for LiveGit {
         } else {
             MergeMain::Merged(after)
         })
+    }
+
+    fn remove_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let worktree = self.located(&relative, ticket);
+        let path = &worktree.path;
+        if path.exists() {
+            // Twice `--force`: also a locked worktree, and untracked and
+            // ignored files such as build output.
+            let args = [
+                "worktree".as_ref(),
+                "remove".as_ref(),
+                "--force".as_ref(),
+                "--force".as_ref(),
+                path.as_os_str(),
+            ];
+            let removed = self.run(&clone, &args)?;
+            // A directory git no longer knows as a worktree is still the lane's.
+            if !removed.success && path.exists() {
+                fs::remove_dir_all(path).map_err(|error| {
+                    failed(format!("cannot remove {}: {error}", path.display()))
+                })?;
+            }
+        }
+        self.git(&clone, &["worktree", "prune"])?;
+        Ok(worktree)
     }
 }
 
@@ -606,6 +641,27 @@ mod tests {
             "{:?}",
             start.elapsed()
         );
+    }
+
+    #[test]
+    fn removing_a_worktree_deletes_it_and_its_build_output_and_keeps_the_branch() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, ".gitignore", "target/\n");
+        let commit = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        fs::create_dir(worktree.path.join("target")).unwrap();
+        sandbox.write(&worktree.path, "target/out", "built\n");
+        sandbox.write(&worktree.path, "scratch", "untracked\n");
+
+        assert_eq!(sandbox.git.remove_worktree(REPO, TICKET).unwrap(), worktree);
+        assert!(!worktree.path.exists());
+        let clone = sandbox.git.clones.join(REPO);
+        assert_eq!(sandbox.run(&clone, &["rev-parse", "yard/t-7"]), commit.0);
+        // Gone already: a second removal succeeds, and the ticket can start again.
+        sandbox.git.remove_worktree(REPO, TICKET).unwrap();
+        // One that was never made is removed with success too.
+        sandbox.git.remove_worktree(REPO, TicketId(8)).unwrap();
+        assert_eq!(sandbox.git.worktree(REPO, TICKET).unwrap(), worktree);
     }
 
     #[test]
