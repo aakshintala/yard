@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use super::step::ParkReport;
 use crate::ports::git::Worktree;
 use crate::ports::github::RunAttempt;
+use crate::ports::job_runner::JobKind;
 use crate::store::{EventRow, ReviewKind};
 use crate::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, ReviewId, TicketId, Tier};
 
@@ -161,6 +162,17 @@ pub enum Event {
     /// tier and this raise.
     #[serde(rename = "tier.raised")]
     TierRaised { to: Tier, paths: Vec<String> },
+    /// The `kind` job `job` failed without reaching a model, as `rule` shows,
+    /// and the conductor starts it once more. `commit` is the head when it
+    /// ran, absent before the build: one retry per kind and commit.
+    #[serde(rename = "job.retried")]
+    JobRetried {
+        job: JobId,
+        kind: JobKind,
+        rule: String,
+        #[serde(default)]
+        commit: Option<CommitSha>,
+    },
     /// The conductor stopped. This is a record, not a state: the next pass
     /// derives the same step and tries it again.
     #[serde(rename = "parked")]

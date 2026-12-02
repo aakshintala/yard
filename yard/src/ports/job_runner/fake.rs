@@ -5,12 +5,16 @@ use super::{JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSp
 use crate::ports::PortError;
 use crate::types::Tier;
 
+/// How a job ends, and its final text (or, once started, where it is) when
+/// the test gave one.
+type Scripted = (JobState, JobOutput, Option<String>);
+
 /// A job runner that runs nothing. Every job succeeds at once with empty
 /// output (a review approves, a verify closes every finding) unless a test
 /// scripted that kind's next job with [`FakeJobRunner::script`].
 pub struct FakeJobRunner {
-    scripted: RefCell<HashMap<JobKind, VecDeque<(JobState, JobOutput)>>>,
-    jobs: RefCell<Vec<(JobSpec, JobState, JobOutput)>>,
+    scripted: RefCell<HashMap<JobKind, VecDeque<Scripted>>>,
+    jobs: RefCell<Vec<(JobSpec, Scripted)>>,
     keys: RefCell<Vec<String>>,
     stopped: RefCell<Vec<String>>,
     fail_stop: std::cell::Cell<bool>,
@@ -44,7 +48,17 @@ impl FakeJobRunner {
             .borrow_mut()
             .entry(kind)
             .or_default()
-            .push_back((state, output));
+            .push_back((state, output, None));
+    }
+
+    /// [`FakeJobRunner::script`] with the job's final text: its log is a file
+    /// holding `text`, as the live runner's is.
+    pub fn script_text(&self, kind: JobKind, state: JobState, output: JobOutput, text: &str) {
+        self.scripted
+            .borrow_mut()
+            .entry(kind)
+            .or_default()
+            .push_back((state, output, Some(text.to_string())));
     }
 
     /// The spec of every job started so far, oldest first.
@@ -52,7 +66,7 @@ impl FakeJobRunner {
         self.jobs
             .borrow()
             .iter()
-            .map(|(spec, _, _)| spec.clone())
+            .map(|(spec, _)| spec.clone())
             .collect()
     }
 
@@ -66,13 +80,13 @@ impl FakeJobRunner {
         self.fail_stop.set(true);
     }
 
-    fn job(&self, handle: &JobHandle) -> Result<(JobState, JobOutput), PortError> {
+    fn job(&self, handle: &JobHandle) -> Result<(JobState, JobOutput, Option<String>), PortError> {
         handle
             .0
             .strip_prefix("job-")
             .and_then(|number| number.parse::<usize>().ok())
             .and_then(|number| self.jobs.borrow().get(number.checked_sub(1)?).cloned())
-            .map(|(_, state, output)| (state, output))
+            .map(|(_, scripted)| scripted)
             .ok_or_else(|| PortError::Failed {
                 port: "job_runner",
                 message: format!("no job {}", handle.0),
@@ -84,6 +98,19 @@ impl Default for FakeJobRunner {
     fn default() -> FakeJobRunner {
         FakeJobRunner::new()
     }
+}
+
+/// Write a scripted job's text to a fresh file under the temp dir and return
+/// its path.
+fn write_text(text: &str) -> Result<String, PortError> {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("yard-fake-job-{}-{n}.txt", std::process::id()));
+    std::fs::write(&path, text).map_err(|error| PortError::Failed {
+        port: "job_runner",
+        message: format!("{}: {error}", path.display()),
+    })?;
+    Ok(path.display().to_string())
 }
 
 fn default_output(kind: JobKind) -> JobOutput {
@@ -111,14 +138,18 @@ impl JobRunner for FakeJobRunner {
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         self.keys.borrow_mut().push(key.to_string());
-        let (state, output) = self
+        let (state, output, text) = self
             .scripted
             .borrow_mut()
             .get_mut(&spec.kind)
             .and_then(VecDeque::pop_front)
-            .unwrap_or_else(|| (JobState::Succeeded, default_output(spec.kind)));
+            .unwrap_or_else(|| (JobState::Succeeded, default_output(spec.kind), None));
+        let log = match text {
+            Some(text) => Some(write_text(&text)?),
+            None => None,
+        };
         let mut jobs = self.jobs.borrow_mut();
-        jobs.push((spec.clone(), state, output));
+        jobs.push((spec.clone(), (state, output, log)));
         Ok(JobHandle(format!("job-{}", jobs.len())))
     }
 
@@ -144,10 +175,11 @@ impl JobRunner for FakeJobRunner {
     }
 
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        let (_, output, log) = self.job(job)?;
         Ok(JobResult {
-            log: format!("logs/{}.log", job.0),
+            log: log.unwrap_or_else(|| format!("logs/{}.log", job.0)),
             tokens: Some(100),
-            output: self.job(job)?.1,
+            output,
         })
     }
 }

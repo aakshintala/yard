@@ -1145,15 +1145,44 @@ impl Conductor<'_> {
     /// key when the handle was never recorded.
     fn job(&self, step: Step, run: RunId, spec: &JobSpec) -> Result<(JobId, JobResult), Halt> {
         let kind = spec.kind;
-        let (job, state, result) = self.run_job(run, spec, None)?;
-        match state {
-            JobState::Succeeded => Ok((job, result)),
-            JobState::Failed => Err(Halt::Park(ParkReport {
+        loop {
+            let (job, state, result) = self.run_job(run, spec, None)?;
+            if state == JobState::Succeeded {
+                return Ok((job, result));
+            }
+            // A job that never reached a model is started once more per kind
+            // and head; the record says so, so a restart retries no more.
+            let text = std::fs::read_to_string(&result.log).unwrap_or_default();
+            let facts = Facts::fold(&self.events(spec.ticket)?);
+            let commit = facts.head;
+            let retried = facts
+                .retried
+                .into_iter()
+                .find(|(k, c, _)| *k == kind && *c == commit);
+            let seen = match (never_reached_model(state, &text), retried) {
+                (Some(rule), None) => {
+                    let rule = rule.to_string();
+                    let event = Event::JobRetried {
+                        job,
+                        kind,
+                        rule,
+                        commit,
+                    };
+                    self.append(spec.ticket, &event)?;
+                    continue;
+                }
+                (_, Some((_, _, rule))) => format!(
+                    "the {kind} job failed, retried once after its first run never reached a \
+                     model ({rule})"
+                ),
+                (None, None) => format!("the {kind} job failed"),
+            };
+            return Err(Halt::Park(ParkReport {
                 step,
                 reason: ParkReason::JobFailed,
-                seen: format!("the {kind} job failed"),
+                seen,
                 logs: vec![result.log],
-            })),
+            }));
         }
     }
 
@@ -1227,6 +1256,38 @@ impl Conductor<'_> {
             .finish_job(job, state, &result.log, result.tokens)?;
         Ok((job, state, result))
     }
+}
+
+/// A test on a failed job's final text.
+type Rule = fn(&str) -> bool;
+
+/// What shows that a failed job never reached a model: each rule's name and
+/// its test on the job's final text. Add a rule here, in one line.
+const NEVER_REACHED_MODEL: &[(&str, Rule)] = &[
+    // The harness refused the prompt before any model ran.
+    ("hub_rejected_prompt", |text| {
+        first_line(text).starts_with("hub rejected prompt:")
+    }),
+];
+
+/// The rule that shows a job that ended in `state` with final `text` never
+/// reached a model, or `None` when it did or succeeded.
+fn never_reached_model(state: JobState, text: &str) -> Option<&'static str> {
+    if state != JobState::Failed {
+        return None;
+    }
+    NEVER_REACHED_MODEL
+        .iter()
+        .find(|(_, matches)| matches(text))
+        .map(|(rule, _)| *rule)
+}
+
+/// The first line of `text` that is not blank.
+fn first_line(text: &str) -> &str {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
 }
 
 /// A build's brief: the ticket's, and where the diagnosis report is.
@@ -1318,6 +1379,19 @@ mod tests {
 
     /// A process spawned while a pass holds its lock has a copy of the lock
     /// file until its exec closes it. The pass ending still frees the lock.
+    #[test]
+    fn a_failed_job_never_reached_a_model_when_its_first_line_is_a_hub_refusal() {
+        let refused = "\n  hub rejected prompt: too long\nmore";
+        assert_eq!(
+            never_reached_model(JobState::Failed, refused),
+            Some("hub_rejected_prompt")
+        );
+        assert_eq!(never_reached_model(JobState::Succeeded, refused), None);
+        let later = "the model said\nhub rejected prompt: no";
+        assert_eq!(never_reached_model(JobState::Failed, later), None);
+        assert_eq!(never_reached_model(JobState::Failed, ""), None);
+    }
+
     #[test]
     fn a_pass_lock_is_free_once_dropped_though_a_copy_of_its_file_is_open() {
         let dir = std::env::temp_dir().join(format!("yard-passes-{}", std::process::id()));

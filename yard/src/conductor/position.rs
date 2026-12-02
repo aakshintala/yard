@@ -87,6 +87,9 @@ pub struct Facts {
     /// fold or not, but `parked`, which neither joins nor breaks the run, and
     /// `unparked`, which ends it.
     pub repeated: Option<(Event, u32)>,
+    /// The model jobs started once more because they never reached a model:
+    /// each kind, the head it ran on, and the rule that matched.
+    pub retried: Vec<(JobKind, Option<CommitSha>, String)>,
 }
 
 /// A failed local check waiting on its repair job.
@@ -242,6 +245,9 @@ impl Facts {
                 Event::BranchDeleted { .. } => facts.branch_deleted = true,
                 Event::AfterMerge { .. } => facts.finished = true,
                 Event::RoundsAcknowledged { .. } => facts.acknowledged = true,
+                Event::JobRetried {
+                    kind, commit, rule, ..
+                } => facts.retried.push((*kind, commit.clone(), rule.clone())),
                 // A conflict park hands the branch to a role or lane agent:
                 // what happens after it is not the mechanical merges the cap
                 // counts, so the count starts again.

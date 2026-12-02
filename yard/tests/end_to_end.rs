@@ -3160,3 +3160,163 @@ fn the_push_loop_from_the_incident_parks_and_after_an_unpark_reaches_the_ci_wait
     assert_eq!(checked(&world, ticket).last().unwrap(), "B");
     assert!(world.git.pushed().len() <= 1);
 }
+
+const REFUSED: &str = "hub rejected prompt: the prompt was refused\n";
+
+fn refused(world: &World, kind: JobKind) {
+    world
+        .jobs
+        .script_text(kind, JobState::Failed, JobOutput::None, REFUSED);
+}
+
+/// The payloads of the ticket's `job.retried` events, oldest first.
+fn retries(world: &World, ticket: TicketId) -> Vec<serde_json::Value> {
+    let events = world.store.events(ticket).unwrap();
+    events
+        .into_iter()
+        .filter(|event| event.name == "job.retried")
+        .map(|event| event.payload)
+        .collect()
+}
+
+fn count(world: &World, kind: JobKind) -> usize {
+    world.job_kinds().iter().filter(|k| **k == kind).count()
+}
+
+#[test]
+fn a_refused_prompt_is_retried_once_and_the_ticket_goes_on_when_the_retry_passes() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    refused(&world, JobKind::Review);
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(count(&world, JobKind::Review), 2);
+    let retries = retries(&world, ticket);
+    assert_eq!(retries.len(), 1);
+    let first = world.store.jobs(ticket).unwrap();
+    let first = first
+        .iter()
+        .find(|job| job.kind == JobKind::Review)
+        .unwrap();
+    assert_eq!(retries[0]["job"], first.id.0);
+    assert_eq!(retries[0]["kind"], "review");
+    assert_eq!(retries[0]["rule"], "hub_rejected_prompt");
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+}
+
+#[test]
+fn a_second_refusal_parks_and_the_park_names_the_retry() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    refused(&world, JobKind::Review);
+    refused(&world, JobKind::Review);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::Review);
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert!(report.seen.contains("retried once"), "{}", report.seen);
+    assert!(
+        report.seen.contains("hub_rejected_prompt"),
+        "{}",
+        report.seen
+    );
+    assert_eq!(count(&world, JobKind::Review), 2);
+    assert_eq!(retries(&world, ticket).len(), 1);
+}
+
+#[test]
+fn a_job_that_failed_after_reaching_a_model_parks_with_no_retry() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let text = "I read the diff.\nhub rejected prompt: quoted\nSTATUS: BLOCKED\n";
+    world
+        .jobs
+        .script_text(JobKind::Review, JobState::Failed, JobOutput::None, text);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert_eq!(report.seen, "the review job failed");
+    assert_eq!(count(&world, JobKind::Review), 1);
+    assert!(retries(&world, ticket).is_empty());
+}
+
+/// A pass that dies just after the review's retry has started, with
+/// `job.retried` in the record.
+fn dies_once_the_retry_starts(world: &World, ticket: TicketId) {
+    let reviews = Cell::new(0);
+    let started = |kind| {
+        if kind == JobKind::Review {
+            reviews.set(reviews.get() + 1);
+            if reviews.get() == 2 {
+                return Err(died());
+            }
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    assert!(matches!(
+        conductor.run(ticket),
+        Err(ConductorError::Port(_))
+    ));
+    assert_eq!(retries(world, ticket).len(), 1);
+}
+
+#[test]
+fn a_restart_between_the_refusal_and_the_retry_still_retries_once() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    refused(&world, JobKind::Review);
+    refused(&world, JobKind::Review);
+    dies_once_the_retry_starts(&world, ticket);
+
+    // The next pass, on a fresh conductor, waits on the retry it finds
+    // running; refused again, it parks and starts no third run.
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert!(report.seen.contains("retried once"), "{}", report.seen);
+    assert_eq!(count(&world, JobKind::Review), 2);
+    assert_eq!(retries(&world, ticket).len(), 1);
+}
+
+#[test]
+fn a_restart_after_the_retry_is_recorded_starts_it_and_goes_on() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    refused(&world, JobKind::Review);
+    dies_once_the_retry_starts(&world, ticket);
+
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(count(&world, JobKind::Review), 2);
+    assert_eq!(retries(&world, ticket).len(), 1);
+}
+
+#[test]
+fn each_job_kind_gets_its_own_retry_on_a_commit() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    refused(&world, JobKind::Review);
+    refused(&world, JobKind::Behaviour);
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(count(&world, JobKind::Review), 2);
+    assert_eq!(count(&world, JobKind::Behaviour), 2);
+    let retries = retries(&world, ticket);
+    let kinds: Vec<_> = retries.iter().map(|retry| &retry["kind"]).collect();
+    assert_eq!(kinds, ["review", "review-behaviour"]);
+    assert_eq!(retries[0]["commit"], retries[1]["commit"]);
+}
