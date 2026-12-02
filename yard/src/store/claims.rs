@@ -136,6 +136,15 @@ impl Store {
         Ok(claim)
     }
 
+    /// Whether anyone holds a live claim on the ticket.
+    pub fn is_claimed(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM claims WHERE ticket_id = ?1 AND expires_at > ?2)",
+            params![ticket.0, self.now().0],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Extend `holder`'s live claim to `lease` from now. Returns false, and
     /// changes nothing, when `holder` has no live claim on the ticket.
     pub fn renew_claim(
@@ -168,6 +177,17 @@ mod tests {
     use crate::store::testing::{store, ticket};
 
     const LEASE: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn a_ticket_is_claimed_only_while_the_lease_runs() {
+        let (store, clock) = store();
+        let id = ticket(&store, "work", &[]).id;
+        assert!(!store.is_claimed(id).unwrap());
+        store.claim(id, "a", LEASE).unwrap();
+        assert!(store.is_claimed(id).unwrap());
+        clock.advance(LEASE);
+        assert!(!store.is_claimed(id).unwrap());
+    }
 
     #[test]
     fn a_live_claim_blocks_every_other_claim() {

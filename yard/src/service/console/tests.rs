@@ -13,6 +13,7 @@ struct World {
     addr: SocketAddr,
     store: Store,
     shared: Arc<Shared>,
+    clock: Arc<FakeClock>,
 }
 
 impl Drop for World {
@@ -26,7 +27,8 @@ fn world(name: &str, timeout: Duration) -> World {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
-    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(1_000_000)));
+    let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
     let store = Store::open(&config.database, clock.clone()).unwrap();
     let shared = Arc::new(Shared::new(1));
     let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -43,6 +45,7 @@ fn world(name: &str, timeout: Duration) -> World {
         addr,
         store,
         shared,
+        clock: fake,
     }
 }
 

@@ -25,6 +25,36 @@ fn ticket(world: &World, repo: &str, title: &str, body: &str, issue: Option<i64>
     world.store.new_ticket(&new).unwrap().id
 }
 
+/// A lease long enough that no test's claim runs out unless it means to.
+const LEASE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Move the fake clock forward to `ms`.
+fn at(world: &World, ms: i64) {
+    let gap = ms - world.store.now().0;
+    world
+        .clock
+        .advance(Duration::from_millis(u64::try_from(gap).unwrap()));
+}
+
+/// A ticket numbered `n`: the ones before it are made and closed, so no
+/// group shows them.
+fn ticket_n(
+    world: &World,
+    n: i64,
+    repo: &str,
+    title: &str,
+    body: &str,
+    issue: Option<i64>,
+) -> TicketId {
+    while i64::try_from(world.store.list_tickets().unwrap().len()).unwrap() + 1 < n {
+        let filler = ticket(world, "example/filler", "Filler", "", None);
+        world.store.close_ticket(filler).unwrap();
+    }
+    let id = ticket(world, repo, title, body, issue);
+    assert_eq!(id, TicketId(n));
+    id
+}
+
 fn append(world: &World, id: TicketId, events: &[Event]) {
     for event in events {
         let (name, payload) = event.to_row().unwrap();
@@ -38,10 +68,7 @@ fn sha(text: &str) -> CommitSha {
 
 /// Claimed on `box`, question pass clean, built, checked, pushed, PR open.
 fn to_ci(world: &World, id: TicketId, pr: i64) {
-    world
-        .store
-        .claim(id, &holder("box"), Duration::from_secs(600))
-        .unwrap();
+    world.store.claim(id, &holder("box"), LEASE).unwrap();
     world.store.start_run(id, "box").unwrap();
     append(
         world,
@@ -84,6 +111,21 @@ fn fixture(name: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
+/// The fixture `name` is the reply the seeded store gives. Run with
+/// `YARD_WRITE_FIXTURES=1` to write it; otherwise the file must match.
+fn rebuilt(name: &str, reply: &Value) {
+    if std::env::var_os("YARD_WRITE_FIXTURES").is_some() {
+        let path = format!("{}/console/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+        let text = serde_json::to_string_pretty(reply).unwrap();
+        std::fs::write(path, text + "\n").unwrap();
+    }
+    assert_eq!(
+        *reply,
+        fixture(name),
+        "{name} is stale: run this test with YARD_WRITE_FIXTURES=1"
+    );
+}
+
 fn texts(steps: &Value) -> Vec<(String, String)> {
     steps
         .as_array()
@@ -110,26 +152,66 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     let body =
         "Why.\n\n## Done when\n\n- [ ] The notice fades after 10 s\n- [ ] docs/tui.md states it\n";
 
-    // Flight, as t-41: waiting on CI.
-    let flight = ticket(&world, "example/fiber", "Fade the notice", body, Some(5277));
-    to_ci(&world, flight, 5302);
+    // The tickets, numbered as the fixtures'.
+    let done = ticket_n(&world, 39, "example/yard", "Base-commit check", body, None);
+    let flight = ticket_n(
+        &world,
+        41,
+        "example/fiber",
+        "Fade the notice",
+        body,
+        Some(5277),
+    );
+    let parked = ticket_n(&world, 49, "example/fiber", "Renamed panes", "", Some(5290));
+    let ready = ticket(&world, "example/fiber", "Copy mode", "", None);
+    let blocked = NewTicket {
+        github_issue: None,
+        repo: "example/fiber".to_string(),
+        title: "Blocked".to_string(),
+        body: String::new(),
+        kind: TicketKind::Task,
+        internal: false,
+        blocked_by: vec![ready],
+        tier: Tier::Normal,
+    };
+    let blocked = world.store.new_ticket(&blocked).unwrap().id;
+
+    // Done, as t-39: reviewed by another family, merged and closed today.
+    at(&world, 1_796_200_200_000);
+    to_ci(&world, done, 48);
+    let run = world.store.start_run(done, "box").unwrap();
+    let job = world.store.new_job(run, done, JobKind::Review).unwrap();
     world
         .store
-        .record_decision(
-            flight,
-            DecisionKind::Team,
-            "The timer restarts.",
-            None,
-            Some("flywheel"),
-        )
+        .set_job_model(job.id, "a-model", "codex")
         .unwrap();
+    at(&world, 1_796_205_300_000);
+    append(
+        &world,
+        done,
+        &[
+            Event::CiPassed { commit: sha("a") },
+            Event::Reviewed {
+                job: job.id,
+                review: ReviewId(1),
+                commit: sha("a"),
+                findings: Vec::new(),
+                kind: ReviewKind::Code,
+            },
+            Event::Merged {
+                pr: PrNumber(48),
+                commit: sha("b"),
+            },
+            Event::AfterMerge {
+                unblocked: Vec::new(),
+            },
+        ],
+    );
+    world.store.close_ticket(done).unwrap();
 
     // Parked, as t-49: the question pass found a question.
-    let parked = ticket(&world, "example/fiber", "Renamed panes", "", Some(5290));
-    world
-        .store
-        .claim(parked, &holder("box"), Duration::from_secs(600))
-        .unwrap();
+    at(&world, 1_796_208_000_000);
+    world.store.claim(parked, &holder("box"), LEASE).unwrap();
     append(
         &world,
         parked,
@@ -157,7 +239,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
         .store
         .new_post(&NewPost {
             sender: "surveyor".to_string(),
-            addressee: "owner".to_string(),
+            addressee: Some("owner".to_string()),
             kind: PostKind::Question,
             ticket: Some(parked),
             reply_to: None,
@@ -166,51 +248,20 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
         .unwrap()
         .id;
 
-    // Done, as t-39: reviewed by another family, merged and closed today.
-    let done = ticket(&world, "example/yard", "Base-commit check", body, None);
-    to_ci(&world, done, 48);
-    let run = world.store.start_run(done, "box").unwrap();
-    let job = world.store.new_job(run, done, JobKind::Review).unwrap();
+    // Flight, as t-41: waiting on CI.
+    at(&world, 1_796_216_280_000);
+    to_ci(&world, flight, 5302);
     world
         .store
-        .set_job_model(job.id, "a-model", "codex")
+        .record_decision(
+            flight,
+            DecisionKind::Team,
+            "The timer restarts.",
+            None,
+            Some("flywheel"),
+        )
         .unwrap();
-    append(
-        &world,
-        done,
-        &[
-            Event::CiPassed { commit: sha("a") },
-            Event::Reviewed {
-                job: job.id,
-                review: ReviewId(1),
-                commit: sha("a"),
-                findings: Vec::new(),
-                kind: ReviewKind::Code,
-            },
-            Event::Merged {
-                pr: PrNumber(48),
-                commit: sha("b"),
-            },
-            Event::AfterMerge {
-                unblocked: Vec::new(),
-            },
-        ],
-    );
-    world.store.close_ticket(done).unwrap();
-
-    // Ready, and one blocked by it that no group shows.
-    let ready = ticket(&world, "example/fiber", "Copy mode", "", None);
-    let blocked = NewTicket {
-        github_issue: None,
-        repo: "example/fiber".to_string(),
-        title: "Blocked".to_string(),
-        body: String::new(),
-        kind: TicketKind::Task,
-        internal: false,
-        blocked_by: vec![ready],
-        tier: Tier::Normal,
-    };
-    let blocked = world.store.new_ticket(&blocked).unwrap().id;
+    at(&world, 1_796_219_400_000);
 
     let list = json_of(&world, "/api/tickets");
     same_fields(&list, &fixture("tickets.json"), "tickets");
@@ -253,7 +304,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     assert_eq!(list["tickets"][0]["repo"], "fiber");
 
     let one = json_of(&world, &format!("/api/tickets/{flight}"));
-    same_fields(&one, &fixture("tickets/t-41.json"), "t-41");
+    rebuilt("tickets/t-41.json", &one);
     assert_eq!(one["host"], "box");
     assert_eq!(one["pr"], 5302);
     assert_eq!(one["pr_url"], "https://github.com/example/fiber/pull/5302");
@@ -293,7 +344,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     );
 
     let one = json_of(&world, &format!("/api/tickets/{parked}"));
-    same_fields(&one, &fixture("tickets/t-49.json"), "t-49");
+    rebuilt("tickets/t-49.json", &one);
     assert_eq!(
         texts(&one["steps"]),
         pairs(&[
@@ -308,7 +359,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     assert_eq!(one["done_when"], json!([]));
 
     let one = json_of(&world, &format!("/api/tickets/{done}"));
-    same_fields(&one, &fixture("tickets/t-39.json"), "t-39");
+    rebuilt("tickets/t-39.json", &one);
     assert_eq!(one["review"], "normal review, codex");
     assert_eq!(one["issue"], Value::Null);
     assert_eq!(
@@ -325,12 +376,12 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     same_fields(&one, &fixture("tickets/t-55.json"), "t-55");
     assert_eq!(one["steps"], json!([]));
 
-    for path in [
-        format!("/api/tickets/{blocked}"),
-        "/api/tickets/t-999".to_string(),
-        "/api/tickets/nonsense".to_string(),
-    ] {
-        let answer = get(world.addr, &path);
+    // Blocked and unclaimed: in no group, but it has a detail.
+    let one = json_of(&world, &format!("/api/tickets/{blocked}"));
+    assert_eq!(one["group"], Value::Null);
+    assert_eq!(one["position"], format!("blocked by {ready}"));
+    for path in ["/api/tickets/t-999", "/api/tickets/nonsense"] {
+        let answer = get(world.addr, path);
         assert_eq!(status(&answer), "404", "{path}");
     }
 }
@@ -371,4 +422,118 @@ fn a_spend_stop_parks_and_a_close_with_no_merge_is_done() {
         texts(&one["steps"]).last().unwrap(),
         &("Stopped by the spend brake".to_string(), "bad".to_string())
     );
+}
+
+/// A pass that died leaves its last record; the claim, not the record, says
+/// whether the ticket is parked or in flight.
+#[test]
+fn the_live_claim_decides_the_group_not_the_last_record() {
+    let world = world("tickets-claims", Duration::from_secs(5));
+    // Parked, then its lease ran out: it is ready again.
+    let lapsed = ticket(&world, "example/yard", "Lapsed", "", None);
+    world
+        .store
+        .claim(lapsed, &holder("box"), Duration::from_secs(600))
+        .unwrap();
+    append(
+        &world,
+        lapsed,
+        &[Event::Parked(ParkReport {
+            step: Step::Build,
+            reason: ParkReason::JobFailed,
+            seen: "boom".to_string(),
+            logs: Vec::new(),
+        })],
+    );
+    // Claimed and running, then given a blocker: still in flight.
+    let busy = ticket(&world, "example/yard", "Busy", "", None);
+    to_ci(&world, busy, 9);
+    let blocker = ticket(&world, "example/yard", "Blocker", "", None);
+    world.store.block(busy, blocker).unwrap();
+    world.clock.advance(Duration::from_secs(601));
+
+    let list = json_of(&world, "/api/tickets");
+    let groups: Vec<(String, String)> = list["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["id"].as_str().unwrap().to_string(),
+                row["group"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        groups,
+        [
+            (busy.to_string(), "flight".to_string()),
+            (blocker.to_string(), "ready".to_string()),
+            (lapsed.to_string(), "ready".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn flight_parked_and_ready_come_newest_first() {
+    let world = world("tickets-order", Duration::from_secs(5));
+    let first_ready = ticket(&world, "example/yard", "R1", "", None);
+    let first_flight = ticket(&world, "example/yard", "F1", "", None);
+    let second_ready = ticket(&world, "example/yard", "R2", "", None);
+    let second_flight = ticket(&world, "example/yard", "F2", "", None);
+    for id in [first_flight, second_flight] {
+        world.store.claim(id, &holder("box"), LEASE).unwrap();
+    }
+    let list = json_of(&world, "/api/tickets");
+    let ids: Vec<&str> = list["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    let want = [second_flight, first_flight, second_ready, first_ready].map(|id| id.to_string());
+    assert_eq!(ids, want);
+}
+
+#[test]
+fn done_today_is_a_close_record_of_today_and_every_ticket_has_a_detail() {
+    let world = world("tickets-old", Duration::from_secs(5));
+    // Merged on day 1.
+    let merged = ticket(&world, "example/yard", "Merged", "", None);
+    append(
+        &world,
+        merged,
+        &[Event::AfterMerge {
+            unblocked: Vec::new(),
+        }],
+    );
+    world.store.close_ticket(merged).unwrap();
+    // Closed on day 1 with no close record, then touched on day 3.
+    let bare = ticket(&world, "example/yard", "Bare", "", None);
+    world.store.close_ticket(bare).unwrap();
+    world.clock.advance(Duration::from_secs(2 * 24 * 60 * 60));
+    append(&world, bare, &[Event::Pushed { commit: sha("a") }]);
+    // Merged today.
+    let fresh = ticket(&world, "example/yard", "Fresh", "", None);
+    append(
+        &world,
+        fresh,
+        &[Event::AfterMerge {
+            unblocked: Vec::new(),
+        }],
+    );
+    world.store.close_ticket(fresh).unwrap();
+
+    let list = json_of(&world, "/api/tickets");
+    let ids: Vec<&str> = list["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [fresh.to_string()]);
+    for id in [merged, bare] {
+        let one = json_of(&world, &format!("/api/tickets/{id}"));
+        assert_eq!(one["group"], "done");
+    }
 }

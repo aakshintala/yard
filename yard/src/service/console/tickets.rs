@@ -3,6 +3,8 @@
 //! from the store and `position()` over the events; GitHub is not read, so
 //! the position is the one a pass would derive before it reads the PR.
 
+use std::cmp::Reverse;
+
 use serde_json::{Value, json};
 
 use crate::conductor::{Event, Facts, ParkReason, ParkReport, Position, Step, place};
@@ -10,6 +12,10 @@ use crate::dispatcher::{SPEND_STOPPED, STOPS};
 use crate::ports::job_runner::JobKind;
 use crate::store::{EventRow, PostFilter, PostKind, Store, StoreError, Ticket, TicketState};
 use crate::types::{TicketId, Timestamp};
+
+/// The events that close a ticket: a merge's after-merge step, or a close
+/// asked for with no merge.
+const CLOSES: [&str; 2] = ["after_merge.done", "close.requested"];
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -43,9 +49,16 @@ struct Read {
     rows: Vec<EventRow>,
     events: Vec<Event>,
     facts: Facts,
-    group: Group,
-    /// When it closed, for a done ticket.
-    closed_at: Timestamp,
+    /// `None` for an open ticket that is blocked and unclaimed: the list
+    /// leaves it out, and it belongs to no segment.
+    group: Option<Group>,
+    /// Whether the list shows it: every group but an old closed ticket.
+    listed: bool,
+    /// The open tickets blocking it.
+    blockers: Vec<TicketId>,
+    /// When it closed, for a done ticket: its last `after_merge.done` or
+    /// `close.requested`.
+    closed_at: Option<Timestamp>,
 }
 
 fn read(
@@ -53,7 +66,7 @@ fn read(
     ticket: Ticket,
     ready: &[TicketId],
     today: Timestamp,
-) -> Result<Option<Read>, StoreError> {
+) -> Result<Read, StoreError> {
     let rows = store.events(ticket.id)?;
     let events: Vec<Event> = rows
         .iter()
@@ -65,55 +78,60 @@ fn read(
         })
         .collect();
     let facts = Facts::fold(&events);
-    let last = rows.last();
     let closed_at = rows
         .iter()
         .rev()
-        .find(|row| row.name == "after_merge.done")
-        .or(last)
-        .map_or(ticket.created_at, |row| row.at);
+        .find(|row| CLOSES.contains(&row.name.as_str()))
+        .map(|row| row.at);
+    let mut blockers = Vec::new();
     let group = if ticket.state == TicketState::Closed {
-        match closed_at >= today {
-            true => Group::Done,
-            false => return Ok(None),
+        Some(Group::Done)
+    } else if store.is_claimed(ticket.id)? {
+        match rows.last() {
+            Some(last) if STOPS.contains(&last.name.as_str()) => Some(Group::Parked),
+            _ => Some(Group::Flight),
         }
-    } else if last.is_some_and(|row| STOPS.contains(&row.name.as_str())) {
-        Group::Parked
     } else if ready.contains(&ticket.id) {
-        Group::Ready
-    } else if facts.close_reason.is_some() || store.open_blockers(ticket.id)?.is_empty() {
-        // Open, unblocked and not ready: it has a live claim. A close
-        // request drops the claim, and the closing pass is in flight.
-        Group::Flight
+        Some(Group::Ready)
+    } else if facts.close_reason.is_some() {
+        // A close request drops the claim, and the closing pass is in flight.
+        Some(Group::Flight)
     } else {
         // Blocked and unclaimed.
-        return Ok(None);
+        blockers = store.open_blockers(ticket.id)?;
+        None
     };
-    Ok(Some(Read {
+    let listed = match group {
+        Some(Group::Done) => closed_at.is_some_and(|at| at >= today),
+        group => group.is_some(),
+    };
+    Ok(Read {
         ticket,
         rows,
         events,
         facts,
         group,
+        listed,
+        blockers,
         closed_at,
-    }))
+    })
 }
 
-/// The reads for every ticket the list shows: flight, parked and ready
-/// oldest first, then done newest first.
+/// The reads for every ticket the list shows, newest first within each
+/// group: flight, parked, ready, then done by close time.
 fn read_all(store: &Store) -> Result<Vec<Read>, StoreError> {
     let today = start_of_day(store.now());
     let ready: Vec<TicketId> = store.ready_list()?.iter().map(|t| t.id).collect();
     let mut reads = Vec::new();
     for ticket in store.list_tickets()? {
-        reads.extend(read(store, ticket, &ready, today)?);
+        let read = read(store, ticket, &ready, today)?;
+        if read.listed {
+            reads.push(read);
+        }
     }
     reads.sort_by_key(|read| {
-        let order = match read.group {
-            Group::Done => -read.closed_at.0,
-            _ => read.ticket.id.0,
-        };
-        (read.group, order)
+        let at = read.closed_at.filter(|_| read.group == Some(Group::Done));
+        (read.group, Reverse(at), Reverse(read.ticket.id.0))
     });
     Ok(reads)
 }
@@ -124,8 +142,8 @@ pub fn list(store: &Store) -> Result<Value, StoreError> {
     Ok(json!({ "tickets": tickets }))
 }
 
-/// `GET /api/tickets/{id}`; `None` for a ticket the list does not show or the
-/// store does not have.
+/// `GET /api/tickets/{id}`; `None` for a ticket the store does not have. Any
+/// ticket it has is shown, listed or not.
 pub fn one(store: &Store, id: TicketId) -> Result<Option<Value>, StoreError> {
     let ticket = match store.ticket(id) {
         Ok(ticket) => ticket,
@@ -134,10 +152,7 @@ pub fn one(store: &Store, id: TicketId) -> Result<Option<Value>, StoreError> {
     };
     let today = start_of_day(store.now());
     let ready: Vec<TicketId> = store.ready_list()?.iter().map(|t| t.id).collect();
-    match read(store, ticket, &ready, today)? {
-        Some(read) => detail(store, &read).map(Some),
-        None => Ok(None),
-    }
+    detail(store, &read(store, ticket, &ready, today)?).map(Some)
 }
 
 fn summary(read: &Read) -> Value {
@@ -146,7 +161,7 @@ fn summary(read: &Read) -> Value {
         "id": read.ticket.id.to_string(),
         "repo": repo_name(&read.ticket.repo),
         "title": read.ticket.title,
-        "group": read.group.word(),
+        "group": read.group.map(Group::word),
         "position": position,
         "tone": tone,
     })
@@ -230,36 +245,51 @@ fn review(store: &Store, read: &Read) -> Result<Option<String>, StoreError> {
     }))
 }
 
-/// The items of the body's `## Done when` list, checkboxes dropped.
+/// The items of the body's `## Done when` list, checkboxes dropped. The list
+/// ends at the first line that is neither a bullet, a blank line between
+/// bullets nor an indented continuation, so a later list is not read.
 pub fn done_when(body: &str) -> Vec<String> {
-    let mut lines = body.lines().map(str::trim);
+    let mut lines = body.lines();
     if !lines.by_ref().any(|line| {
-        line.strip_prefix("## ")
+        line.trim()
+            .strip_prefix("## ")
             .is_some_and(|title| title.trim().eq_ignore_ascii_case("done when"))
     }) {
         return Vec::new();
     }
-    lines
-        .take_while(|line| !line.starts_with('#'))
-        .filter_map(|line| {
-            let item = line
-                .strip_prefix("- ")
-                .or_else(|| line.strip_prefix("* "))?
-                .trim_start();
-            let item = ["[ ] ", "[x] ", "[X] "]
-                .iter()
-                .find_map(|box_| item.strip_prefix(box_))
-                .unwrap_or(item)
-                .trim();
-            (!item.is_empty()).then(|| item.to_string())
-        })
-        .collect()
+    let mut items = Vec::new();
+    for raw in lines {
+        let line = raw.trim();
+        let bullet = line
+            .strip_prefix("- ")
+            .or_else(|| line.strip_prefix("* "))
+            .map(str::trim_start);
+        match bullet {
+            Some(item) => {
+                let item = ["[ ] ", "[x] ", "[X] "]
+                    .iter()
+                    .find_map(|box_| item.strip_prefix(box_))
+                    .unwrap_or(item)
+                    .trim();
+                if !item.is_empty() {
+                    items.push(item.to_string());
+                }
+            }
+            None if line.is_empty() => {}
+            None if line.starts_with('#') => break,
+            // The list has not started: an intro line. Once it has, an
+            // unindented line is a paragraph and the list is over.
+            None if items.is_empty() || raw.starts_with([' ', '\t']) => {}
+            None => break,
+        }
+    }
+    items
 }
 
 /// The last park or spend stop, when it is the last record.
 fn stop(read: &Read) -> Option<&Event> {
     match read.group {
-        Group::Parked => read.events.last(),
+        Some(Group::Parked) => read.events.last(),
         _ => None,
     }
 }
@@ -287,7 +317,11 @@ fn edge(reason: ParkReason) -> bool {
 
 fn position(read: &Read) -> (String, &'static str) {
     match read.group {
-        Group::Done => {
+        None => {
+            let by: Vec<String> = read.blockers.iter().map(ToString::to_string).collect();
+            (format!("blocked by {}", by.join(", ")), "normal")
+        }
+        Some(Group::Done) => {
             let text = match (&read.facts.close_reason, merged_pr(&read.events)) {
                 (_, Some(pr)) => format!("merged, PR #{pr}"),
                 (Some(reason), None) => format!("closed: {reason}"),
@@ -295,15 +329,15 @@ fn position(read: &Read) -> (String, &'static str) {
             };
             (text, "good")
         }
-        Group::Ready => ("ready".to_string(), "normal"),
-        Group::Parked => match stop(read) {
+        Some(Group::Ready) => ("ready".to_string(), "normal"),
+        Some(Group::Parked) => match stop(read) {
             Some(Event::Parked(report)) => {
                 let tone = if edge(report.reason) { "warn" } else { "bad" };
                 (format!("parked: {}", park_reason(report.reason)), tone)
             }
             _ => ("parked: spend brake".to_string(), "bad"),
         },
-        Group::Flight => (doing(read), "normal"),
+        Some(Group::Flight) => (doing(read), "normal"),
     }
 }
 
@@ -484,7 +518,7 @@ fn steps(read: &Read) -> Vec<Value> {
             Some(json!({ "at": row.at.0, "text": text, "state": state }))
         })
         .collect();
-    if read.group == Group::Flight {
+    if read.group == Some(Group::Flight) {
         let at = read.rows.last().map(|row| row.at.0);
         steps.push(json!({ "at": at, "text": capitalised(&doing(read)), "state": "now" }));
         let now = milestone(current(read));
@@ -528,6 +562,14 @@ mod tests {
         assert_eq!(done_when(body), ["First thing", "Second", "Third"]);
         assert!(done_when("Done when:\n- [ ] not a heading\n").is_empty());
         assert!(done_when("").is_empty());
+    }
+
+    #[test]
+    fn done_when_stops_at_the_end_of_its_list() {
+        let body = "## Done when\n\n- [ ] a\n  wrapped\n\n- [ ] b\n\nAlso:\n\n- not this\n";
+        assert_eq!(done_when(body), ["a", "b"]);
+        assert!(done_when("## Done when\n## Notes\n- not this\n").is_empty());
+        assert_eq!(done_when("## Done when\nAll of:\n- a\n"), ["a"]);
     }
 
     #[test]
