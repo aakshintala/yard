@@ -57,6 +57,19 @@ pub struct JobSpec {
     /// The ticket's effective review tier when the job starts. It picks the
     /// model of a review, behaviour or verify job.
     pub tier: Tier,
+    /// For a build or fix job started again to repair the local check that
+    /// failed on its commit: what failed. `None` for every other job.
+    pub repair: Option<CheckFailure>,
+}
+
+/// A failed local check, as a repair job is told of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckFailure {
+    /// The failed tests the check named; empty for a compile, format or lint
+    /// error.
+    pub tests: Vec<String>,
+    /// Where the check's full output is.
+    pub log: String,
 }
 
 /// The model a job runs on and that model's family.

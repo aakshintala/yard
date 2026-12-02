@@ -1,16 +1,19 @@
 //! The CLI's socket. One request per connection: a JSON line holding the
 //! parsed command and its stdin, answered by one JSON line.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{Lanes, Shared, holder};
-use crate::cli::{CliError, Command, Output, TicketCommand, execute_store, outcome};
+use crate::cli::{
+    CliError, Command, Output, Pace, TicketCommand, execute_store, outcome, wait_output,
+};
 use crate::config::Config;
 use crate::dispatcher::{admit, pass};
 use crate::ports::clock::Clock;
@@ -57,7 +60,7 @@ impl Server {
         let mut line = String::new();
         let response = match BufReader::new(&stream).read_line(&mut line) {
             Ok(_) => match serde_json::from_str::<Request>(&line) {
-                Ok(request) => self.answer(&request),
+                Ok(request) => self.respond(&request, &mut || peer_closed(&stream)),
                 Err(error) => Response::Error(format!("bad request: {error}")),
             },
             Err(error) => Response::Error(format!("reading the request: {error}")),
@@ -69,13 +72,23 @@ impl Server {
 
     /// Run one command and say how it went.
     pub fn answer(&self, request: &Request) -> Response {
-        match self.execute(request) {
+        self.respond(request, &mut || false)
+    }
+
+    /// [`Server::answer`], for a waiter whose client may leave: `gone` tells
+    /// the command to stop once nothing reads its answer.
+    fn respond(&self, request: &Request, gone: &mut dyn FnMut() -> bool) -> Response {
+        match self.execute(request, gone) {
             Ok(output) => Response::Ok(output),
             Err(error) => Response::Error(error.to_string()),
         }
     }
 
-    fn execute(&self, request: &Request) -> Result<Output, CliError> {
+    fn execute(
+        &self,
+        request: &Request,
+        gone: &mut dyn FnMut() -> bool,
+    ) -> Result<Output, CliError> {
         if let Some(field) = names_a_path(&request.command) {
             return Err(CliError::Service(format!(
                 "{field} names a path; yardd takes content only: send the text as stdin"
@@ -124,6 +137,19 @@ impl Server {
                 self.status()
             }
             Command::Status => self.status(),
+            Command::Wait {
+                for_name,
+                after,
+                timeout,
+            } => {
+                let _waiting = Waiting::begin(&self.shared.waits);
+                let store = Store::open(&self.config.database, self.clock.clone())?;
+                let pace = Pace {
+                    clock: self.clock.as_ref(),
+                    sleep: &std::thread::sleep,
+                };
+                wait_output(&store, &pace, for_name, *after, *timeout, gone)
+            }
             command => {
                 let store = Store::open(&self.config.database, self.clock.clone())?;
                 execute_store(command, &store, &mut request.stdin.as_bytes())
@@ -157,6 +183,7 @@ impl Server {
             value,
             text,
             code: 0,
+            raw: false,
         })
     }
 }
@@ -182,7 +209,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             | TicketCommand::Block { .. }
             | TicketCommand::Unblock { .. } => None,
         },
-        Command::Answer { text_file, .. } => text_file
+        Command::Answer { text_file, .. } | Command::Post { text_file, .. } => text_file
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "text_file"),
@@ -194,8 +221,43 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Unpark { .. }
         | Command::Pause
         | Command::Resume
-        | Command::Status => None,
+        | Command::Status
+        | Command::Read { .. }
+        | Command::Wait { .. } => None,
     }
+}
+
+/// Counts a `yard wait` in progress, for as long as it is held.
+struct Waiting<'a>(&'a AtomicUsize);
+
+impl<'a> Waiting<'a> {
+    fn begin(count: &'a AtomicUsize) -> Waiting<'a> {
+        count.fetch_add(1, Ordering::SeqCst);
+        Waiting(count)
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Whether the client of a connection has hung up. A client sends its one
+/// request and nothing after it, so a read that finds nothing yet means it is
+/// still there and end of file means it has gone.
+fn peer_closed(stream: &UnixStream) -> bool {
+    if stream.set_nonblocking(true).is_err() {
+        return true;
+    }
+    let mut byte = [0_u8; 1];
+    let closed = match (&*stream).read(&mut byte) {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(error) => !matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted),
+    };
+    let _ = stream.set_nonblocking(false);
+    closed
 }
 
 /// Send one request to the `yardd` serving `socket` and return its answer.

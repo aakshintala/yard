@@ -48,7 +48,9 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::supervise::{self, LOCKED, STOPPED};
-use super::{JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState};
+use super::{
+    CheckFailure, JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState,
+};
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
 use crate::ports::github::failed_tests;
@@ -291,8 +293,14 @@ impl LiveJobRunner {
         } else {
             let template = self.config.briefs.join(format!("{}.md", spec.kind));
             let template = fs::read_to_string(&template).map_err(io_failed(&template))?;
+            let mut spec = spec.clone();
+            if let Some(failure) = &spec.repair {
+                let path = self.config.briefs.join(REPAIR_BRIEF);
+                let section = fs::read_to_string(&path).map_err(io_failed(&path))?;
+                spec.brief = format!("{}\n\n{}", spec.brief, repair_section(&section, failure));
+            }
             let prompt = temp.join("prompt.md");
-            fs::write(&prompt, fill(&template, spec)).map_err(io_failed(&prompt))?;
+            fs::write(&prompt, fill(&template, &spec)).map_err(io_failed(&prompt))?;
         }
         Ok(())
     }
@@ -925,6 +933,31 @@ fn check_state(ended: &str) -> JobState {
 /// The prompt for a model job: the kind's template with its placeholders
 /// filled. The brief goes in last, so text in it is never taken for a
 /// placeholder.
+/// The section a repair job's brief gets after the ticket, in the briefs dir.
+pub const REPAIR_BRIEF: &str = "check-repair.md";
+
+/// How many lines from the end of the check's output a repair brief quotes.
+const REPAIR_LINES: usize = 200;
+
+/// The repair section: the failed tests, the last [`REPAIR_LINES`] lines of
+/// the check's output, and the path of the full log.
+fn repair_section(template: &str, failure: &CheckFailure) -> String {
+    let tests = match failure.tests.is_empty() {
+        true => "- (none named: the check failed before any test, such as a compile, format or lint error)\n".to_string(),
+        false => failure.tests.iter().map(|test| format!("- `{test}`\n")).collect(),
+    };
+    let output = fs::read_to_string(&failure.log)
+        .map(|text| {
+            let lines: Vec<&str> = text.lines().collect();
+            lines[lines.len().saturating_sub(REPAIR_LINES)..].join("\n")
+        })
+        .unwrap_or_else(|error| format!("(the log cannot be read: {error})"));
+    template
+        .replace("{{tests}}", &tests)
+        .replace("{{output}}", &output)
+        .replace("{{log}}", &failure.log)
+}
+
 fn fill(template: &str, spec: &JobSpec) -> String {
     let findings: String = spec
         .findings

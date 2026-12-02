@@ -14,6 +14,7 @@ pub mod server;
 use std::collections::{BTreeSet, HashMap};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -46,6 +47,8 @@ pub fn holder(host: &str) -> String {
 pub struct Shared {
     state: Mutex<State>,
     pub slots: BuildSlots,
+    /// `yard wait` requests being answered now.
+    pub waits: AtomicUsize,
 }
 
 /// The service's state. It is not stored: a restart resumes launching and
@@ -71,6 +74,7 @@ impl Shared {
         Shared {
             state: Mutex::new(State::default()),
             slots: BuildSlots::new(build_cap),
+            waits: AtomicUsize::new(0),
         }
     }
 
