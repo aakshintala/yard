@@ -65,6 +65,16 @@ impl GitHub for HoldMerges<'_> {
         self.github.close_issue(repo, issue, how)
     }
 
+    fn close_pr(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<(), PortError> {
+        self.github.close_pr(repo, pr, marker, body)
+    }
+
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
         self.github.rerun_failed(repo, commit)
     }

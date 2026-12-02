@@ -62,6 +62,8 @@ pub struct Facts {
     pub noted: bool,
     pub issue_closed: bool,
     pub worktree_removed: bool,
+    pub pr_closed: bool,
+    pub branch_deleted: bool,
     pub finished: bool,
 }
 
@@ -141,6 +143,8 @@ impl Facts {
                 Event::ResolutionNoted { .. } => facts.noted = true,
                 Event::IssueClosed { .. } => facts.issue_closed = true,
                 Event::WorktreeRemoved { .. } => facts.worktree_removed = true,
+                Event::PrClosed { .. } => facts.pr_closed = true,
+                Event::BranchDeleted { .. } => facts.branch_deleted = true,
                 Event::AfterMerge { .. } => facts.finished = true,
                 Event::RoundsAcknowledged { .. } => facts.acknowledged = true,
                 Event::FlakeSeen { .. }

@@ -647,6 +647,45 @@ fn a_forged_or_quoted_marker_does_not_suppress_the_note() {
 }
 
 #[test]
+fn close_pr_comments_with_its_marker_then_closes_the_pr() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            "GET /repos/example/widgets/issues/7/comments?per_page=100&page=1",
+            200,
+            "[]",
+        ),
+        reply(
+            "POST /repos/example/widgets/issues/7/comments",
+            201,
+            r#"{"id": 3}"#,
+        ),
+        reply(
+            "PATCH /repos/example/widgets/pulls/7",
+            200,
+            r#"{"number": 7, "state": "closed"}"#,
+        ),
+    ]);
+    let h = harness(&stub, "close-pr");
+    h.github
+        .close_pr(
+            REPO,
+            PrNumber(7),
+            "<!-- yard:pr-closed t-1 -->",
+            "Closed without a merge: split.",
+        )
+        .unwrap();
+    let comment: Value = serde_json::from_str(&stub.sent()[3].body).unwrap();
+    assert_eq!(
+        comment["body"],
+        "<!-- yard:pr-closed t-1 -->\n\nClosed without a merge: split."
+    );
+    let closed: Value = serde_json::from_str(&stub.sent()[4].body).unwrap();
+    assert_eq!(closed, serde_json::json!({"state": "closed"}));
+}
+
+#[test]
 fn close_issue_patches_the_state_and_its_reason() {
     let close = "PATCH /repos/example/widgets/issues/9";
     let stub = Stub::start(vec![

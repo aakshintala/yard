@@ -13,6 +13,7 @@ pub struct FakeGit {
     merge_main: RefCell<MergeMain>,
     removed: RefCell<Vec<Worktree>>,
     fail_remove: Cell<bool>,
+    deleted: RefCell<Vec<String>>,
     unchanged: Cell<bool>,
 }
 
@@ -25,8 +26,14 @@ impl FakeGit {
             merge_main: RefCell::new(MergeMain::UpToDate),
             removed: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
+            deleted: RefCell::new(Vec::new()),
             unchanged: Cell::new(false),
         }
+    }
+
+    /// Every remote branch deleted so far, oldest first.
+    pub fn deleted_branches(&self) -> Vec<String> {
+        self.deleted.borrow().clone()
     }
 
     /// Make the next `changed` say the worktree has nothing to commit, as
@@ -108,6 +115,16 @@ impl Git for FakeGit {
         let worktree = located(ticket);
         self.removed.borrow_mut().push(worktree.clone());
         Ok(worktree)
+    }
+
+    fn delete_branch(&self, _repo: &str, ticket: TicketId) -> Result<String, PortError> {
+        let branch = located(ticket).branch;
+        let mut deleted = self.deleted.borrow_mut();
+        // Deleting a branch already gone adds nothing.
+        if !deleted.contains(&branch) {
+            deleted.push(branch.clone());
+        }
+        Ok(branch)
     }
 }
 

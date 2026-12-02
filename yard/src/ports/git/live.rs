@@ -358,6 +358,19 @@ impl Git for LiveGit {
         self.git(&clone, &["worktree", "prune"])?;
         Ok(worktree)
     }
+
+    fn delete_branch(&self, repo: &str, ticket: TicketId) -> Result<String, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let branch = self.located(&relative, ticket).branch;
+        // `--delete` fails on a ref the remote does not have, so look first.
+        let reference = format!("refs/heads/{branch}");
+        let listed = self.git(&clone, &["ls-remote", "--heads", REMOTE, &reference])?;
+        if !listed.is_empty() {
+            self.git(&clone, &["push", "--quiet", REMOTE, "--delete", &branch])?;
+        }
+        Ok(branch)
+    }
 }
 
 #[cfg(test)]
@@ -716,6 +729,29 @@ mod tests {
         // One that was never made is removed with success too.
         sandbox.git.remove_worktree(REPO, TicketId(8)).unwrap();
         assert_eq!(sandbox.git.worktree(REPO, TICKET).unwrap(), worktree);
+    }
+
+    #[test]
+    fn deleting_the_remote_branch_removes_it_and_one_already_gone_is_success() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "work", "done\n");
+        sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        sandbox.git.push(&worktree).unwrap();
+        let remote = sandbox.root.join("remote.git");
+        assert_eq!(
+            sandbox.run(&remote, &["branch", "--list", "yard/t-7"]),
+            "yard/t-7"
+        );
+
+        assert_eq!(sandbox.git.delete_branch(REPO, TICKET).unwrap(), "yard/t-7");
+        assert_eq!(sandbox.run(&remote, &["branch", "--list", "yard/t-7"]), "");
+        // Deleted already: the second call succeeds, as does one never pushed.
+        sandbox.git.delete_branch(REPO, TICKET).unwrap();
+        assert_eq!(
+            sandbox.git.delete_branch(REPO, TicketId(8)).unwrap(),
+            "yard/t-8"
+        );
     }
 
     #[test]

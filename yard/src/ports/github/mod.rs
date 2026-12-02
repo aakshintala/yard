@@ -176,6 +176,13 @@ pub trait GitHub {
     fn close_issue(&self, repo: &str, issue: IssueNumber, how: IssueClose)
     -> Result<(), PortError>;
 
+    /// Comment `body` on the PR, after `marker` on the first line, unless the
+    /// agents App has already commented with it, then close the PR. Idempotent
+    /// as [`GitHub::post_resolution`] is: a caller that crashed after either
+    /// step can ask again. Closing a closed PR succeeds.
+    fn close_pr(&self, repo: &str, pr: PrNumber, marker: &str, body: &str)
+    -> Result<(), PortError>;
+
     /// Rerun the failed jobs of every failed CI run on `commit`, once: a run
     /// that has been rerun already is left alone and reported as requested,
     /// so a caller that crashed after asking can ask again and nothing is
@@ -258,6 +265,16 @@ impl GitHub for ForTicket<'_> {
         how: IssueClose,
     ) -> Result<(), PortError> {
         self.scoped(|github| github.close_issue(repo, issue, how))
+    }
+
+    fn close_pr(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<(), PortError> {
+        self.scoped(|github| github.close_pr(repo, pr, marker, body))
     }
 
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
