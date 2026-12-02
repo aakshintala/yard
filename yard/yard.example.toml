@@ -17,7 +17,10 @@ worktrees = "worktrees"
 [repos."example/widgets"]
 # The branch lanes merge in and PRs are opened against.
 base_branch = "main"
-# The local check, run with /bin/sh -c in the worktree.
+# The local check, run with /bin/sh -c in the worktree. A failed check's
+# failing tests run again on the base branch as `<check> -- --exact <name>...`,
+# so the check must take libtest arguments after its own: the test names must
+# appear as `test <name> ... FAILED` in its output.
 check = "cargo test"
 # Optional: path prefixes relative to the repo root. A change to any file
 # under one, tests and fakes included, raises a ticket's review tier to

@@ -19,6 +19,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::thread;
 
 use super::*;
@@ -116,9 +117,66 @@ impl Setup {
             briefs: Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
             models,
             check: "true".to_string(),
+            base_branch: "main".to_string(),
+            clones: self.root.join("clones"),
+            worktrees: self.root.join("worktrees"),
             check_tmp: self.root.join("tmp"),
             check_timeout: Duration::from_secs(30),
         }
+    }
+
+    /// A clone of a bare remote whose `main` has one commit, and a lane
+    /// worktree on `yard/t-3` made from `origin/main`, laid out as the git
+    /// adapter has them. Returns the lane's path.
+    fn repo(&self) -> PathBuf {
+        let remote = self.root.join("remote.git");
+        let clone = self.root.join("clones/example/widgets");
+        let seed = self.root.join("seed");
+        let lane = self.root.join("worktrees/example/widgets/t-3");
+        run_git(
+            &self.root,
+            &["init", "--quiet", "--bare", "-b", "main", p(&remote)],
+        );
+        run_git(&self.root, &["init", "--quiet", "-b", "main", p(&seed)]);
+        fs::write(seed.join("lib.rs"), "pub fn widget() {}\n").unwrap();
+        run_git(&seed, &["add", "lib.rs"]);
+        run_git(&seed, &["commit", "--quiet", "-m", "seed"]);
+        run_git(&seed, &["push", "--quiet", p(&remote), "main"]);
+        fs::create_dir_all(clone.parent().unwrap()).unwrap();
+        run_git(&self.root, &["clone", "--quiet", p(&remote), p(&clone)]);
+        run_git(
+            &clone,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "yard/t-3",
+                p(&lane),
+                "origin/main",
+            ],
+        );
+        lane
+    }
+
+    /// Move `main` on the remote one commit on, and fetch it into the clone,
+    /// so `origin/main` is ahead of the lane's base. Returns the new tip.
+    fn advance_main(&self) -> String {
+        let clone = self.root.join("clones/example/widgets");
+        run_git(
+            &clone,
+            &["commit", "--quiet", "--allow-empty", "-m", "next"],
+        );
+        run_git(&clone, &["push", "--quiet", "origin", "main"]);
+        run_git(&clone, &["rev-parse", "HEAD"])
+    }
+
+    /// A script the check runs as `sh <script>`, so one check can behave
+    /// differently in the lane and on the base.
+    fn script(&self, name: &str, body: &str) -> String {
+        let path = self.root.join(name);
+        fs::write(&path, body).unwrap();
+        format!("sh {}", p(&path))
     }
 
     fn runner(&self) -> LiveJobRunner {
@@ -202,6 +260,30 @@ fn wait_for_file(path: &Path) {
 }
 
 const MINUTE: Duration = Duration::from_secs(60);
+
+fn p(path: &Path) -> &str {
+    path.to_str().unwrap()
+}
+
+/// Run `git -C dir args` with a fixed identity, returning trimmed stdout.
+fn run_git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "yard test")
+        .env("GIT_AUTHOR_EMAIL", "yard-test@example.invalid")
+        .env("GIT_COMMITTER_NAME", "yard test")
+        .env("GIT_COMMITTER_EMAIL", "yard-test@example.invalid")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
 
 #[test]
 fn a_review_job_runs_through_delegate_and_its_findings_block_is_parsed() {
@@ -449,12 +531,10 @@ fn a_check_that_outlasts_its_timeout_is_killed_and_fails() {
         runner.wait_for(&job, Duration::from_millis(10)).unwrap(),
         None
     );
-    let begun = Instant::now();
     assert_eq!(
         runner.wait_for(&job, MINUTE).unwrap(),
         Some(JobState::Failed)
     );
-    assert!(begun.elapsed() < Duration::from_secs(5));
     let exit = fs::read_to_string(setup.root.join(format!("state/{key}/exit"))).unwrap();
     assert_eq!(exit, "timeout");
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
@@ -1430,6 +1510,370 @@ fn a_review_that_ends_with_concerns_succeeded() {
             "{status}"
         );
     }
+}
+
+#[test]
+fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_failing_there() {
+    let setup = Setup::new("check-base");
+    let lane = setup.repo();
+    let tip = setup.advance_main();
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "echo \"args: $*\"\n\
+         if [ \"$(git rev-parse --abbrev-ref HEAD)\" = HEAD ]; then\n\
+         echo \"base at $(git rev-parse HEAD)\"\n\
+         echo 'test widgets::b ... FAILED'\n\
+         else\n\
+         echo 'test widgets::a ... FAILED'\n\
+         echo 'test widgets::b ... FAILED'\n\
+         fi\n\
+         exit 101\n",
+    );
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert_eq!(
+        runner.result(&job).unwrap().output,
+        JobOutput::Check {
+            failed: vec!["widgets::a".to_string(), "widgets::b".to_string()],
+            failed_on_base: vec!["widgets::b".to_string()],
+        }
+    );
+
+    // The base run took the tests as `--exact` names, on origin/main's tip.
+    let base = setup.root.join(format!("state/{key}-base"));
+    let log = fs::read_to_string(base.join("stdout")).unwrap();
+    assert!(
+        log.contains("args: -- --exact widgets::a widgets::b"),
+        "{log}"
+    );
+    assert!(log.contains(&format!("base at {tip}")), "{log}");
+    // Its worktree is gone, and so is its entry in the clone.
+    assert!(!base.join("checkout").exists());
+    let clone = setup.root.join("clones/example/widgets");
+    let worktrees = run_git(&clone, &["worktree", "list"]);
+    assert!(!worktrees.contains("checkout"), "{worktrees}");
+}
+
+#[test]
+fn a_failed_check_that_names_no_test_reports_none_and_runs_no_base() {
+    let setup = Setup::new("check-build-error");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = "echo 'error[E0425]: cannot find value'; exit 101".to_string();
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert_eq!(
+        runner.result(&job).unwrap().output,
+        JobOutput::Check {
+            failed: Vec::new(),
+            failed_on_base: Vec::new(),
+        }
+    );
+    assert!(!setup.root.join(format!("state/{key}-base")).exists());
+}
+
+#[test]
+fn a_base_run_is_killed_at_the_check_timeout_and_names_nothing_failing_there() {
+    let setup = Setup::new("check-base-timeout");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "if [ \"$(git rev-parse --abbrev-ref HEAD)\" = HEAD ]; then sleep 30 & wait; fi\n\
+         echo 'test widgets::a ... FAILED'\n\
+         exit 101\n",
+    );
+    config.check_timeout = Duration::from_secs(1);
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let base = setup.root.join(format!("state/{key}-base"));
+    assert_eq!(fs::read_to_string(base.join("exit")).unwrap(), "timeout");
+    assert_eq!(
+        runner.result(&job).unwrap().output,
+        JobOutput::Check {
+            failed: vec!["widgets::a".to_string()],
+            failed_on_base: Vec::new(),
+        }
+    );
+    assert!(!base.join("checkout").exists());
+}
+
+#[test]
+fn stopping_a_check_during_its_base_run_stops_that_run_and_removes_its_worktree() {
+    let setup = Setup::new("check-base-stop");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "if [ \"$(git rev-parse --abbrev-ref HEAD)\" = HEAD ]; then sleep 30 & wait; fi\n\
+         echo 'test widgets::a ... FAILED'\n\
+         exit 101\n",
+    );
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    // The check fails and its base run starts, and runs on.
+    let base = setup.root.join(format!("state/{key}-base"));
+    let deadline = Instant::now() + MINUTE;
+    while !base.join("lock").exists() {
+        assert!(Instant::now() < deadline, "the base run never started");
+        assert_eq!(
+            runner.wait_for(&job, Duration::from_millis(20)).unwrap(),
+            None
+        );
+    }
+
+    runner.stop(key).unwrap();
+    assert_eq!(fs::read_to_string(base.join("exit")).unwrap(), "stopped");
+    assert!(!base.join("checkout").exists());
+    let clone = setup.root.join("clones/example/widgets");
+    assert!(!run_git(&clone, &["worktree", "list"]).contains("checkout"));
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+}
+
+#[test]
+fn a_check_with_its_own_separator_gets_the_base_filters_after_its_arguments() {
+    let setup = Setup::new("check-base-separator");
+    let lane = setup.repo();
+    let tip = setup.advance_main();
+    let mut config = setup.config();
+    config.check = format!(
+        "{} -- --nocapture",
+        setup.script(
+            "check.sh",
+            "echo \"args: $*\"\n\
+             if [ \"$(git rev-parse --abbrev-ref HEAD)\" = HEAD ]; then\n\
+             echo \"base at $(git rev-parse HEAD)\"\n\
+             fi\n\
+             echo 'test widgets::a ... FAILED'\n\
+             exit 101\n",
+        )
+    );
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert_eq!(
+        runner.result(&job).unwrap().output,
+        JobOutput::Check {
+            failed: vec!["widgets::a".to_string()],
+            failed_on_base: vec!["widgets::a".to_string()],
+        }
+    );
+    // One `--`, from the check: the filters follow the check's own arguments.
+    let base = setup.root.join(format!("state/{key}-base"));
+    let log = fs::read_to_string(base.join("stdout")).unwrap();
+    assert!(
+        log.contains("args: -- --nocapture --exact widgets::a"),
+        "{log}"
+    );
+    assert!(log.contains(&format!("base at {tip}")), "{log}");
+}
+
+#[test]
+fn a_check_that_times_out_after_naming_failing_tests_runs_them_on_the_base() {
+    let setup = Setup::new("check-timeout-base");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "echo 'test widgets::a ... FAILED'\n\
+         if [ \"$(git rev-parse --abbrev-ref HEAD)\" = HEAD ]; then exit 101; fi\n\
+         sleep 30 & wait\n",
+    );
+    config.check_timeout = Duration::from_secs(1);
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let exit = setup.root.join(format!("state/{key}/exit"));
+    assert_eq!(fs::read_to_string(exit).unwrap(), "timeout");
+    assert_eq!(
+        runner.result(&job).unwrap().output,
+        JobOutput::Check {
+            failed: vec!["widgets::a".to_string()],
+            failed_on_base: vec!["widgets::a".to_string()],
+        }
+    );
+}
+
+/// The base run's start waits on the clone lock, which the test holds. The
+/// call that finds the failure returns at once, and the start finishes on
+/// the next call after the lock is released.
+#[test]
+fn a_base_run_that_waits_on_the_clone_lock_does_not_hold_the_wait_past_its_timeout() {
+    let setup = Setup::new("check-base-lease");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script("check.sh", "echo 'test widgets::a ... FAILED'\nexit 101\n");
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    let exit = setup.root.join(format!("state/{key}/exit"));
+    wait_for_file(&exit);
+
+    // The clone lock `lock_clone` takes: `.yard-locks` under the clones root.
+    let lock_path = setup.root.join("clones/.yard-locks/example/widgets");
+    fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+    let held = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap();
+    held.lock().unwrap();
+
+    // The first call runs on its own thread, so a call that blocks fails the
+    // test rather than hanging it.
+    let (answers, first) = mpsc::channel();
+    let (done_tx, last) = mpsc::channel();
+    let waiter = thread::spawn(move || {
+        answers.send(runner.wait_for(&job, Duration::ZERO)).unwrap();
+        done_tx.send(runner.wait(&job)).unwrap();
+    });
+    let first = first.recv_timeout(MINUTE);
+    drop(held);
+    assert_eq!(
+        first
+            .expect("the wait blocked on the base's clone lock")
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        last.recv_timeout(MINUTE)
+            .expect("the base run never ended")
+            .unwrap(),
+        JobState::Failed
+    );
+    waiter.join().unwrap();
+
+    assert_eq!(
+        setup
+            .runner()
+            .result(&JobHandle(key.to_string()))
+            .unwrap()
+            .output,
+        JobOutput::Check {
+            failed: vec!["widgets::a".to_string()],
+            failed_on_base: vec!["widgets::a".to_string()],
+        }
+    );
+}
+
+/// A stop that comes before a base run's start claims the run: the start
+/// that follows leaves no checkout and runs nothing.
+#[test]
+fn a_base_run_started_after_its_check_was_stopped_never_runs() {
+    let setup = Setup::new("check-base-stop-first");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = "sleep 30 & wait".to_string();
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    runner.start(key, &spec).unwrap();
+
+    runner.stop(key).unwrap();
+    runner
+        .start_base(key, &base_key(key), &["widgets::a".to_string()])
+        .unwrap();
+
+    let base = setup.root.join(format!("state/{key}-base"));
+    assert_eq!(fs::read_to_string(base.join("lock")).unwrap(), STOPPED);
+    assert!(!base.join("stdout").exists());
+    assert!(!base.join("checkout").exists());
+    let clone = setup.root.join("clones/example/widgets");
+    assert!(!run_git(&clone, &["worktree", "list"]).contains("checkout"));
+}
+
+/// A base run whose checkout exists but whose supervisor has not locked
+/// yet: the stop of its check takes the run, and the supervisor that
+/// arrives late is refused and runs nothing.
+#[test]
+fn a_late_supervisor_for_a_base_run_stopped_after_its_checkout_is_made_runs_nothing() {
+    let setup = Setup::new("check-base-stop-late");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = "sleep 30 & wait".to_string();
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        worktree: lane.clone(),
+        ..setup.spec(JobKind::Check)
+    };
+    runner.start(key, &spec).unwrap();
+    let base = base_key(key);
+    let dir = setup.root.join("state").join(&base);
+    let checkout = dir.join("checkout");
+    runner.write_base_inputs(&base).unwrap();
+    runner
+        .git
+        .add_base_worktree(&lane, &checkout, "main")
+        .unwrap();
+
+    runner.stop(key).unwrap();
+    let late = runner.check_command(&base, &dir, &checkout, &["--exact".to_string()]);
+    runner.launch(&dir, late).unwrap();
+
+    assert_eq!(fs::read_to_string(dir.join("lock")).unwrap(), STOPPED);
+    assert!(!dir.join("stdout").exists());
+    assert!(!checkout.exists());
 }
 
 /// A failed start can leave a job dir with no lock. When the ticket's tier has

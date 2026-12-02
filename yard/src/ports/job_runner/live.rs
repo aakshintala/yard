@@ -19,7 +19,9 @@
 //! `stdout` holds the `delegate run` output, whose first line is the job id;
 //! once the job has ended this runner writes its final text, raw, to `text`,
 //! which is the job's log. For a check, `stdout` holds the check's output and
-//! is its log.
+//! is its log, and `worktree` the lane it ran in. A failed check that names
+//! failing tests runs them again in `<key>-base`: a detached worktree at the
+//! base branch's tip, removed once that run ends. Its `stdout` is its log.
 //!
 //! A supervisor that died with no `exit` written leaves a job that may still
 //! run. Before it is recorded as `lost`, and so before the ticket can start
@@ -36,6 +38,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -45,6 +49,8 @@ use serde_json::Value;
 use super::supervise::{self, LOCKED, STOPPED};
 use super::{JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState};
 use crate::ports::PortError;
+use crate::ports::git::live::LiveGit;
+use crate::ports::github::failed_tests;
 use crate::types::{FindingId, Tier};
 
 const STATUS: &str = "/status";
@@ -115,6 +121,12 @@ pub struct LiveConfig {
     pub models: HashMap<(JobKind, Tier), Model>,
     /// The repo's check command, run with `/bin/sh -c` in the worktree.
     pub check: String,
+    /// The repo's base branch. A failed check's failing tests run again on
+    /// the tip of `origin/<base_branch>` as last fetched.
+    pub base_branch: String,
+    /// The clones and lane worktrees roots, as the git adapter has them.
+    pub clones: PathBuf,
+    pub worktrees: PathBuf,
     /// The root of the per-lane temp directories the check runs with.
     pub check_tmp: PathBuf,
     /// Environment names the check inherits besides the built-in list
@@ -126,6 +138,11 @@ pub struct LiveConfig {
 
 pub struct LiveJobRunner {
     config: LiveConfig,
+    /// Adds and removes the base run's worktrees under the clone's lock.
+    git: LiveGit,
+    /// Base runs being started on their own thread, by base key. Git may wait
+    /// on the clone lock, so a start can outlast the call that began it.
+    setups: Mutex<HashMap<String, Receiver<Result<(), PortError>>>>,
 }
 
 fn failed(message: String) -> PortError {
@@ -156,7 +173,12 @@ struct Watched {
 
 impl LiveJobRunner {
     pub fn new(config: LiveConfig) -> LiveJobRunner {
-        LiveJobRunner { config }
+        let git = LiveGit::new(config.clones.clone(), config.worktrees.clone());
+        LiveJobRunner {
+            config,
+            git,
+            setups: Mutex::new(HashMap::new()),
+        }
     }
 
     fn dir(&self, key: &str) -> PathBuf {
@@ -219,13 +241,25 @@ impl LiveJobRunner {
     /// renamed into place whole. When another runner's rename got there
     /// first, its inputs stand and this one's are dropped.
     fn write_inputs(&self, key: &str, spec: &JobSpec) -> Result<(), PortError> {
+        self.write_dir(key, |temp| self.fill_inputs(temp, spec))
+    }
+
+    /// Write a job dir once: `fill` writes its files into a new temp dir
+    /// beside it, which is renamed into place whole.
+    fn write_dir(
+        &self,
+        key: &str,
+        fill: impl FnOnce(&Path) -> Result<(), PortError>,
+    ) -> Result<(), PortError> {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let state = &self.config.state;
         fs::create_dir_all(state).map_err(io_failed(state))?;
         // Keys hold no `.`, so this never names a job dir.
         let n = COUNT.fetch_add(1, Ordering::Relaxed);
         let temp = state.join(format!(".{key}.{}.{n}.tmp", std::process::id()));
-        let written = self.fill_inputs(&temp, spec);
+        let written = fs::create_dir(&temp)
+            .map_err(io_failed(&temp))
+            .and_then(|()| fill(&temp));
         let dir = self.dir(key);
         let renamed = written.and_then(|()| match fs::rename(&temp, &dir) {
             Err(_) if dir.join("kind").is_file() => Ok(()),
@@ -236,14 +270,20 @@ impl LiveJobRunner {
     }
 
     fn fill_inputs(&self, temp: &Path, spec: &JobSpec) -> Result<(), PortError> {
-        fs::create_dir(temp).map_err(io_failed(temp))?;
         let kind_path = temp.join("kind");
         fs::write(&kind_path, spec.kind.to_string()).map_err(io_failed(&kind_path))?;
         let sent: Vec<i64> = spec.findings.iter().map(|finding| finding.id.0).collect();
         let sent_path = temp.join("findings");
         fs::write(&sent_path, serde_json::to_string(&sent).unwrap_or_default())
             .map_err(io_failed(&sent_path))?;
-        if spec.kind != JobKind::Check {
+        if spec.kind == JobKind::Check {
+            let lane = spec
+                .worktree
+                .to_str()
+                .ok_or_else(|| failed(format!("{} is not UTF-8", spec.worktree.display())))?;
+            let lane_path = temp.join("worktree");
+            fs::write(&lane_path, lane).map_err(io_failed(&lane_path))?;
+        } else {
             let template = self.config.briefs.join(format!("{}.md", spec.kind));
             let template = fs::read_to_string(&template).map_err(io_failed(&template))?;
             let prompt = temp.join("prompt.md");
@@ -276,21 +316,36 @@ impl LiveJobRunner {
         Ok(command)
     }
 
-    /// The supervisor command for the check: a clean environment and a
-    /// per-lane `TMPDIR` the supervisor makes and removes.
-    fn check_command(&self, key: &str, dir: &Path, spec: &JobSpec) -> Command {
+    /// The supervisor command for the check run in `cwd`: a clean environment
+    /// and a per-job `TMPDIR` the supervisor makes and removes. `filters` are
+    /// libtest arguments the check takes after its own: a base run passes
+    /// `--exact` and the failed test names. They reach the check as `"$@"`, so
+    /// no name is quoted into the script.
+    fn check_command(&self, key: &str, dir: &Path, cwd: &Path, filters: &[String]) -> Command {
         let tmp = self.config.check_tmp.join(key);
         let mut command = supervise::command(&self.config.yard, dir);
         command
             .arg("--cwd")
-            .arg(&spec.worktree)
+            .arg(cwd)
             .arg("--tmp")
             .arg(&tmp)
             .arg("--timeout-ms")
             .arg(self.config.check_timeout.as_millis().to_string())
-            .arg("--merge-stderr")
-            .args(["--", "/bin/sh", "-c", &self.config.check])
-            .env_clear();
+            .arg("--merge-stderr");
+        if filters.is_empty() {
+            command.args(["--", "/bin/sh", "-c", &self.config.check]);
+        } else {
+            // A check that already has its own `--` takes the filters after
+            // its arguments: a second `--` would make libtest read them as names.
+            let script = match takes_separator(&self.config.check) {
+                true => format!("{} \"$@\"", self.config.check),
+                false => format!("{} -- \"$@\"", self.config.check),
+            };
+            command
+                .args(["--", "/bin/sh", "-c", &script, "sh"])
+                .args(filters);
+        }
+        command.env_clear();
         let names = CHECK_ENV
             .into_iter()
             .chain(self.config.check_env.iter().map(String::as_str));
@@ -534,6 +589,178 @@ impl LiveJobRunner {
         let watched = self.watch(id, Duration::from_secs(1))?;
         watched.ok_or_else(|| failed(format!("job {id} has not ended")))
     }
+
+    /// The lane worktree a check ran in, as its inputs recorded it.
+    fn lane(&self, key: &str) -> Result<PathBuf, PortError> {
+        let path = self.dir(key).join("worktree");
+        let lane =
+            read(&path)?.ok_or_else(|| failed(format!("{}: no worktree", path.display())))?;
+        Ok(PathBuf::from(lane))
+    }
+
+    /// The tests a check's log names as failed. Empty when it has no log.
+    fn check_failed(&self, key: &str) -> Result<Vec<String>, PortError> {
+        let log = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
+        Ok(failed_tests(&log))
+    }
+
+    /// The inputs of a check's base run, written once.
+    fn write_base_inputs(&self, base: &str) -> Result<(), PortError> {
+        if self.dir(base).join("kind").is_file() {
+            return Ok(());
+        }
+        self.write_dir(base, |temp| {
+            let kind = temp.join("kind");
+            fs::write(&kind, JobKind::Check.to_string()).map_err(io_failed(&kind))?;
+            let findings = temp.join("findings");
+            fs::write(&findings, "[]").map_err(io_failed(&findings))
+        })
+    }
+
+    /// Start the base run of a failed check within `timeout`: `true` once it
+    /// is started, or stopped. The start runs on its own thread, since git may
+    /// wait on the clone lock; a start still running at the timeout is
+    /// awaited by the next call.
+    fn start_base_within(
+        &self,
+        key: &str,
+        base: &str,
+        names: &[String],
+        timeout: Duration,
+    ) -> Result<bool, PortError> {
+        if self.dir(base).join("lock").exists() {
+            return Ok(true);
+        }
+        let mut setups = self.setups.lock().unwrap_or_else(PoisonError::into_inner);
+        let setup = match setups.remove(base) {
+            Some(setup) => setup,
+            None => self.spawn_base(key, base, names),
+        };
+        drop(setups);
+        match setup.recv_timeout(timeout) {
+            Ok(started) => started.map(|()| true),
+            Err(RecvTimeoutError::Timeout) => {
+                let mut setups = self.setups.lock().unwrap_or_else(PoisonError::into_inner);
+                setups.insert(base.to_string(), setup);
+                Ok(false)
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                Err(failed(format!("the start of {base} ended with no result")))
+            }
+        }
+    }
+
+    fn spawn_base(
+        &self,
+        key: &str,
+        base: &str,
+        names: &[String],
+    ) -> Receiver<Result<(), PortError>> {
+        let (sent, received) = mpsc::channel();
+        let runner = LiveJobRunner::new(self.config.clone());
+        let (key, base, names) = (key.to_string(), base.to_string(), names.to_vec());
+        thread::spawn(move || {
+            let _ = sent.send(runner.start_base(&key, &base, &names));
+        });
+        received
+    }
+
+    /// Start the base run of a failed check: `failed` run again on a worktree
+    /// at the base branch's tip, as the check's own supervisor and timeout.
+    /// Idempotent: a checkout or a run already there is kept. A stop that
+    /// claimed the run first leaves neither a run nor a checkout.
+    fn start_base(&self, key: &str, base: &str, failed: &[String]) -> Result<(), PortError> {
+        let lane = self.lane(key)?;
+        self.write_base_inputs(base)?;
+        let dir = self.dir(base);
+        let checkout = dir.join("checkout");
+        if !checkout.exists() {
+            self.git
+                .add_base_worktree(&lane, &checkout, &self.config.base_branch)?;
+        }
+        // Read after the checkout: a stop that claimed the run before this read
+        // has locked it, and one that claims it later removes the checkout.
+        if read(&dir.join("lock"))?.is_some_and(|lock| lock.trim() == STOPPED) {
+            return self.drop_base(key, base);
+        }
+        if !dir.join("lock").exists() {
+            let command = self.check_command(base, &dir, &checkout, &base_filters(failed));
+            self.launch(&dir, command)?;
+        }
+        Ok(())
+    }
+
+    /// Remove a base run's worktree, once that run has ended. A check that
+    /// never recorded its lane has no worktree to remove.
+    fn drop_base(&self, key: &str, base: &str) -> Result<(), PortError> {
+        if !self.dir(base).join("checkout").exists() || !self.dir(key).join("worktree").exists() {
+            return Ok(());
+        }
+        let lane = self.lane(key)?;
+        self.git
+            .remove_base_worktree(&lane, &self.dir(base).join("checkout"))
+    }
+
+    /// Lock the job dir, if no supervisor has, with [`STOPPED`], then end the
+    /// job as stopped.
+    fn stop_run(&self, key: &str) -> Result<(), PortError> {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let dir = self.dir(key);
+        let lock_path = dir.join("lock");
+        if !lock_path.exists() {
+            let n = COUNT.fetch_add(1, Ordering::Relaxed);
+            let tag = format!("stop.{}.{n}", std::process::id());
+            supervise::take_lock(&dir, &tag, STOPPED).map_err(io_failed(&lock_path))?;
+        }
+        let lock = read(&lock_path)?.ok_or_else(|| failed(format!("no lock under key {key}")))?;
+        self.end(key, &lock, "stopped", "the job was stopped")
+    }
+
+    /// Wait for a check. A check that fails and names failing tests runs them
+    /// again on the base, unless it was stopped or lost: its result says which
+    /// fail there too. A check that names no test, a build error for one, fails
+    /// at once with no base run.
+    fn wait_check(&self, key: &str, timeout: Duration) -> Result<Option<JobState>, PortError> {
+        let begun = Instant::now();
+        let Some(ended) = self.supervised(key, timeout)? else {
+            return Ok(None);
+        };
+        if check_state(&ended) == JobState::Succeeded {
+            return Ok(Some(JobState::Succeeded));
+        }
+        let failed = self.check_failed(key)?;
+        if failed.is_empty() || matches!(ended.trim(), "stopped" | "lost") {
+            return Ok(Some(JobState::Failed));
+        }
+        let base = base_key(key);
+        let left = timeout.saturating_sub(begun.elapsed());
+        if !self.start_base_within(key, &base, &failed, left)? {
+            return Ok(None);
+        }
+        let left = timeout.saturating_sub(begun.elapsed());
+        if self.supervised(&base, left)?.is_none() {
+            return Ok(None);
+        }
+        self.drop_base(key, &base)?;
+        Ok(Some(JobState::Failed))
+    }
+}
+
+/// Whether a check's words include a `--`, the separator its own arguments follow.
+fn takes_separator(check: &str) -> bool {
+    check.split_whitespace().any(|word| word == "--")
+}
+
+/// The key of a failed check's base run.
+fn base_key(key: &str) -> String {
+    format!("{key}-base")
+}
+
+/// The libtest arguments that run exactly `failed`.
+fn base_filters(failed: &[String]) -> Vec<String> {
+    let mut filters = vec!["--exact".to_string()];
+    filters.extend(failed.iter().cloned());
+    filters
 }
 
 fn watched(stdout: &[u8]) -> Watched {
@@ -868,7 +1095,7 @@ impl JobRunner for LiveJobRunner {
         // The inputs on disk decide, whoever wrote them.
         let kind = self.kind(key)?;
         let command = match kind {
-            JobKind::Check => self.check_command(key, &dir, spec),
+            JobKind::Check => self.check_command(key, &dir, &spec.worktree, &[]),
             _ => self.model_command(kind, &dir, spec)?,
         };
         self.launch(&dir, command)?;
@@ -892,20 +1119,20 @@ impl JobRunner for LiveJobRunner {
     /// supervisor that wins the race is stopped as usual. With no job dir no
     /// supervisor was started: its inputs are written before.
     fn stop(&self, key: &str) -> Result<(), PortError> {
-        static COUNT: AtomicUsize = AtomicUsize::new(0);
         check_key(key)?;
-        let dir = self.dir(key);
-        if !dir.is_dir() {
+        if !self.dir(key).is_dir() {
             return Ok(());
         }
-        let lock_path = dir.join("lock");
-        if !lock_path.exists() {
-            let n = COUNT.fetch_add(1, Ordering::Relaxed);
-            let tag = format!("stop.{}.{n}", std::process::id());
-            supervise::take_lock(&dir, &tag, STOPPED).map_err(io_failed(&lock_path))?;
+        self.stop_run(key)?;
+        if self.kind(key)? == JobKind::Check {
+            // A check's base run goes with it. Claimed before any checkout is
+            // made, so a start that comes later finds it stopped.
+            let base = base_key(key);
+            self.write_base_inputs(&base)?;
+            self.stop_run(&base)?;
+            self.drop_base(key, &base)?;
         }
-        let lock = read(&lock_path)?.ok_or_else(|| failed(format!("no lock under key {key}")))?;
-        self.end(key, &lock, "stopped", "the job was stopped")
+        Ok(())
     }
 
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
@@ -921,7 +1148,7 @@ impl JobRunner for LiveJobRunner {
         check_key(key)?;
         let kind = self.kind(key)?;
         if kind == JobKind::Check {
-            return Ok(self.supervised(key, timeout)?.map(|e| check_state(&e)));
+            return self.wait_check(key, timeout);
         }
         let begun = Instant::now();
         let id = match self.model_id(key, timeout)? {
@@ -947,7 +1174,21 @@ impl JobRunner for LiveJobRunner {
             output: JobOutput::None,
         };
         if kind == JobKind::Check {
-            return Ok(failed_launch("stdout"));
+            let failed = self.check_failed(key)?;
+            let on_base = self.check_failed(&base_key(key))?;
+            let failed_on_base = failed
+                .iter()
+                .filter(|test| on_base.contains(test))
+                .cloned()
+                .collect();
+            return Ok(JobResult {
+                log: dir.join("stdout").display().to_string(),
+                tokens: None,
+                output: JobOutput::Check {
+                    failed,
+                    failed_on_base,
+                },
+            });
         }
         let id = match self.model_id(key, Duration::ZERO)? {
             None => return Err(failed(format!("job {key} has not ended"))),
