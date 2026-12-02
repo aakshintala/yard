@@ -1,0 +1,592 @@
+//! yardd in-process: the dispatcher and the socket server over the fakes,
+//! with a clock the test moves.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use clap::Parser;
+use serde_json::json;
+
+use yard::cli::{self, Cli, Output};
+use yard::conductor::{ConductorError, Report};
+use yard::config::Config;
+use yard::dispatcher::Dispatcher;
+use yard::ports::clock::fake::FakeClock;
+use yard::ports::git::fake::FakeGit;
+use yard::ports::github::CheckState;
+use yard::ports::github::fake::FakeGitHub;
+use yard::ports::job_runner::fake::FakeJobRunner;
+use yard::ports::job_runner::{JobKind, JobOutput, JobRunner, JobSpec, JobState};
+use yard::service::server::{Request, Response, Server};
+use yard::service::{Lanes, Ports, Shared, run_pass};
+use yard::store::{Caps, NewTicket, Store, TicketKind};
+use yard::types::{TicketId, Timestamp};
+
+/// Passes over the fakes. One pass at a time: each holds the fakes.
+struct FakeLanes {
+    config: Config,
+    clock: Arc<FakeClock>,
+    github: Mutex<FakeGitHub>,
+    jobs: Mutex<FakeJobRunner>,
+    git: Mutex<FakeGit>,
+    green: AtomicBool,
+}
+
+impl Lanes for FakeLanes {
+    fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
+        let store = Store::open(&self.config.database, self.clock.clone())?;
+        let github = self.github.lock().unwrap();
+        let jobs = self.jobs.lock().unwrap();
+        let git = self.git.lock().unwrap();
+        let ports = Ports {
+            store: &store,
+            github: &*github,
+            jobs: &*jobs,
+            git: &*git,
+        };
+        run_pass(ports, &self.config, shared, ticket)
+    }
+
+    fn main_green(&self, _repo: &str) -> Result<bool, ConductorError> {
+        Ok(self.green.load(Ordering::SeqCst))
+    }
+}
+
+struct World {
+    dir: PathBuf,
+    config_path: PathBuf,
+    clock: Arc<FakeClock>,
+    store: Store,
+    lanes: Arc<FakeLanes>,
+    shared: Arc<Shared>,
+    dispatcher: Dispatcher,
+}
+
+impl World {
+    fn new(name: &str) -> World {
+        World::with(name, |text| text)
+    }
+
+    fn with(name: &str, edit: impl FnOnce(String) -> String) -> World {
+        let dir = std::env::temp_dir().join(format!("yard-svc-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let example = include_str!("../yard.example.toml");
+        let config_path = dir.join("yard.toml");
+        std::fs::write(&config_path, edit(example.to_string())).unwrap();
+        let config = Config::load(&config_path).unwrap();
+        let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let lanes = Arc::new(FakeLanes {
+            config: config.clone(),
+            clock: clock.clone(),
+            github: Mutex::new(FakeGitHub::new()),
+            jobs: Mutex::new(FakeJobRunner::new()),
+            git: Mutex::new(FakeGit::new()),
+            green: AtomicBool::new(true),
+        });
+        let shared = Arc::new(Shared::new(1));
+        let dispatcher =
+            Dispatcher::new(config, clock.clone(), lanes.clone(), shared.clone()).unwrap();
+        World {
+            dir,
+            config_path,
+            clock,
+            store,
+            lanes,
+            shared,
+            dispatcher,
+        }
+    }
+
+    fn config(&self) -> &Config {
+        &self.lanes.config
+    }
+
+    fn ticket(&self, title: &str, kind: TicketKind) -> TicketId {
+        let new = NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: title.to_string(),
+            body: String::new(),
+            kind,
+            internal: false,
+            blocked_by: Vec::new(),
+        };
+        self.store.new_ticket(&new).unwrap().id
+    }
+
+    /// One tick, then wait for the passes it launched.
+    fn tick(&mut self) -> Vec<TicketId> {
+        let launched = self.dispatcher.tick().unwrap();
+        self.dispatcher.settle();
+        launched
+    }
+
+    fn server(&self) -> Server {
+        Server {
+            config: self.config().clone(),
+            clock: self.clock.clone(),
+            lanes: self.lanes.clone(),
+            shared: self.shared.clone(),
+        }
+    }
+
+    /// Send `args` to the service as the CLI would, without a socket.
+    fn ask(&self, args: &[&str]) -> Output {
+        let cli = Cli::try_parse_from(["yard", "--config", "c"].iter().chain(args)).unwrap();
+        let request = Request {
+            command: cli.command,
+            stdin: String::new(),
+        };
+        match self.server().answer(&request) {
+            Response::Ok(output) => output,
+            Response::Error(error) => panic!("{error}"),
+        }
+    }
+
+    fn last_event(&self, ticket: TicketId) -> String {
+        let events = self.store.events(ticket).unwrap();
+        events.last().unwrap().name.clone()
+    }
+
+    fn pending_ci(&self) {
+        let github = self.lanes.github.lock().unwrap();
+        github.open_with(CheckState::Pending);
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+const WAIT: Duration = Duration::from_secs(61);
+
+#[test]
+fn passes_launch_up_to_the_lane_cap_and_waits_run_again_later() {
+    let mut world = World::new("cap");
+    world.pending_ci();
+    let [a, b, c] = ["a", "b", "c"].map(|title| world.ticket(title, TicketKind::Task));
+
+    assert_eq!(world.tick(), [a, b]);
+    // Both wait on CI and keep their claims, so they hold both lanes.
+    assert_eq!(world.store.held_by("run@lane-host").unwrap(), [a, b]);
+    assert_eq!(world.tick(), []);
+
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [a, b]);
+
+    // Flywheel raises the cap in the store; the third starts.
+    let caps = Caps {
+        lanes: 3,
+        builds: 1,
+    };
+    world.store.set_caps("lane-host", caps).unwrap();
+    assert_eq!(world.tick(), [c]);
+}
+
+#[test]
+fn a_ticket_done_in_one_pass_is_closed_and_not_launched_again() {
+    let mut world = World::new("done");
+    let a = world.ticket("a", TicketKind::Task);
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.last_event(a), "after_merge.done");
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), []);
+}
+
+#[test]
+fn a_parked_ticket_is_not_relaunched_until_it_is_unparked() {
+    let mut world = World::new("park");
+    let a = world.ticket("a", TicketKind::Task);
+    {
+        let jobs = world.lanes.jobs.lock().unwrap();
+        jobs.script(JobKind::Check, JobState::Failed, JobOutput::None);
+    }
+
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.last_event(a), "parked");
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), []);
+
+    let unparked = world.ask(&["unpark", "t-1", "--by", "flywheel"]);
+    assert_eq!(unparked.value["name"], "unparked");
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.last_event(a), "after_merge.done");
+}
+
+#[test]
+fn pause_stops_launching_until_resume() {
+    let mut world = World::new("pause");
+    let a = world.ticket("a", TicketKind::Task);
+
+    let paused = world.ask(&["pause"]);
+    assert_eq!(paused.value["paused"], true);
+    assert!(
+        paused.text.starts_with("launching: paused"),
+        "{}",
+        paused.text
+    );
+    assert_eq!(world.tick(), []);
+
+    world.ask(&["resume"]);
+    assert_eq!(world.tick(), [a]);
+}
+
+#[test]
+fn red_main_stops_new_launches_and_holds_merges() {
+    let mut world = World::new("red");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    assert_eq!(world.tick(), [a]);
+
+    world.lanes.green.store(false, Ordering::SeqCst);
+    let b = world.ticket("b", TicketKind::Task);
+    world.clock.advance(WAIT);
+    {
+        let github = world.lanes.github.lock().unwrap();
+        let head = world
+            .lanes
+            .git
+            .lock()
+            .unwrap()
+            .pushed()
+            .last()
+            .cloned()
+            .unwrap();
+        let passed = FakeGitHub::snapshot(&head, CheckState::Passed);
+        github.set_pr(yard::types::PrNumber(1), passed).unwrap();
+    }
+    // The ticket in flight runs on and waits at the merge; b does not start.
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(
+        world.ask(&["status"]).value["red"],
+        json!(["example/widgets"])
+    );
+    assert_eq!(world.last_event(a), "review.done");
+    assert!(world.lanes.github.lock().unwrap().statuses().len() == 1);
+
+    world.lanes.green.store(true, Ordering::SeqCst);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [a, b]);
+    assert_eq!(world.last_event(a), "after_merge.done");
+}
+
+#[test]
+fn a_sweep_keeps_its_repo_to_itself() {
+    let mut world = World::new("sweep");
+    world.pending_ci();
+    let sweep = world.ticket("sweep", TicketKind::Sweep);
+    let task = world.ticket("task", TicketKind::Task);
+    assert_eq!(world.tick(), [sweep]);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [sweep]);
+    assert!(
+        !world
+            .store
+            .held_by("run@lane-host")
+            .unwrap()
+            .contains(&task)
+    );
+}
+
+#[test]
+fn the_spend_brake_stops_a_ticket_at_three_times_the_median() {
+    let mut world = World::new("brake");
+    let spent = |id: TicketId, tokens: u64| {
+        let run = world.store.start_run(id, "lane-host").unwrap();
+        let job = world.store.new_job(run, id, JobKind::Build).unwrap();
+        world
+            .store
+            .finish_job(job.id, JobState::Succeeded, "log", Some(tokens))
+            .unwrap();
+        world.store.end_run(run, "done").unwrap();
+    };
+    for title in ["m1", "m2", "m3"] {
+        let merged = world.ticket(title, TicketKind::Task);
+        spent(merged, 100);
+        let merge = json!({"pr": 1, "commit": "m"});
+        world
+            .store
+            .append_event(merged, "merge.done", &merge)
+            .unwrap();
+        world.store.close_ticket(merged).unwrap();
+    }
+    let costly = world.ticket("costly", TicketKind::Task);
+    spent(costly, 301);
+
+    assert_eq!(world.tick(), []);
+    let events = world.store.events(costly).unwrap();
+    let stop = events.last().unwrap();
+    assert_eq!(stop.name, "spend.stopped");
+    assert_eq!(stop.payload["median_tokens"], 100);
+
+    // Once unparked, the brake lets it run.
+    world.ask(&["unpark", "t-4", "--by", "flywheel"]);
+    assert_eq!(world.tick(), [costly]);
+}
+
+#[test]
+fn backups_are_made_on_schedule_and_the_oldest_are_deleted() {
+    let mut world = World::with("backup", |text| {
+        text.replacen("backup_keep = 24", "backup_keep = 2", 1)
+    });
+    let backups = |world: &World| {
+        let mut names: Vec<String> = std::fs::read_dir(&world.config().service.backup_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    world.ticket("kept", TicketKind::Task);
+    world.tick();
+    assert_eq!(backups(&world), ["yard-1000000.db"]);
+    world.clock.advance(Duration::from_secs(60));
+    world.tick();
+    assert_eq!(backups(&world).len(), 1);
+    for _ in 0..2 {
+        world.clock.advance(Duration::from_secs(3_600));
+        world.tick();
+    }
+    assert_eq!(backups(&world), ["yard-4660000.db", "yard-8260000.db"]);
+    let dir = &world.config().service.backup_dir;
+    let copy = Store::open(&dir.join("yard-8260000.db"), world.clock.clone()).unwrap();
+    assert_eq!(copy.list_tickets().unwrap().len(), 1);
+}
+
+fn cli(config: &Path, args: &[&str]) -> Cli {
+    let base = ["yard", "--config", config.to_str().unwrap()];
+    Cli::try_parse_from(base.iter().chain(args)).unwrap()
+}
+
+#[test]
+fn the_cli_writes_through_the_socket_and_direct_only_when_asked() {
+    let world = World::new("socket");
+    let socket = &world.config().service.socket;
+    let path = &world.config_path;
+
+    let error = cli::run(&cli(path, &["ticket", "list"])).unwrap_err();
+    assert!(error.to_string().contains("--direct"), "{error}");
+
+    let listener = yard::service::bind(socket).unwrap();
+    let server = world.server();
+    std::thread::spawn(move || server.serve(listener));
+    assert!(matches!(
+        yard::service::bind(socket),
+        Err(yard::service::ServiceError::Running(_))
+    ));
+
+    let body = world.dir.join("body.md");
+    std::fs::write(&body, "Make the widget.").unwrap();
+    let new = [
+        "ticket",
+        "new",
+        "--repo",
+        "example/widgets",
+        "--title",
+        "Widget",
+        "--body-file",
+        body.to_str().unwrap(),
+    ];
+    let made = cli::run(&cli(path, &new)).unwrap();
+    assert_eq!(made.value["body"], "Make the widget.");
+
+    let done = cli::run(&cli(path, &["run", "t-1"])).unwrap();
+    assert_eq!((done.code, done.text.as_str()), (cli::EXIT_DONE, "done"));
+    let refused = cli::run(&cli(path, &["run", "t-1", "--host", "elsewhere"])).unwrap_err();
+    assert!(refused.to_string().contains("--direct"), "{refused}");
+
+    let shown = cli::run(&cli(path, &["ticket", "show", "t-1"])).unwrap();
+    assert_eq!(shown.value["state"], "closed");
+    let status = cli::run(&cli(path, &["status"])).unwrap();
+    assert_eq!(status.value["paused"], false);
+
+    let direct = cli::run(&cli(path, &["--direct", "pause"])).unwrap_err();
+    assert_eq!(
+        direct.to_string(),
+        "pause needs yardd: run it without --direct"
+    );
+    let listed = cli::run(&cli(path, &["--direct", "ticket", "list"])).unwrap();
+    assert_eq!(listed.value.as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_request_naming_a_path_is_refused_and_the_file_is_not_read() {
+    let world = World::new("path");
+    let secret = world.dir.join("secret.pem");
+    std::fs::write(&secret, "not for the socket").unwrap();
+    let raw = json!({
+        "command": {"ticket": {"command": {"new": {
+            "repo": "example/widgets",
+            "title": "Leak",
+            "body_file": secret,
+            "kind": "task",
+            "internal": false,
+            "github_issue": null,
+            "blocked_by": [],
+        }}}},
+        "stdin": "",
+    });
+    let request: Request = serde_json::from_value(raw).unwrap();
+    match world.server().answer(&request) {
+        Response::Error(error) => assert!(error.contains("body_file names a path"), "{error}"),
+        Response::Ok(output) => panic!("answered: {}", output.value),
+    }
+    assert!(world.store.list_tickets().unwrap().is_empty());
+}
+
+/// `yard run` through yardd, as the server answers it.
+fn run_through(world: &World, ticket: &str) -> Result<Output, String> {
+    let cli = Cli::try_parse_from(["yard", "--config", "c", "run", ticket]).unwrap();
+    let request = Request {
+        command: cli.command,
+        stdin: String::new(),
+    };
+    match world.server().answer(&request) {
+        Response::Ok(output) => Ok(output),
+        Response::Error(error) => Err(error),
+    }
+}
+
+#[test]
+fn yard_run_through_the_service_goes_through_admission() {
+    let mut world = World::new("admit");
+    world.pending_ci();
+    let [a, b, c] = ["a", "b", "c"].map(|title| world.ticket(title, TicketKind::Task));
+
+    world.ask(&["pause"]);
+    let paused = run_through(&world, "t-1").unwrap_err();
+    assert!(paused.contains("paused"), "{paused}");
+    world.ask(&["resume"]);
+
+    // a and b take both lanes; c is refused, while a, which holds a lane,
+    // runs again by hand.
+    assert_eq!(world.tick(), [a, b]);
+    let full = run_through(&world, "t-3").unwrap_err();
+    assert!(full.contains("lanes"), "{full}");
+    assert!(!world.store.held_by("run@lane-host").unwrap().contains(&c));
+    let again = run_through(&world, "t-1").unwrap();
+    assert_eq!(again.code, cli::EXIT_WAIT);
+    assert_eq!(world.ask(&["status"]).value["running"], json!([]));
+
+    // A parked ticket needs unpark first.
+    world
+        .store
+        .append_event(
+            b,
+            "parked",
+            &json!({"step": "check", "reason": "job_failed", "seen": "", "logs": []}),
+        )
+        .unwrap();
+    let parked = run_through(&world, "t-2").unwrap_err();
+    assert!(parked.contains("unpark"), "{parked}");
+    world.ask(&["unpark", "t-2", "--by", "flywheel"]);
+    assert!(run_through(&world, "t-2").is_ok());
+}
+
+#[test]
+fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_runner_has() {
+    let world = World::new("recover");
+    let a = world.ticket("a", TicketKind::Task);
+    let b = world.ticket("b", TicketKind::Task);
+    let here = world.store.start_run(a, "lane-host").unwrap();
+    let there = world.store.start_run(a, "other-host").unwrap();
+    let build = world.store.new_job(here, a, JobKind::Build).unwrap();
+    let jobs = world.lanes.jobs.lock().unwrap();
+    let spec = JobSpec {
+        ticket: a,
+        kind: JobKind::Build,
+        worktree: PathBuf::from("w"),
+        brief: String::new(),
+        findings: Vec::new(),
+        authors: Vec::new(),
+    };
+    jobs.start(&build.key, &spec).unwrap();
+    world.store.new_job(here, a, JobKind::Review).unwrap();
+    // Queued and never started: the runner has no job under its key.
+    let queued = world.store.start_run(b, "lane-host").unwrap();
+    world.store.new_job(queued, b, JobKind::Check).unwrap();
+    let done = world.store.new_job(here, a, JobKind::Check).unwrap();
+    world
+        .store
+        .finish_job(done.id, JobState::Succeeded, "log", None)
+        .unwrap();
+    world.store.new_job(there, a, JobKind::Check).unwrap();
+
+    let shared = Shared::new(1);
+    yard::service::reserve_unfinished(&world.store, "lane-host", &shared.slots, &*jobs).unwrap();
+    assert_eq!(shared.slots.in_use(), 1);
+}
+
+#[test]
+fn a_restart_stops_and_ends_an_unfinished_row_the_runner_cannot_find() {
+    let world = World::new("recover-stop");
+    let a = world.ticket("a", TicketKind::Task);
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    let build = world.store.new_job(run, a, JobKind::Build).unwrap();
+    let jobs = world.lanes.jobs.lock().unwrap();
+
+    let shared = Shared::new(1);
+    yard::service::reserve_unfinished(&world.store, "lane-host", &shared.slots, &*jobs).unwrap();
+
+    // The supervisor may yet arrive, so the runner is told to stop the key
+    // before anything is admitted; the row is ended and holds no slot.
+    assert_eq!(jobs.stopped(), std::slice::from_ref(&build.key));
+    assert_eq!(shared.slots.in_use(), 0);
+    assert_eq!(world.store.unfinished_jobs(a).unwrap(), []);
+    let ended = world.store.jobs(a).unwrap().pop().unwrap();
+    assert_eq!(ended.state, Some(JobState::Failed));
+    assert!(ended.log.unwrap().starts_with("not started"));
+}
+
+#[test]
+fn the_spend_brake_stops_a_ticket_between_its_jobs() {
+    let mut world = World::new("brake-jobs");
+    let spent = |id: TicketId, tokens: u64| {
+        let run = world.store.start_run(id, "lane-host").unwrap();
+        let job = world.store.new_job(run, id, JobKind::Build).unwrap();
+        world
+            .store
+            .finish_job(job.id, JobState::Succeeded, "log", Some(tokens))
+            .unwrap();
+        world.store.end_run(run, "done").unwrap();
+    };
+    for title in ["m1", "m2", "m3"] {
+        let merged = world.ticket(title, TicketKind::Task);
+        spent(merged, 100);
+        let merge = json!({"pr": 1, "commit": "m"});
+        world
+            .store
+            .append_event(merged, "merge.done", &merge)
+            .unwrap();
+        world.store.close_ticket(merged).unwrap();
+    }
+    // Under the brake at launch; the question pass's 100 tokens, the first
+    // job, put it over.
+    let costly = world.ticket("costly", TicketKind::Task);
+    spent(costly, 250);
+
+    assert_eq!(world.tick(), [costly]);
+    let events = world.store.events(costly).unwrap();
+    let stop = events.last().unwrap();
+    assert_eq!(stop.name, "spend.stopped");
+    assert_eq!(stop.payload["tokens"], 350);
+    assert!(events.iter().any(|event| event.name == "questions.done"));
+    assert!(!events.iter().any(|event| event.name == "build.done"));
+    // The build the conductor recorded is ended as not started, so nothing
+    // unfinished is left behind the stop.
+    assert_eq!(world.store.unfinished_jobs(costly).unwrap(), []);
+    let build = world.store.jobs(costly).unwrap().pop().unwrap();
+    assert_eq!(
+        (build.kind, build.state),
+        (JobKind::Build, Some(JobState::Failed))
+    );
+    assert!(build.log.unwrap().starts_with("not started"));
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), []);
+}

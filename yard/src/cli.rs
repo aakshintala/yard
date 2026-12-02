@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::conductor::{self, Conductor, ConductorError, Event, Outcome, Report, Wait};
@@ -20,6 +20,7 @@ use crate::ports::github::live::{self as live_github, AppConfig, LiveGitHub};
 use crate::ports::github::{GitHub, PrWait};
 use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
 use crate::ports::job_runner::{JobKind, JobRunner};
+use crate::service::server::{self, Request};
 use crate::store::{EventRow, NewTicket, Store, StoreError, Ticket, TicketKind};
 use crate::types::{BadTicketId, IssueNumber, TicketId};
 
@@ -41,11 +42,16 @@ pub struct Cli {
     /// Print one JSON value instead of text.
     #[arg(long, global = true)]
     pub json: bool,
+    /// Open the database directly instead of asking yardd. For tests and
+    /// recovery only: yardd is the one writer while it runs.
+    #[arg(long, global = true)]
+    pub direct: bool,
     #[command(subcommand)]
     pub command: Command,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Command {
     /// Create, show, list, close and link tickets.
     Ticket {
@@ -89,9 +95,24 @@ pub enum Command {
         #[arg(long)]
         by: String,
     },
+    /// Let yardd launch a ticket whose last record is a park or a spend stop.
+    Unpark {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The role unparking it.
+        #[arg(long)]
+        by: String,
+    },
+    /// Stop yardd launching passes. Passes running go on.
+    Pause,
+    /// Let yardd launch passes again.
+    Resume,
+    /// Print yardd's state: paused, red mains, running passes, build slots.
+    Status,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TicketCommand {
     /// Create a ticket.
     New(NewArgs),
@@ -133,7 +154,7 @@ pub enum TicketCommand {
     },
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct NewArgs {
     /// The repository the ticket's change lands in, as owner/name.
     #[arg(long)]
@@ -195,10 +216,14 @@ pub enum CliError {
     UnknownHost(String),
     #[error("name the host with --host or YARD_HOST; the config has: {0}")]
     NoHost(String),
+    #[error("{0}")]
+    Service(String),
+    #[error("{0} needs yardd: run it without --direct")]
+    NeedsService(&'static str),
 }
 
 /// What a command prints, and the exit code.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Output {
     pub value: Value,
     pub text: String,
@@ -224,23 +249,78 @@ pub struct Env<'a> {
     pub git: &'a dyn Git,
 }
 
-/// Load the config, open the store, wire the live adapters and run the command.
+/// Run the command: by asking the yardd the config names, or with
+/// `--direct` by opening the store and wiring the live adapters here.
 pub fn run(cli: &Cli) -> Result<Output, CliError> {
-    let yard = std::env::current_exe().map_err(CliError::Exe)?;
-    run_live(cli, &yard)
+    if cli.direct {
+        let yard = std::env::current_exe().map_err(CliError::Exe)?;
+        return run_live(cli, &yard);
+    }
+    let config = Config::load(&cli.config)?;
+    server::ask(&config.service.socket, &request(&cli.command)?)
+}
+
+/// The command as yardd gets it. A body file is read here, by the caller,
+/// and sent as stdin, so yardd needs no access to the caller's files.
+fn request(command: &Command) -> Result<Request, CliError> {
+    let mut command = command.clone();
+    let mut stdin = String::new();
+    if let Command::Ticket {
+        command: TicketCommand::New(new),
+    } = &mut command
+        && let Some(path) = new.body_file.replace(PathBuf::from("-"))
+    {
+        stdin = match path.as_os_str() == "-" {
+            true => {
+                let mut body = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut body)
+                    .map_err(CliError::Body)?;
+                body
+            }
+            false => std::fs::read_to_string(path).map_err(CliError::Body)?,
+        };
+    }
+    Ok(Request { command, stdin })
 }
 
 /// [`run`], with `yard` as the binary the job runner starts supervisors with.
 fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let config = Config::load(&cli.config)?;
     let store = Store::open(&config.database, Arc::new(SystemClock))?;
-    // The base branch and check are the ticket's repo's; with no ticket, or
-    // one in a repo the config does not name, nothing runs that reads them.
-    let ticket = match &cli.command {
-        Command::Run { ticket, .. } => Some(store.ticket(*ticket)?),
+    let repo = match &cli.command {
+        Command::Run { ticket, .. } => Some(store.ticket(*ticket)?.repo),
         _ => None,
     };
-    let repo = ticket.and_then(|ticket| config.repos.get(&ticket.repo).cloned());
+    let live = live_ports(&config, yard, repo.as_deref())?;
+    let env = Env {
+        store: &store,
+        config: &config,
+        github: &live.github,
+        jobs: &live.jobs,
+        git: &live.git,
+    };
+    execute(&cli.command, &env, &mut std::io::stdin())
+}
+
+/// The live adapters for a ticket in `repo`.
+pub struct LivePorts {
+    pub git: LiveGit,
+    pub github: LiveGitHub,
+    pub jobs: LiveJobRunner,
+}
+
+/// Wire the live adapters from the config for a ticket in `repo`, with
+/// `yard` as the binary the job runner starts supervisors with. GitHub calls
+/// are logged through a connection of their own.
+pub fn live_ports(
+    config: &Config,
+    yard: &Path,
+    repo: Option<&str>,
+) -> Result<LivePorts, StoreError> {
+    // The base branch and check are the ticket's repo's; with no ticket, or
+    // one in a repo the config does not name, nothing runs that reads them.
+    let repo = repo.and_then(|repo| config.repos.get(repo).cloned());
     let repo = repo.unwrap_or_else(|| crate::config::Repo {
         base_branch: "main".to_string(),
         check: "false".to_string(),
@@ -275,14 +355,7 @@ fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
         check_env: config.jobs.check_env.clone(),
         check_timeout: config.check_timeout(),
     });
-    let env = Env {
-        store: &store,
-        config: &config,
-        github: &github,
-        jobs: &jobs,
-        git: &git,
-    };
-    execute(&cli.command, &env, &mut std::io::stdin())
+    Ok(LivePorts { git, github, jobs })
 }
 
 fn models(models: &crate::config::Models) -> HashMap<JobKind, live_jobs::Model> {
@@ -305,7 +378,23 @@ fn models(models: &crate::config::Models) -> HashMap<JobKind, live_jobs::Model> 
 /// Run a command and return what it prints. `stdin` is read only for a body
 /// given as `-`.
 pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result<Output, CliError> {
-    let store = env.store;
+    match command {
+        Command::Run {
+            ticket,
+            host,
+            holder,
+        } => run_pass(*ticket, host.as_deref(), holder.as_deref(), env),
+        command => execute_store(command, env.store, stdin),
+    }
+}
+
+/// Run a command that needs only the store: every command but `run` and
+/// yardd's own (pause, resume, status).
+pub fn execute_store(
+    command: &Command,
+    store: &Store,
+    stdin: &mut dyn Read,
+) -> Result<Output, CliError> {
     match command {
         Command::Ticket { command } => ticket_command(command, store, stdin),
         Command::Claim {
@@ -320,11 +409,16 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
             );
             Output::new(claim, text)
         }
-        Command::Run {
-            ticket,
-            host,
-            holder,
-        } => run_pass(*ticket, host.as_deref(), holder.as_deref(), env),
+        Command::Run { .. } => Err(CliError::NeedsService("run")),
+        Command::Pause => Err(CliError::NeedsService("pause")),
+        Command::Resume => Err(CliError::NeedsService("resume")),
+        Command::Status => Err(CliError::NeedsService("status")),
+        Command::Unpark { ticket, by } => {
+            let payload = json!({ "by": by });
+            let row = store.append_event(*ticket, crate::dispatcher::UNPARKED, &payload)?;
+            let text = event_line(&row);
+            Output::new(row, text)
+        }
         Command::Events { ticket } => {
             let events = store.events(*ticket)?;
             let text = events.iter().map(event_line).collect::<Vec<_>>().join("\n");
@@ -420,7 +514,7 @@ fn run_pass(
         jobs: env.jobs,
         git: env.git,
         config: conductor::Config {
-            holder: holder.map_or_else(|| format!("run@{host}"), str::to_string),
+            holder: holder.map_or_else(|| crate::service::holder(host), str::to_string),
             host: host.to_string(),
             lease: env.config.lease(),
             passes: env.config.jobs.state.join("passes"),
@@ -429,7 +523,7 @@ fn run_pass(
     outcome(&conductor.run(ticket)?)
 }
 
-fn outcome(report: &Report) -> Result<Output, CliError> {
+pub(crate) fn outcome(report: &Report) -> Result<Output, CliError> {
     let (mut value, text, code) = match &report.outcome {
         Outcome::Done => (json!({"outcome": "done"}), "done".to_string(), EXIT_DONE),
         Outcome::Wait { step, on } => {
@@ -547,7 +641,7 @@ mod tests {
     use crate::ports::github::live::stub::{Reply, Stub, reply};
     use crate::ports::github::live::tests::key_file;
     use crate::ports::job_runner::fake::FakeJobRunner;
-    use crate::ports::job_runner::{JobHandle, JobOutput, JobResult, JobSpec, JobState};
+    use crate::ports::job_runner::{JobHandle, JobModel, JobOutput, JobResult, JobSpec, JobState};
     use crate::types::Timestamp;
 
     /// A temp directory with a config file and its database, the fakes, and
@@ -814,6 +908,9 @@ mod tests {
     }
 
     impl JobRunner for During<'_> {
+        fn model(&self, kind: JobKind) -> Option<JobModel> {
+            self.jobs.model(kind)
+        }
         fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
             let handle = self.jobs.start(key, spec)?;
             if let Some(during) = self.during.borrow_mut().take() {
@@ -1194,7 +1291,7 @@ esac
         let path = dir.join("yard.toml");
         std::fs::write(&path, text).unwrap();
         let cli = |args: &[&str]| {
-            let base = ["yard", "--config", path.to_str().unwrap()];
+            let base = ["yard", "--direct", "--config", path.to_str().unwrap()];
             Cli::try_parse_from(base.iter().chain(args)).unwrap()
         };
         let new = [

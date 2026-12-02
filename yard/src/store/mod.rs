@@ -10,6 +10,7 @@ mod filings;
 mod github_calls;
 mod reviews;
 mod runs;
+mod service;
 mod slots;
 mod tickets;
 
@@ -32,6 +33,7 @@ pub use events::EventRow;
 pub use github_calls::GithubCall;
 pub use reviews::{Finding, FindingState, ReviewKind, Verdict};
 pub use runs::{Job, Run};
+pub use service::{Spend, UnfinishedJob};
 pub use slots::Caps;
 pub use tickets::{NewTicket, Ticket, TicketKind, TicketState};
 

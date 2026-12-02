@@ -31,6 +31,49 @@ pub struct Config {
     pub github: GitHub,
     pub jobs: Jobs,
     pub models: Models,
+    pub service: Service,
+}
+
+/// `yardd`: where it listens, the host it runs passes on, how often it
+/// looks for work and where it keeps backups.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Service {
+    /// The Unix socket `yardd` serves the CLI on.
+    pub socket: PathBuf,
+    /// The configured host `yardd` runs conductor passes on.
+    pub host: String,
+    /// How often the dispatcher looks for work, in seconds.
+    #[serde(default = "default_tick_secs")]
+    pub tick_secs: u64,
+    /// How long after a pass ends in a wait, or an error, before it runs
+    /// again, in seconds. A rate limit waits as long as GitHub asked.
+    #[serde(default = "default_wait_secs")]
+    pub wait_secs: u64,
+    /// Where backups of the database are written.
+    pub backup_dir: PathBuf,
+    /// How often a backup is made, in seconds.
+    #[serde(default = "default_backup_secs")]
+    pub backup_secs: u64,
+    /// How many backups are kept; the oldest beyond this are deleted.
+    #[serde(default = "default_backup_keep")]
+    pub backup_keep: usize,
+}
+
+fn default_tick_secs() -> u64 {
+    30
+}
+
+fn default_wait_secs() -> u64 {
+    60
+}
+
+fn default_backup_secs() -> u64 {
+    60 * 60
+}
+
+fn default_backup_keep() -> usize {
+    24
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -164,6 +207,8 @@ impl Config {
             &mut jobs.state,
             &mut jobs.briefs,
             &mut jobs.check_tmp,
+            &mut config.service.socket,
+            &mut config.service.backup_dir,
         ] {
             resolve(path);
         }
@@ -237,6 +282,12 @@ mod tests {
         assert_eq!(config.models.behaviour.family, "family-b");
         assert_eq!(config.models.questions.model, "model-a");
         assert_eq!(config.models.build.family, "family-a");
+        let service = &config.service;
+        assert_eq!(service.socket, PathBuf::from("etc/yardd.sock"));
+        assert_eq!(service.host, "lane-host");
+        assert_eq!((service.tick_secs, service.wait_secs), (30, 60));
+        assert_eq!(service.backup_dir, PathBuf::from("etc/backups"));
+        assert_eq!((service.backup_secs, service.backup_keep), (3_600, 24));
 
         let absolute = Config::parse(&testing::text("/var/yard.db"), Path::new("etc")).unwrap();
         assert_eq!(absolute.database, PathBuf::from("/var/yard.db"));
@@ -287,6 +338,8 @@ mod tests {
             (&jobs.state, "jobs"),
             (&jobs.briefs, "briefs"),
             (&jobs.check_tmp, "tmp"),
+            (&config.service.socket, "yardd.sock"),
+            (&config.service.backup_dir, "backups"),
         ] {
             assert!(path.is_absolute(), "{}", path.display());
             assert_eq!(*path, dir.join(relative));

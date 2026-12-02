@@ -15,6 +15,8 @@
 pub mod cli;
 pub mod conductor;
 pub mod config;
+pub mod dispatcher;
 pub mod ports;
+pub mod service;
 pub mod store;
 pub mod types;
