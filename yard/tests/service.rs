@@ -831,7 +831,7 @@ fn a_wait_through_the_socket_returns_a_post_written_after_it_began() {
 
 #[test]
 fn a_wait_with_a_timeout_too_long_to_count_gets_an_error_response_through_the_socket() {
-    let world = World::new("board-timeout-socket");
+    let world = World::new("board-cap");
     let socket = world.config().service.socket.clone();
     let listener = yard::service::bind(&socket).unwrap();
     let server = world.server();
