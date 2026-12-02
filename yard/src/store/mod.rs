@@ -33,7 +33,7 @@ pub use claims::{Claim, Held};
 pub use decisions::{Decision, DecisionKind};
 pub use events::EventRow;
 pub use github_calls::GithubCall;
-pub use posts::{NewPost, Post, PostFilter, PostKind};
+pub use posts::{NewPost, Post, PostFilter, PostKind, Topic};
 pub use reviews::{Finding, FindingState, ReviewKind, Verdict};
 pub use runs::{Job, Run};
 pub use service::{Spend, UnfinishedJob};
@@ -107,6 +107,26 @@ pub enum StoreError {
     NotAQuestion(i64),
     #[error("open questions are questions: no other kind can be filtered as open")]
     OpenNotQuestion,
+    #[error("a reply must name the post it replies to, with --reply-to")]
+    ReplyWithoutPost,
+    #[error("post {0} is in no topic: a topic starts at a question or a note")]
+    NotInTopic(i64),
+    #[error("topic {0} is closed")]
+    TopicClosed(i64),
+    #[error("{name} is not a party to topic {topic}, so cannot write in it")]
+    NotAParty { name: String, topic: i64 },
+    #[error("{name} may not close topic {topic}: only its author, or its one named recipient, may")]
+    MayNotClose { name: String, topic: i64 },
+    #[error("a post in topic {topic} by this sender goes to {derived}, not {given}")]
+    WrongAddressee {
+        given: String,
+        derived: String,
+        topic: i64,
+    },
+    #[error("name who the post is for, with --to")]
+    NoAddressee,
+    #[error("close a topic with yard close, not a post of kind closed")]
+    CloseByPost,
 }
 
 fn list(tickets: &[TicketId]) -> String {

@@ -299,6 +299,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Resume
         | Command::Status
         | Command::Read { .. }
+        | Command::Close { .. }
         | Command::Wait { .. }
         | Command::Token { .. } => None,
     }
@@ -314,14 +315,15 @@ fn command_word(command: &Command) -> String {
 }
 
 /// The actor a command names by argument, when it names one: `--by` on
-/// `ack`, `unpark`, `answer`, `settle`, `ticket close` and `ticket tier`, and
-/// `--holder` on `claim` and `run`.
+/// `ack`, `unpark`, `answer`, `settle`, `close`, `ticket close` and
+/// `ticket tier`, and `--holder` on `claim` and `run`.
 fn claimed_name(command: &Command) -> Option<&str> {
     match command {
         Command::Ack { by, .. }
         | Command::Unpark { by, .. }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
+        | Command::Close { by, .. }
         | Command::Ticket {
             command: TicketCommand::Close { by, .. } | TicketCommand::Tier { by, .. },
         } => Some(by),

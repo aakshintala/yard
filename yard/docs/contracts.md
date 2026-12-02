@@ -13,7 +13,7 @@ What the stage 1 modules promise each other. `spec.md` says why; this page says 
 | `src/store/events.rs` | `append_held` (the conductor's append), `append_event` (for anyone else), `events` | Event queries |
 | `src/store/runs.rs`, `slots.rs`, `reviews.rs` | Runs and jobs; caps per host; reviews and findings | Spend, slot accounting, review records |
 | `src/store/decisions.rs` | Decisions on a ticket (`D-<ticket>-<n>`), owner answer or team decision | What the resolution note states |
-| `src/store/posts.rs` | The board: posts, reads and waits | `yard post`, `yard read`, `yard wait` |
+| `src/store/posts.rs` | The board: posts, topics, reads and waits | `yard post`, `yard read`, `yard wait`, `yard close` |
 | `src/store/tokens.rs` | Tokens (hash only, never the token), revoke, the conditional rotate, the append-only `audit` record | Token storage |
 | `src/conductor/step.rs` | `Step`, `Outcome`, `Wait`, `ParkReason`, `ParkReport` | A new park reason or wait. Additions only |
 | `src/conductor/event.rs` | `Event`: the names and payloads below | A new event. Additions only; update this page |
@@ -144,12 +144,19 @@ Every model job's brief is the ticket's title and body, then an `## Amendments` 
 
 ## Board
 
-Posts are what an agent or the owner writes on purpose. They are not events: they sit in the `posts` table (migration 0012), outside every ticket's record, and the conductor never reads them.
+Posts are what an agent or the owner writes on purpose. They are not events: they sit in the `posts` table (migrations `0013_posts` and `202612022136_board_topics`), outside every ticket's record, and the conductor never reads them.
 
-- Columns: `id` (ascending), `at` (ms), `sender`, `addressee`, `kind`, `ticket` (optional ticket id), `reply_to` (optional post id), `body`. Names match `[a-z][a-z0-9-]*`; `all` is an addressee, never a sender. The body is stored as given.
-- Kinds: `question`, `answer`, `decision`, `alert`, `report`, `note`. An `answer` must carry `reply_to` naming a `question`. Any other kind may carry `reply_to`.
-- A question is open until an `answer` post replies to it. Any answer counts, whoever wrote it.
-- `yardd` is the only writer. `yard post`, `yard read` and `yard wait` go through the socket, or open the file with `--direct`.
+- Columns: `id` (ascending), `at` (ms), `sender`, `addressee`, `kind`, `ticket` (optional ticket id), `reply_to` (optional post id), `body`, `topic` (the root's id, on a `reply`, `answer` or `closed` and on no other post). Names match `[a-z][a-z0-9-]*`; `all` is an addressee, never a sender. The body is stored as given.
+- Kinds: `question`, `answer`, `decision`, `alert`, `report`, `note`, `reply`, `closed`. Every kind but `reply`, `answer` and `closed` needs `--to`, and may carry `reply_to` as a plain pointer that no topic rule touches.
+- A topic is a root post, a `question` or a `note`, and every `reply`, `answer` and `closed` in it. A reply to a reply is in the root's topic: `yardd` stores the root's id in `topic`. A topic is open until an `answer` or a `closed` post is in it. A question or note from before topics is a topic with no replies; one an answer replied to is closed.
+- Who may write in a topic, and to whom. In a topic between two names, only the root's author and recipient may write a `reply`, `answer` or `closed`, and each is addressed to the other party. In a topic for `all`, anyone may reply: a reply by anyone but the author goes to the author, the author's goes to `all`, and only the author may close it. `--to` is optional on a `reply` or `answer`; when given it must equal the derived addressee, or the post is refused.
+- `reply` (`yard post --kind reply --reply-to <id>`) names any post in a topic; one whose target is in no topic is refused. `answer` is a reply that closes, and its topic must be a question's; it may name any post in it. In a topic for `all` only the author may answer, as only the author may close. `closed` is written only by `yard close <id> --by <name> [--text ...]`: it replies to the post named, carries the root's ticket and the text (empty when none), so the record shows who closed the topic and when. Its sender is the root's author or recipient.
+- A `reply`, `answer` or `close` on a closed topic is refused with `topic <root> is closed`, writing nothing.
+- Who owes the next post in an open topic: the party that did not write the last post, which is the last post's addressee. In a topic for `all` that is the author when someone else wrote last, otherwise `all`.
+- `yard read --topic <id>`, with any post id in the topic, prints `topic`, the root's id, then `open` and who owes, or `closed` and `-`, tab-separated; then the root and every post in the topic, oldest first, in the `read` format.
+- `yard read --for <name> --open-topics` prints the open topics the name takes part in, oldest first, one tab-separated line each: root id, kind, ticket or `-`, the other party, who owes, and the root's first line escaped. In a topic between two names both take part; in one for `all`, the author and everyone who has written in it. The other party of the author of a topic for `all` is `all`.
+- `yard read --open-questions` lists the questions whose topic is open, in the `read` format. `yard wait` returns replies and closes addressed to the waiter as it does other posts.
+- `yardd` is the only writer. `yard post`, `yard read`, `yard wait` and `yard close` go through the socket, or open the file with `--direct`.
 - `yard wait` holds no transaction and reads at most twice a second. A waiter whose client disconnects stops within that interval.
 
 ## Rules

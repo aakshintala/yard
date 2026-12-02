@@ -914,9 +914,9 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
             "--direct",
             "post",
             "--from",
-            "surveyor",
-            "--to",
             "owner",
+            "--to",
+            "all",
             "--kind",
             "answer",
             "--reply-to",
@@ -933,7 +933,9 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
     assert!(
         flywheel
             .text
-            .ends_with(&format!("\towner\tall\tquestion\t{t}\t-\tTier?")),
+            .lines()
+            .next()
+            .is_some_and(|line| line.ends_with(&format!("\towner\tall\tquestion\t{t}\t-\tTier?"))),
         "{}",
         flywheel.text
     );
@@ -1010,7 +1012,120 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
         );
     }
     let everyone = cli::run(&cli(path, &["--direct", "read", "--for", "all"])).unwrap();
-    assert_eq!(everyone.text.lines().count(), 1);
+    // The question and its answer: the refused posts wrote nothing.
+    assert_eq!(everyone.text.lines().count(), 2);
+}
+
+#[test]
+fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
+    let world = World::new("board-topics");
+    let path = &world.config_path;
+    let t = world.ticket("one", TicketKind::Task).to_string();
+    let yard = |args: &[&str]| {
+        let mut all = vec!["--direct"];
+        all.extend(args);
+        cli::run(&cli(path, &all))
+    };
+    let root = yard(&[
+        "post",
+        "--from",
+        "surveyor",
+        "--to",
+        "owner",
+        "--kind",
+        "question",
+        "--ticket",
+        &t,
+        "--text",
+        "Tier?\nlong context",
+    ])
+    .unwrap();
+    assert_eq!(root.text, "1");
+    let open = yard(&["read", "--for", "owner", "--open-questions"]).unwrap();
+    assert!(
+        open.text.starts_with("1\t")
+            && open.text.ends_with(&format!(
+                "\tsurveyor\towner\tquestion\t{t}\t-\tTier?\\nlong context"
+            )),
+        "--open-questions keeps its eight fields: {}",
+        open.text
+    );
+    let reply = yard(&[
+        "post",
+        "--from",
+        "owner",
+        "--kind",
+        "reply",
+        "--reply-to",
+        "1",
+        "--text",
+        "why?",
+    ])
+    .unwrap();
+    assert_eq!(reply.value["addressee"], "surveyor");
+    assert!(
+        yard(&[
+            "post",
+            "--from",
+            "flywheel",
+            "--kind",
+            "reply",
+            "--reply-to",
+            "1",
+            "--text",
+            "x",
+        ])
+        .is_err()
+    );
+
+    let topic = yard(&["read", "--topic", "2"]).unwrap();
+    let lines: Vec<&str> = topic.text.lines().collect();
+    assert_eq!(lines[0], "topic\t1\topen\tsurveyor");
+    assert!(lines[1].starts_with("1\t") && lines[2].starts_with("2\t"));
+    assert_eq!(lines.len(), 3);
+
+    let listed = yard(&["read", "--for", "owner", "--open-topics"]).unwrap();
+    assert_eq!(
+        listed.text,
+        format!("1\tquestion\t{t}\tsurveyor\tsurveyor\tTier?")
+    );
+
+    let closed = yard(&["close", "1", "--by", "owner", "--text", "settled"]).unwrap();
+    assert_eq!(closed.text, "3");
+    assert_eq!(closed.value["kind"], "closed");
+    let topic = yard(&["read", "--topic", "1"]).unwrap();
+    assert!(
+        topic.text.starts_with("topic\t1\tclosed\t-\n"),
+        "{}",
+        topic.text
+    );
+    let again = yard(&["close", "1", "--by", "surveyor"]).unwrap_err();
+    assert_eq!(again.to_string(), "topic 1 is closed");
+    assert_eq!(
+        yard(&["read", "--for", "owner", "--open-topics"])
+            .unwrap()
+            .text,
+        ""
+    );
+
+    // clap refuses these before anything is sent.
+    for args in [
+        vec!["--direct", "read", "--topic", "1", "--for", "owner"],
+        vec![
+            "--direct",
+            "read",
+            "--for",
+            "owner",
+            "--open-topics",
+            "--open-questions",
+        ],
+        vec!["--direct", "close", "1"],
+    ] {
+        assert!(
+            Cli::try_parse_from(["yard", "--config", "c"].iter().chain(&args)).is_err(),
+            "{args:?} parsed"
+        );
+    }
 }
 
 /// Send `args` as a peer running as `peer`, with `token`.
