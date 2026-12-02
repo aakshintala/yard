@@ -75,8 +75,9 @@ pub struct Facts {
     /// touched a deep path. See [`Facts::tier`].
     pub raised: Option<Tier>,
     /// The newest event that counts toward [`NO_PROGRESS`], and how many
-    /// times in a row the record shows it. A park and an event this build
-    /// does not know neither join nor break the run; `unparked` breaks it.
+    /// times in a row the record shows it. Every event counts, known to the
+    /// fold or not, but `parked`, which neither joins nor breaks the run, and
+    /// `unparked`, which ends it.
     pub repeated: Option<(Event, u32)>,
 }
 
@@ -94,7 +95,7 @@ impl Facts {
         let mut facts = Facts::default();
         for event in events {
             match event {
-                Event::Parked(_) | Event::Other => {}
+                Event::Parked(_) => {}
                 Event::Unparked { .. } => facts.repeated = None,
                 _ => match &mut facts.repeated {
                     Some((last, count)) if last == event => *count += 1,
@@ -201,7 +202,8 @@ impl Facts {
                 | Event::FindingFiled { .. }
                 | Event::Parked(_)
                 | Event::Unparked { .. }
-                | Event::Other => {}
+                | Event::Other { .. }
+                | Event::Unknown => {}
             }
         }
         facts
@@ -1014,8 +1016,20 @@ mod tests {
             seen: "failed checks: ci".to_string(),
             logs: Vec::new(),
         }));
-        events.push(Event::Other);
-        assert_eq!(Facts::fold(&events), before);
+        events.push(other("board.posted"));
+        // Only the no-progress run sees the unknown event.
+        let after = Facts::fold(&events);
+        assert_eq!(after.repeated, Some((other("board.posted"), 1)));
+        assert_eq!(
+            Facts {
+                repeated: None,
+                ..after
+            },
+            Facts {
+                repeated: None,
+                ..before
+            }
+        );
     }
 
     #[test]
@@ -1165,11 +1179,8 @@ mod tests {
         assert_eq!(report.reason, ParkReason::NoProgress);
         assert!(report.seen.contains("push.done"), "{}", report.seen);
 
-        // The park it writes, and events this build does not know, neither
-        // break the run nor join it.
-        events.extend([Event::Parked(report), Event::Other, Event::Other]);
-        assert_eq!(reason(at(&events, None)), Some(ParkReason::NoProgress));
-        events.push(Event::Other);
+        // The park it writes neither breaks the run nor joins it.
+        events.push(Event::Parked(report));
         assert_eq!(reason(at(&events, None)), Some(ParkReason::NoProgress));
 
         events.push(Event::Unparked {
@@ -1179,6 +1190,40 @@ mod tests {
         // A fourth push after the unpark starts a new run of one.
         events.push(pushed());
         assert_eq!(at(&events, None), Position::Run(Step::Push));
+    }
+
+    fn other(name: &str) -> Event {
+        Event::Other {
+            name: name.to_string(),
+            payload: serde_json::json!({"tier": "deep", "by": "surveyor"}),
+        }
+    }
+
+    #[test]
+    fn an_event_the_fold_does_not_know_breaks_a_run() {
+        let pushed = || Event::Pushed { commit: sha("h1") };
+        let mut events = checked_c1();
+        events.extend([pushed(), other("tier.set"), pushed(), pushed()]);
+        assert_eq!(at(&events, None), Position::Run(Step::Push));
+    }
+
+    #[test]
+    fn three_equal_events_the_fold_does_not_know_park() {
+        let mut events = checked_c1();
+        events.extend([other("tier.set"), other("tier.set")]);
+        assert_eq!(reason(at(&events, None)), None);
+        events.push(other("tier.set"));
+        let Position::Park(report) = at(&events, None) else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.reason, ParkReason::NoProgress);
+        assert!(report.seen.contains("tier.set"), "{}", report.seen);
+        // The same name with another payload is progress.
+        events.push(Event::Other {
+            name: "tier.set".to_string(),
+            payload: serde_json::json!({"tier": "normal", "by": "surveyor"}),
+        });
+        assert_eq!(reason(at(&events, None)), None);
     }
 
     #[test]
