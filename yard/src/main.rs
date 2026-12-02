@@ -19,6 +19,12 @@ use yard::cli::{Cli, run};
 /// and exits with the command's code. An error goes to stderr, as
 /// `{"error": ...}` with `--json`, and exits 1.
 fn main() -> ExitCode {
+    // The job supervisor the live job runner starts; not a user command.
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "supervise") {
+        let code = yard::ports::job_runner::supervise::main(&args[1..]);
+        return ExitCode::from(u8::try_from(code).unwrap_or(1));
+    }
     let cli = Cli::parse();
     match run(&cli) {
         Ok(output) => {

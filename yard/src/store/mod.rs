@@ -4,7 +4,9 @@
 //! block. The schema lives in `migrations/`, applied in order at open.
 
 mod claims;
+mod decisions;
 mod events;
+mod github_calls;
 mod reviews;
 mod runs;
 mod slots;
@@ -24,7 +26,9 @@ use crate::ports::clock::Clock;
 use crate::types::{TicketId, Timestamp};
 
 pub use claims::{Claim, Held};
+pub use decisions::{Decision, DecisionKind};
 pub use events::EventRow;
+pub use github_calls::GithubCall;
 pub use reviews::{Finding, FindingState, ReviewKind};
 pub use runs::{Job, Run};
 pub use slots::Caps;
@@ -39,6 +43,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0004_events.sql"),
     include_str!("migrations/0005_slots.sql"),
     include_str!("migrations/0006_reviews.sql"),
+    include_str!("migrations/0007_github_calls.sql"),
+    include_str!("migrations/0008_decisions.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]

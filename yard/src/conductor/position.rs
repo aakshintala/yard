@@ -31,6 +31,13 @@ pub struct Facts {
     pub fixes: u32,
     pub acknowledged: bool,
     pub merged: bool,
+    /// The merge commit, when the conductor merged.
+    pub merge_commit: Option<CommitSha>,
+    /// Why the ticket is to close with no merge, when someone asked.
+    pub close_reason: Option<String>,
+    pub noted: bool,
+    pub issue_closed: bool,
+    pub worktree_removed: bool,
     pub finished: bool,
 }
 
@@ -59,7 +66,16 @@ impl Facts {
                     facts.open_findings = open.clone();
                     facts.fix_unverified = false;
                 }
-                Event::Merged { .. } => facts.merged = true,
+                Event::Merged { commit, .. } => {
+                    facts.merged = true;
+                    facts.merge_commit = Some(commit.clone());
+                }
+                Event::CloseRequested { reason, .. } => {
+                    facts.close_reason.get_or_insert_with(|| reason.clone());
+                }
+                Event::ResolutionNoted { .. } => facts.noted = true,
+                Event::IssueClosed { .. } => facts.issue_closed = true,
+                Event::WorktreeRemoved { .. } => facts.worktree_removed = true,
                 Event::AfterMerge { .. } => facts.finished = true,
                 Event::RoundsAcknowledged { .. } => facts.acknowledged = true,
                 Event::Parked(_) | Event::Other => {}
@@ -103,7 +119,7 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
     };
     let position = if facts.finished {
         Position::Finished
-    } else if facts.merged || state == Some(PrState::Merged) {
+    } else if facts.merged || state == Some(PrState::Merged) || facts.close_reason.is_some() {
         Position::Run(Step::AfterMerge)
     } else {
         match next_step(kind, facts) {
@@ -143,7 +159,7 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
 
 /// The first step the record does not show as done. Check, push and wait-CI
 /// are keyed on the head commit, so each new commit goes through them again.
-fn next_step(kind: TicketKind, facts: &Facts) -> Step {
+pub(super) fn next_step(kind: TicketKind, facts: &Facts) -> Step {
     if facts.worktree.is_none() {
         Step::Claim
     } else if facts.head.is_none() {

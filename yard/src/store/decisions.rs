@@ -1,0 +1,133 @@
+//! Decisions on a ticket: what its resolution note states.
+
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
+
+use super::{Store, StoreError, parsed, text};
+use crate::types::TicketId;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionKind {
+    /// An owner answer, recorded as the owner's.
+    Owner,
+    /// A team decision; it counts once a second role ratifies it.
+    Team,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Decision {
+    pub ticket: TicketId,
+    /// Counts from 1 per ticket.
+    pub n: i64,
+    pub kind: DecisionKind,
+    /// The decision in one sentence.
+    pub text: String,
+    /// The doc or ADR that holds the reason.
+    pub doc: Option<String>,
+    /// The role that ratified a team decision.
+    pub ratified_by: Option<String>,
+}
+
+impl Decision {
+    /// The id the roles and the note use: `D-<ticket>-<n>`.
+    pub fn name(&self) -> String {
+        format!("D-{}-{}", self.ticket.0, self.n)
+    }
+
+    /// An owner answer, or a team decision that has been ratified.
+    pub fn settled(&self) -> bool {
+        self.kind == DecisionKind::Owner || self.ratified_by.is_some()
+    }
+}
+
+impl Store {
+    /// Record a decision on `ticket` and return it with its number.
+    pub fn record_decision(
+        &self,
+        ticket: TicketId,
+        kind: DecisionKind,
+        sentence: &str,
+        doc: Option<&str>,
+        ratified_by: Option<&str>,
+    ) -> Result<Decision, StoreError> {
+        let tx = self.transaction()?;
+        self.ticket(ticket)?;
+        let n: i64 = tx.query_row(
+            "INSERT INTO decisions (ticket_id, n, kind, text, doc, ratified_by, at)
+             SELECT ?1, COALESCE(MAX(n), 0) + 1, ?2, ?3, ?4, ?5, ?6
+             FROM decisions WHERE ticket_id = ?1
+             RETURNING n",
+            params![
+                ticket.0,
+                text(&kind)?,
+                sentence,
+                doc,
+                ratified_by,
+                self.now().0
+            ],
+            |row| row.get(0),
+        )?;
+        tx.commit()?;
+        Ok(Decision {
+            ticket,
+            n,
+            kind,
+            text: sentence.to_string(),
+            doc: doc.map(str::to_string),
+            ratified_by: ratified_by.map(str::to_string),
+        })
+    }
+
+    /// A ticket's decisions, in the order they were made.
+    pub fn decisions(&self, ticket: TicketId) -> Result<Vec<Decision>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT n, kind, text, doc, ratified_by FROM decisions
+             WHERE ticket_id = ?1 ORDER BY n",
+        )?;
+        let rows = statement.query_map([ticket.0], |row| {
+            Ok(Decision {
+                ticket,
+                n: row.get(0)?,
+                kind: parsed(row, 1)?,
+                text: row.get(2)?,
+                doc: row.get(3)?,
+                ratified_by: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::testing::{store, ticket};
+
+    #[test]
+    fn decisions_are_numbered_per_ticket_and_read_back_in_order() {
+        let (store, _) = store();
+        let one = ticket(&store, "one", &[]).id;
+        let two = ticket(&store, "two", &[]).id;
+        let first = store
+            .record_decision(
+                one,
+                DecisionKind::Owner,
+                "Use a fade.",
+                Some("docs/tui.md"),
+                None,
+            )
+            .unwrap();
+        store
+            .record_decision(two, DecisionKind::Team, "Other.", None, None)
+            .unwrap();
+        let second = store
+            .record_decision(one, DecisionKind::Team, "Keep it.", None, Some("flywheel"))
+            .unwrap();
+        assert_eq!(first.name(), "D-1-1");
+        assert_eq!(second.name(), "D-1-2");
+        assert_eq!(store.decisions(one).unwrap(), vec![first, second]);
+        assert!(store.decisions(two).unwrap()[0].n == 1);
+        assert!(!store.decisions(two).unwrap()[0].settled());
+    }
+}

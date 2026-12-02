@@ -45,6 +45,9 @@ pub enum Wait {
     PrNotRead,
     /// At least one check is still running, and none has failed.
     ChecksPending,
+    /// GitHub rate limited a call and asked for a wait longer than the adapter
+    /// sleeps. Run the pass again after this long.
+    RateLimited(std::time::Duration),
 }
 
 /// Why the conductor left the common path.

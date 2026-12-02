@@ -9,9 +9,10 @@ What the stage 1 modules promise each other. `spec.md` says why; this page says 
 | `src/types.rs` | Ids (`TicketId`, `IssueNumber`, `PrNumber`, row ids), `CommitSha`, `Timestamp` (Unix milliseconds) | A new shared id. Additions only |
 | `src/store/mod.rs`, `store/migrations/` | `Store`, open and migrate, the schema | A schema change: add the next numbered file and its line in `MIGRATIONS`. Never edit a merged migration |
 | `src/store/tickets.rs` | Tickets, dependency edges, `ready_list` | Ticket fields, edges, import, publishing state |
-| `src/store/claims.rs` | `claim`, `renew_claim`, `release_claim`, `Held` (the claim a write is made under) | Leases, sweep path claims |
+| `src/store/claims.rs` | `claim`, `claim_for_close` (the same claim, ignoring open blockers; the conductor uses it only for a requested close), `renew_claim`, `release_claim`, `Held` (the claim a write is made under) | Leases, sweep path claims |
 | `src/store/events.rs` | `append_held` (the conductor's append), `append_event` (for anyone else), `events` | Event queries |
 | `src/store/runs.rs`, `slots.rs`, `reviews.rs` | Runs and jobs; caps per host; reviews and findings | Spend, slot accounting, review records |
+| `src/store/decisions.rs` | Decisions on a ticket (`D-<ticket>-<n>`), owner answer or team decision | What the resolution note states |
 | `src/conductor/step.rs` | `Step`, `Outcome`, `Wait`, `ParkReason`, `ParkReport` | A new park reason or wait. Additions only |
 | `src/conductor/event.rs` | `Event`: the names and payloads below | A new event. Additions only; update this page |
 | `src/conductor/position.rs`, `rounds.rs` | `position` (pure), `Facts`, `Rounds` | Where a ticket is; the round brakes |
@@ -40,12 +41,17 @@ A step that finishes appends `<step>.done` to the ticket's record. The store kee
 | `fix.done` | `job`, `commit`, `round` |
 | `verify.done` | `job`, `commit`, `open` (finding ids still open) |
 | `merge.done` | `pr`, `commit` (the merge commit) |
+| `close.requested` | `reason`, `by`: close with no merge (won't-do, duplicate, split, abandoned). Appended by anyone, or by `yard ticket close`, which also drops any live claim in the same transaction; the next step is after-merge |
+| `after_merge.noted` | `issue`: the resolution note is on the issue |
+| `after_merge.issue_closed` | `issue` |
+| `after_merge.worktree_removed` | `path`: the worktree and its build output are gone |
 | `after_merge.done` | `unblocked` (ticket ids) |
 | `parked` | `step`, `reason`, `seen`, `logs` |
 | `rounds.acknowledged` | `by` |
-| `ticket.closed` | `note` (the resolution note; written by `yard ticket close`, in one transaction with the close) |
 
 `job`, `review` and finding ids are row ids in the store. `reason` is one of `job_failed`, `merge_conflict`, `ci_failed`, `pr_closed`, `round_limit`. `review.done` is written in one transaction with the review and its findings, `verify.done` with the findings it closes, and `after_merge.done` with closing the ticket and releasing its claim. The conductor skips any name it does not know, so another module may append its own events to a ticket.
+
+After merge runs in sub-steps, each appended after its work: the note, the issue close, the worktree removal, then `after_merge.done`. A ticket that is internal or has no issue skips the first two. A pass that dies resumes at the first sub-step the record does not show. `GitHub::post_resolution` is idempotent by a marker naming the ticket, so a pass that died between posting and appending posts no second note. The worktree removal runs whether or not the record names a worktree: `Git::remove_worktree(repo, ticket)` finds it by repo and ticket, and succeeds when there is none, so a claim that conflicted or died before `claim.done` leaves nothing behind.
 
 ## How the position is derived
 
@@ -71,3 +77,4 @@ A step that finishes appends `<step>.done` to the ticket's record. The store kee
 10. No async runtime; no `unwrap`, `expect`, `todo!` or `unimplemented!` outside tests (clippy denies them). A new dependency needs a reason in the PR body.
 11. A job is recorded before it starts. The conductor writes the job's row and key, starts the job under that key, then records the handle. A step that runs a job first looks for the ticket's unfinished job of that kind and waits on it, asking `JobRunner::find` for it by key when no handle was recorded, so a pass that died never leads to two jobs in one worktree.
 12. `GitHub::open_pr` is idempotent by repo and branch: an adapter returns the branch's open PR when there is one.
+13. `GitHub::post_resolution` is idempotent by marker: an adapter posts nothing when the agents App has already commented with the marker as the first line of the body. A comment by anyone else, or a marker that is quoted or not on the first line, does not count. The adapter posts the marker first, then the note.
