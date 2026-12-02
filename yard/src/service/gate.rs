@@ -386,6 +386,7 @@ mod tests {
             findings: Vec::new(),
             authors: Vec::new(),
             tier: Tier::Normal,
+            repair: None,
         }
     }
 

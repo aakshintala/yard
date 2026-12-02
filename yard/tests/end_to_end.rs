@@ -1598,6 +1598,7 @@ fn abandoned_mid_build(world: &World) -> (TicketId, String) {
         findings: Vec::new(),
         authors: Vec::new(),
         tier: Tier::Normal,
+        repair: None,
     };
     let handle = world.jobs.start(&job.key, &spec).unwrap();
     world.store.set_job_handle(job.id, &handle.0).unwrap();
@@ -1810,20 +1811,236 @@ fn a_local_failure_the_base_shares_while_base_ci_is_green_files_one_host_ticket_
 }
 
 #[test]
-fn a_local_failure_parks_when_the_base_passes_it_or_base_ci_is_red() {
-    for (failed_on_base, base_green) in [(&[][..], true), (&["widgets::tmpdir"][..], false)] {
+fn a_local_failure_the_base_shares_while_base_ci_is_red_parks_with_no_repair() {
+    let world = World::new();
+    world.github.set_base_green(false);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let output = local_failure(&["widgets::tmpdir"], &["widgets::tmpdir"]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::Check);
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert_eq!(world.store.list_tickets().unwrap().len(), 1);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+    assert!(!world.record(ticket).contains(&"check.failed".to_string()));
+}
+
+/// The specs of the jobs of `kind` started so far, oldest first.
+fn jobs_of(world: &World, kind: JobKind) -> Vec<JobSpec> {
+    let started = world.jobs.started();
+    started
+        .into_iter()
+        .filter(|spec| spec.kind == kind)
+        .collect()
+}
+
+/// The names in `record` from the first `check.failed` on, `count` of them.
+fn from_failure(record: &[String], count: usize) -> Vec<String> {
+    let at = record.iter().position(|name| name == "check.failed");
+    record[at.expect("a check.failed")..][..count].to_vec()
+}
+
+#[test]
+fn a_check_failed_on_the_branch_alone_or_by_a_compile_error_sends_the_build_back_once() {
+    // A test the base passes, and a compile error that names no test.
+    for failed in [&["widgets::holds_three"][..], &[][..]] {
         let world = World::new();
-        world.github.set_base_green(base_green);
         let ticket = world.ticket(TicketKind::Task, &[]);
-        let output = local_failure(&["widgets::tmpdir"], failed_on_base);
+        let output = local_failure(failed, &[]);
         world.jobs.script(JobKind::Check, JobState::Failed, output);
-        let Outcome::Park(report) = world.run(ticket).outcome else {
-            panic!("expected a park");
-        };
-        assert_eq!(report.step, Step::Check);
-        assert_eq!(report.reason, ParkReason::JobFailed);
-        assert_eq!(world.store.list_tickets().unwrap().len(), 1);
+
+        assert_eq!(world.run(ticket), done());
+
+        let record = world.record(ticket);
+        assert_eq!(
+            from_failure(&record, 4),
+            ["check.failed", "check.repaired", "check.done", "push.done"]
+        );
+        let builds = jobs_of(&world, JobKind::Build);
+        assert_eq!(builds.len(), 2);
+        assert_eq!(builds[0].repair, None);
+        assert_eq!(builds[1].brief, builds[0].brief);
+        let repair = builds[1].repair.as_ref().unwrap();
+        assert_eq!(repair.tests, failed);
+        // The log of the failed check: the third job, after questions and build.
+        assert_eq!(repair.log, "logs/job-3.log");
+        // The repair's commit is the one checked and pushed.
+        assert_eq!(checked(&world, ticket), ["c2"]);
+        assert_eq!(world.git.pushed(), [sha("c2")]);
     }
+}
+
+#[test]
+fn a_check_failed_after_a_fix_round_sends_the_fix_back_with_its_findings() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let finding = "The widget drops its fourth item without an error.";
+    let review = JobOutput::Review {
+        findings: vec![finding.to_string()],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    // The build's check passes; the fix's fails on a test the base passes.
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Succeeded, JobOutput::None);
+    let output = local_failure(&["widgets::fourth_item"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let record = world.record(ticket);
+    let fixed = record.iter().position(|name| name == "fix.done").unwrap();
+    assert_eq!(
+        record[fixed..fixed + 5],
+        [
+            "fix.done",
+            "check.failed",
+            "check.repaired",
+            "check.done",
+            "push.done"
+        ]
+    );
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 2);
+    assert_eq!(fixes[1].brief, fixes[0].brief);
+    assert_eq!(fixes[1].findings, fixes[0].findings);
+    assert_eq!(fixes[1].findings[0].body, finding);
+    let repair = fixes[1].repair.as_ref().unwrap();
+    assert_eq!(repair.tests, ["widgets::fourth_item"]);
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("c3")]);
+}
+
+#[test]
+fn a_check_that_fails_again_after_its_repair_parks() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for _ in 0..2 {
+        let output = local_failure(&["widgets::holds_three"], &[]);
+        world.jobs.script(JobKind::Check, JobState::Failed, output);
+    }
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::Check);
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    let record = world.record(ticket);
+    assert_eq!(
+        from_failure(&record, 3),
+        ["check.failed", "check.repaired", "parked"]
+    );
+    let failures = record.iter().filter(|name| *name == "check.failed");
+    assert_eq!(failures.count(), 1);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
+}
+
+#[test]
+fn a_repair_that_changes_nothing_parks_and_the_check_is_not_run_again() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    world.git.leave_unchanged();
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert!(report.seen.contains("changed nothing"), "{}", report.seen);
+    let record = world.record(ticket);
+    assert_eq!(from_failure(&record, 2), ["check.failed", "parked"]);
+    assert!(!record.contains(&"check.repaired".to_string()));
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 1);
+}
+
+#[test]
+fn a_failed_check_on_a_head_no_job_made_parks_with_no_repair() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for event in [
+        Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: world.worktree(ticket),
+        },
+        Event::QuestionsAsked {
+            job: JobId(1),
+            questions: Vec::new(),
+        },
+        Event::Built {
+            job: JobId(2),
+            commit: sha("A"),
+        },
+    ] {
+        append(&world, ticket, &event);
+    }
+    // Someone commits by hand; the check on that commit fails.
+    world.git.set_head(sha("B"));
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert!(!world.record(ticket).contains(&"check.failed".to_string()));
+    assert_eq!(world.job_kinds(), [JobKind::Check]);
+}
+
+#[test]
+fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.set_head(sha("A"));
+    for event in [
+        Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: world.worktree(ticket),
+        },
+        Event::QuestionsAsked {
+            job: JobId(1),
+            questions: Vec::new(),
+        },
+        Event::Built {
+            job: JobId(2),
+            commit: sha("A"),
+        },
+        Event::CheckFailed {
+            job: JobId(3),
+            commit: sha("A"),
+            tests: vec!["widgets::holds_three".to_string()],
+            log: "logs/check.log".to_string(),
+        },
+    ] {
+        append(&world, ticket, &event);
+    }
+    // The repair build started, then the conductor died with it unfinished.
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let left = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let spec = JobSpec {
+        ticket,
+        kind: JobKind::Build,
+        worktree: world.worktree(ticket).path,
+        brief: String::new(),
+        findings: Vec::new(),
+        authors: Vec::new(),
+        tier: Tier::Normal,
+        repair: None,
+    };
+    let handle = world.jobs.start(&left.key, &spec).unwrap();
+    world.store.set_job_handle(left.id, &handle.0).unwrap();
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+    let events = world.store.events(ticket).unwrap();
+    let repaired = events.iter().find(|e| e.name == "check.repaired").unwrap();
+    assert_eq!(repaired.payload["job"], left.id.0);
+    assert_eq!(checked(&world, ticket), ["c1"]);
 }
 
 /// Run passes until the ticket is done or stops, showing GitHub caught up
@@ -2023,6 +2240,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         findings: world.store.open_findings(ticket).unwrap(),
         authors: Vec::new(),
         tier: Tier::Normal,
+        repair: None,
     };
     assert_eq!(spec.findings.len(), 2);
     let handle = world.jobs.start(&job.key, &spec).unwrap();
@@ -2765,6 +2983,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
         findings: Vec::new(),
         authors: Vec::new(),
         tier: Tier::Normal,
+        repair: None,
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
     world.store.set_job_handle(stale.id, &handle.0).unwrap();
