@@ -2043,6 +2043,88 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
     assert_eq!(checked(&world, ticket), ["c1"]);
 }
 
+/// The record of a build whose check failed with `widgets::holds_three`,
+/// before any repair job: three jobs in the store, as the record names them.
+fn failed_check_awaiting_repair(world: &World, ticket: TicketId) -> yard::types::RunId {
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    for kind in [JobKind::Questions, JobKind::Build, JobKind::Check] {
+        let job = world.store.new_job(run, ticket, kind).unwrap();
+        let state = JobState::Succeeded;
+        world
+            .store
+            .finish_job(job.id, state, "logs/old.log", None)
+            .unwrap();
+    }
+    for event in [
+        Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: world.worktree(ticket),
+        },
+        Event::QuestionsAsked {
+            job: JobId(1),
+            questions: Vec::new(),
+        },
+        Event::Built {
+            job: JobId(2),
+            commit: sha("A"),
+        },
+        Event::CheckFailed {
+            job: JobId(3),
+            commit: sha("A"),
+            tests: vec!["widgets::holds_three".to_string()],
+            log: "logs/check.log".to_string(),
+        },
+    ] {
+        append(world, ticket, &event);
+    }
+    run
+}
+
+#[test]
+fn a_commit_made_by_hand_after_check_failed_is_not_sent_to_a_repair_job() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.set_head(sha("A"));
+    failed_check_awaiting_repair(&world, ticket);
+    // Someone commits by hand before the repair starts.
+    world.git.set_head(sha("B"));
+
+    assert_eq!(world.run(ticket), done());
+
+    assert!(jobs_of(&world, JobKind::Build).is_empty());
+    let record = world.record(ticket);
+    assert!(record.contains(&"worktree.moved".to_string()));
+    assert!(!record.contains(&"check.repaired".to_string()));
+    assert_eq!(checked(&world, ticket), ["B"]);
+}
+
+#[test]
+fn a_pass_that_died_after_the_repair_finished_takes_its_commit_and_starts_no_second() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.set_head(sha("A"));
+    let run = failed_check_awaiting_repair(&world, ticket);
+    // The repair build finished and committed C; the pass died before
+    // `check.repaired`.
+    let left = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let state = JobState::Succeeded;
+    world
+        .store
+        .finish_job(left.id, state, "logs/repair.log", None)
+        .unwrap();
+    world.git.set_head(sha("C"));
+    world.git.leave_unchanged();
+
+    assert_eq!(world.run(ticket), done());
+
+    assert!(jobs_of(&world, JobKind::Build).is_empty());
+    let events = world.store.events(ticket).unwrap();
+    let repaired = events.iter().find(|e| e.name == "check.repaired").unwrap();
+    assert_eq!(repaired.payload["job"], left.id.0);
+    assert_eq!(repaired.payload["commit"], "C");
+    assert_eq!(checked(&world, ticket), ["C"]);
+}
+
 /// Run passes until the ticket is done or stops, showing GitHub caught up
 /// with each push: every pushed commit's checks are green.
 fn drive(world: &World, ticket: TicketId) -> Outcome {

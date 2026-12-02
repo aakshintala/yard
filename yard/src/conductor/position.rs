@@ -8,7 +8,7 @@ use crate::ports::git::Worktree;
 use crate::ports::github::{Check, CheckState, PrRead, PrSnapshot, PrState, RunAttempt};
 use crate::ports::job_runner::JobKind;
 use crate::store::{ReviewKind, TicketKind};
-use crate::types::{CommitSha, FindingId, PrNumber, Tier};
+use crate::types::{CommitSha, FindingId, JobId, PrNumber, Tier};
 
 /// What the event record says, folded into one value.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -92,6 +92,9 @@ pub struct Facts {
 /// A failed local check waiting on its repair job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckFailed {
+    /// The check job that failed. A repair job started for this failure has a
+    /// later id.
+    pub job: JobId,
     pub commit: CommitSha,
     pub tests: Vec<String>,
     pub log: String,
@@ -138,9 +141,13 @@ impl Facts {
                     facts.check_failed = None;
                 }
                 Event::CheckFailed {
-                    commit, tests, log, ..
+                    job,
+                    commit,
+                    tests,
+                    log,
                 } => {
                     facts.check_failed = Some(CheckFailed {
+                        job: *job,
                         commit: commit.clone(),
                         tests: tests.clone(),
                         log: log.clone(),

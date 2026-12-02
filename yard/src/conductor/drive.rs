@@ -444,9 +444,7 @@ impl Conductor<'_> {
             Step::Check => {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let commit = need(&facts.head, "a commit")?;
-                // The head's job is sent back to repair a failed check. Its
-                // commit is where the worktree is, as after a fix, so the
-                // moved-head rule does not apply first.
+                // The head's job is sent back to repair a failed check.
                 if let Some(failure) = facts.check_failed.as_ref() {
                     let authors = authors.clone();
                     return self.repair(ticket, run, facts, worktree, failure, brief, authors);
@@ -851,7 +849,10 @@ impl Conductor<'_> {
     /// Start the job that made the head again, with its brief and the failed
     /// check, and record its commit as `check.repaired`. A repair that leaves
     /// the head where it was parks: nothing is recorded and the check is not
-    /// run again. A pass that died while the job ran waits on that job.
+    /// run again. A pass that died while the job ran waits on that job, and one
+    /// that died after it finished takes its commit. A head that no build or
+    /// fix job made, with no repair job started, is not sent back: it is
+    /// recorded as moved and the check runs on it.
     #[allow(clippy::too_many_arguments)]
     fn repair(
         &self,
@@ -864,6 +865,24 @@ impl Conductor<'_> {
         authors: Vec<String>,
     ) -> Result<(), Halt> {
         let kind = *need(&facts.head_job, "a build or fix that made the head")?;
+        // A repair job of an earlier pass: still running, or finished with its
+        // event not yet recorded. Either way it is this failure's one repair,
+        // and the head may already be its commit. Only a fresh repair needs the
+        // head to be the one the record gives.
+        let recovered = self
+            .store
+            .jobs(ticket.id)?
+            .into_iter()
+            .rev()
+            .find(|job| job.kind == kind && job.id > failure.job);
+        let running = recovered.as_ref().is_some_and(|job| job.state.is_none());
+        let recovered = recovered.filter(|job| job.state == Some(JobState::Succeeded));
+        if !running
+            && recovered.is_none()
+            && self.worktree_moved(ticket.id, worktree, &failure.commit)?
+        {
+            return Ok(());
+        }
         let (brief, findings) = match kind {
             JobKind::Fix => {
                 let mut findings = self.store.open_findings(ticket.id)?;
@@ -885,7 +904,16 @@ impl Conductor<'_> {
                 log: failure.log.clone(),
             }),
         };
-        let (job, result) = self.job(Step::Check, run, &spec)?;
+        let (job, log, tokens) = match recovered {
+            Some(done) => {
+                let tokens = done.tokens.and_then(|tokens| u64::try_from(tokens).ok());
+                (done.id, done.log.unwrap_or_default(), tokens)
+            }
+            None => {
+                let (job, result) = self.job(Step::Check, run, &spec)?;
+                (job, result.log, result.tokens)
+            }
+        };
         let commit = match self.git.changed(worktree)? {
             true => {
                 let message = format!("{}: repair the local check", ticket.id);
@@ -894,13 +922,15 @@ impl Conductor<'_> {
             false => self.git.current_head(worktree)?,
         };
         if commit == failure.commit {
+            // The job is spent: a run after an unpark starts a new one.
+            self.store.finish_job(job, JobState::Failed, &log, tokens)?;
             return Err(Halt::Park(ParkReport {
                 step: Step::Check,
                 reason: ParkReason::JobFailed,
                 seen: format!(
                     "the {kind} job sent back to repair the failed local check changed nothing"
                 ),
-                logs: vec![result.log, failure.log.clone()],
+                logs: vec![log, failure.log.clone()],
             }));
         }
         Ok(self.append(ticket.id, &Event::CheckRepaired { job, commit })?)
