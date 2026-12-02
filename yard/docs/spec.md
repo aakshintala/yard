@@ -150,9 +150,9 @@ Alerts and brakes:
 ### 4.8 Console
 
 - Served by `yardd` on the tailnet, built for the phone first.
-- Shows open questions, a status sheet for each role, tickets, lanes, merges and quota.
-- The console is not a chat. A role's sheet shows what the role is doing in one line the role sets, what it waits on, its open questions to the owner, and its posts of the day. Events such as merges, parks and CI results come from `yardd`'s record, not from a role.
-- The owner writes in two ways: an answer to a question, or a note addressed to a role. A note wakes the role, which responds by posting or by changing its status. A note shows as delivered, read, then done with the post it led to. A conversation with a role happens in that role's own session, and the console does not link to it.
+- Shows the open topics in which the owner owes the next post, a status sheet for each role, tickets, lanes, merges and quota.
+- The console is not a chat. A role's sheet shows what the role is doing in one line the role sets, what it waits on, its open topics with the owner and who owes each, and its posts of the day. A ticket's page shows its topics. Events such as merges, parks and CI results come from `yardd`'s record, not from a role.
+- The owner writes in topics: a note to a role opens one; in an open topic the owner replies, closes it, or answers a question with one of its options. A topic view is its posts in order and one reply box. A topic waiting on the owner stays listed until the owner writes; closed topics stay readable.
 - A fixed set of action buttons and nothing free-form: restart a role, restart `yardd`'s workers, pause and resume launching, stop a lane. Each press needs the owner's passkey and is recorded on the board. SSH stays as the fallback when `yardd` is down.
 - No role writes the owner a narrative summary; the console's lists replace it for now.
 - This shape was settled on a mock-up, 2026-12-02.

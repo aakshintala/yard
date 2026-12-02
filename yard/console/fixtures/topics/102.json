@@ -1,0 +1,27 @@
+{
+  "id": 102,
+  "kind": "note",
+  "at": 1796220600000,
+  "last_at": 1796220600000,
+  "from": "owner",
+  "to": "flywheel",
+  "ticket": "t-58",
+  "label": "fiber",
+  "keep_list": false,
+  "title": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
+  "state": "open",
+  "owes": "flywheel",
+  "closed_at": null,
+  "closed_by": null,
+  "live_session": false,
+  "question": null,
+  "posts": [
+    {
+      "id": 102,
+      "at": 1796220600000,
+      "sender": "owner",
+      "kind": "note",
+      "text": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher."
+    }
+  ]
+}

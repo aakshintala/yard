@@ -1,0 +1,64 @@
+{
+  "id": 95,
+  "kind": "question",
+  "at": 1796188000000,
+  "last_at": 1796195000000,
+  "from": "switchyard",
+  "to": "owner",
+  "ticket": null,
+  "label": "Mac lanes on battery",
+  "keep_list": false,
+  "title": "Should lanes on the Mac pause while it runs on battery?",
+  "state": "closed",
+  "owes": null,
+  "closed_at": 1796195000000,
+  "closed_by": "owner",
+  "live_session": false,
+  "question": {
+    "context": [
+      "Two Mac lanes ran down the battery to 9% on 1 December.",
+      "The worker can read the power source each time it takes a launch order."
+    ],
+    "options": [
+      {
+        "key": "A",
+        "label": "Pause on battery",
+        "recommended": true,
+        "for": [
+          "The Mac stays usable away from power."
+        ],
+        "against": [
+          "Lanes wait while the Mac is unplugged."
+        ]
+      },
+      {
+        "key": "B",
+        "label": "Keep launching",
+        "recommended": false,
+        "for": [
+          "No lane waits."
+        ],
+        "against": [
+          "The battery can run out mid-build."
+        ]
+      }
+    ],
+    "recommendation": "A. A flat battery costs more than a wait."
+  },
+  "posts": [
+    {
+      "id": 95,
+      "at": 1796188000000,
+      "sender": "switchyard",
+      "kind": "question",
+      "text": "Should lanes on the Mac pause while it runs on battery?"
+    },
+    {
+      "id": 199,
+      "at": 1796195000000,
+      "sender": "owner",
+      "kind": "answer",
+      "text": "A. Pause on battery"
+    }
+  ]
+}

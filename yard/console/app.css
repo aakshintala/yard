@@ -173,3 +173,14 @@ dialog.sheet::backdrop { background: rgba(0,0,0,.45); }
 .foot.err { color: var(--red); }
 .opt h4 .tag { font-weight: 600; }
 button[disabled] { opacity: .45; cursor: default; }
+
+/* topics */
+.row .last { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.row.post.mine { background: var(--accent-bg); }
+.ptext { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 4px; }
+#reply-text { min-height: 120px; }
+
+/* laptop: a wider column, same layout */
+@media (min-width: 900px) {
+  .app, nav.tabs .inner, #detail .wrap, dialog.sheet { max-width: 760px; }
+}

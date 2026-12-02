@@ -1,0 +1,27 @@
+{
+  "id": 103,
+  "kind": "note",
+  "at": 1796212800000,
+  "last_at": 1796212800000,
+  "from": "owner",
+  "to": "switchyard",
+  "ticket": null,
+  "label": "note",
+  "keep_list": false,
+  "title": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
+  "state": "open",
+  "owes": "switchyard",
+  "closed_at": null,
+  "closed_by": null,
+  "live_session": false,
+  "question": null,
+  "posts": [
+    {
+      "id": 103,
+      "at": 1796212800000,
+      "sender": "owner",
+      "kind": "note",
+      "text": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday."
+    }
+  ]
+}
