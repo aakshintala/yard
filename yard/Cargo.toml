@@ -18,6 +18,7 @@ toml = { version = "1", default-features = false, features = ["parse", "serde"] 
 ureq = { version = "3", features = ["json"] }
 
 [dev-dependencies]
+rusqlite = { version = "0.43", features = ["bundled", "hooks"] }
 rsa = { version = "0.9", features = ["pem"] }
 
 # Test-only: debug-built RSA key generation takes seconds.

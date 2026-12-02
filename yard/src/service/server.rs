@@ -223,6 +223,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Resume
         | Command::Status
         | Command::Read { .. }
+        | Command::Close { .. }
         | Command::Wait { .. } => None,
     }
 }
