@@ -48,6 +48,8 @@ pub enum Wait {
     /// GitHub rate limited a call and asked for a wait longer than the adapter
     /// sleeps. Run the pass again after this long.
     RateLimited(std::time::Duration),
+    /// Another pass over the ticket holds its pass lock on this host.
+    PassRunning,
 }
 
 /// Why the conductor left the common path.

@@ -895,6 +895,7 @@ fn one_ticket_from_open_pr_to_merge_logs_seventeen_calls() {
             holder: "lane-a".to_string(),
             host: "test-host".to_string(),
             lease: Duration::from_secs(600),
+            passes: std::env::temp_dir().join(format!("yard-gh-passes-{}", std::process::id())),
         },
     };
 

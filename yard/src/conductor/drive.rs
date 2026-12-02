@@ -1,6 +1,8 @@
 //! The loop that moves one ticket: derive the position, run that step, append
 //! what happened, derive again.
 
+use std::fs::File;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use super::event::Event;
@@ -23,6 +25,8 @@ pub struct Config {
     pub host: String,
     /// How long a claim lasts without renewal. Renewed at every step.
     pub lease: Duration,
+    /// Where the per-ticket pass locks are kept on this host.
+    pub passes: PathBuf,
 }
 
 pub struct Conductor<'a> {
@@ -56,6 +60,13 @@ pub enum ConductorError {
     },
     #[error("the record puts the ticket at a step that needs {0}, and has none")]
     Missing(&'static str),
+    #[error("a pass over ticket {0} is already running on this host")]
+    PassRunning(TicketId),
+    #[error("pass lock {path}: {source}")]
+    PassLock {
+        path: PathBuf,
+        source: std::io::Error,
+    },
 }
 
 /// Why a step did not finish: a park is an outcome, an error is not.
@@ -78,8 +89,28 @@ fn need<'a, T>(fact: &'a Option<T>, name: &'static str) -> Result<&'a T, Halt> {
 impl Conductor<'_> {
     /// Run the ticket as far along the common path as it will go now. Safe to
     /// call again at any time: the position is derived afresh on every pass.
+    ///
+    /// One pass per ticket per host: the holder is the host, so a second pass
+    /// here would renew the first's claim and work in the same worktree. The
+    /// pass holds an exclusive lock on the ticket's lock file until it ends;
+    /// the OS drops it if the process dies. A second pass ends at once with
+    /// nothing recorded: as an error, or as a wait when the ticket is being
+    /// closed, so the close runs once the first pass has stopped.
     pub fn run(&self, id: TicketId) -> Result<Report, ConductorError> {
         let ticket = self.store.ticket(id)?;
+        let Some(_pass) = self.lock_pass(id)? else {
+            let facts = Facts::fold(&self.events(id)?);
+            if facts.close_reason.is_none() {
+                return Err(ConductorError::PassRunning(id));
+            }
+            // A requested close runs the after-merge step next.
+            let step = Step::AfterMerge;
+            let on = Wait::PassRunning;
+            return Ok(Report {
+                outcome: Outcome::Wait { step, on },
+                alerts: Vec::new(),
+            });
+        };
         let run = self.store.start_run(id, &self.config.host)?;
         let result = self.drive(&ticket, run);
         let outcome = match &result {
@@ -88,6 +119,29 @@ impl Conductor<'_> {
         };
         self.store.end_run(run, outcome)?;
         result
+    }
+
+    /// Take the ticket's pass lock without blocking: `None` while another
+    /// pass holds it.
+    fn lock_pass(&self, id: TicketId) -> Result<Option<File>, ConductorError> {
+        let dir = &self.config.passes;
+        let path = dir.join(format!("{id}.lock"));
+        let error = |source| ConductorError::PassLock {
+            path: path.clone(),
+            source,
+        };
+        std::fs::create_dir_all(dir).map_err(error)?;
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(error)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(source)) => Err(error(source)),
+        }
     }
 
     fn drive(&self, ticket: &Ticket, run: RunId) -> Result<Report, ConductorError> {

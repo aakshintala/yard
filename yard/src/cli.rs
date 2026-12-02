@@ -420,6 +420,7 @@ fn run_pass(
             holder: holder.map_or_else(|| format!("run@{host}"), str::to_string),
             host: host.to_string(),
             lease: env.config.lease(),
+            passes: env.config.jobs.state.join("passes"),
         },
     };
     outcome(&conductor.run(ticket)?)
@@ -463,6 +464,7 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::PrNotRead => "the PR was not read".to_string(),
         Wait::ChecksPending => "checks are still running".to_string(),
         Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
+        Wait::PassRunning => "another pass over the ticket is running on this host".to_string(),
     }
 }
 
@@ -847,6 +849,82 @@ mod tests {
         assert_eq!(events, ["claim.done", "close.requested"]);
         assert!(world.git.pushed().is_empty());
         assert!(world.github.opened().is_empty());
+    }
+
+    /// Run `t-1` on `lane-host` with `jobs`.
+    fn pass(world: &World, jobs: &dyn JobRunner) -> Result<Output, CliError> {
+        let env = Env {
+            store: &world.store,
+            config: &world.config,
+            github: &world.github,
+            jobs,
+            git: &world.git,
+        };
+        let run = Command::Run {
+            ticket: TicketId(1),
+            host: Some("lane-host".to_string()),
+            holder: None,
+        };
+        execute(&run, &env, &mut "".as_bytes())
+    }
+
+    #[test]
+    fn a_second_pass_over_a_ticket_on_one_host_exits_at_once() {
+        let world = World::new("two-passes");
+        world.new_ticket("Work", &[]);
+        let second = std::cell::RefCell::new(None);
+        let jobs = During {
+            jobs: &world.jobs,
+            during: std::cell::RefCell::new(Some(Box::new(|| {
+                *second.borrow_mut() = Some(pass(&world, &world.jobs));
+            }))),
+        };
+
+        let first = pass(&world, &jobs).unwrap();
+
+        let second = second.take().unwrap().unwrap_err();
+        assert_eq!(
+            second.to_string(),
+            "a pass over ticket t-1 is already running on this host"
+        );
+        assert_eq!(first.code, EXIT_DONE);
+        assert_eq!(world.store.runs(TicketId(1)).unwrap().len(), 1);
+        // The lock went with the first pass: a later one runs.
+        assert!(pass(&world, &world.jobs).is_ok());
+    }
+
+    #[test]
+    fn a_closing_pass_waits_while_another_pass_holds_the_ticket() {
+        let world = World::new("close-waits");
+        world.new_ticket("Work", &[]);
+        let close = TicketCommand::Close {
+            ticket: TicketId(1),
+            note: "Abandoned.".to_string(),
+            by: "surveyor".to_string(),
+        };
+        let second = std::cell::RefCell::new(None);
+        let jobs = During {
+            jobs: &world.jobs,
+            during: std::cell::RefCell::new(Some(Box::new(|| {
+                ticket_command(&close, &world.store, &mut "".as_bytes()).unwrap();
+                *second.borrow_mut() = Some(pass(&world, &world.jobs));
+            }))),
+        };
+
+        let first = pass(&world, &jobs).unwrap_err();
+
+        let second = second.take().unwrap().unwrap();
+        assert_eq!(second.code, EXIT_WAIT);
+        assert_eq!(
+            second.text,
+            "wait at after_merge: another pass over the ticket is running on this host"
+        );
+        assert!(first.to_string().contains("no longer holds the claim"), "{first}");
+        assert_eq!(world.store.runs(TicketId(1)).unwrap().len(), 1);
+        assert!(world.git.removed().is_empty());
+        let done = pass(&world, &world.jobs).unwrap();
+        assert_eq!(done.code, EXIT_DONE);
+        assert_eq!(world.git.removed().len(), 1);
     }
 
     #[test]
