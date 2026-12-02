@@ -134,3 +134,8 @@ backup_dir = "backups"
 backup_secs = 3600
 # Optional: how many backups to keep. Default 24.
 backup_keep = 24
+
+# Optional: the console, served over HTTP. Absent, yardd opens no TCP port.
+# The address must be loopback until the console has sign-in.
+# [console]
+# listen = "127.0.0.1:7878"
