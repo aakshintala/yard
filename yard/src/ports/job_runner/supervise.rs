@@ -2,18 +2,27 @@
 //! ended. The live runner starts one per job, detached in its own session, so
 //! the runner dying at any moment loses nothing. `yard supervise` runs it.
 //!
+//! It refuses to start, exiting with [`BROKEN`], unless the job dir already
+//! holds the job's inputs: `kind` and `findings`, and `prompt.md` for any
+//! kind but `check`.
+//!
 //! In the job dir it writes:
 //! - `lock`: `<pid> <start time>`, made atomically before anything else. When
 //!   it exists the supervisor exits at once with [`LOCKED`]: one key never
 //!   runs two jobs.
+//! - `child`: `<process group id> <start time>` of the command, which leads
+//!   its own process group, written before the supervisor waits on it, so a
+//!   runner that finds the supervisor dead can stop what it started.
 //! - `stdout`, `stderr`: the command's output (both in `stdout` with
 //!   `--merge-stderr`).
 //! - `exit`: how the command ended, `0`, `exit <n>`, `signal` or `timeout`,
-//!   written last and with write-then-rename, after the temp dir is gone.
+//!   or `cleanup` when the temp dir could not be removed, written last and
+//!   with write-then-rename, after the temp dir is gone.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -80,6 +89,10 @@ pub fn main(args: &[OsString]) -> i32 {
             return BROKEN;
         }
     };
+    if let Err(message) = inputs(&args.dir) {
+        let _ = writeln!(io::stderr(), "yard supervise: {message}");
+        return BROKEN;
+    }
     match lock(&args.dir) {
         Ok(true) => {}
         Ok(false) => return LOCKED,
@@ -88,15 +101,20 @@ pub fn main(args: &[OsString]) -> i32 {
             return BROKEN;
         }
     }
-    let ended = run(&args).unwrap_or_else(|error| {
+    let log = match args.merge_stderr {
+        true => "stdout",
+        false => "stderr",
+    };
+    let mut ended = run(&args).unwrap_or_else(|error| {
         let _ = append(&args.dir.join("stderr"), &format!("yard: {error}\n"));
         "exit 127".to_string()
     });
     if let Some(tmp) = &args.tmp
-        && let Err(error) = fs::remove_dir_all(tmp)
-        && error.kind() != io::ErrorKind::NotFound
+        && let Err(error) = remove_tree(tmp)
     {
-        let _ = writeln!(io::stderr(), "yard supervise: {}: {error}", tmp.display());
+        let note = format!("\nyard: could not remove {}: {error}\n", tmp.display());
+        let _ = append(&args.dir.join(log), &note);
+        ended = "cleanup".to_string();
     }
     match write_atomic(&args.dir.join("exit"), &ended) {
         Ok(()) => 0,
@@ -104,6 +122,46 @@ pub fn main(args: &[OsString]) -> i32 {
             let _ = writeln!(io::stderr(), "yard supervise: exit: {error}");
             BROKEN
         }
+    }
+}
+
+/// The job's inputs are in `dir`: `kind`, `findings`, and `prompt.md` unless
+/// the kind is `check`.
+fn inputs(dir: &Path) -> Result<(), String> {
+    let kind = fs::read_to_string(dir.join("kind"));
+    let kind = kind.map_err(|error| format!("{}/kind: {error}", dir.display()))?;
+    let mut needed = vec!["findings"];
+    if kind.trim() != "check" {
+        needed.push("prompt.md");
+    }
+    match needed.into_iter().find(|name| !dir.join(name).is_file()) {
+        Some(name) => Err(format!(
+            "{}/{name}: the job's input is missing",
+            dir.display()
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Remove the tree at `root`, first making every dir in it owner-readable,
+/// -writable and -searchable, so a dir the command locked does not stop it.
+/// Symlinks are removed, never followed. A tree already gone is removed.
+pub(super) fn remove_tree(root: &Path) -> io::Result<()> {
+    fn open_up(path: &Path) -> io::Result<()> {
+        let meta = fs::symlink_metadata(path)?;
+        if !meta.is_dir() {
+            return Ok(());
+        }
+        let mode = meta.permissions().mode() | 0o700;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+        for entry in fs::read_dir(path)? {
+            open_up(&entry?.path())?;
+        }
+        Ok(())
+    }
+    match open_up(root).and_then(|()| fs::remove_dir_all(root)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !root.exists() => Ok(()),
+        removed => removed,
     }
 }
 
@@ -143,6 +201,13 @@ fn run(args: &Args) -> io::Result<String> {
         command.current_dir(cwd);
     }
     let mut child = command.spawn()?;
+    // Its pid is its process group id.
+    let pid = child.id();
+    let start = process_start(pid).unwrap_or_default();
+    if let Err(error) = write_atomic(&args.dir.join("child"), &format!("{pid} {start}")) {
+        kill_group(pid, Some(&mut child));
+        return Err(error);
+    }
     let Some(timeout) = args.timeout else {
         return child.wait().map(ended);
     };
