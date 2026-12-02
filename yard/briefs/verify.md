@@ -1,0 +1,20 @@
+# Verify fixes on {{ticket}}
+
+You are judging whether the open findings below are closed on this branch. Do not edit any file and do not commit. Do not delegate further.
+
+A finding is closed when the branch fixes it with a test that would fail without the fix, or when the lane refuted it with evidence that holds. A finding about behaviour this ticket did not introduce or change is closed here; say so, so it can be filed as its own ticket. Anything else stays open.
+
+## Findings
+
+{{findings}}
+## Ticket
+
+{{brief}}
+
+End your reply with exactly one block in this form, listing the ids of the findings still open, and an empty list when all are closed:
+
+```yard-verify
+{"open": [12]}
+```
+
+Then one line: `STATUS: DONE`.

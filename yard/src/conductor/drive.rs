@@ -338,7 +338,18 @@ impl Conductor<'_> {
             }
         };
         let job = job.id;
-        let state = self.jobs.wait(&handle)?;
+        // Wait in slices of half the lease, renewing the claim between them.
+        let state = loop {
+            let (holder, lease) = (&self.config.holder, self.config.lease);
+            match self.jobs.wait_for(&handle, lease / 2)? {
+                Some(state) => break state,
+                None if self.store.renew_claim(spec.ticket, holder, lease)? => {}
+                None => Err(StoreError::ClaimLost {
+                    ticket: spec.ticket,
+                    holder: holder.clone(),
+                })?,
+            }
+        };
         let result = self.jobs.result(&handle)?;
         self.store
             .finish_job(job, state, &result.log, result.tokens)?;

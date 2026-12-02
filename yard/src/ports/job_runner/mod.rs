@@ -1,11 +1,12 @@
-//! Jobs: one fresh piece of work per step. The real runner will shell out to
-//! the `delegate` binary; yard never embeds it.
+//! Jobs: one fresh piece of work per step. The real runner shells out to the
+//! `delegate` binary; yard never embeds it.
 
 pub mod fake;
 pub mod live;
 
 use std::fmt;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -90,6 +91,15 @@ pub trait JobRunner {
 
     /// Block until the job ends.
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError>;
+
+    /// Wait at most about `timeout` for the job to end: `None` while it still
+    /// runs. The conductor waits in these slices and renews its claim between
+    /// them, so a job longer than the lease does not lose the ticket. A runner
+    /// whose jobs end at once can keep this default.
+    fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
+        let _ = timeout;
+        self.wait(job).map(Some)
+    }
 
     /// The result of a job that has ended.
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError>;

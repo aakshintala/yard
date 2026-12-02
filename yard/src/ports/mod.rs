@@ -2,7 +2,7 @@
 //!
 //! Each port is a directory: the trait and its value types in `mod.rs`, a fake
 //! for tests in `fake.rs`, and the real adapter in `live.rs`. The real adapters
-//! for GitHub, git and the job runner are not written yet and return
+//! for GitHub and git are not written yet and return
 //! [`PortError::NotImplemented`].
 
 pub mod clock;
@@ -27,7 +27,6 @@ mod tests {
 
     use super::git::{Git, Worktree, live::LiveGit};
     use super::github::{GitHub, live::LiveGitHub};
-    use super::job_runner::{JobHandle, JobRunner, live::LiveJobRunner};
     use crate::types::{CommitSha, PrNumber, TicketId};
 
     #[test]
@@ -44,7 +43,6 @@ mod tests {
             LiveGitHub
                 .read_pr("example/widgets", PrNumber(1), &commit)
                 .err(),
-            LiveJobRunner.wait(&JobHandle("job-1".to_string())).err(),
         ];
         let messages: Vec<String> = errors
             .into_iter()
@@ -57,7 +55,6 @@ mod tests {
                 "git: push is not implemented yet",
                 "github: fetch_pr is not implemented yet",
                 "github: fetch_pr is not implemented yet",
-                "job_runner: wait is not implemented yet",
             ]
         );
     }

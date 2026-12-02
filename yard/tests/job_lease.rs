@@ -1,0 +1,157 @@
+//! A job that runs longer than the claim's lease: the conductor waits in
+//! slices of half the lease and renews its claim between them.
+
+use std::cell::Cell;
+use std::sync::Arc;
+use std::time::Duration;
+
+use yard::conductor::{Conductor, ConductorError, Config, Outcome};
+use yard::ports::PortError;
+use yard::ports::clock::fake::FakeClock;
+use yard::ports::git::fake::FakeGit;
+use yard::ports::github::fake::FakeGitHub;
+use yard::ports::job_runner::fake::FakeJobRunner;
+use yard::ports::job_runner::{JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState};
+use yard::store::{NewTicket, Store, StoreError, TicketKind};
+use yard::types::{TicketId, Timestamp};
+
+const LEASE: Duration = Duration::from_secs(600);
+
+/// The fake runner, except that a build job is still running for the first
+/// `slices` waits, and each of those waits calls `during`.
+struct Slow<'a> {
+    inner: FakeJobRunner,
+    building: Cell<Option<JobHandle>>,
+    slices: Cell<u32>,
+    during: &'a dyn Fn(Duration),
+}
+
+impl JobRunner for Slow<'_> {
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        let handle = self.inner.start(key, spec)?;
+        if spec.kind == JobKind::Build {
+            self.building.set(Some(handle.clone()));
+        }
+        Ok(handle)
+    }
+
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.inner.find(key)
+    }
+
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        self.inner.wait(job)
+    }
+
+    fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
+        let building = self.building.take();
+        let slow = building.as_ref() == Some(job) && self.slices.get() > 0;
+        self.building.set(building);
+        if slow {
+            self.slices.set(self.slices.get() - 1);
+            (self.during)(timeout);
+            return Ok(None);
+        }
+        self.inner.wait_for(job, timeout)
+    }
+
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        self.inner.result(job)
+    }
+}
+
+struct World {
+    clock: Arc<FakeClock>,
+    store: Store,
+    github: FakeGitHub,
+    git: FakeGit,
+}
+
+impl World {
+    fn new() -> World {
+        let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+        World {
+            store: Store::in_memory(clock.clone()).unwrap(),
+            clock,
+            github: FakeGitHub::new(),
+            git: FakeGit::new(),
+        }
+    }
+
+    fn ticket(&self) -> TicketId {
+        let new = NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Add the widget".to_string(),
+            body: "It should hold three items.".to_string(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+        };
+        self.store.new_ticket(&new).unwrap().id
+    }
+
+    fn run(&self, ticket: TicketId, jobs: &dyn JobRunner) -> Result<Outcome, ConductorError> {
+        let conductor = Conductor {
+            store: &self.store,
+            github: &self.github,
+            jobs,
+            git: &self.git,
+            config: Config {
+                holder: "lane-a".to_string(),
+                host: "test-host".to_string(),
+                lease: LEASE,
+            },
+        };
+        conductor.run(ticket).map(|report| report.outcome)
+    }
+
+    fn names(&self, ticket: TicketId) -> Vec<String> {
+        let events = self.store.events(ticket).unwrap();
+        events.into_iter().map(|event| event.name).collect()
+    }
+}
+
+#[test]
+fn a_build_longer_than_the_lease_keeps_the_claim_and_finishes() {
+    let world = World::new();
+    let ticket = world.ticket();
+    let during = |timeout: Duration| {
+        assert_eq!(timeout, LEASE / 2);
+        world.clock.advance(timeout);
+    };
+    let jobs = Slow {
+        inner: FakeJobRunner::new(),
+        building: Cell::new(None),
+        slices: Cell::new(5),
+        during: &during,
+    };
+
+    // Five half-lease slices: the build outlasts the lease two and a half times.
+    assert_eq!(world.run(ticket, &jobs).unwrap(), Outcome::Done);
+    assert_eq!(jobs.slices.get(), 0);
+    assert!(world.names(ticket).contains(&"build.done".to_string()));
+}
+
+#[test]
+fn a_wait_whose_claim_lapsed_and_was_taken_ends_the_pass_with_claim_lost() {
+    let world = World::new();
+    let ticket = world.ticket();
+    let during = |_| {
+        world.clock.advance(LEASE);
+        world.store.claim(ticket, "lane-b", LEASE).unwrap();
+    };
+    let jobs = Slow {
+        inner: FakeJobRunner::new(),
+        building: Cell::new(None),
+        slices: Cell::new(1),
+        during: &during,
+    };
+
+    let lost = world.run(ticket, &jobs);
+    assert!(matches!(
+        lost,
+        Err(ConductorError::Store(StoreError::ClaimLost { holder, .. })) if holder == "lane-a"
+    ));
+    assert_eq!(world.names(ticket), ["claim.done"]);
+}
