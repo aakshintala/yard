@@ -16,7 +16,8 @@
       "replies": 2,
       "last": "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code.",
       "closed_at": null,
-      "closed_by": null
+      "closed_by": null,
+      "closed_post": null
     },
     {
       "id": 2,
@@ -34,7 +35,8 @@
       "replies": 0,
       "last": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
       "closed_at": null,
-      "closed_by": null
+      "closed_by": null,
+      "closed_post": null
     },
     {
       "id": 95,
@@ -52,7 +54,8 @@
       "replies": 1,
       "last": "A. Pause on battery",
       "closed_at": 1796195000000,
-      "closed_by": "owner"
+      "closed_by": "owner",
+      "closed_post": 199
     },
     {
       "id": 101,
@@ -70,7 +73,8 @@
       "replies": 2,
       "last": "Fine, plan first.",
       "closed_at": 1796212500000,
-      "closed_by": "owner"
+      "closed_by": "owner",
+      "closed_post": 204
     },
     {
       "id": 100,
@@ -88,7 +92,8 @@
       "replies": 1,
       "last": "Yes. t-55 takes the next free lane; t-56 still waits on t-38. Say if you want t-56 first instead.",
       "closed_at": null,
-      "closed_by": null
+      "closed_by": null,
+      "closed_post": null
     },
     {
       "id": 102,
@@ -106,7 +111,8 @@
       "replies": 0,
       "last": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
       "closed_at": null,
-      "closed_by": null
+      "closed_by": null,
+      "closed_post": null
     },
     {
       "id": 103,
@@ -124,7 +130,8 @@
       "replies": 0,
       "last": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
       "closed_at": null,
-      "closed_by": null
+      "closed_by": null,
+      "closed_post": null
     }
   ],
   "next_before": null

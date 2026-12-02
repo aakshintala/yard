@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks the console without a browser or a dependency:
-#   - app.js parses (when node is installed);
+#   - app.js parses, and app.test.js runs it against a stub page (when node is installed);
 #   - every fixture parses and has every field docs/design/console-api.md names;
 #   - every ticket, role and topic in a list has its detail fixture;
 #   - a null appears only where the contract says "or null";
@@ -11,6 +11,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 
 if command -v node >/dev/null 2>&1; then
   node --check "$here/app.js"
+  node "$here/app.test.js"
 else
   echo "check.sh: node not found, skipping the app.js syntax check"
 fi
@@ -65,6 +66,15 @@ def check_all(root, doc):
     for t in ids("topics", "id"):
         if not os.path.exists(os.path.join(root, "fixtures", "topics", f"{t}.json")):
             errors.append(f"topics.json lists {t} but fixtures/topics/{t}.json is missing")
+    for t in json.load(open(os.path.join(root, "fixtures", "topics.json")))["topics"]:
+        # The fixture cursor is the id of the post that closed the topic (the last answer or closed post).
+        f = os.path.join(root, "fixtures", "topics", f"{t['id']}.json")
+        if not os.path.exists(f):
+            continue
+        ends = [p["id"] for p in json.load(open(f))["posts"] if p["kind"] in ("answer", "closed")]
+        want = max(ends) if t["state"] == "closed" and ends else None
+        if t.get("closed_post") != want:
+            errors.append(f"topics.json: topic {t['id']} closed_post is {t.get('closed_post')}, its closing post is {want}")
     needs = json.load(open(os.path.join(root, "fixtures", "needs-you.json")))
     listed = set(ids("topics", "id"))
     for t in [x["id"] for x in needs["topics"]] + [a["topic"] for a in needs["alerts"] if a["topic"] is not None]:
@@ -126,6 +136,7 @@ def selftest(root, doc):
         ("option for/against null", "topics/1.json", lambda d: d["question"]["options"][0].update({"for": None}), "for"),
         ("posts[].text missing", "topics/1.json", lambda d: d["posts"][0].pop("text"), "posts[].text"),
         ("topic detail missing", "topics.json", lambda d: d["topics"].append(dict(d["topics"][0], id=9999)), "topics/9999.json"),
+        ("closed_post wrong", "topics.json", lambda d: d["topics"][2].update(closed_post=1), "closed_post"),
         ("non-nullable object null", "system.json", lambda d: d.update(launching=None), "launching"),
         ("non-nullable leaf null", "needs-you.json", lambda d: d["topics"][0].update(title=None), "title"),
         ("home dir without slash", "topics/1.json", lambda d: d["question"]["context"].append("/Users/alice"), "home directory"),

@@ -20,10 +20,10 @@ function fixtureTopics(name, text) {
   const st = q.get("state") || "open", role = q.get("role"), ticket = q.get("ticket"), before = q.get("before");
   let ts = JSON.parse(text).topics.filter(t => t.state === st && (!role || t.from === role || t.to === role) && (!ticket || t.ticket === ticket));
   if (st === "open") return JSON.stringify({ topics: ts.sort((a, b) => a.last_at - b.last_at), next_before: null });
-  ts = ts.sort((a, b) => b.closed_at - a.closed_at).filter(t => !before || t.closed_at < Number(before));
+  // yardd pages by the closing post's id. Real summaries do not carry it; fixtures/topics.json adds it as closed_post.
+  ts = ts.sort((a, b) => b.closed_post - a.closed_post).filter(t => !before || t.closed_post < Number(before));
   const page = ts.slice(0, PAGE);
-  // yardd's cursor is the closing post's id; the summaries do not carry it, so fixtures page by closed_at.
-  return JSON.stringify({ topics: page, next_before: ts.length > PAGE ? page[PAGE - 1].closed_at : null });
+  return JSON.stringify({ topics: page, next_before: ts.length > PAGE ? page[PAGE - 1].closed_post : null });
 }
 async function load(name) {
   try {
@@ -179,7 +179,7 @@ function render() {
   renderTabs();
   const title = TABS.find(t => t[0] === state.tab)[1];
   $("#screen-title").textContent = title;
-  document.title = `${title} · Yard console`;
+  document.title = openCount() ? `(${openCount()}) Yard` : "Yard";
   $("#screen-sub").textContent = subtitle();
   const name = TAB_SOURCE[state.tab];
   $("#main").innerHTML = data[name] ? SCREENS[state.tab](data[name]) : failed(name);
@@ -279,8 +279,24 @@ function closeDetail() {
   render();
   if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
 }
-/* Archive pages after the first, fetched by "Show older"; polling refreshes only the first. */
+/* Closed pages after the first, in the archive and on a ticket page, fetched by "Show older"; polling refreshes only the first. */
 const older = [];
+const olderButton = first => { const next = older.next === undefined ? first : older.next; return next != null ? `<button type="button" class="btn" data-older="${esc(next)}">Show older</button>` : ""; };
+/* The closed-topics query behind the open archive or ticket page. */
+const closedQuery = () => state.detail.kind === "t" ? `topics?state=closed&ticket=${encodeURIComponent(state.detail.id)}` : "topics?state=closed";
+/* The next page of closed topics: true when it was added, else toasts why not. */
+async function loadOlder(before) {
+  const d = state.detail, name = `${closedQuery()}&before=${encodeURIComponent(before)}`;
+  try {
+    const r = await fetch(source(name), { cache: "no-store", headers: { Accept: "application/json" } });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const text = await r.text();
+    const j = JSON.parse(FIXTURES ? fixtureTopics(name, text) : text);
+    if (state.detail !== d) return false;   // the owner moved on while it loaded
+    older.push(...j.topics); older.next = j.next_before;
+    return true;
+  } catch (e) { toast(`Could not load older topics: ${e.message}`); return false; }
+}
 function detailLabel() {
   const d = state.detail, t = data[`topics/${d.id}`];
   if (d.kind === "topic") return t ? `${t.kind === "note" ? "Note to" : "Question from"} ${t.kind === "note" ? t.to : t.from}` : "Topic";
@@ -294,6 +310,7 @@ function renderDetail(full) {
   if (!d) return;
   const [name, ...more] = detailSources();
   const v = data[name];
+  let flipped = false;   // the topic's state changed under the open view: redraw even over a focused reply box
   if (!full && d.kind === "topic" && v) {
     const shown = $("#detail .topic");
     if (shown && shown.dataset.state === v.state && $("#reply-text")) {
@@ -301,9 +318,10 @@ function renderDetail(full) {
       $("#detail .tstate").innerHTML = owesTag(v);
       return;
     }
+    flipped = !!shown && shown.dataset.state !== v.state;
   }
   const typing = [...document.querySelectorAll("#detail textarea")].some(t => t === document.activeElement);
-  if (!full && typing) return;
+  if (!full && typing && !flipped) return;
   const label = detailLabel();
   const body = !v ? failed(name) : d.kind === "t" ? ticketView(v, more.map(n => data[n])) : d.kind === "r" ? roleView(v, data[more[0]])
     : d.kind === "topic" ? topicView(v) : archiveView(v);
@@ -355,10 +373,7 @@ function topicView(t) {
   return h;
 }
 function archiveView(v) {
-  const ts = v.topics.concat(older);
-  const next = older.next === undefined ? v.next_before : older.next;
-  return `${topicList(ts, "No closed topics yet.")}
-    ${next != null ? `<button type="button" class="btn" data-older="${esc(next)}">Show older</button>` : ""}`;
+  return `${topicList(v.topics.concat(older), "No closed topics yet.")}${olderButton(v.next_before)}`;
 }
 
 function ticketView(t, [openTs, closedTs]) {
@@ -379,7 +394,7 @@ function ticketView(t, [openTs, closedTs]) {
   h += `<div class="card"><h3>Decisions</h3>${t.decisions.length
     ? t.decisions.map(d => `<p><span class="id">${esc(d.id)}</span> ${esc(d.text)}<br><span class="meta">${who(d)}</span></p>`).join("")
     : `<p class="meta">None recorded.</p>`}</div>`;
-  h += `<h2 class="sec">Topics, open first</h2>${openTs && closedTs ? topicList(openTs.topics.concat(closedTs.topics), "None.") : failed(detailSources()[1])}`;
+  h += `<h2 class="sec">Topics, open first</h2>${openTs && closedTs ? topicList(openTs.topics.concat(closedTs.topics, older), "None.") + olderButton(closedTs.next_before) : failed(detailSources()[1])}`;
   if (t.group === "flight" || t.group === "parked") h += `<button type="button" class="btn danger" data-action="stop-lane" data-lane="${esc(t.id)}">Stop this lane</button>`;
   return h;
 }
@@ -440,11 +455,11 @@ document.addEventListener("click", async e => {
   if (d.open) { openDetail(d.open, d.id); return; }
   if (d.action) { sheetForAction(d.action, d.lane); return; }
   if (d.older) {
-    const r = await fetch(source(`topics?state=closed&before=${encodeURIComponent(d.older)}`)).then(x => x.text()).catch(() => null);
-    if (r == null) { toast("Could not load older topics"); return; }
-    const j = JSON.parse(FIXTURES ? fixtureTopics(`topics?state=closed&before=${d.older}`, r) : r);
-    older.push(...j.topics); older.next = j.next_before;
-    renderDetail(false);
+    if (b.disabled) return;
+    b.disabled = true;
+    const ok = await loadOlder(d.older);
+    b.disabled = false;
+    if (ok) renderDetail(false);
     return;
   }
   if (d.answer !== undefined) {
@@ -466,7 +481,11 @@ document.addEventListener("click", async e => {
     if (b.disabled) return;
     b.disabled = true;
     const sent = await send(`topics/${d.reply}/reply`, { text }, "Reply sent").finally(() => { b.disabled = false; });
-    if (sent) { draft.set(d.reply, ""); ta.value = ""; }
+    if (sent) {
+      // Clear only what was sent: a box edited while the request was out keeps its newer text and draft.
+      const box = $("#reply-text"), now = box && box.dataset.draft === d.reply ? box.value : draft.get(d.reply);
+      if (now.trim() === text) { draft.set(d.reply, ""); if (box && box.dataset.draft === d.reply) box.value = ""; }
+    }
     return;
   }
   if (d.close) {
