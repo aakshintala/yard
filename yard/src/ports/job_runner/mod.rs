@@ -62,7 +62,8 @@ pub enum JobState {
 pub struct JobResult {
     /// Where the job's log or report is.
     pub log: String,
-    pub tokens: u64,
+    /// Input plus output tokens; `None` when the runner could not tell.
+    pub tokens: Option<u64>,
     pub output: JobOutput,
 }
 

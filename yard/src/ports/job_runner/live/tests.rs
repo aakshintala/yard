@@ -1,11 +1,18 @@
 //! The live runner against a fake `delegate`: a shell script each test
-//! writes. `run` prints `job-<n>` and keeps its arguments; `watch` prints the
-//! test's `record.json`, or exits 1 while a `<id>.running` file exists.
+//! writes and puts on the `PATH` the runner is given, so the bare name
+//! `delegate` is looked up as it is in use. `run` prints `job-<n>` and keeps
+//! its arguments. `watch` prints the test's `record.json`, or exits 1 while a
+//! `<id>.running` file exists. Per job, a `<id>.exit1` file makes `watch` exit
+//! 1 every time, `<id>.flaky` makes it exit 1 once, and `<id>.exit2` makes it
+//! fail with exit 2. `status` prints `<id>: RUNNING` while it runs, otherwise
+//! `<id>: ` and the contents of `state`.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 use super::*;
 use crate::store::{Finding, FindingState};
@@ -25,7 +32,14 @@ run)
 watch)
     echo "$@" > "$dir/watch.args"
     if [ -f "$dir/$2.running" ]; then echo '{"status":"RUNNING"}'; exit 1; fi
+    if [ -f "$dir/$2.exit2" ]; then echo "delegate: unknown job" >&2; exit 2; fi
+    if [ -f "$dir/$2.exit1" ]; then cat "$dir/record.json"; exit 1; fi
+    if [ -f "$dir/$2.flaky" ]; then rm "$dir/$2.flaky"; cat "$dir/record.json"; exit 1; fi
     cat "$dir/record.json"
+    ;;
+status)
+    if [ -f "$dir/$2.running" ]; then echo "$2: RUNNING"; exit 0; fi
+    echo "$2: $(cat "$dir/state")"
     ;;
 *) exit 2 ;;
 esac
@@ -60,8 +74,15 @@ impl Setup {
             (JobKind::Review, model("example/reviewer", Some("medium"))),
             (JobKind::Verify, model("example/reviewer", Some("medium"))),
         ]);
+        // The fake first, then the real `PATH` for the check's own commands.
+        let real = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(
+            std::iter::once(self.root.join("bin")).chain(std::env::split_paths(&real)),
+        );
         LiveConfig {
-            delegate: self.root.join("bin/delegate"),
+            delegate: PathBuf::from("delegate"),
+            path: Some(path.unwrap()),
+            check_env: Vec::new(),
             state: self.root.join("state"),
             briefs: Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
             models,
@@ -90,6 +111,7 @@ impl Setup {
             },
         });
         fs::write(self.bin("record.json"), record.to_string()).unwrap();
+        fs::write(self.bin("state"), status).unwrap();
     }
 
     fn runs(&self) -> usize {
@@ -143,7 +165,7 @@ fn a_review_job_runs_through_delegate_and_its_findings_block_is_parsed() {
     let result = runner.result(&job).unwrap();
     let findings = vec!["a.rs:1: wrong".to_string()];
     assert_eq!(result.output, JobOutput::Review { findings });
-    assert_eq!(result.tokens, 1200);
+    assert_eq!(result.tokens, Some(1200));
     assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
 
     // The model and effort come from config; the prompt is the review brief
@@ -404,7 +426,7 @@ fn the_record_fields_read_are_these_and_the_documented_record_has_them() {
         runner.wait_for(&job, MINUTE).unwrap(),
         Some(JobState::Succeeded)
     );
-    assert_eq!(runner.result(&job).unwrap().tokens, 7);
+    assert_eq!(runner.result(&job).unwrap().tokens, Some(7));
 }
 
 #[test]
@@ -420,6 +442,250 @@ fn each_model_job_kind_has_a_brief_and_the_examples_in_them_parse() {
         let brief = fs::read_to_string(briefs.join(format!("{kind}.md"))).unwrap();
         assert!(brief.contains("{{brief}}"), "{kind}");
         assert!(brief.contains("Do not delegate further."), "{kind}");
-        assert!(parse_output(kind, &brief).is_some(), "{kind}");
+        let sent = [FindingId(12)];
+        assert!(parse_output(kind, &brief, &sent).is_some(), "{kind}");
+    }
+}
+
+/// A verify job may only report the findings it was sent. An id it was not
+/// sent fails the job, and the raw text stays in its log.
+#[test]
+fn a_verify_naming_a_finding_it_was_not_sent_fails_and_keeps_the_text() {
+    for (text, expected) in [
+        ("```yard-verify\n{\"open\": [999]}\n```", JobState::Failed),
+        (
+            "```yard-verify\n{\"open\": [7, 999]}\n```",
+            JobState::Failed,
+        ),
+        ("```yard-verify\n{\"open\": []}\n```", JobState::Succeeded),
+    ] {
+        let setup = Setup::new("verify-unknown");
+        setup.record("DONE", text);
+        let key = "t-3-verify-1-1";
+        let job = setup
+            .runner()
+            .start(key, &setup.spec(JobKind::Verify))
+            .unwrap();
+        // The runner died after `delegate run` printed the id and before the
+        // findings were copied under it: a new runner finds the job and copies.
+        fs::remove_file(setup.root.join("state/job-1.findings")).unwrap();
+        let runner = setup.runner();
+        assert_eq!(runner.find(key).unwrap(), Some(job.clone()));
+
+        assert_eq!(runner.wait_for(&job, MINUTE).unwrap(), Some(expected));
+        let result = runner.result(&job).unwrap();
+        assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
+        if expected == JobState::Failed {
+            assert_eq!(result.output, JobOutput::None);
+        }
+    }
+}
+
+/// The check gets an explicit environment: the built-in names, the names in
+/// config, and its own `TMPDIR`. A variable of this process that is on
+/// neither list, such as the ones cargo sets for tests, is not passed.
+#[test]
+fn the_check_does_not_inherit_the_runners_environment() {
+    let setup = Setup::new("check-env");
+    let mut config = setup.config();
+    config.check = "env".to_string();
+    config.check_env = vec!["CARGO_PKG_NAME".to_string()];
+    let runner = LiveJobRunner::new(config);
+    let job = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    let names: Vec<&str> = log
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|l| l.0)
+        .collect();
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+    assert!(!names.contains(&"CARGO_MANIFEST_DIR"), "{names:?}");
+    assert!(names.contains(&"CARGO_PKG_NAME"), "{names:?}");
+    assert!(names.contains(&"TMPDIR"), "{names:?}");
+    assert!(names.contains(&"PATH"), "{names:?}");
+    let listed = ["PATH", "HOME", "USER", "LANG", "CARGO_HOME", "RUSTUP_HOME"];
+    let shell = ["PWD", "OLDPWD", "SHLVL", "_", "CARGO_PKG_NAME", "TMPDIR"];
+    for name in names {
+        assert!(listed.contains(&name) || shell.contains(&name), "{name}");
+    }
+}
+
+/// `delegate watch` exits 1 on a timeout, and that alone does not mean the
+/// job runs: its state decides.
+#[test]
+fn a_watch_that_exits_1_is_read_through_the_jobs_state() {
+    let setup = Setup::new("watch-exit");
+    let runner = setup.runner();
+    setup.record("ERROR", "The supervisor died.");
+    let job = runner
+        .start("t-3-build-1-1", &setup.spec(JobKind::Build))
+        .unwrap();
+
+    // Exit 1 and the job still runs.
+    fs::write(setup.bin("job-1.running"), "").unwrap();
+    assert_eq!(runner.wait_for(&job, MINUTE).unwrap(), None);
+    fs::remove_file(setup.bin("job-1.running")).unwrap();
+
+    // Exit 1 and the job has ended in between: watched again, which returns
+    // the record, and the job failed.
+    fs::write(setup.bin("job-1.flaky"), "").unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+
+    // Exit 1 every time though the job ended: an error, not a wait forever.
+    fs::write(setup.bin("job-1.exit1"), "").unwrap();
+    let error = runner.wait(&job).unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "job_runner: delegate watch job-1: exit Some(1) though the job is ERROR"
+    );
+    fs::remove_file(setup.bin("job-1.exit1")).unwrap();
+
+    // Any other exit code is an error carrying delegate's message.
+    fs::write(setup.bin("job-1.exit2"), "").unwrap();
+    let error = runner.wait_for(&job, MINUTE).unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "job_runner: delegate watch job-1: delegate: unknown job"
+    );
+}
+
+/// A check whose runner died is not started twice. Its recorded process still
+/// running is the job; the process gone with no exit file is a failed job.
+#[test]
+fn a_check_left_running_by_a_dead_runner_is_found_not_started_again() {
+    let setup = Setup::new("check-recover");
+    let mut config = setup.config();
+    let started = setup.root.join("started");
+    config.check = format!("echo x >> {}; sleep 30", started.display());
+    let key = "t-3-check-1-1";
+    let job = LiveJobRunner::new(config.clone())
+        .start(key, &setup.spec(JobKind::Check))
+        .unwrap();
+    // The first runner is gone, its child still runs; a new one knows the key.
+    let runner = LiveJobRunner::new(config);
+    let pid_file = fs::read_to_string(setup.root.join(format!("state/{key}.check.pid"))).unwrap();
+    let pid = pid_file.split(' ').next().unwrap().to_string();
+    let kill = || {
+        Command::new("kill")
+            .args(["-KILL", "--", &format!("-{pid}")])
+            .status()
+            .unwrap();
+    };
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert_eq!(runner.find(key).unwrap(), Some(job.clone()));
+        assert_eq!(runner.start(key, &setup.spec(JobKind::Check)).unwrap(), job);
+        assert_eq!(
+            runner.wait_for(&job, Duration::from_millis(100)).unwrap(),
+            None
+        );
+        // One check ran, and its temp dir is still in use.
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(fs::read_to_string(&started).unwrap(), "x\n");
+        assert!(setup.root.join("tmp").join(key).exists());
+    }));
+    kill();
+    outcome.unwrap();
+
+    // The process is gone and left no exit file.
+    let runner = setup.runner();
+    assert!(!setup.root.join(format!("state/{key}.check.exit")).exists());
+    assert_eq!(runner.find(key).unwrap(), Some(job.clone()));
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let exit = fs::read_to_string(setup.root.join(format!("state/{key}.check.exit"))).unwrap();
+    assert_eq!(exit, "lost");
+    assert!(!setup.root.join("tmp").join(key).exists());
+    assert_eq!(fs::read_to_string(&started).unwrap(), "x\n");
+}
+
+#[test]
+fn an_unknown_token_count_is_none_and_a_malformed_one_fails_the_job() {
+    let cases = [
+        // No usage at all, or only half of it: unknown, the job still counts.
+        (
+            r#"{"status":"DONE","result":{"text":"ok"}}"#,
+            JobState::Succeeded,
+            None,
+        ),
+        (
+            r#"{"status":"DONE","result":{"text":"ok","usage":{"inputTokens":5}}}"#,
+            JobState::Succeeded,
+            None,
+        ),
+        (
+            r#"{"status":"DONE","result":{"text":"ok","usage":{"inputTokens":5,"outputTokens":null}}}"#,
+            JobState::Succeeded,
+            None,
+        ),
+        // Present and not a whole number: the job failed.
+        (
+            r#"{"status":"DONE","result":{"text":"ok","usage":{"inputTokens":"5","outputTokens":2}}}"#,
+            JobState::Failed,
+            None,
+        ),
+        (
+            r#"{"status":"DONE","result":{"text":"ok","usage":{"inputTokens":-5,"outputTokens":2}}}"#,
+            JobState::Failed,
+            None,
+        ),
+        (
+            r#"{"status":"DONE","result":{"text":"ok","usage":{"inputTokens":1.5,"outputTokens":2}}}"#,
+            JobState::Failed,
+            None,
+        ),
+    ];
+    for (record, state, tokens) in cases {
+        let setup = Setup::new("tokens");
+        fs::write(setup.bin("record.json"), record).unwrap();
+        fs::write(setup.bin("state"), "DONE").unwrap();
+        let runner = setup.runner();
+        let job = runner
+            .start("t-3-build-1-1", &setup.spec(JobKind::Build))
+            .unwrap();
+        assert_eq!(
+            runner.wait_for(&job, MINUTE).unwrap(),
+            Some(state),
+            "{record}"
+        );
+        let result = runner.result(&job).unwrap();
+        assert_eq!(result.tokens, tokens, "{record}");
+        assert_eq!(fs::read_to_string(&result.log).unwrap(), "ok");
+    }
+}
+
+/// Contract test: `delegate`'s documented `watch` exit codes and `status`
+/// line, as the adapter reads them.
+#[test]
+fn the_documented_watch_exit_codes_and_status_line_are_the_ones_read() {
+    let usage = "delegate watch <jobId>... [--timeout S]  (exit 1: timed out; jobs still RUNNING; exit 2: refusing to watch a job this process runs inside)";
+    assert!(usage.contains(&format!(
+        "exit {WATCH_TIMED_OUT}: timed out; jobs still RUNNING"
+    )));
+    assert_eq!(RUNNING, "RUNNING");
+
+    // `status` prints `<id>: <STATE>` and may add detail after it, or a note
+    // line before it.
+    let setup = Setup::new("status-line");
+    let runner = setup.runner();
+    for (line, state) in [
+        ("job-1: RUNNING", "RUNNING"),
+        ("job-1: DONE (caller=yard; 2 files changed)", "DONE"),
+        (
+            "uncommitted complete tree: commit and run the gate; do not resume\njob-1: ERROR (boom)",
+            "ERROR",
+        ),
+    ] {
+        let script = format!("#!/bin/sh\ncat <<'EOF'\n{line}\nEOF\n");
+        fs::write(setup.bin("delegate"), script).unwrap();
+        assert_eq!(runner.job_state("job-1").unwrap(), state);
     }
 }
