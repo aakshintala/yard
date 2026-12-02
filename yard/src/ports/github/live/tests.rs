@@ -40,7 +40,7 @@ fn key() -> &'static (String, Vec<u8>) {
 }
 
 /// The key written to a file of the test's own, as config names it.
-fn key_file(test: &str) -> PathBuf {
+pub(crate) fn key_file(test: &str) -> PathBuf {
     let path =
         std::env::temp_dir().join(format!("yard-github-key-{}-{test}.pem", std::process::id()));
     std::fs::write(&path, &key().0).unwrap();

@@ -19,22 +19,27 @@ pub struct Config {
     /// every step, so it must outlast the longest job.
     #[serde(default = "default_lease_secs")]
     pub lease_secs: u64,
+    /// Root of the clones, one per repo at `<clones>/owner/name`, each with
+    /// an `origin` remote.
+    pub clones: PathBuf,
+    /// Root of the lane worktrees, made at `<worktrees>/owner/name/t-<n>`.
+    pub worktrees: PathBuf,
     /// The repos yard serves, by `owner/name`.
     pub repos: BTreeMap<String, Repo>,
     /// The hosts lanes run on, by name.
     pub hosts: BTreeMap<String, Host>,
-    pub apps: Apps,
+    pub github: GitHub,
+    pub jobs: Jobs,
     pub models: Models,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Repo {
-    pub default_branch: String,
+    /// The branch lanes merge in and PRs are opened against.
+    pub base_branch: String,
     /// The bare local check, run as a shell command in the worktree.
     pub check: String,
-    /// Where the lane worktrees for this repo are made.
-    pub worktree_root: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -46,11 +51,13 @@ pub struct Host {
     pub builds: u32,
 }
 
-/// The two GitHub Apps: agents act through one, the review status is posted
-/// through the other.
+/// The GitHub API and the two Apps: agents act through one, the review
+/// status is posted through the other.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Apps {
+pub struct GitHub {
+    /// The API root: `https://api.github.com` for github.com.
+    pub api: String,
     pub agents: App,
     pub reviewer: App,
 }
@@ -58,9 +65,29 @@ pub struct Apps {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct App {
-    pub id: u64,
+    pub app_id: u64,
     /// The App's private key file. Read at use, never copied.
-    pub key: PathBuf,
+    pub key_path: PathBuf,
+}
+
+/// How jobs run: `delegate` for model jobs, the repo's check for the check.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Jobs {
+    /// The `delegate` binary. A bare name is looked up on `PATH`.
+    pub delegate: PathBuf,
+    /// Where the runner keeps one dir per job.
+    pub state: PathBuf,
+    /// The brief templates, one `<kind>.md` per model job kind.
+    pub briefs: PathBuf,
+    /// The root of the per-lane temp dirs the check runs with.
+    pub check_tmp: PathBuf,
+    /// How long a check may run before it is killed and fails.
+    pub check_timeout_secs: u64,
+    /// Environment names the check inherits besides `PATH`, `HOME`, `USER`,
+    /// `LANG`, `CARGO_HOME` and `RUSTUP_HOME`.
+    #[serde(default)]
+    pub check_env: Vec<String>,
 }
 
 /// The model each kind of model job runs on. The check is not a model job.
@@ -117,52 +144,45 @@ impl Config {
     pub fn parse(text: &str, base: &Path) -> Result<Config, toml::de::Error> {
         let mut config: Config = toml::from_str(text)?;
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
-        resolve(&mut config.database);
-        for repo in config.repos.values_mut() {
-            resolve(&mut repo.worktree_root);
+        let jobs = &mut config.jobs;
+        for path in [
+            &mut config.database,
+            &mut config.clones,
+            &mut config.worktrees,
+            &mut config.github.agents.key_path,
+            &mut config.github.reviewer.key_path,
+            &mut jobs.state,
+            &mut jobs.briefs,
+            &mut jobs.check_tmp,
+        ] {
+            resolve(path);
         }
-        resolve(&mut config.apps.agents.key);
-        resolve(&mut config.apps.reviewer.key);
+        // A bare `delegate` is looked up on `PATH`, not beside the file.
+        if jobs.delegate.components().count() > 1 {
+            resolve(&mut jobs.delegate);
+        }
         Ok(config)
     }
 
     pub fn lease(&self) -> Duration {
         Duration::from_secs(self.lease_secs)
     }
+
+    pub fn check_timeout(&self) -> Duration {
+        Duration::from_secs(self.jobs.check_timeout_secs)
+    }
 }
 
 #[cfg(test)]
 pub(crate) mod testing {
-    /// A complete config whose database is `database`.
+    /// The example config, `yard.example.toml`, with `database` as its
+    /// database.
     pub(crate) fn text(database: &str) -> String {
-        format!(
-            r#"
-database = "{database}"
-
-[repos."example/widgets"]
-default_branch = "main"
-check = "cargo test"
-worktree_root = "worktrees"
-
-[hosts.lane-host]
-lanes = 2
-builds = 1
-
-[apps.agents]
-id = 1
-key = "keys/agents.pem"
-
-[apps.reviewer]
-id = 2
-key = "keys/reviewer.pem"
-
-[models]
-diagnose = {{ model = "model-a", effort = "high" }}
-build = {{ model = "model-a" }}
-review = {{ model = "model-b" }}
-fix = {{ model = "model-a" }}
-verify = {{ model = "model-b" }}
-"#
+        let example = include_str!("../yard.example.toml");
+        example.replacen(
+            "database = \"yard.db\"",
+            &format!("database = \"{database}\""),
+            1,
         )
     }
 }
@@ -177,9 +197,10 @@ mod tests {
         assert_eq!(config.database, PathBuf::from("etc/yard.db"));
         assert_eq!(config.lease(), Duration::from_secs(7_200));
         let repo = &config.repos["example/widgets"];
-        assert_eq!(repo.default_branch, "main");
+        assert_eq!(repo.base_branch, "main");
         assert_eq!(repo.check, "cargo test");
-        assert_eq!(repo.worktree_root, PathBuf::from("etc/worktrees"));
+        assert_eq!(config.clones, PathBuf::from("etc/clones"));
+        assert_eq!(config.worktrees, PathBuf::from("etc/worktrees"));
         assert_eq!(
             config.hosts["lane-host"],
             Host {
@@ -187,13 +208,27 @@ mod tests {
                 builds: 1
             }
         );
-        assert_eq!(config.apps.reviewer.id, 2);
-        assert_eq!(config.apps.agents.key, PathBuf::from("etc/keys/agents.pem"));
+        assert_eq!(config.github.api, "https://api.github.com");
+        assert_eq!(config.github.reviewer.app_id, 2);
+        assert_eq!(
+            config.github.agents.key_path,
+            PathBuf::from("etc/keys/agents.pem")
+        );
+        let jobs = &config.jobs;
+        assert_eq!(jobs.delegate, PathBuf::from("delegate"));
+        assert_eq!(jobs.state, PathBuf::from("etc/jobs"));
+        assert_eq!(jobs.briefs, PathBuf::from("etc/briefs"));
+        assert_eq!(jobs.check_tmp, PathBuf::from("etc/tmp"));
+        assert_eq!(config.check_timeout(), Duration::from_secs(1_800));
+        assert!(jobs.check_env.is_empty());
         assert_eq!(config.models.diagnose.effort.as_deref(), Some("high"));
         assert_eq!(config.models.review.model, "model-b");
 
         let absolute = Config::parse(&testing::text("/var/yard.db"), Path::new("etc")).unwrap();
         assert_eq!(absolute.database, PathBuf::from("/var/yard.db"));
+        let text = testing::text("yard.db").replacen("\"delegate\"", "\"bin/delegate\"", 1);
+        let beside = Config::parse(&text, Path::new("etc")).unwrap();
+        assert_eq!(beside.jobs.delegate, PathBuf::from("etc/bin/delegate"));
     }
 
     #[test]
@@ -202,7 +237,8 @@ mod tests {
         for (find, replace) in [
             ("database =", "databse = \"x\"\ndatabase ="),
             ("lanes = 2", "lanes = 2\nlane = 3"),
-            ("id = 1", "id = 1\nsecret = \"x\""),
+            ("app_id = 1", "app_id = 1\nsecret = \"x\""),
+            ("check_tmp =", "check_temp = \"x\"\ncheck_tmp ="),
             ("[models]", "[models]\ncheck = { model = \"m\" }"),
             ("effort = \"high\"", "effrot = \"high\""),
         ] {

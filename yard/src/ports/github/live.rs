@@ -7,9 +7,9 @@
 
 mod auth;
 #[cfg(test)]
-mod stub;
+pub(crate) mod stub;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;

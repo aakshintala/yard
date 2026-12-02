@@ -1,8 +1,9 @@
 //! The `yard` command surface. Every command builds one JSON value and a
 //! plain-text rendering of it; `--json` prints the value.
 
+use std::collections::HashMap;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,10 +16,10 @@ use crate::config::{Config, ConfigError};
 use crate::ports::clock::SystemClock;
 use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
-use crate::ports::github::live::LiveGitHub;
+use crate::ports::github::live::{self as live_github, AppConfig, LiveGitHub};
 use crate::ports::github::{GitHub, PrWait};
-use crate::ports::job_runner::JobRunner;
-use crate::ports::job_runner::live::LiveJobRunner;
+use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
+use crate::ports::job_runner::{JobKind, JobRunner};
 use crate::store::{EventRow, NewTicket, Store, StoreError, Ticket, TicketKind};
 use crate::types::{BadTicketId, IssueNumber, TicketId};
 
@@ -102,13 +103,17 @@ pub enum TicketCommand {
     List,
     /// Print the ready list: open tickets with no open blocker and no live claim.
     Ready,
-    /// Close a ticket with its resolution note. Works with or without a PR.
+    /// Ask for a ticket to close with no merge, and drop any claim on it.
+    /// The next `yard run` posts the note on the issue and closes it.
     Close {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
-        /// Why it closed: what was done, or won't-do, duplicate, split.
-        #[arg(long)]
+        /// Why it closes: won't-do, duplicate, split, abandoned.
+        #[arg(long, value_parser = parse_note)]
         note: String,
+        /// The role deciding the close.
+        #[arg(long)]
+        by: String,
     },
     /// Make a ticket wait on another. Refuses a cycle.
     Block {
@@ -151,6 +156,14 @@ pub struct NewArgs {
     pub blocked_by: Vec<TicketId>,
 }
 
+/// A resolution note: refused when blank.
+fn parse_note(text: &str) -> Result<String, String> {
+    match text.trim().is_empty() {
+        true => Err("the resolution note is blank".to_string()),
+        false => Ok(text.to_string()),
+    }
+}
+
 fn parse_kind(text: &str) -> Result<TicketKind, serde_json::Error> {
     serde_json::from_value(Value::String(text.to_string()))
 }
@@ -173,6 +186,8 @@ pub enum CliError {
     Json(#[from] serde_json::Error),
     #[error("body: {0}")]
     Body(std::io::Error),
+    #[error("the yard binary: {0}")]
+    Exe(std::io::Error),
     #[error("repo {0} is not in the config")]
     UnknownRepo(String),
     #[error("host {0} is not in the config")]
@@ -208,16 +223,77 @@ pub struct Env<'a> {
 
 /// Load the config, open the store, wire the live adapters and run the command.
 pub fn run(cli: &Cli) -> Result<Output, CliError> {
+    let yard = std::env::current_exe().map_err(CliError::Exe)?;
+    run_live(cli, &yard)
+}
+
+/// [`run`], with `yard` as the binary the job runner starts supervisors with.
+fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let config = Config::load(&cli.config)?;
     let store = Store::open(&config.database, Arc::new(SystemClock))?;
+    // The base branch and check are the ticket's repo's; with no ticket, or
+    // one in a repo the config does not name, nothing runs that reads them.
+    let ticket = match &cli.command {
+        Command::Run { ticket, .. } => Some(store.ticket(*ticket)?),
+        _ => None,
+    };
+    let repo = ticket.and_then(|ticket| config.repos.get(&ticket.repo).cloned());
+    let repo = repo.unwrap_or_else(|| crate::config::Repo {
+        base_branch: "main".to_string(),
+        check: "false".to_string(),
+    });
+    let mut git = LiveGit::new(&config.clones, &config.worktrees);
+    git.main = repo.base_branch.clone();
+    // The call log writes through its own connection to the same database.
+    let log = Store::open(&config.database, Arc::new(SystemClock))?;
+    let app = |app: &crate::config::App| AppConfig {
+        app_id: app.app_id,
+        key_path: app.key_path.clone(),
+    };
+    let github = LiveGitHub::new(
+        live_github::LiveConfig {
+            api: config.github.api.clone(),
+            base_branch: repo.base_branch.clone(),
+            agents: app(&config.github.agents),
+            reviewer: app(&config.github.reviewer),
+        },
+        Arc::new(SystemClock),
+        Box::new(move |call| log.record_github_call(call)),
+    );
+    let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
+        yard: yard.to_path_buf(),
+        delegate: config.jobs.delegate.clone(),
+        path: None,
+        state: config.jobs.state.clone(),
+        briefs: config.jobs.briefs.clone(),
+        models: models(&config.models),
+        check: repo.check,
+        check_tmp: config.jobs.check_tmp.clone(),
+        check_env: config.jobs.check_env.clone(),
+        check_timeout: config.check_timeout(),
+    });
     let env = Env {
         store: &store,
         config: &config,
-        github: &LiveGitHub,
-        jobs: &LiveJobRunner,
-        git: &LiveGit,
+        github: &github,
+        jobs: &jobs,
+        git: &git,
     };
     execute(&cli.command, &env, &mut std::io::stdin())
+}
+
+fn models(models: &crate::config::Models) -> HashMap<JobKind, live_jobs::Model> {
+    let model = |model: &crate::config::Model| live_jobs::Model {
+        model: model.model.clone(),
+        effort: model.effort.clone(),
+    };
+    HashMap::from([
+        (JobKind::Diagnose, model(&models.diagnose)),
+        (JobKind::Build, model(&models.build)),
+        (JobKind::Review, model(&models.review)),
+        (JobKind::Fix, model(&models.fix)),
+        (JobKind::Verify, model(&models.verify)),
+    ])
 }
 
 /// Run a command and return what it prints. `stdin` is read only for a body
@@ -289,15 +365,15 @@ fn ticket_command(
         TicketCommand::Show { ticket } => show(store, *ticket),
         TicketCommand::List => tickets(store.list_tickets()?),
         TicketCommand::Ready => tickets(store.ready_list()?),
-        TicketCommand::Close { ticket, note } => {
-            let unblocked = store.close_with_note(*ticket, note)?;
-            let mut value = serde_json::to_value(store.ticket(*ticket)?)?;
-            value["unblocked"] = json!(unblocked);
-            let mut text = format!("{ticket} closed");
-            if !unblocked.is_empty() {
-                text += &format!("\nunblocked: {}", ids(&unblocked));
-            }
-            Output::new(value, text)
+        TicketCommand::Close { ticket, note, by } => {
+            let event = Event::CloseRequested {
+                reason: note.clone(),
+                by: by.clone(),
+            };
+            let (name, payload) = event.to_row()?;
+            let row = store.request_close(*ticket, &name, &payload)?;
+            let text = format!("{ticket} close requested; the next `yard run {ticket}` closes it");
+            Output::new(row, text)
         }
         TicketCommand::Block { ticket, by } => {
             store.block(*ticket, *by)?;
@@ -374,6 +450,7 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::Pr(PrWait::NoChecks) => "the PR has no checks yet".to_string(),
         Wait::PrNotRead => "the PR was not read".to_string(),
         Wait::ChecksPending => "checks are still running".to_string(),
+        Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
     }
 }
 
@@ -444,11 +521,14 @@ mod tests {
 
     use super::*;
     use crate::config::testing;
+    use crate::ports::PortError;
     use crate::ports::clock::fake::FakeClock;
     use crate::ports::git::fake::FakeGit;
     use crate::ports::github::fake::FakeGitHub;
+    use crate::ports::github::live::stub::{Reply, Stub, reply};
+    use crate::ports::github::live::tests::key_file;
     use crate::ports::job_runner::fake::FakeJobRunner;
-    use crate::ports::job_runner::{JobKind, JobOutput, JobState};
+    use crate::ports::job_runner::{JobHandle, JobOutput, JobResult, JobSpec, JobState};
     use crate::types::Timestamp;
 
     /// A temp directory with a config file and its database, the fakes, and
@@ -637,29 +717,124 @@ mod tests {
     }
 
     #[test]
-    fn close_records_the_note_and_lists_what_it_unblocks() {
+    fn close_requests_the_close_and_the_next_pass_closes_the_ticket() {
         let world = World::new("close");
         world.new_ticket("A", &[]);
         world.new_ticket("B", &["--blocked-by", "t-1"]);
+        let close = [
+            "ticket",
+            "close",
+            "t-1",
+            "--note",
+            "Won't do: superseded by t-2.",
+        ];
 
-        let closed = world
-            .yard(&[
-                "ticket",
-                "close",
-                "t-1",
-                "--note",
-                "Won't do: superseded by t-2.",
-            ])
+        let requested = world
+            .yard(&[&close[..], &["--by", "surveyor"]].concat())
             .unwrap();
-        assert_eq!(closed.value["state"], "closed");
-        assert_eq!(closed.value["unblocked"], json!(["t-2"]));
-        assert_eq!(closed.text, "t-1 closed\nunblocked: t-2");
-        let events = world.value(&["events", "t-1"]);
-        assert_eq!(events[0]["name"], "ticket.closed");
-        assert_eq!(events[0]["payload"]["note"], "Won't do: superseded by t-2.");
+        assert_eq!(requested.value["name"], "close.requested");
+        assert_eq!(
+            requested.value["payload"],
+            json!({"reason": "Won't do: superseded by t-2.", "by": "surveyor"})
+        );
+        assert_eq!(
+            requested.text,
+            "t-1 close requested; the next `yard run t-1` closes it"
+        );
+        assert_eq!(world.value(&["ticket", "show", "t-1"])["state"], "open");
 
-        let again = world.yard(&["ticket", "close", "t-1", "--note", "x"]);
+        let done = world.yard(&["run", "t-1", "--host", "lane-host"]).unwrap();
+        assert_eq!(done.code, EXIT_DONE);
+        assert_eq!(world.value(&["ticket", "show", "t-1"])["state"], "closed");
+        assert!(world.jobs.started().is_empty());
+        let again = world.yard(&[&close[..], &["--by", "surveyor"]].concat());
         assert_eq!(again.unwrap_err().to_string(), "ticket t-1 is closed");
+    }
+
+    #[test]
+    fn a_blank_resolution_note_is_refused() {
+        for note in ["", "   ", "\n\t"] {
+            let args = [
+                "yard", "--config", "c", "ticket", "close", "t-1", "--by", "s", "--note", note,
+            ];
+            let error = Cli::try_parse_from(args).unwrap_err();
+            assert!(
+                error.to_string().contains("the resolution note is blank"),
+                "{error}"
+            );
+        }
+    }
+
+    /// A job runner that runs `during` once, as its first job starts: a
+    /// stand-in for something happening while a conductor waits on a job.
+    struct During<'a> {
+        jobs: &'a FakeJobRunner,
+        during: std::cell::RefCell<Option<Box<dyn FnOnce() + 'a>>>,
+    }
+
+    impl JobRunner for During<'_> {
+        fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+            let handle = self.jobs.start(key, spec)?;
+            if let Some(during) = self.during.borrow_mut().take() {
+                during();
+            }
+            Ok(handle)
+        }
+        fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+            self.jobs.find(key)
+        }
+        fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+            self.jobs.wait(job)
+        }
+        fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+            self.jobs.result(job)
+        }
+    }
+
+    #[test]
+    fn a_close_while_a_pass_runs_ends_that_pass_with_the_claim_lost() {
+        let world = World::new("close-claimed");
+        world.new_ticket("Work", &[]);
+        let close = TicketCommand::Close {
+            ticket: TicketId(1),
+            note: "Abandoned.".to_string(),
+            by: "surveyor".to_string(),
+        };
+        let jobs = During {
+            jobs: &world.jobs,
+            during: std::cell::RefCell::new(Some(Box::new(|| {
+                ticket_command(&close, &world.store, &mut "".as_bytes()).unwrap();
+            }))),
+        };
+        let env = Env {
+            store: &world.store,
+            config: &world.config,
+            github: &world.github,
+            jobs: &jobs,
+            git: &world.git,
+        };
+        let run = Command::Run {
+            ticket: TicketId(1),
+            host: "lane-host".to_string(),
+            holder: Some("lane-a".to_string()),
+        };
+
+        let error = execute(&run, &env, &mut "".as_bytes()).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "lane-a no longer holds the claim on ticket t-1"
+        );
+        let events: Vec<String> = world
+            .store
+            .events(TicketId(1))
+            .unwrap()
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert_eq!(events, ["claim.done", "close.requested"]);
+        assert!(world.git.pushed().is_empty());
+        assert!(world.github.opened().is_empty());
     }
 
     #[test]
@@ -781,24 +956,163 @@ mod tests {
         assert_eq!(world.value(&["events", "t-1"]), json!([]));
     }
 
+    /// A fake `delegate`: `run` writes a file into the `--cwd` worktree and
+    /// prints the job id; `watch` prints a finished record.
+    const FAKE_DELEGATE: &str = r#"#!/bin/sh
+case "$1" in
+run) echo built > "$5/widget.txt"; echo job-1 ;;
+watch) printf '%s\n' '{"status":"DONE","result":{"status":"DONE","text":"Built.\n\nSTATUS: DONE"}}' ;;
+*) exit 2 ;;
+esac
+"#;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// GitHub for one ticket whose PR does not exist yet: it opens PR #1 and
+    /// fails every other call.
+    fn open_pr_router(line: &str) -> Reply {
+        let installation =
+            r#"{"id": 42, "app_id": 1, "app_slug": "agents", "account": {"login": "example"}}"#;
+        let token = r#"{"token": "tok-1", "expires_at": "2026-12-01T13:00:00Z"}"#;
+        let pull = r#"{"number": 1, "state": "open", "merged_at": null,
+            "head": {"sha": "c1", "ref": "yard/t-1"}, "base": {"ref": "main"}}"#;
+        match line {
+            "GET /repos/example/widgets/installation" => reply("", 200, installation),
+            "POST /app/installations/42/access_tokens" => reply("", 201, token),
+            "GET /repos/example/widgets/pulls?state=open&head=example%3Ayard%2Ft-1" => {
+                reply("", 200, "[]")
+            }
+            "POST /repos/example/widgets/pulls" => reply("", 201, pull),
+            other => reply("", 599, &format!("unexpected `{other}`")),
+        }
+    }
+
     #[test]
-    fn run_loads_the_config_and_opens_the_database_it_names() {
+    fn run_wires_the_live_adapters_from_the_config() {
         let dir = temp_dir("live");
+        // A bare remote with one commit on `main`, and yard's clone of it.
+        git(
+            &dir,
+            &["init", "--quiet", "--bare", "-b", "main", "remote.git"],
+        );
+        let clone = dir.join("clones/example/widgets");
+        std::fs::create_dir_all(clone.parent().unwrap()).unwrap();
+        git(
+            &dir,
+            &["clone", "--quiet", "remote.git", clone.to_str().unwrap()],
+        );
+        for (key, value) in [
+            ("user.name", "yard test"),
+            ("user.email", "yard-test@example.invalid"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git(&clone, &["config", key, value]);
+        }
+        std::fs::write(clone.join("README"), "widgets\n").unwrap();
+        git(&clone, &["add", "README"]);
+        git(&clone, &["commit", "--quiet", "-m", "first"]);
+        git(&clone, &["push", "--quiet", "origin", "main"]);
+
+        let delegate = dir.join("bin/delegate");
+        std::fs::create_dir_all(delegate.parent().unwrap()).unwrap();
+        std::fs::write(&delegate, FAKE_DELEGATE).unwrap();
+        std::fs::set_permissions(
+            &delegate,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let stub = Stub::serve(open_pr_router);
+        let key = key_file("cli-live");
+        let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let text = testing::text("yard.db")
+            .replacen(
+                "api = \"https://api.github.com\"",
+                &format!("api = {:?}", stub.url),
+                1,
+            )
+            .replacen("\"keys/agents.pem\"", &format!("{:?}", key), 1)
+            .replacen("\"keys/reviewer.pem\"", &format!("{:?}", key), 1)
+            .replacen("\"delegate\"", "\"bin/delegate\"", 1)
+            .replacen("\"briefs\"", &format!("{:?}", briefs), 1)
+            .replacen("\"cargo test\"", "\"test -f widget.txt\"", 1);
         let path = dir.join("yard.toml");
-        std::fs::write(&path, testing::text("yard.db")).unwrap();
+        std::fs::write(&path, text).unwrap();
         let cli = |args: &[&str]| {
             let base = ["yard", "--config", path.to_str().unwrap()];
             Cli::try_parse_from(base.iter().chain(args)).unwrap()
         };
-        let new = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
+        let new = [
+            "ticket",
+            "new",
+            "--repo",
+            "example/widgets",
+            "--title",
+            "Add the widget",
+        ];
         run(&cli(&new)).unwrap();
-        let listed = run(&cli(&["ticket", "list", "--json"])).unwrap();
-        assert_eq!(listed.value[0]["id"], "t-1");
-        assert!(Path::new(&dir.join("yard.db")).exists());
-        // The live adapters are not written yet; the pass says which call.
-        let error = run(&cli(&["run", "t-1", "--host", "lane-host"])).unwrap_err();
-        assert_eq!(error.to_string(), "git: worktree is not implemented yet");
+
+        // The PR opens, then the stub fails the first read of it.
+        let error =
+            run_live(&cli(&["run", "t-1", "--host", "lane-host"]), &yard_binary()).unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("GET /repos/example/widgets/pulls/1"),
+            "{error}"
+        );
+        let events = run(&cli(&["events", "t-1"])).unwrap().value;
+        let names: Vec<&str> = events
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "claim.done",
+                "build.done",
+                "check.done",
+                "push.done",
+                "open_pr.done"
+            ]
+        );
+        assert_eq!(events[4]["payload"]["pr"], 1);
+        let pushed = events[3]["payload"]["commit"].as_str().unwrap();
+        let remote = std::process::Command::new("git")
+            .args([
+                "-C",
+                dir.join("remote.git").to_str().unwrap(),
+                "rev-parse",
+                "yard/t-1",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&remote.stdout).trim(), pushed);
+        assert!(
+            stub.lines()
+                .contains(&"POST /repos/example/widgets/pulls".to_string())
+        );
+        let _ = std::fs::remove_file(&key);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The `yard` binary, which runs the job supervisor. `cargo test` builds
+    /// it beside the test binary's `deps` dir.
+    fn yard_binary() -> PathBuf {
+        let exe = std::env::current_exe().unwrap();
+        exe.parent().unwrap().parent().unwrap().join("yard")
     }
 
     #[test]
@@ -810,6 +1124,7 @@ mod tests {
                 "ticket", "new", "--repo", "r", "--title", "t", "--kind", "epic",
             ],
             &["ticket", "close", "t-1"],
+            &["ticket", "close", "t-1", "--note", "x"],
             &["ticket", "block", "t-1"],
             &["claim", "t-1", "--holder", "lane-a"],
             &["ack", "t-1"],

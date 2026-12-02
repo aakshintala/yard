@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use serde_json::Value;
 
-use super::{Held, Store, StoreError, parsed, text};
+use super::{EventRow, Held, Store, StoreError, parsed, text};
 use crate::types::{IssueNumber, TicketId, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,18 +178,25 @@ impl Store {
         Ok(unblocked)
     }
 
-    /// Close an open ticket with its resolution note, recorded as the
-    /// `ticket.closed` event in the same transaction. For closes with no PR:
-    /// won't-do, duplicate, split. Returns the tickets this unblocks.
-    pub fn close_with_note(&self, id: TicketId, note: &str) -> Result<Vec<TicketId>, StoreError> {
+    /// Ask for an open ticket to close with no merge: append the
+    /// `close.requested` event `name`/`payload` and drop any claim, in one
+    /// transaction. The holder's next fenced write fails with
+    /// [`StoreError::ClaimLost`], so its pass stops; the next pass runs the
+    /// after-merge step, which publishes the note and closes the ticket.
+    pub fn request_close(
+        &self,
+        id: TicketId,
+        name: &str,
+        payload: &Value,
+    ) -> Result<EventRow, StoreError> {
         let tx = self.transaction()?;
         if self.ticket(id)?.state == TicketState::Closed {
             return Err(StoreError::Closed(id));
         }
-        let unblocked = self.close(id)?;
-        self.append_event(id, "ticket.closed", &serde_json::json!({ "note": note }))?;
+        let row = self.append_event(id, name, payload)?;
+        tx.execute("DELETE FROM claims WHERE ticket_id = ?1", [id.0])?;
         tx.commit()?;
-        Ok(unblocked)
+        Ok(row)
     }
 
     /// Add the edge "`ticket` is blocked by `by`". Refuses an edge that would
@@ -283,6 +290,7 @@ impl Store {
 mod tests {
     use super::*;
     use crate::store::testing::{new_ticket, store, ticket};
+    use std::time::Duration;
 
     #[test]
     fn a_new_ticket_gets_the_next_id_and_reads_back() {
@@ -399,29 +407,32 @@ mod tests {
     }
 
     #[test]
-    fn closing_with_a_note_records_it_once() {
+    fn a_close_request_records_the_event_and_drops_the_claim() {
         let (store, _) = store();
-        let base = ticket(&store, "base", &[]).id;
-        let blocked = ticket(&store, "blocked", &[base]).id;
+        let id = ticket(&store, "base", &[]).id;
+        store.claim(id, "lane-a", Duration::from_secs(60)).unwrap();
+        let payload = serde_json::json!({"reason": "duplicate of t-9", "by": "surveyor"});
 
+        let row = store
+            .request_close(id, "close.requested", &payload)
+            .unwrap();
         assert_eq!(
-            store.close_with_note(base, "Duplicate of t-9.").unwrap(),
-            vec![blocked]
+            (row.name.as_str(), &row.payload),
+            ("close.requested", &payload)
         );
-        assert_eq!(store.ticket(base).unwrap().state, TicketState::Closed);
-        let events = store.events(base).unwrap();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].name, "ticket.closed");
-        assert_eq!(
-            events[0].payload,
-            serde_json::json!({"note": "Duplicate of t-9."})
+        assert!(
+            !store
+                .renew_claim(id, "lane-a", Duration::from_secs(60))
+                .unwrap()
         );
+        assert_eq!(store.ticket(id).unwrap().state, TicketState::Open);
 
+        store.close_ticket(id).unwrap();
         assert!(matches!(
-            store.close_with_note(base, "again"),
+            store.request_close(id, "close.requested", &payload),
             Err(StoreError::Closed(_))
         ));
-        assert_eq!(store.events(base).unwrap().len(), 1);
+        assert_eq!(store.events(id).unwrap().len(), 1);
     }
 
     #[test]
