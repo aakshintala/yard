@@ -491,7 +491,9 @@ fn each_model_job_kind_has_a_brief_and_the_examples_in_them_parse() {
     for kind in [
         JobKind::Diagnose,
         JobKind::Build,
+        JobKind::Questions,
         JobKind::Review,
+        JobKind::Behaviour,
         JobKind::Fix,
         JobKind::Verify,
     ] {

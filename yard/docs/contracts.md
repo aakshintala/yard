@@ -31,6 +31,8 @@ A step that finishes appends `<step>.done` to the ticket's record. The store kee
 | Name | Payload |
 |---|---|
 | `claim.done` | `holder`, `worktree` {`path`, `branch`} |
+| `questions.done` | `job`, `questions`: the question pass ran at claim; empty passes straight through, otherwise the ticket parks with `questions` |
+| `questions.answered` | `by`: surveyor settled the questions (its answers are decisions on the ticket); the lane goes on |
 | `diagnose.done` | `job`, `report` (where the report is) |
 | `build.done` | `job`, `commit` |
 | `check.done` | `job`, `commit` |
@@ -41,9 +43,10 @@ A step that finishes appends `<step>.done` to the ticket's record. The store kee
 | `flake.seen` | `test`, `commit`: `test` failed in CI on `commit` and passed when rerun |
 | `flake.filed` | `test`, `ticket`: a flake ticket was filed for `test` |
 | `host.filed` | `test`, `ticket`: a host ticket was filed for `test` |
-| `review.done` | `job`, `review`, `commit`, `findings` (ids; empty means approved) |
+| `review.done` | `job`, `review`, `commit`, `findings` (ids; empty means approved), `kind` (`code` for Standards and Spec, `behaviour`; `code` when absent). The first review is done once both kinds are recorded |
 | `fix.done` | `job`, `commit`, `round` |
-| `verify.done` | `job`, `commit`, `open` (finding ids still open) |
+| `verify.done` | `job`, `commit`, `open` (finding ids still open, including any the verify added), `surveyor` (of `open`, the `UNDECIDED` findings whose proposed doc line changes what a user sees; empty when absent) |
+| `findings.settled` | `findings`, `by`: surveyor settled findings held for it; written by `Store::settle_findings` with closing them |
 | `merge.done` | `pr`, `commit` (the merge commit) |
 | `close.requested` | `reason`, `by`: close with no merge (won't-do, duplicate, split, abandoned). Appended by anyone; the next step is after-merge |
 | `after_merge.noted` | `issue`: the resolution note is on the issue |
@@ -53,11 +56,21 @@ A step that finishes appends `<step>.done` to the ticket's record. The store kee
 | `parked` | `step`, `reason`, `seen`, `logs` |
 | `rounds.acknowledged` | `by` |
 
-`job`, `review` and finding ids are row ids in the store. `reason` is one of `job_failed`, `merge_conflict`, `ci_failed`, `pr_closed`, `round_limit`. `review.done` is written in one transaction with the review and its findings, `verify.done` with the findings it closes, and `after_merge.done` with closing the ticket and releasing its claim. The conductor skips any name it does not know, so another module may append its own events to a ticket.
+`job`, `review` and finding ids are row ids in the store. `reason` is one of `job_failed`, `merge_conflict`, `ci_failed`, `pr_closed`, `round_limit`, `questions`, `surveyor`. `review.done` is written in one transaction with the review and its findings, `verify.done` with the findings it closes and the findings it adds, and `after_merge.done` with closing the ticket and releasing its claim. The conductor skips any name it does not know, so another module may append its own events to a ticket.
 
 A failed check on the pushed commit is rerun once: the conductor calls `GitHub::rerun_failed` and, when GitHub accepted the rerun, appends `wait_ci.rerun`, and the pass ends as a wait. When a failed run has not completed, `rerun_failed` asks for nothing and the pass ends as a wait with nothing appended. A failed check that is not an Actions job, or a rerun GitHub refuses, parks with `ci_failed` and the reason, with no rerun recorded. Each check in a PR read carries the Actions run and attempt it belongs to; a check with none counts as attempt 1. After a rerun, a failure on an attempt below the one `wait_ci.rerun` asked for is the old attempt still showing, and the pass waits; a failure on that attempt or later parks with `ci_failed`. Failed means completed with any conclusion but success, neutral or skipped. `rerun_failed` is idempotent by run attempt, so a pass that died between asking and appending reruns nothing twice. When CI then passes, the pass appends a `flake.seen` per test `wait_ci.rerun` named, a flake ticket with `flake.filed` for each test some record shows seen before, and `wait_ci.done`, in one transaction. A failed local check whose every failed test also fails on the base (`JobOutput::Check`) while CI on the base branch is green files a host ticket with `host.filed` per test and appends `check.done` in one transaction, and does not park. `Store::file_once` files each test name once across every record, for flake and host tickets alike.
 
 After merge runs in sub-steps, each appended after its work: the note, the issue close, the worktree removal, then `after_merge.done`. A ticket that is internal or has no issue skips the first two. A pass that dies resumes at the first sub-step the record does not show. `GitHub::post_resolution` is idempotent by a marker naming the ticket, so a pass that died between posting and appending posts no second note. The worktree removal runs whether or not the record names a worktree: `Git::remove_worktree(repo, ticket)` finds it by repo and ticket, and succeeds when there is none, so a claim that conflicted or died before `claim.done` leaves nothing behind.
+
+## Reviews
+
+Every model job's brief is the ticket's title and body, then an `## Amendments` section listing its settled decisions (`D-<ticket>-<n>`), which override the ticket text. Briefs live in `briefs/<kind>.md`, one per model job kind.
+
+- The question pass (`questions`) runs once after the claim. Questions park the ticket with `questions` until `questions.answered`.
+- The first review is two jobs, each on a model family other than the build and fix models (the live runner refuses to start one that is not): `review` (Standards and Spec, and whether the diff stays in scope) and `review-behaviour`. Each records its own review and `review.done`. Every finding blocks.
+- After a fix, the verify is scoped: it gets the open findings and the fix diff (`git diff <head before the fix>..<head>`), answers each, and may add only a new P1 that the fix diff introduces. It never re-reviews the rest.
+- An `UNDECIDED` finding closes by a doc line the fix proposes. A verify holds a user-visible one for surveyor; when every open finding is held, the ticket parks with `surveyor` and does not merge until `findings.settled`.
+- Reviewers only answer; they never edit, commit, push or comment. The verdict reaches GitHub as the reviewer App's status on the exact head merged.
 
 ## How the position is derived
 

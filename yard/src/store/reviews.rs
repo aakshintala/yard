@@ -98,7 +98,6 @@ impl Store {
     /// open finding per entry of `new` (defects the fix diff introduced,
     /// under a `verify` review of the job), and append the event `event`
     /// builds from the new ids, as one transaction under the claim.
-    #[allow(clippy::too_many_arguments)]
     pub fn record_verify(
         &self,
         held: Held<'_>,

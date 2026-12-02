@@ -1,8 +1,14 @@
 # Review {{ticket}}
 
-You are reviewing the change on this branch against `main`. Do not edit any file and do not commit. Do not delegate further.
+You are reviewing the change on this branch against `main`. You only answer: do not edit any file, commit, push or comment on GitHub. Do not delegate further.
 
-Review on two axes, following the `code-review` skill: Standards (does the code follow this repo's documented standards?) and Spec (does it do what the ticket asks, and nothing outside its scope?). Also review behaviour: what the change makes the program do wrong. Report only defects this change introduced or changed. Each finding names the file and line and the failure it causes.
+Review on two axes, following the `code-review` skill:
+- Standards: does the code follow this repo's documented standards? Tests must be reliable: no sleeps standing in for a condition, no dependence on the network, the clock or test order.
+- Spec: does it do what the ticket asks, and does the diff stay inside the ticket's scope? A change the ticket does not ask for is a finding.
+
+Report only defects this change introduced or changed. Each finding names the file and line and what goes wrong. When the right answer is not settled by any doc, ADR or amendment, start the finding with `UNDECIDED:` and say what must be decided.
+
+The ticket ends with its amendments: decisions and answers recorded after it was written. They override the ticket text. Never report a settled amendment as a finding.
 
 ## Ticket
 
