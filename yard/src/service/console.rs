@@ -99,8 +99,9 @@ enum Incoming {
         target: String,
         body: usize,
     },
-    /// Answer with this status and close.
-    Refuse(u16),
+    /// Answer with this status and close; the flag is whether the request
+    /// was a `HEAD`, which gets no body.
+    Refuse(u16, bool),
     /// The client sent nothing in time, or went away: close unanswered.
     Drop,
 }
@@ -141,8 +142,9 @@ impl Console {
                 target,
                 body,
             } => (method, target, body),
-            Incoming::Refuse(status) => {
-                let _ = write(&mut stream, &Answer::error(status, false), false, false);
+            Incoming::Refuse(status, head_only) => {
+                // The path may not be known, so every refusal is `no-store`.
+                let _ = write(&mut stream, &Answer::error(status, true), head_only, true);
                 return;
             }
             Incoming::Drop => return,
@@ -262,7 +264,7 @@ fn read_request(stream: &mut TcpStream) -> Incoming {
             break at;
         }
         if head.len() > MAX_HEAD {
-            return Incoming::Refuse(431);
+            return refuse(431, &head);
         }
         match stream.read(&mut byte) {
             Ok(0) | Err(_) => return Incoming::Drop,
@@ -270,48 +272,52 @@ fn read_request(stream: &mut TcpStream) -> Incoming {
         }
     };
     if end + 4 > MAX_HEAD {
-        return Incoming::Refuse(431);
+        return refuse(431, &head);
     }
     // Bytes after the head are the start of the body; they are read away
     // with the rest of it.
     let already = head.len() - (end + 4);
     let Ok(text) = std::str::from_utf8(&head[..end]) else {
-        return Incoming::Refuse(400);
+        return refuse(400, &head);
     };
     let mut lines = text.split("\r\n");
     let mut parts = lines.next().unwrap_or("").split(' ');
     let (Some(method), Some(target), Some(version), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
     else {
-        return Incoming::Refuse(400);
+        return refuse(400, &head);
     };
     if !version.starts_with("HTTP/1.") {
-        return Incoming::Refuse(400);
+        return refuse(400, &head);
     }
     let mut body = 0usize;
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
-            return Incoming::Refuse(400);
+            return refuse(400, &head);
         };
         let value = value.trim();
         if name.eq_ignore_ascii_case("content-length") {
             match value.parse::<usize>() {
                 Ok(length) => body = length,
-                Err(_) => return Incoming::Refuse(400),
+                Err(_) => return refuse(400, &head),
             }
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
             // No endpoint takes a body yet, so no chunked reader.
-            return Incoming::Refuse(400);
+            return refuse(400, &head);
         }
     }
     if body > MAX_BODY {
-        return Incoming::Refuse(413);
+        return refuse(413, &head);
     }
     Incoming::Request {
         method: method.to_string(),
         target: target.to_string(),
         body: body.saturating_sub(already),
     }
+}
+
+fn refuse(status: u16, head: &[u8]) -> Incoming {
+    Incoming::Refuse(status, head.starts_with(b"HEAD "))
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {

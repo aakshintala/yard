@@ -254,14 +254,55 @@ fn connections_over_the_cap_are_closed_unanswered() {
     let held: Vec<TcpStream> = (0..MAX_CONNECTIONS)
         .map(|_| TcpStream::connect(world.addr).unwrap())
         .collect();
-    // Let the server accept every held connection.
-    std::thread::sleep(Duration::from_millis(200));
+    // The accept loop takes connections in order, so it has counted every
+    // held one by the time it reaches this one. Capped, it is closed at
+    // once; uncapped, it stays open until the server's 5 s timeout and
+    // this read times out first.
     let mut over = TcpStream::connect(world.addr).unwrap();
+    over.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     let mut rest = Vec::new();
-    let _ = over.read_to_end(&mut rest);
+    over.read_to_end(&mut rest)
+        .expect("the connection over the cap is closed, not held open");
     assert!(rest.is_empty());
     drop(held);
-    // The held connections end as dropped; their slots free.
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(status(&get(world.addr, "/")), "200");
+    // The held connections end as dropped; their slots free. Poll until a
+    // request is answered.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let mut stream = TcpStream::connect(world.addr).unwrap();
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+            .unwrap();
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer);
+        if status(&answer) == "200" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "slots never freed: {answer:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_refusal_before_the_path_is_known_is_not_cached_and_keeps_head_bodiless() {
+    let world = world("refusals", Duration::from_secs(5));
+    let big = format!(
+        "GET /api/system HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+        MAX_BODY + 1
+    );
+    let too_big = send(world.addr, big.as_bytes());
+    assert_eq!(status(&too_big), "413");
+    assert_eq!(header(&too_big, "cache-control"), Some("no-store"));
+
+    let mut long = b"HEAD /api/system HTTP/1.1\r\nX-Long: ".to_vec();
+    long.resize(8200, b'a');
+    let head = send(world.addr, &long);
+    assert_eq!(status(&head), "431");
+    assert_eq!(header(&head, "cache-control"), Some("no-store"));
+    assert!(header(&head, "content-length").unwrap() != "0");
+    assert_eq!(body(&head), "");
+
+    let mut long_get = b"GET /api/system HTTP/1.1\r\nX-Long: ".to_vec();
+    long_get.resize(8200, b'a');
+    assert!(!body(&send(world.addr, &long_get)).is_empty());
 }
