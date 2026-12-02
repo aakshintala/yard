@@ -1,6 +1,7 @@
 //! One ticket through the conductor, in process: the in-memory store and the
 //! fakes for GitHub, git and the job runner. No network, no child process.
 
+use std::cell::Cell;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
 use yard::ports::git::{Git, MergeMain, Worktree};
 use yard::ports::github::fake::FakeGitHub;
-use yard::ports::github::{CheckState, GitHub, OpenPr, PrState, PrWait, ReviewStatus};
+use yard::ports::github::{CheckState, GitHub, OpenPr, PrSnapshot, PrState, PrWait, ReviewStatus};
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
     JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
@@ -682,5 +683,93 @@ fn a_pr_merged_or_closed_outside_is_seen_even_at_a_head_that_was_not_pushed() {
             }
             (_, outcome) => panic!("{state:?}: unexpected {outcome:?}"),
         }
+    }
+}
+
+/// The fake GitHub with a rate limit a test turns on and off: on opening the
+/// PR, or on reading it.
+struct Limited<'a> {
+    inner: &'a FakeGitHub,
+    on_open: Cell<bool>,
+    on_read: Cell<bool>,
+}
+
+const LIMIT_WAIT: Duration = Duration::from_secs(300);
+
+fn limited(on: &Cell<bool>) -> Result<(), PortError> {
+    match on.get() {
+        true => Err(PortError::RateLimited {
+            port: "github",
+            wait: LIMIT_WAIT,
+            message: "rate limited".to_string(),
+        }),
+        false => Ok(()),
+    }
+}
+
+impl GitHub for Limited<'_> {
+    fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
+        limited(&self.on_open)?;
+        self.inner.open_pr(request)
+    }
+
+    fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
+        limited(&self.on_read)?;
+        self.inner.fetch_pr(repo, pr)
+    }
+
+    fn post_status(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        status: ReviewStatus,
+    ) -> Result<(), PortError> {
+        self.inner.post_status(repo, commit, status)
+    }
+
+    fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
+        self.inner.merge(repo, pr, head)
+    }
+}
+
+/// A pass whose GitHub call is rate limited ends as a wait at the step the
+/// call blocked, appends nothing for it, and the next pass goes on.
+#[test]
+fn a_rate_limited_call_ends_the_pass_as_a_wait_and_the_next_pass_goes_on() {
+    for (on_open, step, record) in [
+        (true, Step::OpenPr, 4),
+        // The PR opens; the read after it is limited.
+        (false, Step::WaitCi, 5),
+    ] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let github = Limited {
+            inner: &world.github,
+            on_open: Cell::new(on_open),
+            on_read: Cell::new(!on_open),
+        };
+        let conductor = Conductor {
+            github: &github,
+            ..world.conductor("lane-a")
+        };
+
+        let report = conductor.run(ticket).unwrap();
+
+        let wait = Wait::RateLimited(LIMIT_WAIT);
+        assert_eq!(report.outcome, Outcome::Wait { step, on: wait });
+        assert_eq!(
+            world.record(ticket).len(),
+            record,
+            "{:?}",
+            world.record(ticket)
+        );
+        assert_eq!(
+            world.store.runs(ticket).unwrap()[0].outcome.as_deref(),
+            Some("wait")
+        );
+
+        github.on_open.set(false);
+        github.on_read.set(false);
+        assert_eq!(conductor.run(ticket).unwrap(), done());
     }
 }

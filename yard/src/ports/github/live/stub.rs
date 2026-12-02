@@ -12,6 +12,8 @@ pub struct Reply {
     pub status: u16,
     pub headers: Vec<(&'static str, String)>,
     pub body: String,
+    /// Promise more body than is sent, then close: a read that fails.
+    pub cut: bool,
 }
 
 /// `status` with `body`, for the request `expect`.
@@ -21,10 +23,17 @@ pub fn reply(expect: &str, status: u16, body: &str) -> Reply {
         status,
         headers: Vec::new(),
         body: body.to_string(),
+        cut: false,
     }
 }
 
 impl Reply {
+    /// Send the headers and the status, then drop the connection mid-body.
+    pub fn cut(mut self) -> Reply {
+        self.cut = true;
+        self
+    }
+
     pub fn header(mut self, name: &'static str, value: &str) -> Reply {
         self.headers.push((name, value.to_string()));
         self
@@ -49,33 +58,54 @@ impl Stub {
     /// Serve `script` in order. A request that does not match the next line
     /// gets a 599, which fails the call under test.
     pub fn start(script: Vec<Reply>) -> Stub {
+        let mut script = script.into_iter();
+        Stub::spawn(move |line| {
+            let reply = script.next()?;
+            Some(match reply.expect == line {
+                true => reply,
+                false => Reply {
+                    status: 599,
+                    body: format!("expected `{}`", reply.expect),
+                    ..reply
+                },
+            })
+        })
+    }
+
+    /// Answer every request with what `answer` makes of its line, for as long
+    /// as the test runs.
+    pub fn serve(answer: impl Fn(&str) -> Reply + Send + 'static) -> Stub {
+        Stub::spawn(move |line| Some(answer(line)))
+    }
+
+    fn spawn(mut next: impl FnMut(&str) -> Option<Reply> + Send + 'static) -> Stub {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let sent = Arc::new(Mutex::new(Vec::new()));
         let log = sent.clone();
         thread::spawn(move || {
-            for reply in script {
+            loop {
                 let Ok((stream, _)) = listener.accept() else {
                     return;
                 };
                 let mut reader = BufReader::new(stream);
                 let request = read_request(&mut reader);
-                let (status, body) = if request.line == reply.expect {
-                    (reply.status, reply.body.clone())
-                } else {
-                    (599, format!("expected `{}`", reply.expect))
-                };
+                let reply = next(&request.line);
                 log.lock().unwrap().push(request);
+                let Some(reply) = reply else {
+                    return;
+                };
+                let promised = reply.body.len() + if reply.cut { 100 } else { 0 };
                 let mut head = format!(
-                    "HTTP/1.1 {status} Stub\r\ncontent-type: application/json\r\n\
-                     content-length: {}\r\nconnection: close\r\n",
-                    body.len()
+                    "HTTP/1.1 {} Stub\r\ncontent-type: application/json\r\n\
+                     content-length: {promised}\r\nconnection: close\r\n",
+                    reply.status
                 );
                 for (name, value) in &reply.headers {
                     head.push_str(&format!("{name}: {value}\r\n"));
                 }
                 let mut stream = reader.into_inner();
-                let _ = stream.write_all(format!("{head}\r\n{body}").as_bytes());
+                let _ = stream.write_all(format!("{head}\r\n{}", reply.body).as_bytes());
             }
         });
         Stub { url, sent }

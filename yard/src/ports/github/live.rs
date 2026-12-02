@@ -25,7 +25,7 @@ use ureq::http::{Request, Response};
 use super::{Check, CheckState, GitHub, OpenPr, PrSnapshot, PrState, ReviewStatus};
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
-use crate::store::GithubCall;
+use crate::store::{GithubCall, StoreError};
 use crate::types::{CommitSha, PrNumber, TicketId, Timestamp};
 
 /// The commit status context the review status is posted under. The ruleset
@@ -34,8 +34,10 @@ pub const REVIEW_CONTEXT: &str = "yard/review";
 
 /// Retries after a rate-limit answer, on top of the first try.
 const RETRIES: u32 = 3;
-/// A rate-limit wait longer than this fails the call instead of blocking it.
-const LONGEST_WAIT: Duration = Duration::from_secs(15 * 60);
+/// The longest the adapter sleeps for a rate limit. A longer wait is returned
+/// at once as [`PortError::RateLimited`]: the conductor holds a claim on the
+/// ticket, and a sleep that outlasts it lets another lane take the ticket.
+const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// The wait GitHub asks for when a secondary rate limit gives no time.
 const DEFAULT_WAIT: Duration = Duration::from_secs(60);
 /// An installation token lasts an hour; it is renewed after this long.
@@ -61,8 +63,9 @@ pub struct LiveConfig {
     pub reviewer: AppConfig,
 }
 
-/// Called once for every request sent, retries included.
-pub type CallLog = Box<dyn Fn(&GithubCall)>;
+/// Called once for every request sent, retries included. A failure is
+/// reported on stderr once; it never fails the call.
+pub type CallLog = Box<dyn Fn(&GithubCall) -> Result<(), StoreError>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum App {
@@ -89,12 +92,23 @@ pub struct LiveGitHub {
     http: ureq::Agent,
     clock: Arc<dyn Clock>,
     log: CallLog,
+    /// Whether a failure to write the call log has been reported yet.
+    log_failed: Cell<bool>,
+    warn: Box<dyn Fn(&str)>,
     sleep: Box<dyn Fn(Duration)>,
     /// The ticket calls are made for now, set by `ForTicket`.
     ticket: Cell<Option<TicketId>>,
     /// Installation ids by App and repo; they do not change.
     installations: RefCell<HashMap<(App, String), i64>>,
     tokens: RefCell<HashMap<(App, String), Token>>,
+}
+
+/// One request as it went: the status and rate limit when an answer came, and
+/// the answer read in full with the wait it asks for, or why it failed.
+struct Attempt {
+    status: Option<u16>,
+    remaining: Option<i64>,
+    result: Result<(Answer, Option<Duration>), PortError>,
 }
 
 /// An answer read in full.
@@ -158,6 +172,8 @@ impl LiveGitHub {
             http,
             clock,
             log,
+            log_failed: Cell::new(false),
+            warn: Box::new(|message| eprintln!("{message}")),
             sleep: Box::new(std::thread::sleep),
             ticket: Cell::new(None),
             installations: RefCell::new(HashMap::new()),
@@ -169,6 +185,35 @@ impl LiveGitHub {
     pub fn with_sleep(mut self, sleep: Box<dyn Fn(Duration)>) -> LiveGitHub {
         self.sleep = sleep;
         self
+    }
+
+    /// Replace where the call-log warning goes, so a test can read it.
+    pub fn with_warn(mut self, warn: Box<dyn Fn(&str)>) -> LiveGitHub {
+        self.warn = warn;
+        self
+    }
+
+    /// The open PR from the request's branch, if there is one.
+    fn find_open_pr(&self, request: &OpenPr) -> Result<Option<PrNumber>, PortError> {
+        let repo = &request.repo;
+        let owner = repo.split('/').next().unwrap_or(repo);
+        let what = format!("look for an open PR from {}", request.branch);
+        let head = format!("{owner}:{}", request.branch);
+        let open: Vec<Pull> = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/pulls",
+                &format!(
+                    "/repos/{repo}/pulls?{}",
+                    query(&[("state", "open"), ("head", &head)])
+                ),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        Ok(open.first().map(|pull| PrNumber(pull.number)))
     }
 
     fn app(&self, app: App) -> &AppConfig {
@@ -270,19 +315,15 @@ impl LiveGitHub {
         let mut attempt = 0;
         loop {
             let sent = self.send_once(bearer, method, &url, body);
-            let (status, remaining) = match &sent {
-                Ok((answer, remaining, _)) => (Some(answer.status), *remaining),
-                Err(_) => (None, None),
-            };
-            (self.log)(&GithubCall {
+            self.log_call(GithubCall {
                 app: app.name().to_string(),
                 method: method.to_string(),
                 route: route.to_string(),
-                status,
-                remaining,
+                status: sent.status,
+                remaining: sent.remaining,
                 ticket: self.ticket.get(),
             });
-            let (answer, _, wait) = sent?;
+            let (answer, wait) = sent.result?;
             match wait {
                 Some(wait) if attempt < RETRIES && wait <= LONGEST_WAIT => {
                     (self.sleep)(wait);
@@ -304,52 +345,86 @@ impl LiveGitHub {
         }
     }
 
-    /// One request: the answer, the rate limit left, and how long to wait
-    /// before a retry when the answer is a rate limit.
-    fn send_once(
+    /// Write one call-log row. A failure is reported once and the call goes on.
+    fn log_call(&self, call: GithubCall) {
+        if let Err(error) = (self.log)(&call)
+            && !self.log_failed.replace(true)
+        {
+            (self.warn)(&format!(
+                "yard: the GitHub call log cannot be written, further failures are not reported: {error}"
+            ));
+        }
+    }
+
+    /// One request. The status and rate limit are kept even when the body
+    /// cannot be read, so the call log shows the answer that came.
+    fn send_once(&self, bearer: &str, method: &str, url: &str, body: Option<&Value>) -> Attempt {
+        let transport = |error: ureq::Error| failed(format!("{method} {url}: {error}"));
+        let mut response = match self.exchange(bearer, method, url, body) {
+            Ok(response) => response,
+            Err(error) => {
+                return Attempt {
+                    status: None,
+                    remaining: None,
+                    result: Err(error),
+                };
+            }
+        };
+        let status = response.status().as_u16();
+        let remaining = header(&response, "x-ratelimit-remaining");
+        let wait = self.rate_limit_wait(&response);
+        let result = response
+            .body_mut()
+            .read_to_string()
+            .map_err(transport)
+            .map(|body| {
+                let answer = Answer { status, body };
+                let wait = wait.or_else(|| {
+                    let secondary = status == 403
+                        && answer
+                            .message()
+                            .to_lowercase()
+                            .contains("secondary rate limit");
+                    (status == 429 || secondary).then_some(DEFAULT_WAIT)
+                });
+                (answer, wait)
+            });
+        Attempt {
+            status: Some(status),
+            remaining,
+            result,
+        }
+    }
+
+    fn exchange(
         &self,
         bearer: &str,
         method: &str,
         url: &str,
         body: Option<&Value>,
-    ) -> Result<(Answer, Option<i64>, Option<Duration>), PortError> {
+    ) -> Result<Response<ureq::Body>, PortError> {
+        let transport = |error: ureq::Error| failed(format!("{method} {url}: {error}"));
         let request = Request::builder()
             .method(method)
             .uri(url)
             .header("accept", "application/vnd.github+json")
             .header("x-github-api-version", "2022-11-28")
             .header("authorization", format!("Bearer {bearer}"));
-        let transport = |error: ureq::Error| failed(format!("{method} {url}: {error}"));
-        let mut response = match body {
+        match body {
             Some(body) => {
                 let request = request
                     .header("content-type", "application/json")
                     .body(body.to_string())
                     .map_err(|error| failed(error.to_string()))?;
-                self.http.run(request).map_err(transport)?
+                self.http.run(request).map_err(transport)
             }
             None => {
                 let request = request
                     .body(())
                     .map_err(|error| failed(error.to_string()))?;
-                self.http.run(request).map_err(transport)?
+                self.http.run(request).map_err(transport)
             }
-        };
-        let remaining = header(&response, "x-ratelimit-remaining");
-        let wait = self.rate_limit_wait(&response);
-        let answer = Answer {
-            status: response.status().as_u16(),
-            body: response.body_mut().read_to_string().map_err(transport)?,
-        };
-        let wait = wait.or_else(|| {
-            let secondary = answer.status == 403
-                && answer
-                    .message()
-                    .to_lowercase()
-                    .contains("secondary rate limit");
-            (answer.status == 429 || secondary).then_some(DEFAULT_WAIT)
-        });
-        Ok((answer, remaining, wait))
+        }
     }
 
     /// The wait a 403 or 429 answer gives: `retry-after`, or the time to
@@ -372,6 +447,28 @@ impl LiveGitHub {
         }
         None
     }
+}
+
+/// A query string with every name and value percent-encoded, so a branch
+/// named `fix/a&b` is searched as that and not as `fix/a`.
+fn query(pairs: &[(&str, &str)]) -> String {
+    fn encode(text: &str) -> String {
+        let mut out = String::new();
+        for byte in text.bytes() {
+            match byte {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                    out.push(byte as char)
+                }
+                _ => out.push_str(&format!("%{byte:02X}")),
+            }
+        }
+        out
+    }
+    let pairs: Vec<String> = pairs
+        .iter()
+        .map(|(name, value)| format!("{}={}", encode(name), encode(value)))
+        .collect();
+    pairs.join("&")
 }
 
 fn header<T: std::str::FromStr>(response: &Response<ureq::Body>, name: &str) -> Option<T> {
@@ -446,43 +543,35 @@ impl Status {
 
 impl GitHub for LiveGitHub {
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
-        let repo = &request.repo;
-        let owner = repo.split('/').next().unwrap_or(repo);
-        let what = format!("look for an open PR from {}", request.branch);
-        let open: Vec<Pull> = self
-            .call(
-                App::Agents,
-                repo,
-                "GET",
-                "/repos/{owner}/{repo}/pulls",
-                &format!(
-                    "/repos/{repo}/pulls?state=open&head={owner}:{}",
-                    request.branch
-                ),
-                None,
-            )?
-            .expect_ok(&what)?
-            .json(&what)?;
-        if let Some(pull) = open.first() {
-            return Ok(PrNumber(pull.number));
+        if let Some(pr) = self.find_open_pr(request)? {
+            return Ok(pr);
         }
         let what = format!("open a PR from {}", request.branch);
-        let created: Pull = self
-            .call(
-                App::Agents,
-                repo,
-                "POST",
-                "/repos/{owner}/{repo}/pulls",
-                &format!("/repos/{repo}/pulls"),
-                Some(&json!({
-                    "title": request.title,
-                    "body": request.body,
-                    "head": request.branch,
-                    "base": self.config.base_branch,
-                })),
-            )?
-            .expect_ok(&what)?
-            .json(&what)?;
+        let repo = &request.repo;
+        let answer = self.call(
+            App::Agents,
+            repo,
+            "POST",
+            "/repos/{owner}/{repo}/pulls",
+            &format!("/repos/{repo}/pulls"),
+            Some(&json!({
+                "title": request.title,
+                "body": request.body,
+                "head": request.branch,
+                "base": self.config.base_branch,
+            })),
+        )?;
+        // Another caller opened the PR between our look and our create.
+        if answer.status == 422
+            && answer
+                .body
+                .to_lowercase()
+                .contains("pull request already exists")
+            && let Some(pr) = self.find_open_pr(request)?
+        {
+            return Ok(pr);
+        }
+        let created: Pull = answer.expect_ok(&what)?.json(&what)?;
         Ok(PrNumber(created.number))
     }
 
@@ -512,7 +601,10 @@ impl GitHub for LiveGitHub {
                     repo,
                     "GET",
                     "/repos/{owner}/{repo}/commits/{ref}/check-runs",
-                    &format!("/repos/{repo}/commits/{head}/check-runs?per_page={PAGE}&page={page}"),
+                    &format!(
+                        "/repos/{repo}/commits/{head}/check-runs?{}",
+                        query(&[("per_page", &PAGE.to_string()), ("page", &page.to_string())])
+                    ),
                     None,
                 )?
                 .expect_ok(&what)?
@@ -532,7 +624,10 @@ impl GitHub for LiveGitHub {
                     repo,
                     "GET",
                     "/repos/{owner}/{repo}/commits/{ref}/status",
-                    &format!("/repos/{repo}/commits/{head}/status?per_page={PAGE}&page={page}"),
+                    &format!(
+                        "/repos/{repo}/commits/{head}/status?{}",
+                        query(&[("per_page", &PAGE.to_string()), ("page", &page.to_string())])
+                    ),
                     None,
                 )?
                 .expect_ok(&what)?

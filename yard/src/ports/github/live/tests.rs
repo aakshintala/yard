@@ -16,10 +16,12 @@ use serde_json::Value;
 
 use super::stub::{Reply, Stub, reply};
 use super::*;
+use crate::conductor::{Conductor, Config, Outcome};
 use crate::ports::clock::fake::FakeClock;
-use crate::ports::github::PrRead;
-use crate::store::Store;
+use crate::ports::git::fake::FakeGit;
+use crate::ports::job_runner::fake::FakeJobRunner;
 use crate::store::testing::store;
+use crate::store::{NewTicket, Store, StoreError, TicketKind};
 use crate::types::TicketId;
 
 const REPO: &str = "example/widgets";
@@ -74,7 +76,7 @@ fn harness(stub: &Stub, test: &str) -> Harness {
     let github = LiveGitHub::new(
         config,
         clock.clone(),
-        Box::new(move |call| logger.record_github_call(call).unwrap()),
+        Box::new(move |call| logger.record_github_call(call)),
     )
     .with_sleep(Box::new(move |wait| sleeps.borrow_mut().push(wait)));
     Harness {
@@ -237,7 +239,7 @@ fn open_pr_returns_the_branch_s_open_pr_and_opens_nothing() {
         installation(),
         token(1),
         reply(
-            "GET /repos/example/widgets/pulls?state=open&head=example:yard/t-1",
+            "GET /repos/example/widgets/pulls?state=open&head=example%3Ayard%2Ft-1",
             200,
             &format!("[{}]", pull(7, "open", "null", "c1")),
         ),
@@ -255,7 +257,7 @@ fn open_pr_opens_a_pr_against_the_base_branch_when_there_is_none() {
         installation(),
         token(1),
         reply(
-            "GET /repos/example/widgets/pulls?state=open&head=example:yard/t-1",
+            "GET /repos/example/widgets/pulls?state=open&head=example%3Ayard%2Ft-1",
             200,
             "[]",
         ),
@@ -449,71 +451,6 @@ fn retries_stop_after_a_bound_and_a_plain_403_is_not_retried() {
     assert_eq!(stub.sent().len(), 7);
 }
 
-/// One ticket from open PR to merge, with two reads while CI runs: the count
-/// the PR body reports.
-#[test]
-fn one_ticket_from_open_pr_to_merge_takes_seventeen_calls() {
-    let pending = || {
-        read(
-            pull(7, "open", "null", "c1"),
-            check_runs(&[("ci", "in_progress", "null")]),
-            statuses(&[]),
-        )
-    };
-    let passed = |review: &[(&str, &str)]| {
-        read(
-            pull(7, "open", "null", "c1"),
-            check_runs(&[("ci", "completed", r#""success""#)]),
-            statuses(review),
-        )
-    };
-    let mut script = vec![
-        installation(),
-        token(1),
-        reply(
-            "GET /repos/example/widgets/pulls?state=open&head=example:yard/t-1",
-            200,
-            "[]",
-        ),
-        reply(
-            "POST /repos/example/widgets/pulls",
-            201,
-            &pull(7, "open", "null", "c1"),
-        ),
-    ];
-    script.extend(pending());
-    script.extend(passed(&[]));
-    script.extend([
-        installation(),
-        token(2),
-        reply("POST /repos/example/widgets/statuses/c1", 201, "{}"),
-    ]);
-    script.extend(passed(&[(REVIEW_CONTEXT, "success")]));
-    script.push(reply(
-        "PUT /repos/example/widgets/pulls/7/merge",
-        200,
-        r#"{"sha": "m1", "merged": true}"#,
-    ));
-    let stub = Stub::start(script);
-    let h = harness(&stub, "ticket");
-    let head = CommitSha("c1".to_string());
-
-    let pr = h.github.open_pr(&open_pr_request()).unwrap();
-    let first = h.github.read_pr(REPO, pr, &head).unwrap();
-    let second = h.github.read_pr(REPO, pr, &head).unwrap();
-    h.github
-        .post_status(REPO, &head, ReviewStatus::Approved)
-        .unwrap();
-    let last = h.github.read_pr(REPO, pr, &head).unwrap();
-    let merged = h.github.merge(REPO, pr, &head).unwrap();
-
-    assert!(matches!(first, PrRead::Ready(_)));
-    assert!(matches!(second, PrRead::Ready(_)));
-    assert!(matches!(last, PrRead::Ready(_)));
-    assert_eq!(merged, CommitSha("m1".to_string()));
-    assert_eq!(h.store.github_calls(Timestamp(0)).unwrap().len(), 17);
-}
-
 /// `count` passing check runs, `n0`, `n1`, ...
 fn many_runs(count: usize) -> String {
     let names: Vec<String> = (0..count).map(|n| format!("n{n}")).collect();
@@ -636,4 +573,215 @@ fn calls_are_logged_with_the_ticket_they_were_made_for() {
             None
         ]
     );
+}
+
+#[test]
+fn a_branch_name_with_an_ampersand_is_searched_whole() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            "GET /repos/example/widgets/pulls?state=open&head=example%3Afix%2Fa%26b",
+            200,
+            &format!("[{}]", pull(7, "open", "null", "c1")),
+        ),
+    ]);
+    let h = harness(&stub, "encoded");
+    let request = OpenPr {
+        branch: "fix/a&b".to_string(),
+        ..open_pr_request()
+    };
+
+    assert_eq!(h.github.open_pr(&request).unwrap(), PrNumber(7));
+}
+
+#[test]
+fn a_create_that_loses_the_race_returns_the_pr_that_won() {
+    let list = "GET /repos/example/widgets/pulls?state=open&head=example%3Ayard%2Ft-1";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(list, 200, "[]"),
+        reply(
+            "POST /repos/example/widgets/pulls",
+            422,
+            r#"{"message": "Validation Failed", "errors": [{"resource": "PullRequest",
+                "code": "custom",
+                "message": "A pull request already exists for example:yard/t-1."}]}"#,
+        ),
+        reply(list, 200, &format!("[{}]", pull(9, "open", "null", "c1"))),
+    ]);
+    let h = harness(&stub, "race");
+
+    assert_eq!(h.github.open_pr(&open_pr_request()).unwrap(), PrNumber(9));
+}
+
+#[test]
+fn another_validation_error_on_create_still_fails() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            "GET /repos/example/widgets/pulls?state=open&head=example%3Ayard%2Ft-1",
+            200,
+            "[]",
+        ),
+        reply(
+            "POST /repos/example/widgets/pulls",
+            422,
+            r#"{"message": "Validation Failed", "errors": [{"message": "No commits between main and yard/t-1"}]}"#,
+        ),
+    ]);
+    let h = harness(&stub, "invalid");
+
+    let error = h.github.open_pr(&open_pr_request()).unwrap_err();
+    assert!(error.to_string().contains("422"), "{error}");
+}
+
+#[test]
+fn a_wait_over_a_minute_is_returned_at_once_and_one_within_it_is_slept() {
+    let get = "GET /repos/example/widgets/pulls/7";
+    let mut script = vec![
+        installation(),
+        token(1),
+        // Over the cap by a second: returned, not slept.
+        reply(get, 429, r#"{"message": "Too many requests"}"#).header("retry-after", "61"),
+        // The fake clock reads 1 s; the window resets at 601 s.
+        reply(get, 403, r#"{"message": "API rate limit exceeded"}"#)
+            .header("x-ratelimit-remaining", "0")
+            .header("x-ratelimit-reset", "601"),
+        // At the cap exactly: slept, then retried.
+        reply(get, 429, r#"{"message": "Too many requests"}"#).header("retry-after", "60"),
+    ];
+    script.extend(read(
+        pull(7, "open", "null", "c1"),
+        check_runs(&[("build", "completed", r#""success""#)]),
+        statuses(&[]),
+    ));
+    let stub = Stub::start(script);
+    let h = harness(&stub, "cap");
+
+    let waits = |error: PortError| match error {
+        PortError::RateLimited { wait, .. } => wait,
+        other => panic!("expected RateLimited, got {other}"),
+    };
+    let header = h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err();
+    assert_eq!(waits(header), Duration::from_secs(61));
+    let reset = h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err();
+    assert_eq!(waits(reset), Duration::from_secs(601));
+    assert!(h.slept.borrow().is_empty());
+
+    h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
+    assert_eq!(*h.slept.borrow(), [Duration::from_secs(60)]);
+}
+
+#[test]
+fn a_body_that_fails_to_read_is_logged_with_the_status_that_came() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply("GET /repos/example/widgets/pulls/7", 200, "{}")
+            .header("x-ratelimit-remaining", "4000")
+            .cut(),
+    ]);
+    let h = harness(&stub, "cut");
+
+    assert!(h.github.fetch_pr(REPO, PrNumber(7)).is_err());
+    let calls = h.store.github_calls(Timestamp(0)).unwrap();
+    let last = &calls.last().unwrap().1;
+    assert_eq!((last.status, last.remaining), (Some(200), Some(4000)));
+}
+
+#[test]
+fn a_call_log_that_cannot_be_written_does_not_fail_the_call_and_is_reported_once() {
+    let status = "POST /repos/example/widgets/statuses/c1";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(status, 201, "{}"),
+        reply(status, 201, "{}"),
+    ]);
+    let h = harness(&stub, "log-down");
+    let warned = Rc::new(RefCell::new(Vec::new()));
+    let warnings = warned.clone();
+    let github = LiveGitHub::new(
+        h.github.config.clone(),
+        h.clock.clone(),
+        Box::new(|_| Err(StoreError::NoTicket(TicketId(1)))),
+    )
+    .with_warn(Box::new(move |message| {
+        warnings.borrow_mut().push(message.to_string())
+    }));
+    let commit = CommitSha("c1".to_string());
+
+    for _ in 0..2 {
+        github
+            .post_status(REPO, &commit, ReviewStatus::Approved)
+            .unwrap();
+    }
+    assert_eq!(warned.borrow().len(), 1, "{:?}", warned.borrow());
+}
+
+/// A GitHub that answers like the real one for one ticket whose PR is #1.
+fn one_ticket_router(line: &str) -> Reply {
+    let ok = |body: &str| reply("", 200, body);
+    match line {
+        "GET /repos/example/widgets/installation" => installation(),
+        "POST /app/installations/42/access_tokens" => token(1),
+        "GET /repos/example/widgets/pulls?state=open&head=example%3Ayard%2Ft-1" => ok("[]"),
+        "POST /repos/example/widgets/pulls" => reply("", 201, &pull(1, "open", "null", "c1")),
+        "GET /repos/example/widgets/pulls/1" => ok(&pull(1, "open", "null", "c1")),
+        "GET /repos/example/widgets/commits/c1/check-runs?per_page=100&page=1" => {
+            ok(&check_runs(&[("ci", "completed", r#""success""#)]))
+        }
+        "GET /repos/example/widgets/commits/c1/status?per_page=100&page=1" => ok(&statuses(&[])),
+        "POST /repos/example/widgets/statuses/c1" => reply("", 201, "{}"),
+        "PUT /repos/example/widgets/pulls/1/merge" => ok(r#"{"sha": "m1", "merged": true}"#),
+        other => reply("", 599, &format!("unexpected `{other}`")),
+    }
+}
+
+/// The count the PR body reports: a real conductor run, from open PR to
+/// merge, on fake git and a fake job runner, against the live adapter on the
+/// HTTP stub. Every row logged for the ticket is counted.
+#[test]
+fn one_ticket_from_open_pr_to_merge_logs_seventeen_calls() {
+    let stub = Stub::serve(one_ticket_router);
+    let h = harness(&stub, "conductor");
+    let ticket = h
+        .store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: REPO.to_string(),
+            title: "Add the widget".to_string(),
+            body: "It should hold three items.".to_string(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+        })
+        .unwrap()
+        .id;
+    let (git, jobs) = (FakeGit::new(), FakeJobRunner::new());
+    let conductor = Conductor {
+        store: &h.store,
+        github: &h.github,
+        jobs: &jobs,
+        git: &git,
+        config: Config {
+            holder: "lane-a".to_string(),
+            host: "test-host".to_string(),
+            lease: Duration::from_secs(600),
+        },
+    };
+
+    let report = conductor.run(ticket).unwrap();
+
+    assert_eq!(report.outcome, Outcome::Done);
+    let calls = h.store.github_calls(Timestamp(0)).unwrap();
+    let for_ticket = calls
+        .iter()
+        .filter(|(_, call)| call.ticket == Some(ticket))
+        .count();
+    assert_eq!(for_ticket, 17, "{:?}", stub.lines());
+    assert_eq!(calls.len(), for_ticket, "a call was logged for no ticket");
 }
