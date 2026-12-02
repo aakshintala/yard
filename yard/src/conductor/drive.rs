@@ -321,10 +321,7 @@ impl Conductor<'_> {
     /// key when the handle was never recorded.
     fn job(&self, step: Step, run: RunId, spec: &JobSpec) -> Result<(JobId, JobResult), Halt> {
         let kind = spec.kind;
-        let (job, left_behind) = match self.store.unfinished_job(spec.ticket, kind)? {
-            Some(job) => (job, true),
-            None => (self.store.new_job(run, spec.ticket, kind)?, false),
-        };
+        let (job, left_behind) = self.store.reserve_job(self.held(spec.ticket), run, kind)?;
         let handle = match job.handle {
             Some(handle) => JobHandle(handle),
             None => {

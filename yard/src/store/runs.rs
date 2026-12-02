@@ -3,7 +3,7 @@
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 
-use super::{Store, StoreError, parsed, text};
+use super::{Held, Store, StoreError, parsed, text};
 use crate::ports::job_runner::{JobKind, JobState};
 use crate::types::{JobId, RunId, TicketId, Timestamp};
 
@@ -99,6 +99,22 @@ impl Store {
             })?
             .collect::<Result<_, _>>()?;
         Ok(runs)
+    }
+
+    /// The unfinished job of this kind for the ticket, or a new one, chosen in
+    /// one transaction that the caller's live claim fences. `true` means the
+    /// job was left behind by an earlier pass. Two conductors can never both
+    /// be told to start a job for the same ticket.
+    pub fn reserve_job(
+        &self,
+        held: Held<'_>,
+        run: RunId,
+        kind: JobKind,
+    ) -> Result<(Job, bool), StoreError> {
+        self.while_held(held, || match self.unfinished_job(held.ticket, kind)? {
+            Some(job) => Ok((job, true)),
+            None => Ok((self.new_job(run, held.ticket, kind)?, false)),
+        })
     }
 
     /// Record a job before the runner is asked to start it, and give it the
@@ -197,6 +213,41 @@ mod tests {
 
     use super::*;
     use crate::store::testing::{store, ticket};
+
+    #[test]
+    fn a_job_is_reserved_only_under_a_live_claim_and_only_once() {
+        let (store, clock) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let lease = Duration::from_secs(60);
+        let held = |holder| Held {
+            ticket: id,
+            holder,
+            lease,
+        };
+
+        store.claim(id, "lane-a", lease).unwrap();
+        let (first, left_behind) = store
+            .reserve_job(held("lane-a"), run, JobKind::Build)
+            .unwrap();
+        assert!(!left_behind);
+        let again = store
+            .reserve_job(held("lane-a"), run, JobKind::Build)
+            .unwrap();
+        assert_eq!(again, (first.clone(), true));
+
+        // The lease runs out and another lane takes the ticket: the first lane
+        // is refused, and the second is handed the job already there.
+        clock.advance(lease * 2);
+        store.claim(id, "lane-b", lease).unwrap();
+        let lost = store.reserve_job(held("lane-a"), run, JobKind::Build);
+        assert!(matches!(lost, Err(StoreError::ClaimLost { .. })));
+        let taken = store
+            .reserve_job(held("lane-b"), run, JobKind::Build)
+            .unwrap();
+        assert_eq!(taken, (first, true));
+        assert_eq!(store.jobs(id).unwrap().len(), 1);
+    }
 
     #[test]
     fn a_run_and_its_jobs_read_back_with_how_they_ended() {
