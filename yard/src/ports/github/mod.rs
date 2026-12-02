@@ -144,6 +144,17 @@ pub trait GitHub {
     fn close_issue(&self, repo: &str, issue: IssueNumber, how: IssueClose)
     -> Result<(), PortError>;
 
+    /// Rerun the failed jobs of every CI run on `commit`, once: a run that
+    /// has been rerun already is left alone, so a caller that crashed after
+    /// asking can ask again and nothing is rerun twice. Returns the names of
+    /// the tests the first attempt's failed jobs' logs say failed, as
+    /// [`failed_tests`] reads them; empty when no log names one.
+    fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Vec<String>, PortError>;
+
+    /// Whether every check on the head of the base branch passed. False when
+    /// any failed or is still running, or there are none.
+    fn base_ci_green(&self, repo: &str) -> Result<bool, PortError>;
+
     /// Name the ticket the next calls are made for, so the call log can count
     /// calls per ticket. `None` clears it. Only [`ForTicket`] calls this; an
     /// adapter with no call log keeps the default.
@@ -215,6 +226,34 @@ impl GitHub for ForTicket<'_> {
     ) -> Result<(), PortError> {
         self.scoped(|github| github.close_issue(repo, issue, how))
     }
+
+    fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Vec<String>, PortError> {
+        self.scoped(|github| github.rerun_failed(repo, commit))
+    }
+
+    fn base_ci_green(&self, repo: &str) -> Result<bool, PortError> {
+        self.scoped(|github| github.base_ci_green(repo))
+    }
+}
+
+/// The tests a test log says failed, in the order it names them, each once.
+/// Reads the libtest line `test <name> ... FAILED`, with or without the
+/// timestamp prefix GitHub puts on each line of a job log.
+pub fn failed_tests(log: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for line in log.lines() {
+        let Some(start) = line.find("test ") else {
+            continue;
+        };
+        let Some(name) = line[start + 5..].trim_end().strip_suffix(" ... FAILED") else {
+            continue;
+        };
+        let name = name.trim();
+        if !name.is_empty() && !name.contains(' ') && !names.iter().any(|known| known == name) {
+            names.push(name.to_string());
+        }
+    }
+    names
 }
 
 #[cfg(test)]
@@ -234,6 +273,17 @@ mod tests {
             name: "ci".to_string(),
             state,
         }
+    }
+
+    #[test]
+    fn failed_tests_are_read_from_libtest_lines_once_each() {
+        let log = "2026-12-01T10:00:00.0Z test store::a ... ok\n\
+                   2026-12-01T10:00:00.1Z test store::b ... FAILED\n\
+                   test conductor::c ... FAILED\n\
+                   test result: FAILED. 1 passed; 2 failed\n\
+                   test store::b ... FAILED\n";
+        assert_eq!(failed_tests(log), ["store::b", "conductor::c"]);
+        assert!(failed_tests("error: could not compile").is_empty());
     }
 
     #[test]
