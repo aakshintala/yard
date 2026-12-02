@@ -29,34 +29,15 @@ pub enum PortError {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
-    use super::git::{Git, Worktree, live::LiveGit};
     use super::job_runner::{JobHandle, JobRunner, live::LiveJobRunner};
-    use crate::types::TicketId;
 
     #[test]
     fn the_unwritten_adapters_say_which_call_is_not_implemented() {
-        let worktree = Worktree {
-            path: PathBuf::from("worktrees/t-1"),
-            branch: "yard/t-1".to_string(),
-        };
-        let errors = [
-            LiveGit.worktree("example/widgets", TicketId(1)).err(),
-            LiveGit.push(&worktree).err(),
-            LiveJobRunner.wait(&JobHandle("job-1".to_string())).err(),
-        ];
+        let errors = [LiveJobRunner.wait(&JobHandle("job-1".to_string())).err()];
         let messages: Vec<String> = errors
             .into_iter()
             .map(|error| error.unwrap().to_string())
             .collect();
-        assert_eq!(
-            messages,
-            [
-                "git: worktree is not implemented yet",
-                "git: push is not implemented yet",
-                "job_runner: wait is not implemented yet",
-            ]
-        );
+        assert_eq!(messages, ["job_runner: wait is not implemented yet"]);
     }
 }
