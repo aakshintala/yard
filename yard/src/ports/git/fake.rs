@@ -78,6 +78,13 @@ impl Git for FakeGit {
         Ok(head)
     }
 
+    fn current_head(&self, _worktree: &Worktree) -> Result<CommitSha, PortError> {
+        self.head.borrow().clone().ok_or(PortError::Failed {
+            port: "git",
+            message: "the branch has no commit".to_string(),
+        })
+    }
+
     fn push(&self, _worktree: &Worktree) -> Result<CommitSha, PortError> {
         let head = self.head.borrow().clone().ok_or(PortError::Failed {
             port: "git",

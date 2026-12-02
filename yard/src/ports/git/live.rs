@@ -294,6 +294,10 @@ impl Git for LiveGit {
         self.head(path)
     }
 
+    fn current_head(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
+        self.head(&worktree.path)
+    }
+
     fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
         let head = self.head(&worktree.path)?;
         self.push_commit(worktree, &head)?;
@@ -493,6 +497,20 @@ mod tests {
 
         assert_eq!(sandbox.git.worktree(REPO, TICKET).unwrap(), worktree);
         assert_eq!(sandbox.git.head(&worktree.path).unwrap(), commit);
+    }
+
+    #[test]
+    fn the_current_head_is_a_commit_made_before_this_call() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let start = Git::current_head(&sandbox.git, &worktree).unwrap();
+        sandbox.write(&worktree.path, "work", "one\n");
+        let commit = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+
+        // Nothing left to commit, as after a crash: HEAD still names the commit.
+        assert!(!sandbox.git.changed(&worktree).unwrap());
+        assert_eq!(Git::current_head(&sandbox.git, &worktree).unwrap(), commit);
+        assert_ne!(start, commit);
     }
 
     #[test]

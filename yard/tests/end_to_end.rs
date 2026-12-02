@@ -1677,6 +1677,46 @@ fn a_fix_that_changes_nothing_keeps_the_head_and_the_verify_gets_its_report() {
     assert_eq!(world.git.pushed(), [sha("c1")]);
 }
 
+/// A pass that dies after the fix job's commit and before `fix.done` leaves
+/// nothing to commit. The resumed pass takes the head from the worktree, so
+/// the fix commit is pushed and the verify gets a diff, not an empty range.
+#[test]
+fn a_fix_committed_before_the_pass_died_is_pushed_and_verified() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let review = JobOutput::Review {
+        findings: vec!["src/widget.rs:9: a fifth item is dropped".to_string()],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    // The first fix job ends without `fix.done`: the pass stops there.
+    world
+        .jobs
+        .script(JobKind::Fix, JobState::Failed, JobOutput::None);
+    let died = drive(&world, ticket);
+    assert!(matches!(died, Outcome::Park(_)), "{died:?}");
+    assert!(!world.record(ticket).contains(&"fix.done".to_string()));
+
+    // The fix commit exists in the worktree; the resumed pass finds nothing
+    // to commit.
+    world
+        .git
+        .commit(&world.worktree(ticket), "the fix job's own commit")
+        .unwrap();
+    world.git.leave_unchanged();
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let events = world.store.events(ticket).unwrap();
+    let fixed = events.iter().find(|e| e.name == "fix.done").unwrap();
+    assert_eq!(fixed.payload["commit"], "c2");
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("c2")]);
+    let started = world.jobs.started();
+    let verify = started.iter().find(|s| s.kind == JobKind::Verify).unwrap();
+    assert!(verify.brief.contains("git diff c1..c2"), "{}", verify.brief);
+    assert!(!verify.brief.contains("The fix changed no file"));
+}
+
 /// A behaviour finding the verify judges older than this change closes, and
 /// a ticket is filed for it in the same transaction as `verify.done`.
 #[test]

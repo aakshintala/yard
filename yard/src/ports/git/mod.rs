@@ -40,6 +40,11 @@ pub trait Git {
     /// when nothing changed; ask [`Git::changed`] first.
     fn commit(&self, worktree: &Worktree, message: &str) -> Result<CommitSha, PortError>;
 
+    /// The commit the worktree's branch is on now, whether or not this
+    /// session made it. A step that must know where a job left the branch
+    /// reads it here, never from the record.
+    fn current_head(&self, worktree: &Worktree) -> Result<CommitSha, PortError>;
+
     /// Push the branch and return the commit that was pushed. Never forces.
     fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError>;
 

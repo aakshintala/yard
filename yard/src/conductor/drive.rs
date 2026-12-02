@@ -443,14 +443,17 @@ impl Conductor<'_> {
                 findings.retain(|finding| !facts.surveyor.contains(&finding.id));
                 let round = facts.fixes + 1;
                 let (job, result) = job(JobKind::Fix, worktree, brief, findings)?;
-                // A fix that refuted every finding changed no file: the head
-                // stays, and the verify judges the refutations on the report.
+                // The head is where the worktree is, not what the record says:
+                // a crash after the commit leaves nothing to commit on the
+                // resumed pass, and the record still holds the old head. A
+                // fix that refuted every finding changed no file, so the head
+                // stays and the verify judges the refutations on the report.
                 let commit = match self.git.changed(worktree)? {
                     true => {
                         let message = format!("{}: fix review findings, round {round}", ticket.id);
                         self.git.commit(worktree, &message)?
                     }
-                    false => need(&facts.head, "a commit")?.clone(),
+                    false => self.git.current_head(worktree)?,
                 };
                 Event::Fixed {
                     job,
