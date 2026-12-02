@@ -1368,3 +1368,31 @@ fn stopping_a_job_no_supervisor_has_locked_keeps_a_late_one_from_running_it() {
     // Stopping again reads the stopped lock as no supervisor.
     runner.stop(key).unwrap();
 }
+
+/// Seen on a real run: a reviewer with findings ends on `DONE_WITH_CONCERNS`,
+/// and `delegate` records that as the job's status.
+#[test]
+fn a_review_that_ends_with_concerns_succeeded() {
+    let setup = Setup::new("review-concerns");
+    let runner = setup.runner();
+    let text = "```yard-review\n{\"findings\": [\"a.rs:1: wrong\"]}\n```\n";
+    setup.record("DONE_WITH_CONCERNS", text);
+
+    let job = runner
+        .start("t-3-review-1-1", &setup.spec(JobKind::Review))
+        .unwrap();
+    wait_for_file(&setup.root.join("state/t-3-review-1-1/exit"));
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+
+    for status in ["BLOCKED", "NEEDS_CONTEXT", "ERROR"] {
+        let record = serde_json::json!({ "status": status, "result": { "text": text } });
+        assert_eq!(
+            record_state(JobKind::Review, Some(&record), &[]),
+            JobState::Failed,
+            "{status}"
+        );
+    }
+}
