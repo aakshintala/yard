@@ -71,6 +71,14 @@ impl Store {
     /// Create an open ticket. The store picks the id.
     pub fn new_ticket(&self, new: &NewTicket) -> Result<Ticket, StoreError> {
         let tx = self.transaction()?;
+        let ticket = self.insert_ticket(new)?;
+        tx.commit()?;
+        Ok(ticket)
+    }
+
+    /// The writes of [`Store::new_ticket`], for a caller's transaction.
+    pub(super) fn insert_ticket(&self, new: &NewTicket) -> Result<Ticket, StoreError> {
+        let tx = &self.conn;
         let ticket = tx.query_row(
             &format!(
                 "INSERT INTO tickets (github_issue, repo, title, body, state, kind, internal, created_at)
@@ -103,7 +111,6 @@ impl Store {
                 [ticket.id.0, blocker.0],
             )?;
         }
-        tx.commit()?;
         Ok(ticket)
     }
 

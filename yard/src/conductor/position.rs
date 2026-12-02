@@ -5,7 +5,7 @@ use super::event::Event;
 use super::rounds::Rounds;
 use super::step::{ParkReason, ParkReport, Step, Wait};
 use crate::ports::git::Worktree;
-use crate::ports::github::{CheckState, PrRead, PrSnapshot, PrState};
+use crate::ports::github::{Check, CheckState, PrRead, PrSnapshot, PrState, RunAttempt};
 use crate::store::TicketKind;
 use crate::types::{CommitSha, FindingId, PrNumber};
 
@@ -22,6 +22,12 @@ pub struct Facts {
     /// The commit last pushed.
     pub pushed: Option<CommitSha>,
     pub pr: Option<PrNumber>,
+    /// The commit CI was last asked to rerun failed jobs on.
+    pub rerun: Option<CommitSha>,
+    /// The failed tests that rerun's first attempt named.
+    pub rerun_tests: Vec<String>,
+    /// The Actions runs rerun on that commit, each with the attempt asked for.
+    pub rerun_runs: Vec<RunAttempt>,
     /// The commit CI was last seen green on.
     pub ci_passed: Option<CommitSha>,
     pub reviewed: bool,
@@ -53,6 +59,28 @@ impl Facts {
                 Event::Pushed { commit } => facts.pushed = Some(commit.clone()),
                 Event::PrOpened { pr } => facts.pr = Some(*pr),
                 Event::CiPassed { commit } => facts.ci_passed = Some(commit.clone()),
+                Event::RerunRequested {
+                    commit,
+                    tests,
+                    runs,
+                } => {
+                    // A later rerun on the same commit adds the runs that
+                    // failed after the first was asked for.
+                    if facts.rerun.as_ref() != Some(commit) {
+                        facts.rerun = Some(commit.clone());
+                        facts.rerun_tests.clear();
+                        facts.rerun_runs.clear();
+                    }
+                    for test in tests {
+                        if !facts.rerun_tests.contains(test) {
+                            facts.rerun_tests.push(test.clone());
+                        }
+                    }
+                    for run in runs {
+                        facts.rerun_runs.retain(|known| known.run != run.run);
+                        facts.rerun_runs.push(*run);
+                    }
+                }
                 Event::Reviewed { findings, .. } => {
                     facts.reviewed = true;
                     facts.open_findings = findings.clone();
@@ -78,7 +106,11 @@ impl Facts {
                 Event::WorktreeRemoved { .. } => facts.worktree_removed = true,
                 Event::AfterMerge { .. } => facts.finished = true,
                 Event::RoundsAcknowledged { .. } => facts.acknowledged = true,
-                Event::Parked(_) | Event::Other => {}
+                Event::FlakeSeen { .. }
+                | Event::FlakeFiled { .. }
+                | Event::HostFiled { .. }
+                | Event::Parked(_)
+                | Event::Other => {}
             }
         }
         facts
@@ -128,7 +160,7 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 ParkReason::PrClosed,
                 "the pull request was closed without merging".to_string(),
             ),
-            Step::WaitCi => judge_ci(pr),
+            Step::WaitCi => judge_ci(facts, pr),
             // Review may run on a read that says "wait" once CI passed on the
             // head. Merge may not: it acts on the PR, so it needs to see it.
             Step::Merge => match trusted(Step::Merge, pr) {
@@ -198,7 +230,14 @@ fn trusted(step: Step, pr: Option<&PrRead>) -> Result<&PrSnapshot, Position> {
     Err(Position::Wait { step, on })
 }
 
-fn judge_ci(pr: Option<&PrRead>) -> Position {
+/// Green: record it. Failed: rerun the failed jobs once per pushed commit,
+/// and park when they fail again. Otherwise wait.
+///
+/// GitHub can go on showing a rerun run's failed first attempt for a while,
+/// so a failure parks after a rerun only when its attempt is at least the one
+/// asked for. A failed check that is not an Actions job cannot be rerun and
+/// parks at once.
+fn judge_ci(facts: &Facts, pr: Option<&PrRead>) -> Position {
     let wait = |on| Position::Wait {
         step: Step::WaitCi,
         on,
@@ -207,18 +246,52 @@ fn judge_ci(pr: Option<&PrRead>) -> Position {
         Ok(snapshot) => &snapshot.checks,
         Err(wait) => return wait,
     };
-    let named = |state| -> Vec<&str> {
-        let in_state = checks.iter().filter(|check| check.state == state);
-        in_state.map(|check| check.name.as_str()).collect()
+    let rerun: &[RunAttempt] = match &facts.rerun {
+        Some(commit) if facts.pushed.as_ref() == Some(commit) => &facts.rerun_runs,
+        _ => &[],
     };
-    let failed = named(CheckState::Failed);
-    if !failed.is_empty() {
+    let mut cannot = Vec::new();
+    let mut again = Vec::new();
+    let mut fresh = false;
+    let mut stale = false;
+    for check in checks
+        .iter()
+        .filter(|check| check.state == CheckState::Failed)
+    {
+        let Check { name, run, .. } = check;
+        let Some(run) = run else {
+            cannot.push(name.as_str());
+            continue;
+        };
+        match rerun.iter().find(|asked| asked.run == run.run) {
+            Some(asked) if run.attempt >= asked.attempt => again.push(name.as_str()),
+            Some(_) => stale = true,
+            None => fresh = true,
+        }
+    }
+    let pending = checks
+        .iter()
+        .any(|check| check.state == CheckState::Pending);
+    if !cannot.is_empty() {
         park(
             Step::WaitCi,
             ParkReason::CiFailed,
-            format!("failed checks: {}", failed.join(", ")),
+            format!(
+                "failed checks that are not GitHub Actions jobs and cannot be rerun: {}",
+                cannot.join(", ")
+            ),
         )
-    } else if !named(CheckState::Pending).is_empty() {
+    } else if !again.is_empty() {
+        park(
+            Step::WaitCi,
+            ParkReason::CiFailed,
+            format!("failed checks after a rerun: {}", again.join(", ")),
+        )
+    } else if fresh {
+        Position::Run(Step::RerunCi)
+    } else if stale {
+        wait(Wait::Rerun)
+    } else if pending {
         wait(Wait::ChecksPending)
     } else {
         Position::Run(Step::WaitCi)
@@ -313,10 +386,19 @@ mod tests {
         events
     }
 
+    /// Check n is a job of Actions run n, on its first attempt.
     fn pr_read(head: &str, state: PrState, checks: &[CheckState]) -> PrRead {
+        pr_read_at(head, state, checks, 1)
+    }
+
+    fn pr_read_at(head: &str, state: PrState, checks: &[CheckState], attempt: u32) -> PrRead {
         let checks = checks.iter().enumerate().map(|(index, state)| Check {
             name: format!("check-{index}"),
             state: *state,
+            run: Some(RunAttempt {
+                run: index as i64,
+                attempt,
+            }),
         });
         PrRead::Ready(PrSnapshot {
             head: sha(head),
@@ -533,19 +615,106 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_check_parks_and_names_the_check() {
-        let events = waiting_for_ci();
+    fn a_failed_check_is_rerun_once_then_parks_and_names_the_check() {
+        let mut events = waiting_for_ci();
         let checks = [CheckState::Passed, CheckState::Failed, CheckState::Pending];
         let pr = pr_read("c1", PrState::Open, &checks);
+        assert_eq!(at(&events, Some(&pr)), Position::Run(Step::RerunCi));
+
+        // A rerun on an earlier commit does not count for this one.
+        events.insert(1, rerun("c0", 1));
+        assert_eq!(at(&events, Some(&pr)), Position::Run(Step::RerunCi));
+        events.push(rerun("c1", 1));
+        let pr = pr_read_at("c1", PrState::Open, &checks, 2);
         assert_eq!(
             at(&events, Some(&pr)),
             Position::Park(ParkReport {
                 step: Step::WaitCi,
                 reason: ParkReason::CiFailed,
-                seen: "failed checks: check-1".to_string(),
+                seen: "failed checks after a rerun: check-1".to_string(),
                 logs: Vec::new(),
             })
         );
+    }
+
+    /// GitHub accepted a rerun of Actions run `run` on `commit`, to attempt 2.
+    fn rerun(commit: &str, run: i64) -> Event {
+        Event::RerunRequested {
+            commit: sha(commit),
+            tests: Vec::new(),
+            runs: vec![RunAttempt { run, attempt: 2 }],
+        }
+    }
+
+    #[test]
+    fn after_a_rerun_the_first_attempt_s_failure_waits_and_only_a_later_attempt_parks() {
+        let mut events = waiting_for_ci();
+        let checks = [CheckState::Passed, CheckState::Failed];
+        let original = pr_read("c1", PrState::Open, &checks);
+        assert_eq!(at(&events, Some(&original)), Position::Run(Step::RerunCi));
+        events.push(rerun("c1", 1));
+
+        // GitHub goes on showing the first attempt's failure: every pass waits.
+        let waits = Position::Wait {
+            step: Step::WaitCi,
+            on: Wait::Rerun,
+        };
+        for _ in 0..3 {
+            assert_eq!(at(&events, Some(&original)), waits);
+        }
+
+        let failed_again = pr_read_at("c1", PrState::Open, &checks, 2);
+        match at(&events, Some(&failed_again)) {
+            Position::Park(report) => {
+                assert_eq!(report.reason, ParkReason::CiFailed);
+                assert_eq!(report.seen, "failed checks after a rerun: check-1");
+            }
+            other => panic!("expected a park, got {other:?}"),
+        }
+
+        let green = pr_read_at("c1", PrState::Open, &[CheckState::Passed; 2], 2);
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::WaitCi));
+    }
+
+    #[test]
+    fn a_failed_check_that_is_not_an_actions_job_parks_with_nothing_rerun() {
+        let events = waiting_for_ci();
+        let PrRead::Ready(mut snapshot) = pr_read("c1", PrState::Open, &[CheckState::Failed])
+        else {
+            unreachable!()
+        };
+        snapshot.checks[0].run = None;
+        match at(&events, Some(&PrRead::Ready(snapshot))) {
+            Position::Park(report) => {
+                assert_eq!(report.reason, ParkReason::CiFailed);
+                assert_eq!(
+                    report.seen,
+                    "failed checks that are not GitHub Actions jobs and cannot be rerun: check-0"
+                );
+            }
+            other => panic!("expected a park, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_second_rerun_on_the_same_commit_adds_its_runs_and_tests() {
+        let mut events = waiting_for_ci();
+        events.push(Event::RerunRequested {
+            commit: sha("c1"),
+            tests: vec!["a".to_string()],
+            runs: vec![RunAttempt { run: 1, attempt: 2 }],
+        });
+        events.push(Event::RerunRequested {
+            commit: sha("c1"),
+            tests: vec!["a".to_string(), "b".to_string()],
+            runs: vec![
+                RunAttempt { run: 1, attempt: 2 },
+                RunAttempt { run: 2, attempt: 2 },
+            ],
+        });
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.rerun_tests, ["a", "b"]);
+        assert_eq!(facts.rerun_runs.len(), 2);
     }
 
     #[test]

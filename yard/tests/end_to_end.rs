@@ -14,7 +14,7 @@ use yard::ports::git::fake::FakeGit;
 use yard::ports::git::{Git, MergeMain, Worktree};
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::github::{
-    CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, PrWait, ReviewStatus,
+    CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, PrWait, Rerun, ReviewStatus,
 };
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
@@ -759,6 +759,14 @@ impl GitHub for Limited<'_> {
     ) -> Result<(), PortError> {
         self.inner.close_issue(repo, issue, how)
     }
+
+    fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
+        self.inner.rerun_failed(repo, commit)
+    }
+
+    fn base_ci_green(&self, repo: &str) -> Result<bool, PortError> {
+        self.inner.base_ci_green(repo)
+    }
 }
 
 /// A pass whose GitHub call is rate limited ends as a wait at the step the
@@ -1101,4 +1109,190 @@ fn a_pass_that_dies_after_the_work_but_before_its_event_does_not_repeat_it() {
         world.store.ticket(ticket).unwrap().state,
         TicketState::Closed
     );
+}
+
+/// Run a ticket whose PR opens with `ci` failing, through the rerun, and set
+/// `ci` to `after` on its PR.
+fn rerun_then(world: &World, ticket: TicketId, pr: i64, commit: &str, after: CheckState) {
+    world.github.open_with(CheckState::Failed);
+    let report = world.run(ticket);
+    assert_eq!(
+        report.outcome,
+        Outcome::Wait {
+            step: Step::WaitCi,
+            on: Wait::Rerun
+        }
+    );
+    assert_eq!(world.record(ticket).last().unwrap(), "wait_ci.rerun");
+    let snapshot = FakeGitHub::snapshot(&sha(commit), after);
+    world.github.set_pr(PrNumber(pr), snapshot).unwrap();
+}
+
+#[test]
+fn a_failed_check_is_rerun_once_and_a_second_failure_parks_with_its_name() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Failed);
+    world.run(ticket);
+    // The fake puts the rerun check back to pending.
+    let pending = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::ChecksPending,
+    };
+    assert_eq!(world.run(ticket).outcome, pending);
+
+    // The rerun's own attempt fails.
+    let snapshot = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    for _ in 0..2 {
+        let Outcome::Park(report) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.step, Step::WaitCi);
+        assert_eq!(report.reason, ParkReason::CiFailed);
+        assert_eq!(report.seen, "failed checks after a rerun: ci");
+    }
+    assert_eq!(world.github.reruns(), [sha("c1")]);
+    let reruns = world.record(ticket);
+    assert_eq!(
+        reruns
+            .iter()
+            .filter(|name| *name == "wait_ci.rerun")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_rerun_not_yet_possible_waits_and_one_refused_parks_and_neither_is_recorded() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Failed);
+    world.github.answer_next_rerun(Rerun::NotYet);
+    assert_eq!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::WaitCi,
+            on: Wait::FailedRunNotDone,
+        }
+    );
+
+    world.github.answer_next_rerun(Rerun::Refused(
+        "GitHub refused to rerun CI run 1".to_string(),
+    ));
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::CiFailed);
+    assert_eq!(
+        report.seen,
+        "failed checks cannot be rerun: GitHub refused to rerun CI run 1"
+    );
+    assert!(
+        !world
+            .record(ticket)
+            .iter()
+            .any(|name| name == "wait_ci.rerun")
+    );
+}
+
+#[test]
+fn a_test_that_passes_on_rerun_is_recorded_and_its_second_sighting_files_one_flake_ticket() {
+    let world = World::new();
+    let flaky = "widgets::holds_three";
+    let flake_tickets = || {
+        let tickets = world.store.list_tickets().unwrap();
+        let flakes = tickets
+            .into_iter()
+            .filter(|t| t.title.starts_with("Flaky test"));
+        flakes.collect::<Vec<_>>()
+    };
+    // Three tickets each see the test fail, then pass on a rerun.
+    for (n, commit) in [(1, "c1"), (2, "c2"), (3, "c3")] {
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        world.github.set_failed_tests(&sha(commit), &[flaky]);
+        rerun_then(&world, ticket, n, commit, CheckState::Passed);
+        assert_eq!(world.run(ticket), done());
+        let record = world.record(ticket);
+        let at = record
+            .iter()
+            .position(|name| name == "wait_ci.rerun")
+            .unwrap();
+        let expected: &[&str] = match n {
+            1 => &["wait_ci.rerun", "flake.seen", "wait_ci.done"],
+            2 => &["wait_ci.rerun", "flake.filed", "flake.seen", "wait_ci.done"],
+            _ => &["wait_ci.rerun", "flake.seen", "wait_ci.done"],
+        };
+        assert_eq!(record[at..at + expected.len()], *expected, "ticket {n}");
+        assert_eq!(flake_tickets().len(), usize::from(n > 1));
+    }
+    let filed = &flake_tickets()[0];
+    assert_eq!(filed.title, format!("Flaky test: {flaky}"));
+    assert_eq!(filed.kind, TicketKind::Bug);
+    assert_eq!(filed.state, TicketState::Open);
+}
+
+#[test]
+fn a_rerun_that_passes_with_no_test_named_records_ci_green_and_nothing_else() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    rerun_then(&world, ticket, 1, "c1", CheckState::Passed);
+    assert_eq!(world.run(ticket), done());
+    assert!(
+        !world
+            .record(ticket)
+            .iter()
+            .any(|name| name.starts_with("flake."))
+    );
+}
+
+fn local_failure(failed: &[&str], failed_on_base: &[&str]) -> JobOutput {
+    let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+    JobOutput::Check {
+        failed: names(failed),
+        failed_on_base: names(failed_on_base),
+    }
+}
+
+#[test]
+fn a_local_failure_the_base_shares_while_base_ci_is_green_files_one_host_ticket_and_goes_on() {
+    let world = World::new();
+    let host_tickets = || {
+        let tickets = world.store.list_tickets().unwrap();
+        tickets
+            .iter()
+            .filter(|t| t.title.starts_with("Host fails"))
+            .count()
+    };
+    for _ in 0..2 {
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let output = local_failure(&["widgets::tmpdir"], &["widgets::tmpdir"]);
+        world.jobs.script(JobKind::Check, JobState::Failed, output);
+        assert_eq!(world.run(ticket), done());
+        assert_eq!(host_tickets(), 1);
+    }
+    let first = world.record(TicketId(1));
+    assert_eq!(first[1..4], ["build.done", "host.filed", "check.done"]);
+    assert!(
+        !world
+            .record(TicketId(3))
+            .contains(&"host.filed".to_string())
+    );
+}
+
+#[test]
+fn a_local_failure_parks_when_the_base_passes_it_or_base_ci_is_red() {
+    for (failed_on_base, base_green) in [(&[][..], true), (&["widgets::tmpdir"][..], false)] {
+        let world = World::new();
+        world.github.set_base_green(base_green);
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let output = local_failure(&["widgets::tmpdir"], failed_on_base);
+        world.jobs.script(JobKind::Check, JobState::Failed, output);
+        let Outcome::Park(report) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.step, Step::Check);
+        assert_eq!(report.reason, ParkReason::JobFailed);
+        assert_eq!(world.store.list_tickets().unwrap().len(), 1);
+    }
 }

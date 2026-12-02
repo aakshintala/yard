@@ -4,6 +4,8 @@
 pub mod fake;
 pub mod live;
 
+use serde::{Deserialize, Serialize};
+
 use super::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId};
 
@@ -25,10 +27,23 @@ pub enum CheckState {
     Failed,
 }
 
+/// A GitHub Actions workflow run and one attempt of it. A rerun of a run's
+/// failed jobs makes its next attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunAttempt {
+    pub run: i64,
+    pub attempt: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check {
     pub name: String,
     pub state: CheckState,
+    /// The Actions run and attempt a failed check belongs to. `None` for a
+    /// check that is not an Actions job, such as a status or another App's
+    /// check run: it counts as attempt 1 and cannot be rerun. Adapters need
+    /// only fill it in for a failed check.
+    pub run: Option<RunAttempt>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +98,23 @@ impl PrRead {
             PrRead::Ready(snapshot)
         }
     }
+}
+
+/// What asking for a rerun came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rerun {
+    /// GitHub accepted a rerun of these runs, each to show `attempt`, now or
+    /// on an earlier call. `tests` are the failed tests the logs of their
+    /// first attempts' failed jobs name.
+    Requested {
+        runs: Vec<RunAttempt>,
+        tests: Vec<String>,
+    },
+    /// A failed run has not completed, so its failed jobs cannot be rerun
+    /// yet. Nothing was asked; ask again later.
+    NotYet,
+    /// The failed checks cannot be rerun, and why.
+    Refused(String),
 }
 
 /// The review status yard posts on a commit. The ruleset on `main` requires it
@@ -143,6 +175,18 @@ pub trait GitHub {
     /// Close the issue. Closing a closed issue succeeds.
     fn close_issue(&self, repo: &str, issue: IssueNumber, how: IssueClose)
     -> Result<(), PortError>;
+
+    /// Rerun the failed jobs of every failed CI run on `commit`, once: a run
+    /// that has been rerun already is left alone and reported as requested,
+    /// so a caller that crashed after asking can ask again and nothing is
+    /// rerun twice. Asks for nothing while a failed run has not completed.
+    /// The tests named are those [`failed_tests`] reads in the first
+    /// attempt's failed jobs' logs; empty when no log names one.
+    fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError>;
+
+    /// Whether every check on the head of the base branch passed. False when
+    /// any failed or is still running, or there are none.
+    fn base_ci_green(&self, repo: &str) -> Result<bool, PortError>;
 
     /// Name the ticket the next calls are made for, so the call log can count
     /// calls per ticket. `None` clears it. Only [`ForTicket`] calls this; an
@@ -215,6 +259,34 @@ impl GitHub for ForTicket<'_> {
     ) -> Result<(), PortError> {
         self.scoped(|github| github.close_issue(repo, issue, how))
     }
+
+    fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
+        self.scoped(|github| github.rerun_failed(repo, commit))
+    }
+
+    fn base_ci_green(&self, repo: &str) -> Result<bool, PortError> {
+        self.scoped(|github| github.base_ci_green(repo))
+    }
+}
+
+/// The tests a test log says failed, in the order it names them, each once.
+/// Reads the libtest line `test <name> ... FAILED`, with or without the
+/// timestamp prefix GitHub puts on each line of a job log.
+pub fn failed_tests(log: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for line in log.lines() {
+        let Some(start) = line.find("test ") else {
+            continue;
+        };
+        let Some(name) = line[start + 5..].trim_end().strip_suffix(" ... FAILED") else {
+            continue;
+        };
+        let name = name.trim();
+        if !name.is_empty() && !name.contains(' ') && !names.iter().any(|known| known == name) {
+            names.push(name.to_string());
+        }
+    }
+    names
 }
 
 #[cfg(test)]
@@ -233,7 +305,19 @@ mod tests {
         Check {
             name: "ci".to_string(),
             state,
+            run: None,
         }
+    }
+
+    #[test]
+    fn failed_tests_are_read_from_libtest_lines_once_each() {
+        let log = "2026-12-01T10:00:00.0Z test store::a ... ok\n\
+                   2026-12-01T10:00:00.1Z test store::b ... FAILED\n\
+                   test conductor::c ... FAILED\n\
+                   test result: FAILED. 1 passed; 2 failed\n\
+                   test store::b ... FAILED\n";
+        assert_eq!(failed_tests(log), ["store::b", "conductor::c"]);
+        assert!(failed_tests("error: could not compile").is_empty());
     }
 
     #[test]
