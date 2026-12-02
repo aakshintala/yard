@@ -53,7 +53,7 @@ A step that finishes appends `<step>.done` to the ticket's record. The store kee
 | `after_merge.done` | `unblocked` (ticket ids) |
 | `parked` | `step`, `reason`, `seen`, `logs` |
 | `rounds.acknowledged` | `by` |
-| `spend.stopped` | `tokens`, `wall_ms`, `median_tokens`, `median_wall_ms`: the dispatcher's spend brake stopped the ticket; appended by `yardd`, not the conductor |
+| `spend.stopped` | `tokens`, `median_tokens`: the spend brake stopped the ticket, at launch or before one of its jobs starts; appended by `yardd`, not the conductor. The brake counts tokens only: wall time is not spend |
 | `unparked` | `by`: `yard unpark`; `yardd` launches a ticket whose last record is `parked` or `spend.stopped` only once this follows |
 
 `job`, `review` and finding ids are row ids in the store. `reason` is one of `job_failed`, `merge_conflict`, `ci_failed`, `pr_closed`, `round_limit`. `review.done` is written in one transaction with the review and its findings, `verify.done` with the findings it closes, and `after_merge.done` with closing the ticket and releasing its claim. The conductor skips any name it does not know, so another module may append its own events to a ticket.

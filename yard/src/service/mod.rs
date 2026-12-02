@@ -26,7 +26,7 @@ use crate::dispatcher::Dispatcher;
 use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::git::Git;
 use crate::ports::github::GitHub;
-use crate::ports::job_runner::JobRunner;
+use crate::ports::job_runner::{JobHandle, JobRunner};
 use crate::store::{Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
@@ -110,6 +110,9 @@ pub fn run_pass(
     let jobs = Gated {
         jobs: ports.jobs,
         slots: &shared.slots,
+        store: ports.store,
+        queue: config.lease() / 2,
+        retry: Duration::from_secs(config.service.wait_secs),
     };
     let conductor = Conductor {
         store: ports.store,
@@ -124,6 +127,19 @@ pub fn run_pass(
         },
     };
     conductor.run(ticket)
+}
+
+/// Hold a build slot for each build or check on `host` that the store shows
+/// unfinished, before anything new is admitted. yardd does this at start, so
+/// a job a killed yardd left running counts against the cap.
+pub fn reserve_unfinished(store: &Store, host: &str, slots: &BuildSlots) -> Result<(), StoreError> {
+    for job in store.unfinished_jobs_on(host)? {
+        if gate::takes_a_slot(job.kind) {
+            let handle = job.handle.map(JobHandle);
+            slots.reserve(&job.key, handle.as_ref());
+        }
+    }
+    Ok(())
 }
 
 /// The real adapters, built per pass for the ticket's repo.
@@ -226,6 +242,9 @@ pub fn main() -> Result<(), ServiceError> {
     let yard = std::env::current_exe().map_err(ServiceError::Exe)?;
     let shared = Arc::new(Shared::new(configured_build_cap(&config)?));
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let store = Store::open(&config.database, clock.clone())?;
+    reserve_unfinished(&store, &config.service.host, &shared.slots)?;
+    drop(store);
     let lanes: Arc<dyn Lanes> = Arc::new(LiveLanes {
         config: config.clone(),
         yard,

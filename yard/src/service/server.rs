@@ -5,13 +5,15 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{Lanes, Shared, holder};
-use crate::cli::{CliError, Command, Output, execute_store, outcome};
+use crate::cli::{CliError, Command, Output, TicketCommand, execute_store, outcome};
 use crate::config::Config;
+use crate::dispatcher::{admit, pass};
 use crate::ports::clock::Clock;
 use crate::store::Store;
 
@@ -75,6 +77,11 @@ impl Server {
     }
 
     fn execute(&self, request: &Request) -> Result<Output, CliError> {
+        if let Some(field) = names_a_path(&request.command) {
+            return Err(CliError::Service(format!(
+                "{field} names a path; yardd takes content only: send the text as stdin"
+            )));
+        }
         let host = &self.config.service.host;
         match &request.command {
             Command::Run {
@@ -96,7 +103,13 @@ impl Server {
                         holder(host)
                     )));
                 }
-                outcome(&self.lanes.pass(*ticket, &self.shared)?)
+                let store = Store::open(&self.config.database, self.clock.clone())?;
+                admit(&store, &self.config, &self.shared, *ticket, &mut None)?
+                    .map_err(|reason| CliError::Service(format!("{ticket} not run: {reason}")))?;
+                drop(store);
+                let wait = Duration::from_secs(self.config.service.wait_secs);
+                let report = pass(&*self.lanes, &self.shared, &*self.clock, wait, *ticket)?;
+                outcome(&report)
             }
             Command::Pause => {
                 self.shared.lock().paused = true;
@@ -141,6 +154,37 @@ impl Server {
             text,
             code: 0,
         })
+    }
+}
+
+/// The field of `command` that names a file, when one does. The socket
+/// carries content only: the client reads a file and sends its text as
+/// stdin, and yardd never opens a path a caller names, which could be any
+/// file yardd can read. The match lists every command, so a new one that
+/// carries a path is decided here.
+fn names_a_path(command: &Command) -> Option<&'static str> {
+    match command {
+        Command::Ticket { command } => match command {
+            TicketCommand::New(new) => new
+                .body_file
+                .as_ref()
+                .filter(|path| path.as_os_str() != "-")
+                .map(|_| "body_file"),
+            TicketCommand::Show { .. }
+            | TicketCommand::List
+            | TicketCommand::Ready
+            | TicketCommand::Close { .. }
+            | TicketCommand::Block { .. }
+            | TicketCommand::Unblock { .. } => None,
+        },
+        Command::Claim { .. }
+        | Command::Run { .. }
+        | Command::Events { .. }
+        | Command::Ack { .. }
+        | Command::Unpark { .. }
+        | Command::Pause
+        | Command::Resume
+        | Command::Status => None,
     }
 }
 

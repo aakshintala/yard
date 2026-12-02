@@ -7,6 +7,7 @@ use rusqlite::params;
 use serde::Serialize;
 
 use super::{Store, StoreError};
+use crate::ports::job_runner::JobKind;
 use crate::types::TicketId;
 
 /// What a ticket has spent so far: tokens over all its jobs, and wall clock
@@ -15,6 +16,14 @@ use crate::types::TicketId;
 pub struct Spend {
     pub tokens: i64,
     pub wall_ms: i64,
+}
+
+/// A job that has not ended: its key, kind and handle, when one was recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnfinishedJob {
+    pub key: String,
+    pub kind: JobKind,
+    pub handle: Option<String>,
 }
 
 const SPEND: &str = "
@@ -73,6 +82,24 @@ impl Store {
             })?
             .collect::<Result<_, _>>()?;
         Ok(spends)
+    }
+
+    /// The jobs started by runs on `host` that have not ended, oldest first.
+    pub fn unfinished_jobs_on(&self, host: &str) -> Result<Vec<UnfinishedJob>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT jobs.key, jobs.kind, jobs.handle FROM jobs
+             JOIN runs ON runs.id = jobs.run_id
+             WHERE runs.host = ?1 AND jobs.state IS NULL ORDER BY jobs.id",
+        )?;
+        let rows: Vec<(String, String, Option<String>)> = statement
+            .query_map([host], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut jobs = Vec::new();
+        for (key, kind, handle) in rows {
+            let kind = serde_json::from_value(serde_json::Value::String(kind))?;
+            jobs.push(UnfinishedJob { key, kind, handle });
+        }
+        Ok(jobs)
     }
 
     /// Write a consistent copy of the database to `path` with `VACUUM INTO`.

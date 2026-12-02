@@ -10,9 +10,9 @@
 //!   repo's main is green, and no sweep shares its repo.
 //!
 //! Neither runs while a pass over it is running, nor while its last record
-//! is a park or a spend stop: `yard unpark` puts it back.
+//! is a park or a spend stop: `yard unpark` puts it back. [`admit`] holds
+//! these checks, and `yard run` through `yardd` goes through it too.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -20,11 +20,11 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::conductor::{Outcome, Report, Wait};
+use crate::conductor::{ConductorError, Outcome, Report, Wait};
 use crate::config::Config;
 use crate::ports::clock::Clock;
 use crate::service::{Lanes, Shared, holder};
-use crate::store::{Caps, EventRow, Spend, Store, StoreError, Ticket, TicketKind, TicketState};
+use crate::store::{Caps, Spend, Store, StoreError, Ticket, TicketKind, TicketState};
 use crate::types::{TicketId, Timestamp};
 
 /// Event names that stop a ticket until a later record (`unparked`) follows.
@@ -107,19 +107,6 @@ impl Dispatcher {
         Ok(launched?)
     }
 
-    fn caps(&self) -> Result<Caps, StoreError> {
-        let host = &self.config.service.host;
-        let configured = self.config.hosts.get(host).map(|host| Caps {
-            lanes: host.lanes,
-            builds: host.builds,
-        });
-        let caps = self.store.caps(host)?.or(configured);
-        Ok(caps.unwrap_or(Caps {
-            lanes: 0,
-            builds: 0,
-        }))
-    }
-
     /// Mark each repo whose main is red; a repo whose CI cannot be read
     /// keeps what it had.
     fn read_main(&self) {
@@ -137,25 +124,20 @@ impl Dispatcher {
     }
 
     fn launch(&mut self, now: Timestamp) -> Result<Vec<TicketId>, StoreError> {
-        let caps = self.caps()?;
+        let caps = caps(&self.store, &self.config)?;
         self.shared.slots.set_cap(caps.builds);
         let state = self.shared.lock().clone();
         if state.paused {
             return Ok(Vec::new());
         }
         let held = self.store.held_by(&holder(&self.config.service.host))?;
-        let mut in_flight: BTreeMap<TicketId, Ticket> = BTreeMap::new();
-        for id in held.iter().chain(&state.running) {
-            in_flight.insert(*id, self.store.ticket(*id)?);
-        }
         let ready = self.store.ready_list()?;
-        let candidates = held.iter().map(|id| (*id, false));
-        let candidates = candidates.chain(ready.iter().map(|ticket| (ticket.id, true)));
+        let candidates = held.iter().copied();
+        let candidates = candidates.chain(ready.iter().map(|ticket| ticket.id));
         let mut medians = None;
         let mut launched = Vec::new();
-        for (id, new) in candidates {
-            let waiting = state.not_before.get(&id).is_some_and(|at| *at > now);
-            if state.running.contains(&id) || waiting {
+        for id in candidates {
+            if state.not_before.get(&id).is_some_and(|at| *at > now) {
                 continue;
             }
             let ticket = self.store.ticket(id)?;
@@ -163,97 +145,22 @@ impl Dispatcher {
             {
                 continue;
             }
-            let events = self.store.events(id)?;
-            if events
-                .last()
-                .is_some_and(|last| STOPS.contains(&last.name.as_str()))
-            {
-                continue;
-            }
-            if new
-                && (in_flight.len() >= caps.lanes as usize
-                    || state.red.contains(&ticket.repo)
-                    || sweep_conflict(&ticket, in_flight.values()))
-            {
-                continue;
-            }
-            if self.brake(&ticket, &events, &mut medians)? {
+            if admit(&self.store, &self.config, &self.shared, id, &mut medians)?.is_err() {
                 continue;
             }
             self.start(id);
             launched.push(id);
-            in_flight.insert(id, ticket);
         }
         Ok(launched)
     }
 
-    /// Stop the ticket when its spend is past [`SPEND_FACTOR`] times the
-    /// median of merged tickets, in tokens or in wall clock, by appending
-    /// [`SPEND_STOPPED`]. Once a role unparks a ticket the brake stopped,
-    /// it does not stop that ticket again.
-    fn brake(
-        &self,
-        ticket: &Ticket,
-        events: &[EventRow],
-        medians: &mut Option<Option<Spend>>,
-    ) -> Result<bool, StoreError> {
-        if events.iter().any(|event| event.name == SPEND_STOPPED) {
-            return Ok(false);
-        }
-        if medians.is_none() {
-            *medians = Some(median(&self.store.merged_spends()?));
-        }
-        let Some(Some(median)) = *medians else {
-            return Ok(false);
-        };
-        let spend = self.store.spend(ticket.id)?;
-        let over = |spent: i64, median: i64| median > 0 && spent > SPEND_FACTOR * median;
-        if !over(spend.tokens, median.tokens) && !over(spend.wall_ms, median.wall_ms) {
-            return Ok(false);
-        }
-        let payload = json!({
-            "tokens": spend.tokens,
-            "wall_ms": spend.wall_ms,
-            "median_tokens": median.tokens,
-            "median_wall_ms": median.wall_ms,
-        });
-        self.store
-            .append_event(ticket.id, SPEND_STOPPED, &payload)?;
-        Ok(true)
-    }
-
     fn start(&mut self, id: TicketId) {
-        self.shared.lock().running.insert(id);
         let (lanes, shared, clock) = (self.lanes.clone(), self.shared.clone(), self.clock.clone());
         let wait = Duration::from_secs(self.config.service.wait_secs);
         self.passes.push(std::thread::spawn(move || {
-            let result = lanes.pass(id, &shared);
-            if let Err(error) = &result {
+            if let Err(error) = pass(&*lanes, &shared, &*clock, wait, id) {
                 eprintln!("yardd: pass over {id}: {error}");
             }
-            let again = match &result {
-                Ok(Report {
-                    outcome:
-                        Outcome::Wait {
-                            on: Wait::RateLimited(asked),
-                            ..
-                        },
-                    ..
-                }) => Some(*asked),
-                Ok(Report {
-                    outcome: Outcome::Wait { .. },
-                    ..
-                })
-                | Err(_) => Some(wait),
-                Ok(_) => None,
-            };
-            let now = clock.now();
-            let mut state = shared.lock();
-            state.running.remove(&id);
-            match again {
-                Some(after) => state.not_before.insert(id, now.plus(after)),
-                None => state.not_before.remove(&id),
-            };
         }));
     }
 
@@ -295,6 +202,155 @@ impl Dispatcher {
         }
         Ok(())
     }
+}
+
+/// The caps of the service's host: the store's, else the config's.
+pub fn caps(store: &Store, config: &Config) -> Result<Caps, StoreError> {
+    let host = &config.service.host;
+    let configured = config.hosts.get(host).map(|host| Caps {
+        lanes: host.lanes,
+        builds: host.builds,
+    });
+    let caps = store.caps(host)?.or(configured);
+    Ok(caps.unwrap_or(Caps {
+        lanes: 0,
+        builds: 0,
+    }))
+}
+
+/// Admission: whether a pass over `id` may start now, for the dispatcher's
+/// launches and `yard run` alike. On `Ok(Ok(()))` the ticket is counted as
+/// running; [`pass`] runs it and stops counting it. On `Ok(Err(reason))`
+/// nothing starts.
+///
+/// No pass starts while launching is paused, while one over the ticket
+/// runs, or while its last record is a park or a spend stop. A ticket this
+/// host does not hold needs a free lane, a green main and no sweep sharing
+/// its repo. The spend brake may stop it here.
+pub fn admit(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    id: TicketId,
+    medians: &mut Option<Option<Spend>>,
+) -> Result<Result<(), String>, StoreError> {
+    let mut state = shared.lock();
+    if state.paused {
+        return Ok(Err(
+            "launching is paused: yard resume lets passes start".to_string()
+        ));
+    }
+    if state.running.contains(&id) {
+        return Ok(Err(format!("a pass over {id} is running")));
+    }
+    let ticket = store.ticket(id)?;
+    let events = store.events(id)?;
+    if let Some(last) = events
+        .last()
+        .filter(|last| STOPS.contains(&last.name.as_str()))
+    {
+        return Ok(Err(format!(
+            "{id}'s last record is {}: yard unpark it first",
+            last.name
+        )));
+    }
+    let held = store.held_by(&holder(&config.service.host))?;
+    if !held.contains(&id) {
+        let mut in_flight = Vec::new();
+        for other in held.iter().chain(&state.running) {
+            if !in_flight.iter().any(|known: &Ticket| known.id == *other) {
+                in_flight.push(store.ticket(*other)?);
+            }
+        }
+        let lanes = caps(store, config)?.lanes;
+        if in_flight.len() >= lanes as usize {
+            return Ok(Err(format!("all {lanes} lanes on this host are taken")));
+        }
+        if state.red.contains(&ticket.repo) {
+            return Ok(Err(format!("main of {} is red", ticket.repo)));
+        }
+        if sweep_conflict(&ticket, in_flight.iter()) {
+            return Ok(Err(format!("a sweep keeps {} to itself", ticket.repo)));
+        }
+    }
+    if brake(store, id, medians)? {
+        return Ok(Err(format!("the spend brake stopped {id}")));
+    }
+    state.running.insert(id);
+    Ok(Ok(()))
+}
+
+/// Run one pass over a ticket [`admit`] let in, then stop counting it as
+/// running and note when it may run again: after the time GitHub asked for
+/// on a rate limit, after `wait` on any other wait or an error, at once
+/// otherwise.
+pub fn pass(
+    lanes: &dyn Lanes,
+    shared: &Shared,
+    clock: &dyn Clock,
+    wait: Duration,
+    id: TicketId,
+) -> Result<Report, ConductorError> {
+    let result = lanes.pass(id, shared);
+    let again = match &result {
+        Ok(Report {
+            outcome:
+                Outcome::Wait {
+                    on: Wait::RateLimited(asked),
+                    ..
+                },
+            ..
+        }) => Some(*asked),
+        Ok(Report {
+            outcome: Outcome::Wait { .. },
+            ..
+        })
+        | Err(_) => Some(wait),
+        Ok(_) => None,
+    };
+    let now = clock.now();
+    let mut state = shared.lock();
+    state.running.remove(&id);
+    match again {
+        Some(after) => state.not_before.insert(id, now.plus(after)),
+        None => state.not_before.remove(&id),
+    };
+    result
+}
+
+/// The spend brake: stop the ticket when its tokens pass [`SPEND_FACTOR`]
+/// times the median of merged tickets, by appending [`SPEND_STOPPED`].
+/// Checked at launch and before each job starts. Wall time is not spend
+/// and is not braked on. Once a role unparks a ticket the brake stopped, it
+/// does not stop that ticket again.
+pub fn brake(
+    store: &Store,
+    ticket: TicketId,
+    medians: &mut Option<Option<Spend>>,
+) -> Result<bool, StoreError> {
+    if store
+        .events(ticket)?
+        .iter()
+        .any(|event| event.name == SPEND_STOPPED)
+    {
+        return Ok(false);
+    }
+    if medians.is_none() {
+        *medians = Some(median(&store.merged_spends()?));
+    }
+    let Some(Some(median)) = *medians else {
+        return Ok(false);
+    };
+    let spend = store.spend(ticket)?;
+    if median.tokens <= 0 || spend.tokens <= SPEND_FACTOR * median.tokens {
+        return Ok(false);
+    }
+    let payload = json!({
+        "tokens": spend.tokens,
+        "median_tokens": median.tokens,
+    });
+    store.append_event(ticket, SPEND_STOPPED, &payload)?;
+    Ok(true)
 }
 
 /// A sweep keeps its repo to itself: it does not start beside another lane

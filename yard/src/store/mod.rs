@@ -33,7 +33,7 @@ pub use events::EventRow;
 pub use github_calls::GithubCall;
 pub use reviews::{Finding, FindingState, ReviewKind};
 pub use runs::{Job, Run};
-pub use service::Spend;
+pub use service::{Spend, UnfinishedJob};
 pub use slots::Caps;
 pub use tickets::{NewTicket, Ticket, TicketKind, TicketState};
 

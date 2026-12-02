@@ -414,3 +414,134 @@ fn the_cli_writes_through_the_socket_and_direct_only_when_asked() {
     let listed = cli::run(&cli(path, &["--direct", "ticket", "list"])).unwrap();
     assert_eq!(listed.value.as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn a_request_naming_a_path_is_refused_and_the_file_is_not_read() {
+    let world = World::new("path");
+    let secret = world.dir.join("secret.pem");
+    std::fs::write(&secret, "not for the socket").unwrap();
+    let raw = json!({
+        "command": {"ticket": {"command": {"new": {
+            "repo": "example/widgets",
+            "title": "Leak",
+            "body_file": secret,
+            "kind": "task",
+            "internal": false,
+            "github_issue": null,
+            "blocked_by": [],
+        }}}},
+        "stdin": "",
+    });
+    let request: Request = serde_json::from_value(raw).unwrap();
+    match world.server().answer(&request) {
+        Response::Error(error) => assert!(error.contains("body_file names a path"), "{error}"),
+        Response::Ok(output) => panic!("answered: {}", output.value),
+    }
+    assert!(world.store.list_tickets().unwrap().is_empty());
+}
+
+/// `yard run` through yardd, as the server answers it.
+fn run_through(world: &World, ticket: &str) -> Result<Output, String> {
+    let cli = Cli::try_parse_from(["yard", "--config", "c", "run", ticket]).unwrap();
+    let request = Request {
+        command: cli.command,
+        stdin: String::new(),
+    };
+    match world.server().answer(&request) {
+        Response::Ok(output) => Ok(output),
+        Response::Error(error) => Err(error),
+    }
+}
+
+#[test]
+fn yard_run_through_the_service_goes_through_admission() {
+    let mut world = World::new("admit");
+    world.pending_ci();
+    let [a, b, c] = ["a", "b", "c"].map(|title| world.ticket(title, TicketKind::Task));
+
+    world.ask(&["pause"]);
+    let paused = run_through(&world, "t-1").unwrap_err();
+    assert!(paused.contains("paused"), "{paused}");
+    world.ask(&["resume"]);
+
+    // a and b take both lanes; c is refused, while a, which holds a lane,
+    // runs again by hand.
+    assert_eq!(world.tick(), [a, b]);
+    let full = run_through(&world, "t-3").unwrap_err();
+    assert!(full.contains("lanes"), "{full}");
+    assert!(!world.store.held_by("run@lane-host").unwrap().contains(&c));
+    let again = run_through(&world, "t-1").unwrap();
+    assert_eq!(again.code, cli::EXIT_WAIT);
+    assert_eq!(world.ask(&["status"]).value["running"], json!([]));
+
+    // A parked ticket needs unpark first.
+    world
+        .store
+        .append_event(
+            b,
+            "parked",
+            &json!({"step": "check", "reason": "job_failed", "seen": "", "logs": []}),
+        )
+        .unwrap();
+    let parked = run_through(&world, "t-2").unwrap_err();
+    assert!(parked.contains("unpark"), "{parked}");
+    world.ask(&["unpark", "t-2", "--by", "flywheel"]);
+    assert!(run_through(&world, "t-2").is_ok());
+}
+
+#[test]
+fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host() {
+    let world = World::new("recover");
+    let a = world.ticket("a", TicketKind::Task);
+    let here = world.store.start_run(a, "lane-host").unwrap();
+    let there = world.store.start_run(a, "other-host").unwrap();
+    world.store.new_job(here, a, JobKind::Build).unwrap();
+    world.store.new_job(here, a, JobKind::Review).unwrap();
+    let done = world.store.new_job(here, a, JobKind::Check).unwrap();
+    world
+        .store
+        .finish_job(done.id, JobState::Succeeded, "log", None)
+        .unwrap();
+    world.store.new_job(there, a, JobKind::Check).unwrap();
+
+    let shared = Shared::new(1);
+    yard::service::reserve_unfinished(&world.store, "lane-host", &shared.slots).unwrap();
+    assert_eq!(shared.slots.in_use(), 1);
+}
+
+#[test]
+fn the_spend_brake_stops_a_ticket_between_its_jobs() {
+    let mut world = World::new("brake-jobs");
+    let spent = |id: TicketId, tokens: u64| {
+        let run = world.store.start_run(id, "lane-host").unwrap();
+        let job = world.store.new_job(run, id, JobKind::Build).unwrap();
+        world
+            .store
+            .finish_job(job.id, JobState::Succeeded, "log", Some(tokens))
+            .unwrap();
+        world.store.end_run(run, "done").unwrap();
+    };
+    for title in ["m1", "m2", "m3"] {
+        let merged = world.ticket(title, TicketKind::Task);
+        spent(merged, 100);
+        let merge = json!({"pr": 1, "commit": "m"});
+        world
+            .store
+            .append_event(merged, "merge.done", &merge)
+            .unwrap();
+        world.store.close_ticket(merged).unwrap();
+    }
+    // Under the brake at launch; the build's 100 tokens put it over.
+    let costly = world.ticket("costly", TicketKind::Task);
+    spent(costly, 250);
+
+    assert_eq!(world.tick(), [costly]);
+    let events = world.store.events(costly).unwrap();
+    let stop = events.last().unwrap();
+    assert_eq!(stop.name, "spend.stopped");
+    assert_eq!(stop.payload["tokens"], 350);
+    assert!(events.iter().any(|event| event.name == "build.done"));
+    assert!(!events.iter().any(|event| event.name == "check.done"));
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), []);
+}
