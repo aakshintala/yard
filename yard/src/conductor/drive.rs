@@ -10,7 +10,7 @@ use super::position::{Facts, Position, REVIEWS, next_step, place};
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Worktree};
-use crate::ports::github::{GitHub, IssueClose, OpenPr, PrRead, Rerun, ReviewStatus};
+use crate::ports::github::{GitHub, IssueClose, OpenPr, PrRead, PrState, Rerun, ReviewStatus};
 use crate::ports::job_runner::{
     JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
 };
@@ -706,8 +706,9 @@ impl Conductor<'_> {
     }
 
     /// Finish a merged ticket, or one asked to close with no merge, in
-    /// sub-steps: post the resolution note, close the issue, remove the
-    /// worktree, then close the ticket. Each sub-step's event is appended
+    /// sub-steps: close the PR (a close request only), post the resolution
+    /// note, close the issue, remove the worktree, delete the remote branch,
+    /// then close the ticket. Each sub-step's event is appended
     /// after its work, so a pass that dies resumes at the first sub-step the
     /// record does not show. Posting the note is idempotent by its marker, so
     /// a pass that died between the post and its event posts nothing twice.
@@ -717,17 +718,49 @@ impl Conductor<'_> {
             self.stop_jobs(ticket.id)?;
         }
         let github = self.github.for_ticket(ticket.id);
+        // The record names the PR once its open is recorded. A crash between
+        // the open and that event leaves no number, so a close looks the lane
+        // branch's PR up.
+        let pr = match (facts.pr, &facts.worktree, &facts.close_reason) {
+            (Some(pr), _, _) => Some(pr),
+            (None, Some(lane), Some(_)) => github.find_pr(&ticket.repo, &lane.branch)?,
+            _ => None,
+        };
+        // A close request does not say whether its PR merged. GitHub does, and
+        // a PR merged by hand makes the ticket merged, not abandoned.
+        let mut pr_state = match (&facts.close_reason, pr) {
+            (Some(_), Some(pr)) if !facts.merged => Some(github.fetch_pr(&ticket.repo, pr)?.state),
+            _ => None,
+        };
+        if let (Some(reason), Some(pr)) = (&facts.close_reason, pr)
+            && pr_state == Some(PrState::Open)
+        {
+            let marker = format!("<!-- yard:pr-closed {} -->", ticket.id);
+            let body = format!("Closed without a merge: {}.", reason.trim_end_matches('.'));
+            github.close_pr(&ticket.repo, pr, &marker, &body)?;
+            // A merge may have landed between the read and the close, and then
+            // the close changed nothing. What GitHub says now is the state.
+            pr_state = Some(github.fetch_pr(&ticket.repo, pr)?.state);
+        }
+        let merged =
+            facts.close_reason.is_none() || facts.merged || pr_state == Some(PrState::Merged);
+        if let (Some(_), Some(pr)) = (&facts.close_reason, pr)
+            && !merged
+            && !facts.pr_closed
+        {
+            self.append(ticket.id, &Event::PrClosed { pr })?;
+        }
         if let Some(issue) = ticket.github_issue.filter(|_| !ticket.internal) {
             if !facts.noted {
                 let marker = format!("<!-- yard:resolution {} -->", ticket.id);
-                let note = self.resolution(ticket, facts)?;
+                let note = self.resolution(ticket, facts, merged)?;
                 github.post_resolution(&ticket.repo, issue, &marker, &note)?;
                 self.append(ticket.id, &Event::ResolutionNoted { issue })?;
             }
             if !facts.issue_closed {
-                let how = match facts.close_reason {
-                    Some(_) => IssueClose::NotPlanned,
-                    None => IssueClose::Completed,
+                let how = match merged {
+                    true => IssueClose::Completed,
+                    false => IssueClose::NotPlanned,
                 };
                 github.close_issue(&ticket.repo, issue, how)?;
                 self.append(ticket.id, &Event::IssueClosed { issue })?;
@@ -739,6 +772,11 @@ impl Conductor<'_> {
         if !facts.worktree_removed {
             let Worktree { path, .. } = self.git.remove_worktree(&ticket.repo, ticket.id)?;
             self.append(ticket.id, &Event::WorktreeRemoved { path })?;
+        }
+        // Last, so the PR closed above can no longer reopen onto a deleted branch.
+        if !facts.branch_deleted {
+            let branch = self.git.delete_branch(&ticket.repo, ticket.id)?;
+            self.append(ticket.id, &Event::BranchDeleted { branch })?;
         }
         // Closing, the event and the release are one transaction: a closed
         // ticket with no `after_merge.done` could never be claimed again to
@@ -775,14 +813,19 @@ impl Conductor<'_> {
 
     /// The resolution note: what was done, then each settled decision in its
     /// own sentence, since yard is not reachable from outside.
-    fn resolution(&self, ticket: &Ticket, facts: &Facts) -> Result<String, StoreError> {
-        let mut note = match (&facts.close_reason, facts.pr, &facts.merge_commit) {
-            (Some(reason), _, _) => {
+    fn resolution(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+        merged: bool,
+    ) -> Result<String, StoreError> {
+        let mut note = match (merged, &facts.close_reason, facts.pr, &facts.merge_commit) {
+            (false, Some(reason), _, _) => {
                 format!("Closed without a merge: {}.", reason.trim_end_matches('.'))
             }
-            (None, Some(pr), Some(commit)) => format!("Resolved by #{pr}, merged as {commit}."),
-            (None, Some(pr), None) => format!("Resolved by #{pr}."),
-            (None, None, _) => "Resolved.".to_string(),
+            (_, _, Some(pr), Some(commit)) => format!("Resolved by #{pr}, merged as {commit}."),
+            (_, _, Some(pr), None) => format!("Resolved by #{pr}."),
+            (_, _, None, _) => "Resolved.".to_string(),
         };
         let decisions = self.store.decisions(ticket.id)?;
         let settled: Vec<_> = decisions

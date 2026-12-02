@@ -144,6 +144,11 @@ pub trait GitHub {
     /// nothing, so a caller that lost the number can ask again.
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError>;
 
+    /// The PR whose head is `branch`: the open one when there is one, else the
+    /// latest one, closed or merged. `None` when the branch never had a PR.
+    /// Finds a PR the record has no number for, so a close can still reach it.
+    fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError>;
+
     /// The PR as GitHub returns it, unjudged. Callers use [`GitHub::read_pr`].
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError>;
 
@@ -179,6 +184,13 @@ pub trait GitHub {
 
     /// Close the issue. Closing a closed issue succeeds.
     fn close_issue(&self, repo: &str, issue: IssueNumber, how: IssueClose)
+    -> Result<(), PortError>;
+
+    /// Comment `body` on the PR, after `marker` on the first line, unless the
+    /// agents App has already commented with it, then close the PR. Idempotent
+    /// as [`GitHub::post_resolution`] is: a caller that crashed after either
+    /// step can ask again. Closing a closed PR succeeds.
+    fn close_pr(&self, repo: &str, pr: PrNumber, marker: &str, body: &str)
     -> Result<(), PortError>;
 
     /// Rerun the failed jobs of every failed CI run on `commit`, once: a run
@@ -229,6 +241,10 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.open_pr(request))
     }
 
+    fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {
+        self.scoped(|github| github.find_pr(repo, branch))
+    }
+
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
         self.scoped(|github| github.fetch_pr(repo, pr))
     }
@@ -263,6 +279,16 @@ impl GitHub for ForTicket<'_> {
         how: IssueClose,
     ) -> Result<(), PortError> {
         self.scoped(|github| github.close_issue(repo, issue, how))
+    }
+
+    fn close_pr(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<(), PortError> {
+        self.scoped(|github| github.close_pr(repo, pr, marker, body))
     }
 
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {

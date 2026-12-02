@@ -420,11 +420,35 @@ impl Git for LiveGit {
         self.git(&clone, &["worktree", "prune"])?;
         Ok(worktree)
     }
+
+    fn delete_branch(&self, repo: &str, ticket: TicketId) -> Result<String, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let branch = self.located(&relative, ticket).branch;
+        // `--delete` fails on a ref the remote does not have, so look first.
+        let reference = format!("refs/heads/{branch}");
+        let listed = self.git(&clone, &["ls-remote", "--heads", REMOTE, &reference])?;
+        if !listed.is_empty()
+            && let Err(error) = self.git(&clone, &["push", "--quiet", REMOTE, "--delete", &branch])
+        {
+            // Another actor may delete the branch after the look above. The
+            // push is then refused for a ref the remote no longer has: gone is
+            // what was asked, so only a ref still there is a failure.
+            if !self
+                .git(&clone, &["ls-remote", "--heads", REMOTE, &reference])?
+                .is_empty()
+            {
+                return Err(error);
+            }
+        }
+        Ok(branch)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
@@ -778,6 +802,50 @@ mod tests {
         // One that was never made is removed with success too.
         sandbox.git.remove_worktree(REPO, TicketId(8)).unwrap();
         assert_eq!(sandbox.git.worktree(REPO, TICKET).unwrap(), worktree);
+    }
+
+    #[test]
+    fn deleting_the_remote_branch_removes_it_and_one_already_gone_is_success() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "work", "done\n");
+        sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        sandbox.git.push(&worktree).unwrap();
+        let remote = sandbox.root.join("remote.git");
+        assert_eq!(
+            sandbox.run(&remote, &["branch", "--list", "yard/t-7"]),
+            "yard/t-7"
+        );
+
+        assert_eq!(sandbox.git.delete_branch(REPO, TICKET).unwrap(), "yard/t-7");
+        assert_eq!(sandbox.run(&remote, &["branch", "--list", "yard/t-7"]), "");
+        // Deleted already: the second call succeeds, as does one never pushed.
+        sandbox.git.delete_branch(REPO, TICKET).unwrap();
+        assert_eq!(
+            sandbox.git.delete_branch(REPO, TicketId(8)).unwrap(),
+            "yard/t-8"
+        );
+    }
+
+    #[test]
+    fn a_branch_another_actor_deletes_between_the_look_and_the_push_is_still_deleted() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "work", "done\n");
+        sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        sandbox.git.push(&worktree).unwrap();
+        // The remote deletes the branch as the push arrives, then refuses it.
+        let remote = sandbox.root.join("remote.git");
+        let hook = remote.join("hooks").join("pre-receive");
+        fs::write(
+            &hook,
+            "#!/bin/sh\ngit update-ref -d refs/heads/yard/t-7\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(sandbox.git.delete_branch(REPO, TICKET).unwrap(), "yard/t-7");
+        assert_eq!(sandbox.run(&remote, &["branch", "--list", "yard/t-7"]), "");
     }
 
     #[test]

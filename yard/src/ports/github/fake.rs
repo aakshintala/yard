@@ -19,7 +19,9 @@ pub struct FakeGitHub {
     statuses: RefCell<Vec<(CommitSha, ReviewStatus)>>,
     comments: RefCell<Vec<(IssueNumber, String)>>,
     closed: RefCell<Vec<(IssueNumber, IssueClose)>>,
+    pr_comments: RefCell<Vec<(PrNumber, String)>>,
     fail_close: Cell<bool>,
+    merge_on_close: Cell<bool>,
     failed_tests: RefCell<Vec<(CommitSha, Vec<String>)>>,
     reruns: RefCell<Vec<CommitSha>>,
     next_rerun: RefCell<Option<Rerun>>,
@@ -42,7 +44,9 @@ impl FakeGitHub {
             statuses: RefCell::new(Vec::new()),
             comments: RefCell::new(Vec::new()),
             closed: RefCell::new(Vec::new()),
+            pr_comments: RefCell::new(Vec::new()),
             fail_close: Cell::new(false),
+            merge_on_close: Cell::new(false),
             failed_tests: RefCell::new(Vec::new()),
             reruns: RefCell::new(Vec::new()),
             next_rerun: RefCell::new(None),
@@ -103,7 +107,18 @@ impl FakeGitHub {
         self.closed.borrow().clone()
     }
 
+    /// Every PR comment posted by `close_pr`, oldest first.
+    pub fn pr_comments(&self) -> Vec<(PrNumber, String)> {
+        self.pr_comments.borrow().clone()
+    }
+
     /// Make the next `close_issue` fail, as a crash partway would.
+    /// Make the next `close_pr` find the PR merged: a merge that won the race
+    /// against the close.
+    pub fn merge_during_next_close(&self) {
+        self.merge_on_close.set(true);
+    }
+
     pub fn fail_next_close_issue(&self) {
         self.fail_close.set(true);
     }
@@ -161,6 +176,23 @@ impl GitHub for FakeGitHub {
         i64::try_from(number)
             .map(PrNumber)
             .map_err(|error| failed(error.to_string()))
+    }
+
+    fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {
+        let opened = self.opened.borrow();
+        let prs = self.prs.borrow();
+        // `opened` and `prs` run in step: entry n is pull request n + 1.
+        let theirs: Vec<usize> = opened
+            .iter()
+            .enumerate()
+            .filter(|(_, earlier)| earlier.repo == repo && earlier.branch == branch)
+            .map(|(index, _)| index)
+            .collect();
+        let open = theirs
+            .iter()
+            .find(|index| prs[**index].state == PrState::Open);
+        let found = open.or(theirs.last()).copied();
+        Ok(found.map(|index| PrNumber(index as i64 + 1)))
     }
 
     fn fetch_pr(&self, _repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
@@ -238,6 +270,32 @@ impl GitHub for FakeGitHub {
         let mut closed = self.closed.borrow_mut();
         if !closed.iter().any(|(on, _)| *on == issue) {
             closed.push((issue, how));
+        }
+        Ok(())
+    }
+
+    fn close_pr(
+        &self,
+        _repo: &str,
+        pr: PrNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<(), PortError> {
+        let index = self.index(pr)?;
+        let mut comments = self.pr_comments.borrow_mut();
+        let posted = comments
+            .iter()
+            .any(|(on, text)| *on == pr && text.lines().next() == Some(marker));
+        if !posted {
+            comments.push((pr, format!("{marker}\n\n{body}")));
+        }
+        // A merged PR stays merged; closing an open one closes it.
+        let snapshot = &mut self.prs.borrow_mut()[index];
+        if snapshot.state == PrState::Open {
+            snapshot.state = match self.merge_on_close.replace(false) {
+                true => PrState::Merged,
+                false => PrState::Closed,
+            };
         }
         Ok(())
     }

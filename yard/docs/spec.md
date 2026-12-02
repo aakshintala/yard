@@ -91,7 +91,7 @@ The conductor runs the common path of one ticket with no orchestrator session ab
 7. Review (4.5).
 8. Fix and scoped verify, repeated while findings stay open.
 9. Merge.
-10. After merge: close the ticket and publish its resolution, list the tickets it unblocks, delete the worktree and build output.
+10. After merge: close the ticket and publish its resolution, list the tickets it unblocks, delete the worktree and build output, delete the remote lane branch. A close request first closes its open PR with a comment naming the reason.
 
 Rules:
 - Each step is a fresh model job started through the `delegate` binary (`run`, `watch`, `status`, `cancel`, `resume`, and the job record JSON). A fix job gets the findings and the diff, not a resumed builder context. `delegate` carries a contract test for each output yard parses.
