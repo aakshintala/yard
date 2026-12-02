@@ -97,7 +97,7 @@ impl JobRunner for FakeJobRunner {
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
         Ok(JobResult {
             log: format!("logs/{}.log", job.0),
-            tokens: 100,
+            tokens: Some(100),
             output: self.job(job)?.1,
         })
     }

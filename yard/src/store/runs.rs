@@ -179,7 +179,7 @@ impl Store {
         job: JobId,
         state: JobState,
         log: &str,
-        tokens: u64,
+        tokens: Option<u64>,
     ) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE jobs SET state = ?2, log = ?3, tokens = ?4, ended_at = ?5 WHERE id = ?1",
@@ -187,7 +187,7 @@ impl Store {
                 job.0,
                 text(&state)?,
                 log,
-                i64::try_from(tokens).unwrap_or(i64::MAX),
+                tokens.map(|tokens| i64::try_from(tokens).unwrap_or(i64::MAX)),
                 self.now().0
             ],
         )?;
@@ -271,16 +271,18 @@ mod tests {
         let second = store.new_job(run, id, JobKind::Build).unwrap();
         assert_eq!(second.key, "t-1-build-1000-2");
         store
-            .finish_job(second.id, JobState::Succeeded, "logs/job-2.log", 0)
+            .finish_job(second.id, JobState::Succeeded, "logs/job-2.log", None)
             .unwrap();
 
         clock.advance(Duration::from_millis(250));
         store
-            .finish_job(job, JobState::Failed, "logs/job-1.log", 1_200)
+            .finish_job(job, JobState::Failed, "logs/job-1.log", Some(1_200))
             .unwrap();
         store.end_run(run, "park").unwrap();
 
         assert_eq!(store.unfinished_job(id, JobKind::Build).unwrap(), None);
+        // A job whose token count is unknown keeps NULL, not zero.
+        assert_eq!(store.jobs(id).unwrap()[1].tokens, None);
         assert_eq!(
             store.jobs(id).unwrap()[..1],
             [Job {
