@@ -23,22 +23,13 @@ pub enum PortError {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
-    use super::git::{Git, Worktree, live::LiveGit};
     use super::github::{GitHub, live::LiveGitHub};
-    use crate::types::{CommitSha, PrNumber, TicketId};
+    use crate::types::{CommitSha, PrNumber};
 
     #[test]
     fn the_unwritten_adapters_say_which_call_is_not_implemented() {
-        let worktree = Worktree {
-            path: PathBuf::from("worktrees/t-1"),
-            branch: "yard/t-1".to_string(),
-        };
         let commit = CommitSha("c1".to_string());
         let errors = [
-            LiveGit.worktree("example/widgets", TicketId(1)).err(),
-            LiveGit.push(&worktree).err(),
             LiveGitHub.fetch_pr("example/widgets", PrNumber(1)).err(),
             LiveGitHub
                 .read_pr("example/widgets", PrNumber(1), &commit)
@@ -51,8 +42,6 @@ mod tests {
         assert_eq!(
             messages,
             [
-                "git: worktree is not implemented yet",
-                "git: push is not implemented yet",
                 "github: fetch_pr is not implemented yet",
                 "github: fetch_pr is not implemented yet",
             ]
