@@ -12,6 +12,10 @@
 //! Neither runs while a pass over it is running, nor while its last record
 //! is a park or a spend stop: `yard unpark` puts it back. [`admit`] holds
 //! these checks, and `yard run` through `yardd` goes through it too.
+//!
+//! A pass that ends in an error is not a park: the ticket runs again after
+//! the wait, and after [`MAX_ERRORS`] errors in a row it parks with
+//! `pass_failed`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,7 +24,10 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::conductor::{ConductorError, Outcome, Report, Wait};
+use crate::conductor::{
+    ConductorError, Event, Facts, Outcome, ParkReason, ParkReport, Position, Report, Step, Wait,
+    place,
+};
 use crate::config::Config;
 use crate::ports::clock::Clock;
 use crate::service::{Lanes, Shared, holder};
@@ -37,6 +44,9 @@ pub const UNPARKED: &str = "unparked";
 pub const SPEND_FACTOR: i64 = 3;
 /// The brake needs this many merged tickets before a median means anything.
 pub const MIN_MERGED: usize = 3;
+/// A ticket parks with `pass_failed` after this many passes in a row end in
+/// an error.
+pub const MAX_ERRORS: u32 = 3;
 
 pub struct Dispatcher {
     config: Config,
@@ -156,9 +166,9 @@ impl Dispatcher {
 
     fn start(&mut self, id: TicketId) {
         let (lanes, shared, clock) = (self.lanes.clone(), self.shared.clone(), self.clock.clone());
-        let wait = Duration::from_secs(self.config.service.wait_secs);
+        let config = self.config.clone();
         self.passes.push(std::thread::spawn(move || {
-            if let Err(error) = pass(&*lanes, &shared, &*clock, wait, id) {
+            if let Err(error) = pass(&*lanes, &shared, &clock, &config, id) {
                 eprintln!("yardd: pass over {id}: {error}");
             }
         }));
@@ -282,15 +292,17 @@ pub fn admit(
 
 /// Run one pass over a ticket [`admit`] let in, then stop counting it as
 /// running and note when it may run again: after the time GitHub asked for
-/// on a rate limit, after `wait` on any other wait or an error, at once
-/// otherwise.
+/// on a rate limit, after the configured wait on any other wait or an
+/// error, at once otherwise. The [`MAX_ERRORS`]th error in a row parks the
+/// ticket with `pass_failed` and the error's text.
 pub fn pass(
     lanes: &dyn Lanes,
     shared: &Shared,
-    clock: &dyn Clock,
-    wait: Duration,
+    clock: &Arc<dyn Clock>,
+    config: &Config,
     id: TicketId,
 ) -> Result<Report, ConductorError> {
+    let wait = Duration::from_secs(config.service.wait_secs);
     let result = lanes.pass(id, shared);
     let again = match &result {
         Ok(Report {
@@ -315,7 +327,62 @@ pub fn pass(
         Some(after) => state.not_before.insert(id, now.plus(after)),
         None => state.not_before.remove(&id),
     };
+    let failed = match &result {
+        // Another pass over the ticket is at work: this one did nothing.
+        Err(ConductorError::PassRunning(_)) => None,
+        Err(error) => {
+            let errors = state.errors.entry(id).or_insert(0);
+            *errors += 1;
+            (*errors >= MAX_ERRORS).then(|| error.to_string())
+        }
+        Ok(_) => {
+            state.errors.remove(&id);
+            None
+        }
+    };
+    if failed.is_some() {
+        state.errors.remove(&id);
+    }
+    drop(state);
+    if let Some(error) = failed
+        && let Err(park) = park_failed(config, clock, id, &error)
+    {
+        eprintln!("yardd: parking {id} after {MAX_ERRORS} errors: {park}");
+    }
     result
+}
+
+/// Park the ticket with `pass_failed`, at the step its record puts it at.
+/// Appended by `yardd`, which holds no claim: the pass that failed may have
+/// lost it, and the park is a record either way.
+fn park_failed(
+    config: &Config,
+    clock: &Arc<dyn Clock>,
+    id: TicketId,
+    error: &str,
+) -> Result<(), StoreError> {
+    let store = Store::open(&config.database, clock.clone())?;
+    let ticket = store.ticket(id)?;
+    // An unreadable event is no reason not to park: it may be the error.
+    let events: Vec<Event> = store
+        .events(id)?
+        .iter()
+        .filter_map(|row| Event::from_row(row).ok())
+        .collect();
+    let step = match place(ticket.kind, &Facts::fold(&events), None).position {
+        Position::Run(step) | Position::Wait { step, .. } => step,
+        Position::Park(report) => report.step,
+        Position::Finished => Step::AfterMerge,
+    };
+    let report = ParkReport {
+        step,
+        reason: ParkReason::PassFailed,
+        seen: format!("{MAX_ERRORS} passes in a row ended in an error; the last: {error}"),
+        logs: Vec::new(),
+    };
+    let (name, payload) = Event::Parked(report).to_row()?;
+    store.append_event(id, &name, &payload)?;
+    Ok(())
 }
 
 /// The spend brake: stop the ticket when its tokens pass [`SPEND_FACTOR`]

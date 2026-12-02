@@ -83,6 +83,8 @@ pub enum ParkReason {
     /// An `UNDECIDED` finding's proposed doc line changes what a user sees;
     /// surveyor settles it, and the merge waits.
     Surveyor,
+    /// Passes in a row ended in an error; `yardd` parked the ticket.
+    PassFailed,
 }
 
 /// The short report the conductor writes when it stops a ticket: the step,

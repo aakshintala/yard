@@ -2,7 +2,7 @@
 //! with a clock the test moves.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,10 +32,19 @@ struct FakeLanes {
     jobs: Mutex<FakeJobRunner>,
     git: Mutex<FakeGit>,
     green: AtomicBool,
+    /// How many passes from now end in an error before reaching the conductor.
+    errors: AtomicU32,
 }
 
 impl Lanes for FakeLanes {
     fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
+        if self.errors.load(Ordering::SeqCst) > 0 {
+            self.errors.fetch_sub(1, Ordering::SeqCst);
+            return Err(ConductorError::Port(yard::ports::PortError::Failed {
+                port: "git",
+                message: "cannot lock ref".to_string(),
+            }));
+        }
         let store = Store::open(&self.config.database, self.clock.clone())?;
         let github = self.github.lock().unwrap();
         let jobs = self.jobs.lock().unwrap();
@@ -86,6 +95,7 @@ impl World {
             jobs: Mutex::new(FakeJobRunner::new()),
             git: Mutex::new(FakeGit::new()),
             green: AtomicBool::new(true),
+            errors: AtomicU32::new(0),
         });
         let shared = Arc::new(Shared::new(1));
         let dispatcher =
@@ -217,6 +227,48 @@ fn a_parked_ticket_is_not_relaunched_until_it_is_unparked() {
     assert_eq!(unparked.value["name"], "unparked");
     assert_eq!(world.tick(), [a]);
     assert_eq!(world.last_event(a), "after_merge.done");
+}
+
+/// A pass that errors runs again after the wait; the third error in a row
+/// parks the ticket with `pass_failed`. A pass that does not error resets
+/// the count.
+#[test]
+fn three_errors_in_a_row_park_the_ticket_and_any_other_pass_resets_the_count() {
+    let mut world = World::new("errors");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    world.lanes.errors.store(2, Ordering::SeqCst);
+    assert_eq!(world.tick(), [a]);
+    // An error is retried after the wait, not at once.
+    assert_eq!(world.tick(), []);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [a]);
+    // The third pass waits on CI: the count starts again.
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.last_event(a), "open_pr.done");
+
+    world.lanes.errors.store(3, Ordering::SeqCst);
+    for _ in 0..2 {
+        world.clock.advance(WAIT);
+        assert_eq!(world.tick(), [a]);
+        assert_eq!(world.last_event(a), "open_pr.done");
+    }
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [a]);
+    let events = world.store.events(a).unwrap();
+    let parked = events.last().unwrap();
+    assert_eq!(parked.name, "parked");
+    assert_eq!(parked.payload["reason"], "pass_failed");
+    assert_eq!(parked.payload["step"], "wait_ci");
+    let seen = parked.payload["seen"].as_str().unwrap();
+    assert!(seen.contains("cannot lock ref"), "{seen}");
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), []);
+
+    world.ask(&["unpark", "t-1", "--by", "flywheel"]);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [a]);
 }
 
 #[test]
