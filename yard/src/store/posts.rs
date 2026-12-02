@@ -979,6 +979,67 @@ mod tests {
     }
 
     #[test]
+    fn open_topics_reads_roots_and_replies_in_one_snapshot() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::ports::clock::SystemClock;
+
+        let path =
+            std::env::temp_dir().join(format!("yard-topics-snapshot-{}.db", std::process::id()));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+        let mut store = Store::open(&path, Arc::new(SystemClock)).unwrap();
+        let root = store
+            .new_post(&post("owner", "surveyor", PostKind::Question, "one?"))
+            .unwrap();
+        // Another connection closes the topic at the k-th progress callback of
+        // `open_topics`, for every k the call reaches. A listed topic must be
+        // open whatever k is: roots and replies come from one snapshot.
+        let other = rusqlite::Connection::open(&path).unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let fire_at = Arc::new(AtomicUsize::new(usize::MAX));
+        let (counter, target) = (calls.clone(), fire_at.clone());
+        let root_id = root.id;
+        let _ = store.conn.progress_handler(
+            1,
+            Some(move || {
+                if counter.fetch_add(1, Ordering::SeqCst) + 1 == target.load(Ordering::SeqCst) {
+                    other
+                        .execute(
+                            "INSERT INTO posts (at, sender, addressee, kind, reply_to, body, topic)
+                             VALUES (0, 'owner', 'surveyor', 'closed', ?1, '', ?1)",
+                            [root_id],
+                        )
+                        .unwrap();
+                }
+                false
+            }),
+        );
+        assert_eq!(store.open_topics("owner").unwrap().len(), 1);
+        let total = calls.load(Ordering::SeqCst);
+        assert!(total > 1);
+        for k in 1..=total {
+            store
+                .conn
+                .execute("DELETE FROM posts WHERE kind = 'closed'", [])
+                .unwrap();
+            calls.store(0, Ordering::SeqCst);
+            fire_at.store(k, Ordering::SeqCst);
+            for topic in store.open_topics("owner").unwrap() {
+                assert!(topic.open, "closed topic listed at call {k}: {topic:?}");
+                assert!(topic.owes.is_some(), "no one owes at call {k}: {topic:?}");
+            }
+        }
+        fire_at.store(usize::MAX, Ordering::SeqCst);
+        drop(store);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
     fn open_topics_are_the_ones_a_name_takes_part_in_oldest_first() {
         let (store, _) = store();
         let t = ticket(&store, "one", &[]).id;
