@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 
-use super::{JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState};
+use super::{JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState};
 use crate::ports::PortError;
 
 /// A job runner that runs nothing. Every job succeeds at once with empty
@@ -13,6 +13,7 @@ pub struct FakeJobRunner {
     keys: RefCell<Vec<String>>,
     stopped: RefCell<Vec<String>>,
     fail_stop: std::cell::Cell<bool>,
+    models: RefCell<HashMap<JobKind, JobModel>>,
 }
 
 impl FakeJobRunner {
@@ -23,7 +24,17 @@ impl FakeJobRunner {
             keys: RefCell::new(Vec::new()),
             stopped: RefCell::new(Vec::new()),
             fail_stop: std::cell::Cell::new(false),
+            models: RefCell::new(HashMap::new()),
         }
+    }
+
+    /// Say that jobs of `kind` run on `model` of `family` from now on.
+    pub fn use_model(&self, kind: JobKind, model: &str, family: &str) {
+        let model = JobModel {
+            model: model.to_string(),
+            family: family.to_string(),
+        };
+        self.models.borrow_mut().insert(kind, model);
     }
 
     /// Set how the next unscripted job of `kind` ends.
@@ -83,6 +94,7 @@ fn default_output(kind: JobKind) -> JobOutput {
             open: Vec::new(),
             new: Vec::new(),
             surveyor: Vec::new(),
+            preexisting: Vec::new(),
         },
         JobKind::Questions => JobOutput::Questions {
             questions: Vec::new(),
@@ -92,6 +104,10 @@ fn default_output(kind: JobKind) -> JobOutput {
 }
 
 impl JobRunner for FakeJobRunner {
+    fn model(&self, kind: JobKind) -> Option<JobModel> {
+        self.models.borrow().get(&kind).cloned()
+    }
+
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         self.keys.borrow_mut().push(key.to_string());
         let (state, output) = self

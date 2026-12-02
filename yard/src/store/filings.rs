@@ -1,7 +1,7 @@
 //! Tickets the conductor files on its own (a flaky test, a host that fails a
 //! test the base passes), each once per test name across every record.
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, ToSql, params};
 use serde_json::{Value, json};
 
 use super::{Held, NewTicket, Store, StoreError};
@@ -11,16 +11,46 @@ impl Store {
     /// Whether any ticket's record has an event `name` whose payload's `test`
     /// is `test`.
     pub fn sighted(&self, name: &str, test: &str) -> Result<bool, StoreError> {
+        self.sighted_by(name, "test", &test)
+    }
+
+    /// Whether any ticket's record has an event `name` whose payload's
+    /// `field` is `value`.
+    fn sighted_by(&self, name: &str, field: &str, value: &dyn ToSql) -> Result<bool, StoreError> {
         let found = self
             .conn
             .query_row(
                 "SELECT 1 FROM events
-                 WHERE name = ?1 AND json_extract(payload, '$.test') = ?2 LIMIT 1",
-                params![name, test],
+                 WHERE name = ?1 AND json_extract(payload, '$.' || ?2) = ?3 LIMIT 1",
+                params![name, field, value],
                 |_| Ok(()),
             )
             .optional()?;
         Ok(found.is_some())
+    }
+
+    /// Inside the caller's transaction: for each `(key, ticket)` in `file`
+    /// whose key no event `filed` names in its payload's `field` yet, create
+    /// the ticket and append `filed` with `{field: key, ticket}` to `on`'s
+    /// record. Returns the tickets created.
+    pub(super) fn file_each<K: ToSql + serde::Serialize>(
+        &self,
+        on: TicketId,
+        filed: &str,
+        field: &str,
+        file: &[(K, NewTicket)],
+    ) -> Result<Vec<TicketId>, StoreError> {
+        let mut created = Vec::new();
+        for (key, new) in file {
+            if self.sighted_by(filed, field, key)? {
+                continue;
+            }
+            let ticket = self.insert_ticket(new)?.id;
+            let payload = json!({ field: key, "ticket": ticket });
+            self.append_event(on, filed, &payload)?;
+            created.push(ticket);
+        }
+        Ok(created)
     }
 
     /// One transaction under the claim: for each `(test, ticket)` in `file`
@@ -37,16 +67,7 @@ impl Store {
         then: &[(String, Value)],
     ) -> Result<Vec<TicketId>, StoreError> {
         self.while_held(held, || {
-            let mut created = Vec::new();
-            for (test, new) in file {
-                if self.sighted(filed, test)? {
-                    continue;
-                }
-                let ticket = self.insert_ticket(new)?.id;
-                let payload = json!({ "test": test, "ticket": ticket });
-                self.append_event(held.ticket, filed, &payload)?;
-                created.push(ticket);
-            }
+            let created = self.file_each(held.ticket, filed, "test", file)?;
             for (name, payload) in then {
                 self.append_event(held.ticket, name, payload)?;
             }

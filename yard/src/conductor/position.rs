@@ -45,6 +45,11 @@ pub struct Facts {
     pub surveyor: Vec<FindingId>,
     /// The head before the last fix: the fix diff is from here to `head`.
     pub fix_base: Option<CommitSha>,
+    /// Where the last fix job's report is.
+    pub fix_report: Option<String>,
+    /// The findings surveyor settled. Settlement is final: a verify that
+    /// names one, before or after, does not open it again.
+    pub settled: Vec<FindingId>,
     /// A fix was made since the findings were last judged.
     pub fix_unverified: bool,
     pub fixes: u32,
@@ -103,17 +108,26 @@ impl Facts {
                     facts.reviewed.push(*kind);
                     facts.open_findings.extend(findings.iter().copied());
                 }
-                Event::Fixed { commit, .. } => {
+                Event::Fixed { commit, report, .. } => {
                     facts.fix_base = facts.head.replace(commit.clone());
+                    facts.fix_report = report.clone();
                     facts.fix_unverified = true;
                     facts.fixes += 1;
                 }
                 Event::Verified { open, surveyor, .. } => {
-                    facts.open_findings = open.clone();
-                    facts.surveyor = surveyor.clone();
+                    let live = |ids: &[FindingId]| -> Vec<FindingId> {
+                        let settled = &facts.settled;
+                        ids.iter()
+                            .copied()
+                            .filter(|id| !settled.contains(id))
+                            .collect()
+                    };
+                    facts.open_findings = live(open);
+                    facts.surveyor = live(surveyor);
                     facts.fix_unverified = false;
                 }
                 Event::FindingsSettled { findings, .. } => {
+                    facts.settled.extend(findings.iter().copied());
                     facts.open_findings.retain(|id| !findings.contains(id));
                     facts.surveyor.retain(|id| !findings.contains(id));
                 }
@@ -132,6 +146,7 @@ impl Facts {
                 Event::FlakeSeen { .. }
                 | Event::FlakeFiled { .. }
                 | Event::HostFiled { .. }
+                | Event::FindingFiled { .. }
                 | Event::Parked(_)
                 | Event::Other => {}
             }
@@ -446,6 +461,7 @@ mod tests {
             job: JobId(4),
             commit: sha(&commit),
             round: number,
+            report: None,
         }];
         events.extend(shipped(&commit));
         events.push(Event::Verified {
@@ -549,6 +565,7 @@ mod tests {
         events.push(Event::Fixed {
             job: JobId(4),
             commit: sha("c2"),
+            report: None,
             round: 1,
         });
         assert_eq!(at(&events, None), Position::Run(Step::Check));
@@ -649,6 +666,7 @@ mod tests {
         events.push(Event::Fixed {
             job: JobId(4),
             commit: sha("f5"),
+            report: None,
             round: 5,
         });
         let derived = position(TicketKind::Task, &events, None);
@@ -854,6 +872,7 @@ mod tests {
         events.push(Event::Fixed {
             job: JobId(4),
             commit: sha("c2"),
+            report: None,
             round: 1,
         });
         events.extend(shipped("c2"));
@@ -873,6 +892,35 @@ mod tests {
             findings: vec![FindingId(2)],
             by: "surveyor".to_string(),
         });
+        let green = pr_read("c2", PrState::Open, &[CheckState::Passed]);
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
+    }
+
+    /// Surveyor settles a held finding while a verify sent it is running;
+    /// that verify's answer, recorded after, names it open and held.
+    #[test]
+    fn a_settlement_is_final_whatever_a_verify_says_after_it() {
+        let mut events = up_to_review(&[1, 2]);
+        events.push(Event::Fixed {
+            job: JobId(4),
+            commit: sha("c2"),
+            report: None,
+            round: 1,
+        });
+        events.extend(shipped("c2"));
+        events.push(Event::FindingsSettled {
+            findings: vec![FindingId(1)],
+            by: "surveyor".to_string(),
+        });
+        events.push(Event::Verified {
+            job: JobId(5),
+            commit: sha("c2"),
+            open: vec![FindingId(1)],
+            surveyor: vec![FindingId(1)],
+        });
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.open_findings, Vec::new());
+        assert_eq!(facts.surveyor, Vec::new());
         let green = pr_read("c2", PrState::Open, &[CheckState::Passed]);
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
     }

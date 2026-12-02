@@ -43,7 +43,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::supervise::{self, LOCKED, STOPPED};
-use super::{JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState};
+use super::{JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState};
 use crate::ports::PortError;
 use crate::types::FindingId;
 
@@ -77,7 +77,8 @@ pub const RECORD_FIELDS: [&str; 4] = [STATUS, TEXT, INPUT_TOKENS, OUTPUT_TOKENS]
 /// The fenced block a review job ends with: `{"findings": ["...", ...]}`.
 pub const REVIEW_BLOCK: &str = "yard-review";
 /// The fenced block a verify job ends with: `{"open": [<finding id>, ...]}`,
-/// and optionally `"new": ["..."]` and `"surveyor": [<finding id>, ...]`.
+/// and optionally `"new": ["..."]`, `"surveyor": [<finding id>, ...]` and
+/// `"preexisting": [<finding id>, ...]`.
 pub const VERIFY_BLOCK: &str = "yard-verify";
 /// The fenced block a question pass ends with: `{"questions": ["...", ...]}`.
 pub const QUESTIONS_BLOCK: &str = "yard-questions";
@@ -91,7 +92,8 @@ pub struct Model {
     /// absent.
     pub effort: Option<String>,
     /// The model family, named in config. A review or verify job never runs
-    /// on the family of the build or fix model, which wrote the change.
+    /// on a family recorded on the ticket's build and fix jobs, which wrote
+    /// the change.
     pub family: String,
 }
 
@@ -187,22 +189,21 @@ impl LiveJobRunner {
         })
     }
 
-    /// A review or verify job's model must be of another family than the
-    /// models that write the change.
-    fn cross_family(&self, kind: JobKind) -> Result<(), PortError> {
+    /// A review or verify job's model must be of another family than every
+    /// model that wrote the change: the families recorded on the ticket's
+    /// build and fix jobs, whatever the config says now.
+    fn cross_family(&self, kind: JobKind, authors: &[String]) -> Result<(), PortError> {
         if !matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify) {
             return Ok(());
         }
-        let models = &self.config.models;
-        let family = models.get(&kind).map(|model| model.family.as_str());
-        for author in [JobKind::Build, JobKind::Fix] {
-            if models.get(&author).map(|model| model.family.as_str()) == family {
-                return Err(failed(format!(
-                    "{kind} jobs must run on another model family than {author} jobs"
-                )));
-            }
+        let family = self.config.models.get(&kind).map(|model| &model.family);
+        match family.filter(|family| authors.contains(family)) {
+            Some(family) => Err(failed(format!(
+                "{kind} jobs must run on another model family than the change's \
+                 build and fix jobs, which ran on {family}"
+            ))),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// Write the job's inputs once: into a temp dir beside the job dir,
@@ -737,6 +738,8 @@ struct VerifyBlock {
     new: Vec<String>,
     #[serde(default)]
     surveyor: Vec<i64>,
+    #[serde(default)]
+    preexisting: Vec<i64>,
 }
 
 #[derive(Deserialize)]
@@ -759,13 +762,18 @@ fn parse_output(kind: JobKind, text: &str, sent: &[FindingId]) -> Option<JobOutp
             let parsed: VerifyBlock = serde_json::from_str(block(text, VERIFY_BLOCK)?).ok()?;
             let open: Vec<FindingId> = parsed.open.into_iter().map(FindingId).collect();
             let surveyor: Vec<FindingId> = parsed.surveyor.into_iter().map(FindingId).collect();
-            let known = open.iter().all(|id| sent.contains(id));
+            let preexisting: Vec<FindingId> =
+                parsed.preexisting.into_iter().map(FindingId).collect();
+            let known = open.iter().chain(&preexisting).all(|id| sent.contains(id));
             // A finding held for surveyor stays open until surveyor settles it.
             let held = surveyor.iter().all(|id| open.contains(id));
-            (known && held).then_some(JobOutput::Verify {
+            // A pre-existing finding closes here, so it cannot stay open too.
+            let apart = !preexisting.iter().any(|id| open.contains(id));
+            (known && held && apart).then_some(JobOutput::Verify {
                 open,
                 new: parsed.new,
                 surveyor,
+                preexisting,
             })
         }
         JobKind::Questions => {
@@ -823,6 +831,12 @@ fn check_key(key: &str) -> Result<(), PortError> {
 }
 
 impl JobRunner for LiveJobRunner {
+    fn model(&self, kind: JobKind) -> Option<JobModel> {
+        let family = self.config.models.get(&kind)?.family.clone();
+        let model = self.model(kind).ok()?;
+        Some(JobModel { model, family })
+    }
+
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         check_key(key)?;
         if let Some(started) = self.find(key)? {
@@ -832,7 +846,7 @@ impl JobRunner for LiveJobRunner {
         if !dir.exists() {
             if spec.kind != JobKind::Check {
                 self.model(spec.kind)?;
-                self.cross_family(spec.kind)?;
+                self.cross_family(spec.kind, &spec.authors)?;
             }
             self.write_inputs(key, spec)?;
         }

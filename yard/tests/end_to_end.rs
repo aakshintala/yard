@@ -459,6 +459,7 @@ fn rounds_alert_from_round_4_and_round_6_waits_for_an_acknowledgement() {
             open,
             new: Vec::new(),
             surveyor: Vec::new(),
+            preexisting: Vec::new(),
         };
         world
             .jobs
@@ -1188,6 +1189,7 @@ fn abandoned_mid_build(world: &World) -> (TicketId, String) {
         worktree: world.worktree(ticket).path,
         brief: "Add the widget".to_string(),
         findings: Vec::new(),
+        authors: Vec::new(),
     };
     let handle = world.jobs.start(&job.key, &spec).unwrap();
     world.store.set_job_handle(job.id, &handle.0).unwrap();
@@ -1498,6 +1500,7 @@ fn a_behaviour_finding_blocks_and_the_scoped_verify_may_add_one_from_the_fix_dif
         open: Vec::new(),
         new: vec!["src/widget.rs:12: the fix leaks the handle".to_string()],
         surveyor: Vec::new(),
+        preexisting: Vec::new(),
     };
     world
         .jobs
@@ -1540,6 +1543,7 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
         open: vec![FindingId(1)],
         new: Vec::new(),
         surveyor: vec![FindingId(1)],
+        preexisting: Vec::new(),
     };
     world
         .jobs
@@ -1567,4 +1571,176 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
         .unwrap();
     assert_eq!(world.run(ticket), done());
     assert_eq!(world.store.open_findings(ticket).unwrap(), Vec::new());
+}
+
+/// Finding A is held for surveyor and B is not. A verify sent both is left
+/// running (its pass died); surveyor settles A meanwhile; the verify then
+/// answers `open: [A], surveyor: [A]`. Settlement is final: A stays closed,
+/// B closes, and the ticket merges instead of parking for ever.
+#[test]
+fn a_verify_already_running_cannot_undo_a_settlement() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let review = JobOutput::Review {
+        findings: vec![
+            "UNDECIDED: does a full widget refuse a fifth item?".to_string(),
+            "src/widget.rs:9: off by one".to_string(),
+        ],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    let a = FindingId(1);
+    // The fix is pushed; CI has not been read on it yet.
+    let outcome = world.run(ticket).outcome;
+    assert!(matches!(outcome, Outcome::Wait { .. }), "{outcome:?}");
+
+    // A verify started on both findings by a pass that then died.
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let job = world.store.new_job(run, ticket, JobKind::Verify).unwrap();
+    let stale = JobOutput::Verify {
+        open: vec![a],
+        new: Vec::new(),
+        surveyor: vec![a],
+        preexisting: Vec::new(),
+    };
+    world
+        .jobs
+        .script(JobKind::Verify, JobState::Succeeded, stale);
+    let spec = JobSpec {
+        ticket,
+        kind: JobKind::Verify,
+        worktree: world.worktree(ticket).path,
+        brief: "Add the widget".to_string(),
+        findings: world.store.open_findings(ticket).unwrap(),
+        authors: Vec::new(),
+    };
+    assert_eq!(spec.findings.len(), 2);
+    let handle = world.jobs.start(&job.key, &spec).unwrap();
+    world.store.set_job_handle(job.id, &handle.0).unwrap();
+
+    let settled = Event::FindingsSettled {
+        findings: vec![a],
+        by: "surveyor".to_string(),
+    };
+    let (name, payload) = settled.to_row().unwrap();
+    world
+        .store
+        .settle_findings(ticket, &[a], &name, &payload)
+        .unwrap();
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+    assert_eq!(world.store.open_findings(ticket).unwrap(), Vec::new());
+    let verifies = world
+        .job_kinds()
+        .into_iter()
+        .filter(|k| *k == JobKind::Verify);
+    assert_eq!(verifies.count(), 1);
+}
+
+/// A fix job that refutes every finding changes no file. It completes with
+/// the head unchanged, and the verify gets the fix report and an empty diff.
+#[test]
+fn a_fix_that_changes_nothing_keeps_the_head_and_the_verify_gets_its_report() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let review = JobOutput::Review {
+        findings: vec!["src/widget.rs:9: a fifth item is dropped".to_string()],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    world.git.leave_unchanged();
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let fixed: Vec<_> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "fix.done")
+        .collect();
+    assert_eq!(fixed.len(), 1);
+    assert_eq!(fixed[0].payload["commit"], "c1");
+    let report = fixed[0].payload["report"].as_str().unwrap().to_string();
+    assert!(report.starts_with("logs/"), "{report}");
+    let started = world.jobs.started();
+    let verify = started.iter().find(|s| s.kind == JobKind::Verify).unwrap();
+    assert!(
+        verify.brief.contains("The fix changed no file"),
+        "{}",
+        verify.brief
+    );
+    assert!(verify.brief.contains("## Fix report"));
+    assert!(verify.brief.contains(&report));
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+}
+
+/// A behaviour finding the verify judges older than this change closes, and
+/// a ticket is filed for it in the same transaction as `verify.done`.
+#[test]
+fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let review = JobOutput::Review {
+        findings: vec!["the widget crashes on an empty list".to_string()],
+    };
+    world
+        .jobs
+        .script(JobKind::Behaviour, JobState::Succeeded, review);
+    let older = JobOutput::Verify {
+        open: Vec::new(),
+        new: Vec::new(),
+        surveyor: Vec::new(),
+        preexisting: vec![FindingId(1)],
+    };
+    world
+        .jobs
+        .script(JobKind::Verify, JobState::Succeeded, older);
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let names: Vec<String> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .map(|event| event.name)
+        .collect();
+    let filed = names.iter().position(|n| n == "finding.filed").unwrap();
+    assert_eq!(names[filed + 1], "verify.done");
+    let tickets = world.store.list_tickets().unwrap();
+    assert_eq!(tickets.len(), 2);
+    assert!(
+        tickets[1]
+            .title
+            .contains("the widget crashes on an empty list")
+    );
+}
+
+/// Each job's model and family are recorded when it starts, and a review is
+/// sent the families recorded on the build and fix jobs.
+#[test]
+fn a_job_records_its_model_and_a_review_is_sent_the_authors() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .use_model(JobKind::Build, "example/builder", "builders");
+    world
+        .jobs
+        .use_model(JobKind::Review, "example/reviewer", "reviewers");
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let jobs = world.store.jobs(ticket).unwrap();
+    let build = jobs.iter().find(|job| job.kind == JobKind::Build).unwrap();
+    assert_eq!(build.model.as_deref(), Some("example/builder"));
+    assert_eq!(build.family.as_deref(), Some("builders"));
+    let review = jobs.iter().find(|job| job.kind == JobKind::Review).unwrap();
+    assert_eq!(review.family.as_deref(), Some("reviewers"));
+    let started = world.jobs.started();
+    let review = started.iter().find(|s| s.kind == JobKind::Review).unwrap();
+    assert_eq!(review.authors, ["builders"]);
 }

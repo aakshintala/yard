@@ -30,7 +30,7 @@ pub use claims::{Claim, Held};
 pub use decisions::{Decision, DecisionKind};
 pub use events::EventRow;
 pub use github_calls::GithubCall;
-pub use reviews::{Finding, FindingState, ReviewKind};
+pub use reviews::{Finding, FindingState, ReviewKind, Verdict};
 pub use runs::{Job, Run};
 pub use slots::Caps;
 pub use tickets::{NewTicket, Ticket, TicketKind, TicketState};
@@ -46,6 +46,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0006_reviews.sql"),
     include_str!("migrations/0007_github_calls.sql"),
     include_str!("migrations/0008_decisions.sql"),
+    include_str!("migrations/0009_job_models.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]

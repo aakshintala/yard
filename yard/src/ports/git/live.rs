@@ -276,6 +276,11 @@ impl Git for LiveGit {
         Ok(Worktree { path, branch })
     }
 
+    fn changed(&self, worktree: &Worktree) -> Result<bool, PortError> {
+        let status = self.git(&worktree.path, &["status", "--porcelain"])?;
+        Ok(!status.trim().is_empty())
+    }
+
     fn commit(&self, worktree: &Worktree, message: &str) -> Result<CommitSha, PortError> {
         let path = &worktree.path;
         self.git(path, &["add", "--all"])?;
@@ -529,6 +534,7 @@ mod tests {
         let sandbox = Sandbox::new();
         let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
         let before = sandbox.git.head(&worktree.path).unwrap();
+        assert!(!sandbox.git.changed(&worktree).unwrap());
         let error = message(sandbox.git.commit(&worktree, "t-7: nothing").unwrap_err());
         assert!(
             error.starts_with(&format!("git: {NOTHING_TO_COMMIT}")),
@@ -545,7 +551,9 @@ mod tests {
         fs::remove_file(path.join("README")).unwrap();
         fs::create_dir(path.join("src")).unwrap();
         sandbox.write(path, "src/new", "new\n");
+        assert!(sandbox.git.changed(&worktree).unwrap());
         let commit = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        assert!(!sandbox.git.changed(&worktree).unwrap());
         assert_eq!(sandbox.run(path, &["status", "--porcelain"]), "");
         let changed = sandbox.run(path, &["show", "--name-status", "--format=", &commit.0]);
         assert_eq!(changed, "D\tREADME\nA\tsrc/new");

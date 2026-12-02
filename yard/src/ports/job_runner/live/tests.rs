@@ -154,6 +154,7 @@ impl Setup {
             worktree: self.root.join("worktree"),
             brief: "Add the widget\n\nIt should hold three items.".to_string(),
             findings: vec![finding],
+            authors: vec!["example/builder".to_string()],
         }
     }
 }
@@ -253,6 +254,7 @@ fn a_verify_job_lists_the_findings_in_its_prompt_and_returns_the_open_ids() {
             open,
             new: vec![],
             surveyor: vec![],
+            preexisting: vec![],
         }
     );
     let prompt = fs::read_to_string(setup.root.join("state/t-3-verify-1-1/prompt.md")).unwrap();
@@ -544,6 +546,7 @@ fn every_block_kind_reads_a_status_line_with_no_trailing_newline() {
                 open: vec![FindingId(7)],
                 new: vec![],
                 surveyor: vec![],
+                preexisting: vec![],
             },
         ),
     ] {
@@ -934,6 +937,7 @@ fn an_existing_job_dirs_inputs_are_never_rewritten() {
             open,
             new: vec![],
             surveyor: vec![],
+            preexisting: vec![],
         }
     );
     // No temp dir is left beside the job dirs.
@@ -1108,6 +1112,7 @@ fn only_a_single_block_at_the_end_of_the_output_is_accepted() {
         open: vec![],
         new: vec![],
         surveyor: vec![],
+        preexisting: vec![],
     });
 
     assert_eq!(
@@ -1209,6 +1214,7 @@ fn a_verify_adds_findings_and_holds_undecided_ones_for_surveyor() {
             open: vec![FindingId(7)],
             new: vec!["a.rs:3: leaks".to_string()],
             surveyor: vec![FindingId(7)],
+            preexisting: vec![],
         })
     );
     assert_eq!(
@@ -1226,6 +1232,54 @@ fn a_verify_adds_findings_and_holds_undecided_ones_for_surveyor() {
     assert_eq!(
         parse_output(JobKind::Behaviour, behaviour, &[]),
         Some(JobOutput::Review { findings: vec![] })
+    );
+}
+
+/// The cross-family check reads the families recorded on the ticket's build
+/// and fix jobs, not the config's build model now: a config changed since the
+/// build neither blocks a review on another family nor lets one through on
+/// the family that wrote the change.
+#[test]
+fn the_cross_family_check_is_against_the_recorded_authors() {
+    let setup = Setup::new("authors");
+    let mut config = setup.config();
+    let reviewer = config.models[&JobKind::Review].clone();
+    config.models.insert(JobKind::Build, reviewer.clone());
+    let runner = LiveJobRunner::new(config);
+    let recorded = ["example/builder".to_string()];
+    assert!(runner.cross_family(JobKind::Review, &recorded).is_ok());
+
+    let runner = LiveJobRunner::new(setup.config());
+    let wrote = [reviewer.family.clone()];
+    let error = runner.cross_family(JobKind::Verify, &wrote).unwrap_err();
+    assert!(
+        error.to_string().contains("another model family"),
+        "{error}"
+    );
+}
+
+/// A verify may close a finding as older than the change; it must be one it
+/// was sent, and not also left open.
+#[test]
+fn a_verify_names_preexisting_findings_it_was_sent_and_closes() {
+    let sent = [FindingId(7), FindingId(8)];
+    let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
+    assert_eq!(
+        verify("```yard-verify\n{\"open\": [8], \"preexisting\": [7]}\n```"),
+        Some(JobOutput::Verify {
+            open: vec![FindingId(8)],
+            new: vec![],
+            surveyor: vec![],
+            preexisting: vec![FindingId(7)],
+        })
+    );
+    assert_eq!(
+        verify("```yard-verify\n{\"open\": [], \"preexisting\": [9]}\n```"),
+        None
+    );
+    assert_eq!(
+        verify("```yard-verify\n{\"open\": [7], \"preexisting\": [7]}\n```"),
+        None
     );
 }
 

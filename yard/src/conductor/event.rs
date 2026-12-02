@@ -58,6 +58,13 @@ pub enum Event {
     /// branch and on the base while CI on the base was green.
     #[serde(rename = "host.filed")]
     HostFiled { test: String, ticket: TicketId },
+    /// A ticket was filed for `finding`: a verify found it is about behaviour
+    /// this change did not introduce, so it closed here.
+    #[serde(rename = "finding.filed")]
+    FindingFiled {
+        finding: FindingId,
+        ticket: TicketId,
+    },
     #[serde(rename = "review.done")]
     Reviewed {
         job: JobId,
@@ -68,11 +75,16 @@ pub enum Event {
         #[serde(default)]
         kind: ReviewKind,
     },
+    /// A fix job ended. `commit` is the new head, or the head before when
+    /// the fix changed no file (it refuted every finding). `report` is where
+    /// the fix job's final text is: the verify is given it.
     #[serde(rename = "fix.done")]
     Fixed {
         job: JobId,
         commit: CommitSha,
         round: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        report: Option<String>,
     },
     #[serde(rename = "verify.done")]
     Verified {
@@ -165,6 +177,7 @@ mod tests {
             job: JobId(7),
             commit: CommitSha("c2".to_string()),
             round: 1,
+            report: None,
         };
         let (name, payload) = event.to_row().unwrap();
         assert_eq!(name, "fix.done");

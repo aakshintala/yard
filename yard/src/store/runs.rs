@@ -36,12 +36,16 @@ pub struct Job {
     /// Where the job's log or report is.
     pub log: Option<String>,
     pub tokens: Option<i64>,
+    /// The model the job ran on and its family, recorded when it starts.
+    /// Empty for a check.
+    pub model: Option<String>,
+    pub family: Option<String>,
     pub started_at: Timestamp,
     pub ended_at: Option<Timestamp>,
 }
 
 const JOB_COLUMNS: &str = "jobs.id, run_id, kind, key, handle, state, log, tokens,
-                           jobs.started_at, jobs.ended_at";
+                           jobs.started_at, jobs.ended_at, model, family";
 
 fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
     Ok(Job {
@@ -58,6 +62,8 @@ fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
         tokens: row.get(7)?,
         started_at: Timestamp(row.get(8)?),
         ended_at: row.get::<_, Option<i64>>(9)?.map(Timestamp),
+        model: row.get(10)?,
+        family: row.get(11)?,
     })
 }
 
@@ -138,9 +144,37 @@ impl Store {
             state: None,
             log: None,
             tokens: None,
+            model: None,
+            family: None,
             started_at,
             ended_at: None,
         })
+    }
+
+    /// Record the model a job is started on and its family, before the
+    /// runner is asked to start it.
+    pub fn set_job_model(&self, job: JobId, model: &str, family: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE jobs SET model = ?2, family = ?3 WHERE id = ?1",
+            params![job.0, model, family],
+        )?;
+        Ok(())
+    }
+
+    /// The families recorded on the ticket's build and fix jobs: the models
+    /// that wrote its change. Sorted, each once.
+    pub fn author_families(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT family FROM jobs JOIN runs ON runs.id = jobs.run_id
+             WHERE runs.ticket_id = ?1 AND kind IN (?2, ?3) AND family IS NOT NULL
+             ORDER BY family",
+        )?;
+        let build = text(&JobKind::Build)?;
+        let fix = text(&JobKind::Fix)?;
+        let families = statement
+            .query_map(params![ticket.0, build, fix], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(families)
     }
 
     /// Record the runner's name for a job it has started.
@@ -262,6 +296,30 @@ mod tests {
     }
 
     #[test]
+    fn the_author_families_are_those_recorded_on_build_and_fix_jobs() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let other = ticket(&store, "other", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let elsewhere = store.start_run(other, "test-host").unwrap();
+        let record = |run, ticket, kind, family: &str| {
+            let job = store.new_job(run, ticket, kind).unwrap().id;
+            store.set_job_model(job, "some/model", family).unwrap();
+        };
+        record(run, id, JobKind::Build, "claude");
+        record(run, id, JobKind::Fix, "codex");
+        record(run, id, JobKind::Fix, "claude");
+        record(run, id, JobKind::Review, "gemini");
+        record(elsewhere, other, JobKind::Build, "kimi");
+        store.new_job(run, id, JobKind::Build).unwrap();
+
+        assert_eq!(store.author_families(id).unwrap(), ["claude", "codex"]);
+        let jobs = store.jobs(id).unwrap();
+        assert_eq!(jobs[0].model.as_deref(), Some("some/model"));
+        assert_eq!(jobs[0].family.as_deref(), Some("claude"));
+    }
+
+    #[test]
     fn a_run_and_its_jobs_read_back_with_how_they_ended() {
         let (store, clock) = store();
         let id = ticket(&store, "work", &[]).id;
@@ -306,6 +364,8 @@ mod tests {
                 state: Some(JobState::Failed),
                 log: Some("logs/job-1.log".to_string()),
                 tokens: Some(1_200),
+                model: None,
+                family: None,
                 started_at: Timestamp(1_000),
                 ended_at: Some(Timestamp(1_250)),
             }]
