@@ -12,7 +12,7 @@ The ticket ends with its amendments: decisions and answers recorded after it was
 
 {{brief}}
 
-Write no other `yard-review` block anywhere in your reply: a second block, or any text after the block other than the one `STATUS:` line, fails the job. End your reply with exactly one block in this form, followed only by the single `STATUS:` line you are asked to end with, with one string per finding, and an empty list when you find nothing:
+Write no other `yard-review` block anywhere in your reply: a second block, or any text after the block other than the one `STATUS:` line, fails the job. Only your last message is read: put the block and the `STATUS:` line together in that one message, not in separate messages. End your reply with exactly one block in this form, followed only by the single `STATUS:` line you are asked to end with, with one string per finding, and an empty list when you find nothing:
 
 ```yard-review
 {"findings": ["src/widget.rs:42: a fifth item is dropped with no error when the list is full"]}

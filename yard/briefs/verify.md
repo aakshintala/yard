@@ -17,7 +17,7 @@ You may add a new finding only when it is a P1 (wrong results, a crash, lost dat
 
 {{brief}}
 
-Write no other `yard-verify` block anywhere in your reply: a second block, or any text after the block other than the one `STATUS:` line, fails the job. End your reply with exactly one block in this form, followed only by the single `STATUS:` line you are asked to end with: the ids still open, any new P1 findings, of the open ids those held for surveyor, and the ids that are pre-existing. All may be empty:
+Write no other `yard-verify` block anywhere in your reply: a second block, or any text after the block other than the one `STATUS:` line, fails the job. Only your last message is read: put the block and the `STATUS:` line together in that one message, not in separate messages. End your reply with exactly one block in this form, followed only by the single `STATUS:` line you are asked to end with: the ids still open, any new P1 findings, of the open ids those held for surveyor, and the ids that are pre-existing. All may be empty:
 
 ```yard-verify
 {"open": [12], "new": ["src/widget.rs:51: the fix leaks the file handle"], "surveyor": [], "preexisting": [14]}
