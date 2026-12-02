@@ -30,8 +30,15 @@ pub enum Event {
     Diagnosed { job: JobId, report: String },
     #[serde(rename = "build.done")]
     Built { job: JobId, commit: CommitSha },
+    /// The local check passed on `commit`, the worktree's head when the
+    /// check started; the head did not move while it ran.
     #[serde(rename = "check.done")]
     Checked { job: JobId, commit: CommitSha },
+    /// Before the check or the push, the worktree's head was `commit`, not
+    /// the head the record gives: someone committed there by hand. `commit`
+    /// is the head from here on, not yet checked.
+    #[serde(rename = "worktree.moved")]
+    WorktreeMoved { commit: CommitSha },
     #[serde(rename = "push.done")]
     Pushed { commit: CommitSha },
     #[serde(rename = "open_pr.done")]
@@ -145,6 +152,12 @@ pub enum Event {
     /// A role has seen the round alert; the stop at round 6 no longer applies.
     #[serde(rename = "rounds.acknowledged")]
     RoundsAcknowledged { by: String },
+    /// A role let a parked ticket go on (`yard unpark`, `yard answer`).
+    #[serde(rename = "unparked")]
+    Unparked {
+        #[serde(default)]
+        by: String,
+    },
     #[serde(other)]
     Other,
 }
@@ -230,5 +243,18 @@ mod tests {
         let unknown = row("board.posted", json!({"thread": 3}));
         assert_eq!(Event::from_row(&unknown).unwrap(), Event::Other);
         assert!(Event::from_row(&row("push.done", json!({"commit": 5}))).is_err());
+    }
+
+    #[test]
+    fn an_unpark_reads_with_or_without_who() {
+        let by = Event::from_row(&row("unparked", json!({"by": "flywheel"}))).unwrap();
+        assert_eq!(
+            by,
+            Event::Unparked {
+                by: "flywheel".to_string()
+            }
+        );
+        let bare = Event::from_row(&row("unparked", json!({}))).unwrap();
+        assert_eq!(bare, Event::Unparked { by: String::new() });
     }
 }

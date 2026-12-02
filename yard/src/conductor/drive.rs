@@ -396,7 +396,11 @@ impl Conductor<'_> {
             }
             Step::Check => {
                 let worktree = need(&facts.worktree, "a worktree")?;
-                let commit = need(&facts.head, "a commit")?.clone();
+                let commit = need(&facts.head, "a commit")?;
+                if self.worktree_moved(ticket.id, worktree, commit)? {
+                    return Ok(());
+                }
+                let commit = commit.clone();
                 let spec = JobSpec {
                     ticket: ticket.id,
                     kind: JobKind::Check,
@@ -407,13 +411,21 @@ impl Conductor<'_> {
                     tier: self.tier(ticket.id, step)?,
                 };
                 let (job, state, result) = self.run_job(run, &spec)?;
+                // A commit made while the check ran was not checked.
+                if self.worktree_moved(ticket.id, worktree, &commit)? {
+                    return Ok(());
+                }
                 if state == JobState::Failed {
                     return self.host_failure(ticket, job, commit, result);
                 }
                 Event::Checked { job, commit }
             }
             Step::Push => {
-                let commit = self.git.push(need(&facts.worktree, "a worktree")?)?;
+                let worktree = need(&facts.worktree, "a worktree")?;
+                if self.worktree_moved(ticket.id, worktree, need(&facts.head, "a commit")?)? {
+                    return Ok(());
+                }
+                let commit = self.git.push(worktree)?;
                 Event::Pushed { commit }
             }
             Step::OpenPr => {
@@ -690,6 +702,23 @@ impl Conductor<'_> {
             brief.push_str(&line);
         }
         Ok(brief)
+    }
+
+    /// Whether the worktree's head is a commit other than `head`, the one
+    /// the record gives. When it is, append `worktree.moved` with it: the
+    /// record takes it as the head, not yet checked.
+    fn worktree_moved(
+        &self,
+        ticket: TicketId,
+        worktree: &Worktree,
+        head: &CommitSha,
+    ) -> Result<bool, ConductorError> {
+        let commit = self.git.current_head(worktree)?;
+        if &commit == head {
+            return Ok(false);
+        }
+        self.append(ticket, &Event::WorktreeMoved { commit })?;
+        Ok(true)
     }
 
     /// CI passed on a rerun of `commit`. Record each test that failed the
