@@ -585,11 +585,8 @@ impl LiveGitHub {
         let status = response.status().as_u16();
         let remaining = header(&response, "x-ratelimit-remaining");
         let wait = self.rate_limit_wait(&response);
-        let result = response
-            .body_mut()
-            .read_to_string()
-            .map_err(transport)
-            .map(|body| {
+        let result = match response.body_mut().read_to_string() {
+            Ok(body) => {
                 let answer = Answer { status, body };
                 let wait = wait.or_else(|| {
                     let secondary = status == 403
@@ -599,8 +596,19 @@ impl LiveGitHub {
                             .contains("secondary rate limit");
                     (status == 429 || secondary).then_some(DEFAULT_WAIT)
                 });
-                (answer, wait)
-            });
+                Ok((answer, wait))
+            }
+            // A 401 is retried whatever its body says, so an unreadable body
+            // still answers it. The read error stands in for the body.
+            Err(error) if status == 401 => Ok((
+                Answer {
+                    status,
+                    body: format!("the body cannot be read: {error}"),
+                },
+                None,
+            )),
+            Err(error) => Err(transport(error)),
+        };
         Attempt {
             status: Some(status),
             remaining,
