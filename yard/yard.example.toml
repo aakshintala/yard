@@ -58,10 +58,13 @@ check_timeout_secs = 1800
 check_env = []
 
 # The model per model job kind, as a `delegate models` id, with an
-# optional effort (low, medium, high, xhigh or max).
+# optional effort (low, medium, high, xhigh or max) and the model's family.
+# review, behaviour and verify must be of another family than build and fix.
 [models]
-diagnose = { model = "model-a", effort = "high" }
-build = { model = "model-a" }
-review = { model = "model-b" }
-fix = { model = "model-a" }
-verify = { model = "model-b" }
+diagnose = { model = "model-a", effort = "high", family = "family-a" }
+build = { model = "model-a", family = "family-a" }
+questions = { model = "model-a", family = "family-a" }
+review = { model = "model-b", family = "family-b" }
+behaviour = { model = "model-b", family = "family-b" }
+fix = { model = "model-a", family = "family-a" }
+verify = { model = "model-b", family = "family-b" }

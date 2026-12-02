@@ -97,6 +97,8 @@ pub struct Models {
     pub diagnose: Model,
     pub build: Model,
     pub review: Model,
+    pub behaviour: Model,
+    pub questions: Model,
     pub fix: Model,
     pub verify: Model,
 }
@@ -106,6 +108,9 @@ pub struct Models {
 pub struct Model {
     pub model: String,
     pub effort: Option<String>,
+    /// The model's family. A review or verify job never runs on the family
+    /// of the build or fix model.
+    pub family: String,
 }
 
 fn default_lease_secs() -> u64 {
@@ -228,6 +233,10 @@ mod tests {
         assert!(jobs.check_env.is_empty());
         assert_eq!(config.models.diagnose.effort.as_deref(), Some("high"));
         assert_eq!(config.models.review.model, "model-b");
+        assert_eq!(config.models.review.family, "family-b");
+        assert_eq!(config.models.behaviour.family, "family-b");
+        assert_eq!(config.models.questions.model, "model-a");
+        assert_eq!(config.models.build.family, "family-a");
 
         let absolute = Config::parse(&testing::text("/var/yard.db"), Path::new("etc")).unwrap();
         assert_eq!(absolute.database, PathBuf::from("/var/yard.db"));
