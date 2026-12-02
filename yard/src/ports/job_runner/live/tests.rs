@@ -1173,3 +1173,30 @@ fn stopping_a_model_job_cancels_its_delegate_job_after_delegate_run_ended() {
     assert!(setup.bin("job-1.cancelled").exists());
     assert_eq!(fs::read_to_string(exit).unwrap().trim(), "0");
 }
+
+/// Round 3 finding 1: a pass crashed after it started the supervisor and
+/// before the supervisor locked. A stop of that job takes the lock itself,
+/// so the late supervisor exits LOCKED and never runs the command.
+#[test]
+fn stopping_a_job_no_supervisor_has_locked_keeps_a_late_one_from_running_it() {
+    let setup = Setup::new("stop-unlocked");
+    let key = "t-3-check-1-1";
+    let runner = setup.runner();
+    runner
+        .write_inputs(key, &setup.spec(JobKind::Check))
+        .unwrap();
+    let dir = setup.root.join("state").join(key);
+    assert!(!dir.join("lock").exists());
+
+    runner.stop(key).unwrap();
+
+    second_supervisor_is_refused(&setup, key);
+    assert_eq!(fs::read_to_string(dir.join("exit")).unwrap(), "stopped");
+    let job = runner.find(key).unwrap().unwrap();
+    assert_eq!(
+        runner.wait_for(&job, Duration::ZERO).unwrap(),
+        Some(JobState::Failed)
+    );
+    // Stopping again reads the stopped lock as no supervisor.
+    runner.stop(key).unwrap();
+}

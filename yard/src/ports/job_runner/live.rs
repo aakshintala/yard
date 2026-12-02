@@ -42,7 +42,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::supervise::{self, LOCKED};
+use super::supervise::{self, LOCKED, STOPPED};
 use super::{JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState};
 use crate::ports::PortError;
 use crate::types::FindingId;
@@ -320,6 +320,11 @@ impl LiveJobRunner {
             }
             let lock = dir.join("lock");
             let lock = read(&lock)?.ok_or_else(|| failed(format!("no job under key {key}")))?;
+            if lock.trim() == STOPPED {
+                // A stop took the lock and its `exit` may not be written yet.
+                self.end(key, &lock, "stopped", "the job was stopped")?;
+                return Ok(Some("stopped".to_string()));
+            }
             if !alive(&lock) {
                 // It may have written `exit` just before it ended.
                 if let Some(ended) = read(&exit)? {
@@ -349,9 +354,18 @@ impl LiveJobRunner {
     /// job's `delegate` job and see it stopped. Then, unless the supervisor
     /// wrote `exit`, record `ended` with `note`. Any step that fails is an
     /// error and nothing is recorded.
+    ///
+    /// A `lock` a stop took (see [`supervise`]) names no supervisor and
+    /// nothing was started: only `exit` is written, as `stopped`.
     fn end(&self, key: &str, lock: &str, ended: &str, note: &str) -> Result<(), PortError> {
         let dir = self.dir(key);
         let exit = dir.join("exit");
+        if lock.trim() == STOPPED {
+            if read(&exit)?.is_some() {
+                return Ok(());
+            }
+            return supervise::write_atomic(&exit, STOPPED).map_err(io_failed(&exit));
+        }
         if read(&exit)?.is_none() {
             stop_session(lock)?;
         }
@@ -783,7 +797,8 @@ impl JobRunner for LiveJobRunner {
         Ok(JobHandle(key.to_string()))
     }
 
-    /// A job exists once its supervisor has taken the job dir's lock.
+    /// A job exists once its supervisor, or a stop, has taken the job dir's
+    /// lock.
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
         check_key(key)?;
         let found = self.dir(key).join("lock").exists();
@@ -792,11 +807,26 @@ impl JobRunner for LiveJobRunner {
 
     /// Stops it as a lost job is stopped (see the module docs). A model job
     /// whose `delegate run` has ended still has its `delegate` job cancelled.
+    ///
+    /// A job dir with no lock may have a supervisor on its way that has not
+    /// locked yet. The stop takes the lock first, with [`STOPPED`] in it, so
+    /// that supervisor exits with [`LOCKED`] and never runs the job. A
+    /// supervisor that wins the race is stopped as usual. With no job dir no
+    /// supervisor was started: its inputs are written before.
     fn stop(&self, key: &str) -> Result<(), PortError> {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
         check_key(key)?;
-        let Some(lock) = read(&self.dir(key).join("lock"))? else {
+        let dir = self.dir(key);
+        if !dir.is_dir() {
             return Ok(());
-        };
+        }
+        let lock_path = dir.join("lock");
+        if !lock_path.exists() {
+            let n = COUNT.fetch_add(1, Ordering::Relaxed);
+            let tag = format!("stop.{}.{n}", std::process::id());
+            supervise::take_lock(&dir, &tag, STOPPED).map_err(io_failed(&lock_path))?;
+        }
+        let lock = read(&lock_path)?.ok_or_else(|| failed(format!("no lock under key {key}")))?;
         self.end(key, &lock, "stopped", "the job was stopped")
     }
 

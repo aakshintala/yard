@@ -16,7 +16,9 @@
 //! - `lock`: `<pid> <start time>`, made atomically before anything else but
 //!   taking the session, so the pid in it is the session id. When it exists
 //!   the supervisor exits at once with [`LOCKED`]: one key never runs two
-//!   jobs.
+//!   jobs. A runner that stops a job no supervisor has locked takes the lock
+//!   itself, with [`STOPPED`] in it, so a supervisor that arrives later never
+//!   runs it.
 //! - `stdout`, `stderr`: the command's output (both in `stdout` with
 //!   `--merge-stderr`).
 //! - `exit`: how the command ended, `0`, `exit <n>`, `signal` or `timeout`,
@@ -42,6 +44,8 @@ pub const DIE_AFTER_SPAWN: &str = "YARD_TEST_DIE_AFTER_SPAWN";
 
 /// The exit code when another supervisor already holds the job dir.
 pub const LOCKED: i32 = 3;
+/// What `lock` holds when a stop took it before any supervisor: no pid.
+pub const STOPPED: &str = "stopped";
 /// The exit code for bad arguments or a job dir it cannot use.
 pub const BROKEN: i32 = 2;
 
@@ -182,8 +186,15 @@ pub(super) fn remove_tree(root: &Path) -> io::Result<()> {
 fn lock(dir: &Path) -> io::Result<bool> {
     let pid = std::process::id();
     let start = process_start(pid).unwrap_or_default();
-    let mine = dir.join(format!("lock.{pid}"));
-    fs::write(&mine, format!("{pid} {start}"))?;
+    take_lock(dir, &pid.to_string(), &format!("{pid} {start}"))
+}
+
+/// Make `lock` in `dir` hold `content`, atomically, unless it exists: `true`
+/// when this call made it. `tag` names the temp file it is built in and must
+/// be unique among callers that may race.
+pub(super) fn take_lock(dir: &Path, tag: &str, content: &str) -> io::Result<bool> {
+    let mine = dir.join(format!("lock.{tag}"));
+    fs::write(&mine, content)?;
     let taken = fs::hard_link(&mine, dir.join("lock"));
     fs::remove_file(&mine)?;
     match taken {
