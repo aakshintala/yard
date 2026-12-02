@@ -1,0 +1,45 @@
+{
+  "id": "t-49",
+  "repo": "fiber",
+  "title": "Renamed panes show their new name in the tab",
+  "group": "parked",
+  "position": "parked: waiting on your answer",
+  "tone": "warn",
+  "host": null,
+  "pr": null,
+  "issue": 5290,
+  "review": null,
+  "note": null,
+  "pr_url": null,
+  "issue_url": "https://github.com/example/fiber/issues/5290",
+  "done_when": [
+    "Renaming a pane updates its tab title within one frame",
+    "The tab tooltip still shows the running command",
+    "docs/tabs.md states what a renamed tab shows"
+  ],
+  "steps": [
+    {
+      "at": 1796208000000,
+      "text": "Claimed on the box",
+      "state": "done"
+    },
+    {
+      "at": 1796208240000,
+      "text": "Questions: 1 found (what a renamed tab shows)",
+      "state": "done"
+    },
+    {
+      "at": 1796209320000,
+      "text": "Parked: waiting on your answer",
+      "state": "bad"
+    }
+  ],
+  "park": {
+    "step": "questions",
+    "reason": "Waiting on a decision: what a renamed tab shows.",
+    "seen": "The question pass found no doc or ADR that settles it. It changes what users see, so surveyor sent it to you.",
+    "who": "You (question in Needs you). The ticket relaunches when you answer; it holds no slot meanwhile."
+  },
+  "question": 1,
+  "decisions": []
+}

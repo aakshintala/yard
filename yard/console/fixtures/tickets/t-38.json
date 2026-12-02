@@ -1,0 +1,87 @@
+{
+  "id": "t-38",
+  "repo": "yard",
+  "title": "Ready list skips tickets whose claim lease expired",
+  "group": "parked",
+  "position": "parked: merge conflict in 2 files",
+  "tone": "bad",
+  "host": "box",
+  "pr": 45,
+  "issue": null,
+  "review": null,
+  "note": null,
+  "pr_url": "https://github.com/example/yard/pull/45",
+  "issue_url": null,
+  "done_when": [
+    "A ticket with an expired lease is back on the ready list within one minute",
+    "The old lane's events stay in the log"
+  ],
+  "steps": [
+    {
+      "at": 1796202300000,
+      "text": "Claimed on the box",
+      "state": "done"
+    },
+    {
+      "at": 1796202420000,
+      "text": "Questions: none",
+      "state": "done"
+    },
+    {
+      "at": 1796205060000,
+      "text": "Built",
+      "state": "done"
+    },
+    {
+      "at": 1796205480000,
+      "text": "Checked locally",
+      "state": "done"
+    },
+    {
+      "at": 1796205600000,
+      "text": "PR #45 opened",
+      "state": "done"
+    },
+    {
+      "at": 1796208360000,
+      "text": "CI green",
+      "state": "done"
+    },
+    {
+      "at": 1796210400000,
+      "text": "Code review: 0 findings",
+      "state": "done"
+    },
+    {
+      "at": 1796211060000,
+      "text": "Merge blocked: conflict after t-39 merged",
+      "state": "bad"
+    },
+    {
+      "at": 1796211240000,
+      "text": "Updated from main, rebuilt, rechecked",
+      "state": "done"
+    },
+    {
+      "at": 1796219700000,
+      "text": "Parked again: conflict in 2 files after t-42 merged",
+      "state": "bad"
+    }
+  ],
+  "park": {
+    "step": "merge",
+    "reason": "Merge conflict in 2 files, second time on the same step.",
+    "seen": "src/store/claims.rs and src/dispatch.rs conflict with t-42 (PR #50). The one mechanical try did not apply cleanly.",
+    "who": "A lane agent on the box. Alert raised to flywheel."
+  },
+  "question": null,
+  "decisions": [
+    {
+      "id": "D-38-1",
+      "text": "An expired lease frees the ticket; the old lane's worktree is kept until the next claim.",
+      "kind": "team",
+      "decided_by": "flywheel",
+      "ratified_by": "surveyor"
+    }
+  ]
+}

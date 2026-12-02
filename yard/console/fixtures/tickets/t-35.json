@@ -1,0 +1,26 @@
+{
+  "id": "t-35",
+  "repo": "yard",
+  "title": "Log every GitHub call with its ticket",
+  "group": "done",
+  "position": "merged, PR #46",
+  "tone": "good",
+  "host": "box",
+  "pr": 46,
+  "issue": null,
+  "review": "full review, Codex",
+  "note": null,
+  "pr_url": "https://github.com/example/yard/pull/46",
+  "issue_url": null,
+  "done_when": [],
+  "steps": [
+    {
+      "at": 1796203200000,
+      "text": "Merged, PR #46",
+      "state": "done"
+    }
+  ],
+  "park": null,
+  "question": null,
+  "decisions": []
+}

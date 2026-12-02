@@ -1,0 +1,20 @@
+{
+  "id": "t-55",
+  "repo": "fiber",
+  "title": "Copy mode: select a whole word on double press",
+  "group": "ready",
+  "position": "ready, next on the box",
+  "tone": "normal",
+  "host": null,
+  "pr": null,
+  "issue": null,
+  "review": null,
+  "note": null,
+  "pr_url": null,
+  "issue_url": null,
+  "done_when": [],
+  "steps": [],
+  "park": null,
+  "question": null,
+  "decisions": []
+}

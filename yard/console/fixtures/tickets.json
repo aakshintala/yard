@@ -1,0 +1,124 @@
+{
+  "tickets": [
+    {
+      "id": "t-41",
+      "repo": "fiber",
+      "title": "Fade the abandoned-extension notice after 10 s",
+      "group": "flight",
+      "position": "waiting on CI",
+      "tone": "normal"
+    },
+    {
+      "id": "t-44",
+      "repo": "yard",
+      "title": "Replay a Mac lane's events after a network break",
+      "group": "flight",
+      "position": "review round 2",
+      "tone": "normal"
+    },
+    {
+      "id": "t-47",
+      "repo": "fiber",
+      "title": "Scrollback search keeps the current match in view",
+      "group": "flight",
+      "position": "building",
+      "tone": "normal"
+    },
+    {
+      "id": "t-52",
+      "repo": "yard",
+      "title": "Back up the store with VACUUM INTO every hour",
+      "group": "flight",
+      "position": "fixing 2 review findings",
+      "tone": "normal"
+    },
+    {
+      "id": "t-49",
+      "repo": "fiber",
+      "title": "Renamed panes show their new name in the tab",
+      "group": "parked",
+      "position": "parked: waiting on your answer",
+      "tone": "warn"
+    },
+    {
+      "id": "t-38",
+      "repo": "yard",
+      "title": "Ready list skips tickets whose claim lease expired",
+      "group": "parked",
+      "position": "parked: merge conflict in 2 files",
+      "tone": "bad"
+    },
+    {
+      "id": "t-55",
+      "repo": "fiber",
+      "title": "Copy mode: select a whole word on double press",
+      "group": "ready",
+      "position": "ready, next on the box",
+      "tone": "normal"
+    },
+    {
+      "id": "t-56",
+      "repo": "yard",
+      "title": "Show a version skew between the box and a Mac lane host",
+      "group": "ready",
+      "position": "ready",
+      "tone": "normal"
+    },
+    {
+      "id": "t-58",
+      "repo": "fiber",
+      "title": "Status bar shows the git branch of the focused pane",
+      "group": "ready",
+      "position": "ready, needs a plan first",
+      "tone": "normal"
+    },
+    {
+      "id": "t-42",
+      "repo": "yard",
+      "title": "Lane hosts connect out to yardd for launch orders",
+      "group": "done",
+      "position": "merged, PR #50",
+      "tone": "good"
+    },
+    {
+      "id": "t-40",
+      "repo": "fiber",
+      "title": "Keep pane focus after closing a split",
+      "group": "done",
+      "position": "merged, PR #5296",
+      "tone": "good"
+    },
+    {
+      "id": "t-39",
+      "repo": "yard",
+      "title": "Base-commit check uses the right commit",
+      "group": "done",
+      "position": "merged, PR #48",
+      "tone": "good"
+    },
+    {
+      "id": "t-36",
+      "repo": "fiber",
+      "title": "Fix flaky resize test on narrow terminals",
+      "group": "done",
+      "position": "merged, PR #5291",
+      "tone": "good"
+    },
+    {
+      "id": "t-35",
+      "repo": "yard",
+      "title": "Log every GitHub call with its ticket",
+      "group": "done",
+      "position": "merged, PR #46",
+      "tone": "good"
+    },
+    {
+      "id": "t-33",
+      "repo": "fiber",
+      "title": "Doc: how tab titles are chosen for unnamed panes",
+      "group": "done",
+      "position": "merged, PR #5288",
+      "tone": "good"
+    }
+  ]
+}

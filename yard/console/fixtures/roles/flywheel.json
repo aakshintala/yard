@@ -1,0 +1,99 @@
+{
+  "name": "flywheel",
+  "doing": "holding t-56 until t-38 lands",
+  "since": 1796219760000,
+  "waiting": [
+    "CI on t-41",
+    "t-38's lane agent to clear the conflict",
+    "t-58's plan"
+  ],
+  "questions": [],
+  "posts": [
+    {
+      "id": 210,
+      "at": 1796220360000,
+      "sender": "flywheel",
+      "kind": "report",
+      "ticket": null,
+      "lines": [
+        "Next free slots: t-55, t-56 (after t-38), t-58 (after its plan)"
+      ],
+      "decision": null
+    },
+    {
+      "id": 209,
+      "at": 1796219880000,
+      "sender": "flywheel",
+      "kind": "decision",
+      "ticket": "t-56",
+      "lines": [
+        "Hold t-56 until t-38 lands: both touch the dispatcher."
+      ],
+      "decision": {
+        "id": "D-yard-9",
+        "ratified_by": "surveyor",
+        "ratified_at": 1796220060000
+      }
+    },
+    {
+      "id": 208,
+      "at": 1796219760000,
+      "sender": "flywheel",
+      "kind": "alert",
+      "ticket": "t-38",
+      "lines": [
+        "t-38 parked twice on a merge conflict. Lane agent started."
+      ],
+      "decision": null
+    },
+    {
+      "id": 207,
+      "at": 1796208180000,
+      "sender": "flywheel",
+      "kind": "report",
+      "ticket": null,
+      "lines": [
+        "Red main cause: runner timeout, not t-35",
+        "Revert #47 closed",
+        "Launches resumed"
+      ],
+      "decision": null
+    },
+    {
+      "id": 206,
+      "at": 1796207460000,
+      "sender": "flywheel",
+      "kind": "alert",
+      "ticket": null,
+      "lines": [
+        "Red main on yard at the t-35 merge. Launches held; revert PR #47 opened."
+      ],
+      "decision": null
+    },
+    {
+      "id": 205,
+      "at": 1796198400000,
+      "sender": "flywheel",
+      "kind": "decision",
+      "ticket": null,
+      "lines": [
+        "Box lane cap 3 → 4 while builds stay under 2 slots."
+      ],
+      "decision": {
+        "id": "D-yard-7",
+        "ratified_by": "switchyard",
+        "ratified_at": 1796198760000
+      }
+    }
+  ],
+  "notes": [
+    {
+      "id": 102,
+      "at": 1796220600000,
+      "text": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
+      "state": "read",
+      "read_at": 1796220660000,
+      "led_to": null
+    }
+  ]
+}

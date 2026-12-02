@@ -1,0 +1,407 @@
+{
+  "items": [
+    {
+      "at": 1796220360000,
+      "source": "flywheel",
+      "kind": "report",
+      "ticket": null,
+      "text": null,
+      "post": {
+        "id": 210,
+        "at": 1796220360000,
+        "sender": "flywheel",
+        "kind": "report",
+        "ticket": null,
+        "lines": [
+          "Next free slots: t-55, t-56 (after t-38), t-58 (after its plan)"
+        ],
+        "decision": null
+      }
+    },
+    {
+      "at": 1796219880000,
+      "source": "flywheel",
+      "kind": "decision",
+      "ticket": "t-56",
+      "text": null,
+      "post": {
+        "id": 209,
+        "at": 1796219880000,
+        "sender": "flywheel",
+        "kind": "decision",
+        "ticket": "t-56",
+        "lines": [
+          "Hold t-56 until t-38 lands: both touch the dispatcher."
+        ],
+        "decision": {
+          "id": "D-yard-9",
+          "ratified_by": "surveyor",
+          "ratified_at": 1796220060000
+        }
+      }
+    },
+    {
+      "at": 1796219760000,
+      "source": "yardd",
+      "kind": "park",
+      "ticket": "t-38",
+      "text": "t-38 parked again: merge conflict in 2 files (yard)",
+      "post": null
+    },
+    {
+      "at": 1796219760000,
+      "source": "flywheel",
+      "kind": "alert",
+      "ticket": "t-38",
+      "text": null,
+      "post": {
+        "id": 208,
+        "at": 1796219760000,
+        "sender": "flywheel",
+        "kind": "alert",
+        "ticket": "t-38",
+        "lines": [
+          "t-38 parked twice on a merge conflict. Lane agent started."
+        ],
+        "decision": null
+      }
+    },
+    {
+      "at": 1796219340000,
+      "source": "yardd",
+      "kind": "ci",
+      "ticket": "t-41",
+      "text": "t-41 CI started, PR #5302 (fiber)",
+      "post": null
+    },
+    {
+      "at": 1796219280000,
+      "source": "yardd",
+      "kind": "merge",
+      "ticket": "t-42",
+      "text": "t-42 merged, PR #50, yard. Reviewed full tier by Codex",
+      "post": null
+    },
+    {
+      "at": 1796217000000,
+      "source": "yardd",
+      "kind": "button",
+      "ticket": null,
+      "text": "You left a note for switchyard",
+      "post": null
+    },
+    {
+      "at": 1796216700000,
+      "source": "yardd",
+      "kind": "park",
+      "ticket": "t-49",
+      "text": "t-49 unpark held: still waiting on your answer",
+      "post": null
+    },
+    {
+      "at": 1796214600000,
+      "source": "yardd",
+      "kind": "ci",
+      "ticket": "t-52",
+      "text": "t-52 CI green, PR #51 (yard)",
+      "post": null
+    },
+    {
+      "at": 1796214000000,
+      "source": "switchyard",
+      "kind": "report",
+      "ticket": null,
+      "text": null,
+      "post": {
+        "id": 213,
+        "at": 1796214000000,
+        "sender": "switchyard",
+        "kind": "report",
+        "ticket": null,
+        "lines": [
+          "Codex quota 31%, resets Fri 00:00",
+          "Light-tier reviews move to OpenCode"
+        ],
+        "decision": null
+      }
+    },
+    {
+      "at": 1796213700000,
+      "source": "yardd",
+      "kind": "merge",
+      "ticket": "t-40",
+      "text": "t-40 merged, PR #5296, fiber. Reviewed full tier by Codex",
+      "post": null
+    },
+    {
+      "at": 1796212500000,
+      "source": "surveyor",
+      "kind": "decision",
+      "ticket": "t-58",
+      "text": null,
+      "post": {
+        "id": 204,
+        "at": 1796212500000,
+        "sender": "surveyor",
+        "kind": "decision",
+        "ticket": "t-58",
+        "lines": [
+          "t-58 gets a plan before a lane takes it."
+        ],
+        "decision": {
+          "id": "D-58-1",
+          "ratified_by": null,
+          "ratified_at": null
+        }
+      }
+    },
+    {
+      "at": 1796212320000,
+      "source": "surveyor",
+      "kind": "report",
+      "ticket": "t-58",
+      "text": null,
+      "post": {
+        "id": 203,
+        "at": 1796212320000,
+        "sender": "surveyor",
+        "kind": "report",
+        "ticket": "t-58",
+        "lines": [
+          "t-58 touches 2 modules: status bar, git watcher",
+          "Plan first, then ready"
+        ],
+        "decision": null
+      }
+    },
+    {
+      "at": 1796211600000,
+      "source": "yardd",
+      "kind": "button",
+      "ticket": null,
+      "text": "You left a note for surveyor",
+      "post": null
+    },
+    {
+      "at": 1796211240000,
+      "source": "yardd",
+      "kind": "park",
+      "ticket": "t-38",
+      "text": "t-38 unparked after one mechanical merge try",
+      "post": null
+    },
+    {
+      "at": 1796211060000,
+      "source": "yardd",
+      "kind": "park",
+      "ticket": "t-38",
+      "text": "t-38 parked: merge conflict after t-39 merged",
+      "post": null
+    },
+    {
+      "at": 1796210880000,
+      "source": "yardd",
+      "kind": "merge",
+      "ticket": "t-39",
+      "text": "t-39 merged, PR #48, yard. Reviewed full tier by Codex",
+      "post": null
+    },
+    {
+      "at": 1796209320000,
+      "source": "yardd",
+      "kind": "park",
+      "ticket": "t-49",
+      "text": "t-49 parked: waiting on your answer (fiber)",
+      "post": null
+    },
+    {
+      "at": 1796208180000,
+      "source": "yardd",
+      "kind": "button",
+      "ticket": null,
+      "text": "You pressed Resume launching",
+      "post": null
+    },
+    {
+      "at": 1796208180000,
+      "source": "flywheel",
+      "kind": "report",
+      "ticket": null,
+      "text": null,
+      "post": {
+        "id": 207,
+        "at": 1796208180000,
+        "sender": "flywheel",
+        "kind": "report",
+        "ticket": null,
+        "lines": [
+          "Red main cause: runner timeout, not t-35",
+          "Revert #47 closed",
+          "Launches resumed"
+        ],
+        "decision": null
+      }
+    },
+    {
+      "at": 1796207460000,
+      "source": "yardd",
+      "kind": "ci",
+      "ticket": null,
+      "text": "Main on yard red at the t-35 merge; launches held",
+      "post": null
+    },
+    {
+      "at": 1796207460000,
+      "source": "flywheel",
+      "kind": "alert",
+      "ticket": null,
+      "text": null,
+      "post": {
+        "id": 206,
+        "at": 1796207460000,
+        "sender": "flywheel",
+        "kind": "alert",
+        "ticket": null,
+        "lines": [
+          "Red main on yard at the t-35 merge. Launches held; revert PR #47 opened."
+        ],
+        "decision": null
+      }
+    },
+    {
+      "at": 1796205720000,
+      "source": "yardd",
+      "kind": "merge",
+      "ticket": "t-36",
+      "text": "t-36 merged, PR #5291, fiber. Reviewed light tier by OpenCode",
+      "post": null
+    },
+    {
+      "at": 1796203800000,
+      "source": "switchyard",
+      "kind": "decision",
+      "ticket": null,
+      "text": null,
+      "post": {
+        "id": 212,
+        "at": 1796203800000,
+        "sender": "switchyard",
+        "kind": "decision",
+        "ticket": null,
+        "lines": [
+          "Mac build slots stay at 1 while the Mac is on battery."
+        ],
+        "decision": {
+          "id": "D-yard-8",
+          "ratified_by": "flywheel",
+          "ratified_at": 1796204460000
+        }
+      }
+    },
+    {
+      "at": 1796203680000,
+      "source": "yardd",
+      "kind": "ci",
+      "ticket": "t-44",
+      "text": "t-44 CI green, PR #49 (yard)",
+      "post": null
+    },
+    {
+      "at": 1796203200000,
+      "source": "yardd",
+      "kind": "merge",
+      "ticket": "t-35",
+      "text": "t-35 merged, PR #46, yard. Reviewed full tier by Codex",
+      "post": null
+    },
+    {
+      "at": 1796202120000,
+      "source": "surveyor",
+      "kind": "report",
+      "ticket": null,
+      "text": null,
+      "post": {
+        "id": 202,
+        "at": 1796202120000,
+        "sender": "surveyor",
+        "kind": "report",
+        "ticket": null,
+        "lines": [
+          "Triage: 3 issues in; 2 ticketed (t-55, t-58), 1 duplicate of t-47"
+        ],
+        "decision": null
+      }
+    },
+    {
+      "at": 1796200260000,
+      "source": "surveyor",
+      "kind": "decision",
+      "ticket": "t-39",
+      "text": null,
+      "post": {
+        "id": 201,
+        "at": 1796200260000,
+        "sender": "surveyor",
+        "kind": "decision",
+        "ticket": "t-39",
+        "lines": [
+          "The base run uses the base branch's tip."
+        ],
+        "decision": {
+          "id": "D-39-1",
+          "ratified_by": "flywheel",
+          "ratified_at": 1796200380000
+        }
+      }
+    },
+    {
+      "at": 1796199240000,
+      "source": "yardd",
+      "kind": "merge",
+      "ticket": "t-33",
+      "text": "t-33 merged, PR #5288, fiber. Reviewed doc tier by Sonnet",
+      "post": null
+    },
+    {
+      "at": 1796198400000,
+      "source": "flywheel",
+      "kind": "decision",
+      "ticket": null,
+      "text": null,
+      "post": {
+        "id": 205,
+        "at": 1796198400000,
+        "sender": "flywheel",
+        "kind": "decision",
+        "ticket": null,
+        "lines": [
+          "Box lane cap 3 → 4 while builds stay under 2 slots."
+        ],
+        "decision": {
+          "id": "D-yard-7",
+          "ratified_by": "switchyard",
+          "ratified_at": 1796198760000
+        }
+      }
+    },
+    {
+      "at": 1796197200000,
+      "source": "switchyard",
+      "kind": "report",
+      "ticket": null,
+      "text": null,
+      "post": {
+        "id": 211,
+        "at": 1796197200000,
+        "sender": "switchyard",
+        "kind": "report",
+        "ticket": null,
+        "lines": [
+          "Nightly backup pushed 03:00",
+          "Store 41 MB"
+        ],
+        "decision": null
+      }
+    }
+  ]
+}

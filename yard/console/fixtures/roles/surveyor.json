@@ -1,0 +1,86 @@
+{
+  "name": "surveyor",
+  "doing": "triaging 4 new fiber issues",
+  "since": 1796221080000,
+  "waiting": [
+    "your answer to Q-1 (t-49)",
+    "flywheel to ratify D-58-1"
+  ],
+  "questions": [
+    {
+      "id": 1,
+      "at": 1796209320000,
+      "title": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?"
+    }
+  ],
+  "posts": [
+    {
+      "id": 204,
+      "at": 1796212500000,
+      "sender": "surveyor",
+      "kind": "decision",
+      "ticket": "t-58",
+      "lines": [
+        "t-58 gets a plan before a lane takes it."
+      ],
+      "decision": {
+        "id": "D-58-1",
+        "ratified_by": null,
+        "ratified_at": null
+      }
+    },
+    {
+      "id": 203,
+      "at": 1796212320000,
+      "sender": "surveyor",
+      "kind": "report",
+      "ticket": "t-58",
+      "lines": [
+        "t-58 touches 2 modules: status bar, git watcher",
+        "Plan first, then ready"
+      ],
+      "decision": null
+    },
+    {
+      "id": 202,
+      "at": 1796202120000,
+      "sender": "surveyor",
+      "kind": "report",
+      "ticket": null,
+      "lines": [
+        "Triage: 3 issues in; 2 ticketed (t-55, t-58), 1 duplicate of t-47"
+      ],
+      "decision": null
+    },
+    {
+      "id": 201,
+      "at": 1796200260000,
+      "sender": "surveyor",
+      "kind": "decision",
+      "ticket": "t-39",
+      "lines": [
+        "The base run uses the base branch's tip."
+      ],
+      "decision": {
+        "id": "D-39-1",
+        "ratified_by": "flywheel",
+        "ratified_at": 1796200380000
+      }
+    }
+  ],
+  "notes": [
+    {
+      "id": 101,
+      "at": 1796211600000,
+      "text": "Is t-58 small enough to skip a plan?",
+      "state": "done",
+      "read_at": 1796211660000,
+      "led_to": {
+        "id": 203,
+        "at": 1796212320000,
+        "kind": "report",
+        "text": "t-58 touches 2 modules, plan first"
+      }
+    }
+  ]
+}
