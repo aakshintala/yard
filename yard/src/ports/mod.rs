@@ -2,7 +2,7 @@
 //!
 //! Each port is a directory: the trait and its value types in `mod.rs`, a fake
 //! for tests in `fake.rs`, and the real adapter in `live.rs`. The real adapters
-//! for GitHub and git are not written yet and return
+//! for GitHub are not written yet and return
 //! [`PortError::NotImplemented`].
 
 pub mod clock;
