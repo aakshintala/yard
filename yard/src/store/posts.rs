@@ -91,6 +91,43 @@ pub struct PostFilter<'a> {
     pub open_questions: bool,
 }
 
+/// The body of a question: a JSON object, checked by `yard post --kind
+/// question`. Every other kind's body is plain text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuestionBody {
+    /// A short label: the repo, or a few words.
+    pub topic: String,
+    /// It asks approval for a keep-list matter.
+    pub keep_list: bool,
+    /// The question in one sentence.
+    pub title: String,
+    /// Facts the owner needs.
+    pub context: Vec<String>,
+    pub options: Vec<QuestionOption>,
+    /// The recommendation and why.
+    pub recommendation: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuestionOption {
+    /// `A`, `B`, …
+    pub key: String,
+    pub label: String,
+    pub recommended: bool,
+    #[serde(rename = "for")]
+    pub for_: Vec<String>,
+    pub against: Vec<String>,
+}
+
+impl QuestionBody {
+    /// The body of a question post, or why it is not one.
+    pub fn parse(body: &str) -> Result<QuestionBody, String> {
+        serde_json::from_str(body).map_err(|error| error.to_string())
+    }
+}
+
 /// A root post and the replies, answers and closes in its topic, oldest
 /// first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -313,6 +350,16 @@ impl Store {
     /// between two names, both take part; in one for `all`, the author and
     /// everyone who has written in it.
     pub fn open_topics(&self, name: &str) -> Result<Vec<Topic>, StoreError> {
+        self.topics_of(name, true)
+    }
+
+    /// The closed topics `name` takes part in, oldest first, as
+    /// [`Store::open_topics`] counts taking part.
+    pub fn closed_topics(&self, name: &str) -> Result<Vec<Topic>, StoreError> {
+        self.topics_of(name, false)
+    }
+
+    fn topics_of(&self, name: &str, open: bool) -> Result<Vec<Topic>, StoreError> {
         check_name(name)?;
         // One snapshot for the roots and their replies, so a close that lands
         // between the two reads cannot leave a closed topic in the list.
@@ -326,7 +373,7 @@ impl Store {
                 "SELECT r.id, r.at, r.sender, r.addressee, r.kind, r.ticket, r.reply_to, r.body, r.topic
                  FROM posts r
                  WHERE r.kind IN ('question', 'note')
-                   AND NOT EXISTS (SELECT 1 FROM posts c
+                   AND ?2 = NOT EXISTS (SELECT 1 FROM posts c
                                    WHERE c.topic = r.id AND c.kind IN ('answer', 'closed'))
                    AND (r.sender = ?1
                         OR (r.addressee <> 'all' AND r.addressee = ?1)
@@ -334,7 +381,7 @@ impl Store {
                             (SELECT 1 FROM posts w WHERE w.topic = r.id AND w.sender = ?1)))
                  ORDER BY r.id",
             )?
-            .query_map([name], row_post)?
+            .query_map(params![name, open], row_post)?
             .collect::<Result<_, _>>()?;
         roots
             .into_iter()
