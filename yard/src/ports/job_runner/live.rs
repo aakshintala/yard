@@ -855,12 +855,14 @@ impl JobRunner for LiveJobRunner {
         if let Some(started) = self.find(key)? {
             return Ok(started);
         }
+        // Checked on every launch, also when a dir is left from a failed start
+        // with no lock: that dir may be older than the tier now set.
+        if spec.kind != JobKind::Check {
+            self.model(spec.kind, spec.tier)?;
+            self.cross_family(spec.kind, spec.tier, &spec.authors)?;
+        }
         let dir = self.dir(key);
         if !dir.exists() {
-            if spec.kind != JobKind::Check {
-                self.model(spec.kind, spec.tier)?;
-                self.cross_family(spec.kind, spec.tier, &spec.authors)?;
-            }
             self.write_inputs(key, spec)?;
         }
         // The inputs on disk decide, whoever wrote them.

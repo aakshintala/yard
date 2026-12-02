@@ -1431,3 +1431,31 @@ fn a_review_that_ends_with_concerns_succeeded() {
         );
     }
 }
+
+/// A failed start can leave a job dir with no lock. When the ticket's tier has
+/// changed by the retry, the cross-family check runs at the tier the job now
+/// launches at, not skipped for the dir that already exists.
+#[test]
+fn a_left_behind_job_dir_is_checked_at_the_tier_it_launches_at() {
+    let setup = Setup::new("left-behind");
+    let mut config = setup.config();
+    let builder = config.models[&(JobKind::Build, Tier::Normal)].clone();
+    config.models.insert((JobKind::Review, Tier::Deep), builder);
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-review-1-1";
+    // The inputs of the first start, which failed before it took the lock.
+    runner
+        .write_inputs(key, &setup.spec(JobKind::Review))
+        .unwrap();
+    assert!(runner.find(key).unwrap().is_none());
+
+    let deep = JobSpec {
+        tier: Tier::Deep,
+        ..setup.spec(JobKind::Review)
+    };
+    let error = runner.start(key, &deep).unwrap_err();
+    assert!(
+        error.to_string().contains("another model family"),
+        "{error}"
+    );
+}

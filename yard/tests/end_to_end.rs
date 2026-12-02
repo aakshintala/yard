@@ -2234,3 +2234,57 @@ fn a_diff_outside_the_deep_paths_keeps_the_set_tier_and_records_no_raise() {
             .all(|spec| spec.tier == Tier::Normal)
     );
 }
+
+#[test]
+fn a_tier_set_while_the_build_runs_is_the_tier_of_the_reviews_after_it() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.set_changed_paths(&["README.md"]);
+    let set_deep = |kind: JobKind| {
+        if kind == JobKind::Build {
+            world
+                .store
+                .set_tier(ticket, Tier::Deep, "surveyor")
+                .unwrap();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &set_deep,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+
+    let mut outcome = conductor.run(ticket).unwrap().outcome;
+    for _ in 0..10 {
+        let Outcome::Wait {
+            on: Wait::Pr(PrWait::StaleHead { pushed, .. }),
+            ..
+        } = &outcome
+        else {
+            break;
+        };
+        let green = FakeGitHub::snapshot(pushed, CheckState::Passed);
+        world.github.set_pr(PrNumber(1), green).unwrap();
+        outcome = conductor.run(ticket).unwrap().outcome;
+    }
+
+    let specs = world.jobs.started();
+    let build = specs
+        .iter()
+        .find(|spec| spec.kind == JobKind::Build)
+        .unwrap();
+    assert_eq!(build.tier, Tier::Normal);
+    let reviews: Vec<_> = specs
+        .iter()
+        .filter(|spec| matches!(spec.kind, JobKind::Review | JobKind::Behaviour))
+        .collect();
+    assert!(!reviews.is_empty(), "{outcome:?}");
+    for spec in reviews {
+        assert_eq!(spec.tier, Tier::Deep, "{}", spec.kind);
+    }
+}

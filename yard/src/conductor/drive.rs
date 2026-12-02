@@ -318,7 +318,8 @@ impl Conductor<'_> {
         // The families that wrote the change: a review or verify may not run
         // on one of them.
         let authors = self.store.author_families(ticket.id)?;
-        let tier = self.tier(ticket, facts, step)?;
+        // Each job reads the tier when it launches: a role may have changed it
+        // since this pass started, and a step may launch more than one job.
         let job = |kind, worktree: &Worktree, brief, findings| {
             let spec = JobSpec {
                 ticket: ticket.id,
@@ -327,7 +328,7 @@ impl Conductor<'_> {
                 brief,
                 findings,
                 authors: authors.clone(),
-                tier,
+                tier: self.tier(ticket.id, step)?,
             };
             self.job(step, run, &spec)
         };
@@ -403,7 +404,7 @@ impl Conductor<'_> {
                     brief,
                     findings: Vec::new(),
                     authors: Vec::new(),
-                    tier,
+                    tier: self.tier(ticket.id, step)?,
                 };
                 let (job, state, result) = self.run_job(run, &spec)?;
                 if state == JobState::Failed {
@@ -638,7 +639,12 @@ impl Conductor<'_> {
     /// branch's diff touches a deep path, the conductor records a raise to deep,
     /// which holds for the rest of the ticket. Other steps launch no job and
     /// read the tier as it stands.
-    fn tier(&self, ticket: &Ticket, facts: &Facts, step: Step) -> Result<Tier, Halt> {
+    ///
+    /// Reads the record and the set tier afresh on every call, so a raise or a
+    /// role's change made during this pass is seen by the next job.
+    fn tier(&self, ticket: TicketId, step: Step) -> Result<Tier, Halt> {
+        let facts = Facts::fold(&self.events(ticket)?);
+        let set = self.store.ticket(ticket)?.tier;
         let launches = matches!(
             step,
             Step::Questions
@@ -653,11 +659,11 @@ impl Conductor<'_> {
             let paths = self.git.changed_paths(worktree)?;
             if touches_deep(&self.config.deep_paths, &paths) {
                 let to = Tier::Deep;
-                self.append(ticket.id, &Event::TierRaised { to, paths })?;
+                self.append(ticket, &Event::TierRaised { to, paths })?;
                 return Ok(to);
             }
         }
-        Ok(facts.tier(ticket.tier))
+        Ok(facts.tier(set))
     }
 
     /// What every model job is started with: the ticket, then its settled
