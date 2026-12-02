@@ -51,6 +51,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0009_job_models.sql"),
     include_str!("migrations/0010_role_decisions.sql"),
     include_str!("migrations/0011_tiers.sql"),
+    include_str!("migrations/0012_job_commits.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]

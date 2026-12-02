@@ -95,6 +95,11 @@ pub enum ParkReason {
     HeadMoved,
     /// Passes in a row ended in an error; `yardd` parked the ticket.
     PassFailed,
+    /// The last [`NO_PROGRESS`] events of the record are the same event: a
+    /// step that runs and changes nothing.
+    ///
+    /// [`NO_PROGRESS`]: super::position::NO_PROGRESS
+    NoProgress,
 }
 
 /// The short report the conductor writes when it stops a ticket: the step,

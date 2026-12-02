@@ -11,8 +11,9 @@ use crate::store::{EventRow, ReviewKind};
 use crate::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, ReviewId, TicketId, Tier};
 
 /// A step that finishes appends `<step>.done`. A name this build does not know
-/// reads as [`Event::Other`] and is skipped, so other modules can add events to
-/// a ticket's record without breaking the conductor.
+/// reads as [`Event::Other`], which the fold skips but for the no-progress
+/// rule, so other modules can add events to a ticket's record without breaking
+/// the conductor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "name", content = "payload")]
 pub enum Event {
@@ -30,8 +31,15 @@ pub enum Event {
     Diagnosed { job: JobId, report: String },
     #[serde(rename = "build.done")]
     Built { job: JobId, commit: CommitSha },
+    /// The local check passed on `commit`, the worktree's head when the
+    /// check started; the head did not move while it ran.
     #[serde(rename = "check.done")]
     Checked { job: JobId, commit: CommitSha },
+    /// Before the check or the push, the worktree's head was `commit`, not
+    /// the head the record gives: someone committed there by hand. `commit`
+    /// is the head from here on, not yet checked.
+    #[serde(rename = "worktree.moved")]
+    WorktreeMoved { commit: CommitSha },
     #[serde(rename = "push.done")]
     Pushed { commit: CommitSha },
     #[serde(rename = "open_pr.done")]
@@ -145,13 +153,27 @@ pub enum Event {
     /// A role has seen the round alert; the stop at round 6 no longer applies.
     #[serde(rename = "rounds.acknowledged")]
     RoundsAcknowledged { by: String },
+    /// A role let a parked ticket go on (`yard unpark`, `yard answer`).
+    #[serde(rename = "unparked")]
+    Unparked {
+        #[serde(default)]
+        by: String,
+    },
+    /// A name this build does not know, with its stored payload.
+    #[serde(skip)]
+    Other { name: String, payload: Value },
+    /// Tells an unknown name apart in [`Event::from_row`]; never returned.
+    #[doc(hidden)]
     #[serde(other)]
-    Other,
+    Unknown,
 }
 
 impl Event {
     /// The name and payload to append to the record.
     pub fn to_row(&self) -> Result<(String, Value), serde_json::Error> {
+        if let Event::Other { name, payload } = self {
+            return Ok((name.clone(), payload.clone()));
+        }
         #[derive(Deserialize)]
         struct Parts {
             name: String,
@@ -165,9 +187,12 @@ impl Event {
     /// Read a stored event. Fails when a known name has a payload this build
     /// cannot read.
     pub fn from_row(row: &EventRow) -> Result<Event, serde_json::Error> {
-        // `Other` carries no payload, so an unknown name is told by the name alone.
-        if let Ok(Event::Other) = serde_json::from_value(json!({ "name": row.name })) {
-            return Ok(Event::Other);
+        // `Unknown` carries no payload, so an unknown name is told by the name alone.
+        if let Ok(Event::Unknown) = serde_json::from_value(json!({ "name": row.name })) {
+            return Ok(Event::Other {
+                name: row.name.clone(),
+                payload: row.payload.clone(),
+            });
         }
         serde_json::from_value(json!({ "name": row.name, "payload": row.payload }))
     }
@@ -226,9 +251,30 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_name_is_skipped_and_a_bad_payload_is_an_error() {
+    fn an_unknown_name_keeps_its_row_and_a_bad_payload_is_an_error() {
         let unknown = row("board.posted", json!({"thread": 3}));
-        assert_eq!(Event::from_row(&unknown).unwrap(), Event::Other);
+        let other = Event::Other {
+            name: "board.posted".to_string(),
+            payload: json!({"thread": 3}),
+        };
+        assert_eq!(Event::from_row(&unknown).unwrap(), other);
+        assert_eq!(
+            other.to_row().unwrap(),
+            ("board.posted".to_string(), json!({"thread": 3}))
+        );
         assert!(Event::from_row(&row("push.done", json!({"commit": 5}))).is_err());
+    }
+
+    #[test]
+    fn an_unpark_reads_with_or_without_who() {
+        let by = Event::from_row(&row("unparked", json!({"by": "flywheel"}))).unwrap();
+        assert_eq!(
+            by,
+            Event::Unparked {
+                by: "flywheel".to_string()
+            }
+        );
+        let bare = Event::from_row(&row("unparked", json!({}))).unwrap();
+        assert_eq!(bare, Event::Unparked { by: String::new() });
     }
 }
