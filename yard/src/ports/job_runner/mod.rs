@@ -3,6 +3,7 @@
 
 pub mod fake;
 pub mod live;
+pub mod remote;
 pub mod supervise;
 
 use std::fmt;
@@ -91,7 +92,7 @@ pub enum JobState {
     Failed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobResult {
     /// Where the job's log or report is.
     pub log: String,
@@ -101,7 +102,8 @@ pub struct JobResult {
 }
 
 /// The part of a job's result the conductor parses.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum JobOutput {
     None,
     /// A review: one entry per finding. No findings means it approves.

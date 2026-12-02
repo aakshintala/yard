@@ -156,6 +156,10 @@ pub struct Service {
     /// How many backups are kept; the oldest beyond this are deleted.
     #[serde(default = "default_backup_keep")]
     pub backup_keep: usize,
+    /// Optional: the address `yardd` listens on for workers (`yard worker`).
+    /// Absent, no listener runs and every host runs its jobs in `yardd`.
+    #[serde(default)]
+    pub worker_listen: Option<std::net::SocketAddr>,
 }
 
 fn default_tick_secs() -> u64 {
@@ -243,13 +247,17 @@ pub fn touches_deep(deep_paths: &[String], paths: &[String]) -> bool {
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Host {
     /// How many lanes may run at once.
     pub lanes: u32,
     /// How many builds and checks may run at once, apart from lanes.
     pub builds: u32,
+    /// Optional: the file holding the token this host's worker registers
+    /// with. Set, the host's jobs run through its worker; absent, in `yardd`.
+    #[serde(default)]
+    pub worker_token: Option<PathBuf>,
 }
 
 /// The GitHub API and the two Apps: agents act through one, the review
@@ -390,6 +398,22 @@ impl Config {
         ] {
             resolve(path);
         }
+        for host in config.hosts.values_mut() {
+            if let Some(token) = &mut host.worker_token {
+                resolve(token);
+            }
+        }
+        if config.service.worker_listen.is_none()
+            && let Some((name, _)) = config
+                .hosts
+                .iter()
+                .find(|(_, host)| host.worker_token.is_some())
+        {
+            return Err(serde::de::Error::custom(format!(
+                "host {name} has a worker_token but [service] worker_listen is missing: \
+                 its worker has nowhere to connect"
+            )));
+        }
         if let Some(path) = &mut config.client.token_file {
             resolve(path);
         }
@@ -442,7 +466,8 @@ mod tests {
             config.hosts["lane-host"],
             Host {
                 lanes: 2,
-                builds: 1
+                builds: 1,
+                worker_token: None,
             }
         );
         assert_eq!(config.github.api, "https://api.github.com");
@@ -632,6 +657,43 @@ mod tests {
         }
         let junk = format!("{text}\n[console]\nlisten = \"localhost\"\n");
         assert!(Config::parse(&junk, Path::new("")).is_err());
+    }
+
+    #[test]
+    fn a_worker_token_is_read_against_the_file_and_needs_worker_listen() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("etc")).unwrap();
+        assert_eq!(config.service.worker_listen, None);
+        let token = text.replacen(
+            "builds = 1\n",
+            "builds = 1\nworker_token = \"keys/lane.token\"\n",
+            1,
+        );
+        let error = Config::parse(&token, Path::new("etc")).unwrap_err();
+        assert!(
+            error.to_string().contains(
+                "host lane-host has a worker_token but [service] worker_listen is missing"
+            ),
+            "{error}"
+        );
+        let listen = token.replacen(
+            "backup_keep = 24\n",
+            "backup_keep = 24\nworker_listen = \"127.0.0.1:7879\"\n",
+            1,
+        );
+        let config = Config::parse(&listen, Path::new("etc")).unwrap();
+        assert_eq!(
+            config.hosts["lane-host"].worker_token,
+            Some(PathBuf::from("etc/keys/lane.token"))
+        );
+        assert_eq!(
+            config
+                .service
+                .worker_listen
+                .map(|addr| addr.to_string())
+                .as_deref(),
+            Some("127.0.0.1:7879")
+        );
     }
 
     #[test]

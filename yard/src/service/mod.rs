@@ -12,6 +12,7 @@ pub mod gate;
 pub mod hold;
 pub mod server;
 pub mod tokens;
+pub mod workers;
 
 use std::collections::{BTreeSet, HashMap};
 use std::os::unix::net::UnixListener;
@@ -32,6 +33,7 @@ use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::git::Git;
 use crate::ports::github::GitHub;
 use crate::ports::job_runner::JobRunner;
+use crate::ports::job_runner::remote::{RemoteJobRunner, Workers};
 use crate::store::{Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
@@ -69,6 +71,11 @@ pub struct State {
     /// How many passes in a row over a ticket ended in an error.
     #[serde(skip)]
     pub errors: HashMap<TicketId, u32>,
+    /// Hosts whose jobs run in a worker that has not registered since yardd
+    /// started: their unfinished jobs are not yet reserved, so no pass
+    /// launches there.
+    #[serde(skip)]
+    pub awaiting: BTreeSet<String>,
 }
 
 impl Shared {
@@ -190,6 +197,9 @@ pub struct LiveLanes {
     pub config: Config,
     /// The `yard` binary the job runner starts supervisors with.
     pub yard: PathBuf,
+    /// The workers' connections. A host with a `worker_token` runs its jobs
+    /// through its worker; any other host in this process.
+    pub workers: Arc<Workers>,
 }
 
 impl Lanes for LiveLanes {
@@ -197,11 +207,30 @@ impl Lanes for LiveLanes {
         let store = Store::open(&self.config.database, Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config, &self.yard, Some(&repo))?;
+        let host = &self.config.service.host;
+        let remote = self
+            .config
+            .hosts
+            .get(host)
+            .is_some_and(|host| host.worker_token.is_some());
+        let (git, github) = (live.git, live.github);
+        let remote_jobs;
+        let jobs: &dyn JobRunner = match remote {
+            true => {
+                remote_jobs = RemoteJobRunner {
+                    workers: self.workers.clone(),
+                    host: host.clone(),
+                    policy: live.jobs,
+                };
+                &remote_jobs
+            }
+            false => &live.jobs,
+        };
         let ports = Ports {
             store: &store,
-            github: &live.github,
-            jobs: &live.jobs,
-            git: &live.git,
+            github: &github,
+            jobs,
+            git: &git,
         };
         run_pass(ports, &self.config, shared, ticket)
     }
@@ -231,6 +260,11 @@ pub enum ServiceError {
     Running(PathBuf),
     #[error("console {addr}: {source}")]
     Console {
+        addr: std::net::SocketAddr,
+        source: std::io::Error,
+    },
+    #[error("worker listen {addr}: {source}")]
+    WorkerListen {
         addr: std::net::SocketAddr,
         source: std::io::Error,
     },
@@ -293,15 +327,37 @@ pub fn main() -> Result<(), ServiceError> {
     let shared = Arc::new(Shared::new(configured_build_cap(&config)?));
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let store = Store::open(&config.database, clock.clone())?;
-    let live = live_ports(&config, &yard, None)?;
-    reserve_unfinished(&store, &config.service.host, &shared.slots, &live.jobs)?;
-    drop(live);
+    // A host whose jobs run in a worker is reserved once its worker first
+    // registers; until then nothing launches there. Startup never waits on it.
+    let host = &config.service.host;
+    match config.hosts.get(host).and_then(|h| h.worker_token.as_ref()) {
+        Some(_) => {
+            shared.lock().awaiting.insert(host.clone());
+        }
+        None => {
+            let live = live_ports(&config, &yard, None)?;
+            reserve_unfinished(&store, host, &shared.slots, &live.jobs)?;
+        }
+    }
     drop(store);
+    let workers = Arc::new(Workers::default());
     let lanes: Arc<dyn Lanes> = Arc::new(LiveLanes {
         config: config.clone(),
-        yard,
+        yard: yard.clone(),
+        workers: workers.clone(),
     });
     let listener = bind(&config.service.socket)?;
+    if let Some(addr) = config.service.worker_listen {
+        let tcp = std::net::TcpListener::bind(addr)
+            .map_err(|source| ServiceError::WorkerListen { addr, source })?;
+        let workers = workers::Listener {
+            config: config.clone(),
+            yard,
+            shared: shared.clone(),
+            workers,
+        };
+        std::thread::spawn(move || workers.serve(tcp));
+    }
     if let Some(console) = &config.console {
         let addr = console.listen;
         let tcp = console::bind(addr).map_err(|source| ServiceError::Console { addr, source })?;

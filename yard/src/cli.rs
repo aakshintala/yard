@@ -1955,7 +1955,7 @@ mod tests {
 
         let mut two = World::new("run-two-hosts");
         two.new_ticket("Work", &[]);
-        let host = two.config.hosts["lane-host"];
+        let host = two.config.hosts["lane-host"].clone();
         two.config.hosts.insert("other-host".to_string(), host);
         let error = two.yard(&["run", "t-1"]).unwrap_err();
         assert_eq!(

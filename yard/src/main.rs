@@ -25,6 +25,16 @@ fn main() -> ExitCode {
         let code = yard::ports::job_runner::supervise::main(&args[1..]);
         return ExitCode::from(u8::try_from(code).unwrap_or(1));
     }
+    // The worker that serves yardd's job calls on a lane host.
+    if args.first().is_some_and(|arg| arg == "worker") {
+        return match yard::worker::cli(std::env::args_os().skip(1)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                let _ = writeln!(std::io::stderr(), "yard worker: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let cli = Cli::parse();
     match run(&cli) {
         Ok(output) => {
