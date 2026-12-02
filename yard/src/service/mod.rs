@@ -23,10 +23,11 @@ use crate::cli::live_ports;
 use crate::conductor::{self, Conductor, ConductorError, Report};
 use crate::config::{Config, ConfigError};
 use crate::dispatcher::Dispatcher;
+use crate::ports::PortError;
 use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::git::Git;
 use crate::ports::github::GitHub;
-use crate::ports::job_runner::{JobHandle, JobRunner};
+use crate::ports::job_runner::JobRunner;
 use crate::store::{Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
@@ -102,6 +103,7 @@ pub fn run_pass(
     ticket: TicketId,
 ) -> Result<Report, ConductorError> {
     let host = &config.service.host;
+    let held_by = holder(host);
     let github = HoldMerges {
         github: ports.github,
         shared,
@@ -111,6 +113,8 @@ pub fn run_pass(
         jobs: ports.jobs,
         slots: &shared.slots,
         store: ports.store,
+        holder: &held_by,
+        lease: config.lease(),
         queue: config.lease() / 2,
         retry: Duration::from_secs(config.service.wait_secs),
     };
@@ -120,7 +124,7 @@ pub fn run_pass(
         jobs: &jobs,
         git: ports.git,
         config: conductor::Config {
-            holder: holder(host),
+            holder: held_by.clone(),
             host: host.clone(),
             lease: config.lease(),
             passes: config.jobs.state.join("passes"),
@@ -130,13 +134,21 @@ pub fn run_pass(
 }
 
 /// Hold a build slot for each build or check on `host` that the store shows
-/// unfinished, before anything new is admitted. yardd does this at start, so
-/// a job a killed yardd left running counts against the cap.
-pub fn reserve_unfinished(store: &Store, host: &str, slots: &BuildSlots) -> Result<(), StoreError> {
+/// unfinished and the runner has a job for, before anything new is admitted.
+/// yardd does this at start, so a job a killed yardd left running counts
+/// against the cap. A row with no job behind it was never started: it holds
+/// no slot, and its next start queues like any other.
+pub fn reserve_unfinished(
+    store: &Store,
+    host: &str,
+    slots: &BuildSlots,
+    jobs: &dyn JobRunner,
+) -> Result<(), ServiceError> {
     for job in store.unfinished_jobs_on(host)? {
-        if gate::takes_a_slot(job.kind) {
-            let handle = job.handle.map(JobHandle);
-            slots.reserve(&job.key, handle.as_ref());
+        if gate::takes_a_slot(job.kind)
+            && let Some(handle) = jobs.find(&job.key)?
+        {
+            slots.reserve(&job.key, Some(&handle));
         }
     }
     Ok(())
@@ -175,6 +187,8 @@ pub enum ServiceError {
     Config(#[from] ConfigError),
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error(transparent)]
+    Port(#[from] PortError),
     #[error("host {0}, named in [service], is not in [hosts]")]
     UnknownHost(String),
     #[error("socket {path}: {source}")]
@@ -243,7 +257,9 @@ pub fn main() -> Result<(), ServiceError> {
     let shared = Arc::new(Shared::new(configured_build_cap(&config)?));
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let store = Store::open(&config.database, clock.clone())?;
-    reserve_unfinished(&store, &config.service.host, &shared.slots)?;
+    let live = live_ports(&config, &yard, None)?;
+    reserve_unfinished(&store, &config.service.host, &shared.slots, &live.jobs)?;
+    drop(live);
     drop(store);
     let lanes: Arc<dyn Lanes> = Arc::new(LiveLanes {
         config: config.clone(),

@@ -18,7 +18,7 @@ use yard::ports::git::fake::FakeGit;
 use yard::ports::github::CheckState;
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::job_runner::fake::FakeJobRunner;
-use yard::ports::job_runner::{JobKind, JobOutput, JobState};
+use yard::ports::job_runner::{JobKind, JobOutput, JobRunner, JobSpec, JobState};
 use yard::service::server::{Request, Response, Server};
 use yard::service::{Lanes, Ports, Shared, run_pass};
 use yard::store::{Caps, NewTicket, Store, TicketKind};
@@ -490,13 +490,26 @@ fn yard_run_through_the_service_goes_through_admission() {
 }
 
 #[test]
-fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host() {
+fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_runner_has() {
     let world = World::new("recover");
     let a = world.ticket("a", TicketKind::Task);
+    let b = world.ticket("b", TicketKind::Task);
     let here = world.store.start_run(a, "lane-host").unwrap();
     let there = world.store.start_run(a, "other-host").unwrap();
-    world.store.new_job(here, a, JobKind::Build).unwrap();
+    let build = world.store.new_job(here, a, JobKind::Build).unwrap();
+    let jobs = world.lanes.jobs.lock().unwrap();
+    let spec = JobSpec {
+        ticket: a,
+        kind: JobKind::Build,
+        worktree: PathBuf::from("w"),
+        brief: String::new(),
+        findings: Vec::new(),
+    };
+    jobs.start(&build.key, &spec).unwrap();
     world.store.new_job(here, a, JobKind::Review).unwrap();
+    // Queued and never started: the runner has no job under its key.
+    let queued = world.store.start_run(b, "lane-host").unwrap();
+    world.store.new_job(queued, b, JobKind::Check).unwrap();
     let done = world.store.new_job(here, a, JobKind::Check).unwrap();
     world
         .store
@@ -505,7 +518,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host() {
     world.store.new_job(there, a, JobKind::Check).unwrap();
 
     let shared = Shared::new(1);
-    yard::service::reserve_unfinished(&world.store, "lane-host", &shared.slots).unwrap();
+    yard::service::reserve_unfinished(&world.store, "lane-host", &shared.slots, &*jobs).unwrap();
     assert_eq!(shared.slots.in_use(), 1);
 }
 
@@ -542,6 +555,15 @@ fn the_spend_brake_stops_a_ticket_between_its_jobs() {
     assert_eq!(stop.payload["tokens"], 350);
     assert!(events.iter().any(|event| event.name == "build.done"));
     assert!(!events.iter().any(|event| event.name == "check.done"));
+    // The check the conductor recorded is ended as not started, so nothing
+    // unfinished is left behind the stop.
+    assert_eq!(world.store.unfinished_jobs(costly).unwrap(), []);
+    let check = world.store.jobs(costly).unwrap().pop().unwrap();
+    assert_eq!(
+        (check.kind, check.state),
+        (JobKind::Check, Some(JobState::Failed))
+    );
+    assert!(check.log.unwrap().starts_with("not started"));
     world.clock.advance(WAIT);
     assert_eq!(world.tick(), []);
 }

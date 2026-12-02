@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::dispatcher::brake;
 use crate::ports::PortError;
 use crate::ports::job_runner::{JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState};
-use crate::store::Store;
+use crate::store::{Held, Store, StoreError};
 
 /// The kinds that compile or test, and so take a build slot. A diagnose,
 /// review or verify job reads code and takes none.
@@ -156,38 +156,72 @@ impl BuildSlots {
 /// or when the runner confirms a stop. A start that finds every slot taken
 /// waits at most `queue`, then fails with [`PortError::RateLimited`] for
 /// `retry`: the conductor ends the pass as a wait and the next pass renews
-/// the claim before it asks again. `queue` is under half the lease, so the
-/// claim the conductor renewed when it recorded the job is still held when
-/// the job starts.
+/// the claim before it asks again. A start that got a slot checks the claim
+/// once more before the job starts, since another holder may have taken the
+/// ticket while it was queued.
 pub struct Gated<'a> {
     pub jobs: &'a dyn JobRunner,
     pub slots: &'a BuildSlots,
     pub store: &'a Store,
+    /// The holder and lease the pass's conductor writes under.
+    pub holder: &'a str,
+    pub lease: Duration,
     pub queue: Duration,
     pub retry: Duration,
 }
 
 impl Gated<'_> {
-    /// Stop the ticket at a job boundary when the spend brake says so.
-    fn brake(&self, spec: &JobSpec) -> Result<(), PortError> {
-        let failed = |message: String| PortError::Failed {
-            port: "yardd",
-            message,
-        };
+    /// Stop the ticket at a job boundary when the spend brake says so. The
+    /// job the conductor recorded under `key` is ended as not started, so
+    /// no unfinished job is left behind the stop.
+    fn brake(&self, key: &str, spec: &JobSpec) -> Result<(), PortError> {
         match brake(self.store, spec.ticket, &mut None) {
             Ok(false) => Ok(()),
-            Ok(true) => Err(failed(format!(
-                "the spend brake stopped {} before its {} job; yard unpark lets it run",
-                spec.ticket, spec.kind
-            ))),
+            Ok(true) => {
+                let message = format!(
+                    "the spend brake stopped {} before its {} job; yard unpark lets it run",
+                    spec.ticket, spec.kind
+                );
+                let held = Held {
+                    ticket: spec.ticket,
+                    holder: self.holder,
+                    lease: self.lease,
+                };
+                self.store
+                    .end_unstarted_job(held, key, &format!("not started: {message}"))
+                    .map_err(|error| failed(format!("ending the stopped job: {error}")))?;
+                Err(failed(message))
+            }
             Err(error) => Err(failed(format!("the spend brake: {error}"))),
         }
+    }
+
+    /// Fail unless the holder still has a live claim on the ticket.
+    fn still_held(&self, ticket: crate::types::TicketId) -> Result<(), PortError> {
+        match self.store.holds_claim(ticket, self.holder) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(failed(
+                StoreError::ClaimLost {
+                    ticket,
+                    holder: self.holder.to_string(),
+                }
+                .to_string(),
+            )),
+            Err(error) => Err(failed(format!("reading the claim: {error}"))),
+        }
+    }
+}
+
+fn failed(message: String) -> PortError {
+    PortError::Failed {
+        port: "yardd",
+        message,
     }
 }
 
 impl JobRunner for Gated<'_> {
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
-        self.brake(spec)?;
+        self.brake(key, spec)?;
         if !takes_a_slot(spec.kind) {
             return self.jobs.start(key, spec);
         }
@@ -202,7 +236,10 @@ impl JobRunner for Gated<'_> {
                 ),
             });
         }
-        match self.jobs.start(key, spec) {
+        let started = self
+            .still_held(spec.ticket)
+            .and_then(|()| self.jobs.start(key, spec));
+        match started {
             Ok(handle) => {
                 self.slots.bind(key, &handle);
                 Ok(handle)
@@ -260,6 +297,9 @@ mod tests {
     /// Long enough that a queued start in a test waits for the test to free
     /// a slot, not for the bound.
     const FOREVER: Duration = Duration::from_secs(600);
+
+    const HOLDER: &str = "run@h";
+    const LEASE: Duration = Duration::from_secs(3600);
 
     /// Jobs that run until a test ends them, counting how many run at once.
     #[derive(Default)]
@@ -336,18 +376,29 @@ mod tests {
     }
 
     /// Run `body` with a gate over `jobs` and `slots`, on a store of its
-    /// own holding ticket 1.
+    /// own holding ticket 1, claimed by the gate's holder.
     fn gated<T>(jobs: &Held, slots: &BuildSlots, queue: Duration, body: impl Fn(&Gated) -> T) -> T {
         let (store, _) = store();
-        ticket(&store, "t", &[]);
-        let gate = Gated {
+        let id = ticket(&store, "t", &[]).id;
+        store.claim(id, HOLDER, LEASE).unwrap();
+        body(&gate(jobs, slots, &store, queue))
+    }
+
+    fn gate<'a>(
+        jobs: &'a Held,
+        slots: &'a BuildSlots,
+        store: &'a Store,
+        queue: Duration,
+    ) -> Gated<'a> {
+        Gated {
             jobs,
             slots,
-            store: &store,
+            store,
+            holder: HOLDER,
+            lease: LEASE,
             queue,
             retry: Duration::from_secs(60),
-        };
-        body(&gate)
+        }
     }
 
     /// Start a job of `kind` under `key` on its own thread and wait for it.
@@ -470,5 +521,44 @@ mod tests {
             gate.start("b5", &spec(JobKind::Build)).unwrap();
             assert_eq!(slots.in_use(), 1);
         });
+    }
+
+    #[test]
+    fn a_start_whose_claim_was_taken_while_it_queued_starts_nothing() {
+        let dir = std::env::temp_dir().join(format!("yard-gate-claim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("yard.db");
+        let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(
+            crate::types::Timestamp(1_000),
+        ));
+        let store = Store::open(&path, clock.clone()).unwrap();
+        let id = ticket(&store, "t", &[]).id;
+        store.claim(id, HOLDER, LEASE).unwrap();
+
+        let jobs = Arc::new(Held::default());
+        let slots = Arc::new(BuildSlots::new(1));
+        slots.reserve("b0", None);
+        let queued = {
+            let (jobs, slots, path) = (jobs.clone(), slots.clone(), path.clone());
+            std::thread::spawn(move || {
+                let store = Store::open(&path, clock).unwrap();
+                let gate = gate(&jobs, &slots, &store, FOREVER);
+                gate.start("c1", &spec(JobKind::Check)).unwrap_err()
+            })
+        };
+        slots.until(|taken| taken.queued == 1);
+        store.release_claim(id, HOLDER).unwrap();
+        store.claim(id, "other", LEASE).unwrap();
+        slots.free_key("b0");
+
+        let lost = queued.join().unwrap();
+        assert!(
+            lost.to_string().contains("no longer holds the claim"),
+            "{lost}"
+        );
+        assert_eq!(jobs.running.load(Ordering::SeqCst), 0);
+        assert_eq!(slots.in_use(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

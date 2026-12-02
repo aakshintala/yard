@@ -3,12 +3,12 @@
 
 use std::path::Path;
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
-use super::{Store, StoreError};
-use crate::ports::job_runner::JobKind;
-use crate::types::TicketId;
+use super::{Held, Store, StoreError};
+use crate::ports::job_runner::{JobKind, JobState};
+use crate::types::{JobId, TicketId};
 
 /// What a ticket has spent so far: tokens over all its jobs, and wall clock
 /// over all its finished conductor passes, in milliseconds.
@@ -102,6 +102,44 @@ impl Store {
         Ok(jobs)
     }
 
+    /// Whether `holder` has a live claim on the ticket.
+    pub fn holds_claim(&self, ticket: TicketId, holder: &str) -> Result<bool, StoreError> {
+        let held = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM claims
+             WHERE ticket_id = ?1 AND holder = ?2 AND expires_at > ?3)",
+            params![ticket.0, holder, self.now().0],
+            |row| row.get(0),
+        )?;
+        Ok(held)
+    }
+
+    /// End the unfinished job under `key` as failed with `log`, for a job the
+    /// runner was never asked to start. It ends as the conductor ends a job,
+    /// through [`Store::finish_job`], fenced by the caller's live claim: with
+    /// no live claim this fails with [`StoreError::ClaimLost`] and changes
+    /// nothing. A key with no unfinished job is left as it is.
+    pub fn end_unstarted_job(
+        &self,
+        held: Held<'_>,
+        key: &str,
+        log: &str,
+    ) -> Result<(), StoreError> {
+        self.while_held(held, || {
+            let job = self
+                .conn
+                .query_row(
+                    "SELECT id FROM jobs WHERE key = ?1 AND state IS NULL",
+                    [key],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(job) = job {
+                self.finish_job(JobId(job), JobState::Failed, log, None)?;
+            }
+            Ok(())
+        })
+    }
+
     /// Write a consistent copy of the database to `path` with `VACUUM INTO`.
     /// A plain copy of a WAL database can be torn. Fails when `path` exists.
     pub fn backup_into(&self, path: &Path) -> Result<(), StoreError> {
@@ -120,7 +158,6 @@ mod tests {
 
     use super::*;
     use crate::ports::clock::fake::FakeClock;
-    use crate::ports::job_runner::{JobKind, JobState};
     use crate::store::testing::{store, ticket};
     use crate::types::Timestamp;
 
