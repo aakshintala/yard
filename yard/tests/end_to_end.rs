@@ -869,11 +869,11 @@ fn a_merged_ticket_gets_one_note_with_its_decisions_its_issue_closed_and_its_wor
     assert_eq!(world.run(ticket), done());
 
     assert_eq!(after_merge(&world, ticket), ALL_SUB_STEPS);
-    let note = "Resolved by #1, merged as merge-c1.\n\nDecisions:\n\
+    let note = "<!-- yard:resolution t-1 -->\n\n\
+        Resolved by #1, merged as merge-c1.\n\nDecisions:\n\
         - Abandoned extensions get a notice that fades after 10 s \
         (owner, yard D-1-1; docs/tui.md).\n\
-        - Keep one note per ticket (team, yard D-1-3).\n\n\
-        <!-- yard:resolution t-1 -->";
+        - Keep one note per ticket (team, yard D-1-3).";
     assert_eq!(world.github.comments(), [(ISSUE, note.to_string())]);
     assert_eq!(
         world.github.closed_issues(),
@@ -910,7 +910,7 @@ fn a_ticket_closed_without_a_pr_gets_the_note_and_its_worktree_is_removed() {
 
     assert!(world.jobs.started().is_empty());
     assert!(world.github.opened().is_empty());
-    let note = "Closed without a merge: duplicate of t-4.\n\n<!-- yard:resolution t-1 -->";
+    let note = "<!-- yard:resolution t-1 -->\n\nClosed without a merge: duplicate of t-4.";
     assert_eq!(world.github.comments(), [(ISSUE, note.to_string())]);
     assert_eq!(
         world.github.closed_issues(),
@@ -925,7 +925,9 @@ fn a_ticket_closed_without_a_pr_gets_the_note_and_its_worktree_is_removed() {
 }
 
 #[test]
-fn a_ticket_closed_before_it_had_a_worktree_removes_nothing() {
+fn a_ticket_closed_with_no_worktree_in_the_record_still_has_any_worktree_removed() {
+    // The claim step made the worktree and the pass died before `claim.done`:
+    // the record names nothing, but the worktree is there.
     let world = World::new();
     let ticket = world.published(false);
     world.append(
@@ -937,14 +939,71 @@ fn a_ticket_closed_before_it_had_a_worktree_removes_nothing() {
     );
     assert_eq!(world.run(ticket), done());
     assert_eq!(world.github.comments().len(), 1);
-    assert!(world.git.removed().is_empty());
+    assert_eq!(world.git.removed(), [world.worktree(ticket)]);
+    assert_eq!(after_merge(&world, ticket)[1..], ALL_SUB_STEPS);
+}
+
+#[test]
+fn a_ticket_abandoned_after_a_claim_conflict_has_its_worktree_removed() {
+    let world = World::new();
+    let ticket = world.published(false);
+    world.git.set_merge_main(MergeMain::Conflict {
+        paths: vec!["src/lib.rs".to_string()],
+    });
+    let parked = world.run(ticket);
+    assert!(matches!(parked.outcome, Outcome::Park(_)), "{parked:?}");
+    assert!(!world.record(ticket).contains(&"claim.done".to_string()));
+
+    world.append(
+        ticket,
+        &Event::CloseRequested {
+            reason: "duplicate of t-4.".to_string(),
+            by: "surveyor".to_string(),
+        },
+    );
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(world.git.removed(), [world.worktree(ticket)]);
     assert_eq!(
-        after_merge(&world, ticket)[1..],
-        [
-            "after_merge.noted",
-            "after_merge.issue_closed",
-            "after_merge.done"
-        ]
+        world.store.ticket(ticket).unwrap().state,
+        TicketState::Closed
+    );
+}
+
+#[test]
+fn a_ticket_asked_to_close_is_closed_while_its_blockers_are_open() {
+    let world = World::new();
+    let blocker = world.published(false);
+    let blocked = world.ticket(TicketKind::Task, &[blocker]);
+    world.append(
+        blocked,
+        &Event::CloseRequested {
+            reason: "duplicate of t-4.".to_string(),
+            by: "surveyor".to_string(),
+        },
+    );
+
+    assert_eq!(world.run(blocked), done());
+
+    assert!(world.jobs.started().is_empty());
+    assert_eq!(
+        after_merge(&world, blocked)[1..],
+        ["after_merge.worktree_removed", "after_merge.done"]
+    );
+    assert_eq!(
+        world.store.ticket(blocked).unwrap().state,
+        TicketState::Closed
+    );
+    assert_eq!(
+        world.store.ticket(blocker).unwrap().state,
+        TicketState::Open
+    );
+    // Still one holder: another lane cannot take the ticket mid-close.
+    assert!(
+        world
+            .store
+            .claim_for_close(blocked, "lane-b", LEASE)
+            .is_err()
     );
 }
 

@@ -126,10 +126,12 @@ pub trait GitHub {
     /// Merge the PR if its head is still `head`. Returns the merge commit.
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError>;
 
-    /// Comment `body` on the issue, followed by `marker` on a line of its
-    /// own, unless a comment carrying `marker` is there already. Idempotent by
-    /// marker: a caller that crashed after posting can ask again and nothing
-    /// is posted twice.
+    /// Comment `body` on the issue, after `marker` on the first line, unless
+    /// the agents App has already commented with `marker` as its first line.
+    /// Only the App's own comment counts: anyone can write a marker, so a
+    /// forged or quoted one does not suppress the note. Idempotent by marker:
+    /// a caller that crashed after posting can ask again and nothing is
+    /// posted twice.
     fn post_resolution(
         &self,
         repo: &str,

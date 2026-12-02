@@ -171,9 +171,9 @@ impl GitHub for FakeGitHub {
         let mut comments = self.comments.borrow_mut();
         let posted = comments
             .iter()
-            .any(|(on, text)| *on == issue && text.contains(marker));
+            .any(|(on, text)| *on == issue && text.lines().next() == Some(marker));
         if !posted {
-            comments.push((issue, format!("{body}\n\n{marker}")));
+            comments.push((issue, format!("{marker}\n\n{body}")));
         }
         Ok(())
     }

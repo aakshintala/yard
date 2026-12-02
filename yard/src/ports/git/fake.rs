@@ -56,10 +56,7 @@ impl Default for FakeGit {
 
 impl Git for FakeGit {
     fn worktree(&self, _repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
-        Ok(Worktree {
-            path: PathBuf::from(format!("worktrees/{ticket}")),
-            branch: format!("yard/{ticket}"),
-        })
+        Ok(located(ticket))
     }
 
     fn commit(&self, _worktree: &Worktree, _message: &str) -> Result<CommitSha, PortError> {
@@ -82,14 +79,22 @@ impl Git for FakeGit {
         Ok(self.merge_main.borrow().clone())
     }
 
-    fn remove_worktree(&self, _repo: &str, worktree: &Worktree) -> Result<(), PortError> {
+    fn remove_worktree(&self, _repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
         if self.fail_remove.replace(false) {
             return Err(PortError::Failed {
                 port: "git",
                 message: "remove_worktree failed".to_string(),
             });
         }
+        let worktree = located(ticket);
         self.removed.borrow_mut().push(worktree.clone());
-        Ok(())
+        Ok(worktree)
+    }
+}
+
+fn located(ticket: TicketId) -> Worktree {
+    Worktree {
+        path: PathBuf::from(format!("worktrees/{ticket}")),
+        branch: format!("yard/{ticket}"),
     }
 }

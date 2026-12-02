@@ -111,7 +111,10 @@ impl Conductor<'_> {
                 alerts.push(derived.rounds.round);
             }
             if derived.position != Position::Finished {
-                self.hold_claim(ticket.id)?;
+                // A requested close claims without regard to blockers.
+                let closing = derived.position == Position::Run(Step::AfterMerge)
+                    && facts.close_reason.is_some();
+                self.hold_claim(ticket.id, closing)?;
             }
             let outcome = match derived.position {
                 Position::Finished => Outcome::Done,
@@ -139,11 +142,15 @@ impl Conductor<'_> {
     }
 
     /// Renew this conductor's claim, or take the ticket when nobody holds it.
-    /// Fails when another holder has a live claim.
-    fn hold_claim(&self, ticket: TicketId) -> Result<(), StoreError> {
+    /// Fails when another holder has a live claim. A ticket being closed on
+    /// request is taken even while it has open blockers.
+    fn hold_claim(&self, ticket: TicketId, closing: bool) -> Result<(), StoreError> {
         let Config { holder, lease, .. } = &self.config;
         if !self.store.renew_claim(ticket, holder, *lease)? {
-            self.store.claim(ticket, holder, *lease)?;
+            match closing {
+                true => self.store.claim_for_close(ticket, holder, *lease)?,
+                false => self.store.claim(ticket, holder, *lease)?,
+            };
         }
         Ok(())
     }
@@ -355,9 +362,11 @@ impl Conductor<'_> {
                 self.append(ticket.id, &Event::IssueClosed { issue })?;
             }
         }
-        if let Some(worktree) = facts.worktree.as_ref().filter(|_| !facts.worktree_removed) {
-            self.git.remove_worktree(&ticket.repo, worktree)?;
-            let path = worktree.path.clone();
+        // The record may not name the worktree: the claim step makes it before
+        // it merges main, so a conflict or a crash leaves one with no
+        // `claim.done`. The git port finds it by repo and ticket.
+        if !facts.worktree_removed {
+            let Worktree { path, .. } = self.git.remove_worktree(&ticket.repo, ticket.id)?;
             self.append(ticket.id, &Event::WorktreeRemoved { path })?;
         }
         // Closing, the event and the release are one transaction: a closed

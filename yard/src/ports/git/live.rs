@@ -44,6 +44,15 @@ impl LiveGit {
         }
     }
 
+    /// Where the ticket's worktree is and the branch it is on: a function of
+    /// the repo path and the ticket alone.
+    fn located(&self, relative: &Path, ticket: TicketId) -> Worktree {
+        Worktree {
+            path: self.worktrees.join(relative).join(ticket.to_string()),
+            branch: format!("yard/{ticket}"),
+        }
+    }
+
     /// Run `git -C dir args`, returning trimmed stdout or an error carrying stderr.
     fn git<S: AsRef<OsStr>>(&self, dir: &Path, args: &[S]) -> Result<String, PortError> {
         let output = self.run(dir, args)?;
@@ -202,8 +211,7 @@ impl Git for LiveGit {
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
         let relative = repo_path(repo)?;
         let clone = self.clones.join(&relative);
-        let path = self.worktrees.join(&relative).join(ticket.to_string());
-        let branch = format!("yard/{ticket}");
+        let Worktree { path, branch } = self.located(&relative, ticket);
 
         if path.exists() {
             let current = self.git(&path, &["symbolic-ref", "--short", "HEAD"])?;
@@ -287,8 +295,10 @@ impl Git for LiveGit {
         })
     }
 
-    fn remove_worktree(&self, repo: &str, worktree: &Worktree) -> Result<(), PortError> {
-        let clone = self.clones.join(repo_path(repo)?);
+    fn remove_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let worktree = self.located(&relative, ticket);
         let path = &worktree.path;
         if path.exists() {
             // Twice `--force`: also a locked worktree, and untracked and
@@ -309,7 +319,7 @@ impl Git for LiveGit {
             }
         }
         self.git(&clone, &["worktree", "prune"])?;
-        Ok(())
+        Ok(worktree)
     }
 }
 
@@ -643,12 +653,14 @@ mod tests {
         sandbox.write(&worktree.path, "target/out", "built\n");
         sandbox.write(&worktree.path, "scratch", "untracked\n");
 
-        sandbox.git.remove_worktree(REPO, &worktree).unwrap();
+        assert_eq!(sandbox.git.remove_worktree(REPO, TICKET).unwrap(), worktree);
         assert!(!worktree.path.exists());
         let clone = sandbox.git.clones.join(REPO);
         assert_eq!(sandbox.run(&clone, &["rev-parse", "yard/t-7"]), commit.0);
         // Gone already: a second removal succeeds, and the ticket can start again.
-        sandbox.git.remove_worktree(REPO, &worktree).unwrap();
+        sandbox.git.remove_worktree(REPO, TICKET).unwrap();
+        // One that was never made is removed with success too.
+        sandbox.git.remove_worktree(REPO, TicketId(8)).unwrap();
         assert_eq!(sandbox.git.worktree(REPO, TICKET).unwrap(), worktree);
     }
 
