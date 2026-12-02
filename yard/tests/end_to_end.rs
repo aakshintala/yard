@@ -802,3 +802,244 @@ fn a_rate_limited_call_ends_the_pass_as_a_wait_and_the_next_pass_goes_on() {
         assert_eq!(conductor.run(ticket).unwrap(), done());
     }
 }
+
+const ISSUE: IssueNumber = IssueNumber(9);
+
+impl World {
+    /// A task with GitHub issue #9; `internal` keeps it unpublished.
+    fn published(&self, internal: bool) -> TicketId {
+        let new = NewTicket {
+            github_issue: Some(ISSUE),
+            repo: REPO.to_string(),
+            title: "Add the widget".to_string(),
+            body: "It should hold three items.".to_string(),
+            kind: TicketKind::Task,
+            internal,
+            blocked_by: Vec::new(),
+        };
+        self.store.new_ticket(&new).unwrap().id
+    }
+
+    fn append(&self, ticket: TicketId, event: &Event) {
+        let (name, payload) = event.to_row().unwrap();
+        self.store.append_event(ticket, &name, &payload).unwrap();
+    }
+
+    fn worktree(&self, ticket: TicketId) -> Worktree {
+        self.git.worktree(REPO, ticket).unwrap()
+    }
+}
+
+/// The after-merge part of a record, in order.
+fn after_merge(world: &World, ticket: TicketId) -> Vec<String> {
+    let record = world.record(ticket);
+    let from = record.iter().position(|name| name == "merge.done");
+    record[from.map_or(0, |at| at + 1)..].to_vec()
+}
+
+const ALL_SUB_STEPS: [&str; 4] = [
+    "after_merge.noted",
+    "after_merge.issue_closed",
+    "after_merge.worktree_removed",
+    "after_merge.done",
+];
+
+#[test]
+fn a_merged_ticket_gets_one_note_with_its_decisions_its_issue_closed_and_its_worktree_removed() {
+    use yard::store::DecisionKind::{Owner, Team};
+
+    let world = World::new();
+    let ticket = world.published(false);
+    let decide = |kind, text, doc, by| {
+        world
+            .store
+            .record_decision(ticket, kind, text, doc, by)
+            .unwrap()
+    };
+    decide(
+        Owner,
+        "Abandoned extensions get a notice that fades after 10 s",
+        Some("docs/tui.md"),
+        None,
+    );
+    // Not ratified, so not acted on and not published.
+    decide(Team, "Use a modal instead.", None, None);
+    decide(Team, "Keep one note per ticket.", None, Some("flywheel"));
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(after_merge(&world, ticket), ALL_SUB_STEPS);
+    let note = "Resolved by #1, merged as merge-c1.\n\nDecisions:\n\
+        - Abandoned extensions get a notice that fades after 10 s \
+        (owner, yard D-1-1; docs/tui.md).\n\
+        - Keep one note per ticket (team, yard D-1-3).\n\n\
+        <!-- yard:resolution t-1 -->";
+    assert_eq!(world.github.comments(), [(ISSUE, note.to_string())]);
+    assert_eq!(
+        world.github.closed_issues(),
+        [(ISSUE, IssueClose::Completed)]
+    );
+    assert_eq!(world.git.removed(), [world.worktree(ticket)]);
+
+    // A finished ticket publishes nothing again.
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(world.github.comments().len(), 1);
+}
+
+#[test]
+fn a_ticket_closed_without_a_pr_gets_the_note_and_its_worktree_is_removed() {
+    let world = World::new();
+    let ticket = world.published(false);
+    // A lane got as far as its worktree, then the ticket was abandoned.
+    world.append(
+        ticket,
+        &Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: world.worktree(ticket),
+        },
+    );
+    world.append(
+        ticket,
+        &Event::CloseRequested {
+            reason: "duplicate of t-4.".to_string(),
+            by: "surveyor".to_string(),
+        },
+    );
+
+    assert_eq!(world.run(ticket), done());
+
+    assert!(world.jobs.started().is_empty());
+    assert!(world.github.opened().is_empty());
+    let note = "Closed without a merge: duplicate of t-4.\n\n<!-- yard:resolution t-1 -->";
+    assert_eq!(world.github.comments(), [(ISSUE, note.to_string())]);
+    assert_eq!(
+        world.github.closed_issues(),
+        [(ISSUE, IssueClose::NotPlanned)]
+    );
+    assert_eq!(world.git.removed(), [world.worktree(ticket)]);
+    assert_eq!(after_merge(&world, ticket)[2..], ALL_SUB_STEPS);
+    assert_eq!(
+        world.store.ticket(ticket).unwrap().state,
+        TicketState::Closed
+    );
+}
+
+#[test]
+fn a_ticket_closed_before_it_had_a_worktree_removes_nothing() {
+    let world = World::new();
+    let ticket = world.published(false);
+    world.append(
+        ticket,
+        &Event::CloseRequested {
+            reason: "won't do".to_string(),
+            by: "surveyor".to_string(),
+        },
+    );
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(world.github.comments().len(), 1);
+    assert!(world.git.removed().is_empty());
+    assert_eq!(
+        after_merge(&world, ticket)[1..],
+        [
+            "after_merge.noted",
+            "after_merge.issue_closed",
+            "after_merge.done"
+        ]
+    );
+}
+
+#[test]
+fn an_internal_ticket_publishes_nothing_and_still_cleans_up() {
+    let world = World::new();
+    let ticket = world.published(true);
+    assert_eq!(world.run(ticket), done());
+    assert!(world.github.comments().is_empty());
+    assert!(world.github.closed_issues().is_empty());
+    assert_eq!(world.git.removed(), [world.worktree(ticket)]);
+    assert_eq!(
+        after_merge(&world, ticket),
+        ["after_merge.worktree_removed", "after_merge.done"]
+    );
+}
+
+/// A pass that dies between two sub-steps leaves the record at the first; the
+/// next pass does only what is left, and posts no second note.
+#[test]
+fn a_pass_that_dies_between_sub_steps_resumes_at_the_one_not_done() {
+    type Fail = fn(&World);
+    let cases: [(Fail, usize); 2] = [
+        // Dies after the note, closing the issue.
+        (|world| world.github.fail_next_close_issue(), 1),
+        // Dies after the issue closed, removing the worktree.
+        (|world| world.git.fail_next_remove(), 2),
+    ];
+    for (fail, done_before) in cases {
+        let world = World::new();
+        let ticket = world.published(false);
+        fail(&world);
+
+        let died = world.conductor("lane-a").run(ticket);
+        assert!(matches!(died, Err(ConductorError::Port(_))), "{died:?}");
+        assert_eq!(after_merge(&world, ticket), ALL_SUB_STEPS[..done_before]);
+
+        assert_eq!(world.run(ticket), done());
+        assert_eq!(after_merge(&world, ticket), ALL_SUB_STEPS);
+        assert_eq!(world.github.comments().len(), 1);
+        assert_eq!(world.github.closed_issues().len(), 1);
+        assert_eq!(world.git.removed().len(), 1);
+    }
+}
+
+/// The other gaps: a pass that died after its GitHub call or removal but
+/// before that sub-step's event, and one that died after the last removal
+/// before the ticket closed. Each is set up from the record and the fakes.
+#[test]
+fn a_pass_that_dies_after_the_work_but_before_its_event_does_not_repeat_it() {
+    let marker = "<!-- yard:resolution t-1 -->";
+    let merged = |world: &World, ticket| {
+        world.append(
+            ticket,
+            &Event::Claimed {
+                holder: "lane-a".to_string(),
+                worktree: world.worktree(ticket),
+            },
+        );
+        world.append(
+            ticket,
+            &Event::Merged {
+                pr: PrNumber(1),
+                commit: sha("m1"),
+            },
+        );
+    };
+
+    // The note was posted and the pass died before `after_merge.noted`.
+    let world = World::new();
+    let ticket = world.published(false);
+    merged(&world, ticket);
+    world
+        .github
+        .post_resolution(REPO, ISSUE, marker, "Resolved by #1, merged as m1.")
+        .unwrap();
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(world.github.comments().len(), 1);
+    assert_eq!(after_merge(&world, ticket), ALL_SUB_STEPS);
+
+    // Every sub-step but the close was recorded: only the ticket closes.
+    let world = World::new();
+    let ticket = world.published(false);
+    merged(&world, ticket);
+    world.append(ticket, &Event::ResolutionNoted { issue: ISSUE });
+    world.append(ticket, &Event::IssueClosed { issue: ISSUE });
+    let path = world.worktree(ticket).path;
+    world.append(ticket, &Event::WorktreeRemoved { path });
+    assert_eq!(world.run(ticket), done());
+    assert!(world.github.comments().is_empty());
+    assert!(world.github.closed_issues().is_empty());
+    assert!(world.git.removed().is_empty());
+    assert_eq!(after_merge(&world, ticket), ALL_SUB_STEPS);
+    assert_eq!(
+        world.store.ticket(ticket).unwrap().state,
+        TicketState::Closed
+    );
+}
