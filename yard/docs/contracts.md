@@ -7,7 +7,7 @@ What the stage 1 modules promise each other. `spec.md` says why; this page says 
 | Path | Holds | Edit it for |
 |---|---|---|
 | `src/types.rs` | Ids (`TicketId`, `IssueNumber`, `PrNumber`, row ids), `CommitSha`, `Timestamp` (Unix milliseconds) | A new shared id. Additions only |
-| `src/store/mod.rs`, `store/migrations/` | `Store`, open and migrate, the schema | A schema change: add the next numbered file and its line in `MIGRATIONS`. Never edit a merged migration |
+| `src/store/mod.rs`, `store/migrations/`, `build.rs` | `Store`, open and migrate, the schema | A schema change: add one file to `store/migrations/` and nothing else (see Migrations below) |
 | `src/store/tickets.rs` | Tickets, dependency edges, `ready_list` | Ticket fields, edges, import, publishing state |
 | `src/store/claims.rs` | `claim`, `claim_for_close` (the same claim, ignoring open blockers; the conductor uses it only for a requested close), `renew_claim`, `release_claim`, `Held` (the claim a write is made under) | Leases, sweep path claims |
 | `src/store/events.rs` | `append_held` (the conductor's append), `append_event` (for anyone else), `events` | Event queries |
@@ -25,6 +25,15 @@ What the stage 1 modules promise each other. `spec.md` says why; this page says 
 | `tests/end_to_end.rs` | One ticket through the conductor on fakes | A case for new conductor behaviour |
 
 One ticket owns one row. A ticket that needs another row's file adds to it and changes nothing that is there.
+
+## Migrations
+
+- A migration is one file in `src/store/migrations/`, named `<YYYYMMDDHHMM>_<slug>.sql`: the UTC date and time it was written, then lowercase letters, digits and `_`. The files from before this rule keep their names, `0001_tickets.sql` to `0013_posts.sql`; they sort before every dated name.
+- `build.rs` lists the directory in name order at compile time. There is no list to edit, so two branches that each add a migration do not conflict.
+- The store records each applied migration by name in the `migrations` table (`name`, `applied_at`). At open it applies, in name order, every known migration not recorded, each in its own transaction with its record. A migration that merges after one that sorts later has been applied still runs.
+- A recorded name this build does not know is refused at open: the binary is older than the store.
+- A store from before the `migrations` table is adopted at its first open: the first `user_version` names are recorded as applied, and `user_version` is set to 1000000 so a binary from before refuses it.
+- A migration, once on `main`, is never edited. Fix it with a new migration.
 
 ## Events
 
