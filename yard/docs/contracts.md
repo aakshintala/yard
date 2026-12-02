@@ -33,7 +33,7 @@ A step that finishes appends `<step>.done` to the ticket's record. The store kee
 |---|---|
 | `claim.done` | `holder`, `worktree` {`path`, `branch`} |
 | `questions.done` | `job`, `questions`: the question pass ran at claim; empty passes straight through, otherwise the ticket parks with `questions` |
-| `questions.answered` | `by`: surveyor settled the questions (its answers are decisions on the ticket); the lane goes on |
+| `questions.answered` | `by`: surveyor settled the questions (its answers are decisions on the ticket); the lane goes on. `yard answer` appends it with `unparked`, after recording the answer as a `role` decision, in one transaction |
 | `diagnose.done` | `job`, `report` (where the report is) |
 | `build.done` | `job`, `commit` |
 | `check.done` | `job`, `commit` |
@@ -41,6 +41,7 @@ A step that finishes appends `<step>.done` to the ticket's record. The store kee
 | `open_pr.done` | `pr` |
 | `wait_ci.done` | `commit` (every check passed on it) |
 | `wait_ci.rerun` | `commit`, `tests`, `runs`: GitHub accepted a rerun of the failed jobs on `commit`; `runs` are the Actions runs rerun, each `{run, attempt}` with the attempt asked for; `tests` are the failed tests the first attempt's logs named. A later `wait_ci.rerun` on the same commit adds its runs and tests |
+| `wait_ci.merged_main` | `commit`: the PR conflicted with main at the CI wait and merging main made `commit`, the new head |
 | `flake.seen` | `test`, `commit`: `test` failed in CI on `commit` and passed when rerun |
 | `flake.filed` | `test`, `ticket`: a flake ticket was filed for `test` |
 | `host.filed` | `test`, `ticket`: a host ticket was filed for `test` |
@@ -48,23 +49,25 @@ A step that finishes appends `<step>.done` to the ticket's record. The store kee
 | `review.done` | `job`, `review`, `commit`, `findings` (ids; empty means approved), `kind` (`code` for Standards and Spec, `behaviour`; `code` when absent). The first review is done once both kinds are recorded |
 | `fix.done` | `job`, `commit` (the new head, or the head before when the fix changed no file), `round`, `report` (where the fix job's final text is; absent in older records) |
 | `verify.done` | `job`, `commit`, `open` (finding ids still open, including any the verify added), `surveyor` (of `open`, the `UNDECIDED` findings whose proposed doc line changes what a user sees; empty when absent) |
-| `findings.settled` | `findings`, `by`: surveyor settled findings held for it; written by `Store::settle_findings` with closing them |
+| `findings.settled` | `findings`, `by`: surveyor settled findings held for it; written by `Store::settle_findings` with closing them; `yard settle` also records the ruling as a `role` decision in that transaction |
 | `merge.done` | `pr`, `commit` (the merge commit) |
 | `close.requested` | `reason`, `by`: close with no merge (won't-do, duplicate, split, abandoned). Appended by anyone, or by `yard ticket close`, which also drops any live claim in the same transaction; the next step is after-merge |
+| `after_merge.pr_closed` | `pr`: a close request's PR is closed, by this pass with a comment naming the reason, or found closed without a merge (no comment). A PR merged by hand makes the ticket merged, so this is not written |
 | `after_merge.noted` | `issue`: the resolution note is on the issue |
 | `after_merge.issue_closed` | `issue` |
 | `after_merge.worktree_removed` | `path`: the worktree and its build output are gone |
+| `after_merge.branch_deleted` | `branch`: the remote lane branch is gone (already gone is success) |
 | `after_merge.done` | `unblocked` (ticket ids) |
 | `parked` | `step`, `reason`, `seen`, `logs` |
 | `rounds.acknowledged` | `by` |
 | `spend.stopped` | `tokens`, `median_tokens`: the spend brake stopped the ticket, at launch or before one of its jobs starts; appended by `yardd`, not the conductor. The brake counts tokens only: wall time is not spend |
-| `unparked` | `by`: `yard unpark`; `yardd` launches a ticket whose last record is `parked` or `spend.stopped` only once this follows |
+| `unparked` | `by`: `yard unpark` or `yard answer`; `yardd` launches a ticket whose last record is `parked` or `spend.stopped` only once this follows |
 
-`job`, `review` and finding ids are row ids in the store. `reason` is one of `job_failed`, `merge_conflict`, `ci_failed`, `pr_closed`, `round_limit`, `questions`, `surveyor`, `head_moved`. `review.done` is written in one transaction with the review and its findings, `verify.done` with the findings it closes, the tickets it files for pre-existing findings (`finding.filed`) and the findings it adds, and `after_merge.done` with closing the ticket and releasing its claim. The conductor skips any name it does not know, so another module may append its own events to a ticket.
+`job`, `review` and finding ids are row ids in the store. `reason` is one of `job_failed`, `merge_conflict`, `ci_failed`, `pr_closed`, `round_limit`, `questions`, `surveyor`, `head_moved`, `pass_failed` (appended by `yardd` after three passes in a row end in an error; `seen` carries the last error). `review.done` is written in one transaction with the review and its findings, `verify.done` with the findings it closes, the tickets it files for pre-existing findings (`finding.filed`) and the findings it adds, and `after_merge.done` with closing the ticket and releasing its claim. The conductor skips any name it does not know, so another module may append its own events to a ticket.
 
 A failed check on the pushed commit is rerun once: the conductor calls `GitHub::rerun_failed` and, when GitHub accepted the rerun, appends `wait_ci.rerun`, and the pass ends as a wait. When a failed run has not completed, `rerun_failed` asks for nothing and the pass ends as a wait with nothing appended. A failed check that is not an Actions job, or a rerun GitHub refuses, parks with `ci_failed` and the reason, with no rerun recorded. Each check in a PR read carries the Actions run and attempt it belongs to; a check with none counts as attempt 1. After a rerun, a failure on an attempt below the one `wait_ci.rerun` asked for is the old attempt still showing, and the pass waits; a failure on that attempt or later parks with `ci_failed`. Failed means completed with any conclusion but success, neutral or skipped. `rerun_failed` is idempotent by run attempt, so a pass that died between asking and appending reruns nothing twice. When CI then passes, the pass appends a `flake.seen` per test `wait_ci.rerun` named, a flake ticket with `flake.filed` for each test some record shows seen before, and `wait_ci.done`, in one transaction. A failed local check whose every failed test also fails on the base (`JobOutput::Check`) while CI on the base branch is green files a host ticket with `host.filed` per test and appends `check.done` in one transaction, and does not park. `Store::file_once` files each test name once across every record, for flake and host tickets alike.
 
-After merge runs in sub-steps, each appended after its work: the note, the issue close, the worktree removal, then `after_merge.done`. A ticket that is internal or has no issue skips the first two. A pass that dies resumes at the first sub-step the record does not show. `GitHub::post_resolution` is idempotent by a marker naming the ticket, so a pass that died between posting and appending posts no second note. The worktree removal runs whether or not the record names a worktree: `Git::remove_worktree(repo, ticket)` finds it by repo and ticket, and succeeds when there is none, so a claim that conflicted or died before `claim.done` leaves nothing behind.
+After merge runs in sub-steps, each appended after its work: for a close request, the PR close (`after_merge.pr_closed`), then the note, the issue close, the worktree removal, the remote branch delete, then `after_merge.done`. A close request reads the PR's state from GitHub once; a PR merged by hand makes the ticket merged, and one already closed without a merge gets no comment. A ticket that is internal or has no issue skips the first two. A pass that dies resumes at the first sub-step the record does not show. `GitHub::post_resolution` is idempotent by a marker naming the ticket, so a pass that died between posting and appending posts no second note. The worktree removal runs whether or not the record names a worktree: `Git::remove_worktree(repo, ticket)` finds it by repo and ticket, and succeeds when there is none, so a claim that conflicted or died before `claim.done` leaves nothing behind.
 
 ## Reviews
 
@@ -86,6 +89,7 @@ Every model job's brief is the ticket's title and body, then an `## Amendments` 
 - A round is one fix and its verify. Starting round 4 or later sets `alert`; starting round 6 or later without `rounds.acknowledged` parks with `round_limit`.
 - `parked` is a record, not a state. The next pass derives the same step and tries it again.
 - The PR is read only through `GitHub::read_pr`, which compares the head to the pushed commit. While the PR is open, a different head or an empty check list is `Wait`, never a state. A merged or closed PR is read as that, whatever its head and checks.
+- A PR read carries whether GitHub reports the PR as conflicting with its base; while GitHub is still computing it, it counts as not conflicting. A conflicting open PR at the pushed head is read as it is, with no checks: GitHub runs none on it. At the CI wait, a conflicting read merges main into the worktree (never a rebase): a clean merge appends `wait_ci.merged_main`, and check, push and wait-CI run on the new head as after a fix; a conflict parks with `merge_conflict` and the paths, leaving the worktree as it was. After two `wait_ci.merged_main`, a conflicting read parks with `merge_conflict`.
 - Merge needs a read it can trust: at Merge, a `Wait` read or no read is `Wait`. Review runs on a `Wait` read once CI passed on the head.
 - A head the record never pushed is `head_moved` when git says it is not in the history of the pushed commit. The conductor asks `Git::is_ancestor` (which fetches the branch first) only for a head that is not a pushed commit and that GitHub shows while the PR is open. A head that is an ancestor, such as an earlier push or the base, is a `Wait`. The park names both commits. Yard never force-pushes or adopts the outside commit; a role decides. If GitHub later shows the pushed commit again, the next pass derives the position afresh and carries on.
 

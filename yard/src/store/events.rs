@@ -57,6 +57,20 @@ impl Store {
         self.while_held(held, || self.append_event(held.ticket, name, payload))
     }
 
+    /// [`Store::append_held`] for several events, in one transaction.
+    pub fn append_held_all(
+        &self,
+        held: Held<'_>,
+        events: &[(String, Value)],
+    ) -> Result<(), StoreError> {
+        self.while_held(held, || {
+            for (name, payload) in events {
+                self.append_event(held.ticket, name, payload)?;
+            }
+            Ok(())
+        })
+    }
+
     /// A ticket's events, oldest first.
     pub fn events(&self, ticket: TicketId) -> Result<Vec<EventRow>, StoreError> {
         self.ticket(ticket)?;

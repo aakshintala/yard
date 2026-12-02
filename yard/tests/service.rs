@@ -2,7 +2,7 @@
 //! with a clock the test moves.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,10 +32,19 @@ struct FakeLanes {
     jobs: Mutex<FakeJobRunner>,
     git: Mutex<FakeGit>,
     green: AtomicBool,
+    /// How many passes from now end in an error before reaching the conductor.
+    errors: AtomicU32,
 }
 
 impl Lanes for FakeLanes {
     fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
+        if self.errors.load(Ordering::SeqCst) > 0 {
+            self.errors.fetch_sub(1, Ordering::SeqCst);
+            return Err(ConductorError::Port(yard::ports::PortError::Failed {
+                port: "git",
+                message: "cannot lock ref".to_string(),
+            }));
+        }
         let store = Store::open(&self.config.database, self.clock.clone())?;
         let github = self.github.lock().unwrap();
         let jobs = self.jobs.lock().unwrap();
@@ -86,6 +95,7 @@ impl World {
             jobs: Mutex::new(FakeJobRunner::new()),
             git: Mutex::new(FakeGit::new()),
             green: AtomicBool::new(true),
+            errors: AtomicU32::new(0),
         });
         let shared = Arc::new(Shared::new(1));
         let dispatcher =
@@ -152,6 +162,16 @@ impl World {
         events.last().unwrap().name.clone()
     }
 
+    /// Show the PR at the newest pushed commit, its checks passed.
+    fn pr_green_at_pushed_head(&self) {
+        let pushed = self.lanes.git.lock().unwrap().pushed();
+        if let Some(head) = pushed.last() {
+            let green = FakeGitHub::snapshot(head, CheckState::Passed);
+            let github = self.lanes.github.lock().unwrap();
+            github.set_pr(yard::types::PrNumber(1), green).unwrap();
+        }
+    }
+
     fn pending_ci(&self) {
         let github = self.lanes.github.lock().unwrap();
         github.open_with(CheckState::Pending);
@@ -216,6 +236,161 @@ fn a_parked_ticket_is_not_relaunched_until_it_is_unparked() {
     let unparked = world.ask(&["unpark", "t-1", "--by", "flywheel"]);
     assert_eq!(unparked.value["name"], "unparked");
     assert_eq!(world.tick(), [a]);
+    assert_eq!(world.last_event(a), "after_merge.done");
+}
+
+/// A pass that errors runs again after the wait; the third error in a row
+/// parks the ticket with `pass_failed`. A pass that does not error resets
+/// the count.
+#[test]
+fn three_errors_in_a_row_park_the_ticket_and_any_other_pass_resets_the_count() {
+    let mut world = World::new("errors");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    world.lanes.errors.store(2, Ordering::SeqCst);
+    assert_eq!(world.tick(), [a]);
+    // An error is retried after the wait, not at once.
+    assert_eq!(world.tick(), []);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [a]);
+    // The third pass waits on CI: the count starts again.
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.last_event(a), "open_pr.done");
+
+    world.lanes.errors.store(3, Ordering::SeqCst);
+    for _ in 0..2 {
+        world.clock.advance(WAIT);
+        assert_eq!(world.tick(), [a]);
+        assert_eq!(world.last_event(a), "open_pr.done");
+    }
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [a]);
+    let events = world.store.events(a).unwrap();
+    let parked = events.last().unwrap();
+    assert_eq!(parked.name, "parked");
+    assert_eq!(parked.payload["reason"], "pass_failed");
+    assert_eq!(parked.payload["step"], "wait_ci");
+    let seen = parked.payload["seen"].as_str().unwrap();
+    assert!(seen.contains("cannot lock ref"), "{seen}");
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), []);
+
+    world.ask(&["unpark", "t-1", "--by", "flywheel"]);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [a]);
+}
+
+/// The question pass parks the ticket; `yard answer` records the answer as
+/// a decision the next briefs carry and lets the ticket run on.
+#[test]
+fn an_answer_unparks_a_ticket_parked_on_questions() {
+    let mut world = World::new("answer");
+    let a = world.ticket("a", TicketKind::Task);
+    {
+        let jobs = world.lanes.jobs.lock().unwrap();
+        let questions = JobOutput::Questions {
+            questions: vec!["Fade or cut?".to_string()],
+        };
+        jobs.script(JobKind::Questions, JobState::Succeeded, questions);
+    }
+    assert_eq!(world.tick(), [a]);
+    let events = world.store.events(a).unwrap();
+    assert_eq!(events.last().unwrap().payload["reason"], "questions");
+
+    let answered = world.ask(&["answer", "t-1", "--by", "surveyor", "--text", "A fade."]);
+    assert_eq!(answered.text, "D-1-1 recorded; t-1 may run again");
+    let decisions = world.store.decisions(a).unwrap();
+    assert!(decisions[0].settled());
+    let names: Vec<String> = world
+        .store
+        .events(a)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(names[names.len() - 2..], ["questions.answered", "unparked"]);
+
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.last_event(a), "after_merge.done");
+    let jobs = world.lanes.jobs.lock().unwrap();
+    let build = jobs
+        .started()
+        .into_iter()
+        .find(|spec| spec.kind == JobKind::Build);
+    assert!(build.unwrap().brief.contains("- D-1-1: A fade."));
+}
+
+#[test]
+fn an_answer_needs_questions_to_answer() {
+    let world = World::new("no-questions");
+    world.ticket("a", TicketKind::Task);
+    let cli = Cli::try_parse_from([
+        "yard", "--config", "c", "answer", "t-1", "--by", "s", "--text", "x",
+    ])
+    .unwrap();
+    let request = Request {
+        command: cli.command,
+        stdin: String::new(),
+    };
+    match world.server().answer(&request) {
+        Response::Error(error) => assert!(error.contains("no unanswered questions"), "{error}"),
+        Response::Ok(output) => panic!("{output:?}"),
+    }
+}
+
+/// A finding held for surveyor parks the ticket; `yard settle` closes it
+/// with a ruling the briefs carry, and the ticket merges.
+#[test]
+fn settle_closes_findings_held_for_surveyor_with_a_ruling() {
+    let mut world = World::new("settle");
+    let a = world.ticket("a", TicketKind::Task);
+    {
+        let jobs = world.lanes.jobs.lock().unwrap();
+        let review = JobOutput::Review {
+            findings: vec!["UNDECIDED: does a full widget refuse a fifth item?".to_string()],
+        };
+        jobs.script(JobKind::Review, JobState::Succeeded, review);
+        let verify = JobOutput::Verify {
+            open: vec![yard::types::FindingId(1)],
+            new: Vec::new(),
+            surveyor: vec![yard::types::FindingId(1)],
+            preexisting: Vec::new(),
+        };
+        jobs.script(JobKind::Verify, JobState::Succeeded, verify);
+    }
+    for _ in 0..10 {
+        let events = world.store.events(a).unwrap();
+        if events.last().is_some_and(|last| last.name == "parked") {
+            break;
+        }
+        world.tick();
+        world.clock.advance(WAIT);
+        world.pr_green_at_pushed_head();
+    }
+    let events = world.store.events(a).unwrap();
+    assert_eq!(events.last().unwrap().payload["reason"], "surveyor");
+
+    let settled = world.ask(&[
+        "settle",
+        "t-1",
+        "--by",
+        "surveyor",
+        "1",
+        "--text",
+        "It refuses.",
+    ]);
+    assert!(
+        settled.text.starts_with("D-1-1 recorded"),
+        "{}",
+        settled.text
+    );
+    assert_eq!(world.last_event(a), "findings.settled");
+    assert!(world.store.decisions(a).unwrap()[0].settled());
+    // The last record is no longer the park: the ticket runs on.
+    world.clock.advance(WAIT);
+    world.tick();
     assert_eq!(world.last_event(a), "after_merge.done");
 }
 

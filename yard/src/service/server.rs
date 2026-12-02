@@ -5,7 +5,6 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -107,8 +106,13 @@ impl Server {
                 admit(&store, &self.config, &self.shared, *ticket, &mut None)?
                     .map_err(|reason| CliError::Service(format!("{ticket} not run: {reason}")))?;
                 drop(store);
-                let wait = Duration::from_secs(self.config.service.wait_secs);
-                let report = pass(&*self.lanes, &self.shared, &*self.clock, wait, *ticket)?;
+                let report = pass(
+                    &*self.lanes,
+                    &self.shared,
+                    &self.clock,
+                    &self.config,
+                    *ticket,
+                )?;
                 outcome(&report)
             }
             Command::Pause => {
@@ -177,7 +181,12 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             | TicketCommand::Block { .. }
             | TicketCommand::Unblock { .. } => None,
         },
+        Command::Answer { text_file, .. } => text_file
+            .as_ref()
+            .filter(|path| path.as_os_str() != "-")
+            .map(|_| "text_file"),
         Command::Claim { .. }
+        | Command::Settle { .. }
         | Command::Run { .. }
         | Command::Events { .. }
         | Command::Ack { .. }

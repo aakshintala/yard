@@ -48,6 +48,10 @@ pub enum Event {
         #[serde(default)]
         runs: Vec<RunAttempt>,
     },
+    /// The PR conflicted with main at the CI wait, and merging main into the
+    /// branch made `commit`, the new head.
+    #[serde(rename = "wait_ci.merged_main")]
+    MainMerged { commit: CommitSha },
     /// `test` failed in CI on `commit` and passed when rerun.
     #[serde(rename = "flake.seen")]
     FlakeSeen { test: String, commit: CommitSha },
@@ -109,7 +113,12 @@ pub enum Event {
     /// resolution.
     #[serde(rename = "close.requested")]
     CloseRequested { reason: String, by: String },
-    /// After merge, first sub-step: the resolution note is on the issue.
+    /// After a close request, first sub-step: the PR is closed. Written when
+    /// it was closed here, or found closed or merged already: the comment is
+    /// posted only when this closes it.
+    #[serde(rename = "after_merge.pr_closed")]
+    PrClosed { pr: PrNumber },
+    /// After merge, the resolution note is on the issue.
     #[serde(rename = "after_merge.noted")]
     ResolutionNoted { issue: IssueNumber },
     /// After merge, second sub-step: the issue is closed.
@@ -118,6 +127,9 @@ pub enum Event {
     /// After merge, third sub-step: the worktree and its build output are gone.
     #[serde(rename = "after_merge.worktree_removed")]
     WorktreeRemoved { path: std::path::PathBuf },
+    /// After merge, the remote lane branch is gone.
+    #[serde(rename = "after_merge.branch_deleted")]
+    BranchDeleted { branch: String },
     #[serde(rename = "after_merge.done")]
     AfterMerge { unblocked: Vec<TicketId> },
     /// The conductor stopped. This is a record, not a state: the next pass

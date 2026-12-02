@@ -26,6 +26,11 @@ pub enum Step {
     /// Ask CI to rerun the failed jobs on the pushed commit: once per commit,
     /// off the common path.
     RerunCi,
+    /// Merge main into the branch when GitHub reports the PR conflicts with
+    /// it: off the common path, at most [`MAIN_MERGES`] times per ticket.
+    ///
+    /// [`MAIN_MERGES`]: super::position::MAIN_MERGES
+    MergeMain,
     Review,
     Fix,
     /// The scoped verify of a fix.
@@ -87,6 +92,8 @@ pub enum ParkReason {
     /// of the pushed commit: someone else pushed. Yard never force-pushes or
     /// adopts that commit; a role decides.
     HeadMoved,
+    /// Passes in a row ended in an error; `yardd` parked the ticket.
+    PassFailed,
 }
 
 /// The short report the conductor writes when it stops a ticket: the step,

@@ -22,6 +22,10 @@ impl GitHub for HoldMerges<'_> {
         self.github.open_pr(request)
     }
 
+    fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {
+        self.github.find_pr(repo, branch)
+    }
+
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
         self.github.fetch_pr(repo, pr)
     }
@@ -63,6 +67,16 @@ impl GitHub for HoldMerges<'_> {
         how: IssueClose,
     ) -> Result<(), PortError> {
         self.github.close_issue(repo, issue, how)
+    }
+
+    fn close_pr(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<(), PortError> {
+        self.github.close_pr(repo, pr, marker, body)
     }
 
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {

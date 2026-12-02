@@ -11,7 +11,7 @@ use clap::{Args, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::conductor::{self, Conductor, ConductorError, Event, Outcome, Report, Wait};
+use crate::conductor::{self, Conductor, ConductorError, Event, Outcome, ParkReason, Report, Wait};
 use crate::config::{Config, ConfigError};
 use crate::ports::clock::SystemClock;
 use crate::ports::git::Git;
@@ -22,7 +22,7 @@ use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
 use crate::ports::job_runner::{JobKind, JobRunner};
 use crate::service::server::{self, Request};
 use crate::store::{EventRow, NewTicket, Store, StoreError, Ticket, TicketKind};
-use crate::types::{BadTicketId, IssueNumber, TicketId};
+use crate::types::{BadTicketId, FindingId, IssueNumber, TicketId};
 
 /// Exit codes of `yard run`, one per outcome.
 pub const EXIT_DONE: u8 = 0;
@@ -102,6 +102,40 @@ pub enum Command {
         /// The role unparking it.
         #[arg(long)]
         by: String,
+    },
+    /// Answer the questions a ticket parked on: record the answer as a
+    /// decision its briefs carry, and let it run again.
+    Answer {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The role answering.
+        #[arg(long)]
+        by: String,
+        /// The answer.
+        #[arg(
+            long,
+            required_unless_present = "text_file",
+            conflicts_with = "text_file"
+        )]
+        text: Option<String>,
+        /// A file holding the answer, or `-` for stdin.
+        #[arg(long)]
+        text_file: Option<PathBuf>,
+    },
+    /// Settle findings held for surveyor: close them and record the ruling
+    /// as a decision the briefs carry.
+    Settle {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The role ruling.
+        #[arg(long)]
+        by: String,
+        /// The findings settled, by id.
+        #[arg(required = true)]
+        findings: Vec<i64>,
+        /// The ruling.
+        #[arg(long)]
+        text: String,
     },
     /// Stop yardd launching passes. Passes running go on.
     Pause,
@@ -260,15 +294,21 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     server::ask(&config.service.socket, &request(&cli.command)?)
 }
 
-/// The command as yardd gets it. A body file is read here, by the caller,
-/// and sent as stdin, so yardd needs no access to the caller's files.
+/// The command as yardd gets it. A body or answer file is read here, by
+/// the caller, and sent as stdin, so yardd needs no access to the caller's
+/// files.
 fn request(command: &Command) -> Result<Request, CliError> {
     let mut command = command.clone();
     let mut stdin = String::new();
-    if let Command::Ticket {
-        command: TicketCommand::New(new),
-    } = &mut command
-        && let Some(path) = new.body_file.replace(PathBuf::from("-"))
+    let file = match &mut command {
+        Command::Ticket {
+            command: TicketCommand::New(new),
+        } => Some(&mut new.body_file),
+        Command::Answer { text_file, .. } => Some(text_file),
+        _ => None,
+    };
+    if let Some(file) = file
+        && let Some(path) = file.replace(PathBuf::from("-"))
     {
         stdin = match path.as_os_str() == "-" {
             true => {
@@ -431,7 +471,85 @@ pub fn execute_store(
             let text = event_line(&row);
             Output::new(row, text)
         }
+        Command::Answer {
+            ticket,
+            by,
+            text,
+            text_file,
+        } => {
+            let answer = match (text, text_file.as_deref()) {
+                (Some(text), _) => text.clone(),
+                (None, Some(path)) => read_text(path, stdin)?,
+                (None, None) => String::new(),
+            };
+            if answer.trim().is_empty() {
+                return Err(CliError::Service("the answer is blank".to_string()));
+            }
+            // Only a ticket whose last record is the question pass's park
+            // takes an answer: the park and `questions.done` go in together,
+            // so an answer cannot land between them and be parked over.
+            let parked_on_questions = |rows: &[EventRow]| match rows.last().map(Event::from_row) {
+                Some(Ok(Event::Parked(report))) if report.reason == ParkReason::Questions => Ok(()),
+                _ => Err(format!(
+                    "{ticket} has no unanswered questions: its last record is not the questions park"
+                )),
+            };
+            let answered = Event::QuestionsAnswered { by: by.clone() }.to_row()?;
+            let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
+            let decision = store.record_answer(
+                *ticket,
+                answer.trim(),
+                parked_on_questions,
+                &[answered, unparked],
+            )?;
+            let text = format!("{} recorded; {ticket} may run again", decision.name());
+            Output::new(decision, text)
+        }
+        Command::Settle {
+            ticket,
+            by,
+            findings,
+            text,
+        } => {
+            if text.trim().is_empty() {
+                return Err(CliError::Service("the ruling is blank".to_string()));
+            }
+            let findings: Vec<FindingId> = findings.iter().copied().map(FindingId).collect();
+            let event = Event::FindingsSettled {
+                findings: findings.clone(),
+                by: by.clone(),
+            };
+            let (name, payload) = event.to_row()?;
+            let held = |rows: &[EventRow]| {
+                let events = rows
+                    .iter()
+                    .map(Event::from_row)
+                    .collect::<Result<Vec<_>, _>>();
+                let events = events.map_err(|error| format!("{ticket}'s record: {error}"))?;
+                Ok(conductor::Facts::fold(&events).surveyor)
+            };
+            let decision = store.settle_findings_with_ruling(
+                *ticket,
+                &findings,
+                held,
+                text.trim(),
+                &name,
+                &payload,
+            )?;
+            let text = format!("{} recorded; findings settled on {ticket}", decision.name());
+            Output::new(decision, text)
+        }
     }
+}
+
+/// A file's text, or stdin's when the path is `-`.
+fn read_text(path: &Path, stdin: &mut dyn Read) -> Result<String, CliError> {
+    if path.as_os_str() == "-" {
+        let mut text = String::new();
+        stdin.read_to_string(&mut text).map_err(CliError::Body)?;
+        return Ok(text);
+    }
+    std::fs::read_to_string(path).map_err(CliError::Body)
 }
 
 fn ticket_command(
@@ -717,6 +835,135 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// `yard settle` takes only findings held for surveyor: an open finding
+    /// a fix is still due on fails the whole command, changing nothing.
+    #[test]
+    fn settle_refuses_a_finding_not_held_for_surveyor() {
+        use crate::store::{Held, ReviewKind, Verdict};
+        use crate::types::CommitSha;
+
+        let world = World::new("settle-held");
+        world.new_ticket("a", &[]);
+        let (store, id) = (&world.store, TicketId(1));
+        let held = Held {
+            ticket: id,
+            holder: "lane-a",
+            lease: Duration::from_secs(60),
+        };
+        store.claim(id, "lane-a", held.lease).unwrap();
+        let run = store.start_run(id, "lane-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Review).unwrap().id;
+        let commit = CommitSha("c1".to_string());
+        let bodies = [
+            "UNDECIDED: refuse a fifth item?".to_string(),
+            "off by one".to_string(),
+        ];
+        let (_, findings) = store
+            .record_review(
+                held,
+                ReviewKind::Code,
+                &commit,
+                job,
+                &bodies,
+                |review, ids| {
+                    let (commit, findings) = (commit.clone(), ids.to_vec());
+                    let kind = ReviewKind::Code;
+                    Event::Reviewed {
+                        job,
+                        review,
+                        commit,
+                        findings,
+                        kind,
+                    }
+                    .to_row()
+                },
+            )
+            .unwrap();
+        let verdict = Verdict {
+            commit: &commit,
+            job,
+            sent: &findings,
+            open: &findings,
+            surveyor: &findings[..1],
+            new: &[],
+            preexisting: &[],
+        };
+        store
+            .record_verify(held, verdict, |open, surveyor| {
+                let (open, surveyor) = (open.to_vec(), surveyor.to_vec());
+                let commit = commit.clone();
+                Event::Verified {
+                    job,
+                    commit,
+                    open,
+                    surveyor,
+                }
+                .to_row()
+            })
+            .unwrap();
+        let before = store.events(id).unwrap().len();
+        let settle = |ids: &[&str]| {
+            let args = [
+                &["settle", "t-1", "--by", "surveyor"][..],
+                ids,
+                &["--text", "It refuses."],
+            ];
+            world.yard(&args.concat())
+        };
+
+        let error = settle(&["1", "2"]).unwrap_err();
+        assert!(
+            error.to_string().contains("not held for surveyor"),
+            "{error}"
+        );
+        assert_eq!(store.events(id).unwrap().len(), before);
+        assert_eq!(store.open_findings(id).unwrap().len(), 2);
+        assert!(store.decisions(id).unwrap().is_empty());
+
+        settle(&["1"]).unwrap();
+        assert_eq!(store.open_findings(id).unwrap()[0].id, findings[1]);
+    }
+
+    /// `yard answer` takes an answer only while the ticket's last record is
+    /// the questions park, so an answer never lands before the park and is
+    /// parked over.
+    #[test]
+    fn answer_needs_the_questions_park_last() {
+        use crate::conductor::{ParkReport, Step};
+        use crate::types::JobId;
+
+        let world = World::new("answer-park");
+        world.new_ticket("a", &[]);
+        let (store, id) = (&world.store, TicketId(1));
+        let (name, payload) = Event::QuestionsAsked {
+            job: JobId(1),
+            questions: vec!["Fade or cut?".to_string()],
+        }
+        .to_row()
+        .unwrap();
+        store.append_event(id, &name, &payload).unwrap();
+        let answer = || world.yard(&["answer", "t-1", "--by", "surveyor", "--text", "A fade."]);
+
+        let error = answer().unwrap_err();
+        assert!(
+            error.to_string().contains("no unanswered questions"),
+            "{error}"
+        );
+        assert_eq!(store.events(id).unwrap().len(), 1);
+        assert!(store.decisions(id).unwrap().is_empty());
+
+        let park = Event::Parked(ParkReport {
+            step: Step::Questions,
+            reason: ParkReason::Questions,
+            seen: "questions no doc answers, for surveyor: Fade or cut?".to_string(),
+            logs: Vec::new(),
+        });
+        let (name, payload) = park.to_row().unwrap();
+        store.append_event(id, &name, &payload).unwrap();
+        answer().unwrap();
+        assert_eq!(world.value(&["events", "t-1"])[3]["name"], "unparked");
     }
 
     /// `yard run` starts every model job kind from the config file, and each

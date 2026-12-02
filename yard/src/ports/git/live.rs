@@ -111,8 +111,48 @@ impl LiveGit {
         })
     }
 
+    /// Take the clone's lock, waiting for it. Every command that writes the
+    /// clone's shared refs or worktree list holds it: fetch, push, worktree
+    /// add, remove and prune. Git refuses a second writer to a ref with
+    /// `cannot lock ref` rather than waiting, so two lanes in one clone
+    /// queue here instead.
+    fn lock_clone(&self, relative: &Path) -> Result<CloneLock, PortError> {
+        let path = self.clones.join(LOCKS).join(relative);
+        let error = |error: std::io::Error| failed(format!("{}: {error}", path.display()));
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(error)?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(error)?;
+        file.lock().map_err(error)?;
+        Ok(CloneLock(file))
+    }
+
+    /// The lock of the clone `worktree` belongs to: its repo is the
+    /// worktree's path below the root, less the ticket.
+    fn lock_clone_of(&self, worktree: &Worktree) -> Result<CloneLock, PortError> {
+        let relative = worktree
+            .path
+            .strip_prefix(&self.worktrees)
+            .ok()
+            .and_then(Path::parent)
+            .ok_or_else(|| {
+                failed(format!(
+                    "{} is not a worktree under {}",
+                    worktree.path.display(),
+                    self.worktrees.display()
+                ))
+            })?;
+        self.lock_clone(relative)
+    }
+
     /// Push exactly `commit` to the branch, so a moving `HEAD` cannot change what is sent.
     fn push_commit(&self, worktree: &Worktree, commit: &CommitSha) -> Result<(), PortError> {
+        let _clone = self.lock_clone_of(worktree)?;
         let refspec = format!("{}:refs/heads/{}", commit.0, worktree.branch);
         self.git(&worktree.path, &["push", "--quiet", REMOTE, &refspec])?;
         Ok(())
@@ -128,6 +168,23 @@ impl LiveGit {
         Ok(self
             .run(dir, &["rev-parse", "--verify", "--quiet", &commit])?
             .success)
+    }
+}
+
+/// Where the clone locks are kept, below the clones root: `owner/name`
+/// under it. A repo owner cannot start with a dot, so it names no clone.
+const LOCKS: &str = ".yard-locks";
+
+/// A held clone lock, released when dropped.
+///
+/// It is unlocked explicitly, not left to closing the file: a process
+/// spawned on another thread holds a copy of every open file until its exec
+/// closes them, and a lock stays held until the last copy closes.
+struct CloneLock(File);
+
+impl Drop for CloneLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
     }
 }
 
@@ -251,6 +308,7 @@ impl Git for LiveGit {
             return Ok(Worktree { path, branch });
         }
 
+        let _clone = self.lock_clone(&relative)?;
         // A worktree removed by hand or by a crash leaves an entry that blocks `add`.
         self.git(&clone, &["worktree", "prune"])?;
         self.git(&clone, &["fetch", "--quiet", REMOTE])?;
@@ -309,7 +367,10 @@ impl Git for LiveGit {
 
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError> {
         let path = &worktree.path;
-        self.git(path, &["fetch", "--quiet", REMOTE, &self.main])?;
+        {
+            let _clone = self.lock_clone_of(worktree)?;
+            self.git(path, &["fetch", "--quiet", REMOTE, &self.main])?;
+        }
         let before = self.head(path)?;
         let main = format!("refs/remotes/{REMOTE}/{}", self.main);
         let args = ["merge", "--no-edit", main.as_str()];
@@ -360,6 +421,7 @@ impl Git for LiveGit {
         let clone = self.clones.join(&relative);
         let worktree = self.located(&relative, ticket);
         let path = &worktree.path;
+        let _clone = self.lock_clone(&relative)?;
         if path.exists() {
             // Twice `--force`: also a locked worktree, and untracked and
             // ignored files such as build output.
@@ -385,11 +447,35 @@ impl Git for LiveGit {
         self.git(&clone, &["worktree", "prune"])?;
         Ok(worktree)
     }
+
+    fn delete_branch(&self, repo: &str, ticket: TicketId) -> Result<String, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let branch = self.located(&relative, ticket).branch;
+        // `--delete` fails on a ref the remote does not have, so look first.
+        let reference = format!("refs/heads/{branch}");
+        let listed = self.git(&clone, &["ls-remote", "--heads", REMOTE, &reference])?;
+        if !listed.is_empty()
+            && let Err(error) = self.git(&clone, &["push", "--quiet", REMOTE, "--delete", &branch])
+        {
+            // Another actor may delete the branch after the look above. The
+            // push is then refused for a ref the remote no longer has: gone is
+            // what was asked, so only a ref still there is a failure.
+            if !self
+                .git(&clone, &["ls-remote", "--heads", REMOTE, &reference])?
+                .is_empty()
+            {
+                return Err(error);
+            }
+        }
+        Ok(branch)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
@@ -789,6 +875,50 @@ mod tests {
     }
 
     #[test]
+    fn deleting_the_remote_branch_removes_it_and_one_already_gone_is_success() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "work", "done\n");
+        sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        sandbox.git.push(&worktree).unwrap();
+        let remote = sandbox.root.join("remote.git");
+        assert_eq!(
+            sandbox.run(&remote, &["branch", "--list", "yard/t-7"]),
+            "yard/t-7"
+        );
+
+        assert_eq!(sandbox.git.delete_branch(REPO, TICKET).unwrap(), "yard/t-7");
+        assert_eq!(sandbox.run(&remote, &["branch", "--list", "yard/t-7"]), "");
+        // Deleted already: the second call succeeds, as does one never pushed.
+        sandbox.git.delete_branch(REPO, TICKET).unwrap();
+        assert_eq!(
+            sandbox.git.delete_branch(REPO, TicketId(8)).unwrap(),
+            "yard/t-8"
+        );
+    }
+
+    #[test]
+    fn a_branch_another_actor_deletes_between_the_look_and_the_push_is_still_deleted() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "work", "done\n");
+        sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        sandbox.git.push(&worktree).unwrap();
+        // The remote deletes the branch as the push arrives, then refuses it.
+        let remote = sandbox.root.join("remote.git");
+        let hook = remote.join("hooks").join("pre-receive");
+        fs::write(
+            &hook,
+            "#!/bin/sh\ngit update-ref -d refs/heads/yard/t-7\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(sandbox.git.delete_branch(REPO, TICKET).unwrap(), "yard/t-7");
+        assert_eq!(sandbox.run(&remote, &["branch", "--list", "yard/t-7"]), "");
+    }
+
+    #[test]
     fn a_worktree_git_cannot_remove_while_registered_is_an_error_and_survives() {
         let sandbox = Sandbox::new();
         let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
@@ -819,5 +949,53 @@ mod tests {
         sandbox.git.timeout = Duration::ZERO;
         let error = message(sandbox.git.worktree(REPO, TICKET).unwrap_err());
         assert!(error.contains("timed out"), "{error}");
+    }
+
+    /// Two lanes in one clone, each with its own adapter as two passes
+    /// have: while main moves, each fetches, adds and removes its worktree
+    /// and pushes its branch, at the same moments. Git refuses a second
+    /// writer to a shared ref, so without the clone lock these fail with
+    /// `cannot lock ref`.
+    #[test]
+    fn two_lanes_write_one_clone_at_once() {
+        let sandbox = Sandbox::new();
+        let mover = sandbox.checkout("mover");
+        let lanes = [TicketId(1), TicketId(2)];
+        let barrier = std::sync::Barrier::new(lanes.len());
+        for round in 0..8 {
+            sandbox.write(&mover, "README", &format!("round {round}\n"));
+            sandbox.run(&mover, &["commit", "--quiet", "-am", "main moves"]);
+            sandbox.run(&mover, &["push", "--quiet", "origin", "main"]);
+            std::thread::scope(|scope| {
+                let mut lanes_failed = Vec::new();
+                for ticket in lanes {
+                    let barrier = &barrier;
+                    let git = LiveGit::new(&sandbox.git.clones, &sandbox.git.worktrees);
+                    // Each step waits for the other lane even after a
+                    // failure, so a failure ends the test instead of hanging it.
+                    lanes_failed.push(scope.spawn(move || {
+                        let mut failed = Vec::new();
+                        barrier.wait();
+                        let worktree = git.worktree(REPO, ticket);
+                        barrier.wait();
+                        if let Ok(worktree) = &worktree {
+                            failed.extend(git.merge_main(worktree).err());
+                        }
+                        barrier.wait();
+                        if let Ok(worktree) = &worktree {
+                            failed.extend(git.push(worktree).err());
+                        }
+                        barrier.wait();
+                        failed.extend(worktree.err());
+                        failed.extend(git.remove_worktree(REPO, ticket).err());
+                        failed
+                    }));
+                }
+                for lane in lanes_failed {
+                    let failed = lane.join().unwrap();
+                    assert!(failed.is_empty(), "round {round}: {failed:?}");
+                }
+            });
+        }
     }
 }

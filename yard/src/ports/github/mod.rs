@@ -59,6 +59,9 @@ pub struct PrSnapshot {
     pub head: CommitSha,
     pub state: PrState,
     pub checks: Vec<Check>,
+    /// GitHub reports the PR as conflicting with its base. False while
+    /// GitHub is still working that out.
+    pub conflicting: bool,
 }
 
 /// Why a PR read cannot be trusted yet.
@@ -91,7 +94,9 @@ impl PrRead {
     /// from the pushed commit, or an empty check list, means "wait". GitHub
     /// can return the old head just after a push. A PR that is merged or
     /// closed is `Ready` whatever its head and checks: that state is final,
-    /// and a wait would hide it for good.
+    /// and a wait would hide it for good. So is a PR at the pushed head that
+    /// conflicts with its base: GitHub runs no checks on it, so a wait for
+    /// them would never end.
     pub fn judge(snapshot: PrSnapshot, pushed: &CommitSha) -> PrRead {
         if snapshot.state != PrState::Open {
             PrRead::Ready(snapshot)
@@ -100,7 +105,7 @@ impl PrRead {
                 seen: snapshot.head,
                 pushed: pushed.clone(),
             })
-        } else if snapshot.checks.is_empty() {
+        } else if snapshot.checks.is_empty() && !snapshot.conflicting {
             PrRead::Wait(PrWait::NoChecks)
         } else {
             PrRead::Ready(snapshot)
@@ -147,6 +152,11 @@ pub trait GitHub {
     /// nothing, so a caller that lost the number can ask again.
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError>;
 
+    /// The PR whose head is `branch`: the open one when there is one, else the
+    /// latest one, closed or merged. `None` when the branch never had a PR.
+    /// Finds a PR the record has no number for, so a close can still reach it.
+    fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError>;
+
     /// The PR as GitHub returns it, unjudged. Callers use [`GitHub::read_pr`].
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError>;
 
@@ -182,6 +192,13 @@ pub trait GitHub {
 
     /// Close the issue. Closing a closed issue succeeds.
     fn close_issue(&self, repo: &str, issue: IssueNumber, how: IssueClose)
+    -> Result<(), PortError>;
+
+    /// Comment `body` on the PR, after `marker` on the first line, unless the
+    /// agents App has already commented with it, then close the PR. Idempotent
+    /// as [`GitHub::post_resolution`] is: a caller that crashed after either
+    /// step can ask again. Closing a closed PR succeeds.
+    fn close_pr(&self, repo: &str, pr: PrNumber, marker: &str, body: &str)
     -> Result<(), PortError>;
 
     /// Rerun the failed jobs of every failed CI run on `commit`, once: a run
@@ -232,6 +249,10 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.open_pr(request))
     }
 
+    fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {
+        self.scoped(|github| github.find_pr(repo, branch))
+    }
+
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
         self.scoped(|github| github.fetch_pr(repo, pr))
     }
@@ -266,6 +287,16 @@ impl GitHub for ForTicket<'_> {
         how: IssueClose,
     ) -> Result<(), PortError> {
         self.scoped(|github| github.close_issue(repo, issue, how))
+    }
+
+    fn close_pr(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<(), PortError> {
+        self.scoped(|github| github.close_pr(repo, pr, marker, body))
     }
 
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
@@ -306,6 +337,7 @@ mod tests {
             head: CommitSha(head.to_string()),
             state: PrState::Open,
             checks,
+            conflicting: false,
         }
     }
 
@@ -346,6 +378,24 @@ mod tests {
         let pushed = CommitSha("c1".to_string());
         let read = PrRead::judge(snapshot("c1", Vec::new()), &pushed);
         assert_eq!(read, PrRead::Wait(PrWait::NoChecks));
+    }
+
+    #[test]
+    fn a_conflicting_pr_at_the_pushed_head_is_ready_with_no_checks() {
+        let pushed = CommitSha("c1".to_string());
+        let seen = PrSnapshot {
+            conflicting: true,
+            ..snapshot("c1", Vec::new())
+        };
+        assert_eq!(PrRead::judge(seen.clone(), &pushed), PrRead::Ready(seen));
+        let stale = PrSnapshot {
+            conflicting: true,
+            ..snapshot("c0", Vec::new())
+        };
+        assert!(matches!(
+            PrRead::judge(stale, &pushed),
+            PrRead::Wait(PrWait::StaleHead { .. })
+        ));
     }
 
     #[test]

@@ -509,6 +509,7 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
                 check("lint", CheckState::Failed),
                 check("deploy", CheckState::Pending),
             ],
+            conflicting: false,
         }
     );
     let merged = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
@@ -516,6 +517,24 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
     assert_eq!(merged.checks, [check("build", CheckState::Failed)]);
     let closed = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
     assert_eq!(closed.state, PrState::Closed);
+}
+
+#[test]
+fn fetch_pr_reads_a_conflict_and_takes_an_unknown_mergeable_as_no_conflict() {
+    let mergeable = |value: &str| {
+        pull(7, "open", "null", "c1").replacen('{', &format!(r#"{{"mergeable": {value}, "#), 1)
+    };
+    let mut script = vec![installation(), token(1)];
+    for value in ["false", "null", "true"] {
+        script.extend(read(mergeable(value), check_runs(&[]), statuses(&[])));
+    }
+    let stub = Stub::start(script);
+    let h = harness(&stub, "mergeable");
+
+    let seen: Vec<bool> = (0..3)
+        .map(|_| h.github.fetch_pr(REPO, PrNumber(7)).unwrap().conflicting)
+        .collect();
+    assert_eq!(seen, [true, false, false]);
 }
 
 #[test]
@@ -644,6 +663,45 @@ fn a_forged_or_quoted_marker_does_not_suppress_the_note() {
         .post_resolution(REPO, IssueNumber(9), MARKER, "Resolved by #7.")
         .unwrap();
     assert_eq!(stub.lines().len(), 4, "{:?}", stub.lines());
+}
+
+#[test]
+fn close_pr_comments_with_its_marker_then_closes_the_pr() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            "GET /repos/example/widgets/issues/7/comments?per_page=100&page=1",
+            200,
+            "[]",
+        ),
+        reply(
+            "POST /repos/example/widgets/issues/7/comments",
+            201,
+            r#"{"id": 3}"#,
+        ),
+        reply(
+            "PATCH /repos/example/widgets/pulls/7",
+            200,
+            r#"{"number": 7, "state": "closed"}"#,
+        ),
+    ]);
+    let h = harness(&stub, "close-pr");
+    h.github
+        .close_pr(
+            REPO,
+            PrNumber(7),
+            "<!-- yard:pr-closed t-1 -->",
+            "Closed without a merge: split.",
+        )
+        .unwrap();
+    let comment: Value = serde_json::from_str(&stub.sent()[3].body).unwrap();
+    assert_eq!(
+        comment["body"],
+        "<!-- yard:pr-closed t-1 -->\n\nClosed without a merge: split."
+    );
+    let closed: Value = serde_json::from_str(&stub.sent()[4].body).unwrap();
+    assert_eq!(closed, serde_json::json!({"state": "closed"}));
 }
 
 #[test]

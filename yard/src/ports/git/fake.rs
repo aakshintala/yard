@@ -20,6 +20,7 @@ pub struct FakeGit {
     merge_main: RefCell<MergeMain>,
     removed: RefCell<Vec<Worktree>>,
     fail_remove: Cell<bool>,
+    deleted: RefCell<Vec<String>>,
     unchanged: Cell<bool>,
 }
 
@@ -33,8 +34,14 @@ impl FakeGit {
             merge_main: RefCell::new(MergeMain::UpToDate),
             removed: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
+            deleted: RefCell::new(Vec::new()),
             unchanged: Cell::new(false),
         }
+    }
+
+    /// Every remote branch deleted so far, oldest first.
+    pub fn deleted_branches(&self) -> Vec<String> {
+        self.deleted.borrow().clone()
     }
 
     /// Make the next `changed` say the worktree has nothing to commit, as
@@ -43,9 +50,16 @@ impl FakeGit {
         self.unchanged.set(true);
     }
 
-    /// What `merge_main` returns from now on. The default is `UpToDate`.
+    /// What `merge_main` returns from now on. The default is `UpToDate`. A
+    /// `Merged` commit becomes the branch head.
     pub fn set_merge_main(&self, result: MergeMain) {
         *self.merge_main.borrow_mut() = result;
+    }
+
+    /// Move the branch head with no record of it, as a pass that died after
+    /// a commit and before its event leaves it.
+    pub fn set_head(&self, head: CommitSha) {
+        *self.head.borrow_mut() = Some(head);
     }
 
     /// Every worktree removed so far, oldest first.
@@ -126,7 +140,11 @@ impl Git for FakeGit {
     }
 
     fn merge_main(&self, _worktree: &Worktree) -> Result<MergeMain, PortError> {
-        Ok(self.merge_main.borrow().clone())
+        let result = self.merge_main.borrow().clone();
+        if let MergeMain::Merged(commit) = &result {
+            *self.head.borrow_mut() = Some(commit.clone());
+        }
+        Ok(result)
     }
 
     fn is_ancestor(
@@ -156,6 +174,16 @@ impl Git for FakeGit {
         let worktree = located(ticket);
         self.removed.borrow_mut().push(worktree.clone());
         Ok(worktree)
+    }
+
+    fn delete_branch(&self, _repo: &str, ticket: TicketId) -> Result<String, PortError> {
+        let branch = located(ticket).branch;
+        let mut deleted = self.deleted.borrow_mut();
+        // Deleting a branch already gone adds nothing.
+        if !deleted.contains(&branch) {
+            deleted.push(branch.clone());
+        }
+        Ok(branch)
     }
 }
 
