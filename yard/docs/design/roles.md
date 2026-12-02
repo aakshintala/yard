@@ -38,14 +38,14 @@ Measured from the transcripts of four long role sessions, one week or less each.
 
 | Finding | What it means for this design |
 |---|---|
-| Cost follows the number of turns: every turn re-reads the whole context | Fewer turns and a smaller context per turn both cut cost. A brief of about 19k tokens is an eighth of the measured context (section 6) |
+| Cost follows the number of turns: every turn re-reads the whole context | Fewer turns and a smaller context per turn both cut cost. A brief of at most about 20k tokens is a sixth to an eighth of the measured context (section 6) |
 | 14% to 57% of tool calls need no model | `yardd` takes them over (section "What yardd absorbs from a role") |
 | The scheduling role causes 48% and 38% of the other two roles' wakes, mostly forwards and status relays | Forwards become topics a lane and a role share; status relays stop (section 3, "What an activation posts") |
 | A subject runs for a median of 1 wake or 3 turns | Most activations are short; the brief, not the work, is most of an activation's tokens |
 | About half of all subjects come back after other work, hours later | A returning subject is the main case, and it arrives past the cache lifetime (section 3, "A returning subject") |
 | Rules in a state file were broken after compactions: one guard refusal recurred in 26 of 39 compaction periods; the state was re-read after 12 of 39 | Standing rules go in the charter, which opens every brief (section 1) |
 | Lessons re-learned after compaction were shell quirks, a tool's guard, a model name and command forms; one 300-character polling command was retyped 9 times | Lessons have a kind for command forms and tool quirks (section 2c) |
-| An append-only state log grows about 115 lines a day | No state file; lessons are capped (section 2c) |
+| An append-only state log grows about 115 lines a day | No state file. Lessons are scoped: a brief carries the `always` set and the lessons that match its subject, each under a byte budget (section 2c) |
 | The build coordinator sent 171 unprompted status messages in 23 hours; about 40% only restated state a dashboard shows, about 75% were mostly state | A role does not post status (section 3, "What an activation posts") |
 | The owner asked 5 times in the window, across two roles, for a recap of a question they missed | Questions live on the board and the console's needs-you list, not in a session's scrollback |
 
@@ -76,7 +76,7 @@ Nothing else outlives an activation. A role keeps no state file.
 
 A rule the role must follow every time, such as a guard it must not trip or a kind of decision it may not make, goes in the charter's section `## Standing rules`. The charter is part 2 of every brief, so every activation reads it at its start. Nothing is read once and then paraphrased.
 
-A lesson is a fact, not a rule. When the review sees one refusal or mistake recur across activations, its report proposes a standing rule for the owner to add to the charter; it cannot add it itself.
+A lesson is a fact, not a rule. When the self-improvement run (section 4) sees one refusal or mistake recur across activations, it proposes the charter edit to the owner as a topic with the exact text change. A role never edits its own charter.
 
 Rejected: rules as lessons. A role can retire its own lessons, and a lesson row has no weight over the others.
 
@@ -90,17 +90,23 @@ One table per moved role. A role with no `[roles.<name>]` table, or with `activa
 | `charter` | required | Path of the charter file, relative to `yard.toml` |
 | `charter_max_bytes` | `12000` | Config load fails when the charter is larger |
 | `model`, `effort` | required | Passed to `delegate`; the model picks the harness |
-| `lessons_cap` | `25` | Live lessons at most |
+| `lessons_always_max_bytes` | `8000` | Budget for the rendered `always` lessons, the brief's part 3. Adding an `always` lesson past it is refused |
+| `lessons_matched_max_bytes` | `8000` | Budget for the rendered matched lessons, part 5 |
 | `commitments_cap` | `30` | Open commitments at most |
+| `commitments_max_bytes` | `8000` | Budget for the rendered commitments, part 4 |
+| `subject_max_bytes` | `32000` | Budget for the subject, part 6 |
+| `decisions_max_bytes` | `4000` | Budget for recent decisions, part 7 |
 | `parks` | `[]` | Park reasons that start an activation for this role, such as `["round_limit", "spend.stopped", "no_progress", "pass_failed"]` |
 | `wake_on` | `[]` | Standing triggers (section 2), owner-set, such as `["ticket:*:new"]` |
 | `max_parallel` | `2` | Activations of this role running at once |
 | `activation_max_minutes` | `30` | An activation running longer is stopped, end reason `timeout` |
 | `max_tokens_per_day` | none | Past it, `yardd` starts no activation for the role and posts an alert to `owner` |
 | `resume_within_secs` | `3300` | A reply resumes the earlier session only when it ended less than this ago; `0` never resumes |
-| `review_every_hours` | `24` | The scheduled review (section 4); `0` turns it off |
+| `improve_every_hours` | `24` | The self-improvement run (section 4); `0` turns it off |
 | `brief_max_bytes` | `81920` | Hard cap on a brief (section 6) |
-| `review_brief_max_bytes` | `131072` | Hard cap on a review brief |
+| `improve_brief_max_bytes` | `131072` | Hard cap on a self-improvement run's brief (section 4) |
+
+Config load fails when the part budgets of section 6 sum to more than `brief_max_bytes`, or the input budgets of section 4 sum to more than `improve_brief_max_bytes`. Each error names the budgets and their sum. Rendering also cuts each part to its budget (section 6), so no stored content can push a brief past its cap.
 
 The charter file sits with `yard.toml`, owned by `yard`, mode 0644. The role user can read it and cannot write it.
 
@@ -176,6 +182,31 @@ A lesson is one short operational fact the role learned. Most lessons re-learned
 | `quirk` | How a tool, shell, guard or model name behaves | "`zsh` expands `?` in an unquoted URL; quote every URL" |
 | `fact` | Anything else | "a `pass_failed` park after a `yardd` restart clears with `yard unpark`; do not file a ticket" |
 
+There is no count cap. A lesson costs bytes in a brief, and only the lessons whose scope matches an activation reach its brief.
+
+#### Scope
+
+Each lesson has a scope: `always`, or one or more of the forms below. A lesson with several scopes matches when any one matches.
+
+| Scope | Matches an activation when |
+|---|---|
+| `always` | Always. It cannot be combined with another scope |
+| `repo:<owner/name>` | The subject's ticket is in that repo |
+| `tool:<name>` | `<name>`, a command name such as `gh` or `delegate`, appears as a whole word in the rendered subject (part 6 of the brief) |
+| `kind:<subject kind>` | The activation's subject kind is that kind: `topic`, `post`, `park`, `due` or `improve` (section 3) |
+| `ticket:<id>` | The subject's ticket is that ticket |
+
+#### What is not a lesson
+
+| It is | It goes |
+|---|---|
+| A rule the role must follow every time | The charter's `## Standing rules`, by a proposed charter edit (section 4) |
+| A defect in yard, a tool or a script | A ticket (`yard ticket new`). Remembering a workaround leaves the defect in place |
+| Something to do later | A commitment (section 2a) |
+| A decision | A decision post (section 2b) |
+
+#### Storage
+
 Table `lessons`:
 
 | Column | Meaning |
@@ -184,25 +215,47 @@ Table `lessons`:
 | `role` | Owning role |
 | `kind` | `command`, `quirk` or `fact` |
 | `text` | At most 400 bytes, one paragraph |
-| `created_at`, `created_by`, `activation` | Ms, actor, activation or NULL |
+| `evidence` | What it was learned from: a post (`P-<id>`), an event (`E-<seq>`) or a miss (`M-<id>`). Required; `add` checks that it exists |
+| `created_at`, `created_by`, `activation` | When it was added (ms), actor, activation or NULL |
+| `last_applied_at`, `last_applied_activation` | The last time it was loaded into a brief, and that activation; NULL until then |
 | `replaces` | The lesson this one replaced, or NULL |
 | `retired_at`, `retired_by`, `retired_why` | Set when replaced or retired |
 
-Rules:
-- Live lessons per role never exceed `lessons_cap`. At the cap, `add` without `--replaces` is refused, and the error lists the live lessons.
-- `--replaces <id>` retires that lesson in the same transaction. It is refused unless the lesson is live and the role's own, so two activations replacing one lesson cannot both succeed.
-- Lessons are never edited. A change is a replacement, so the history shows each step.
+Table `lesson_scopes` (`lesson`, `scope`) holds one row per scope, written with the lesson and never changed.
 
-Commands:
+How "applied" is recorded: when an activation moves to `running`, in the same transaction, `yardd` sets `last_applied_at` and `last_applied_activation` on every lesson rendered into its brief, in part 3 or part 5. Its limits:
+- It records that the lesson was in front of the model, not that the model read it, acted on it, or that it helped.
+- An `always` lesson is applied on every activation, so the field tells nothing about it.
+- A matched lesson cut by the budget is not applied. The activation's `lessons_left_out` lists it (section 3).
+- `yard activation brief` prints a brief and records nothing.
+
+#### Rules
+
+- `add` with scope `always`, and `rescope` to `always`, are refused when the rendered `always` set would exceed `lessons_always_max_bytes`. The error names `lessons_always_max_bytes`, its value and the set's current size.
+- Lessons are never edited. `--replaces <id>` and `rescope` write a new row and retire the old one in the same transaction. Each is refused unless the old lesson is live and the role's own, so two activations changing one lesson cannot both succeed.
+- A `command` lesson whose text holds no code span is refused.
+
+#### In the brief
+
+| Part | Holds | Order | Over budget |
+|---|---|---|---|
+| 3, stable | Live `always` lessons | By kind (`command`, `quirk`, `fact`), by id within each | Cannot happen through `add`. If `lessons_always_max_bytes` is lowered below the live set, whole lessons are kept in that order to the budget, then the line "<n> always lessons left out; `yard lesson list --role <r>`" |
+| 5, variable | Live lessons, other than `always`, whose scope matches the subject | `last_applied_at` newest first; never-applied ones after, newest added first; then by id | Whole lessons are kept in that order to `lessons_matched_max_bytes`, then the line "<n> matched lessons left out; `yard lesson list --role <r> --subject <kind>:<id>`" |
+
+A lesson cut every time is never applied, so it stays at the bottom of the order. The self-improvement run sees each lesson left out and how often (section 4), and narrows its scope or retires it.
+
+#### Commands
 
 | Command | Effect |
 |---|---|
-| `yard lesson add --role <r> --kind command\|quirk\|fact --text <s> [--replaces <id>]` | Adds a lesson. A `command` lesson whose text holds no code span is refused |
-| `yard lesson retire <id> --why <s>` | Retires one with no replacement |
-| `yard lesson list [--role <r>] [--history]` | Live lessons by id; `--history` adds retired ones |
+| `yard lesson add --role <r> --kind command\|quirk\|fact --scope <s> [--scope <s>...] --evidence <id> --text <s> [--replaces <id>]` | Adds a lesson |
+| `yard lesson rescope <id> --scope <s> [--scope <s>...] --evidence <id>` | Replaces it with the same text under the new scope |
+| `yard lesson retire <id> --why <s> [--evidence <id>]` | Retires one with no replacement |
+| `yard lesson list [--role <r>] [--subject <kind>:<id>] [--history]` | Live lessons by id, with scope, evidence and last applied. `--subject` shows the lessons that match it and where the cut falls; `--history` adds retired ones |
 
-Rejected: evicting the oldest lesson automatically at the cap. The loss would be silent; naming the replaced lesson makes the trade a choice.
-Rejected: retrieving lessons by similarity to the subject. The brief would differ per subject, breaking the cached prefix, and need an embedding dependency.
+Rejected: a count cap on lessons. A full cap forces retiring a true lesson to add another, and the cost of a lesson is its bytes in the briefs it reaches, which the byte budgets bound.
+Rejected: every lesson in the stable part. The cached prefix would grow with each lesson, and every activation would pay for lessons about other repos and tools.
+Rejected: retrieving lessons by similarity to the subject. It needs an embedding dependency, and no row shows why a lesson was or was not loaded. A scope match is exact, and `yard lesson list --subject` shows it.
 
 ### What the owner sees
 
@@ -210,8 +263,8 @@ Rejected: retrieving lessons by similarity to the subject. The brief would diffe
 
 | Field | Source |
 |---|---|
-| `lessons[]`: `id`, `kind`, `text`, `created_at`, `replaces` | Live lessons |
-| `lessons_changed_7d` | Lessons added or retired in 7 days |
+| `lessons[]`: `id`, `kind`, `scope[]`, `text`, `evidence`, `created_at`, `last_applied_at`, `replaces` | Live lessons |
+| `lessons_changed_7d` | Lessons added, rescoped or retired in 7 days |
 | `commitments[]`: `id`, `trigger`, `text`, `state`, `fired_at` | Open and fired commitments |
 | `activations[]` | Section 6 |
 
@@ -224,22 +277,25 @@ An activation is one session `yardd` starts for one subject.
 | Subject kind | Starts when | Subject id | Ticket |
 |---|---|---|---|
 | `topic` | A topic is opened to the role, or a reply makes the role owe the next post (issue #66) | Root post id | The topic's ticket |
-| `post` | An `alert` or `decision` post is addressed to the role (a decision to ratify) | Post id | The post's ticket |
+| `post` | A `note` from `owner`, or an `alert` or `decision` post (a decision to ratify), is addressed to the role | Post id | The post's ticket |
 | `park` | A ticket parks with a reason in the role's `parks` | The `parked` event's seq | The ticket |
 | `due` | A commitment fires, or a `wake_on` trigger matches | Commitment id, or the matched record | The trigger's ticket |
-| `review` | The scheduled review is due (section 4) | None | None |
+| `improve` | The self-improvement run is due (section 4) | None | None |
+
+A `note` from `owner` wakes the role (spec 4.8), and it is how the owner asks for a change to the role's lessons or commitments (section 2, "What the owner sees").
 
 ### The brief
 
-`yardd` assembles the brief from the store. It is the session's first prompt. Order and caps are in section 6.
+`yardd` assembles the brief from the store. It is the session's first prompt. Budgets, order within each part and cuts are in section 6.
 
 1. `briefs/activation.md`: how an activation works, which commands it uses, what it posts and does not post, and when to stop. Same for every role.
 2. The charter, standing rules included.
-3. The live lessons, grouped by kind (`command`, `quirk`, `fact`), by id within each group.
-4. The open commitments, by id.
-5. The subject: a topic's posts in order; a post; a ticket's title, done-when list, last 40 events and park report; a fired commitment and what matched it. For a returning subject, also the block in "A returning subject".
-6. Recent decisions that name the same ticket: the 10 newest decision posts and `decisions` rows.
-7. The ask: what settles this subject.
+3. The live `always` lessons (section 2c).
+4. The open and fired commitments.
+5. The live lessons whose scope matches the subject (section 2c).
+6. The subject: a topic's posts in order; a post; a ticket's title, done-when list, last 40 events and park report; a fired commitment and what matched it. For a returning subject, also the block in "A returning subject".
+7. Recent decisions that name the same ticket: the 10 newest decision posts and `decisions` rows.
+8. The ask: what settles this subject.
 
 ### A returning subject
 
@@ -249,8 +305,8 @@ About half of all subjects come back after other work, hours later (Evidence). T
 |---|---|
 | Each earlier activation on the same subject or ticket: id, end reason, ended at | 5 newest |
 | The newest one's final text | First 1,500 bytes |
-| Posts on the subject since the newest one ended, marked as new | Within the subject's cap |
-| Open and fired commitments on the same ticket or topic | All, already in part 4 |
+| Posts on the subject since the newest one ended, marked as new | Within `subject_max_bytes` |
+| Open and fired commitments on the same ticket or topic | In part 4, ahead of the others |
 
 A subject is the same when its kind and id match, or, for a `park` or `due` subject, when the ticket matches. The block is part of the subject, so it does not touch the stable part.
 
@@ -264,7 +320,7 @@ Rejected: resuming every returning subject. Past the cache lifetime the resumed 
 | `alert` | Something needs the owner or another role and no question form fits: a spend limit, a broken host, a guard it cannot pass |
 | `question` | It needs an answer it cannot get from the store |
 | `answer` | It answers a question addressed to it |
-| `report` | A commitment's text asks for one, or it is a review |
+| `report` | A commitment's text asks for one, or it is a self-improvement run |
 
 It does not post status that restates what the console shows: ticket states, parks, merges, CI results, which lanes run. The preamble says so, and `note` posts from activations with no `reply_to` are counted per day (section 9).
 
@@ -274,7 +330,7 @@ The session ends when its process exits. The preamble tells it to stop once the 
 
 | End reason | When |
 |---|---|
-| `settled` | The topic is closed, the post answered or ratified, the ticket unparked or closed, the commitment done or dropped, the review report written |
+| `settled` | The topic is closed, the post answered or ratified, the note answered by a post that replies to it, the ticket unparked or closed, the commitment done or dropped, the self-improvement run's report written |
 | `waiting` | The subject is a topic and the other party owes the next post |
 | `unsettled` | Neither |
 | `timeout` | Stopped at `activation_max_minutes` |
@@ -292,7 +348,7 @@ Reason: past the cache lifetime, a resumed session writes its whole context to t
 
 ### Only writes outlive an activation
 
-What an activation learns survives only as: posts, decisions, commitments, lessons, and ticket actions (`unpark`, `answer`, `settle`, `ticket new`, `ticket close`). It has no file of its own. Its final text is kept as the job's `log`. The review reads it, an immediate restart includes it, and a returning subject's brief includes the newest one's first 1,500 bytes.
+What an activation learns survives only as: posts, decisions, commitments, lessons, and ticket actions (`unpark`, `answer`, `settle`, `ticket new`, `ticket close`). It has no file of its own. Its final text is kept as the job's `log`. The self-improvement run reads the first 600 bytes of a retried one, an immediate restart includes it, and a returning subject's brief includes the newest one's first 1,500 bytes.
 
 Table `activations`:
 
@@ -307,6 +363,7 @@ Table `activations`:
 | `key`, `handle` | The job runner's key (`activation:<role>:<id>`) and handle |
 | `model`, `family` | As recorded on jobs |
 | `brief_bytes`, `stable_bytes`, `stable_hash` | Brief size, size of the stable part, SHA-256 of the stable part |
+| `lessons_applied`, `lessons_left_out` | Ids of the lessons rendered into its brief, and of the matched lessons cut by the budget (section 2c) |
 | `seen_at` | Ms: the latest point the activation has read decisions to (section 5) |
 | `queued_at`, `started_at`, `ended_at` | Ms |
 | `tokens_in`, `cache_read`, `cache_write`, `tokens_out`, `wall_ms` | Section 6; NULL when the job record lacks them |
@@ -320,49 +377,56 @@ Commands:
 |---|---|
 | `yard activation list [--role <r>] [--days <n>]` | Rows, newest first |
 | `yard activation show <id>` | One row and its log path |
-| `yard activation brief --role <r> --subject <kind>:<id>` | Prints the brief it would send, starting nothing |
+| `yard activation brief --role <r> --subject <kind>:<id>` | Prints the brief it would send, starting nothing and recording nothing |
 | `yard activation start --role <r> --subject <kind>:<id>` | Starts one by hand (admin or owner) |
 | `yard activation stop <id>` | Cancels its job; end reason `timeout` |
 | `yard activation cost [--role <r>] [--days <n>]` | The per-day table of section 6 |
-| `yard activation record --role <r> --day <YYYY-MM-DD> --in <n> --cache-read <n> --cache-write <n> --out <n> --wall-ms <n>` | Admin: records a long session's day as a row with `subject_kind = session`, for the comparison |
 
-## 4. The scheduled review
+## 4. The self-improvement run
 
-Every `review_every_hours`, `yardd` starts one `review` activation per role. It replaces the cross-subject awareness a long session had.
+Every `improve_every_hours`, `yardd` starts one `improve` activation per moved role. Its job is to make the role's next day cost less and go wrong less. It also keeps the cross-subject awareness a long session had: it is the one activation that sees all of the role's subjects at once.
 
-A role handles 40 to 80 subjects a day (Evidence). The review cannot re-read them, and it does not try. Its job is the role's memory:
-- Find what went wrong more than once: the same refused command, the same unsettled end, the same lesson retired and added again.
-- Turn each into a lesson, a replaced lesson, a commitment, or a proposed standing rule.
-- Close out commitments fired and not done.
+A role handles 40 to 80 subjects a day (Evidence). The run cannot re-read them, and it does not try. `yardd` aggregates first, and the run reads what went wrong, what the owner said, and what it cost.
 
-So `yardd` aggregates first, and the review reads counts and outliers, not every subject. It reads, for the period since the last review:
+### Inputs
 
-| Input | Cap |
-|---|---|
-| Counts: activations by subject kind and end reason; tokens by class; `note` posts with no `reply_to` | All |
-| Refused `yard` commands from the role's activations, grouped by error text, with a count and the activation ids | 30 groups |
-| Each activation that ended other than `settled` or `waiting`, or used more than twice the role's median tokens: subject, ticket, end reason, tokens, first 600 bytes of its final text | 40 rows |
-| Every other activation: one line of subject, ticket, end reason and tokens | 120 lines |
-| Questions and alerts sent by or to the role, and posts with a `misses` row | 40 posts, 300 bytes each |
-| Decisions it made, and decisions by concurrent activations of the role with no ticket (section 5) | All |
-| Commitments added, fired, done, dropped, and fired but not done | All |
-| Parks routed to it and how each ended | All |
-| `misses` rows against its posts (section 9) | All |
-| Live lessons with their age | All |
-| The last review's report | 1 |
+For the period since the last run. Each input has a byte budget. Items are rendered whole in the stated order until the budget is reached; the rest are replaced by the line "<n> left out; `<command>`", where the command lists them all.
+
+| Input | Order | Budget (bytes) |
+|---|---|---|
+| `briefs/improve.md`: what the run does and may write | Fixed | 6,000 |
+| The charter, so a proposed edit can quote it exactly | Fixed | `charter_max_bytes` |
+| The owner's words: every `note` and `answer` from `owner` to the role in the last 7 days, each cut at 1,000 bytes, those in the period marked new. A thing said twice shows as two entries | Newest first | 16,000 |
+| `misses` rows against the role's posts (section 9), with the post's first 300 bytes | Newest first | 8,000 |
+| Parks routed to the role: ticket, reason, how each ended, and the activation that took it | Newest first | 8,000 |
+| Retries: each activation that ended `unsettled`, `timeout` or `failed`, its restart and whether that settled, with the first 600 bytes of each final text | Newest first | 12,000 |
+| Refused `yard` commands on the role's subjects, grouped by error text, with a count and the activation ids | Largest count first | 8,000 |
+| Cost: activations and tokens by subject kind and end reason; median and 90th percentile tokens per activation by subject kind, against the previous period; the 10 costliest activations with subject, tokens and `brief_bytes` | Fixed | 6,000 |
+| Every other activation: one line of subject, ticket, end reason and tokens | Newest first | 10,000 |
+| Commitments added, fired, done, dropped, and fired but not done | Fired but not done first, then newest first | 6,000 |
+| Cross-subject: questions and alerts sent by or to the role, and pairs of no-ticket decisions made by activations of the role whose run times overlapped (section 5) | Overlapping pairs first, then newest first | 14,000 |
+| Live lessons: scope, evidence, created, last applied, and how many activations in the period left each out | Most left out first, then oldest last applied first | 16,000 |
+| The last run's report | Fixed | 4,000 |
+
+With the default `charter_max_bytes`, the budgets sum to 126,000 bytes, within `improve_brief_max_bytes` 131,072. Config load checks the sum (section 1).
 
 `yardd` records each `yard` command it refuses from an activation in table `refusals` (`id`, `activation`, `command`, `error`, `at`), so the counts need no log reading.
 
+### Outputs
+
 It may write:
 
-| Write | Command |
-|---|---|
-| Add, replace or retire lessons | `yard lesson add`, `yard lesson retire` |
-| Add or drop commitments | `yard commitment add`, `yard commitment drop` |
-| One report addressed to the role itself, at most 2,000 bytes | `yard post --kind report --to <role>` |
-| At most one question to the owner, proposing standing rules for the charter | `yard post --kind question --to owner` |
+| Write | Command | Rule |
+|---|---|---|
+| Lesson changes: add, rescope, retire | `yard lesson add`, `yard lesson rescope`, `yard lesson retire` | Each with `--evidence`: the post, event or miss that shows the need |
+| A ticket against yard or a tool, when the root cause is a defect | `yard ticket new` | `yardd` records the activation on the ticket and labels it `improve`, so the console and `yard ticket list` show it came from this run. A defect is not a lesson (section 2c) |
+| Commitments: add, drop, and close out ones fired and not done | `yard commitment add`, `yard commitment drop`, `yard commitment done` | |
+| A proposed charter edit | A topic opened to `owner` (issue #66) | The body holds the reason, the evidence ids and the exact change as a unified diff against the charter file. The owner applies it by editing the file |
+| One report, at most 4,000 bytes, addressed to the role itself | `yard post --kind report --to <role>` | Lists every write of the run, with its id and why. It is the next run's input |
 
-It may not answer topics, decide, unpark or touch tickets. Once identities enforcement is on, a review activation's token carries scope `review-memory`, which permits only the commands above, and a question only to `owner`. Before that, the preamble says so and the review reads every write.
+A role never edits its own charter: the file is not writable by the role's user (section 1), and the run only proposes.
+
+It may not answer topics, decide, unpark, settle or close tickets. Once identities enforcement is on, an `improve` activation's token carries scope `improve`, which permits only the commands above and a topic opened only to `owner`. Before that, the preamble says so and the report lists every write.
 
 ## 5. Two activations of one role at once
 
@@ -372,11 +436,11 @@ It may not answer topics, decide, unpark or touch tickets. Once identities enfor
 | One activation per ticket | Activations of one role with the same `ticket` run one at a time, in `queued_at` order |
 | At most `max_parallel` per role | Others wait as `queued` |
 | Decisions read before deciding | Below |
-| Lessons and commitments | Conditional writes: `--replaces` needs a live lesson; `done` and `drop` need state `open` or `fired` |
+| Lessons and commitments | Conditional writes: `--replaces` and `rescope` need a live lesson; `done` and `drop` need state `open` or `fired` |
 
 The decision guard. An activation's `seen_at` is set when its brief is built, and moved to now each time it runs `yard read --decisions [--ticket <id>]`. `yard post --kind decision`, `yard answer` and `yard settle` from an activation are refused when the same role recorded a decision on the same ticket after `seen_at`. The error lists those decisions. The activation reads them, which moves `seen_at`, and decides again. Reading is the acknowledgment; there is no flag to skip it.
 
-Decisions with no ticket are not serialised. The review lists every pair made by activations of the role whose run times overlapped, so a conflict is found within one period.
+Decisions with no ticket are not serialised. The self-improvement run lists every pair made by activations of the role whose run times overlapped, so a conflict is found within one period.
 
 Rejected: one activation per role at a time. One slow subject would block every other.
 Rejected: leases on decisions. The `seen_at` check catches the same race with no lock to expire.
@@ -387,39 +451,41 @@ A long session that idles past the cache lifetime writes its whole context to th
 
 UNVERIFIED: each harness's cache lifetime, and that it caches a prompt prefix across separate sessions of one account.
 
-Brief layout and caps:
+Brief layout and budgets. Each part is cut to its budget when rendered, whatever the store holds. Config load fails when the budgets sum to more than `brief_max_bytes` (section 1).
 
-| Order | Part | Cap (bytes) | About (tokens) | Stable |
-|---|---|---|---|---|
-| 1 | `briefs/activation.md` | 6,000 | 1,500 | Yes |
-| 2 | Charter | 12,000 (`charter_max_bytes`) | 3,000 | Yes |
-| 3 | Lessons: 25 × 400 | 10,000 | 2,500 | Yes |
-| 4 | Open commitments: 30 × 400 | 12,000 | 3,000 | No |
-| 5 | Subject, returning-subject block included | 32,000 | 8,000 | No |
-| 6 | Decisions: 10 × 400 | 4,000 | 1,000 | No |
-| 7 | The ask | 1,000 | 250 | No |
-| | Total | 77,000, within `brief_max_bytes` 81,920 | 19,250 | |
+| Order | Part | Budget (bytes) | About (tokens) | Stable | Order within the part, and the cut |
+|---|---|---|---|---|---|
+| 1 | `briefs/activation.md` | 6,000, fixed | 1,500 | Yes | Fixed text; a test fails when the file is larger |
+| 2 | Charter | 12,000 (`charter_max_bytes`) | 3,000 | Yes | Config load fails when larger |
+| 3 | `always` lessons | 8,000 (`lessons_always_max_bytes`) | 2,000 | Yes | Section 2c |
+| 4 | Open and fired commitments | 8,000 (`commitments_max_bytes`) | 2,000 | No | Fired first, then those on the subject's ticket or topic, then by id. Whole commitments to the budget, then "<n> commitments left out; `yard commitment list --role <r>`" |
+| 5 | Matched lessons | 8,000 (`lessons_matched_max_bytes`) | 2,000 | No | Section 2c |
+| 6 | Subject, returning-subject block included | 32,000 (`subject_max_bytes`) | 8,000 | No | The returning-subject block first; then the first post or event and the newest ones, with the middle replaced by "<n> posts left out; `yard read --topic <id>`" |
+| 7 | Decisions | 4,000 (`decisions_max_bytes`) | 1,000 | No | Newest first, each cut at 400 bytes. Whole entries to the budget, then "<n> decisions left out; `yard read --decisions --ticket <id>`" |
+| 8 | The ask | 1,000, fixed | 250 | No | Fixed template per subject kind |
+| | Total | 79,000, within `brief_max_bytes` 81,920 | 19,750 | | |
 
-Against the evidence. The measured long sessions re-read 116k to 167k tokens on every turn. A full brief is about 19k tokens, an eighth of that. A subject takes a median of 1 wake or 3 turns, so an activation's context grows little past its brief. The caps stay: raising them buys context the evidence does not show a need for, and every byte of brief is paid on every turn of every activation.
+Against the evidence. The measured long sessions re-read 116k to 167k tokens on every turn. A full brief is at most about 20k tokens, a sixth to an eighth of that. A subject takes a median of 1 wake or 3 turns, so an activation's context grows little past its brief. The budgets stay: raising them buys context the evidence does not show a need for, and every byte of brief is paid on every turn of every activation.
 
 Rules for the stable part:
-- Parts 1 to 3 hold no time, id of the activation, subject or count that changes between activations. Lessons render as `- L-<id>: <text>` under a heading per kind, in the order `command`, `quirk`, `fact`, sorted by id within each.
-- It changes only when the preamble, the charter or a lesson changes. `stable_hash` records each activation's, so the console shows how often it changed.
-- A subject over its cap keeps its first post or event and its newest ones, and replaces the middle with "<n> posts left out; `yard read --topic <id>`".
+- Parts 1 to 3 hold no time, id of the activation, subject or count that changes between activations. `always` lessons render as `- L-<id>: <text>` under a heading per kind, in the order `command`, `quirk`, `fact`, sorted by id within each.
+- It changes only when the preamble, the charter or an `always` lesson changes. A change to a matched lesson does not touch it. `stable_hash` records each activation's, so the console shows how often it changed.
 
 Recorded per activation, from the job record: `tokens_in` (input not from the cache), `cache_read`, `cache_write`, `tokens_out`, `wall_ms`.
 
 UNVERIFIED: that `delegate`'s job record carries cache read and write counts. If it does not, ticket R6 needs a `delegate` change first; until then those columns are NULL.
+
+A long session's usage, for the comparison of section 9, is kept in table `session_days` (`role`, `day`, `tokens_in`, `cache_read`, `cache_write`, `tokens_out`, `wall_ms`, `turns`, `recorded_by`, `recorded_at`), one row per role and day. It is measured from the session's transcript as in Evidence and recorded by admin with `yard session record --role <r> --day <YYYY-MM-DD> --in <n> --cache-read <n> --cache-write <n> --out <n> --wall-ms <n> --turns <n>`. Recording a day again replaces its row. It needs no activation, so it lands with R2 and the baseline week can be recorded before activations exist.
 
 `GET /api/roles/{name}/activations?days=<n>` (default 7):
 
 | Field | Meaning |
 |---|---|
 | `days[].day` | `YYYY-MM-DD` |
-| `days[].activations` | Count, `session` rows excluded |
+| `days[].activations` | Count |
 | `days[].tokens_in`, `cache_read`, `cache_write`, `tokens_out` | Sums |
 | `days[].wall_ms` | Sum |
-| `days[].session` | The recorded long-session row for that day, same fields, or `null` |
+| `days[].session` | The `session_days` row for that day, same fields plus `turns`, or `null` |
 | `rows[]` | Each activation: `id`, `subject`, `ticket`, `end_reason`, `resumed` (bool), `started_at`, the five usage fields, `stable_hash` (first 8 hex) |
 
 ## 7. How an activation runs
@@ -446,12 +512,12 @@ UNVERIFIED: that `delegate`'s job record carries cache read and write counts. If
 The first role moved is the build coordinator: the session that today files yard's tickets, answers parked questions, reads diffs and rebuilds `yardd`. Its role name is `coordinator` (Open question 1).
 
 Steps:
-1. R1 and R2 land. The long session uses commitments and lessons for 7 days. Each day's usage is recorded with `yard activation record`. Misses are marked with `yard miss`.
+1. R1 and R2 land. The long session uses commitments and lessons for 7 days. Each day's usage is measured from its transcript and recorded with `yard session record` (section 6), which R2 delivers. Misses are marked with `yard miss`.
 2. R3 to R6 land. The coordinator moves to activations for 7 days. The long session is stopped.
 3. R7 and R8 land during or after the week, as needed.
 4. Compare the activation week with the baseline.
 
-The baseline. For usage and status, the baseline is the build coordinator's column in Evidence: 23 hours, scaled to a day where a measure is per day. For misses and reply time, which the evidence did not measure, the baseline is step 1's week.
+The baseline. For usage and status, the baseline is the build coordinator's column in Evidence: 23 hours, scaled to a day where a measure is per day. For misses, reply time and price-weighted usage, which the evidence did not measure, the baseline is step 1's week.
 
 `yard miss <post-id> --kind context|commitment --why <s>` (owner, admin or another role) adds a row to table `misses` (`id`, `post_id`, `kind`, `by`, `why`, `at`). It works on any post, so both weeks are marked the same way.
 
@@ -460,7 +526,7 @@ Measures:
 | Measure | Baseline | Source in the activation week | Keeps the model when |
 |---|---|---|---|
 | Cache-read tokens per day | 124M in 23 hours, about 129M a day | `yard activation cost` | At most half the baseline |
-| Price-weighted tokens per day, and quota share | Step 1's week | `yard activation cost`; quota reading | At most the baseline |
+| Price-weighted tokens per day, and quota share | Step 1's week, from `session_days` | `yard activation cost`; quota reading | At most the baseline |
 | Model turns per day | 829 in 23 hours | Turns summed over the activation logs | At most half the baseline |
 | Context read per turn | ~150k tokens | Input plus cache-read tokens over turns, per activation | Median under 40k |
 | Compactions | 5 in 23 hours | Activation logs | None |
@@ -469,7 +535,8 @@ Measures:
 | Questions answered wrongly for lack of context | Step 1's week | `misses` with kind `context` | At most the baseline |
 | Commitments missed | Step 1's week | `misses` with kind `commitment`, plus commitments `fired` more than 24 hours without `done` or `drop` | At most the baseline |
 | Time from a post to the role's reply | Step 1's week | Posts | Median not more than double the baseline |
-| Lessons count and churn | None | Live lessons each day; added plus retired per week | Count below the cap on most days; churn falls in the second half of the week |
+| Lesson churn | None | Lessons added, rescoped plus retired per week | Churn falls in the second half of the week |
+| Matched lessons left out | None | Activations with a non-empty `lessons_left_out` | Under 5% of activations |
 | Unsettled activations | None | `end_reason` | Under 10% of activations |
 | Stable-prefix changes | None | Distinct `stable_hash` per day | Few per day |
 
@@ -484,26 +551,26 @@ Subjects per day (39 to 59) and the share resumed after other work (45%) are not
    - A: resume only within `resume_within_secs` (default 3300, under a 1-hour cache). B: always resume. C: never resume.
    - Recommendation: A. B pays a full cache write on late replies; C re-reads a brief on quick back-and-forth. About half of subjects return hours later (Evidence), so most returns take the fresh path under A as under C.
 3. A subject left unsettled.
-   - A: one fresh restart, then an alert to the owner. B: alert at once. C: leave it for the review.
+   - A: one fresh restart, then an alert to the owner. B: alert at once. C: leave it for the self-improvement run.
    - Recommendation: A. B alerts on a harness hiccup; C leaves a parked ticket a day.
 4. Standing wakes, such as "every new ticket".
    - A: owner-set `wake_on` in config. B: commitments a role may mark repeating.
    - Recommendation: A. A role setting its own wakes sets its own spend.
 5. Who marks misses.
-   - A: `yard miss` by the owner, admin or another role; a console write later. B: the role reports its own in the review.
+   - A: `yard miss` by the owner, admin or another role; a console write later. B: the role reports its own in the self-improvement run.
    - Recommendation: A. A role does not see what it lacked.
-6. Lesson cap.
-   - A: 25. B: 50. C: 10.
-   - Recommendation: A: 2,500 tokens of stable brief, and the cap bites early enough to show churn in a week.
-7. Review cadence.
+6. Self-improvement run cadence.
    - A: every 24 hours. B: every 12 hours. C: weekly.
-   - Recommendation: A, then tune on churn and missed commitments.
-8. Who may change lessons.
+   - Recommendation: A, then tune on lesson churn, retries and missed commitments.
+7. Who may change lessons.
    - A: the role only; the owner asks by note. B: a console button to retire a lesson.
    - Recommendation: A. Spec 4.8 keeps the buttons a fixed set.
-9. Experiment length.
+8. Experiment length.
    - A: 7 days each side. B: 14 days each side.
    - Recommendation: A, extended to B if the counts of misses are under 3 on both sides.
+9. Long design conversations with the owner.
+   - A: a live chat outside yard, as in section 8, with a required closing post that records what it settled. B: a topic on the console, each turn an activation. C: a topic that a live session attaches to, posting each decision into the topic as it is made.
+   - Recommendation: C. The conversation keeps a live session's pace, and its decisions reach the store as they happen, not only at a closing post that can be skipped or lost.
 
 ## Tickets
 
@@ -522,13 +589,17 @@ Done when:
 
 Depends on: nothing, and issue #66 for the migration order.
 
-### R2. Lessons, misses and the role sheet
+### R2. Lessons, misses, session usage and the role sheet
 
 Done when:
-- [ ] A migration adds `lessons` and `misses` (columns as in sections 2c and 9).
-- [ ] `yard lesson add|retire|list` and `yard miss` exist with the flags above; `--kind` is required; a `command` lesson with no code span is refused; the cap rule and the conditional `--replaces` hold, with a test of two concurrent replaces of one lesson.
-- [ ] `[roles.<name>]` config exists with `lessons_cap` and `commitments_cap`; unknown keys are a config error.
-- [ ] `GET /api/roles/{name}` returns `lessons` (with `kind`), `lessons_changed_7d` and `commitments`; the fixtures and `console/check.sh` are updated.
+- [ ] A migration adds `lessons`, `lesson_scopes`, `misses` and `session_days` (columns as in sections 2c, 9 and 6).
+- [ ] `yard lesson add|rescope|retire|list` and `yard miss` exist with the flags of sections 2c and 9; `--kind`, `--scope` and `--evidence` are required on `add`; an unknown scope form, `always` combined with another scope, evidence that does not exist, and a `command` lesson with no code span are each refused.
+- [ ] `add` or `rescope` to `always` past `lessons_always_max_bytes` is refused with an error naming the budget, its value and the current size; a test shows the refused write leaves the store unchanged.
+- [ ] `--replaces` and `rescope` retire the old lesson in the same transaction, with a test of two concurrent replaces of one lesson.
+- [ ] `yard lesson list --subject <kind>:<id>` shows the matched lessons in the order and cut of section 2c.
+- [ ] `yard session record` exists (section 6); recording a day twice replaces the row.
+- [ ] `[roles.<name>]` config exists with `commitments_cap`, `lessons_always_max_bytes` and `lessons_matched_max_bytes`; unknown keys are a config error.
+- [ ] `GET /api/roles/{name}` returns `lessons` (fields as in section 2c), `lessons_changed_7d` and `commitments`; the fixtures and `console/check.sh` are updated.
 
 Depends on: R1 (commitments in the sheet).
 
@@ -544,12 +615,12 @@ Depends on: R1, issue #66.
 ### R4. Brief assembly
 
 Done when:
-- [ ] `[roles.<name>]` gains `charter`, `charter_max_bytes`, `model`, `effort`, `brief_max_bytes`; a charter over its cap fails config load.
-- [ ] `briefs/activation.md` exists, and states what an activation posts and that it posts no status (section 3).
-- [ ] Lessons render grouped by kind (section 6).
-- [ ] `yard activation brief --role <r> --subject <kind>:<id>` prints the brief in the order and caps of section 6, for subject kinds `topic`, `post`, `park` and `due`, with the middle-elision rule and, for a returning subject, the block of section 3 "A returning subject".
-- [ ] Test: briefs for two different subjects of one role share their first `stable_bytes` bytes exactly, and differ after; adding a commitment does not change the stable part; adding a lesson does.
-- [ ] Test: no brief exceeds `brief_max_bytes` with every part at its cap.
+- [ ] `[roles.<name>]` gains `charter`, `charter_max_bytes`, `model`, `effort`, `commitments_max_bytes`, `subject_max_bytes`, `decisions_max_bytes`, `brief_max_bytes`; a charter over its cap fails config load; part budgets summing past `brief_max_bytes` fail config load, naming the budgets and the sum.
+- [ ] `briefs/activation.md` exists, under 6,000 bytes by test, and states what an activation posts and that it posts no status (section 3).
+- [ ] `yard activation brief --role <r> --subject <kind>:<id>` prints the brief in the parts, order and cuts of section 6, for subject kinds `topic`, `post`, `park` and `due`, with the matched lessons of section 2c and, for a returning subject, the block of section 3 "A returning subject". It records nothing.
+- [ ] Test: briefs for two different subjects of one role share their first `stable_bytes` bytes exactly, and differ after; adding a commitment or a matched lesson does not change the stable part; adding an `always` lesson does.
+- [ ] Test: with 200 open commitments, 200 matching lessons, a topic of 500 posts and 50 decisions on the ticket, every part stays within its budget, each cut part ends with its "left out" line and the right count, and the brief stays within `brief_max_bytes`. The same store gives the same bytes twice.
+- [ ] Test: matched lessons order by `last_applied_at` newest first, never-applied after by newest added, then id.
 - [ ] Test: a park on a ticket with two earlier ended activations carries both rows and the newest final text, cut at 1,500 bytes; the stable part is unchanged.
 
 Depends on: R1, R2.
@@ -558,13 +629,14 @@ Depends on: R1, R2.
 
 Done when:
 - [ ] A migration adds `activations` (columns as in section 3) and `tokens.activation_id` when the identities tokens table exists.
-- [ ] `yardd` queues an activation for each subject event in section 3's table for a role with `activations = true`, and starts it as job kind `activation` on `[service] host` through the job runner, with `YARD_ACTIVATION` set.
+- [ ] `yardd` queues an activation for each subject event in section 3's table for a role with `activations = true`, including a `note` from `owner` to the role, and starts it as job kind `activation` on `[service] host` through the job runner, with `YARD_ACTIVATION` set.
+- [ ] Moving an activation to `running` sets `last_applied_at` and `last_applied_activation` on every lesson in its brief and fills `lessons_applied` and `lessons_left_out`, in one transaction.
 - [ ] The rules of section 5 hold: one per subject, one per ticket, `max_parallel`; a test shows two parks on one ticket run in turn and two tickets run together.
 - [ ] End reasons are recorded from the store at job end; one restart after `unsettled`, `timeout` or `failed`, then an alert to `owner`.
 - [ ] `activation_max_minutes` and `max_tokens_per_day` hold, with tests on the fake runner and clock.
 - [ ] `yard activation list|show|start|stop` exist.
 - [ ] A fired commitment now also starts a `due` activation.
-- [ ] An end-to-end test on fakes: a topic opened to the role starts an activation whose fake job replies and closes it; the row ends `settled`.
+- [ ] End-to-end tests on fakes: a topic opened to the role starts an activation whose fake job replies and closes it, and the row ends `settled`; a `note` from `owner` starts a `post` activation whose reply settles it.
 
 Depends on: R4, R3, worker W1.
 
@@ -572,11 +644,11 @@ Depends on: R4, R3, worker W1.
 
 Done when:
 - [ ] `tokens_in`, `cache_read`, `cache_write`, `tokens_out` and `wall_ms` are filled from the job record at end; NULL when the record lacks a field. If `delegate` does not record cache counts, the `delegate` change lands first.
-- [ ] `yard activation cost` and `yard activation record` exist.
+- [ ] `yard activation cost` exists and shows each day's `session_days` row beside the activations.
 - [ ] `GET /api/roles/{name}/activations` returns section 6's table, with a fixture and the role sheet showing it.
 - [ ] `yard activation cost` also counts, per day, `note` posts from the role's activations with no `reply_to`.
 
-Depends on: R5.
+Depends on: R5, R2.
 
 ### R7. Resume and the decision guard
 
@@ -587,14 +659,17 @@ Done when:
 
 Depends on: R5.
 
-### R8. The scheduled review
+### R8. The self-improvement run
 
 Done when:
 - [ ] A migration adds `refusals`; every `yard` command `yardd` refuses from an activation writes a row.
-- [ ] Every `review_every_hours`, `yardd` starts one `review` activation per moved role, with the inputs and caps of section 4 under `review_brief_max_bytes`: counts, refusals grouped by error, outlier activations in full, the rest one line each.
-- [ ] Test: a review brief for a period of 80 activations stays under `review_brief_max_bytes`.
-- [ ] The review brief lists overlapping no-ticket decisions of the role.
-- [ ] Under identities enforcement, the review's token has scope `review-memory` and any other command is refused; a test shows `unpark` refused and a question to `owner` allowed.
-- [ ] Its report post is the next review's input.
+- [ ] `[roles.<name>]` gains `improve_every_hours` and `improve_brief_max_bytes`; input budgets of section 4 summing past `improve_brief_max_bytes` fail config load.
+- [ ] `briefs/improve.md` exists and states the inputs, the writes allowed, the evidence rule, that a defect becomes a ticket and not a lesson, and that a charter change is only proposed.
+- [ ] Every `improve_every_hours`, `yardd` starts one `improve` activation per moved role, with the inputs, order, budgets and "left out" lines of section 4.
+- [ ] Test: a period with 300 activations, 100 refusals, 60 owner notes and 200 lessons gives an `improve` brief within `improve_brief_max_bytes`, each input within its budget, with the right "left out" counts.
+- [ ] Test: two owner notes with the same text in the 7-day window both appear; overlapping no-ticket decisions of the role are listed.
+- [ ] A ticket filed by an `improve` activation records the activation and shows the label `improve` in `yard ticket list` and on the console.
+- [ ] Under identities enforcement, the `improve` token permits only the writes of section 4; a test shows `unpark` refused, a topic to `owner` allowed and a topic to another role refused.
+- [ ] Its report post is the next run's input.
 
-Depends on: R5, R2.
+Depends on: R5, R2, issue #66 (topics).
