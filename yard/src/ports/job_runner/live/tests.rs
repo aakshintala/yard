@@ -505,6 +505,53 @@ fn each_model_job_kind_has_a_brief_and_the_examples_in_them_parse() {
     }
 }
 
+/// The question pass runs after every claim and usually finds nothing, so its
+/// brief stays short: under 120 words around the ticket.
+#[test]
+fn the_question_brief_is_short() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/questions.md");
+    let brief = fs::read_to_string(path).unwrap();
+    let words = brief.replace("{{brief}}", "").split_whitespace().count();
+    assert!(words < 120, "{words} words");
+}
+
+/// The first real run: `delegate` gave a review's text as the block, a
+/// newline and `STATUS: DONE`, with no newline after it. Every kind that ends
+/// in a block reads that shape.
+#[test]
+fn every_block_kind_reads_a_status_line_with_no_trailing_newline() {
+    let sent = [FindingId(7)];
+    for (kind, block, output) in [
+        (
+            JobKind::Review,
+            "```yard-review\n{\"findings\": []}\n```",
+            JobOutput::Review { findings: vec![] },
+        ),
+        (
+            JobKind::Behaviour,
+            "```yard-review\n{\"findings\": []}\n```",
+            JobOutput::Review { findings: vec![] },
+        ),
+        (
+            JobKind::Questions,
+            "```yard-questions\n{\"questions\": []}\n```",
+            JobOutput::Questions { questions: vec![] },
+        ),
+        (
+            JobKind::Verify,
+            "```yard-verify\n{\"open\": [7]}\n```",
+            JobOutput::Verify {
+                open: vec![FindingId(7)],
+                new: vec![],
+                surveyor: vec![],
+            },
+        ),
+    ] {
+        let text = format!("Read it.\n\n{block}\nSTATUS: DONE");
+        assert_eq!(parse_output(kind, &text, &sent), Some(output), "{kind}");
+    }
+}
+
 /// A verify job may only report the findings it was sent. An id it was not
 /// sent fails the job, and the raw text stays in its log.
 #[test]
@@ -1198,4 +1245,72 @@ fn a_review_on_the_builder_family_does_not_start() {
         "{error}"
     );
     assert!(!setup.root.join("state/t-3-behaviour-1-1").exists());
+}
+
+#[test]
+fn stopping_a_running_check_kills_it_and_records_it_stopped() {
+    let setup = Setup::new("stop-check");
+    let mut config = setup.config();
+    config.check = "sleep 30 & wait".to_string();
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Check)).unwrap();
+    assert_eq!(runner.wait_for(&job, Duration::ZERO).unwrap(), None);
+
+    runner.stop(key).unwrap();
+
+    let exit = setup.root.join(format!("state/{key}/exit"));
+    assert_eq!(fs::read_to_string(exit).unwrap(), "stopped");
+    assert_eq!(
+        runner.wait_for(&job, Duration::ZERO).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert!(!setup.root.join("tmp").join(key).exists());
+    // Stopping again, or a job never started, changes nothing.
+    runner.stop(key).unwrap();
+    runner.stop("t-3-check-1-2").unwrap();
+}
+
+#[test]
+fn stopping_a_model_job_cancels_its_delegate_job_after_delegate_run_ended() {
+    let setup = Setup::new("stop-model");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("job-1.running"), "").unwrap();
+    let key = "t-3-build-1-1";
+    let runner = setup.runner();
+    runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    let exit = setup.root.join(format!("state/{key}/exit"));
+    wait_for_file(&exit);
+
+    runner.stop(key).unwrap();
+
+    assert!(setup.bin("job-1.cancelled").exists());
+    assert_eq!(fs::read_to_string(exit).unwrap().trim(), "0");
+}
+
+/// Round 3 finding 1: a pass crashed after it started the supervisor and
+/// before the supervisor locked. A stop of that job takes the lock itself,
+/// so the late supervisor exits LOCKED and never runs the command.
+#[test]
+fn stopping_a_job_no_supervisor_has_locked_keeps_a_late_one_from_running_it() {
+    let setup = Setup::new("stop-unlocked");
+    let key = "t-3-check-1-1";
+    let runner = setup.runner();
+    runner
+        .write_inputs(key, &setup.spec(JobKind::Check))
+        .unwrap();
+    let dir = setup.root.join("state").join(key);
+    assert!(!dir.join("lock").exists());
+
+    runner.stop(key).unwrap();
+
+    second_supervisor_is_refused(&setup, key);
+    assert_eq!(fs::read_to_string(dir.join("exit")).unwrap(), "stopped");
+    let job = runner.find(key).unwrap().unwrap();
+    assert_eq!(
+        runner.wait_for(&job, Duration::ZERO).unwrap(),
+        Some(JobState::Failed)
+    );
+    // Stopping again reads the stopped lock as no supervisor.
+    runner.stop(key).unwrap();
 }

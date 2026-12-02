@@ -11,6 +11,8 @@ pub struct FakeJobRunner {
     scripted: RefCell<HashMap<JobKind, VecDeque<(JobState, JobOutput)>>>,
     jobs: RefCell<Vec<(JobSpec, JobState, JobOutput)>>,
     keys: RefCell<Vec<String>>,
+    stopped: RefCell<Vec<String>>,
+    fail_stop: std::cell::Cell<bool>,
 }
 
 impl FakeJobRunner {
@@ -19,6 +21,8 @@ impl FakeJobRunner {
             scripted: RefCell::new(HashMap::new()),
             jobs: RefCell::new(Vec::new()),
             keys: RefCell::new(Vec::new()),
+            stopped: RefCell::new(Vec::new()),
+            fail_stop: std::cell::Cell::new(false),
         }
     }
 
@@ -38,6 +42,16 @@ impl FakeJobRunner {
             .iter()
             .map(|(spec, _, _)| spec.clone())
             .collect()
+    }
+
+    /// The key of every job stopped so far, oldest first.
+    pub fn stopped(&self) -> Vec<String> {
+        self.stopped.borrow().clone()
+    }
+
+    /// Make the next `stop` fail, as a job that will not end would.
+    pub fn fail_next_stop(&self) {
+        self.fail_stop.set(true);
     }
 
     fn job(&self, handle: &JobHandle) -> Result<(JobState, JobOutput), PortError> {
@@ -95,6 +109,17 @@ impl JobRunner for FakeJobRunner {
         let keys = self.keys.borrow();
         let index = keys.iter().position(|known| known == key);
         Ok(index.map(|index| JobHandle(format!("job-{}", index + 1))))
+    }
+
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        if self.fail_stop.replace(false) {
+            return Err(PortError::Failed {
+                port: "job_runner",
+                message: format!("job {key} still runs"),
+            });
+        }
+        self.stopped.borrow_mut().push(key.to_string());
+        Ok(())
     }
 
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {

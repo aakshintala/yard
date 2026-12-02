@@ -70,6 +70,8 @@ pub enum StoreError {
         holder: String,
         expires_at: Timestamp,
     },
+    #[error("ticket {ticket} cannot be blocked by {by}: {by} already waits on {ticket}")]
+    Cycle { ticket: TicketId, by: TicketId },
     #[error("{holder} no longer holds the claim on ticket {ticket}")]
     ClaimLost { ticket: TicketId, holder: String },
     #[error("finding {finding} is not an open finding of ticket {ticket}")]

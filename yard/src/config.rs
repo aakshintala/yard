@@ -1,0 +1,297 @@
+//! The config file: one TOML file naming the database, the repos yard serves,
+//! the hosts and their caps, the GitHub Apps and the model per job kind.
+//!
+//! Unknown keys are an error, so a typo never silently falls back to a
+//! default. A relative path is read against the config file's directory.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Deserialize;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// The store's database file.
+    pub database: PathBuf,
+    /// How long a conductor's claim lasts without renewal. It is renewed at
+    /// every step, so it must outlast the longest job.
+    #[serde(default = "default_lease_secs")]
+    pub lease_secs: u64,
+    /// Root of the clones, one per repo at `<clones>/owner/name`, each with
+    /// an `origin` remote.
+    pub clones: PathBuf,
+    /// Root of the lane worktrees, made at `<worktrees>/owner/name/t-<n>`.
+    pub worktrees: PathBuf,
+    /// The repos yard serves, by `owner/name`.
+    pub repos: BTreeMap<String, Repo>,
+    /// The hosts lanes run on, by name.
+    pub hosts: BTreeMap<String, Host>,
+    pub github: GitHub,
+    pub jobs: Jobs,
+    pub models: Models,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Repo {
+    /// The branch lanes merge in and PRs are opened against.
+    pub base_branch: String,
+    /// The bare local check, run as a shell command in the worktree.
+    pub check: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Host {
+    /// How many lanes may run at once.
+    pub lanes: u32,
+    /// How many builds and checks may run at once, apart from lanes.
+    pub builds: u32,
+}
+
+/// The GitHub API and the two Apps: agents act through one, the review
+/// status is posted through the other.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitHub {
+    /// The API root: `https://api.github.com` for github.com.
+    pub api: String,
+    pub agents: App,
+    pub reviewer: App,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct App {
+    pub app_id: u64,
+    /// The App's private key file. Read at use, never copied.
+    pub key_path: PathBuf,
+}
+
+/// How jobs run: `delegate` for model jobs, the repo's check for the check.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Jobs {
+    /// The `delegate` binary. A bare name is looked up on `PATH`.
+    pub delegate: PathBuf,
+    /// Where the runner keeps one dir per job.
+    pub state: PathBuf,
+    /// The brief templates, one `<kind>.md` per model job kind.
+    pub briefs: PathBuf,
+    /// The root of the per-lane temp dirs the check runs with.
+    pub check_tmp: PathBuf,
+    /// How long a check may run before it is killed and fails.
+    pub check_timeout_secs: u64,
+    /// Environment names the check inherits besides `PATH`, `HOME`, `USER`,
+    /// `LANG`, `CARGO_HOME` and `RUSTUP_HOME`.
+    #[serde(default)]
+    pub check_env: Vec<String>,
+}
+
+/// The model each kind of model job runs on. The check is not a model job.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Models {
+    pub diagnose: Model,
+    pub build: Model,
+    pub review: Model,
+    pub fix: Model,
+    pub verify: Model,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Model {
+    pub model: String,
+    pub effort: Option<String>,
+}
+
+fn default_lease_secs() -> u64 {
+    2 * 60 * 60
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("config {path}: {source}")]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("config {path}: {source}")]
+    Parse {
+        path: PathBuf,
+        source: Box<toml::de::Error>,
+    },
+}
+
+impl Config {
+    /// Read and check the config file.
+    pub fn load(path: &Path) -> Result<Config, ConfigError> {
+        let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        // Absolute, so git and the conductor, run from other dirs, agree.
+        let absolute = std::path::absolute(path).map_err(|source| ConfigError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let base = absolute.parent().unwrap_or(Path::new("/"));
+        Config::parse(&text, base).map_err(|source| ConfigError::Parse {
+            path: path.to_path_buf(),
+            source: Box::new(source),
+        })
+    }
+
+    /// Parse config text, reading relative paths against `base`.
+    pub fn parse(text: &str, base: &Path) -> Result<Config, toml::de::Error> {
+        let mut config: Config = toml::from_str(text)?;
+        let resolve = |path: &mut PathBuf| *path = base.join(&*path);
+        let jobs = &mut config.jobs;
+        for path in [
+            &mut config.database,
+            &mut config.clones,
+            &mut config.worktrees,
+            &mut config.github.agents.key_path,
+            &mut config.github.reviewer.key_path,
+            &mut jobs.state,
+            &mut jobs.briefs,
+            &mut jobs.check_tmp,
+        ] {
+            resolve(path);
+        }
+        // A bare `delegate` is looked up on `PATH`, not beside the file.
+        if jobs.delegate.components().count() > 1 {
+            resolve(&mut jobs.delegate);
+        }
+        Ok(config)
+    }
+
+    pub fn lease(&self) -> Duration {
+        Duration::from_secs(self.lease_secs)
+    }
+
+    pub fn check_timeout(&self) -> Duration {
+        Duration::from_secs(self.jobs.check_timeout_secs)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    /// The example config, `yard.example.toml`, with `database` as its
+    /// database.
+    pub(crate) fn text(database: &str) -> String {
+        let example = include_str!("../yard.example.toml");
+        example.replacen(
+            "database = \"yard.db\"",
+            &format!("database = \"{database}\""),
+            1,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_config_parses_and_relative_paths_follow_the_file() {
+        let config = Config::parse(&testing::text("yard.db"), Path::new("etc")).unwrap();
+        assert_eq!(config.database, PathBuf::from("etc/yard.db"));
+        assert_eq!(config.lease(), Duration::from_secs(7_200));
+        let repo = &config.repos["example/widgets"];
+        assert_eq!(repo.base_branch, "main");
+        assert_eq!(repo.check, "cargo test");
+        assert_eq!(config.clones, PathBuf::from("etc/clones"));
+        assert_eq!(config.worktrees, PathBuf::from("etc/worktrees"));
+        assert_eq!(
+            config.hosts["lane-host"],
+            Host {
+                lanes: 2,
+                builds: 1
+            }
+        );
+        assert_eq!(config.github.api, "https://api.github.com");
+        assert_eq!(config.github.reviewer.app_id, 2);
+        assert_eq!(
+            config.github.agents.key_path,
+            PathBuf::from("etc/keys/agents.pem")
+        );
+        let jobs = &config.jobs;
+        assert_eq!(jobs.delegate, PathBuf::from("delegate"));
+        assert_eq!(jobs.state, PathBuf::from("etc/jobs"));
+        assert_eq!(jobs.briefs, PathBuf::from("etc/briefs"));
+        assert_eq!(jobs.check_tmp, PathBuf::from("etc/tmp"));
+        assert_eq!(config.check_timeout(), Duration::from_secs(1_800));
+        assert!(jobs.check_env.is_empty());
+        assert_eq!(config.models.diagnose.effort.as_deref(), Some("high"));
+        assert_eq!(config.models.review.model, "model-b");
+
+        let absolute = Config::parse(&testing::text("/var/yard.db"), Path::new("etc")).unwrap();
+        assert_eq!(absolute.database, PathBuf::from("/var/yard.db"));
+        let text = testing::text("yard.db").replacen("\"delegate\"", "\"bin/delegate\"", 1);
+        let beside = Config::parse(&text, Path::new("etc")).unwrap();
+        assert_eq!(beside.jobs.delegate, PathBuf::from("etc/bin/delegate"));
+    }
+
+    #[test]
+    fn an_unknown_key_is_an_error_at_any_depth() {
+        let full = testing::text("yard.db");
+        for (find, replace) in [
+            ("database =", "databse = \"x\"\ndatabase ="),
+            ("lanes = 2", "lanes = 2\nlane = 3"),
+            ("app_id = 1", "app_id = 1\nsecret = \"x\""),
+            ("check_tmp =", "check_temp = \"x\"\ncheck_tmp ="),
+            ("[models]", "[models]\ncheck = { model = \"m\" }"),
+            ("effort = \"high\"", "effrot = \"high\""),
+        ] {
+            let text = full.replacen(find, replace, 1);
+            let error = Config::parse(&text, Path::new("")).unwrap_err();
+            assert!(error.to_string().contains("unknown field"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_missing_key_is_an_error() {
+        let text = testing::text("yard.db").replacen("check = \"cargo test\"\n", "", 1);
+        let error = Config::parse(&text, Path::new("")).unwrap_err();
+        assert!(
+            error.to_string().contains("missing field `check`"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn load_makes_every_path_absolute_against_the_files_dir() {
+        // Tests run in the crate dir, so this path is relative.
+        let config = Config::load(Path::new("yard.example.toml")).unwrap();
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let jobs = &config.jobs;
+        for (path, relative) in [
+            (&config.database, "yard.db"),
+            (&config.clones, "clones"),
+            (&config.worktrees, "worktrees"),
+            (&config.github.agents.key_path, "keys/agents.pem"),
+            (&config.github.reviewer.key_path, "keys/reviewer.pem"),
+            (&jobs.state, "jobs"),
+            (&jobs.briefs, "briefs"),
+            (&jobs.check_tmp, "tmp"),
+        ] {
+            assert!(path.is_absolute(), "{}", path.display());
+            assert_eq!(*path, dir.join(relative));
+        }
+        assert_eq!(jobs.delegate, PathBuf::from("delegate"));
+    }
+
+    #[test]
+    fn load_names_the_file_it_could_not_read() {
+        let error = Config::load(Path::new("no-such-dir/yard.toml")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("config no-such-dir/yard.toml: ")
+        );
+    }
+}

@@ -15,8 +15,9 @@ use serde_json::json;
 
 use yard::cli::{Cli, run};
 
-/// Prints one JSON value: the result on stdout, or `{"error": ...}` on stderr
-/// with exit code 1.
+/// Prints the result on stdout, as text or with `--json` as one JSON value,
+/// and exits with the command's code. An error goes to stderr, as
+/// `{"error": ...}` with `--json`, and exits 1.
 fn main() -> ExitCode {
     // The job supervisor the live job runner starts; not a user command.
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -24,17 +25,25 @@ fn main() -> ExitCode {
         let code = yard::ports::job_runner::supervise::main(&args[1..]);
         return ExitCode::from(u8::try_from(code).unwrap_or(1));
     }
-    match run(&Cli::parse()) {
-        Ok(value) => match writeln!(std::io::stdout(), "{value}") {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(_) => ExitCode::FAILURE,
-        },
+    let cli = Cli::parse();
+    match run(&cli) {
+        Ok(output) => {
+            let printed = match cli.json {
+                true => writeln!(std::io::stdout(), "{}", output.value),
+                false if output.text.is_empty() => Ok(()),
+                false => writeln!(std::io::stdout(), "{}", output.text),
+            };
+            match printed {
+                Ok(()) => ExitCode::from(output.code),
+                Err(_) => ExitCode::FAILURE,
+            }
+        }
         Err(error) => {
-            let _ = writeln!(
-                std::io::stderr(),
-                "{}",
-                json!({ "error": error.to_string() })
-            );
+            let message = match cli.json {
+                true => json!({ "error": error.to_string() }).to_string(),
+                false => format!("yard: {error}"),
+            };
+            let _ = writeln!(std::io::stderr(), "{message}");
             ExitCode::FAILURE
         }
     }

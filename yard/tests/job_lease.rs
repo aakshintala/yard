@@ -38,6 +38,9 @@ impl JobRunner for Slow<'_> {
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
         self.inner.find(key)
     }
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.inner.stop(key)
+    }
 
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
         self.inner.wait(job)
@@ -60,7 +63,23 @@ impl JobRunner for Slow<'_> {
     }
 }
 
+/// A fresh dir for one world's pass locks.
+fn passes_dir(name: &str) -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("yard-{name}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.passes);
+    }
+}
+
 struct World {
+    passes: std::path::PathBuf,
     clock: Arc<FakeClock>,
     store: Store,
     github: FakeGitHub,
@@ -71,6 +90,7 @@ impl World {
     fn new() -> World {
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
         World {
+            passes: passes_dir("lease"),
             store: Store::in_memory(clock.clone()).unwrap(),
             clock,
             github: FakeGitHub::new(),
@@ -101,6 +121,7 @@ impl World {
                 holder: "lane-a".to_string(),
                 host: "test-host".to_string(),
                 lease: LEASE,
+                passes: self.passes.clone(),
             },
         };
         conductor.run(ticket).map(|report| report.outcome)

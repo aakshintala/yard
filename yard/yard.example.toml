@@ -1,0 +1,67 @@
+# An example yard config. Every key below is required unless marked
+# optional; an unknown key is an error. A relative path is read against
+# this file's directory.
+
+# The store's database file.
+database = "yard.db"
+# Optional: how long a conductor's claim lasts without renewal, in
+# seconds. It must outlast the longest job. Default 7200.
+lease_secs = 7200
+# Root of the clones: one per repo at <clones>/owner/name, each with an
+# `origin` remote. Make the clone before the first `yard run`.
+clones = "clones"
+# Root of the lane worktrees, made at <worktrees>/owner/name/t-<n>.
+worktrees = "worktrees"
+
+# One table per repo yard serves, by owner/name.
+[repos."example/widgets"]
+# The branch lanes merge in and PRs are opened against.
+base_branch = "main"
+# The local check, run with /bin/sh -c in the worktree.
+check = "cargo test"
+
+# One table per host lanes run on.
+[hosts.lane-host]
+# Lanes that may run at once.
+lanes = 2
+# Builds and checks that may run at once, apart from lanes.
+builds = 1
+
+[github]
+# The API root: https://api.github.com for github.com.
+api = "https://api.github.com"
+
+# The App agents act through: opens, reads and merges PRs.
+[github.agents]
+app_id = 1
+# The App's private key file. Read at use, never copied.
+key_path = "keys/agents.pem"
+
+# The App that posts the review status and nothing else.
+[github.reviewer]
+app_id = 2
+key_path = "keys/reviewer.pem"
+
+[jobs]
+# The delegate binary. A bare name is looked up on PATH.
+delegate = "delegate"
+# Where the job runner keeps one dir per job.
+state = "jobs"
+# The brief templates, one <kind>.md per model job kind (yard/briefs).
+briefs = "briefs"
+# The root of the per-lane temp dirs the check runs with.
+check_tmp = "tmp"
+# How long a check may run before it is killed and fails, in seconds.
+check_timeout_secs = 1800
+# Optional: environment names the check inherits besides PATH, HOME, USER,
+# LANG, CARGO_HOME and RUSTUP_HOME. Default none.
+check_env = []
+
+# The model per model job kind, as a `delegate models` id, with an
+# optional effort (low, medium, high, xhigh or max).
+[models]
+diagnose = { model = "model-a", effort = "high" }
+build = { model = "model-a" }
+review = { model = "model-b" }
+fix = { model = "model-a" }
+verify = { model = "model-b" }

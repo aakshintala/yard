@@ -207,6 +207,30 @@ fn repo_path(repo: &str) -> Result<PathBuf, PortError> {
     Ok(PathBuf::from(parts[0]).join(parts[1]))
 }
 
+impl LiveGit {
+    /// Whether `git worktree list --porcelain` in `clone` names `path`.
+    fn registered(&self, clone: &Path, path: &Path) -> Result<bool, PortError> {
+        let list = self.git(clone, &["worktree", "list", "--porcelain"])?;
+        let path = real(path);
+        Ok(list
+            .lines()
+            .filter_map(|line| line.strip_prefix("worktree "))
+            .any(|listed| real(Path::new(listed)) == path))
+    }
+
+    /// Whether `path`, with symlinks resolved, is inside the worktree root.
+    fn inside_root(&self, path: &Path) -> Result<bool, PortError> {
+        let root = fs::canonicalize(&self.worktrees)
+            .map_err(|error| failed(format!("{}: {error}", self.worktrees.display())))?;
+        Ok(real(path).starts_with(root))
+    }
+}
+
+/// `path` with symlinks resolved, or as given when it cannot be.
+fn real(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 impl Git for LiveGit {
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
         let relative = repo_path(repo)?;
@@ -311,8 +335,12 @@ impl Git for LiveGit {
                 path.as_os_str(),
             ];
             let removed = self.run(&clone, &args)?;
-            // A directory git no longer knows as a worktree is still the lane's.
+            // Only a leftover git no longer knows as a worktree, inside the
+            // worktree root, is deleted by hand; any other failure is an error.
             if !removed.success && path.exists() {
+                if self.registered(&clone, path)? || !self.inside_root(path)? {
+                    return Err(removed.failure(&args));
+                }
                 fs::remove_dir_all(path).map_err(|error| {
                     failed(format!("cannot remove {}: {error}", path.display()))
                 })?;
@@ -662,6 +690,31 @@ mod tests {
         // One that was never made is removed with success too.
         sandbox.git.remove_worktree(REPO, TicketId(8)).unwrap();
         assert_eq!(sandbox.git.worktree(REPO, TICKET).unwrap(), worktree);
+    }
+
+    #[test]
+    fn a_worktree_git_cannot_remove_while_registered_is_an_error_and_survives() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        // A broken `.git` file: git refuses to remove it, yet still lists it.
+        sandbox.write(&worktree.path, ".git", "not a gitdir\n");
+
+        let error = message(sandbox.git.remove_worktree(REPO, TICKET).unwrap_err());
+
+        assert!(error.contains("worktree remove"), "{error}");
+        assert!(worktree.path.join("README").exists());
+    }
+
+    #[test]
+    fn an_unregistered_leftover_directory_is_removed() {
+        let sandbox = Sandbox::new();
+        let path = sandbox.git.worktrees.join(REPO).join(TICKET.to_string());
+        fs::create_dir_all(&path).unwrap();
+        sandbox.write(&path, "scratch", "left behind\n");
+
+        sandbox.git.remove_worktree(REPO, TICKET).unwrap();
+
+        assert!(!path.exists());
     }
 
     #[test]

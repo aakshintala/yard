@@ -1,6 +1,8 @@
 //! The loop that moves one ticket: derive the position, run that step, append
 //! what happened, derive again.
 
+use std::fs::File;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::event::Event;
@@ -25,6 +27,8 @@ pub struct Config {
     pub host: String,
     /// How long a claim lasts without renewal. Renewed at every step.
     pub lease: Duration,
+    /// Where the per-ticket pass locks are kept on this host.
+    pub passes: PathBuf,
 }
 
 pub struct Conductor<'a> {
@@ -58,6 +62,13 @@ pub enum ConductorError {
     },
     #[error("the record puts the ticket at a step that needs {0}, and has none")]
     Missing(&'static str),
+    #[error("a pass over ticket {0} is already running on this host")]
+    PassRunning(TicketId),
+    #[error("pass lock {path}: {source}")]
+    PassLock {
+        path: PathBuf,
+        source: std::io::Error,
+    },
 }
 
 /// Why a step did not finish: a park or a wait is an outcome, an error is not.
@@ -79,11 +90,67 @@ fn need<'a, T>(fact: &'a Option<T>, name: &'static str) -> Result<&'a T, Halt> {
         .ok_or(Halt::Error(ConductorError::Missing(name)))
 }
 
+/// A held pass lock, released when dropped.
+///
+/// It is unlocked explicitly, not left to closing the file. A process
+/// spawned on another thread holds a copy of every open file until its exec
+/// closes them, and a lock stays held until the last copy closes; an unlock
+/// releases it at once whatever copies remain.
+struct PassLock(File);
+
+impl Drop for PassLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// Take the ticket's pass lock in `dir` without blocking: `None` while
+/// another pass holds it.
+fn lock_pass(dir: &Path, id: TicketId) -> Result<Option<PassLock>, ConductorError> {
+    let path = dir.join(format!("{id}.lock"));
+    let error = |source| ConductorError::PassLock {
+        path: path.clone(),
+        source,
+    };
+    std::fs::create_dir_all(dir).map_err(error)?;
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(error)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(PassLock(file))),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(source)) => Err(error(source)),
+    }
+}
+
 impl Conductor<'_> {
     /// Run the ticket as far along the common path as it will go now. Safe to
     /// call again at any time: the position is derived afresh on every pass.
+    ///
+    /// One pass per ticket per host: the holder is the host, so a second pass
+    /// here would renew the first's claim and work in the same worktree. The
+    /// pass holds an exclusive lock on the ticket's lock file until it ends;
+    /// the OS drops it if the process dies. A second pass ends at once with
+    /// nothing recorded: as an error, or as a wait when the ticket is being
+    /// closed, so the close runs once the first pass has stopped.
     pub fn run(&self, id: TicketId) -> Result<Report, ConductorError> {
         let ticket = self.store.ticket(id)?;
+        let Some(_pass) = lock_pass(&self.config.passes, id)? else {
+            let facts = Facts::fold(&self.events(id)?);
+            if facts.close_reason.is_none() {
+                return Err(ConductorError::PassRunning(id));
+            }
+            // A requested close runs the after-merge step next.
+            let step = Step::AfterMerge;
+            let on = Wait::PassRunning;
+            return Ok(Report {
+                outcome: Outcome::Wait { step, on },
+                alerts: Vec::new(),
+            });
+        };
         let run = self.store.start_run(id, &self.config.host)?;
         let result = self.drive(&ticket, run);
         let outcome = match &result {
@@ -545,6 +612,9 @@ impl Conductor<'_> {
     /// a pass that died between the post and its event posts nothing twice.
     /// An internal ticket, or one with no issue, publishes nothing.
     fn after_merge(&self, ticket: &Ticket, facts: &Facts) -> Result<(), ConductorError> {
+        if facts.close_reason.is_some() {
+            self.stop_jobs(ticket.id)?;
+        }
         let github = self.github.for_ticket(ticket.id);
         if let Some(issue) = ticket.github_issue.filter(|_| !ticket.internal) {
             if !facts.noted {
@@ -577,6 +647,28 @@ impl Conductor<'_> {
             Event::AfterMerge { unblocked }.to_row()
         };
         self.store.finish_ticket(self.held(ticket.id), event)?;
+        Ok(())
+    }
+
+    /// Stop every job of the ticket that has not ended and record it ended,
+    /// before the abandon path removes anything. A close request drops the
+    /// claim while a job may still run in the worktree. The pass lock keeps
+    /// the old holder's pass on this host from running beside this one, so no
+    /// job starts while these are stopped.
+    fn stop_jobs(&self, ticket: TicketId) -> Result<(), ConductorError> {
+        for job in self.store.unfinished_jobs(ticket)? {
+            self.jobs.stop(&job.key)?;
+            let handle = match job.handle {
+                Some(handle) => Some(JobHandle(handle)),
+                None => self.jobs.find(&job.key)?,
+            };
+            let log = match handle {
+                Some(handle) => self.jobs.result(&handle)?.log,
+                None => String::new(),
+            };
+            self.store
+                .finish_job(job.id, JobState::Failed, &log, None)?;
+        }
         Ok(())
     }
 
@@ -705,4 +797,26 @@ fn unusable(step: Step, kind: JobKind, result: JobResult) -> Halt {
         seen: format!("the {kind} job ended without {kind} output"),
         logs: vec![result.log],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A process spawned while a pass holds its lock has a copy of the lock
+    /// file until its exec closes it. The pass ending still frees the lock.
+    #[test]
+    fn a_pass_lock_is_free_once_dropped_though_a_copy_of_its_file_is_open() {
+        let dir = std::env::temp_dir().join(format!("yard-passes-{}", std::process::id()));
+        let id = TicketId(1);
+        let held = lock_pass(&dir, id).unwrap().unwrap();
+        let copy = held.0.try_clone().unwrap();
+        assert!(lock_pass(&dir, id).unwrap().is_none());
+
+        drop(held);
+
+        assert!(lock_pass(&dir, id).unwrap().is_some());
+        drop(copy);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
