@@ -7,6 +7,7 @@
   "keep_list": false,
   "kind": "question",
   "label": "Mac lanes on battery",
+  "last": "A. Pause on battery",
   "last_at": 1796204000000,
   "live_session": false,
   "owes": null,
@@ -57,6 +58,7 @@
     ],
     "recommendation": "A. A flat battery costs more than a wait."
   },
+  "replies": 1,
   "state": "closed",
   "ticket": null,
   "title": "Should lanes on the Mac pause while it runs on battery?",

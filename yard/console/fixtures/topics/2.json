@@ -7,6 +7,7 @@
   "keep_list": true,
   "kind": "question",
   "label": "Install yardd as a boot service on the box",
+  "last": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
   "last_at": 1796190000000,
   "live_session": false,
   "owes": "owner",
@@ -55,6 +56,7 @@
     ],
     "recommendation": "A. The unit is reversible in one step, and the risk it removes (a reboot stopping the factory) is the larger one."
   },
+  "replies": 0,
   "state": "open",
   "ticket": null,
   "title": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",

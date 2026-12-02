@@ -7,6 +7,7 @@
   "keep_list": false,
   "kind": "note",
   "label": "note",
+  "last": "Yes. t-55 takes the next free lane; t-56 still waits on t-38. Say if you want t-56 first instead.",
   "last_at": 1796210000000,
   "live_session": false,
   "owes": "owner",
@@ -27,6 +28,7 @@
     }
   ],
   "question": null,
+  "replies": 1,
   "state": "open",
   "ticket": null,
   "title": "Can t-55 go before t-56? It is the smaller change.",

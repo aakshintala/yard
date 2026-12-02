@@ -7,6 +7,7 @@
   "keep_list": false,
   "kind": "question",
   "label": "fiber",
+  "last": "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code.",
   "last_at": 1796218500000,
   "live_session": false,
   "owes": "owner",
@@ -69,6 +70,7 @@
     ],
     "recommendation": "A. Renaming is an explicit choice, and the tooltip keeps the command available. Surveyor would write the answer into docs/tabs.md in the same PR."
   },
+  "replies": 2,
   "state": "open",
   "ticket": "t-49",
   "title": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",

@@ -7,8 +7,9 @@ use std::time::Duration;
 use super::tickets::{append, at, json_of, rebuilt, sha, ticket, ticket_n};
 use super::*;
 use crate::conductor::Event;
-use crate::store::{NewPost, PostKind};
-use crate::types::{JobId, TicketId};
+use crate::ports::git::Worktree;
+use crate::store::{NewPost, PostKind, ReviewKind};
+use crate::types::{FindingId, JobId, PrNumber, ReviewId, TicketId};
 
 pub(super) const Q1: &str = r#"{"topic": "fiber", "keep_list": false, "title": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?", "context": ["t-49 makes a renamed pane's tab title follow the new name. Today the tab keeps the command name.", "No doc, ADR or decision says what the tab shows after a rename. docs/tabs.md covers unnamed panes only.", "The lane is parked on this answer. It holds no slot while it waits."], "options": [{"key": "A", "label": "New name only", "recommended": true, "for": ["The name is what you chose; showing it alone respects that.", "Short titles fit: with 6 tabs open, a 'name · command' title truncates at about 9 characters on a laptop screen.", "The running command is one hover away in the tab tooltip, which t-49 keeps."], "against": ["You lose at-a-glance sight of which renamed pane is running a build."]}, {"key": "B", "label": "Name plus running command", "recommended": false, "for": ["You see both who the pane is and what it is doing without hovering.", "Matches how unnamed panes look today, so renamed and unnamed tabs read the same way."], "against": ["Titles truncate early with many tabs; the name you chose may be cut.", "Adds a setting question later: people will ask to hide the command."]}], "recommendation": "A. Renaming is an explicit choice, and the tooltip keeps the command available. Surveyor would write the answer into docs/tabs.md in the same PR."}"#;
 pub(super) const Q2: &str = r#"{"topic": "Install yardd as a boot service on the box", "keep_list": true, "title": "May I install yardd as a systemd service on the box, so it starts at boot with no login?", "context": ["Keep list: anything that keeps running after a session ends is yours to approve.", "The unit starts yardd at boot under its own user, restarts it on crash, and puts lanes in a slice with a memory ceiling.", "Without it, a reboot stops every lane until someone logs in and starts yardd by hand. Spec 4.9 requirement 2."], "options": [{"key": "A", "label": "Install it now", "recommended": true, "for": ["Meets the boot requirement today; the next reboot will not stop lanes.", "Removal is one command and leaves no data behind.", "Lets the first slice test the open item: do the roles come back with nobody logged in."], "against": ["A unit with a wrong memory ceiling could starve lanes until it is tuned."]}, {"key": "B", "label": "Wait until the slice test passes on a spare user", "recommended": false, "for": ["Tests the unit file without touching the live service.", "No change to the box until the result is known."], "against": ["Takes about a day longer, and a reboot meanwhile stops all lanes.", "The spare user does not have the real lane permissions, so the test proves less."]}], "recommendation": "A. The unit is reversible in one step, and the risk it removes (a reboot stopping the factory) is the larger one."}"#;
@@ -105,6 +106,87 @@ fn question(title: &str) -> String {
     .to_string()
 }
 
+/// A record that has `fixes` finished rounds and waits at the fix step: the
+/// next round is `fixes + 1`.
+fn to_fix(world: &World, id: TicketId, fixes: u32) {
+    let checked = |commit: &str| {
+        [
+            Event::Checked {
+                job: JobId(2),
+                commit: sha(commit),
+            },
+            Event::Pushed {
+                commit: sha(commit),
+            },
+            Event::CiPassed {
+                commit: sha(commit),
+            },
+        ]
+    };
+    let review = |kind, findings: &[i64]| Event::Reviewed {
+        job: JobId(3),
+        review: ReviewId(1),
+        commit: sha("c"),
+        findings: findings.iter().copied().map(FindingId).collect(),
+        kind,
+    };
+    let mut events = vec![
+        Event::Claimed {
+            holder: holder("box"),
+            worktree: Worktree {
+                path: "wt".into(),
+                branch: "lane".to_string(),
+            },
+        },
+        Event::QuestionsAsked {
+            job: JobId(1),
+            questions: Vec::new(),
+        },
+        Event::Built {
+            job: JobId(1),
+            commit: sha("c"),
+        },
+        Event::PrOpened { pr: PrNumber(5) },
+    ];
+    events.extend(checked("c"));
+    events.push(review(ReviewKind::Code, &[1]));
+    events.push(review(ReviewKind::Behaviour, &[]));
+    for round in 1..=fixes {
+        let commit = format!("f{round}");
+        events.push(Event::Fixed {
+            job: JobId(4),
+            commit: sha(&commit),
+            round,
+            report: None,
+        });
+        events.extend(checked(&commit));
+        events.push(Event::Verified {
+            job: JobId(5),
+            commit: sha(&commit),
+            open: vec![FindingId(1)],
+            surveyor: Vec::new(),
+        });
+    }
+    append(world, id, &events);
+}
+
+/// The tickets `needs-you` raises a round alert for.
+fn round_alerts(world: &World) -> Vec<(String, String)> {
+    let needs = json_of(world, "/api/needs-you");
+    needs["alerts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|alert| alert["kind"] == "alert" && alert["topic"].is_null())
+        .map(|alert| {
+            (
+                alert["ticket"].as_str().unwrap().to_string(),
+                alert["text"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
 fn ids(list: &Value) -> Vec<i64> {
     list.as_array()
         .unwrap()
@@ -156,16 +238,8 @@ fn topic_reads_rebuild_the_fixtures() {
     at(&world, 1_796_213_000_000);
     board.reply(212, "owner", PostKind::Reply, 1, R212);
     at(&world, 1_796_216_000_000);
-    append(
-        &world,
-        t44,
-        &[Event::Fixed {
-            job: JobId(1),
-            commit: sha("c"),
-            round: 4,
-            report: None,
-        }],
-    );
+    // Three rounds done: round 4 is starting, though its fix has not run.
+    to_fix(&world, t44, 3);
     at(&world, 1_796_218_500_000);
     board.reply(214, "surveyor", PostKind::Reply, 1, R214);
     at(&world, 1_796_219_700_000);
@@ -248,6 +322,8 @@ fn topic_reads_rebuild_the_fixtures() {
     assert_eq!(one["id"], 1);
     assert_eq!(one["label"], "fiber");
     assert_eq!(one["posts"][0]["text"], one["title"]);
+    assert_eq!(one["replies"], 2);
+    assert_eq!(one["last"], R214);
     assert_eq!(one["question"]["options"][0]["key"], "A");
     let note = json_of(&world, "/api/topics/102");
     assert_eq!(note["label"], "fiber");
@@ -368,4 +444,111 @@ fn the_archive_pages_through_45_closed_topics_newest_closed_first() {
         let answer = get(world.addr, &format!("/api/topics?{query}"));
         assert_eq!(status(&answer), "400", "{query}");
     }
+}
+
+#[test]
+fn a_round_alert_follows_the_round_that_is_starting() {
+    let world = world("topics-rounds", Duration::from_secs(5));
+    let t1 = ticket(&world, "example/yard", "Two rounds done", "", None);
+    let t2 = ticket(&world, "example/yard", "Three rounds done", "", None);
+    let t3 = ticket(&world, "example/yard", "Five rounds done", "", None);
+    let t4 = ticket(
+        &world,
+        "example/yard",
+        "Round 4 fix not yet verified",
+        "",
+        None,
+    );
+    to_fix(&world, t1, 2);
+    to_fix(&world, t2, 3);
+    to_fix(&world, t3, 5);
+    // The fix of round 4 ran and its verify is next: no round is starting.
+    to_fix(&world, t4, 3);
+    append(
+        &world,
+        t4,
+        &[Event::Fixed {
+            job: JobId(4),
+            commit: sha("f4"),
+            round: 4,
+            report: None,
+        }],
+    );
+    // Round 4 starts: alert before its fix completes. Round 6 is stopped
+    // until a role acknowledges.
+    assert_eq!(
+        round_alerts(&world),
+        [
+            (
+                t2.to_string(),
+                format!(
+                    "{t2} is starting review round 4; round 6 waits for a role to acknowledge."
+                )
+            ),
+            (
+                t3.to_string(),
+                format!("{t3} is stopped before review round 6 until a role acknowledges.")
+            ),
+        ]
+    );
+    append(
+        &world,
+        t3,
+        &[Event::RoundsAcknowledged {
+            by: "flywheel".to_string(),
+        }],
+    );
+    assert_eq!(
+        round_alerts(&world)[1].1,
+        format!("{t3} is starting review round 6.")
+    );
+}
+
+#[test]
+fn alert_posts_are_those_of_the_last_24_hours() {
+    let world = world("topics-window", Duration::from_secs(5));
+    // 00:00 UTC is `day`. An alert from 23:00 is under 24 hours old at 02:00
+    // the next day, though it is from the day before.
+    let day = 1_796_169_600_000_i64;
+    let hour = 3_600_000;
+    at(&world, day + hour);
+    world
+        .store
+        .new_post(&post("flywheel", "owner", PostKind::Alert, "Old."))
+        .unwrap();
+    at(&world, day + 23 * hour);
+    world
+        .store
+        .new_post(&post("flywheel", "owner", PostKind::Alert, "Recent."))
+        .unwrap();
+    // `Old.` is now 25 hours old.
+    at(&world, day + 26 * hour);
+    let needs = json_of(&world, "/api/needs-you");
+    let texts: Vec<&str> = needs["alerts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|alert| alert["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["Recent."]);
+}
+
+#[test]
+fn a_note_to_all_raises_no_overdue_alert() {
+    let world = world("topics-note-all", Duration::from_secs(5));
+    let to_role = world
+        .store
+        .new_post(&post("owner", "flywheel", PostKind::Note, "For one."))
+        .unwrap()
+        .id;
+    world
+        .store
+        .new_post(&post("owner", "all", PostKind::Note, "For everyone."))
+        .unwrap();
+    at(&world, world.store.now().0 + 2 * 3_600_000);
+    let needs = json_of(&world, "/api/needs-you");
+    let alerts = needs["alerts"].as_array().unwrap();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0]["topic"], to_role);
+    assert!(alerts[0]["text"].as_str().unwrap().starts_with("flywheel "));
 }

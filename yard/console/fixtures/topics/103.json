@@ -7,6 +7,7 @@
   "keep_list": false,
   "kind": "note",
   "label": "note",
+  "last": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
   "last_at": 1796202000000,
   "live_session": false,
   "owes": "switchyard",
@@ -20,6 +21,7 @@
     }
   ],
   "question": null,
+  "replies": 0,
   "state": "open",
   "ticket": null,
   "title": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",

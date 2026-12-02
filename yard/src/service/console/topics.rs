@@ -7,8 +7,8 @@ use std::cmp::Reverse;
 
 use serde_json::{Value, json};
 
-use super::tickets::{repo_name, start_of_day};
-use crate::conductor::{ALERT_AT, Event, STOP_AT};
+use super::tickets::repo_name;
+use crate::conductor::{Event, Facts, STOP_AT, place};
 use crate::store::{PostFilter, PostKind, QuestionBody, Store, StoreError, TicketState, Topic};
 use crate::types::{TicketId, Timestamp};
 
@@ -16,6 +16,9 @@ const OWNER: &str = "owner";
 
 /// Closed topics to a page of `GET /api/topics`.
 pub const PAGE: usize = 20;
+
+/// How far back `needs-you` reads alert posts.
+const ALERT_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// How long a role may owe a reply to a note before needs-you raises it.
 const NOTE_WAIT_MS: i64 = 60 * 60 * 1000;
@@ -160,10 +163,10 @@ pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
     Ok(json!({ "topics": topics, "alerts": alerts }))
 }
 
-/// Today's alert posts to the owner or `all`. An alert post has no state
-/// yet, so each is `open`.
+/// Alert posts to the owner or `all` from the last 24 hours. An alert post
+/// has no state yet, so each is `open`.
 fn alert_posts(store: &Store) -> Result<Vec<Value>, StoreError> {
-    let today = start_of_day(store.now());
+    let since = Timestamp(store.now().0 - ALERT_WINDOW_MS);
     let posts = store.read_posts(&PostFilter {
         addressee: OWNER,
         after: 0,
@@ -172,7 +175,7 @@ fn alert_posts(store: &Store) -> Result<Vec<Value>, StoreError> {
     })?;
     Ok(posts
         .iter()
-        .filter(|post| post.at >= today)
+        .filter(|post| post.at >= since)
         .map(|post| {
             json!({
                 "at": post.at.0,
@@ -186,44 +189,55 @@ fn alert_posts(store: &Store) -> Result<Vec<Value>, StoreError> {
         .collect())
 }
 
-/// An open ticket whose last fix started round 4 or later, from its last
-/// `fix.done`.
+/// An open ticket whose next round is round 4 or later: the round `place`
+/// says is starting, as the conductor counts it, so a ticket stopped before
+/// its round shows too.
 fn round_alerts(store: &Store) -> Result<Vec<Value>, StoreError> {
     let mut alerts = Vec::new();
     for ticket in store.list_tickets()? {
         if ticket.state == TicketState::Closed {
             continue;
         }
-        let last_fix = store
-            .events(ticket.id)?
+        let rows = store.events(ticket.id)?;
+        let events: Vec<Event> = rows
             .iter()
-            .rev()
-            .find_map(|row| match Event::from_row(row) {
-                Ok(Event::Fixed { round, .. }) => Some((round, row.at)),
-                _ => None,
-            });
-        if let Some((round, at)) = last_fix
-            && round >= ALERT_AT
-        {
-            alerts.push(json!({
-                "at": at.0,
-                "kind": "alert",
-                "state": "open",
-                "text": format!(
-                    "{} reached review round {round}; round {} waits for a role to acknowledge.",
-                    ticket.id,
-                    STOP_AT
-                ),
-                "ticket": ticket.id.to_string(),
-                "topic": null,
-            }));
+            .map(|row| {
+                Event::from_row(row).unwrap_or_else(|_| Event::Other {
+                    name: row.name.clone(),
+                    payload: row.payload.clone(),
+                })
+            })
+            .collect();
+        let rounds = place(ticket.kind, &Facts::fold(&events), None).rounds;
+        let Some(last) = rows.last() else { continue };
+        if !rounds.alert {
+            continue;
         }
+        let round = rounds.round;
+        let text = match rounds.stop {
+            true => format!(
+                "{} is stopped before review round {round} until a role acknowledges.",
+                ticket.id
+            ),
+            false if round < STOP_AT => format!(
+                "{} is starting review round {round}; round {STOP_AT} waits for a role to acknowledge.",
+                ticket.id
+            ),
+            false => format!("{} is starting review round {round}.", ticket.id),
+        };
+        alerts.push(json!({
+            "at": last.at.0,
+            "kind": "alert",
+            "state": "open",
+            "text": text,
+            "ticket": ticket.id.to_string(),
+            "topic": null,
+        }));
     }
     Ok(alerts)
 }
 
-/// Note topics in which another party has owed the owner a reply for over
-/// an hour.
+/// Note topics in which a role has owed the owner a reply for over an hour.
 fn note_alerts(store: &Store, open: &[Topic]) -> Vec<Value> {
     let now = store.now();
     open.iter()
@@ -232,18 +246,15 @@ fn note_alerts(store: &Store, open: &[Topic]) -> Vec<Value> {
             let owes = topic.owes.as_deref()?;
             let since = last_at(topic);
             let waited = now.0 - since.0;
-            if owes == OWNER || waited <= NOTE_WAIT_MS {
+            // A topic for `all` owes no one a reply.
+            if owes == OWNER || owes == "all" || waited <= NOTE_WAIT_MS {
                 return None;
             }
-            let who = match owes {
-                "all" => "No one",
-                name => name,
-            };
             Some(json!({
                 "at": since.0,
                 "kind": "note",
                 "state": "open",
-                "text": format!("{who} has not replied to your note for {} min.", waited / 60_000),
+                "text": format!("{owes} has not replied to your note for {} min.", waited / 60_000),
                 "ticket": topic.root.ticket.map(|ticket| ticket.to_string()),
                 "topic": topic.root.id,
             }))
@@ -309,10 +320,6 @@ pub fn one(store: &Store, id: i64) -> Result<Option<Value>, StoreError> {
         return Ok(None);
     }
     let mut value = summary(store, &topic)?;
-    if let Value::Object(map) = &mut value {
-        map.remove("replies");
-        map.remove("last");
-    }
     let question = question(&topic);
     let posts: Vec<Value> = std::iter::once(&topic.root)
         .chain(&topic.replies)

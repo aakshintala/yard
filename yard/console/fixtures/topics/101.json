@@ -7,6 +7,7 @@
   "keep_list": false,
   "kind": "note",
   "label": "note",
+  "last": "Fine, plan first.",
   "last_at": 1796207000000,
   "live_session": false,
   "owes": null,
@@ -34,6 +35,7 @@
     }
   ],
   "question": null,
+  "replies": 2,
   "state": "closed",
   "ticket": null,
   "title": "Is t-58 small enough to skip a plan?",

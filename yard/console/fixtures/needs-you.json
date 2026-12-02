@@ -12,7 +12,7 @@
       "at": 1796216000000,
       "kind": "alert",
       "state": "open",
-      "text": "t-44 reached review round 4; round 6 waits for a role to acknowledge.",
+      "text": "t-44 is starting review round 4; round 6 waits for a role to acknowledge.",
       "ticket": "t-44",
       "topic": null
     },

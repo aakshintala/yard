@@ -7,6 +7,7 @@
   "keep_list": false,
   "kind": "note",
   "label": "fiber",
+  "last": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
   "last_at": 1796200000000,
   "live_session": false,
   "owes": "flywheel",
@@ -20,6 +21,7 @@
     }
   ],
   "question": null,
+  "replies": 0,
   "state": "open",
   "ticket": "t-58",
   "title": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",

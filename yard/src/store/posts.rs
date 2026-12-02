@@ -124,7 +124,16 @@ pub struct QuestionOption {
 impl QuestionBody {
     /// The body of a question post, or why it is not one.
     pub fn parse(body: &str) -> Result<QuestionBody, String> {
-        serde_json::from_str(body).map_err(|error| error.to_string())
+        // Serde reads a struct from an array too, by position; the body is an
+        // object, and so is each option.
+        let value: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
+        let options = value.get("options").and_then(|options| options.as_array());
+        let objects = value.is_object()
+            && options.is_none_or(|options| options.iter().all(|option| option.is_object()));
+        if !objects {
+            return Err("the body and each option must be a JSON object, not an array".into());
+        }
+        serde_json::from_value(value).map_err(|error| error.to_string())
     }
 }
 
@@ -1225,5 +1234,15 @@ mod tests {
                 )
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_question_body_is_an_object_not_a_positional_array() {
+        let object = r#"{"topic": "yard", "keep_list": false, "title": "T", "context": [], "options": [{"key": "A", "label": "L", "recommended": true, "for": [], "against": []}], "recommendation": "A"}"#;
+        assert!(QuestionBody::parse(object).is_ok());
+        let array = r#"["yard", false, "Title", [], [], "A"]"#;
+        assert!(QuestionBody::parse(array).is_err());
+        let option_array = r#"{"topic": "yard", "keep_list": false, "title": "T", "context": [], "options": [["A", "L", true, [], []]], "recommendation": "A"}"#;
+        assert!(QuestionBody::parse(option_array).is_err());
     }
 }
