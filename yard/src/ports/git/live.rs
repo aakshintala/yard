@@ -399,7 +399,11 @@ impl Git for LiveGit {
         descendant: &CommitSha,
     ) -> Result<bool, PortError> {
         let path = &worktree.path;
-        self.git(path, &["fetch", "--quiet", REMOTE, &worktree.branch])?;
+        {
+            // The fetch writes the shared `origin/<branch>` ref: queue behind other lanes.
+            let _clone = self.lock_clone_of(worktree)?;
+            self.git(path, &["fetch", "--quiet", REMOTE, &worktree.branch])?;
+        }
         let args = [
             "merge-base",
             "--is-ancestor",
@@ -807,6 +811,29 @@ mod tests {
                 .is_ancestor(&worktree, &unknown, &pushed)
                 .is_err()
         );
+    }
+
+    /// The ancestry check's fetch writes the shared `origin/<branch>` ref, so
+    /// it waits for the clone lock like every other writer of the clone.
+    #[test]
+    fn is_ancestor_waits_for_the_clone_lock_while_another_lane_holds_it() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "work", "one\n");
+        let pushed = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        sandbox.git.push(&worktree).unwrap();
+
+        let held = sandbox.git.lock_clone(Path::new(REPO)).unwrap();
+        std::thread::scope(|scope| {
+            let check = scope.spawn(|| sandbox.git.is_ancestor(&worktree, &pushed, &pushed));
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(
+                !check.is_finished(),
+                "the ancestry check fetched while the clone lock was held"
+            );
+            drop(held);
+            assert!(check.join().unwrap().unwrap());
+        });
     }
 
     #[test]
