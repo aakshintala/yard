@@ -25,6 +25,14 @@ pub enum PortError {
     /// A merge was refused because the PR cannot be merged as it stands.
     #[error("{port}: not mergeable: {message}")]
     NotMergeable { port: &'static str, message: String },
+    /// The service asked for a wait longer than the adapter will sleep. The
+    /// caller can wait `wait` and try the pass again later.
+    #[error("{port}: rate limited, try again in {}s: {message}", wait.as_secs())]
+    RateLimited {
+        port: &'static str,
+        wait: std::time::Duration,
+        message: String,
+    },
 }
 
 #[cfg(test)]

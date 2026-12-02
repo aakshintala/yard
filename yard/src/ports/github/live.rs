@@ -11,7 +11,7 @@ mod stub;
 #[cfg(test)]
 mod tests;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,7 +26,7 @@ use super::{Check, CheckState, GitHub, OpenPr, PrSnapshot, PrState, ReviewStatus
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
 use crate::store::GithubCall;
-use crate::types::{CommitSha, PrNumber, Timestamp};
+use crate::types::{CommitSha, PrNumber, TicketId, Timestamp};
 
 /// The commit status context the review status is posted under. The ruleset
 /// on `main` requires it, pinned to the reviewer App.
@@ -90,6 +90,8 @@ pub struct LiveGitHub {
     clock: Arc<dyn Clock>,
     log: CallLog,
     sleep: Box<dyn Fn(Duration)>,
+    /// The ticket calls are made for now, set by `ForTicket`.
+    ticket: Cell<Option<TicketId>>,
     /// Installation ids by App and repo; they do not change.
     installations: RefCell<HashMap<(App, String), i64>>,
     tokens: RefCell<HashMap<(App, String), Token>>,
@@ -157,6 +159,7 @@ impl LiveGitHub {
             clock,
             log,
             sleep: Box::new(std::thread::sleep),
+            ticket: Cell::new(None),
             installations: RefCell::new(HashMap::new()),
             tokens: RefCell::new(HashMap::new()),
         }
@@ -277,6 +280,7 @@ impl LiveGitHub {
                 route: route.to_string(),
                 status,
                 remaining,
+                ticket: self.ticket.get(),
             });
             let (answer, _, wait) = sent?;
             match wait {
@@ -285,12 +289,15 @@ impl LiveGitHub {
                     attempt += 1;
                 }
                 Some(wait) => {
-                    return Err(failed(format!(
-                        "{method} {route}: rate limited ({}), wait {}s, after {attempt} retries: {}",
-                        answer.status,
-                        wait.as_secs(),
-                        answer.message()
-                    )));
+                    return Err(PortError::RateLimited {
+                        port: "github",
+                        wait,
+                        message: format!(
+                            "{method} {route}: status {}, after {attempt} retries: {}",
+                            answer.status,
+                            answer.message()
+                        ),
+                    });
                 }
                 None => return Ok(answer),
             }
@@ -391,6 +398,9 @@ struct Head {
     sha: String,
 }
 
+/// GitHub's page size limit; a shorter page is the last one.
+const PAGE: usize = 100;
+
 #[derive(Deserialize)]
 struct CheckRuns {
     check_runs: Vec<CheckRun>,
@@ -477,7 +487,8 @@ impl GitHub for LiveGitHub {
     }
 
     /// Three calls: the PR, then the check runs and the commit statuses on
-    /// its head. The REST API has no one call that returns all three.
+    /// its head, plus one more for each further page of 100. The REST API has
+    /// no one call that returns all three.
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
         let what = format!("read #{pr}");
         let pull: Pull = self
@@ -493,40 +504,56 @@ impl GitHub for LiveGitHub {
             .json(&what)?;
         let head = pull.head.sha;
         let what = format!("read the checks on {head}");
-        let runs: CheckRuns = self
-            .call(
-                App::Agents,
-                repo,
-                "GET",
-                "/repos/{owner}/{repo}/commits/{ref}/check-runs",
-                &format!("/repos/{repo}/commits/{head}/check-runs?per_page=100"),
-                None,
-            )?
-            .expect_ok(&what)?
-            .json(&what)?;
+        let mut runs = Vec::new();
+        for page in 1.. {
+            let read: CheckRuns = self
+                .call(
+                    App::Agents,
+                    repo,
+                    "GET",
+                    "/repos/{owner}/{repo}/commits/{ref}/check-runs",
+                    &format!("/repos/{repo}/commits/{head}/check-runs?per_page={PAGE}&page={page}"),
+                    None,
+                )?
+                .expect_ok(&what)?
+                .json(&what)?;
+            let last = read.check_runs.len() < PAGE;
+            runs.extend(read.check_runs);
+            if last {
+                break;
+            }
+        }
         let what = format!("read the statuses on {head}");
-        let statuses: CombinedStatus = self
-            .call(
-                App::Agents,
-                repo,
-                "GET",
-                "/repos/{owner}/{repo}/commits/{ref}/status",
-                &format!("/repos/{repo}/commits/{head}/status?per_page=100"),
-                None,
-            )?
-            .expect_ok(&what)?
-            .json(&what)?;
+        let mut statuses = Vec::new();
+        for page in 1.. {
+            let read: CombinedStatus = self
+                .call(
+                    App::Agents,
+                    repo,
+                    "GET",
+                    "/repos/{owner}/{repo}/commits/{ref}/status",
+                    &format!("/repos/{repo}/commits/{head}/status?per_page={PAGE}&page={page}"),
+                    None,
+                )?
+                .expect_ok(&what)?
+                .json(&what)?;
+            let last = read.statuses.len() < PAGE;
+            statuses.extend(read.statuses);
+            if last {
+                break;
+            }
+        }
 
         let state = match (pull.state.as_str(), pull.merged_at.is_some()) {
             (_, true) => PrState::Merged,
             ("open", false) => PrState::Open,
             _ => PrState::Closed,
         };
-        let runs = runs.check_runs.iter().map(|run| Check {
+        let runs = runs.iter().map(|run| Check {
             name: run.name.clone(),
             state: run.state(),
         });
-        let statuses = statuses.statuses.iter().map(|status| Check {
+        let statuses = statuses.iter().map(|status| Check {
             name: status.context.clone(),
             state: status.state(),
         });
@@ -593,5 +620,9 @@ impl GitHub for LiveGitHub {
                 Ok(CommitSha(merged.sha))
             }
         }
+    }
+
+    fn set_ticket(&self, ticket: Option<TicketId>) {
+        self.ticket.set(ticket);
     }
 }

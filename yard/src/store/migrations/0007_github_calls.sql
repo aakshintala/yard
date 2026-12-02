@@ -10,5 +10,7 @@ CREATE TABLE github_calls (
     -- NULL when no answer came back.
     status    INTEGER,
     -- The `x-ratelimit-remaining` header, when the answer had one.
-    remaining INTEGER
+    remaining INTEGER,
+    -- The ticket the call was made for; NULL for a call made for none.
+    ticket    INTEGER
 ) STRICT;

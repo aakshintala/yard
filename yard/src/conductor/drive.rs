@@ -161,9 +161,11 @@ impl Conductor<'_> {
     /// Read the PR once it is open and until the record shows it merged.
     fn read_pr(&self, ticket: &Ticket, facts: &Facts) -> Result<Option<PrRead>, PortError> {
         match (facts.pr, &facts.pushed, facts.merged || facts.finished) {
-            (Some(pr), Some(pushed), false) => {
-                Ok(Some(self.github.read_pr(&ticket.repo, pr, pushed)?))
-            }
+            (Some(pr), Some(pushed), false) => Ok(Some(
+                self.github
+                    .for_ticket(ticket.id)
+                    .read_pr(&ticket.repo, pr, pushed)?,
+            )),
             _ => Ok(None),
         }
     }
@@ -226,7 +228,7 @@ impl Conductor<'_> {
                 Event::Pushed { commit }
             }
             Step::OpenPr => {
-                let pr = self.github.open_pr(&OpenPr {
+                let pr = self.github.for_ticket(ticket.id).open_pr(&OpenPr {
                     repo: ticket.repo.clone(),
                     branch: need(&facts.worktree, "a worktree")?.branch.clone(),
                     head: need(&facts.pushed, "a pushed commit")?.clone(),
@@ -292,9 +294,9 @@ impl Conductor<'_> {
             Step::Merge => {
                 let pr = *need(&facts.pr, "a pull request")?;
                 let head = need(&facts.pushed, "a pushed commit")?;
-                self.github
-                    .post_status(&ticket.repo, head, ReviewStatus::Approved)?;
-                let commit = self.github.merge(&ticket.repo, pr, head)?;
+                let github = self.github.for_ticket(ticket.id);
+                github.post_status(&ticket.repo, head, ReviewStatus::Approved)?;
+                let commit = github.merge(&ticket.repo, pr, head)?;
                 Event::Merged { pr, commit }
             }
             Step::AfterMerge => {

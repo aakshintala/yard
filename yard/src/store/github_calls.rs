@@ -3,7 +3,7 @@
 use rusqlite::params;
 
 use super::{Store, StoreError};
-use crate::types::Timestamp;
+use crate::types::{TicketId, Timestamp};
 
 /// One request to the GitHub API. The store stamps the time.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,20 +17,23 @@ pub struct GithubCall {
     pub status: Option<u16>,
     /// The rate limit left after the call, when GitHub said.
     pub remaining: Option<i64>,
+    /// The ticket the call was made for; `None` for a call made for none.
+    pub ticket: Option<TicketId>,
 }
 
 impl Store {
     pub fn record_github_call(&self, call: &GithubCall) -> Result<(), StoreError> {
         self.conn.execute(
-            "INSERT INTO github_calls (at, app, method, route, status, remaining)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO github_calls (at, app, method, route, status, remaining, ticket)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 self.now().0,
                 call.app,
                 call.method,
                 call.route,
                 call.status,
-                call.remaining
+                call.remaining,
+                call.ticket.map(|ticket| ticket.0)
             ],
         )?;
         Ok(())
@@ -42,7 +45,7 @@ impl Store {
         since: Timestamp,
     ) -> Result<Vec<(Timestamp, GithubCall)>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT at, app, method, route, status, remaining FROM github_calls
+            "SELECT at, app, method, route, status, remaining, ticket FROM github_calls
              WHERE at >= ?1 ORDER BY id",
         )?;
         let rows = statement.query_map([since.0], |row| {
@@ -54,6 +57,7 @@ impl Store {
                     route: row.get(3)?,
                     status: row.get(4)?,
                     remaining: row.get(5)?,
+                    ticket: row.get::<_, Option<i64>>(6)?.map(TicketId),
                 },
             ))
         })?;
@@ -76,6 +80,7 @@ mod tests {
             route: route.to_string(),
             status,
             remaining: status.map(|_| 4_999),
+            ticket: None,
         }
     }
 
@@ -92,5 +97,29 @@ mod tests {
             store.github_calls(since).unwrap(),
             [(since, call("/a", Some(200))), (since, call("/b", None)),]
         );
+    }
+
+    #[test]
+    fn a_call_keeps_its_ticket_and_a_call_with_none_stays_null() {
+        let (store, _) = store();
+        let for_ticket = GithubCall {
+            ticket: Some(TicketId(7)),
+            ..call("/a", Some(200))
+        };
+        store.record_github_call(&for_ticket).unwrap();
+        store.record_github_call(&call("/b", Some(200))).unwrap();
+
+        let calls = store.github_calls(Timestamp(0)).unwrap();
+        assert_eq!(calls[0].1.ticket, Some(TicketId(7)));
+        assert_eq!(calls[1].1.ticket, None);
+        let nulls: i64 = store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM github_calls WHERE ticket IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(nulls, 1);
     }
 }

@@ -20,6 +20,7 @@ use crate::ports::clock::fake::FakeClock;
 use crate::ports::github::PrRead;
 use crate::store::Store;
 use crate::store::testing::store;
+use crate::types::TicketId;
 
 const REPO: &str = "example/widgets";
 const AGENTS_APP: u64 = 101;
@@ -137,12 +138,12 @@ fn read(pull_json: String, runs: String, statuses_json: String) -> Vec<Reply> {
     vec![
         reply("GET /repos/example/widgets/pulls/7", 200, &pull_json),
         reply(
-            "GET /repos/example/widgets/commits/c1/check-runs?per_page=100",
+            "GET /repos/example/widgets/commits/c1/check-runs?per_page=100&page=1",
             200,
             &runs,
         ),
         reply(
-            "GET /repos/example/widgets/commits/c1/status?per_page=100",
+            "GET /repos/example/widgets/commits/c1/status?per_page=100&page=1",
             200,
             &statuses_json,
         ),
@@ -511,4 +512,128 @@ fn one_ticket_from_open_pr_to_merge_takes_seventeen_calls() {
     assert!(matches!(last, PrRead::Ready(_)));
     assert_eq!(merged, CommitSha("m1".to_string()));
     assert_eq!(h.store.github_calls(Timestamp(0)).unwrap().len(), 17);
+}
+
+/// `count` passing check runs, `n0`, `n1`, ...
+fn many_runs(count: usize) -> String {
+    let names: Vec<String> = (0..count).map(|n| format!("n{n}")).collect();
+    let runs: Vec<(&str, &str, &str)> = names
+        .iter()
+        .map(|name| (name.as_str(), "completed", r#""success""#))
+        .collect();
+    check_runs(&runs)
+}
+
+/// `count` passing commit statuses.
+fn many_statuses(count: usize) -> String {
+    let names: Vec<String> = (0..count).map(|n| format!("s{n}")).collect();
+    let all: Vec<(&str, &str)> = names
+        .iter()
+        .map(|name| (name.as_str(), "success"))
+        .collect();
+    statuses(&all)
+}
+
+#[test]
+fn a_failed_check_or_status_on_a_later_page_is_not_missed() {
+    let base = "GET /repos/example/widgets/commits/c1";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            "GET /repos/example/widgets/pulls/7",
+            200,
+            &pull(7, "open", "null", "c1"),
+        ),
+        reply(
+            &format!("{base}/check-runs?per_page=100&page=1"),
+            200,
+            &many_runs(100),
+        ),
+        reply(
+            &format!("{base}/check-runs?per_page=100&page=2"),
+            200,
+            &check_runs(&[("late", "completed", r#""failure""#)]),
+        ),
+        reply(
+            &format!("{base}/status?per_page=100&page=1"),
+            200,
+            &many_statuses(100),
+        ),
+        reply(
+            &format!("{base}/status?per_page=100&page=2"),
+            200,
+            &statuses(&[("late-status", "error")]),
+        ),
+    ]);
+    let h = harness(&stub, "pages");
+
+    let snapshot = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
+    assert_eq!(snapshot.checks.len(), 202);
+    let failed: Vec<&str> = snapshot
+        .checks
+        .iter()
+        .filter(|check| check.state == CheckState::Failed)
+        .map(|check| check.name.as_str())
+        .collect();
+    assert_eq!(failed, ["late", "late-status"]);
+}
+
+#[test]
+fn a_wait_past_the_cap_is_returned_with_the_time_github_gave_and_not_slept() {
+    let get = "GET /repos/example/widgets/pulls/7";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(get, 429, r#"{"message": "Too many requests"}"#).header("retry-after", "3600"),
+    ]);
+    let h = harness(&stub, "long-wait");
+
+    let error = h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err();
+    match error {
+        PortError::RateLimited { wait, .. } => assert_eq!(wait, Duration::from_secs(3600)),
+        other => panic!("expected RateLimited, got {other}"),
+    }
+    assert!(h.slept.borrow().is_empty());
+    assert_eq!(stub.sent().len(), 3);
+}
+
+#[test]
+fn calls_are_logged_with_the_ticket_they_were_made_for() {
+    let status = "POST /repos/example/widgets/statuses/c1";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(status, 201, "{}"),
+        reply(status, 201, "{}"),
+    ]);
+    let h = harness(&stub, "ticket-log");
+    let commit = CommitSha("c1".to_string());
+    let github: &dyn GitHub = &h.github;
+
+    github
+        .for_ticket(TicketId(3))
+        .post_status(REPO, &commit, ReviewStatus::Approved)
+        .unwrap();
+    github
+        .post_status(REPO, &commit, ReviewStatus::Approved)
+        .unwrap();
+
+    let tickets: Vec<Option<TicketId>> = h
+        .store
+        .github_calls(Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .map(|(_, call)| call.ticket)
+        .collect();
+    // The token calls made inside a ticket's call belong to that ticket.
+    assert_eq!(
+        tickets,
+        [
+            Some(TicketId(3)),
+            Some(TicketId(3)),
+            Some(TicketId(3)),
+            None
+        ]
+    );
 }
