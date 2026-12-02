@@ -255,6 +255,22 @@ impl Store {
         Ok(())
     }
 
+    /// [`Store::finish_job`] and the append of one event, in one transaction
+    /// that the caller's live claim fences: both are written, or neither.
+    pub fn finish_job_held(
+        &self,
+        held: Held<'_>,
+        job: JobId,
+        (state, log, tokens): (JobState, &str, Option<u64>),
+        (name, payload): (&str, &serde_json::Value),
+    ) -> Result<(), StoreError> {
+        self.while_held(held, || {
+            self.finish_job(job, state, log, tokens)?;
+            self.append_event(held.ticket, name, payload)?;
+            Ok(())
+        })
+    }
+
     /// Every job of every run of a ticket, oldest first.
     pub fn jobs(&self, ticket: TicketId) -> Result<Vec<Job>, StoreError> {
         let mut statement = self.conn.prepare(&format!(

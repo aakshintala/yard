@@ -463,7 +463,7 @@ impl Conductor<'_> {
                     tier: self.tier(ticket.id, step)?,
                     repair: None,
                 };
-                let (job, state, result) = self.run_job(run, &spec, Some(&commit))?;
+                let (job, state, result, _) = self.run_job(run, &spec, Some(&commit), false)?;
                 // A commit made while the check ran was not checked.
                 if self.worktree_moved(ticket.id, worktree, &commit)? {
                     return Ok(());
@@ -1146,36 +1146,24 @@ impl Conductor<'_> {
     fn job(&self, step: Step, run: RunId, spec: &JobSpec) -> Result<(JobId, JobResult), Halt> {
         let kind = spec.kind;
         loop {
-            let (job, state, result) = self.run_job(run, spec, None)?;
+            let (job, state, result, retried) = self.run_job(run, spec, None, true)?;
             if state == JobState::Succeeded {
                 return Ok((job, result));
             }
-            // A job that never reached a model is started once more per kind
-            // and head; the record says so, so a restart retries no more.
-            let text = std::fs::read_to_string(&result.log).unwrap_or_default();
+            if retried {
+                continue;
+            }
             let facts = Facts::fold(&self.events(spec.ticket)?);
-            let commit = facts.head;
             let retried = facts
                 .retried
                 .into_iter()
-                .find(|(k, c, _)| *k == kind && *c == commit);
-            let seen = match (never_reached_model(state, &text), retried) {
-                (Some(rule), None) => {
-                    let rule = rule.to_string();
-                    let event = Event::JobRetried {
-                        job,
-                        kind,
-                        rule,
-                        commit,
-                    };
-                    self.append(spec.ticket, &event)?;
-                    continue;
-                }
-                (_, Some((_, _, rule))) => format!(
+                .find(|(k, c, _)| *k == kind && *c == facts.head);
+            let seen = match retried {
+                Some((_, _, rule)) => format!(
                     "the {kind} job failed, retried once after its first run never reached a \
                      model ({rule})"
                 ),
-                (None, None) => format!("the {kind} job failed"),
+                None => format!("the {kind} job failed"),
             };
             return Err(Halt::Park(ParkReport {
                 step,
@@ -1193,12 +1181,19 @@ impl Conductor<'_> {
     /// the job starts, and a check left behind on another commit is not
     /// adopted: it checked that commit, not this one, so it is stopped, ended
     /// as discarded, and a fresh check starts.
+    ///
+    /// With `retry`, a failed job that never reached a model, of a kind not
+    /// yet retried on this head, ends in the same transaction that appends
+    /// `job.retried`, and the last field is `true`: the caller starts it once
+    /// more. A pass that dies before that transaction leaves the job
+    /// unfinished, and the next pass waits on it and decides again.
     fn run_job(
         &self,
         run: RunId,
         spec: &JobSpec,
         on: Option<&CommitSha>,
-    ) -> Result<(JobId, JobState, JobResult), Halt> {
+        retry: bool,
+    ) -> Result<(JobId, JobState, JobResult, bool), Halt> {
         let kind = spec.kind;
         let (job, left_behind) = loop {
             let (job, left_behind) = self.store.reserve_job(self.held(spec.ticket), run, kind)?;
@@ -1252,9 +1247,55 @@ impl Conductor<'_> {
             }
         };
         let result = self.jobs.result(&handle)?;
-        self.store
-            .finish_job(job, state, &result.log, result.tokens)?;
-        Ok((job, state, result))
+        let ended = (state, result.log.as_str(), result.tokens);
+        let retried = match retry {
+            true => self.retried(spec, job, state, &result.log)?,
+            false => None,
+        };
+        match &retried {
+            Some(event) => {
+                let (name, payload) = event.to_row().map_err(StoreError::Json)?;
+                let held = self.held(spec.ticket);
+                self.store
+                    .finish_job_held(held, job, ended, (&name, &payload))?;
+            }
+            None => self.store.finish_job(job, ended.0, ended.1, ended.2)?,
+        }
+        Ok((job, state, result, retried.is_some()))
+    }
+
+    /// The `job.retried` event for a job that ended in `state` with its final
+    /// text at `log`: `None` unless it failed without reaching a model and
+    /// its kind has had no retry on this head.
+    fn retried(
+        &self,
+        spec: &JobSpec,
+        job: JobId,
+        state: JobState,
+        log: &str,
+    ) -> Result<Option<Event>, Halt> {
+        if state != JobState::Failed {
+            return Ok(None);
+        }
+        let text = std::fs::read_to_string(log).unwrap_or_default();
+        let Some(rule) = never_reached_model(state, &text) else {
+            return Ok(None);
+        };
+        let facts = Facts::fold(&self.events(spec.ticket)?);
+        let kind = spec.kind;
+        if facts
+            .retried
+            .iter()
+            .any(|(k, c, _)| *k == kind && *c == facts.head)
+        {
+            return Ok(None);
+        }
+        Ok(Some(Event::JobRetried {
+            job,
+            kind,
+            rule: rule.to_string(),
+            commit: facts.head,
+        }))
     }
 }
 

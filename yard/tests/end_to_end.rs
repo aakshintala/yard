@@ -3275,7 +3275,29 @@ fn dies_once_the_retry_starts(world: &World, ticket: TicketId) {
 }
 
 #[test]
-fn a_restart_between_the_refusal_and_the_retry_still_retries_once() {
+fn a_pass_that_dies_between_the_refusal_and_recording_the_retry_still_retries_once() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    refused(&world, JobKind::Review);
+    refused(&world, JobKind::Review);
+
+    // lane-a's claim is gone when its refused review ends: it writes
+    // neither the job's end nor `job.retried`.
+    assert!(claim_lost(outlasted(&world, ticket, JobKind::Review)));
+    assert!(retries(&world, ticket).is_empty());
+
+    // lane-b waits on that review, records its retry, and parks when the
+    // retry is refused too: two reviews, one retry.
+    let Outcome::Park(report) = world.conductor("lane-b").run(ticket).unwrap().outcome else {
+        panic!("expected a park");
+    };
+    assert!(report.seen.contains("retried once"), "{}", report.seen);
+    assert_eq!(count(&world, JobKind::Review), 2);
+    assert_eq!(retries(&world, ticket).len(), 1);
+}
+
+#[test]
+fn a_restart_while_the_retry_runs_waits_on_it_and_retries_no_more() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     refused(&world, JobKind::Review);
