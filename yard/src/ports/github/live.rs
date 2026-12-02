@@ -1,36 +1,597 @@
-use super::{GitHub, OpenPr, PrSnapshot, ReviewStatus};
+//! The GitHub adapter: the REST API, authenticated as a GitHub App.
+//!
+//! Two Apps act. The agents App opens and merges PRs and reads them; the
+//! reviewer App only posts the review status, so a lane cannot approve itself.
+//! Each request is passed to a logging hook, and an answer that says "rate
+//! limited" is retried after the wait it gives, a bounded number of times.
+
+mod auth;
+#[cfg(test)]
+mod stub;
+#[cfg(test)]
+mod tests;
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use ureq::http::{Request, Response};
+
+use super::{Check, CheckState, GitHub, OpenPr, PrSnapshot, PrState, ReviewStatus};
 use crate::ports::PortError;
-use crate::types::{CommitSha, PrNumber};
+use crate::ports::clock::Clock;
+use crate::store::GithubCall;
+use crate::types::{CommitSha, PrNumber, Timestamp};
 
-/// The real GitHub adapter. Not written yet: every call says so.
-pub struct LiveGitHub;
+/// The commit status context the review status is posted under. The ruleset
+/// on `main` requires it, pinned to the reviewer App.
+pub const REVIEW_CONTEXT: &str = "yard/review";
 
-fn not_implemented<T>(operation: &'static str) -> Result<T, PortError> {
-    Err(PortError::NotImplemented {
+/// Retries after a rate-limit answer, on top of the first try.
+const RETRIES: u32 = 3;
+/// A rate-limit wait longer than this fails the call instead of blocking it.
+const LONGEST_WAIT: Duration = Duration::from_secs(15 * 60);
+/// The wait GitHub asks for when a secondary rate limit gives no time.
+const DEFAULT_WAIT: Duration = Duration::from_secs(60);
+/// An installation token lasts an hour; it is renewed after this long.
+const TOKEN_LIFE: Duration = Duration::from_secs(50 * 60);
+
+/// One GitHub App: its id and where its private key file is. The key is read
+/// from the file each time a token is made, and never logged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppConfig {
+    pub app_id: u64,
+    pub key_path: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveConfig {
+    /// The API root, `https://api.github.com` for github.com.
+    pub api: String,
+    /// The branch PRs are opened against.
+    pub base_branch: String,
+    /// Opens, reads and merges PRs.
+    pub agents: AppConfig,
+    /// Posts the review status and nothing else.
+    pub reviewer: AppConfig,
+}
+
+/// Called once for every request sent, retries included.
+pub type CallLog = Box<dyn Fn(&GithubCall)>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum App {
+    Agents,
+    Reviewer,
+}
+
+impl App {
+    fn name(self) -> &'static str {
+        match self {
+            App::Agents => "agents",
+            App::Reviewer => "reviewer",
+        }
+    }
+}
+
+struct Token {
+    value: String,
+    renew_at: Timestamp,
+}
+
+pub struct LiveGitHub {
+    config: LiveConfig,
+    http: ureq::Agent,
+    clock: Arc<dyn Clock>,
+    log: CallLog,
+    sleep: Box<dyn Fn(Duration)>,
+    /// Installation ids by App and repo; they do not change.
+    installations: RefCell<HashMap<(App, String), i64>>,
+    tokens: RefCell<HashMap<(App, String), Token>>,
+}
+
+/// An answer read in full.
+struct Answer {
+    status: u16,
+    body: String,
+}
+
+impl Answer {
+    fn ok(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+
+    fn json<T: DeserializeOwned>(&self, what: &str) -> Result<T, PortError> {
+        serde_json::from_str(&self.body)
+            .map_err(|error| failed(format!("{what}: unexpected answer: {error}")))
+    }
+
+    /// GitHub's `message` field, or the body when there is none.
+    fn message(&self) -> String {
+        #[derive(Deserialize)]
+        struct Message {
+            message: String,
+        }
+        serde_json::from_str::<Message>(&self.body)
+            .map(|answer| answer.message)
+            .unwrap_or_else(|_| self.body.clone())
+    }
+
+    /// Fail unless the status is 2xx.
+    fn expect_ok(self, what: &str) -> Result<Answer, PortError> {
+        if self.ok() {
+            Ok(self)
+        } else {
+            Err(failed(format!(
+                "{what}: GitHub answered {}: {}",
+                self.status,
+                self.message()
+            )))
+        }
+    }
+}
+
+fn failed(message: String) -> PortError {
+    PortError::Failed {
         port: "github",
-        operation,
-    })
+        message,
+    }
+}
+
+impl LiveGitHub {
+    pub fn new(config: LiveConfig, clock: Arc<dyn Clock>, log: CallLog) -> LiveGitHub {
+        let http = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(30)))
+            .user_agent("yard")
+            .build()
+            .into();
+        LiveGitHub {
+            config,
+            http,
+            clock,
+            log,
+            sleep: Box::new(std::thread::sleep),
+            installations: RefCell::new(HashMap::new()),
+            tokens: RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// Replace how a rate-limit wait is slept, so a test need not wait.
+    pub fn with_sleep(mut self, sleep: Box<dyn Fn(Duration)>) -> LiveGitHub {
+        self.sleep = sleep;
+        self
+    }
+
+    fn app(&self, app: App) -> &AppConfig {
+        match app {
+            App::Agents => &self.config.agents,
+            App::Reviewer => &self.config.reviewer,
+        }
+    }
+
+    /// A request to the repo's API as `app`, with an installation token.
+    fn call(
+        &self,
+        app: App,
+        repo: &str,
+        method: &'static str,
+        route: &'static str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Answer, PortError> {
+        let token = self.token(app, repo)?;
+        self.send(app, &token, method, route, path, body)
+    }
+
+    /// The installation token for `app` on `repo`: the cached one until it is
+    /// near its hour, then a new one.
+    fn token(&self, app: App, repo: &str) -> Result<String, PortError> {
+        let key = (app, repo.to_string());
+        let now = self.clock.now();
+        if let Some(token) = self.tokens.borrow().get(&key)
+            && now < token.renew_at
+        {
+            return Ok(token.value.clone());
+        }
+        let config = self.app(app);
+        let jwt = auth::jwt(config.app_id, &config.key_path, now)?;
+        let installation = match self.installations.borrow().get(&key) {
+            Some(id) => *id,
+            None => {
+                #[derive(Deserialize)]
+                struct Installation {
+                    id: i64,
+                }
+                let what = format!("find the {} App's installation on {repo}", app.name());
+                let answer = self
+                    .send(
+                        app,
+                        &jwt,
+                        "GET",
+                        "/repos/{owner}/{repo}/installation",
+                        &format!("/repos/{repo}/installation"),
+                        None,
+                    )?
+                    .expect_ok(&what)?;
+                answer.json::<Installation>(&what)?.id
+            }
+        };
+        self.installations
+            .borrow_mut()
+            .insert(key.clone(), installation);
+
+        #[derive(Deserialize)]
+        struct AccessToken {
+            token: String,
+        }
+        let name = repo.rsplit('/').next().unwrap_or(repo);
+        let what = format!("make a token for the {} App", app.name());
+        let answer = self
+            .send(
+                app,
+                &jwt,
+                "POST",
+                "/app/installations/{installation_id}/access_tokens",
+                &format!("/app/installations/{installation}/access_tokens"),
+                Some(&json!({ "repositories": [name] })),
+            )?
+            .expect_ok(&what)?;
+        let value = answer.json::<AccessToken>(&what)?.token;
+        self.tokens.borrow_mut().insert(
+            key,
+            Token {
+                value: value.clone(),
+                renew_at: now.plus(TOKEN_LIFE),
+            },
+        );
+        Ok(value)
+    }
+
+    /// Send one request, log it, and retry while GitHub says to wait.
+    fn send(
+        &self,
+        app: App,
+        bearer: &str,
+        method: &'static str,
+        route: &'static str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Answer, PortError> {
+        let url = format!("{}{path}", self.config.api.trim_end_matches('/'));
+        let mut attempt = 0;
+        loop {
+            let sent = self.send_once(bearer, method, &url, body);
+            let (status, remaining) = match &sent {
+                Ok((answer, remaining, _)) => (Some(answer.status), *remaining),
+                Err(_) => (None, None),
+            };
+            (self.log)(&GithubCall {
+                app: app.name().to_string(),
+                method: method.to_string(),
+                route: route.to_string(),
+                status,
+                remaining,
+            });
+            let (answer, _, wait) = sent?;
+            match wait {
+                Some(wait) if attempt < RETRIES && wait <= LONGEST_WAIT => {
+                    (self.sleep)(wait);
+                    attempt += 1;
+                }
+                Some(wait) => {
+                    return Err(failed(format!(
+                        "{method} {route}: rate limited ({}), wait {}s, after {attempt} retries: {}",
+                        answer.status,
+                        wait.as_secs(),
+                        answer.message()
+                    )));
+                }
+                None => return Ok(answer),
+            }
+        }
+    }
+
+    /// One request: the answer, the rate limit left, and how long to wait
+    /// before a retry when the answer is a rate limit.
+    fn send_once(
+        &self,
+        bearer: &str,
+        method: &str,
+        url: &str,
+        body: Option<&Value>,
+    ) -> Result<(Answer, Option<i64>, Option<Duration>), PortError> {
+        let request = Request::builder()
+            .method(method)
+            .uri(url)
+            .header("accept", "application/vnd.github+json")
+            .header("x-github-api-version", "2022-11-28")
+            .header("authorization", format!("Bearer {bearer}"));
+        let transport = |error: ureq::Error| failed(format!("{method} {url}: {error}"));
+        let mut response = match body {
+            Some(body) => {
+                let request = request
+                    .header("content-type", "application/json")
+                    .body(body.to_string())
+                    .map_err(|error| failed(error.to_string()))?;
+                self.http.run(request).map_err(transport)?
+            }
+            None => {
+                let request = request
+                    .body(())
+                    .map_err(|error| failed(error.to_string()))?;
+                self.http.run(request).map_err(transport)?
+            }
+        };
+        let remaining = header(&response, "x-ratelimit-remaining");
+        let wait = self.rate_limit_wait(&response);
+        let answer = Answer {
+            status: response.status().as_u16(),
+            body: response.body_mut().read_to_string().map_err(transport)?,
+        };
+        let wait = wait.or_else(|| {
+            let secondary = answer.status == 403
+                && answer
+                    .message()
+                    .to_lowercase()
+                    .contains("secondary rate limit");
+            (answer.status == 429 || secondary).then_some(DEFAULT_WAIT)
+        });
+        Ok((answer, remaining, wait))
+    }
+
+    /// The wait a 403 or 429 answer gives: `retry-after`, or the time to
+    /// `x-ratelimit-reset` when no requests are left. `None` for anything else,
+    /// so a 403 that is a missing permission is not retried.
+    fn rate_limit_wait(&self, response: &Response<ureq::Body>) -> Option<Duration> {
+        if !matches!(response.status().as_u16(), 403 | 429) {
+            return None;
+        }
+        if let Some(seconds) = header::<u64>(response, "retry-after") {
+            return Some(Duration::from_secs(seconds));
+        }
+        if header::<i64>(response, "x-ratelimit-remaining") == Some(0) {
+            let reset = header::<i64>(response, "x-ratelimit-reset")?;
+            let millis = reset.saturating_mul(1_000) - self.clock.now().0;
+            // One second past the reset, so the window has surely turned.
+            return Some(Duration::from_millis(
+                u64::try_from(millis).unwrap_or(0) + 1_000,
+            ));
+        }
+        None
+    }
+}
+
+fn header<T: std::str::FromStr>(response: &Response<ureq::Body>, name: &str) -> Option<T> {
+    response
+        .headers()
+        .get(name)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+#[derive(Deserialize)]
+struct Pull {
+    number: i64,
+    state: String,
+    merged_at: Option<String>,
+    head: Head,
+}
+
+#[derive(Deserialize)]
+struct Head {
+    sha: String,
+}
+
+#[derive(Deserialize)]
+struct CheckRuns {
+    check_runs: Vec<CheckRun>,
+}
+
+#[derive(Deserialize)]
+struct CheckRun {
+    name: String,
+    status: String,
+    conclusion: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CombinedStatus {
+    statuses: Vec<Status>,
+}
+
+#[derive(Deserialize)]
+struct Status {
+    context: String,
+    state: String,
+}
+
+impl CheckRun {
+    fn state(&self) -> CheckState {
+        match (self.status.as_str(), self.conclusion.as_deref()) {
+            ("completed", Some("success" | "neutral" | "skipped")) => CheckState::Passed,
+            ("completed", _) => CheckState::Failed,
+            _ => CheckState::Pending,
+        }
+    }
+}
+
+impl Status {
+    fn state(&self) -> CheckState {
+        match self.state.as_str() {
+            "success" => CheckState::Passed,
+            "pending" => CheckState::Pending,
+            _ => CheckState::Failed,
+        }
+    }
 }
 
 impl GitHub for LiveGitHub {
-    fn open_pr(&self, _request: &OpenPr) -> Result<PrNumber, PortError> {
-        not_implemented("open_pr")
+    fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
+        let repo = &request.repo;
+        let owner = repo.split('/').next().unwrap_or(repo);
+        let what = format!("look for an open PR from {}", request.branch);
+        let open: Vec<Pull> = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/pulls",
+                &format!(
+                    "/repos/{repo}/pulls?state=open&head={owner}:{}",
+                    request.branch
+                ),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        if let Some(pull) = open.first() {
+            return Ok(PrNumber(pull.number));
+        }
+        let what = format!("open a PR from {}", request.branch);
+        let created: Pull = self
+            .call(
+                App::Agents,
+                repo,
+                "POST",
+                "/repos/{owner}/{repo}/pulls",
+                &format!("/repos/{repo}/pulls"),
+                Some(&json!({
+                    "title": request.title,
+                    "body": request.body,
+                    "head": request.branch,
+                    "base": self.config.base_branch,
+                })),
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        Ok(PrNumber(created.number))
     }
 
-    fn fetch_pr(&self, _repo: &str, _pr: PrNumber) -> Result<PrSnapshot, PortError> {
-        not_implemented("fetch_pr")
+    /// Three calls: the PR, then the check runs and the commit statuses on
+    /// its head. The REST API has no one call that returns all three.
+    fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
+        let what = format!("read #{pr}");
+        let pull: Pull = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/pulls/{pull_number}",
+                &format!("/repos/{repo}/pulls/{pr}"),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        let head = pull.head.sha;
+        let what = format!("read the checks on {head}");
+        let runs: CheckRuns = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/commits/{ref}/check-runs",
+                &format!("/repos/{repo}/commits/{head}/check-runs?per_page=100"),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        let what = format!("read the statuses on {head}");
+        let statuses: CombinedStatus = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/commits/{ref}/status",
+                &format!("/repos/{repo}/commits/{head}/status?per_page=100"),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+
+        let state = match (pull.state.as_str(), pull.merged_at.is_some()) {
+            (_, true) => PrState::Merged,
+            ("open", false) => PrState::Open,
+            _ => PrState::Closed,
+        };
+        let runs = runs.check_runs.iter().map(|run| Check {
+            name: run.name.clone(),
+            state: run.state(),
+        });
+        let statuses = statuses.statuses.iter().map(|status| Check {
+            name: status.context.clone(),
+            state: status.state(),
+        });
+        Ok(PrSnapshot {
+            head: CommitSha(head),
+            state,
+            checks: runs.chain(statuses).collect(),
+        })
     }
 
     fn post_status(
         &self,
-        _repo: &str,
-        _commit: &CommitSha,
-        _status: ReviewStatus,
+        repo: &str,
+        commit: &CommitSha,
+        status: ReviewStatus,
     ) -> Result<(), PortError> {
-        not_implemented("post_status")
+        let (state, description) = match status {
+            ReviewStatus::Approved => ("success", "Approved by the yard review"),
+        };
+        self.call(
+            App::Reviewer,
+            repo,
+            "POST",
+            "/repos/{owner}/{repo}/statuses/{sha}",
+            &format!("/repos/{repo}/statuses/{commit}"),
+            Some(&json!({
+                "state": state,
+                "context": REVIEW_CONTEXT,
+                "description": description,
+            })),
+        )?
+        .expect_ok(&format!("post the review status on {commit}"))?;
+        Ok(())
     }
 
-    fn merge(&self, _repo: &str, _pr: PrNumber, _head: &CommitSha) -> Result<CommitSha, PortError> {
-        not_implemented("merge")
+    /// Squash-merge only if the head is still `head`. GitHub answers 409 when
+    /// the head moved and 405 when the PR cannot be merged.
+    fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
+        #[derive(Deserialize)]
+        struct Merged {
+            sha: String,
+        }
+        let answer = self.call(
+            App::Agents,
+            repo,
+            "PUT",
+            "/repos/{owner}/{repo}/pulls/{pull_number}/merge",
+            &format!("/repos/{repo}/pulls/{pr}/merge"),
+            Some(&json!({ "merge_method": "squash", "sha": head.0 })),
+        )?;
+        let message = || format!("#{pr} at {head}: {}", answer.message());
+        match answer.status {
+            409 => Err(PortError::HeadMoved {
+                port: "github",
+                message: message(),
+            }),
+            405 => Err(PortError::NotMergeable {
+                port: "github",
+                message: message(),
+            }),
+            _ => {
+                let what = format!("merge #{pr}");
+                let merged: Merged = answer.expect_ok(&what)?.json(&what)?;
+                Ok(CommitSha(merged.sha))
+            }
+        }
     }
 }

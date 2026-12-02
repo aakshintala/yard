@@ -1,0 +1,514 @@
+//! The adapter against the local stub. Answers are trimmed to the fields the
+//! adapter reads, in the shapes GitHub's REST reference documents.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use ring::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
+use rsa::RsaPrivateKey;
+use rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
+use serde_json::Value;
+
+use super::stub::{Reply, Stub, reply};
+use super::*;
+use crate::ports::clock::fake::FakeClock;
+use crate::ports::github::PrRead;
+use crate::store::Store;
+use crate::store::testing::store;
+
+const REPO: &str = "example/widgets";
+const AGENTS_APP: u64 = 101;
+const REVIEWER_APP: u64 = 202;
+
+/// A throwaway 2048-bit key made once per test run: (PKCS#1 PEM, public DER).
+fn key() -> &'static (String, Vec<u8>) {
+    static KEY: OnceLock<(String, Vec<u8>)> = OnceLock::new();
+    KEY.get_or_init(|| {
+        let key = RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
+        let pem = key.to_pkcs1_pem(LineEnding::LF).unwrap().to_string();
+        let public = key.to_public_key().to_pkcs1_der().unwrap().into_vec();
+        (pem, public)
+    })
+}
+
+/// The key written to a file of the test's own, as config names it.
+fn key_file(test: &str) -> PathBuf {
+    let path =
+        std::env::temp_dir().join(format!("yard-github-key-{}-{test}.pem", std::process::id()));
+    std::fs::write(&path, &key().0).unwrap();
+    path
+}
+
+struct Harness {
+    github: LiveGitHub,
+    store: Rc<Store>,
+    clock: Arc<FakeClock>,
+    slept: Rc<RefCell<Vec<Duration>>>,
+}
+
+fn harness(stub: &Stub, test: &str) -> Harness {
+    let (store, clock) = store();
+    let store = Rc::new(store);
+    let logger = store.clone();
+    let slept = Rc::new(RefCell::new(Vec::new()));
+    let sleeps = slept.clone();
+    let key_path = key_file(test);
+    let config = LiveConfig {
+        api: stub.url.clone(),
+        base_branch: "main".to_string(),
+        agents: AppConfig {
+            app_id: AGENTS_APP,
+            key_path: key_path.clone(),
+        },
+        reviewer: AppConfig {
+            app_id: REVIEWER_APP,
+            key_path,
+        },
+    };
+    let github = LiveGitHub::new(
+        config,
+        clock.clone(),
+        Box::new(move |call| logger.record_github_call(call).unwrap()),
+    )
+    .with_sleep(Box::new(move |wait| sleeps.borrow_mut().push(wait)));
+    Harness {
+        github,
+        store,
+        clock,
+        slept,
+    }
+}
+
+fn installation() -> Reply {
+    reply(
+        "GET /repos/example/widgets/installation",
+        200,
+        r#"{"id": 42, "app_id": 101, "account": {"login": "example"}}"#,
+    )
+}
+
+fn token(n: u32) -> Reply {
+    reply(
+        "POST /app/installations/42/access_tokens",
+        201,
+        &format!(r#"{{"token": "tok-{n}", "expires_at": "2026-12-01T13:00:00Z"}}"#),
+    )
+}
+
+fn pull(number: i64, state: &str, merged_at: &str, head: &str) -> String {
+    format!(
+        r#"{{"number": {number}, "state": "{state}", "merged_at": {merged_at},
+            "head": {{"sha": "{head}", "ref": "yard/t-1"}}, "base": {{"ref": "main"}}}}"#
+    )
+}
+
+fn check_runs(runs: &[(&str, &str, &str)]) -> String {
+    let runs: Vec<String> = runs
+        .iter()
+        .map(|(name, status, conclusion)| {
+            format!(r#"{{"name": "{name}", "status": "{status}", "conclusion": {conclusion}}}"#)
+        })
+        .collect();
+    format!(
+        r#"{{"total_count": {}, "check_runs": [{}]}}"#,
+        runs.len(),
+        runs.join(",")
+    )
+}
+
+fn statuses(statuses: &[(&str, &str)]) -> String {
+    let statuses: Vec<String> = statuses
+        .iter()
+        .map(|(context, state)| format!(r#"{{"context": "{context}", "state": "{state}"}}"#))
+        .collect();
+    format!(
+        r#"{{"state": "pending", "statuses": [{}]}}"#,
+        statuses.join(",")
+    )
+}
+
+/// The three answers one `fetch_pr` reads.
+fn read(pull_json: String, runs: String, statuses_json: String) -> Vec<Reply> {
+    vec![
+        reply("GET /repos/example/widgets/pulls/7", 200, &pull_json),
+        reply(
+            "GET /repos/example/widgets/commits/c1/check-runs?per_page=100",
+            200,
+            &runs,
+        ),
+        reply(
+            "GET /repos/example/widgets/commits/c1/status?per_page=100",
+            200,
+            &statuses_json,
+        ),
+    ]
+}
+
+fn open_pr_request() -> OpenPr {
+    OpenPr {
+        repo: REPO.to_string(),
+        branch: "yard/t-1".to_string(),
+        head: CommitSha("c1".to_string()),
+        title: "t-1: widgets".to_string(),
+        body: "Closes t-1".to_string(),
+    }
+}
+
+fn check(name: &str, state: CheckState) -> Check {
+    Check {
+        name: name.to_string(),
+        state,
+    }
+}
+
+/// The claims of a JWT sent as `Bearer <jwt>`, after checking its signature
+/// against the test key.
+fn jwt_claims(authorization: &str) -> Value {
+    let jwt = authorization.strip_prefix("Bearer ").unwrap();
+    let (signed, signature) = jwt.rsplit_once('.').unwrap();
+    UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, &key().1)
+        .verify(
+            signed.as_bytes(),
+            &URL_SAFE_NO_PAD.decode(signature).unwrap(),
+        )
+        .unwrap();
+    let claims = signed.split('.').nth(1).unwrap();
+    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(claims).unwrap()).unwrap()
+}
+
+#[test]
+fn a_token_is_made_once_and_renewed_before_its_hour_ends() {
+    let status = "POST /repos/example/widgets/statuses/c1";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(status, 201, "{}"),
+        reply(status, 201, "{}"),
+        token(2),
+        reply(status, 201, "{}"),
+    ]);
+    let h = harness(&stub, "renewal");
+    let commit = CommitSha("c1".to_string());
+
+    h.github
+        .post_status(REPO, &commit, ReviewStatus::Approved)
+        .unwrap();
+    h.clock.advance(Duration::from_secs(30 * 60));
+    h.github
+        .post_status(REPO, &commit, ReviewStatus::Approved)
+        .unwrap();
+    h.clock.advance(Duration::from_secs(21 * 60));
+    h.github
+        .post_status(REPO, &commit, ReviewStatus::Approved)
+        .unwrap();
+
+    let sent = stub.sent();
+    assert_eq!(sent.len(), 6, "{:?}", stub.lines());
+    for jwt_call in [0, 1, 4] {
+        let claims = jwt_claims(&sent[jwt_call].authorization);
+        assert_eq!(claims["iss"], REVIEWER_APP.to_string());
+    }
+    let tokens: Vec<&str> = [2, 3, 5]
+        .iter()
+        .map(|call| sent[*call].authorization.as_str())
+        .collect();
+    assert_eq!(tokens, ["Bearer tok-1", "Bearer tok-1", "Bearer tok-2"]);
+    let token_request: Value = serde_json::from_str(&sent[1].body).unwrap();
+    assert_eq!(
+        token_request["repositories"],
+        serde_json::json!(["widgets"])
+    );
+    let posted: Value = serde_json::from_str(&sent[2].body).unwrap();
+    assert_eq!(posted["context"], REVIEW_CONTEXT);
+    assert_eq!(posted["state"], "success");
+    let calls = h.store.github_calls(Timestamp(0)).unwrap();
+    assert!(calls.iter().all(|(_, call)| call.app == "reviewer"));
+}
+
+#[test]
+fn open_pr_returns_the_branch_s_open_pr_and_opens_nothing() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            "GET /repos/example/widgets/pulls?state=open&head=example:yard/t-1",
+            200,
+            &format!("[{}]", pull(7, "open", "null", "c1")),
+        ),
+    ]);
+    let h = harness(&stub, "existing");
+
+    assert_eq!(h.github.open_pr(&open_pr_request()).unwrap(), PrNumber(7));
+    assert_eq!(stub.sent().len(), 3);
+    assert_eq!(jwt_claims(&stub.sent()[0].authorization)["iss"], "101");
+}
+
+#[test]
+fn open_pr_opens_a_pr_against_the_base_branch_when_there_is_none() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            "GET /repos/example/widgets/pulls?state=open&head=example:yard/t-1",
+            200,
+            "[]",
+        ),
+        reply(
+            "POST /repos/example/widgets/pulls",
+            201,
+            &pull(8, "open", "null", "c1"),
+        ),
+    ]);
+    let h = harness(&stub, "new-pr");
+
+    assert_eq!(h.github.open_pr(&open_pr_request()).unwrap(), PrNumber(8));
+    let created: Value = serde_json::from_str(&stub.sent()[3].body).unwrap();
+    assert_eq!(created["head"], "yard/t-1");
+    assert_eq!(created["base"], "main");
+    assert_eq!(created["title"], "t-1: widgets");
+}
+
+#[test]
+fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
+    let mut script = vec![installation(), token(1)];
+    script.extend(read(
+        pull(7, "open", "null", "c1"),
+        check_runs(&[
+            ("build", "completed", r#""success""#),
+            ("test", "in_progress", "null"),
+            ("docs", "completed", r#""skipped""#),
+        ]),
+        statuses(&[("lint", "failure"), ("deploy", "pending")]),
+    ));
+    script.extend(read(
+        pull(7, "closed", r#""2026-12-01T12:00:00Z""#, "c1"),
+        check_runs(&[("build", "completed", r#""timed_out""#)]),
+        statuses(&[]),
+    ));
+    script.extend(read(
+        pull(7, "closed", "null", "c1"),
+        check_runs(&[]),
+        statuses(&[]),
+    ));
+    let stub = Stub::start(script);
+    let h = harness(&stub, "fetch");
+
+    let open = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
+    assert_eq!(
+        open,
+        PrSnapshot {
+            head: CommitSha("c1".to_string()),
+            state: PrState::Open,
+            checks: vec![
+                check("build", CheckState::Passed),
+                check("test", CheckState::Pending),
+                check("docs", CheckState::Passed),
+                check("lint", CheckState::Failed),
+                check("deploy", CheckState::Pending),
+            ],
+        }
+    );
+    let merged = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
+    assert_eq!(merged.state, PrState::Merged);
+    assert_eq!(merged.checks, [check("build", CheckState::Failed)]);
+    let closed = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
+    assert_eq!(closed.state, PrState::Closed);
+}
+
+#[test]
+fn merge_squashes_at_the_head_and_tells_a_moved_head_from_an_unmergeable_pr() {
+    let merge = "PUT /repos/example/widgets/pulls/7/merge";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            merge,
+            409,
+            r#"{"message": "Head branch was modified. Review and try the merge again."}"#,
+        ),
+        reply(
+            merge,
+            405,
+            r#"{"message": "Pull Request is not mergeable"}"#,
+        ),
+        reply(
+            merge,
+            200,
+            r#"{"sha": "m1", "merged": true, "message": "Pull Request successfully merged"}"#,
+        ),
+    ]);
+    let h = harness(&stub, "merge");
+    let head = CommitSha("c1".to_string());
+
+    let moved = h.github.merge(REPO, PrNumber(7), &head).unwrap_err();
+    assert!(matches!(moved, PortError::HeadMoved { .. }), "{moved}");
+    let blocked = h.github.merge(REPO, PrNumber(7), &head).unwrap_err();
+    assert!(
+        matches!(blocked, PortError::NotMergeable { .. }),
+        "{blocked}"
+    );
+    assert_eq!(
+        h.github.merge(REPO, PrNumber(7), &head).unwrap(),
+        CommitSha("m1".to_string())
+    );
+    let sent: Value = serde_json::from_str(&stub.sent()[2].body).unwrap();
+    assert_eq!(sent["sha"], "c1");
+    assert_eq!(sent["merge_method"], "squash");
+}
+
+#[test]
+fn a_rate_limited_answer_is_retried_after_the_wait_it_gives() {
+    let get = "GET /repos/example/widgets/pulls/7";
+    let mut script = vec![
+        installation(),
+        token(1),
+        reply(
+            get,
+            403,
+            r#"{"message": "You have exceeded a secondary rate limit."}"#,
+        )
+        .header("retry-after", "7"),
+        reply(get, 429, r#"{"message": "Too many requests"}"#),
+        // The fake clock reads 1 s; the window resets at 31 s.
+        reply(get, 403, r#"{"message": "API rate limit exceeded"}"#)
+            .header("x-ratelimit-remaining", "0")
+            .header("x-ratelimit-reset", "31"),
+    ];
+    script.extend(read(
+        pull(7, "open", "null", "c1"),
+        check_runs(&[("build", "completed", r#""success""#)]),
+        statuses(&[]),
+    ));
+    let answered = script.remove(5).header("x-ratelimit-remaining", "4990");
+    script.insert(5, answered);
+    let stub = Stub::start(script);
+    let h = harness(&stub, "retry");
+
+    let read = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
+    assert_eq!(read.checks, [check("build", CheckState::Passed)]);
+    assert_eq!(
+        *h.slept.borrow(),
+        [
+            Duration::from_secs(7),
+            Duration::from_secs(60),
+            Duration::from_secs(31),
+        ]
+    );
+    let logged: Vec<(Option<u16>, Option<i64>)> = h
+        .store
+        .github_calls(Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .map(|(_, call)| (call.status, call.remaining))
+        .collect();
+    assert_eq!(
+        logged,
+        [
+            (Some(200), None),
+            (Some(201), None),
+            (Some(403), None),
+            (Some(429), None),
+            (Some(403), Some(0)),
+            (Some(200), Some(4990)),
+            (Some(200), None),
+            (Some(200), None),
+        ]
+    );
+}
+
+#[test]
+fn retries_stop_after_a_bound_and_a_plain_403_is_not_retried() {
+    let get = "GET /repos/example/widgets/pulls/7";
+    let mut script = vec![installation(), token(1)];
+    for _ in 0..4 {
+        script.push(reply(get, 429, r#"{"message": "Too many requests"}"#));
+    }
+    script.push(reply(
+        get,
+        403,
+        r#"{"message": "Resource not accessible by integration"}"#,
+    ));
+    let stub = Stub::start(script);
+    let h = harness(&stub, "bound");
+
+    let limited = h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err();
+    assert!(limited.to_string().contains("rate limited"), "{limited}");
+    assert_eq!(h.slept.borrow().len(), 3);
+    let forbidden = h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err();
+    assert!(
+        forbidden.to_string().contains("not accessible"),
+        "{forbidden}"
+    );
+    assert_eq!(h.slept.borrow().len(), 3);
+    assert_eq!(stub.sent().len(), 7);
+}
+
+/// One ticket from open PR to merge, with two reads while CI runs: the count
+/// the PR body reports.
+#[test]
+fn one_ticket_from_open_pr_to_merge_takes_seventeen_calls() {
+    let pending = || {
+        read(
+            pull(7, "open", "null", "c1"),
+            check_runs(&[("ci", "in_progress", "null")]),
+            statuses(&[]),
+        )
+    };
+    let passed = |review: &[(&str, &str)]| {
+        read(
+            pull(7, "open", "null", "c1"),
+            check_runs(&[("ci", "completed", r#""success""#)]),
+            statuses(review),
+        )
+    };
+    let mut script = vec![
+        installation(),
+        token(1),
+        reply(
+            "GET /repos/example/widgets/pulls?state=open&head=example:yard/t-1",
+            200,
+            "[]",
+        ),
+        reply(
+            "POST /repos/example/widgets/pulls",
+            201,
+            &pull(7, "open", "null", "c1"),
+        ),
+    ];
+    script.extend(pending());
+    script.extend(passed(&[]));
+    script.extend([
+        installation(),
+        token(2),
+        reply("POST /repos/example/widgets/statuses/c1", 201, "{}"),
+    ]);
+    script.extend(passed(&[(REVIEW_CONTEXT, "success")]));
+    script.push(reply(
+        "PUT /repos/example/widgets/pulls/7/merge",
+        200,
+        r#"{"sha": "m1", "merged": true}"#,
+    ));
+    let stub = Stub::start(script);
+    let h = harness(&stub, "ticket");
+    let head = CommitSha("c1".to_string());
+
+    let pr = h.github.open_pr(&open_pr_request()).unwrap();
+    let first = h.github.read_pr(REPO, pr, &head).unwrap();
+    let second = h.github.read_pr(REPO, pr, &head).unwrap();
+    h.github
+        .post_status(REPO, &head, ReviewStatus::Approved)
+        .unwrap();
+    let last = h.github.read_pr(REPO, pr, &head).unwrap();
+    let merged = h.github.merge(REPO, pr, &head).unwrap();
+
+    assert!(matches!(first, PrRead::Ready(_)));
+    assert!(matches!(second, PrRead::Ready(_)));
+    assert!(matches!(last, PrRead::Ready(_)));
+    assert_eq!(merged, CommitSha("m1".to_string()));
+    assert_eq!(h.store.github_calls(Timestamp(0)).unwrap().len(), 17);
+}
