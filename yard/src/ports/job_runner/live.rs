@@ -749,15 +749,19 @@ fn tokens(record: &Value) -> Result<Option<u64>, ()> {
     }
 }
 
-/// A job succeeded only when `delegate` printed a record that says `DONE`,
-/// its text is a string holding the output its kind must end with, and its
+/// A job succeeded only when `delegate` printed a record that says `DONE` or
+/// `DONE_WITH_CONCERNS` (what a reviewer with findings ends on: the job did
+/// its work, and the check and the reviews judge the result), its text is a string holding the output its kind must end with, and its
 /// token count, if it has one, is well formed. Anything else failed: never a
 /// guess.
 fn record_state(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> JobState {
     let Some(record) = record else {
         return JobState::Failed;
     };
-    let done = record.pointer(STATUS).and_then(Value::as_str) == Some("DONE");
+    let done = matches!(
+        record.pointer(STATUS).and_then(Value::as_str),
+        Some("DONE" | "DONE_WITH_CONCERNS")
+    );
     let output = text(record).and_then(|text| parse_output(kind, text, sent));
     match done && output.is_some() && tokens(record).is_ok() {
         true => JobState::Succeeded,
