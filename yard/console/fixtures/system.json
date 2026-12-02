@@ -1,0 +1,62 @@
+{
+  "hosts": [
+    {
+      "name": "box",
+      "lanes": 4,
+      "lanes_busy": 3,
+      "builds": 2,
+      "builds_busy": 1
+    },
+    {
+      "name": "mac",
+      "lanes": 2,
+      "lanes_busy": 1,
+      "builds": 1,
+      "builds_busy": 0
+    }
+  ],
+  "launching": {
+    "on": true,
+    "paused_by": null
+  },
+  "mains": [
+    {
+      "repo": "fiber",
+      "state": "green",
+      "note": null
+    },
+    {
+      "repo": "yard",
+      "state": "green",
+      "note": "Red for 12 minutes today: runner timeout"
+    }
+  ],
+  "quota": [
+    {
+      "name": "Claude",
+      "left": 58,
+      "reset": "resets Mon 09:00"
+    },
+    {
+      "name": "Codex",
+      "left": 31,
+      "reset": "resets Fri 00:00"
+    },
+    {
+      "name": "OpenCode",
+      "left": 74,
+      "reset": "resets in 3 h"
+    },
+    {
+      "name": "Muse",
+      "left": 88,
+      "reset": "resets Dec 14"
+    }
+  ],
+  "backup": {
+    "last_at": 1796220000000,
+    "target": "second disk",
+    "nightly_at": 1796180400000,
+    "nightly_ok": true
+  }
+}

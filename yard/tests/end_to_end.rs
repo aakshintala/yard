@@ -2657,3 +2657,205 @@ fn a_tier_set_while_the_build_runs_is_the_tier_of_the_reviews_after_it() {
         assert_eq!(spec.tier, Tier::Deep, "{}", spec.kind);
     }
 }
+
+fn unpark(world: &World, ticket: TicketId) {
+    let by = "lane".to_string();
+    append(world, ticket, &Event::Unparked { by });
+}
+
+/// The commits the ticket's `check.done` records name, oldest first.
+fn checked(world: &World, ticket: TicketId) -> Vec<String> {
+    let events = world.store.events(ticket).unwrap();
+    events
+        .into_iter()
+        .filter(|event| event.name == "check.done")
+        .map(|event| event.payload["commit"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_commit_made_in_the_worktree_after_a_parked_check_is_checked_and_pushed_once() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Failed, JobOutput::None);
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::JobFailed);
+
+    // A person repairs the branch with a commit in the worktree and unparks.
+    world.git.set_head(sha("h1"));
+    unpark(&world, ticket);
+    assert_eq!(world.run(ticket), done());
+
+    let record = world.record(ticket);
+    let moved = record.iter().position(|name| name == "worktree.moved");
+    let moved = moved.unwrap();
+    assert_eq!(
+        record[moved..moved + 3],
+        ["worktree.moved", "check.done", "push.done"]
+    );
+    assert_eq!(checked(&world, ticket), ["h1"]);
+    assert_eq!(world.git.pushed(), [sha("h1")]);
+}
+
+#[test]
+fn a_commit_made_while_the_check_runs_is_not_recorded_as_checked() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let moved = Cell::new(false);
+    let started = |kind| {
+        if kind == JobKind::Check && !moved.replace(true) {
+            world.git.set_head(sha("h1"));
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    assert_eq!(conductor.run(ticket).unwrap(), done());
+
+    // The first check ran on c1 and saw the head move: only the second, on
+    // h1, is recorded, and only h1 is pushed.
+    let kinds = world.job_kinds();
+    let checks = kinds.iter().filter(|kind| **kind == JobKind::Check).count();
+    assert_eq!(checks, 2);
+    assert_eq!(checked(&world, ticket), ["h1"]);
+    assert_eq!(world.git.pushed(), [sha("h1")]);
+}
+
+#[test]
+fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checked() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for event in [
+        Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: world.worktree(ticket),
+        },
+        Event::QuestionsAsked {
+            job: JobId(1),
+            questions: Vec::new(),
+        },
+        Event::Built {
+            job: JobId(2),
+            commit: sha("A"),
+        },
+    ] {
+        append(&world, ticket, &event);
+    }
+    // A check started on A, then the conductor died with its job unfinished
+    // in the store while the detached check ran on. Someone commits B.
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let stale = world.store.new_job(run, ticket, JobKind::Check).unwrap();
+    world.store.set_job_commit(stale.id, &sha("A")).unwrap();
+    let spec = JobSpec {
+        ticket,
+        kind: JobKind::Check,
+        worktree: world.worktree(ticket).path,
+        brief: String::new(),
+        findings: Vec::new(),
+        authors: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let handle = world.jobs.start(&stale.key, &spec).unwrap();
+    world.store.set_job_handle(stale.id, &handle.0).unwrap();
+    world.git.set_head(sha("B"));
+
+    assert_eq!(world.run(ticket), done());
+
+    // The check on A is not B's pass: it is stopped and ended, and a fresh
+    // check on B is the one recorded.
+    assert_eq!(world.jobs.stopped(), std::slice::from_ref(&stale.key));
+    let jobs = world.store.jobs(ticket).unwrap();
+    let ended = jobs.iter().find(|job| job.id == stale.id).unwrap();
+    assert_eq!(ended.state, Some(JobState::Failed));
+    let checks = world.store.events(ticket).unwrap();
+    let check = checks
+        .iter()
+        .find(|event| event.name == "check.done")
+        .unwrap();
+    assert_ne!(check.payload["job"], stale.id.0);
+    assert_eq!(checked(&world, ticket), ["B"]);
+    let fresh = jobs.iter().find(|job| job.commit == Some(sha("B")));
+    assert_eq!(fresh.unwrap().kind, JobKind::Check);
+    assert_eq!(world.git.pushed(), [sha("B")]);
+}
+
+#[test]
+fn the_push_loop_from_the_incident_parks_and_after_an_unpark_reaches_the_ci_wait() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    world.github.open_with(CheckState::Pending);
+    let pr = world.github.open_pr(&open_pr(&worktree, "c0")).unwrap();
+    // The record as the incident left it: a fix at A checked at A, while the
+    // worktree was at B, then B pushed again and again.
+    let mut events = vec![
+        Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree,
+        },
+        Event::QuestionsAsked {
+            job: JobId(1),
+            questions: Vec::new(),
+        },
+        Event::Built {
+            job: JobId(2),
+            commit: sha("c0"),
+        },
+        Event::Checked {
+            job: JobId(3),
+            commit: sha("c0"),
+        },
+        Event::Pushed { commit: sha("c0") },
+        Event::PrOpened { pr },
+        Event::CiPassed { commit: sha("c0") },
+        Event::Fixed {
+            job: JobId(4),
+            commit: sha("A"),
+            round: 1,
+            report: None,
+        },
+        Event::Checked {
+            job: JobId(5),
+            commit: sha("A"),
+        },
+    ];
+    events.extend((0..5).map(|_| Event::Pushed { commit: sha("B") }));
+    for event in &events {
+        append(&world, ticket, event);
+    }
+    world.git.set_head(sha("B"));
+    let pending = FakeGitHub::snapshot(&sha("B"), CheckState::Pending);
+    world.github.set_pr(pr, pending).unwrap();
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::Push);
+    assert_eq!(report.reason, ParkReason::NoProgress);
+    assert!(report.seen.contains("push.done"), "{}", report.seen);
+    // A pass without an unpark parks again and pushes nothing.
+    assert_eq!(world.run(ticket).outcome, Outcome::Park(report));
+    assert!(world.git.pushed().is_empty());
+
+    unpark(&world, ticket);
+    let waiting = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::ChecksPending,
+    };
+    assert_eq!(world.run(ticket).outcome, waiting);
+    let record = world.record(ticket);
+    assert_eq!(record[record.len() - 2..], ["worktree.moved", "check.done"]);
+    assert_eq!(checked(&world, ticket).last().unwrap(), "B");
+    assert!(world.git.pushed().len() <= 1);
+}

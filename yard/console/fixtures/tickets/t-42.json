@@ -1,0 +1,26 @@
+{
+  "id": "t-42",
+  "repo": "yard",
+  "title": "Lane hosts connect out to yardd for launch orders",
+  "group": "done",
+  "position": "merged, PR #50",
+  "tone": "good",
+  "host": "box",
+  "pr": 50,
+  "issue": null,
+  "review": "full review, Codex",
+  "note": null,
+  "pr_url": "https://github.com/example/yard/pull/50",
+  "issue_url": null,
+  "done_when": [],
+  "steps": [
+    {
+      "at": 1796219280000,
+      "text": "Merged, PR #50",
+      "state": "done"
+    }
+  ],
+  "park": null,
+  "question": null,
+  "decisions": []
+}

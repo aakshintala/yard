@@ -74,7 +74,15 @@ pub struct Facts {
     /// The tier the conductor raised the ticket to, when the diff first
     /// touched a deep path. See [`Facts::tier`].
     pub raised: Option<Tier>,
+    /// The newest event that counts toward [`NO_PROGRESS`], and how many
+    /// times in a row the record shows it. Every event counts, known to the
+    /// fold or not, but `parked`, which neither joins nor breaks the run, and
+    /// `unparked`, which ends it.
+    pub repeated: Option<(Event, u32)>,
 }
+
+/// How many equal events in a row park a ticket with `no_progress`.
+pub const NO_PROGRESS: u32 = 3;
 
 impl Facts {
     /// The effective review tier: the set tier, or the conductor's raise when
@@ -87,6 +95,14 @@ impl Facts {
         let mut facts = Facts::default();
         for event in events {
             match event {
+                Event::Parked(_) => {}
+                Event::Unparked { .. } => facts.repeated = None,
+                _ => match &mut facts.repeated {
+                    Some((last, count)) if last == event => *count += 1,
+                    _ => facts.repeated = Some((event.clone(), 1)),
+                },
+            }
+            match event {
                 Event::Claimed { worktree, .. } => facts.worktree = Some(worktree.clone()),
                 Event::QuestionsAsked { questions, .. } => {
                     facts.questions_asked = true;
@@ -97,6 +113,10 @@ impl Facts {
                 Event::Diagnosed { report, .. } => facts.diagnosis = Some(report.clone()),
                 Event::Built { commit, .. } => facts.head = Some(commit.clone()),
                 Event::Checked { commit, .. } => facts.checked = Some(commit.clone()),
+                Event::WorktreeMoved { commit } => {
+                    facts.head = Some(commit.clone());
+                    facts.checked = None;
+                }
                 Event::Pushed { commit } => {
                     facts.pushed = Some(commit.clone());
                     facts.pushed_all.push(commit.clone());
@@ -181,7 +201,9 @@ impl Facts {
                 | Event::HostFiled { .. }
                 | Event::FindingFiled { .. }
                 | Event::Parked(_)
-                | Event::Other => {}
+                | Event::Unparked { .. }
+                | Event::Other { .. }
+                | Event::Unknown => {}
             }
         }
         facts
@@ -222,6 +244,15 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
     };
     let position = if facts.finished {
         Position::Finished
+    } else if let Some((event, NO_PROGRESS..)) = &facts.repeated {
+        let (name, payload) = event
+            .to_row()
+            .unwrap_or_else(|_| (format!("{event:?}"), serde_json::Value::Null));
+        park(
+            next_step(kind, facts),
+            ParkReason::NoProgress,
+            format!("the last {NO_PROGRESS} events are the same: {name} {payload}"),
+        )
     } else if facts.merged || state == Some(PrState::Merged) || facts.close_reason.is_some() {
         Position::Run(Step::AfterMerge)
     } else if let Some(PrRead::Moved { seen, pushed }) = pr {
@@ -985,8 +1016,20 @@ mod tests {
             seen: "failed checks: ci".to_string(),
             logs: Vec::new(),
         }));
-        events.push(Event::Other);
-        assert_eq!(Facts::fold(&events), before);
+        events.push(other("board.posted"));
+        // Only the no-progress run sees the unknown event.
+        let after = Facts::fold(&events);
+        assert_eq!(after.repeated, Some((other("board.posted"), 1)));
+        assert_eq!(
+            Facts {
+                repeated: None,
+                ..after
+            },
+            Facts {
+                repeated: None,
+                ..before
+            }
+        );
     }
 
     #[test]
@@ -1086,5 +1129,111 @@ mod tests {
         assert_eq!(facts.surveyor, Vec::new());
         let green = pr_read("c2", PrState::Open, &[CheckState::Passed]);
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
+    }
+
+    /// Claimed, asked, built at `c1` and checked there.
+    fn checked_c1() -> Vec<Event> {
+        vec![
+            claimed(),
+            asked(&[]),
+            Event::Built {
+                job: JobId(1),
+                commit: sha("c1"),
+            },
+            Event::Checked {
+                job: JobId(2),
+                commit: sha("c1"),
+            },
+        ]
+    }
+
+    fn reason(position: Position) -> Option<ParkReason> {
+        match position {
+            Position::Park(report) => Some(report.reason),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_moved_worktree_is_the_head_and_not_yet_checked() {
+        let mut events = checked_c1();
+        events.push(Event::WorktreeMoved { commit: sha("h1") });
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.head, Some(sha("h1")));
+        assert_eq!(facts.checked, None);
+        assert_eq!(at(&events, None), Position::Run(Step::Check));
+    }
+
+    #[test]
+    fn three_equal_events_park_as_no_progress_until_an_unpark() {
+        let pushed = || Event::Pushed { commit: sha("h1") };
+        let mut events = checked_c1();
+        events.extend([pushed(), pushed()]);
+        assert_eq!(at(&events, None), Position::Run(Step::Push));
+
+        events.push(pushed());
+        let Position::Park(report) = at(&events, None) else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.step, Step::Push);
+        assert_eq!(report.reason, ParkReason::NoProgress);
+        assert!(report.seen.contains("push.done"), "{}", report.seen);
+
+        // The park it writes neither breaks the run nor joins it.
+        events.push(Event::Parked(report));
+        assert_eq!(reason(at(&events, None)), Some(ParkReason::NoProgress));
+
+        events.push(Event::Unparked {
+            by: "lane".to_string(),
+        });
+        assert_eq!(at(&events, None), Position::Run(Step::Push));
+        // A fourth push after the unpark starts a new run of one.
+        events.push(pushed());
+        assert_eq!(at(&events, None), Position::Run(Step::Push));
+    }
+
+    fn other(name: &str) -> Event {
+        Event::Other {
+            name: name.to_string(),
+            payload: serde_json::json!({"tier": "deep", "by": "surveyor"}),
+        }
+    }
+
+    #[test]
+    fn an_event_the_fold_does_not_know_breaks_a_run() {
+        let pushed = || Event::Pushed { commit: sha("h1") };
+        let mut events = checked_c1();
+        events.extend([pushed(), other("tier.set"), pushed(), pushed()]);
+        assert_eq!(at(&events, None), Position::Run(Step::Push));
+    }
+
+    #[test]
+    fn three_equal_events_the_fold_does_not_know_park() {
+        let mut events = checked_c1();
+        events.extend([other("tier.set"), other("tier.set")]);
+        assert_eq!(reason(at(&events, None)), None);
+        events.push(other("tier.set"));
+        let Position::Park(report) = at(&events, None) else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.reason, ParkReason::NoProgress);
+        assert!(report.seen.contains("tier.set"), "{}", report.seen);
+        // The same name with another payload is progress.
+        events.push(Event::Other {
+            name: "tier.set".to_string(),
+            payload: serde_json::json!({"tier": "normal", "by": "surveyor"}),
+        });
+        assert_eq!(reason(at(&events, None)), None);
+    }
+
+    #[test]
+    fn equal_events_with_different_payloads_are_progress() {
+        let mut events = checked_c1();
+        for commit in ["h1", "h2", "h3"] {
+            events.push(Event::Pushed {
+                commit: sha(commit),
+            });
+        }
+        assert_eq!(reason(at(&events, None)), None);
     }
 }

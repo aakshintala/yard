@@ -445,7 +445,11 @@ impl Conductor<'_> {
             }
             Step::Check => {
                 let worktree = need(&facts.worktree, "a worktree")?;
-                let commit = need(&facts.head, "a commit")?.clone();
+                let commit = need(&facts.head, "a commit")?;
+                if self.worktree_moved(ticket.id, worktree, commit)? {
+                    return Ok(());
+                }
+                let commit = commit.clone();
                 let spec = JobSpec {
                     ticket: ticket.id,
                     kind: JobKind::Check,
@@ -455,14 +459,22 @@ impl Conductor<'_> {
                     authors: Vec::new(),
                     tier: self.tier(ticket.id, step)?,
                 };
-                let (job, state, result) = self.run_job(run, &spec)?;
+                let (job, state, result) = self.run_job(run, &spec, Some(&commit))?;
+                // A commit made while the check ran was not checked.
+                if self.worktree_moved(ticket.id, worktree, &commit)? {
+                    return Ok(());
+                }
                 if state == JobState::Failed {
                     return self.host_failure(ticket, job, commit, result);
                 }
                 Event::Checked { job, commit }
             }
             Step::Push => {
-                let commit = self.git.push(need(&facts.worktree, "a worktree")?)?;
+                let worktree = need(&facts.worktree, "a worktree")?;
+                if self.worktree_moved(ticket.id, worktree, need(&facts.head, "a commit")?)? {
+                    return Ok(());
+                }
+                let commit = self.git.push(worktree)?;
                 Event::Pushed { commit }
             }
             Step::OpenPr => {
@@ -741,6 +753,23 @@ impl Conductor<'_> {
         Ok(brief)
     }
 
+    /// Whether the worktree's head is a commit other than `head`, the one
+    /// the record gives. When it is, append `worktree.moved` with it: the
+    /// record takes it as the head, not yet checked.
+    fn worktree_moved(
+        &self,
+        ticket: TicketId,
+        worktree: &Worktree,
+        head: &CommitSha,
+    ) -> Result<bool, ConductorError> {
+        let commit = self.git.current_head(worktree)?;
+        if &commit == head {
+            return Ok(false);
+        }
+        self.append(ticket, &Event::WorktreeMoved { commit })?;
+        Ok(true)
+    }
+
     /// CI passed on a rerun of `commit`. Record each test that failed the
     /// first attempt, file a flake ticket for each one seen before, and
     /// record CI green: one transaction, so a pass that dies writes none of
@@ -985,7 +1014,7 @@ impl Conductor<'_> {
     /// key when the handle was never recorded.
     fn job(&self, step: Step, run: RunId, spec: &JobSpec) -> Result<(JobId, JobResult), Halt> {
         let kind = spec.kind;
-        let (job, state, result) = self.run_job(run, spec)?;
+        let (job, state, result) = self.run_job(run, spec, None)?;
         match state {
             JobState::Succeeded => Ok((job, result)),
             JobState::Failed => Err(Halt::Park(ParkReport {
@@ -999,9 +1028,35 @@ impl Conductor<'_> {
 
     /// [`Conductor::job`] without the park: how the job ended, for a step that
     /// reads a failed job's output.
-    fn run_job(&self, run: RunId, spec: &JobSpec) -> Result<(JobId, JobState, JobResult), Halt> {
+    ///
+    /// `on` is the commit a check is for. It is recorded with the job before
+    /// the job starts, and a check left behind on another commit is not
+    /// adopted: it checked that commit, not this one, so it is stopped, ended
+    /// as discarded, and a fresh check starts.
+    fn run_job(
+        &self,
+        run: RunId,
+        spec: &JobSpec,
+        on: Option<&CommitSha>,
+    ) -> Result<(JobId, JobState, JobResult), Halt> {
         let kind = spec.kind;
-        let (job, left_behind) = self.store.reserve_job(self.held(spec.ticket), run, kind)?;
+        let (job, left_behind) = loop {
+            let (job, left_behind) = self.store.reserve_job(self.held(spec.ticket), run, kind)?;
+            match on {
+                Some(commit) if left_behind && job.commit.as_ref() != Some(commit) => {
+                    self.jobs.stop(&job.key)?;
+                    let started = job.commit.as_ref().map_or("an unrecorded commit", |c| &c.0);
+                    let log = format!("discarded: started on {started}, not {commit}");
+                    self.store
+                        .finish_job(job.id, JobState::Failed, &log, None)?;
+                }
+                Some(commit) if !left_behind => {
+                    self.store.set_job_commit(job.id, commit)?;
+                    break (job, left_behind);
+                }
+                _ => break (job, left_behind),
+            }
+        };
         let handle = match job.handle {
             Some(handle) => JobHandle(handle),
             None => {
