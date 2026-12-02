@@ -1,0 +1,44 @@
+//! Git in a ticket's worktree.
+
+pub mod fake;
+pub mod live;
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use super::PortError;
+use crate::types::{CommitSha, TicketId};
+
+/// A ticket's checkout and the branch it is on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Worktree {
+    pub path: PathBuf,
+    pub branch: String,
+}
+
+/// What merging main into the branch did. Branches are never rebased.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeMain {
+    UpToDate,
+    Merged(CommitSha),
+    /// The merge was abandoned; the worktree is as it was.
+    Conflict {
+        paths: Vec<String>,
+    },
+}
+
+pub trait Git {
+    /// Create the ticket's worktree and branch, or return the ones that exist.
+    fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
+
+    /// Commit every change in the worktree and return the branch head. When
+    /// nothing changed, return the existing head.
+    fn commit(&self, worktree: &Worktree, message: &str) -> Result<CommitSha, PortError>;
+
+    /// Push the branch and return the commit that was pushed. Never forces.
+    fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError>;
+
+    /// Merge main into the branch.
+    fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError>;
+}

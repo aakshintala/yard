@@ -1,0 +1,69 @@
+# Yard: contracts
+
+What the stage 1 modules promise each other. `spec.md` says why; this page says where things live and what must not break. Change a contract in its own PR, not inside a feature.
+
+## Module map
+
+| Path | Holds | Edit it for |
+|---|---|---|
+| `src/types.rs` | Ids (`TicketId`, `IssueNumber`, `PrNumber`, row ids), `CommitSha`, `Timestamp` (Unix milliseconds) | A new shared id. Additions only |
+| `src/store/mod.rs`, `store/migrations/` | `Store`, open and migrate, the schema | A schema change: add the next numbered file and its line in `MIGRATIONS`. Never edit a merged migration |
+| `src/store/tickets.rs` | Tickets, dependency edges, `ready_list` | Ticket fields, edges, import, publishing state |
+| `src/store/claims.rs` | `claim`, `renew_claim`, `release_claim` | Leases, sweep path claims |
+| `src/store/events.rs` | `append_event`, `events` | Event queries |
+| `src/store/runs.rs`, `slots.rs`, `reviews.rs` | Runs and jobs; caps per host; reviews and findings | Spend, slot accounting, review records |
+| `src/conductor/step.rs` | `Step`, `Outcome`, `Wait`, `ParkReason`, `ParkReport` | A new park reason or wait. Additions only |
+| `src/conductor/event.rs` | `Event`: the names and payloads below | A new event. Additions only; update this page |
+| `src/conductor/position.rs`, `rounds.rs` | `position` (pure), `Facts`, `Rounds` | Where a ticket is; the round brakes |
+| `src/conductor/drive.rs` | `Conductor::run`: what each step does | Step behaviour: reruns, model choice, after-merge work |
+| `src/ports/<port>/mod.rs` | The trait and its value types | A change to the port's contract. Update the fake and the adapter in the same PR |
+| `src/ports/<port>/live.rs`, `fake.rs` | The real adapter (`github`, `git`, `job_runner` are unwritten and return `NotImplemented`); the fake | The ticket that builds that adapter |
+| `src/cli.rs`, `src/main.rs` | The `yard` command; one JSON value per command | A new subcommand |
+| `tests/end_to_end.rs` | One ticket through the conductor on fakes | A case for new conductor behaviour |
+
+One ticket owns one row. A ticket that needs another row's file adds to it and changes nothing that is there.
+
+## Events
+
+A step that finishes appends `<step>.done` to the ticket's record. The store keeps `seq`, `ticket`, `name`, `payload` (a JSON object) and `at`.
+
+| Name | Payload |
+|---|---|
+| `claim.done` | `holder`, `worktree` {`path`, `branch`} |
+| `diagnose.done` | `job`, `report` (where the report is) |
+| `build.done` | `job`, `commit` |
+| `check.done` | `job`, `commit` |
+| `push.done` | `commit` (the commit pushed) |
+| `open_pr.done` | `pr` |
+| `wait_ci.done` | `commit` (every check passed on it) |
+| `review.done` | `job`, `review`, `commit`, `findings` (ids; empty means approved) |
+| `fix.done` | `job`, `commit`, `round` |
+| `verify.done` | `job`, `commit`, `open` (finding ids still open) |
+| `merge.done` | `pr`, `commit` (the merge commit) |
+| `after_merge.done` | `unblocked` (ticket ids) |
+| `parked` | `step`, `reason`, `seen`, `logs` |
+| `rounds.acknowledged` | `by` |
+
+`job`, `review` and finding ids are row ids in the store. `reason` is one of `job_failed`, `merge_conflict`, `ci_failed`, `pr_closed`, `round_limit`. The conductor skips any name it does not know, so another module may append its own events to a ticket.
+
+## How the position is derived
+
+`position(kind, events, pr)` returns `Run(step)`, `Wait`, `Park(report)` or `Finished`, and the round count.
+
+- The next step is the first one the record does not show as done. Check, push and wait-CI are keyed on the branch's newest commit, so a fix commit goes through them again before its verify.
+- A round is one fix and its verify. Starting round 4 or later sets `alert`; starting round 6 or later without `rounds.acknowledged` parks with `round_limit`.
+- `parked` is a record, not a state. The next pass derives the same step and tries it again.
+- The PR is read only through `GitHub::read_pr`, which compares the head to the pushed commit. A different head or an empty check list is `Wait`, never a state.
+
+## Rules
+
+1. Single writer. Only `src/store/` contains SQL or opens the database, and one process writes it. Until `yardd` exists the `yard` command opens the file itself; after that, nothing but `yardd` does.
+2. No derived ids. A ticket id is never worked out from a GitHub issue or PR number, nor the reverse. Keep `TicketId`, `IssueNumber` and `PrNumber` as separate types and never convert between them.
+3. No state file. The conductor keeps nothing between passes: no file, no column for "current step", no cache of the PR. A new fact is a new event.
+4. Position comes from the events and the PR. Do not branch on anything else to decide what a ticket does next; `position` stays pure (no clock, store or network).
+5. Events are append-only. The schema refuses UPDATE and DELETE. Do not rename an event or remove a payload field; add a new one.
+6. The store holds only what GitHub does not. A PR's head, checks and merge state are read from GitHub each time.
+7. The conductor acts only while it holds the ticket's claim, and renews it at every step.
+8. The store takes time from the `Clock` port only, so tests control lease expiry.
+9. Nothing under `yard/` names a path outside it, a home directory, a host, a user or an email address.
+10. No async runtime; no `unwrap`, `expect`, `todo!` or `unimplemented!` outside tests (clippy denies them). A new dependency needs a reason in the PR body.

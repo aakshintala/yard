@@ -1,0 +1,95 @@
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+
+use super::{JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState};
+use crate::ports::PortError;
+
+/// A job runner that runs nothing. Every job succeeds at once with empty
+/// output (a review approves, a verify closes every finding) unless a test
+/// scripted that kind's next job with [`FakeJobRunner::script`].
+pub struct FakeJobRunner {
+    scripted: RefCell<HashMap<JobKind, VecDeque<(JobState, JobOutput)>>>,
+    jobs: RefCell<Vec<(JobSpec, JobState, JobOutput)>>,
+}
+
+impl FakeJobRunner {
+    pub fn new() -> FakeJobRunner {
+        FakeJobRunner {
+            scripted: RefCell::new(HashMap::new()),
+            jobs: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// Set how the next unscripted job of `kind` ends.
+    pub fn script(&self, kind: JobKind, state: JobState, output: JobOutput) {
+        self.scripted
+            .borrow_mut()
+            .entry(kind)
+            .or_default()
+            .push_back((state, output));
+    }
+
+    /// The spec of every job started so far, oldest first.
+    pub fn started(&self) -> Vec<JobSpec> {
+        self.jobs
+            .borrow()
+            .iter()
+            .map(|(spec, _, _)| spec.clone())
+            .collect()
+    }
+
+    fn job(&self, handle: &JobHandle) -> Result<(JobState, JobOutput), PortError> {
+        handle
+            .0
+            .strip_prefix("job-")
+            .and_then(|number| number.parse::<usize>().ok())
+            .and_then(|number| self.jobs.borrow().get(number.checked_sub(1)?).cloned())
+            .map(|(_, state, output)| (state, output))
+            .ok_or_else(|| PortError::Failed {
+                port: "job_runner",
+                message: format!("no job {}", handle.0),
+            })
+    }
+}
+
+impl Default for FakeJobRunner {
+    fn default() -> FakeJobRunner {
+        FakeJobRunner::new()
+    }
+}
+
+fn default_output(kind: JobKind) -> JobOutput {
+    match kind {
+        JobKind::Review => JobOutput::Review {
+            findings: Vec::new(),
+        },
+        JobKind::Verify => JobOutput::Verify { open: Vec::new() },
+        _ => JobOutput::None,
+    }
+}
+
+impl JobRunner for FakeJobRunner {
+    fn start(&self, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        let (state, output) = self
+            .scripted
+            .borrow_mut()
+            .get_mut(&spec.kind)
+            .and_then(VecDeque::pop_front)
+            .unwrap_or_else(|| (JobState::Succeeded, default_output(spec.kind)));
+        let mut jobs = self.jobs.borrow_mut();
+        jobs.push((spec.clone(), state, output));
+        Ok(JobHandle(format!("job-{}", jobs.len())))
+    }
+
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        Ok(self.job(job)?.0)
+    }
+
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        Ok(JobResult {
+            log: format!("logs/{}.log", job.0),
+            tokens: 100,
+            output: self.job(job)?.1,
+        })
+    }
+}

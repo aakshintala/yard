@@ -1,0 +1,97 @@
+//! The steps of the common path and what running one can come to.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::ports::github::PrWait;
+
+/// The common path, in order. `Diagnose` runs only for a bug; `Fix` and
+/// `Verify` repeat while findings stay open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Step {
+    /// Take the ticket; create or reuse its worktree and branch.
+    Claim,
+    Diagnose,
+    Build,
+    /// The bare local check.
+    Check,
+    Push,
+    OpenPr,
+    WaitCi,
+    Review,
+    Fix,
+    /// The scoped verify of a fix.
+    Verify,
+    Merge,
+    /// Close the ticket and list what it unblocks.
+    AfterMerge,
+}
+
+impl fmt::Display for Step {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.serialize(f)
+    }
+}
+
+/// Why the conductor has nothing to do yet. A wait is not a park: the ticket
+/// is fine and the same step is tried again later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wait {
+    /// The PR read is not to be trusted yet.
+    Pr(PrWait),
+    /// The PR was not read, so its checks are unknown.
+    PrNotRead,
+    /// At least one check is still running, and none has failed.
+    ChecksPending,
+}
+
+/// Why the conductor left the common path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParkReason {
+    /// A job failed, or returned output the step cannot use.
+    JobFailed,
+    /// Merging main into the branch conflicts.
+    MergeConflict,
+    /// A check failed on the pushed commit.
+    CiFailed,
+    /// The PR was closed without merging.
+    PrClosed,
+    /// Round 6 would start and no role has acknowledged the alert.
+    RoundLimit,
+}
+
+/// The short report the conductor writes when it stops a ticket: the step,
+/// what it saw, and where the logs are.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParkReport {
+    pub step: Step,
+    pub reason: ParkReason,
+    pub seen: String,
+    pub logs: Vec<String>,
+}
+
+/// What running a step, or a whole pass of the conductor, comes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// The step finished and its event is in the record. For a whole pass:
+    /// the ticket is merged and closed.
+    Done,
+    /// Nothing to do until something outside changes; run again later.
+    Wait { step: Step, on: Wait },
+    /// The ticket left the common path. The report is in the record.
+    Park(ParkReport),
+}
+
+impl Outcome {
+    /// The word recorded as a run's outcome.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Outcome::Done => "done",
+            Outcome::Wait { .. } => "wait",
+            Outcome::Park(_) => "park",
+        }
+    }
+}

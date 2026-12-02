@@ -1,0 +1,158 @@
+//! GitHub: the PR, its checks, the review status and the merge.
+
+pub mod fake;
+pub mod live;
+
+use super::PortError;
+use crate::types::{CommitSha, PrNumber};
+
+/// A request to open a PR for a pushed branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPr {
+    pub repo: String,
+    pub branch: String,
+    /// The commit the conductor pushed.
+    pub head: CommitSha,
+    pub title: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckState {
+    Pending,
+    Passed,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Check {
+    pub name: String,
+    pub state: CheckState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrState {
+    Open,
+    Merged,
+    Closed,
+}
+
+/// What GitHub says about a PR at one moment. Never stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrSnapshot {
+    pub head: CommitSha,
+    pub state: PrState,
+    pub checks: Vec<Check>,
+}
+
+/// Why a PR read cannot be trusted yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrWait {
+    /// GitHub still shows a head other than the commit that was pushed.
+    StaleHead { seen: CommitSha, pushed: CommitSha },
+    /// GitHub lists no checks for the head yet.
+    NoChecks,
+}
+
+/// A PR read, judged against the commit the conductor pushed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrRead {
+    /// Not a state: read again later.
+    Wait(PrWait),
+    Ready(PrSnapshot),
+}
+
+impl PrRead {
+    /// The rule every PR read obeys: a head that differs from the pushed
+    /// commit, or an empty check list, means "wait". GitHub can return the old
+    /// head just after a push.
+    pub fn judge(snapshot: PrSnapshot, pushed: &CommitSha) -> PrRead {
+        if snapshot.head != *pushed {
+            PrRead::Wait(PrWait::StaleHead {
+                seen: snapshot.head,
+                pushed: pushed.clone(),
+            })
+        } else if snapshot.checks.is_empty() {
+            PrRead::Wait(PrWait::NoChecks)
+        } else {
+            PrRead::Ready(snapshot)
+        }
+    }
+}
+
+/// The review status yard posts on a commit. The ruleset on `main` requires it
+/// on the exact commit being merged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewStatus {
+    Approved,
+}
+
+pub trait GitHub {
+    fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError>;
+
+    /// The PR as GitHub returns it, unjudged. Callers use [`GitHub::read_pr`].
+    fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError>;
+
+    /// Read the PR's head and checks and apply [`PrRead::judge`]. Adapters
+    /// implement `fetch_pr` and leave this as it is.
+    fn read_pr(&self, repo: &str, pr: PrNumber, pushed: &CommitSha) -> Result<PrRead, PortError> {
+        Ok(PrRead::judge(self.fetch_pr(repo, pr)?, pushed))
+    }
+
+    fn post_status(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        status: ReviewStatus,
+    ) -> Result<(), PortError>;
+
+    /// Merge the PR if its head is still `head`. Returns the merge commit.
+    fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot(head: &str, checks: Vec<Check>) -> PrSnapshot {
+        PrSnapshot {
+            head: CommitSha(head.to_string()),
+            state: PrState::Open,
+            checks,
+        }
+    }
+
+    fn check(state: CheckState) -> Check {
+        Check {
+            name: "ci".to_string(),
+            state,
+        }
+    }
+
+    #[test]
+    fn a_head_other_than_the_pushed_commit_means_wait() {
+        let pushed = CommitSha("c2".to_string());
+        let read = PrRead::judge(snapshot("c1", vec![check(CheckState::Passed)]), &pushed);
+        assert_eq!(
+            read,
+            PrRead::Wait(PrWait::StaleHead {
+                seen: CommitSha("c1".to_string()),
+                pushed,
+            })
+        );
+    }
+
+    #[test]
+    fn an_empty_check_list_means_wait() {
+        let pushed = CommitSha("c1".to_string());
+        let read = PrRead::judge(snapshot("c1", Vec::new()), &pushed);
+        assert_eq!(read, PrRead::Wait(PrWait::NoChecks));
+    }
+
+    #[test]
+    fn the_pushed_head_with_checks_is_ready_whatever_their_state() {
+        let pushed = CommitSha("c1".to_string());
+        let seen = snapshot("c1", vec![check(CheckState::Pending)]);
+        assert_eq!(PrRead::judge(seen.clone(), &pushed), PrRead::Ready(seen));
+    }
+}
