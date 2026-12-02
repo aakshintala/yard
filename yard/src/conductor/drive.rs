@@ -2,7 +2,7 @@
 //! what happened, derive again.
 
 use std::fs::File;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::event::Event;
@@ -86,6 +86,42 @@ fn need<'a, T>(fact: &'a Option<T>, name: &'static str) -> Result<&'a T, Halt> {
         .ok_or(Halt::Error(ConductorError::Missing(name)))
 }
 
+/// A held pass lock, released when dropped.
+///
+/// It is unlocked explicitly, not left to closing the file. A process
+/// spawned on another thread holds a copy of every open file until its exec
+/// closes them, and a lock stays held until the last copy closes; an unlock
+/// releases it at once whatever copies remain.
+struct PassLock(File);
+
+impl Drop for PassLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// Take the ticket's pass lock in `dir` without blocking: `None` while
+/// another pass holds it.
+fn lock_pass(dir: &Path, id: TicketId) -> Result<Option<PassLock>, ConductorError> {
+    let path = dir.join(format!("{id}.lock"));
+    let error = |source| ConductorError::PassLock {
+        path: path.clone(),
+        source,
+    };
+    std::fs::create_dir_all(dir).map_err(error)?;
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(error)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(PassLock(file))),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(source)) => Err(error(source)),
+    }
+}
+
 impl Conductor<'_> {
     /// Run the ticket as far along the common path as it will go now. Safe to
     /// call again at any time: the position is derived afresh on every pass.
@@ -98,7 +134,7 @@ impl Conductor<'_> {
     /// closed, so the close runs once the first pass has stopped.
     pub fn run(&self, id: TicketId) -> Result<Report, ConductorError> {
         let ticket = self.store.ticket(id)?;
-        let Some(_pass) = self.lock_pass(id)? else {
+        let Some(_pass) = lock_pass(&self.config.passes, id)? else {
             let facts = Facts::fold(&self.events(id)?);
             if facts.close_reason.is_none() {
                 return Err(ConductorError::PassRunning(id));
@@ -119,29 +155,6 @@ impl Conductor<'_> {
         };
         self.store.end_run(run, outcome)?;
         result
-    }
-
-    /// Take the ticket's pass lock without blocking: `None` while another
-    /// pass holds it.
-    fn lock_pass(&self, id: TicketId) -> Result<Option<File>, ConductorError> {
-        let dir = &self.config.passes;
-        let path = dir.join(format!("{id}.lock"));
-        let error = |source| ConductorError::PassLock {
-            path: path.clone(),
-            source,
-        };
-        std::fs::create_dir_all(dir).map_err(error)?;
-        let file = File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)
-            .map_err(error)?;
-        match file.try_lock() {
-            Ok(()) => Ok(Some(file)),
-            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-            Err(std::fs::TryLockError::Error(source)) => Err(error(source)),
-        }
     }
 
     fn drive(&self, ticket: &Ticket, run: RunId) -> Result<Report, ConductorError> {
@@ -557,4 +570,26 @@ fn unusable(step: Step, kind: JobKind, result: JobResult) -> Halt {
         seen: format!("the {kind} job ended without {kind} output"),
         logs: vec![result.log],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A process spawned while a pass holds its lock has a copy of the lock
+    /// file until its exec closes it. The pass ending still frees the lock.
+    #[test]
+    fn a_pass_lock_is_free_once_dropped_though_a_copy_of_its_file_is_open() {
+        let dir = std::env::temp_dir().join(format!("yard-passes-{}", std::process::id()));
+        let id = TicketId(1);
+        let held = lock_pass(&dir, id).unwrap().unwrap();
+        let copy = held.0.try_clone().unwrap();
+        assert!(lock_pass(&dir, id).unwrap().is_none());
+
+        drop(held);
+
+        assert!(lock_pass(&dir, id).unwrap().is_some());
+        drop(copy);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
