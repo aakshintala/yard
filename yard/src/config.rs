@@ -85,6 +85,12 @@ pub struct Repo {
     pub base_branch: String,
     /// The bare local check, run as a shell command in the worktree.
     pub check: String,
+    /// Optional: a shell command that runs the tests named in its arguments,
+    /// as a failed check's failing tests run again on the base branch: the
+    /// runner calls it as `sh -c '<check_tests> "$@"' sh <name>...`. Unset,
+    /// a failed check gets no base run and names no test failing there.
+    #[serde(default)]
+    pub check_tests: Option<String>,
     /// Path prefixes, relative to the repo root. A change to any file under
     /// one raises the ticket's review tier to deep.
     #[serde(default)]
@@ -297,6 +303,7 @@ mod tests {
         let repo = &config.repos["example/widgets"];
         assert_eq!(repo.base_branch, "main");
         assert_eq!(repo.check, "cargo test");
+        assert_eq!(repo.check_tests.as_deref(), Some("cargo test -- --exact"));
         assert_eq!(config.clones, PathBuf::from("etc/clones"));
         assert_eq!(config.worktrees, PathBuf::from("etc/worktrees"));
         assert_eq!(
@@ -354,6 +361,7 @@ mod tests {
         let repo = Repo {
             base_branch: "main".to_string(),
             check: "true".to_string(),
+            check_tests: None,
             deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
         };
         let touches = |paths: &[&str]| {

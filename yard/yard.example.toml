@@ -17,11 +17,16 @@ worktrees = "worktrees"
 [repos."example/widgets"]
 # The branch lanes merge in and PRs are opened against.
 base_branch = "main"
-# The local check, run with /bin/sh -c in the worktree. A failed check's
-# failing tests run again on the base branch as `<check> -- --exact <name>...`,
-# so the check must take libtest arguments after its own: the test names must
-# appear as `test <name> ... FAILED` in its output.
+# The local check, run with /bin/sh -c in the worktree.
 check = "cargo test"
+# Optional: a shell command that runs the tests named in its arguments. A
+# failed check's failing tests run again on the base branch as
+# `sh -c '<check_tests> "$@"' sh <name>...`, so the command must take the
+# names last. Their failures are the `test <name> ... FAILED` lines of that
+# run's output. Unset, a failed check gets no base run and parks.
+# Yard's own repo, whose crate is under yard/:
+#   check_tests = "cd yard && cargo test -- --exact"
+check_tests = "cargo test -- --exact"
 # Optional: path prefixes relative to the repo root. A change to any file
 # under one, tests and fakes included, raises a ticket's review tier to
 # deep. Default none. Yard's own repo lists its core directories.

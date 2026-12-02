@@ -117,6 +117,7 @@ impl Setup {
             briefs: Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
             models,
             check: "true".to_string(),
+            check_tests: None,
             base_branch: "main".to_string(),
             clones: self.root.join("clones"),
             worktrees: self.root.join("worktrees"),
@@ -1530,6 +1531,7 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
          fi\n\
          exit 101\n",
     );
+    config.check_tests = Some(format!("{} -- --exact", config.check));
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
@@ -1603,6 +1605,7 @@ fn a_base_run_is_killed_at_the_check_timeout_and_names_nothing_failing_there() {
          exit 101\n",
     );
     config.check_timeout = Duration::from_secs(1);
+    config.check_tests = Some(config.check.clone());
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
@@ -1637,6 +1640,7 @@ fn stopping_a_check_during_its_base_run_stops_that_run_and_removes_its_worktree(
          echo 'test widgets::a ... FAILED'\n\
          exit 101\n",
     );
+    config.check_tests = Some(config.check.clone());
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
@@ -1667,23 +1671,23 @@ fn stopping_a_check_during_its_base_run_stops_that_run_and_removes_its_worktree(
 }
 
 #[test]
-fn a_check_with_its_own_separator_gets_the_base_filters_after_its_arguments() {
-    let setup = Setup::new("check-base-separator");
+fn a_check_with_a_separator_in_an_earlier_command_reruns_its_failing_tests_on_the_base() {
+    let setup = Setup::new("check-base-chained");
     let lane = setup.repo();
     let tip = setup.advance_main();
     let mut config = setup.config();
-    config.check = format!(
-        "{} -- --nocapture",
-        setup.script(
-            "check.sh",
-            "echo \"args: $*\"\n\
-             if [ \"$(git rev-parse --abbrev-ref HEAD)\" = HEAD ]; then\n\
-             echo \"base at $(git rev-parse HEAD)\"\n\
-             fi\n\
-             echo 'test widgets::a ... FAILED'\n\
-             exit 101\n",
-        )
+    let script = setup.script(
+        "check.sh",
+        "echo \"args: $*\"\n\
+         if [ \"$(git rev-parse --abbrev-ref HEAD)\" = HEAD ]; then\n\
+         echo \"base at $(git rev-parse HEAD)\"\n\
+         fi\n\
+         echo 'test widgets::a ... FAILED'\n\
+         exit 101\n",
     );
+    // An earlier command with its own `--`, as `cargo fmt -- --check && cargo test`.
+    config.check = format!("echo 'fmt -- --check' && {script} -- --nocapture");
+    config.check_tests = Some(format!("{script} -- --exact"));
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
@@ -1702,14 +1706,39 @@ fn a_check_with_its_own_separator_gets_the_base_filters_after_its_arguments() {
             failed_on_base: vec!["widgets::a".to_string()],
         }
     );
-    // One `--`, from the check: the filters follow the check's own arguments.
+    // The base run gets the names after check_tests' own arguments, on the tip.
     let base = setup.root.join(format!("state/{key}-base"));
     let log = fs::read_to_string(base.join("stdout")).unwrap();
-    assert!(
-        log.contains("args: -- --nocapture --exact widgets::a"),
-        "{log}"
-    );
+    assert!(log.contains("args: -- --exact widgets::a"), "{log}");
     assert!(log.contains(&format!("base at {tip}")), "{log}");
+}
+
+#[test]
+fn a_failed_check_with_no_check_tests_makes_no_base_run_and_names_none_failing_there() {
+    let setup = Setup::new("check-no-tests");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    let script = setup.script("check.sh", "echo 'test widgets::a ... FAILED'\nexit 101\n");
+    config.check = format!("echo 'fmt -- --check' && {script} -- --nocapture");
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert_eq!(
+        runner.result(&job).unwrap().output,
+        JobOutput::Check {
+            failed: vec!["widgets::a".to_string()],
+            failed_on_base: Vec::new(),
+        }
+    );
+    assert!(!setup.root.join(format!("state/{key}-base")).exists());
 }
 
 #[test]
@@ -1724,6 +1753,7 @@ fn a_check_that_times_out_after_naming_failing_tests_runs_them_on_the_base() {
          sleep 30 & wait\n",
     );
     config.check_timeout = Duration::from_secs(1);
+    config.check_tests = Some(config.check.clone());
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
@@ -1755,6 +1785,8 @@ fn a_base_run_that_waits_on_the_clone_lock_does_not_hold_the_wait_past_its_timeo
     let lane = setup.repo();
     let mut config = setup.config();
     config.check = setup.script("check.sh", "echo 'test widgets::a ... FAILED'\nexit 101\n");
+    config.check_tests = Some(config.check.clone());
+    let reader = LiveJobRunner::new(config.clone());
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
@@ -1801,11 +1833,7 @@ fn a_base_run_that_waits_on_the_clone_lock_does_not_hold_the_wait_past_its_timeo
     waiter.join().unwrap();
 
     assert_eq!(
-        setup
-            .runner()
-            .result(&JobHandle(key.to_string()))
-            .unwrap()
-            .output,
+        reader.result(&JobHandle(key.to_string())).unwrap().output,
         JobOutput::Check {
             failed: vec!["widgets::a".to_string()],
             failed_on_base: vec!["widgets::a".to_string()],
@@ -1821,6 +1849,7 @@ fn a_base_run_started_after_its_check_was_stopped_never_runs() {
     let lane = setup.repo();
     let mut config = setup.config();
     config.check = "sleep 30 & wait".to_string();
+    config.check_tests = Some(config.check.clone());
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
@@ -1868,7 +1897,8 @@ fn a_late_supervisor_for_a_base_run_stopped_after_its_checkout_is_made_runs_noth
         .unwrap();
 
     runner.stop(key).unwrap();
-    let late = runner.check_command(&base, &dir, &checkout, &["--exact".to_string()]);
+    let shell = ["-c".to_string(), "true".to_string()];
+    let late = runner.check_command(&base, &dir, &checkout, &shell);
     runner.launch(&dir, late).unwrap();
 
     assert_eq!(fs::read_to_string(dir.join("lock")).unwrap(), STOPPED);

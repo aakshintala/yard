@@ -383,6 +383,7 @@ pub fn live_ports(
     let repo = repo.unwrap_or_else(|| crate::config::Repo {
         base_branch: "main".to_string(),
         check: "false".to_string(),
+        check_tests: None,
         deep_paths: Vec::new(),
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
@@ -414,6 +415,7 @@ pub fn live_ports(
         clones: config.clones.clone(),
         worktrees: config.worktrees.clone(),
         check: repo.check,
+        check_tests: repo.check_tests,
         check_tmp: config.jobs.check_tmp.clone(),
         check_env: config.jobs.check_env.clone(),
         check_timeout: config.check_timeout(),

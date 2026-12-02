@@ -20,8 +20,9 @@
 //! once the job has ended this runner writes its final text, raw, to `text`,
 //! which is the job's log. For a check, `stdout` holds the check's output and
 //! is its log, and `worktree` the lane it ran in. A failed check that names
-//! failing tests runs them again in `<key>-base`: a detached worktree at the
-//! base branch's tip, removed once that run ends. Its `stdout` is its log.
+//! failing tests runs them again in `<key>-base` when the repo sets
+//! `check_tests`: a detached worktree at the base branch's tip, removed once
+//! that run ends. Its `stdout` is its log.
 //!
 //! A supervisor that died with no `exit` written leaves a job that may still
 //! run. Before it is recorded as `lost`, and so before the ticket can start
@@ -121,6 +122,10 @@ pub struct LiveConfig {
     pub models: HashMap<(JobKind, Tier), Model>,
     /// The repo's check command, run with `/bin/sh -c` in the worktree.
     pub check: String,
+    /// The repo's command that runs the tests named in its arguments. A
+    /// failed check's failing tests run again with it on the base branch,
+    /// and with none set a failed check gets no base run.
+    pub check_tests: Option<String>,
     /// The repo's base branch. A failed check's failing tests run again on
     /// the tip of `origin/<base_branch>` as last fetched.
     pub base_branch: String,
@@ -316,12 +321,10 @@ impl LiveJobRunner {
         Ok(command)
     }
 
-    /// The supervisor command for the check run in `cwd`: a clean environment
-    /// and a per-job `TMPDIR` the supervisor makes and removes. `filters` are
-    /// libtest arguments the check takes after its own: a base run passes
-    /// `--exact` and the failed test names. They reach the check as `"$@"`, so
-    /// no name is quoted into the script.
-    fn check_command(&self, key: &str, dir: &Path, cwd: &Path, filters: &[String]) -> Command {
+    /// The supervisor command for a check run in `cwd`: `/bin/sh` with `shell`
+    /// as its arguments, a clean environment and a per-job `TMPDIR` the
+    /// supervisor makes and removes.
+    fn check_command(&self, key: &str, dir: &Path, cwd: &Path, shell: &[String]) -> Command {
         let tmp = self.config.check_tmp.join(key);
         let mut command = supervise::command(&self.config.yard, dir);
         command
@@ -332,19 +335,7 @@ impl LiveJobRunner {
             .arg("--timeout-ms")
             .arg(self.config.check_timeout.as_millis().to_string())
             .arg("--merge-stderr");
-        if filters.is_empty() {
-            command.args(["--", "/bin/sh", "-c", &self.config.check]);
-        } else {
-            // A check that already has its own `--` takes the filters after
-            // its arguments: a second `--` would make libtest read them as names.
-            let script = match takes_separator(&self.config.check) {
-                true => format!("{} \"$@\"", self.config.check),
-                false => format!("{} -- \"$@\"", self.config.check),
-            };
-            command
-                .args(["--", "/bin/sh", "-c", &script, "sh"])
-                .args(filters);
-        }
+        command.args(["--", "/bin/sh"]).args(shell);
         command.env_clear();
         let names = CHECK_ENV
             .into_iter()
@@ -665,11 +656,17 @@ impl LiveJobRunner {
         received
     }
 
-    /// Start the base run of a failed check: `failed` run again on a worktree
-    /// at the base branch's tip, as the check's own supervisor and timeout.
-    /// Idempotent: a checkout or a run already there is kept. A stop that
-    /// claimed the run first leaves neither a run nor a checkout.
-    fn start_base(&self, key: &str, base: &str, failed: &[String]) -> Result<(), PortError> {
+    /// Start the base run of a failed check: `names` run again with the repo's
+    /// `check_tests` on a worktree at the base branch's tip, under the check's
+    /// own supervisor and timeout. Idempotent: a checkout or a run already
+    /// there is kept. A stop that claimed the run first leaves neither a run
+    /// nor a checkout.
+    fn start_base(&self, key: &str, base: &str, names: &[String]) -> Result<(), PortError> {
+        let Some(tests) = &self.config.check_tests else {
+            return Err(failed(
+                "a check with no check_tests has no base run".to_string(),
+            ));
+        };
         let lane = self.lane(key)?;
         self.write_base_inputs(base)?;
         let dir = self.dir(base);
@@ -684,7 +681,10 @@ impl LiveJobRunner {
             return self.drop_base(key, base);
         }
         if !dir.join("lock").exists() {
-            let command = self.check_command(base, &dir, &checkout, &base_filters(failed));
+            let script = format!("{tests} \"$@\"");
+            let mut shell = vec!["-c".to_string(), script, "sh".to_string()];
+            shell.extend(names.iter().cloned());
+            let command = self.check_command(base, &dir, &checkout, &shell);
             self.launch(&dir, command)?;
         }
         Ok(())
@@ -717,9 +717,10 @@ impl LiveJobRunner {
     }
 
     /// Wait for a check. A check that fails and names failing tests runs them
-    /// again on the base, unless it was stopped or lost: its result says which
-    /// fail there too. A check that names no test, a build error for one, fails
-    /// at once with no base run.
+    /// again on the base when the repo sets `check_tests`, unless it was
+    /// stopped or lost: its result says which fail there too. A check that
+    /// names no test, a build error for one, or that has no `check_tests`
+    /// fails at once with no base run.
     fn wait_check(&self, key: &str, timeout: Duration) -> Result<Option<JobState>, PortError> {
         let begun = Instant::now();
         let Some(ended) = self.supervised(key, timeout)? else {
@@ -729,7 +730,8 @@ impl LiveJobRunner {
             return Ok(Some(JobState::Succeeded));
         }
         let failed = self.check_failed(key)?;
-        if failed.is_empty() || matches!(ended.trim(), "stopped" | "lost") {
+        let no_base = self.config.check_tests.is_none();
+        if failed.is_empty() || no_base || matches!(ended.trim(), "stopped" | "lost") {
             return Ok(Some(JobState::Failed));
         }
         let base = base_key(key);
@@ -746,21 +748,9 @@ impl LiveJobRunner {
     }
 }
 
-/// Whether a check's words include a `--`, the separator its own arguments follow.
-fn takes_separator(check: &str) -> bool {
-    check.split_whitespace().any(|word| word == "--")
-}
-
 /// The key of a failed check's base run.
 fn base_key(key: &str) -> String {
     format!("{key}-base")
-}
-
-/// The libtest arguments that run exactly `failed`.
-fn base_filters(failed: &[String]) -> Vec<String> {
-    let mut filters = vec!["--exact".to_string()];
-    filters.extend(failed.iter().cloned());
-    filters
 }
 
 fn watched(stdout: &[u8]) -> Watched {
@@ -1095,7 +1085,10 @@ impl JobRunner for LiveJobRunner {
         // The inputs on disk decide, whoever wrote them.
         let kind = self.kind(key)?;
         let command = match kind {
-            JobKind::Check => self.check_command(key, &dir, &spec.worktree, &[]),
+            JobKind::Check => {
+                let shell = ["-c".to_string(), self.config.check.clone()];
+                self.check_command(key, &dir, &spec.worktree, &shell)
+            }
             _ => self.model_command(kind, &dir, spec)?,
         };
         self.launch(&dir, command)?;
@@ -1175,7 +1168,11 @@ impl JobRunner for LiveJobRunner {
         };
         if kind == JobKind::Check {
             let failed = self.check_failed(key)?;
-            let on_base = self.check_failed(&base_key(key))?;
+            // With no `check_tests` there is no base run, so none fails there.
+            let on_base = match self.config.check_tests {
+                Some(_) => self.check_failed(&base_key(key))?,
+                None => Vec::new(),
+            };
             let failed_on_base = failed
                 .iter()
                 .filter(|test| on_base.contains(test))
