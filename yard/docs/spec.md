@@ -154,7 +154,7 @@ Alerts and brakes:
 - The owner writes in two ways: an answer to a question, or a note addressed to a role. A note wakes the role, which responds by posting or by changing its status. A note shows as delivered, read, then done with the post it led to. A conversation with a role happens in that role's own session, and the console does not link to it.
 - A fixed set of action buttons and nothing free-form: restart a role, restart `yardd`'s workers, pause and resume launching, stop a lane. Each press needs the owner's passkey and is recorded on the board. SSH stays as the fallback when `yardd` is down.
 - No role writes the owner a narrative summary; the console's lists replace it for now.
-- The owner approved a mock-up of this shape on 2026-12-02.
+- This shape was settled on a mock-up, 2026-12-02.
 
 ### 4.9 Hosts
 
