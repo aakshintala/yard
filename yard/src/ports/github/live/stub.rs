@@ -14,6 +14,9 @@ pub struct Reply {
     pub body: String,
     /// Promise more body than is sent, then close: a read that fails.
     pub cut: bool,
+    /// Run just before this answer is written, so a test can move a clock
+    /// between two calls.
+    pub before_send: Option<Box<dyn Fn() + Send>>,
 }
 
 /// `status` with `body`, for the request `expect`.
@@ -24,6 +27,7 @@ pub fn reply(expect: &str, status: u16, body: &str) -> Reply {
         headers: Vec::new(),
         body: body.to_string(),
         cut: false,
+        before_send: None,
     }
 }
 
@@ -36,6 +40,11 @@ impl Reply {
 
     pub fn header(mut self, name: &'static str, value: &str) -> Reply {
         self.headers.push((name, value.to_string()));
+        self
+    }
+
+    pub fn before_send(mut self, hook: impl Fn() + Send + 'static) -> Reply {
+        self.before_send = Some(Box::new(hook));
         self
     }
 }
@@ -95,6 +104,9 @@ impl Stub {
                 let Some(reply) = reply else {
                     return;
                 };
+                if let Some(hook) = &reply.before_send {
+                    hook();
+                }
                 let promised = reply.body.len() + if reply.cut { 100 } else { 0 };
                 let mut head = format!(
                     "HTTP/1.1 {} Stub\r\ncontent-type: application/json\r\n\

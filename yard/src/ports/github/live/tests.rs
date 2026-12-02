@@ -17,6 +17,7 @@ use serde_json::Value;
 use super::stub::{Reply, Stub, reply};
 use super::*;
 use crate::conductor::{Conductor, Config, Outcome};
+use crate::ports::clock::Clock;
 use crate::ports::clock::fake::FakeClock;
 use crate::ports::git::fake::FakeGit;
 use crate::ports::job_runner::fake::FakeJobRunner;
@@ -56,6 +57,11 @@ struct Harness {
 
 fn harness(stub: &Stub, test: &str) -> Harness {
     let (store, clock) = store();
+    harness_on(stub, test, store, clock)
+}
+
+/// A harness on `store` and its clock, for a test whose stub moves the clock.
+fn harness_on(stub: &Stub, test: &str, store: Store, clock: Arc<FakeClock>) -> Harness {
     let store = Rc::new(store);
     let logger = store.clone();
     let slept = Rc::new(RefCell::new(Vec::new()));
@@ -238,6 +244,188 @@ fn a_token_is_made_once_and_renewed_before_its_hour_ends() {
     assert_eq!(posted["state"], "success");
     let calls = h.store.github_calls(Timestamp(0)).unwrap();
     assert!(calls.iter().all(|(_, call)| call.app == "reviewer"));
+}
+
+/// A clock that takes the key file away when it is read. A key read after the
+/// time is taken finds no file.
+struct ClockThatRemovesTheKey {
+    now: Timestamp,
+    key: PathBuf,
+}
+
+impl Clock for ClockThatRemovesTheKey {
+    fn now(&self) -> Timestamp {
+        std::fs::remove_file(&self.key).unwrap();
+        self.now
+    }
+}
+
+#[test]
+fn the_jwt_is_signed_with_the_time_taken_after_the_key_is_read() {
+    let key = key_file("signed-after-read");
+    let clock = ClockThatRemovesTheKey {
+        now: Timestamp(1_000_000_000),
+        key: key.clone(),
+    };
+    let jwt = auth::jwt(AGENTS_APP, &key, &clock).unwrap();
+    let claims = jwt_claims(&format!("Bearer {jwt}"));
+    assert_eq!(claims["iat"], 1_000_000 - 60);
+    assert_eq!(claims["exp"], 1_000_000 + 540);
+}
+
+#[test]
+fn a_401_on_a_jwt_call_is_retried_once_with_a_fresh_jwt() {
+    let status = "POST /repos/example/widgets/statuses/c1";
+    // The clock moves ten minutes between the refused JWT and its retry, as a
+    // slow key read or a slow answer would move it.
+    let (store, clock) = store();
+    let moved = clock.clone();
+    let stub = Stub::start(vec![
+        reply(
+            "GET /repos/example/widgets/installation",
+            401,
+            r#"{"message": "A JSON web token could not be decoded"}"#,
+        )
+        .before_send(move || moved.advance(Duration::from_secs(600))),
+        installation(),
+        token(1),
+        reply(status, 201, "{}"),
+    ]);
+    let h = harness_on(&stub, "jwt-401", store, clock);
+    let commit = CommitSha("c1".to_string());
+
+    h.github
+        .post_status(REPO, &commit, ReviewStatus::Approved)
+        .unwrap();
+
+    let sent = stub.sent();
+    assert_eq!(sent.len(), 4, "{:?}", stub.lines());
+    // Times in seconds: the store's clock starts at 1 s, and the retry comes
+    // at 601 s. Each claim is 60 s before `iat` and 540 s after it.
+    let refused = jwt_claims(&sent[0].authorization);
+    assert_eq!(refused["iss"], REVIEWER_APP.to_string());
+    assert_eq!(refused["iat"], 1 - 60);
+    for retried in [1, 2] {
+        let claims = jwt_claims(&sent[retried].authorization);
+        assert_eq!(claims["iss"], REVIEWER_APP.to_string());
+        assert_eq!(claims["iat"], 601 - 60, "call {retried}");
+        assert_eq!(claims["exp"], 601 + 540, "call {retried}");
+    }
+    assert_eq!(sent[3].authorization, "Bearer tok-1");
+}
+
+#[test]
+fn a_401_whose_body_cannot_be_read_is_retried_with_a_fresh_jwt() {
+    let status = "POST /repos/example/widgets/statuses/c1";
+    let stub = Stub::start(vec![
+        reply("GET /repos/example/widgets/installation", 401, "").cut(),
+        installation(),
+        token(1),
+        reply(status, 201, "{}"),
+    ]);
+    let h = harness(&stub, "jwt-401-cut");
+    let commit = CommitSha("c1".to_string());
+
+    h.github
+        .post_status(REPO, &commit, ReviewStatus::Approved)
+        .unwrap();
+
+    assert_eq!(stub.sent().len(), 4, "{:?}", stub.lines());
+}
+
+#[test]
+fn a_401_on_a_cached_token_whose_body_cannot_be_read_is_retried_with_a_new_token() {
+    let status = "POST /repos/example/widgets/statuses/c1";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(status, 401, "").cut(),
+        token(2),
+        reply(status, 201, "{}"),
+    ]);
+    let h = harness(&stub, "token-401-cut");
+    let commit = CommitSha("c1".to_string());
+
+    h.github
+        .post_status(REPO, &commit, ReviewStatus::Approved)
+        .unwrap();
+
+    let sent = stub.sent();
+    assert_eq!(sent.len(), 5, "{:?}", stub.lines());
+    assert_eq!(sent[4].authorization, "Bearer tok-2");
+}
+
+#[test]
+fn a_jwt_refused_twice_fails_the_call() {
+    let stub = Stub::start(vec![
+        reply(
+            "GET /repos/example/widgets/installation",
+            401,
+            r#"{"message": "A JSON web token could not be decoded"}"#,
+        ),
+        reply(
+            "GET /repos/example/widgets/installation",
+            401,
+            r#"{"message": "A JSON web token could not be decoded"}"#,
+        ),
+    ]);
+    let h = harness(&stub, "jwt-401-twice");
+    let commit = CommitSha("c1".to_string());
+
+    let err = h
+        .github
+        .post_status(REPO, &commit, ReviewStatus::Approved)
+        .unwrap_err();
+
+    assert!(format!("{err:?}").contains("401"), "{err:?}");
+    assert_eq!(stub.sent().len(), 2, "{:?}", stub.lines());
+}
+
+#[test]
+fn a_401_on_a_cached_token_is_retried_once_with_a_new_token() {
+    let status = "POST /repos/example/widgets/statuses/c1";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(status, 401, r#"{"message": "Bad credentials"}"#),
+        token(2),
+        reply(status, 201, "{}"),
+    ]);
+    let h = harness(&stub, "token-401");
+    let commit = CommitSha("c1".to_string());
+
+    h.github
+        .post_status(REPO, &commit, ReviewStatus::Approved)
+        .unwrap();
+
+    let sent = stub.sent();
+    assert_eq!(sent.len(), 5, "{:?}", stub.lines());
+    assert_eq!(sent[1].line, "POST /app/installations/42/access_tokens");
+    assert_eq!(sent[2].authorization, "Bearer tok-1");
+    assert_eq!(sent[3].line, "POST /app/installations/42/access_tokens");
+    assert_eq!(sent[4].authorization, "Bearer tok-2");
+}
+
+#[test]
+fn a_second_401_on_a_cached_token_fails_the_call() {
+    let status = "POST /repos/example/widgets/statuses/c1";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(status, 401, r#"{"message": "Bad credentials"}"#),
+        token(2),
+        reply(status, 401, r#"{"message": "Bad credentials"}"#),
+    ]);
+    let h = harness(&stub, "token-401-twice");
+    let commit = CommitSha("c1".to_string());
+
+    let err = h
+        .github
+        .post_status(REPO, &commit, ReviewStatus::Approved)
+        .unwrap_err();
+
+    assert!(format!("{err:?}").contains("401"), "{err:?}");
+    assert_eq!(stub.sent().len(), 5, "{:?}", stub.lines());
 }
 
 #[test]

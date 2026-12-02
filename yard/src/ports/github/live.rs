@@ -401,7 +401,9 @@ impl LiveGitHub {
         }
     }
 
-    /// A request to the repo's API as `app`, with an installation token.
+    /// A request to the repo's API as `app`, with an installation token. A
+    /// 401 on a cached token means GitHub no longer takes it: the token is
+    /// dropped and a new one made, and the request is sent once more.
     fn call(
         &self,
         app: App,
@@ -412,7 +414,32 @@ impl LiveGitHub {
         body: Option<&Value>,
     ) -> Result<Answer, PortError> {
         let token = self.token(app, repo)?;
+        let answer = self.send(app, &token, method, route, path, body)?;
+        if answer.status != 401 {
+            return Ok(answer);
+        }
+        self.tokens.borrow_mut().remove(&(app, repo.to_string()));
+        let token = self.token(app, repo)?;
         self.send(app, &token, method, route, path, body)
+    }
+
+    /// A request authenticated with a JWT as `app`. Each JWT is signed just
+    /// before it is sent. A 401 gets one more try with a JWT signed afresh.
+    fn send_as_app(
+        &self,
+        app: App,
+        method: &'static str,
+        route: &'static str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Answer, PortError> {
+        let config = self.app(app);
+        let sign = || auth::jwt(config.app_id, &config.key_path, self.clock.as_ref());
+        let answer = self.send(app, &sign()?, method, route, path, body)?;
+        if answer.status != 401 {
+            return Ok(answer);
+        }
+        self.send(app, &sign()?, method, route, path, body)
     }
 
     /// The installation token for `app` on `repo`: the cached one until it is
@@ -425,8 +452,6 @@ impl LiveGitHub {
         {
             return Ok(token.value.clone());
         }
-        let config = self.app(app);
-        let jwt = auth::jwt(config.app_id, &config.key_path, now)?;
         let cached = self.installations.borrow().get(&key).cloned();
         let installation = match cached {
             Some(installation) => installation,
@@ -438,9 +463,8 @@ impl LiveGitHub {
                 }
                 let what = format!("find the {} App's installation on {repo}", app.name());
                 let answer = self
-                    .send(
+                    .send_as_app(
                         app,
-                        &jwt,
                         "GET",
                         "/repos/{owner}/{repo}/installation",
                         &format!("/repos/{repo}/installation"),
@@ -466,9 +490,8 @@ impl LiveGitHub {
         let name = repo.rsplit('/').next().unwrap_or(repo);
         let what = format!("make a token for the {} App", app.name());
         let answer = self
-            .send(
+            .send_as_app(
                 app,
-                &jwt,
                 "POST",
                 "/app/installations/{installation_id}/access_tokens",
                 &format!("/app/installations/{installation_id}/access_tokens"),
@@ -562,11 +585,8 @@ impl LiveGitHub {
         let status = response.status().as_u16();
         let remaining = header(&response, "x-ratelimit-remaining");
         let wait = self.rate_limit_wait(&response);
-        let result = response
-            .body_mut()
-            .read_to_string()
-            .map_err(transport)
-            .map(|body| {
+        let result = match response.body_mut().read_to_string() {
+            Ok(body) => {
                 let answer = Answer { status, body };
                 let wait = wait.or_else(|| {
                     let secondary = status == 403
@@ -576,8 +596,19 @@ impl LiveGitHub {
                             .contains("secondary rate limit");
                     (status == 429 || secondary).then_some(DEFAULT_WAIT)
                 });
-                (answer, wait)
-            });
+                Ok((answer, wait))
+            }
+            // A 401 is retried whatever its body says, so an unreadable body
+            // still answers it. The read error stands in for the body.
+            Err(error) if status == 401 => Ok((
+                Answer {
+                    status,
+                    body: format!("the body cannot be read: {error}"),
+                },
+                None,
+            )),
+            Err(error) => Err(transport(error)),
+        };
         Attempt {
             status: Some(status),
             remaining,
