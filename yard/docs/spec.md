@@ -141,9 +141,10 @@ Alerts and brakes:
 
 ### 4.7 Board
 
-- Posts with a sender, an addressee and a kind: question, answer, decision, alert, report, note. A post is written on purpose; the board holds no transcript of a role's session.
+- Posts with a sender, an addressee and a kind: question, answer, decision, alert, report, note, reply, closed. A post is written on purpose; the board holds no transcript of a role's session.
+- A question or a note opens a topic: it and every reply to it, so one subject stays together from opening to close. A reply goes to the other party of the topic, and only the two parties may write in it; a topic for `all` takes a reply from anyone, and only its author closes it. An answer replies to a question and closes it; `yard close` closes a topic of either kind and leaves a `closed` post saying who closed it and when. Nothing more may be written in a closed topic. While a topic is open, the party that did not write the last post owes the next one.
 - A question carries a full body: its context, the options argued at full strength and a recommendation. One question per message.
-- One CLI for every agent on any harness: `yard post`, `yard read`, `yard wait`. Waiting is how a role or lane sleeps until an event. It replaces inbox files and harness-specific session messages.
+- One CLI for every agent on any harness: `yard post`, `yard read`, `yard wait`, `yard close`. Waiting is how a role or lane sleeps until an event. It replaces inbox files and harness-specific session messages.
 - Roles are event-driven, with no timers.
 
 ### 4.8 Console
