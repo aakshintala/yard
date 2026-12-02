@@ -1,0 +1,26 @@
+# An example `yard worker` config (worker.toml), read from
+# $YARD_WORKER_CONFIG or `yard worker --config <file>`. Every key is
+# required; an unknown key is an error. A relative path is read against
+# this file's directory. See docs/design/worker.md.
+
+# yardd's [service] worker_listen address, as host:port.
+yardd = "127.0.0.1:7879"
+# This host's name in yard.toml's [hosts]. That table's worker_token names
+# yardd's copy of the token.
+host = "lane-host"
+# The file holding this host's token (`openssl rand -hex 32`), readable only
+# by the worker's user.
+token_file = "worker.token"
+# The yard binary, run as `yard supervise` to launch each job.
+yard = "/usr/local/bin/yard"
+# The delegate binary. A bare name is looked up on PATH.
+delegate = "delegate"
+# Where the worker keeps one dir per job.
+state = "worker-jobs"
+# The root of the per-lane temp dirs the check runs with.
+check_tmp = "tmp"
+# The clones and worktrees roots. Until git runs in the worker they must
+# equal yard.toml's clones and worktrees: yardd refuses a worker whose roots
+# differ.
+clones = "clones"
+worktrees = "worktrees"

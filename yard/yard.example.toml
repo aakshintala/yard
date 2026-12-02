@@ -42,6 +42,11 @@ ci_start_minutes = 15
 lanes = 2
 # Builds and checks that may run at once, apart from lanes.
 builds = 1
+# Optional: the file holding the token this host's worker (`yard worker`,
+# configured as in worker.example.toml) registers with. Set, the host's jobs
+# run through its worker, and [service] worker_listen is required. Absent,
+# they run inside yardd.
+# worker_token = "keys/lane-host.token"
 
 [github]
 # The API root: https://api.github.com for github.com.
@@ -134,6 +139,9 @@ backup_dir = "backups"
 backup_secs = 3600
 # Optional: how many backups to keep. Default 24.
 backup_keep = 24
+# Optional: the address yardd listens on for workers, the box's tailnet
+# address. Absent, no listener runs. Required by any host with worker_token.
+# worker_listen = "100.64.0.1:7879"
 
 # Optional: who is asking. yardd resolves an actor for each request: a peer
 # on yardd's own uid is admin; otherwise the token the request carries.

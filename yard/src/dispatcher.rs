@@ -253,6 +253,12 @@ pub fn admit(
     if state.running.contains(&id) {
         return Ok(Err(format!("a pass over {id} is running")));
     }
+    let host = &config.service.host;
+    if state.awaiting.contains(host) {
+        return Ok(Err(format!(
+            "the worker for {host} has not registered since yardd started"
+        )));
+    }
     let ticket = store.ticket(id)?;
     let events = store.events(id)?;
     if let Some(last) = events

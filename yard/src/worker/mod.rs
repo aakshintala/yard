@@ -1,0 +1,504 @@
+//! `yard worker`: serves `yardd`'s job calls for lanes on its host, through
+//! the live job runner. It connects out to `yardd`, registers with its
+//! host's token, and answers each call on its own thread. See
+//! `docs/design/worker.md`.
+//!
+//! Calls about one ticket (`launch`, `cancel`) take that ticket's lock, a
+//! file lock on `<state>/.locks/<ticket>`, so two of them never interleave
+//! whichever connection carried them. A `launch` belongs to the connection
+//! that carried it: once that connection is no longer the live one it starts
+//! nothing when its turn at the lock comes.
+
+pub mod protocol;
+
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use crate::ports::PortError;
+use crate::ports::job_runner::live::{LiveConfig, LiveJobRunner, ORDER, Order};
+use crate::ports::job_runner::supervise::STOPPED;
+use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
+use protocol::{CallError, Ended, JobDirState, JobEntry, Message, VERSION};
+
+/// `worker.toml`. Every key is required and an unknown key is an error. A
+/// relative path is read against the file's directory.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerConfig {
+    /// `yardd`'s `[service] worker_listen` address, as `host:port`.
+    pub yardd: String,
+    /// This host's name in `yard.toml`'s `[hosts]`.
+    pub host: String,
+    /// The file holding this host's token.
+    pub token_file: PathBuf,
+    /// The `yard` binary, run as `yard supervise` to launch each job.
+    pub yard: PathBuf,
+    /// The `delegate` binary. A bare name is looked up on `PATH`.
+    pub delegate: PathBuf,
+    /// Where the worker keeps one dir per job.
+    pub state: PathBuf,
+    /// The root of the per-lane temp dirs the check runs with.
+    pub check_tmp: PathBuf,
+    /// The clones and worktrees roots. Until git runs in the worker they must
+    /// be `yard.toml`'s: `yardd` refuses a worker whose roots differ.
+    pub clones: PathBuf,
+    pub worktrees: PathBuf,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum WorkerError {
+    #[error("worker config {path}: {message}")]
+    Config { path: PathBuf, message: String },
+    #[error("token file {path}: {source}")]
+    Token {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("yardd {addr}: {source}")]
+    Connect {
+        addr: String,
+        source: std::io::Error,
+    },
+    #[error("yardd refused this worker: {0}")]
+    Refused(String),
+    #[error("yardd: {0}")]
+    Protocol(String),
+}
+
+impl WorkerConfig {
+    pub fn load(path: &Path) -> Result<WorkerConfig, WorkerError> {
+        let error = |message: String| WorkerError::Config {
+            path: path.to_path_buf(),
+            message,
+        };
+        let text = fs::read_to_string(path).map_err(|e| error(e.to_string()))?;
+        let absolute = std::path::absolute(path).map_err(|e| error(e.to_string()))?;
+        let base = absolute.parent().unwrap_or(Path::new("/"));
+        WorkerConfig::parse(&text, base).map_err(|e| error(e.to_string()))
+    }
+
+    /// Parse config text, reading relative paths against `base`.
+    pub fn parse(text: &str, base: &Path) -> Result<WorkerConfig, toml::de::Error> {
+        let mut config: WorkerConfig = toml::from_str(text)?;
+        for path in [
+            &mut config.token_file,
+            &mut config.yard,
+            &mut config.state,
+            &mut config.check_tmp,
+            &mut config.clones,
+            &mut config.worktrees,
+        ] {
+            *path = base.join(&*path);
+        }
+        if config.delegate.components().count() > 1 {
+            config.delegate = base.join(&config.delegate);
+        }
+        Ok(config)
+    }
+
+    /// The live job runner's config with no repo's check settings: an order
+    /// brings its own.
+    fn live(&self) -> LiveConfig {
+        LiveConfig {
+            yard: self.yard.clone(),
+            delegate: self.delegate.clone(),
+            path: None,
+            state: self.state.clone(),
+            briefs: PathBuf::new(),
+            models: Default::default(),
+            check: "false".to_string(),
+            check_tests: None,
+            base_branch: "main".to_string(),
+            clones: self.clones.clone(),
+            worktrees: self.worktrees.clone(),
+            check_tmp: self.check_tmp.clone(),
+            check_env: Vec::new(),
+            check_timeout: Duration::ZERO,
+        }
+    }
+}
+
+/// The ticket a job key names: `t-<n>` from `t-<n>-<kind>-...`.
+pub fn key_ticket(key: &str) -> Option<&str> {
+    let rest = key.strip_prefix("t-")?;
+    let digits = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    (digits > 0).then(|| &key[..2 + digits])
+}
+
+/// The job kind a store key names: `<kind>` from `t-<n>-<kind>-<ts>-<id>`.
+pub fn key_kind(key: &str) -> Option<JobKind> {
+    let ticket = key_ticket(key)?;
+    let rest = key[ticket.len()..].strip_prefix('-')?;
+    let (rest, id) = rest.rsplit_once('-')?;
+    let (kind, at) = rest.rsplit_once('-')?;
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    if !digits(id) || !digits(at) {
+        return None;
+    }
+    serde_json::from_value(serde_json::Value::String(kind.to_string())).ok()
+}
+
+/// One worker process: its config, token and which connection is live.
+pub struct Worker {
+    config: WorkerConfig,
+    token: String,
+    /// The number of the live connection; 0 while none is.
+    live: AtomicU64,
+    connections: AtomicU64,
+    /// Calls that reached a ticket lock, and calls that have run under one and
+    /// let it go. The gap between them is the calls queued on a lock.
+    queued: AtomicU64,
+    served: AtomicU64,
+    /// The live connection's writer, by its number.
+    writer: Mutex<Option<(u64, TcpStream)>>,
+}
+
+impl Worker {
+    pub fn new(config: WorkerConfig) -> Result<Worker, WorkerError> {
+        let token =
+            fs::read_to_string(&config.token_file).map_err(|source| WorkerError::Token {
+                path: config.token_file.clone(),
+                source,
+            })?;
+        Ok(Worker {
+            token: token.trim().to_string(),
+            config,
+            live: AtomicU64::new(0),
+            connections: AtomicU64::new(0),
+            queued: AtomicU64::new(0),
+            served: AtomicU64::new(0),
+            writer: Mutex::new(None),
+        })
+    }
+
+    /// Connect, register and serve until the connection drops or is refused.
+    pub fn connect_once(self: &Arc<Worker>) -> Result<(), WorkerError> {
+        let addr = self.config.yardd.clone();
+        let stream = TcpStream::connect(&addr).map_err(|source| WorkerError::Connect {
+            addr: addr.clone(),
+            source,
+        })?;
+        self.serve(stream)
+    }
+
+    /// Serve until killed: reconnect a second after each drop.
+    pub fn run(self: &Arc<Worker>) -> Result<(), WorkerError> {
+        loop {
+            match self.connect_once() {
+                Err(WorkerError::Refused(reason)) => return Err(WorkerError::Refused(reason)),
+                Err(error) => eprintln!("yard worker: {error}"),
+                Ok(()) => eprintln!("yard worker: yardd closed the connection"),
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    /// Register on `stream` and answer its calls until it drops.
+    pub fn serve(self: &Arc<Worker>, stream: TcpStream) -> Result<(), WorkerError> {
+        let protocol = |e: std::io::Error| WorkerError::Protocol(e.to_string());
+        let number = self.connections.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut writer = stream.try_clone().map_err(protocol)?;
+        let register = Message::Register {
+            host: self.config.host.clone(),
+            token: self.token.clone(),
+            version: VERSION.to_string(),
+            clones: self.config.clones.clone(),
+            worktrees: self.config.worktrees.clone(),
+            jobs: self.jobs(),
+        };
+        writer
+            .write_all(register.line().as_bytes())
+            .map_err(protocol)?;
+        let mut reader = BufReader::new(stream);
+        match read(&mut reader).map_err(protocol)? {
+            Some(Message::Registered { .. }) => {}
+            Some(Message::Refused { reason }) => return Err(WorkerError::Refused(reason)),
+            other => {
+                return Err(WorkerError::Protocol(format!(
+                    "expected registered: {other:?}"
+                )));
+            }
+        }
+        *self.lock_writer() = Some((number, writer.try_clone().map_err(protocol)?));
+        self.live.store(number, Ordering::SeqCst);
+        self.heartbeats(number);
+        while let Ok(Some(message)) = read(&mut reader) {
+            let worker = self.clone();
+            std::thread::spawn(move || worker.call(number, message));
+        }
+        // A reconnect is a new connection: nothing this one carried starts.
+        let _ = self
+            .live
+            .compare_exchange(number, 0, Ordering::SeqCst, Ordering::SeqCst);
+        let mut held = self.lock_writer();
+        if held.as_ref().is_some_and(|(n, _)| *n == number) {
+            *held = None;
+        }
+        Ok(())
+    }
+
+    fn lock_writer(&self) -> std::sync::MutexGuard<'_, Option<(u64, TcpStream)>> {
+        self.writer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Send on the live connection; dropped when there is none.
+    fn send(&self, message: &Message) {
+        if let Some((_, writer)) = self.lock_writer().as_mut() {
+            let _ = writer.write_all(message.line().as_bytes());
+        }
+    }
+
+    /// A heartbeat every 15 s while connection `number` is live.
+    fn heartbeats(self: &Arc<Worker>, number: u64) {
+        let worker = self.clone();
+        std::thread::spawn(move || {
+            let mut seq = 0;
+            while worker.live.load(Ordering::SeqCst) == number {
+                std::thread::sleep(Duration::from_secs(15));
+                seq += 1;
+                worker.send(&Message::Heartbeat { seq, running: 0 });
+            }
+        });
+    }
+
+    /// Every job dir under the state root and how it stands.
+    fn jobs(&self) -> Vec<JobEntry> {
+        let Ok(dirs) = fs::read_dir(&self.config.state) else {
+            return Vec::new();
+        };
+        let mut jobs: Vec<JobEntry> = dirs
+            .flatten()
+            .filter_map(|entry| {
+                let key = entry.file_name().to_str()?.to_string();
+                if key.starts_with('.') || !entry.path().is_dir() {
+                    return None;
+                }
+                let dir = entry.path();
+                let state = match (dir.join("exit").exists(), dir.join("lock").exists()) {
+                    (true, _) => JobDirState::Ended,
+                    (false, true) => JobDirState::Running,
+                    (false, false) => JobDirState::Pending,
+                };
+                Some(JobEntry { key, state })
+            })
+            .collect();
+        jobs.sort_by(|a, b| a.key.cmp(&b.key));
+        jobs
+    }
+
+    /// A runner for the job under `key`, with the check settings its order
+    /// recorded.
+    fn runner(&self, key: &str) -> LiveJobRunner {
+        let order = fs::read_to_string(self.config.state.join(key).join(ORDER)).ok();
+        let order: Option<Order> = order.and_then(|text| serde_json::from_str(&text).ok());
+        let config = self.config.live();
+        LiveJobRunner::new(match order.and_then(|order| order.check) {
+            Some(check) => config.with_check(&check),
+            None => config,
+        })
+    }
+
+    /// Hold `ticket`'s lock while `f` runs.
+    fn locked<T>(&self, ticket: &str, f: impl FnOnce() -> T) -> Result<T, PortError> {
+        let file = ticket_lock(&self.config.state, ticket)?;
+        self.queued.fetch_add(1, Ordering::SeqCst);
+        file.lock()
+            .map_err(|e| failed(format!("locking {ticket}: {e}")))?;
+        let out = f();
+        let _ = file.unlock();
+        self.served.fetch_add(1, Ordering::SeqCst);
+        Ok(out)
+    }
+
+    fn call(self: Arc<Worker>, number: u64, message: Message) {
+        let (id, answer) = match message {
+            Message::Launch { id, key, order } => (id, self.launch(number, &key, &order)),
+            Message::Find { id, key } => (id, self.find(&key)),
+            Message::Result { id, key } => (id, self.result(&key)),
+            Message::Cancel { id, key, kind } => (id, self.cancel(&key, kind)),
+            Message::HeartbeatAck { .. } => return,
+            other => {
+                eprintln!("yard worker: unexpected message: {other:?}");
+                return;
+            }
+        };
+        let reply = match answer {
+            Ok(Answer::Started(key, handle)) => Message::Started { id, key, handle },
+            Ok(Answer::Value(ok)) => Message::Reply { id, ok },
+            Err(error) => Message::Error {
+                id,
+                error: CallError::from_port(&error),
+            },
+        };
+        // A reply goes back on the connection that carried the call.
+        let mut held = self.lock_writer();
+        if let Some((n, writer)) = held.as_mut()
+            && *n == number
+        {
+            let _ = writer.write_all(reply.line().as_bytes());
+        }
+    }
+
+    /// Start a job under the ticket's lock, unless connection `number` has
+    /// dropped or the key holds a tombstone by then. Once it runs, a thread
+    /// waits on it and sends `finished`.
+    fn launch(
+        self: &Arc<Worker>,
+        number: u64,
+        key: &str,
+        order: &Order,
+    ) -> Result<Answer, PortError> {
+        let ticket = order.ticket.to_string();
+        if key_ticket(key) != Some(ticket.as_str()) {
+            return Err(failed(format!("key {key} is not of {ticket}")));
+        }
+        let started = self.locked(&ticket, || {
+            if self.live.load(Ordering::SeqCst) != number {
+                return Err(failed(format!(
+                    "launch {key}: the connection that sent it has dropped"
+                )));
+            }
+            let lock = fs::read_to_string(self.config.state.join(key).join("lock"));
+            if lock.is_ok_and(|lock| lock.trim() == STOPPED) {
+                return Err(failed(format!("launch {key}: the key was cancelled")));
+            }
+            let config = self.config.live();
+            let config = match &order.check {
+                Some(check) => config.with_check(check),
+                None => config,
+            };
+            LiveJobRunner::new(config).launch(key, order)
+        })??;
+        let worker = self.clone();
+        let key = key.to_string();
+        std::thread::spawn(move || worker.watch(&key));
+        Ok(Answer::Started(started.0.clone(), started.0))
+    }
+
+    /// Wait for the job under `key` to end and send `finished`.
+    fn watch(&self, key: &str) {
+        let runner = self.runner(key);
+        let handle = JobHandle(key.to_string());
+        let ended = runner
+            .wait(&handle)
+            .and_then(|_| self.ended(key))
+            .and_then(|ended| ended.ok_or_else(|| failed(format!("job {key} has not ended"))));
+        // No `finished` for a failure: yardd asks with `result`, which fails
+        // the same way and says why.
+        match ended {
+            Ok(ended) => {
+                let key = key.to_string();
+                self.send(&Message::Finished { key, ended });
+            }
+            Err(error) => eprintln!("yard worker: waiting on {key}: {error}"),
+        }
+    }
+
+    /// How the job under `key` ended, or `None` while it runs.
+    fn ended(&self, key: &str) -> Result<Option<Ended>, PortError> {
+        let runner = self.runner(key);
+        let handle = JobHandle(key.to_string());
+        let Some(state) = runner.wait_for(&handle, Duration::ZERO)? else {
+            return Ok(None);
+        };
+        let result = runner.result(&handle)?;
+        let exit = fs::read_to_string(self.config.state.join(key).join("exit")).unwrap_or_default();
+        Ok(Some(Ended {
+            state,
+            exit: exit.trim().to_string(),
+            result,
+        }))
+    }
+
+    fn find(&self, key: &str) -> Result<Answer, PortError> {
+        let found = self.runner(key).find(key)?;
+        Ok(Answer::Value(
+            found.map_or(serde_json::Value::Null, |h| h.0.into()),
+        ))
+    }
+
+    fn result(&self, key: &str) -> Result<Answer, PortError> {
+        let Some(ended) = self.ended(key)? else {
+            return Ok(Answer::Value(serde_json::Value::Null));
+        };
+        serde_json::to_value(ended)
+            .map(Answer::Value)
+            .map_err(|e| failed(e.to_string()))
+    }
+
+    /// Under the ticket's lock: stop the job, or tombstone a key that has
+    /// none (and a check's base key), so a later `launch` starts nothing.
+    fn cancel(&self, key: &str, kind: JobKind) -> Result<Answer, PortError> {
+        let ticket = key_ticket(key).ok_or_else(|| failed(format!("key {key} names no ticket")))?;
+        self.locked(ticket, || self.runner(key).tombstone(key, kind))??;
+        Ok(Answer::Value(serde_json::Value::Null))
+    }
+}
+
+enum Answer {
+    Started(String, String),
+    Value(serde_json::Value),
+}
+
+/// The lock file of `ticket` under the worker's state root.
+pub fn ticket_lock(state: &Path, ticket: &str) -> Result<fs::File, PortError> {
+    let dir = state.join(".locks");
+    fs::create_dir_all(&dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
+    let path = dir.join(ticket);
+    fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| failed(format!("{}: {e}", path.display())))
+}
+
+fn failed(message: String) -> PortError {
+    PortError::Failed {
+        port: "job_runner",
+        message,
+    }
+}
+
+/// Read one message; `None` at the end of the stream.
+pub fn read(reader: &mut impl BufRead) -> std::io::Result<Option<Message>> {
+    let mut line = String::new();
+    if reader.read_line(&mut line)? == 0 {
+        return Ok(None);
+    }
+    serde_json::from_str(&line)
+        .map(Some)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+#[derive(Debug, clap::Parser)]
+#[command(
+    name = "yard worker",
+    bin_name = "yard worker",
+    about = "Serve yardd's job calls for lanes on this host"
+)]
+struct Args {
+    /// The worker config file.
+    #[arg(long, env = "YARD_WORKER_CONFIG")]
+    config: PathBuf,
+}
+
+/// `yard worker [--config <file>]`: load the config and serve until killed.
+/// `args` starts with `worker`.
+pub fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), WorkerError> {
+    let args = <Args as clap::Parser>::parse_from(args);
+    let worker = Arc::new(Worker::new(WorkerConfig::load(&args.config)?)?);
+    worker.run()
+}
+
+#[cfg(test)]
+mod tests;
