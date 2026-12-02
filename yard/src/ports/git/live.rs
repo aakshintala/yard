@@ -1,31 +1,553 @@
+//! The real git adapter: runs the `git` binary.
+//!
+//! Each repo `owner/name` has a clone at `<clones>/owner/name` with an `origin`
+//! remote. A ticket's worktree is `<worktrees>/owner/name/t-<n>` on branch
+//! `yard/t-<n>`.
+
+use std::ffi::OsStr;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
 use super::{Git, MergeMain, Worktree};
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
 
-/// The real git adapter. Not written yet: every call says so.
-pub struct LiveGit;
+const REMOTE: &str = "origin";
 
-fn not_implemented<T>(operation: &'static str) -> Result<T, PortError> {
-    Err(PortError::NotImplemented {
-        port: "git",
-        operation,
+/// What `commit` says when the job left nothing to commit.
+pub const NOTHING_TO_COMMIT: &str = "nothing to commit";
+
+pub struct LiveGit {
+    /// Root of the clones: `<clones>/owner/name`.
+    pub clones: PathBuf,
+    /// Root of the lane worktrees: `<worktrees>/owner/name/t-<n>`.
+    pub worktrees: PathBuf,
+    /// The default branch merged into every lane.
+    pub main: String,
+    /// The longest any one git command may run.
+    pub timeout: Duration,
+}
+
+impl LiveGit {
+    /// An adapter with `main` as the default branch and a 10-minute timeout.
+    pub fn new(clones: impl Into<PathBuf>, worktrees: impl Into<PathBuf>) -> LiveGit {
+        LiveGit {
+            clones: clones.into(),
+            worktrees: worktrees.into(),
+            main: "main".to_string(),
+            timeout: Duration::from_secs(600),
+        }
+    }
+
+    /// Run `git -C dir args`, returning trimmed stdout or an error carrying stderr.
+    fn git<S: AsRef<OsStr>>(&self, dir: &Path, args: &[S]) -> Result<String, PortError> {
+        let output = self.run(dir, args)?;
+        if output.success {
+            Ok(output.stdout.trim().to_string())
+        } else {
+            Err(output.failure(args))
+        }
+    }
+
+    fn run<S: AsRef<OsStr>>(&self, dir: &Path, args: &[S]) -> Result<Output, PortError> {
+        let mut command = Command::new("git");
+        command
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            // Stable messages, and never wait on a credential prompt.
+            .env("LC_ALL", "C")
+            .env("GIT_TERMINAL_PROMPT", "0");
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GIT_") && name != "GIT_TERMINAL_PROMPT" {
+                command.env_remove(name);
+            }
+        }
+        let shown = describe(args);
+        let mut child = command
+            .spawn()
+            .map_err(|error| failed(format!("{shown}: cannot start git: {error}")))?;
+        let stdout = drain(child.stdout.take());
+        let stderr = drain(child.stderr.take());
+        let deadline = Instant::now() + self.timeout;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+                Ok(None) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    // The readers are left behind: a grandchild may still hold the pipes.
+                    return Err(failed(format!(
+                        "{shown}: timed out after {:?}",
+                        self.timeout
+                    )));
+                }
+                Err(error) => return Err(failed(format!("{shown}: {error}"))),
+            }
+        };
+        Ok(Output {
+            success: status.success(),
+            stdout: stdout.join().unwrap_or_default(),
+            stderr: stderr.join().unwrap_or_default(),
+        })
+    }
+
+    fn head(&self, dir: &Path) -> Result<CommitSha, PortError> {
+        self.git(dir, &["rev-parse", "HEAD"]).map(CommitSha)
+    }
+
+    /// Whether `reference` names a commit in the repo at `dir`.
+    fn exists(&self, dir: &Path, reference: &str) -> Result<bool, PortError> {
+        let commit = format!("{reference}^{{commit}}");
+        Ok(self
+            .run(dir, &["rev-parse", "--verify", "--quiet", &commit])?
+            .success)
+    }
+}
+
+struct Output {
+    success: bool,
+    stdout: String,
+    stderr: String,
+}
+
+impl Output {
+    fn failure<S: AsRef<OsStr>>(&self, args: &[S]) -> PortError {
+        failed(format!("{} failed: {}", describe(args), self.stderr.trim()))
+    }
+}
+
+fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<String> {
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut bytes);
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
     })
 }
 
+fn describe<S: AsRef<OsStr>>(args: &[S]) -> String {
+    let words: Vec<_> = args
+        .iter()
+        .map(|arg| arg.as_ref().to_string_lossy())
+        .collect();
+    format!("git {}", words.join(" "))
+}
+
+fn failed(message: String) -> PortError {
+    PortError::Failed {
+        port: "git",
+        message,
+    }
+}
+
+/// `owner/name` as a relative path, refusing anything that could leave the root.
+fn repo_path(repo: &str) -> Result<PathBuf, PortError> {
+    let parts: Vec<&str> = repo.split('/').collect();
+    let plain = |part: &&str| {
+        !part.is_empty()
+            && *part != "."
+            && *part != ".."
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+    };
+    if parts.len() != 2 || !parts.iter().all(plain) {
+        return Err(failed(format!(
+            "`{repo}` is not a repo (expected owner/name)"
+        )));
+    }
+    Ok(PathBuf::from(parts[0]).join(parts[1]))
+}
+
 impl Git for LiveGit {
-    fn worktree(&self, _repo: &str, _ticket: TicketId) -> Result<Worktree, PortError> {
-        not_implemented("worktree")
+    fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let path = self.worktrees.join(&relative).join(ticket.to_string());
+        let branch = format!("yard/{ticket}");
+
+        if path.exists() {
+            let current = self.git(&path, &["symbolic-ref", "--short", "HEAD"])?;
+            if current != branch {
+                return Err(failed(format!(
+                    "{} is on `{current}`, not `{branch}`",
+                    path.display()
+                )));
+            }
+            return Ok(Worktree { path, branch });
+        }
+
+        // A worktree removed by hand or by a crash leaves an entry that blocks `add`.
+        self.git(&clone, &["worktree", "prune"])?;
+        self.git(&clone, &["fetch", "--quiet", REMOTE])?;
+        let local = format!("refs/heads/{branch}");
+        let mut add: Vec<&OsStr> = vec!["worktree".as_ref(), "add".as_ref()];
+        let start;
+        if self.exists(&clone, &local)? {
+            // The branch survived a crash: check it out as it is, keeping its commits.
+            add.extend([path.as_os_str(), branch.as_ref()]);
+        } else {
+            let pushed = format!("refs/remotes/{REMOTE}/{branch}");
+            start = if self.exists(&clone, &pushed)? {
+                pushed
+            } else {
+                format!("refs/remotes/{REMOTE}/{}", self.main)
+            };
+            add.extend([
+                "--no-track".as_ref(),
+                "-b".as_ref(),
+                branch.as_ref(),
+                path.as_os_str(),
+                start.as_ref(),
+            ]);
+        }
+        self.git(&clone, &add)?;
+        Ok(Worktree { path, branch })
     }
 
-    fn commit(&self, _worktree: &Worktree, _message: &str) -> Result<CommitSha, PortError> {
-        not_implemented("commit")
+    fn commit(&self, worktree: &Worktree, message: &str) -> Result<CommitSha, PortError> {
+        let path = &worktree.path;
+        self.git(path, &["add", "--all"])?;
+        if self
+            .run(path, &["diff", "--cached", "--quiet", "--exit-code"])?
+            .success
+        {
+            return Err(failed(format!("{NOTHING_TO_COMMIT} in {}", path.display())));
+        }
+        self.git(path, &["commit", "--quiet", "-m", message])?;
+        self.head(path)
     }
 
-    fn push(&self, _worktree: &Worktree) -> Result<CommitSha, PortError> {
-        not_implemented("push")
+    fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
+        let head = self.head(&worktree.path)?;
+        let refspec = format!("{0}:refs/heads/{0}", worktree.branch);
+        self.git(&worktree.path, &["push", "--quiet", REMOTE, &refspec])?;
+        Ok(head)
     }
 
-    fn merge_main(&self, _worktree: &Worktree) -> Result<MergeMain, PortError> {
-        not_implemented("merge_main")
+    fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError> {
+        let path = &worktree.path;
+        self.git(path, &["fetch", "--quiet", REMOTE, &self.main])?;
+        let before = self.head(path)?;
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        let args = ["merge", "--no-edit", main.as_str()];
+        let merge = self.run(path, &args)?;
+        if !merge.success {
+            let conflicted = self.git(path, &["diff", "--name-only", "--diff-filter=U"])?;
+            let paths: Vec<String> = conflicted.lines().map(str::to_string).collect();
+            if paths.is_empty() {
+                return Err(merge.failure(&args));
+            }
+            self.git(path, &["merge", "--abort"])?;
+            return Ok(MergeMain::Conflict { paths });
+        }
+        let after = self.head(path)?;
+        Ok(if after == before {
+            MergeMain::UpToDate
+        } else {
+            MergeMain::Merged(after)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Duration;
+
+    use super::{LiveGit, NOTHING_TO_COMMIT};
+    use crate::ports::PortError;
+    use crate::ports::git::{Git, MergeMain, Worktree};
+    use crate::types::TicketId;
+
+    const REPO: &str = "example/widgets";
+    const TICKET: TicketId = TicketId(7);
+
+    /// A bare remote with one commit on `main`, a clone of it, and an adapter
+    /// over both, all in a fresh temporary directory removed on drop.
+    struct Sandbox {
+        root: PathBuf,
+        git: LiveGit,
+    }
+
+    impl Sandbox {
+        fn new() -> Sandbox {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "yard-live-git-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            let sandbox = Sandbox {
+                git: LiveGit::new(root.join("clones"), root.join("worktrees")),
+                root,
+            };
+            sandbox.run(
+                &sandbox.root,
+                &["init", "--quiet", "--bare", "-b", "main", "remote.git"],
+            );
+            let seed = sandbox.checkout("seed");
+            sandbox.write(&seed, "README", "widgets\n");
+            sandbox.run(&seed, &["add", "README"]);
+            sandbox.run(&seed, &["commit", "--quiet", "-m", "first"]);
+            sandbox.run(&seed, &["push", "--quiet", "origin", "main"]);
+            let clone = sandbox.git.clones.join(REPO);
+            fs::create_dir_all(clone.parent().unwrap()).unwrap();
+            sandbox.clone_to(&clone);
+            sandbox
+        }
+
+        fn run(&self, dir: &Path, args: &[&str]) -> String {
+            self.git.git(dir, args).unwrap()
+        }
+
+        fn clone_to(&self, dir: &Path) {
+            let remote = self.root.join("remote.git");
+            let args = [
+                "clone".as_ref(),
+                "--quiet".as_ref(),
+                remote.as_os_str(),
+                dir.as_os_str(),
+            ];
+            self.git.git(&self.root, &args).unwrap();
+            // Identity and signing are set in the clone so no user config matters.
+            self.run(dir, &["config", "user.name", "yard test"]);
+            self.run(dir, &["config", "user.email", "yard-test@example.invalid"]);
+            self.run(dir, &["config", "commit.gpgsign", "false"]);
+        }
+
+        /// A second clone, standing in for someone else pushing to the remote.
+        fn checkout(&self, name: &str) -> PathBuf {
+            let dir = self.root.join(name);
+            self.clone_to(&dir);
+            dir
+        }
+
+        fn write(&self, dir: &Path, file: &str, text: &str) {
+            fs::write(dir.join(file), text).unwrap();
+        }
+
+        /// Commit `file` with `text` on `main` in a fresh clone and push it.
+        fn push_to_main(&self, name: &str, file: &str, text: &str) {
+            let other = self.checkout(name);
+            self.write(&other, file, text);
+            self.run(&other, &["add", file]);
+            self.run(&other, &["commit", "--quiet", "-m", "main moves"]);
+            self.run(&other, &["push", "--quiet", "origin", "main"]);
+        }
+
+        fn remote_head(&self, branch: &str) -> String {
+            self.run(&self.root.join("remote.git"), &["rev-parse", branch])
+        }
+    }
+
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn message(error: PortError) -> String {
+        error.to_string()
+    }
+
+    #[test]
+    fn a_fresh_worktree_is_on_the_ticket_branch_at_main() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        assert_eq!(
+            worktree,
+            Worktree {
+                path: sandbox.git.worktrees.join("example/widgets/t-7"),
+                branch: "yard/t-7".to_string(),
+            }
+        );
+        let path = &worktree.path;
+        assert_eq!(
+            sandbox.run(path, &["symbolic-ref", "--short", "HEAD"]),
+            "yard/t-7"
+        );
+        assert_eq!(
+            sandbox.run(path, &["rev-parse", "HEAD"]),
+            sandbox.remote_head("main")
+        );
+        assert!(path.join("README").exists());
+    }
+
+    #[test]
+    fn the_worktree_is_reused_and_keeps_its_commits() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "work", "one\n");
+        let commit = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+
+        assert_eq!(sandbox.git.worktree(REPO, TICKET).unwrap(), worktree);
+        assert_eq!(sandbox.git.head(&worktree.path).unwrap(), commit);
+    }
+
+    #[test]
+    fn a_worktree_lost_in_a_crash_comes_back_with_its_branch() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "work", "one\n");
+        let commit = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        fs::remove_dir_all(&worktree.path).unwrap();
+
+        assert_eq!(sandbox.git.worktree(REPO, TICKET).unwrap(), worktree);
+        assert_eq!(sandbox.git.head(&worktree.path).unwrap(), commit);
+        assert!(worktree.path.join("work").exists());
+    }
+
+    #[test]
+    fn a_worktree_on_another_branch_is_refused() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.run(&worktree.path, &["switch", "--quiet", "-c", "elsewhere"]);
+        let error = message(sandbox.git.worktree(REPO, TICKET).unwrap_err());
+        assert!(
+            error.contains("is on `elsewhere`, not `yard/t-7`"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_repo_that_could_leave_the_root_is_refused() {
+        let sandbox = Sandbox::new();
+        for repo in ["../escape", "example/..", "widgets", "a/b/c", "/abs/olute"] {
+            let error = message(sandbox.git.worktree(repo, TICKET).unwrap_err());
+            assert!(error.contains("is not a repo"), "{repo}: {error}");
+        }
+    }
+
+    #[test]
+    fn nothing_to_commit_is_an_error_not_an_empty_commit() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let before = sandbox.git.head(&worktree.path).unwrap();
+        let error = message(sandbox.git.commit(&worktree, "t-7: nothing").unwrap_err());
+        assert!(
+            error.starts_with(&format!("git: {NOTHING_TO_COMMIT}")),
+            "{error}"
+        );
+        assert_eq!(sandbox.git.head(&worktree.path).unwrap(), before);
+    }
+
+    #[test]
+    fn commit_takes_new_changed_and_deleted_files() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let path = &worktree.path;
+        fs::remove_file(path.join("README")).unwrap();
+        fs::create_dir(path.join("src")).unwrap();
+        sandbox.write(path, "src/new", "new\n");
+        let commit = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        assert_eq!(sandbox.run(path, &["status", "--porcelain"]), "");
+        let changed = sandbox.run(path, &["show", "--name-status", "--format=", &commit.0]);
+        assert_eq!(changed, "D\tREADME\nA\tsrc/new");
+        assert_eq!(
+            sandbox.run(path, &["log", "-1", "--format=%s"]),
+            "t-7: work"
+        );
+    }
+
+    #[test]
+    fn push_sends_the_branch_and_returns_its_head() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "work", "one\n");
+        let commit = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        assert_eq!(sandbox.git.push(&worktree).unwrap(), commit);
+        assert_eq!(sandbox.remote_head("yard/t-7"), commit.0);
+    }
+
+    #[test]
+    fn a_rejected_push_fails_with_stderr_and_never_forces() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        // Someone else puts a commit on the branch first.
+        let other = sandbox.checkout("other");
+        sandbox.run(&other, &["switch", "--quiet", "-c", "yard/t-7"]);
+        sandbox.write(&other, "theirs", "theirs\n");
+        sandbox.run(&other, &["add", "theirs"]);
+        sandbox.run(&other, &["commit", "--quiet", "-m", "theirs"]);
+        sandbox.run(&other, &["push", "--quiet", "origin", "yard/t-7"]);
+        let theirs = sandbox.remote_head("yard/t-7");
+
+        sandbox.write(&worktree.path, "mine", "mine\n");
+        sandbox.git.commit(&worktree, "t-7: mine").unwrap();
+        let error = message(sandbox.git.push(&worktree).unwrap_err());
+        assert!(error.contains("git push"), "{error}");
+        assert!(error.contains("rejected"), "{error}");
+        assert_eq!(sandbox.remote_head("yard/t-7"), theirs);
+    }
+
+    #[test]
+    fn merge_main_is_up_to_date_when_main_has_not_moved() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        assert_eq!(
+            sandbox.git.merge_main(&worktree).unwrap(),
+            MergeMain::UpToDate
+        );
+    }
+
+    #[test]
+    fn merge_main_merges_without_rebasing() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "work", "one\n");
+        let mine = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        sandbox.push_to_main("other", "upstream", "upstream\n");
+
+        let MergeMain::Merged(merged) = sandbox.git.merge_main(&worktree).unwrap() else {
+            panic!("expected a merge");
+        };
+        let path = &worktree.path;
+        assert_eq!(sandbox.git.head(path).unwrap(), merged);
+        let parents = sandbox.run(path, &["rev-list", "--parents", "-n", "1", "HEAD"]);
+        let main = sandbox.remote_head("main");
+        assert_eq!(parents, format!("{} {} {main}", merged.0, mine.0));
+        assert!(path.join("upstream").exists());
+    }
+
+    #[test]
+    fn a_conflict_names_the_paths_and_leaves_the_worktree_clean() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "README", "mine\n");
+        let mine = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        sandbox.push_to_main("other", "README", "theirs\n");
+
+        assert_eq!(
+            sandbox.git.merge_main(&worktree).unwrap(),
+            MergeMain::Conflict {
+                paths: vec!["README".to_string()]
+            }
+        );
+        let path = &worktree.path;
+        assert_eq!(sandbox.git.head(path).unwrap(), mine);
+        assert_eq!(sandbox.run(path, &["status", "--porcelain"]), "");
+        assert_eq!(fs::read_to_string(path.join("README")).unwrap(), "mine\n");
+    }
+
+    #[test]
+    fn a_command_past_its_timeout_is_killed() {
+        let mut sandbox = Sandbox::new();
+        sandbox.git.timeout = Duration::ZERO;
+        let error = message(sandbox.git.worktree(REPO, TICKET).unwrap_err());
+        assert!(error.contains("timed out"), "{error}");
     }
 }
