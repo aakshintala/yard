@@ -4,7 +4,7 @@ pub mod fake;
 pub mod live;
 
 use super::PortError;
-use crate::types::{CommitSha, PrNumber};
+use crate::types::{CommitSha, PrNumber, TicketId};
 
 /// A request to open a PR for a pushed branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +115,59 @@ pub trait GitHub {
 
     /// Merge the PR if its head is still `head`. Returns the merge commit.
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError>;
+
+    /// Name the ticket the next calls are made for, so the call log can count
+    /// calls per ticket. `None` clears it. Only [`ForTicket`] calls this; an
+    /// adapter with no call log keeps the default.
+    fn set_ticket(&self, _ticket: Option<TicketId>) {}
+}
+
+impl dyn GitHub + '_ {
+    /// This port with every call tagged with `ticket` in the call log.
+    pub fn for_ticket(&self, ticket: TicketId) -> ForTicket<'_> {
+        ForTicket {
+            github: self,
+            ticket,
+        }
+    }
+}
+
+/// A [`GitHub`] whose calls are made for one ticket.
+pub struct ForTicket<'a> {
+    github: &'a dyn GitHub,
+    ticket: TicketId,
+}
+
+impl ForTicket<'_> {
+    fn scoped<T>(&self, call: impl FnOnce(&dyn GitHub) -> T) -> T {
+        self.github.set_ticket(Some(self.ticket));
+        let result = call(self.github);
+        self.github.set_ticket(None);
+        result
+    }
+}
+
+impl GitHub for ForTicket<'_> {
+    fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
+        self.scoped(|github| github.open_pr(request))
+    }
+
+    fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
+        self.scoped(|github| github.fetch_pr(repo, pr))
+    }
+
+    fn post_status(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        status: ReviewStatus,
+    ) -> Result<(), PortError> {
+        self.scoped(|github| github.post_status(repo, commit, status))
+    }
+
+    fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
+        self.scoped(|github| github.merge(repo, pr, head))
+    }
 }
 
 #[cfg(test)]

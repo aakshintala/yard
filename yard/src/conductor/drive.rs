@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use super::event::Event;
-use super::position::{Facts, Position, place};
-use super::step::{Outcome, ParkReason, ParkReport, Step};
+use super::position::{Facts, Position, next_step, place};
+use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Worktree};
 use crate::ports::github::{GitHub, OpenPr, PrRead, ReviewStatus};
@@ -94,7 +94,18 @@ impl Conductor<'_> {
         let mut alerts = Vec::new();
         loop {
             let facts = Facts::fold(&self.events(ticket.id)?);
-            let pr = self.read_pr(ticket, &facts)?;
+            let pr = match self.read_pr(ticket, &facts) {
+                Ok(pr) => pr,
+                Err(PortError::RateLimited { wait, .. }) => {
+                    let step = next_step(ticket.kind, &facts);
+                    let outcome = Outcome::Wait {
+                        step,
+                        on: Wait::RateLimited(wait),
+                    };
+                    return Ok(Report { outcome, alerts });
+                }
+                Err(error) => return Err(error.into()),
+            };
             let derived = place(ticket.kind, &facts, pr.as_ref());
             if derived.rounds.alert {
                 alerts.push(derived.rounds.round);
@@ -109,6 +120,14 @@ impl Conductor<'_> {
                 Position::Run(step) => match self.step(step, ticket, run, &facts) {
                     Ok(()) => continue,
                     Err(Halt::Park(report)) => Outcome::Park(report),
+                    // A wait is not an error: the ticket is fine and the pass
+                    // is tried again after the time GitHub gave.
+                    Err(Halt::Error(ConductorError::Port(PortError::RateLimited {
+                        wait, ..
+                    }))) => Outcome::Wait {
+                        step,
+                        on: Wait::RateLimited(wait),
+                    },
                     Err(Halt::Error(error)) => return Err(error),
                 },
             };
@@ -161,9 +180,11 @@ impl Conductor<'_> {
     /// Read the PR once it is open and until the record shows it merged.
     fn read_pr(&self, ticket: &Ticket, facts: &Facts) -> Result<Option<PrRead>, PortError> {
         match (facts.pr, &facts.pushed, facts.merged || facts.finished) {
-            (Some(pr), Some(pushed), false) => {
-                Ok(Some(self.github.read_pr(&ticket.repo, pr, pushed)?))
-            }
+            (Some(pr), Some(pushed), false) => Ok(Some(
+                self.github
+                    .for_ticket(ticket.id)
+                    .read_pr(&ticket.repo, pr, pushed)?,
+            )),
             _ => Ok(None),
         }
     }
@@ -226,7 +247,7 @@ impl Conductor<'_> {
                 Event::Pushed { commit }
             }
             Step::OpenPr => {
-                let pr = self.github.open_pr(&OpenPr {
+                let pr = self.github.for_ticket(ticket.id).open_pr(&OpenPr {
                     repo: ticket.repo.clone(),
                     branch: need(&facts.worktree, "a worktree")?.branch.clone(),
                     head: need(&facts.pushed, "a pushed commit")?.clone(),
@@ -292,9 +313,9 @@ impl Conductor<'_> {
             Step::Merge => {
                 let pr = *need(&facts.pr, "a pull request")?;
                 let head = need(&facts.pushed, "a pushed commit")?;
-                self.github
-                    .post_status(&ticket.repo, head, ReviewStatus::Approved)?;
-                let commit = self.github.merge(&ticket.repo, pr, head)?;
+                let github = self.github.for_ticket(ticket.id);
+                github.post_status(&ticket.repo, head, ReviewStatus::Approved)?;
+                let commit = github.merge(&ticket.repo, pr, head)?;
                 Event::Merged { pr, commit }
             }
             Step::AfterMerge => {
