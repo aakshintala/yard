@@ -411,7 +411,11 @@ fn rounds_alert_from_round_4_and_round_6_waits_for_an_acknowledgement() {
     // Five verifies in a row leave the finding open.
     for _ in 0..5 {
         let open = vec![FindingId(1)];
-        let still_open = JobOutput::Verify { open };
+        let still_open = JobOutput::Verify {
+            open,
+            new: Vec::new(),
+            surveyor: Vec::new(),
+        };
         world
             .jobs
             .script(JobKind::Verify, JobState::Succeeded, still_open);

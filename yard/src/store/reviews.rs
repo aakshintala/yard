@@ -241,19 +241,42 @@ mod tests {
             json!({"review": review, "findings": findings})
         );
 
-        store
-            .record_verify(held(id), &findings[..1], "verify.done", &json!({}))
+        let new = ["fix leaks a handle".to_string()];
+        let added = store
+            .record_verify(held(id), &commit, job, &findings[..1], &new, verified)
             .unwrap();
+        let open = store.open_findings(id).unwrap();
         assert_eq!(
-            store.open_findings(id).unwrap(),
-            vec![Finding {
+            open[0],
+            Finding {
                 id: findings[1],
                 review,
                 body: "missing test".to_string(),
                 state: FindingState::Open,
-            }]
+            }
         );
-        assert_eq!(store.events(id).unwrap().len(), 2);
+        // The verify's new finding is open and its event carries the id.
+        assert_eq!(open.len(), 2);
+        assert_eq!(
+            (open[1].id, open[1].body.as_str()),
+            (added[0], "fix leaks a handle")
+        );
+        let events = store.events(id).unwrap();
+        assert_eq!(events[1].payload, json!({"added": added}));
+
+        // Surveyor settles the new one; a finding that is not open is refused
+        // and nothing is written.
+        let refused = store.settle_findings(id, &[findings[0]], "findings.settled", &json!({}));
+        assert!(matches!(refused, Err(StoreError::NotOpen { .. })));
+        store
+            .settle_findings(id, &added, "findings.settled", &json!({}))
+            .unwrap();
+        assert_eq!(store.open_findings(id).unwrap().len(), 1);
+        assert_eq!(store.events(id).unwrap().len(), 3);
+    }
+
+    fn verified(added: &[FindingId]) -> serde_json::Result<(String, Value)> {
+        Ok(("verify.done".to_string(), json!({"added": added})))
     }
 
     #[test]
@@ -281,7 +304,8 @@ mod tests {
         let review =
             store.record_review(held(id), ReviewKind::Code, &commit, job, &bodies, reviewed);
         assert!(matches!(review, Err(StoreError::ClaimLost { .. })));
-        let verify = store.record_verify(held(id), &findings, "verify.done", &json!({}));
+        let new = ["new".to_string()];
+        let verify = store.record_verify(held(id), &commit, job, &findings, &new, verified);
         assert!(matches!(verify, Err(StoreError::ClaimLost { .. })));
         assert_eq!(store.open_findings(id).unwrap().len(), 1);
         assert_eq!(store.events(id).unwrap().len(), 1);
