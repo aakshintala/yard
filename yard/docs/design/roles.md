@@ -502,10 +502,23 @@ A long session's usage, for the comparison of section 9, is kept in table `sessi
 
 | Case | Why |
 |---|---|
-| The owner opens a live chat with a role | It is outside yard. If it runs as the role's user, its writes carry the role's name and no activation |
+| The owner opens a live chat with a role | The session attaches to a topic (below). The talk stays in the chat; its decisions reach the store as they are made |
 | A role with no `[roles.<name>]` table or `activations = false` | Not moved yet |
 | Lane agents | Already started per park by the conductor; unchanged |
 | Work that needs a watcher across hours with no event to wake on | Not covered. Express it as a commitment with a trigger or a time |
+
+### A live session attached to a topic
+
+A topic is one thing whether it takes two replies or a design session of hours. The difference is whether a live session is attached.
+
+| Rule | Detail |
+|---|---|
+| Attach | `yard topic attach <id> --by <role>` from the live session; `yard topic attach --new --to owner --kind note --text ...` opens one first. Stores `topics_attached` (`topic_id`, `role`, `since`, `heartbeat_at`) |
+| While attached | `yardd` starts no activation for that topic. The console shows it as in progress, with the role |
+| Posts | The session posts each decision into the topic as it is made (`yard post --kind reply --reply-to <id>`), and open items as new topics |
+| Detach | `yard topic detach <id> --by <role>`, or no heartbeat for `attach_stale_secs` (default 900; `yard topic attach` repeats as the heartbeat). The topic is then an ordinary open topic and a later reply starts an activation |
+| Close | Closing the topic detaches it |
+| Limit | One attached session per topic; a second attach is refused and names the holder |
 
 ## 9. Experiment
 
@@ -568,9 +581,6 @@ Subjects per day (39 to 59) and the share resumed after other work (45%) are not
 8. Experiment length.
    - A: 7 days each side. B: 14 days each side.
    - Recommendation: A, extended to B if the counts of misses are under 3 on both sides.
-9. Long design conversations with the owner.
-   - A: a live chat outside yard, as in section 8, with a required closing post that records what it settled. B: a topic on the console, each turn an activation. C: a topic that a live session attaches to, posting each decision into the topic as it is made.
-   - Recommendation: C. The conversation keeps a live session's pace, and its decisions reach the store as they happen, not only at a closing post that can be skipped or lost.
 
 ## Tickets
 
@@ -635,6 +645,7 @@ Done when:
 - [ ] End reasons are recorded from the store at job end; one restart after `unsettled`, `timeout` or `failed`, then an alert to `owner`.
 - [ ] `activation_max_minutes` and `max_tokens_per_day` hold, with tests on the fake runner and clock.
 - [ ] `yard activation list|show|start|stop` exist.
+- [ ] `yard topic attach|detach` exist with the rules of section 8; a test shows a reply in an attached topic starts no activation, and one after the heartbeat goes stale does.
 - [ ] A fired commitment now also starts a `due` activation.
 - [ ] End-to-end tests on fakes: a topic opened to the role starts an activation whose fake job replies and closes it, and the row ends `settled`; a `note` from `owner` starts a `post` activation whose reply settles it.
 
