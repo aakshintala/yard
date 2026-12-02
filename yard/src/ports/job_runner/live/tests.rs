@@ -502,7 +502,7 @@ fn each_model_job_kind_has_a_brief_and_the_examples_in_them_parse() {
         let brief = fs::read_to_string(briefs.join(format!("{kind}.md"))).unwrap();
         assert!(brief.contains("{{brief}}"), "{kind}");
         assert!(brief.contains("Do not delegate further."), "{kind}");
-        let sent = [FindingId(12)];
+        let sent = [FindingId(12), FindingId(14)];
         assert!(parse_output(kind, &brief, &sent).is_some(), "{kind}");
     }
 }
