@@ -45,7 +45,7 @@ use serde_json::Value;
 use super::supervise::{self, LOCKED, STOPPED};
 use super::{JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState};
 use crate::ports::PortError;
-use crate::types::FindingId;
+use crate::types::{FindingId, Tier};
 
 const STATUS: &str = "/status";
 const TEXT: &str = "/result/text";
@@ -110,8 +110,9 @@ pub struct LiveConfig {
     pub state: PathBuf,
     /// The installed brief templates, one `<kind>.md` per model job kind.
     pub briefs: PathBuf,
-    /// The model for each model job kind. A kind with none cannot start.
-    pub models: HashMap<JobKind, Model>,
+    /// The model for each model job kind at each review tier. A kind with none
+    /// for a tier cannot start.
+    pub models: HashMap<(JobKind, Tier), Model>,
     /// The repo's check command, run with `/bin/sh -c` in the worktree.
     pub check: String,
     /// The root of the per-lane temp directories the check runs with.
@@ -179,10 +180,14 @@ impl LiveJobRunner {
         command
     }
 
-    /// The `--model` argument for a kind of model job.
-    fn model(&self, kind: JobKind) -> Result<String, PortError> {
-        let model = self.config.models.get(&kind);
-        let model = model.ok_or_else(|| failed(format!("no model configured for {kind} jobs")))?;
+    /// The `--model` argument for a kind of model job at `tier`.
+    fn model(&self, kind: JobKind, tier: Tier) -> Result<String, PortError> {
+        let model = self.config.models.get(&(kind, tier));
+        let model = model.ok_or_else(|| {
+            failed(format!(
+                "no model configured for {kind} jobs at tier {tier}"
+            ))
+        })?;
         Ok(match &model.effort {
             Some(effort) => format!("{}:{effort}", model.model),
             None => model.model.clone(),
@@ -192,11 +197,15 @@ impl LiveJobRunner {
     /// A review or verify job's model must be of another family than every
     /// model that wrote the change: the families recorded on the ticket's
     /// build and fix jobs, whatever the config says now.
-    fn cross_family(&self, kind: JobKind, authors: &[String]) -> Result<(), PortError> {
+    fn cross_family(&self, kind: JobKind, tier: Tier, authors: &[String]) -> Result<(), PortError> {
         if !matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify) {
             return Ok(());
         }
-        let family = self.config.models.get(&kind).map(|model| &model.family);
+        let family = self
+            .config
+            .models
+            .get(&(kind, tier))
+            .map(|model| &model.family);
         match family.filter(|family| authors.contains(family)) {
             Some(family) => Err(failed(format!(
                 "{kind} jobs must run on another model family than the change's \
@@ -251,7 +260,7 @@ impl LiveJobRunner {
         dir: &Path,
         spec: &JobSpec,
     ) -> Result<Command, PortError> {
-        let model = self.model(kind)?;
+        let model = self.model(kind, spec.tier)?;
         let prompt = dir.join("prompt.md");
         let mut command = supervise::command(&self.config.yard, dir);
         command
@@ -835,9 +844,9 @@ fn check_key(key: &str) -> Result<(), PortError> {
 }
 
 impl JobRunner for LiveJobRunner {
-    fn model(&self, kind: JobKind) -> Option<JobModel> {
-        let family = self.config.models.get(&kind)?.family.clone();
-        let model = self.model(kind).ok()?;
+    fn model(&self, kind: JobKind, tier: Tier) -> Option<JobModel> {
+        let family = self.config.models.get(&(kind, tier))?.family.clone();
+        let model = self.model(kind, tier).ok()?;
         Some(JobModel { model, family })
     }
 
@@ -846,12 +855,14 @@ impl JobRunner for LiveJobRunner {
         if let Some(started) = self.find(key)? {
             return Ok(started);
         }
+        // Checked on every launch, also when a dir is left from a failed start
+        // with no lock: that dir may be older than the tier now set.
+        if spec.kind != JobKind::Check {
+            self.model(spec.kind, spec.tier)?;
+            self.cross_family(spec.kind, spec.tier, &spec.authors)?;
+        }
         let dir = self.dir(key);
         if !dir.exists() {
-            if spec.kind != JobKind::Check {
-                self.model(spec.kind)?;
-                self.cross_family(spec.kind, &spec.authors)?;
-            }
             self.write_inputs(key, spec)?;
         }
         // The inputs on disk decide, whoever wrote them.

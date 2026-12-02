@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use crate::types::Tier;
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -83,6 +85,27 @@ pub struct Repo {
     pub base_branch: String,
     /// The bare local check, run as a shell command in the worktree.
     pub check: String,
+    /// Path prefixes, relative to the repo root. A change to any file under
+    /// one raises the ticket's review tier to deep.
+    #[serde(default)]
+    pub deep_paths: Vec<String>,
+}
+
+impl Repo {}
+
+/// Whether any of `paths` is under one of `deep_paths`. A prefix matches
+/// whole path components: `yard/src/store` covers `yard/src/store/mod.rs`,
+/// not `yard/src/storefront.rs`.
+pub fn touches_deep(deep_paths: &[String], paths: &[String]) -> bool {
+    paths.iter().any(|path| {
+        deep_paths.iter().any(|prefix| {
+            let prefix = prefix.trim_end_matches('/');
+            path == prefix
+                || path
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -134,16 +157,36 @@ pub struct Jobs {
 }
 
 /// The model each kind of model job runs on. The check is not a model job.
+/// The review, behaviour and verify jobs differ by review tier.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Models {
     pub diagnose: Model,
     pub build: Model,
-    pub review: Model,
-    pub behaviour: Model,
+    pub review: Tiers<Model>,
+    pub behaviour: Tiers<Model>,
     pub questions: Model,
     pub fix: Model,
-    pub verify: Model,
+    pub verify: Tiers<Model>,
+}
+
+/// One value per review tier. All three are required.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tiers<T> {
+    pub small: T,
+    pub normal: T,
+    pub deep: T,
+}
+
+impl<T> Tiers<T> {
+    pub fn get(&self, tier: Tier) -> &T {
+        match tier {
+            Tier::Small => &self.small,
+            Tier::Normal => &self.normal,
+            Tier::Deep => &self.deep,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -277,9 +320,19 @@ mod tests {
         assert_eq!(config.check_timeout(), Duration::from_secs(1_800));
         assert!(jobs.check_env.is_empty());
         assert_eq!(config.models.diagnose.effort.as_deref(), Some("high"));
-        assert_eq!(config.models.review.model, "model-b");
-        assert_eq!(config.models.review.family, "family-b");
-        assert_eq!(config.models.behaviour.family, "family-b");
+        assert_eq!(config.models.review.normal.model, "model-b");
+        assert_eq!(config.models.review.deep.family, "family-b");
+        assert_eq!(config.models.behaviour.small.family, "family-b");
+        assert_eq!(config.models.verify.get(Tier::Deep).model, "model-b");
+        assert_eq!(
+            repo.deep_paths,
+            [
+                "yard/src/conductor",
+                "yard/src/store",
+                "yard/src/service",
+                "yard/src/ports"
+            ]
+        );
         assert_eq!(config.models.questions.model, "model-a");
         assert_eq!(config.models.build.family, "family-a");
         let service = &config.service;
@@ -294,6 +347,39 @@ mod tests {
         let text = testing::text("yard.db").replacen("\"delegate\"", "\"bin/delegate\"", 1);
         let beside = Config::parse(&text, Path::new("etc")).unwrap();
         assert_eq!(beside.jobs.delegate, PathBuf::from("etc/bin/delegate"));
+    }
+
+    #[test]
+    fn a_deep_path_prefix_matches_whole_components_only() {
+        let repo = Repo {
+            base_branch: "main".to_string(),
+            check: "true".to_string(),
+            deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
+        };
+        let touches = |paths: &[&str]| {
+            let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
+            touches_deep(&repo.deep_paths, &paths)
+        };
+        assert!(touches(&["yard/src/store/mod.rs"]));
+        assert!(touches(&["yard/src/ports/github/live.rs"]));
+        assert!(touches(&["README.md", "yard/src/ports"]));
+        assert!(!touches(&["yard/src/storefront.rs"]));
+        assert!(!touches(&["yard/src/cli.rs", "yard/tests/service.rs"]));
+        assert!(!touches(&[]));
+    }
+
+    #[test]
+    fn a_model_per_tier_is_required_and_the_old_single_entry_form_fails() {
+        let text = testing::text("yard.db");
+        // The old form: one model table where the tiers go.
+        let start = text.find("[models.review.small]").unwrap();
+        let end = start + text[start..].find("[models.behaviour.small]").unwrap();
+        let single = "[models]\nreview = { model = \"model-b\", family = \"family-b\" }\n";
+        let old = format!("{}{single}{}", &text[..start], &text[end..]);
+        assert!(Config::parse(&old, Path::new("")).is_err());
+        // A tier left out.
+        let missing = text.replacen("[models.verify.deep]", "[models.verify.other]", 1);
+        assert!(Config::parse(&missing, Path::new("")).is_err());
     }
 
     #[test]

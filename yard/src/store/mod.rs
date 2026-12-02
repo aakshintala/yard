@@ -50,6 +50,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0008_decisions.sql"),
     include_str!("migrations/0009_job_models.sql"),
     include_str!("migrations/0010_role_decisions.sql"),
+    include_str!("migrations/0011_tiers.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -203,6 +204,7 @@ pub(crate) mod testing {
             body: String::new(),
             kind: TicketKind::Task,
             internal: false,
+            tier: crate::types::Tier::Normal,
             blocked_by: blocked_by.to_vec(),
         }
     }

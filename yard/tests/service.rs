@@ -22,7 +22,7 @@ use yard::ports::job_runner::{JobKind, JobOutput, JobRunner, JobSpec, JobState};
 use yard::service::server::{Request, Response, Server};
 use yard::service::{Lanes, Ports, Shared, run_pass};
 use yard::store::{Caps, NewTicket, Store, TicketKind};
-use yard::types::{TicketId, Timestamp};
+use yard::types::{TicketId, Tier, Timestamp};
 
 /// Passes over the fakes. One pass at a time: each holds the fakes.
 struct FakeLanes {
@@ -124,6 +124,7 @@ impl World {
             kind,
             internal: false,
             blocked_by: Vec::new(),
+            tier: Tier::Normal,
         };
         self.store.new_ticket(&new).unwrap().id
     }
@@ -680,6 +681,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
         brief: String::new(),
         findings: Vec::new(),
         authors: Vec::new(),
+        tier: Tier::Normal,
     };
     jobs.start(&build.key, &spec).unwrap();
     world.store.new_job(here, a, JobKind::Review).unwrap();

@@ -50,6 +50,8 @@ A step that finishes appends `<step>.done` to the ticket's record. The store kee
 | `fix.done` | `job`, `commit` (the new head, or the head before when the fix changed no file), `round`, `report` (where the fix job's final text is; absent in older records) |
 | `verify.done` | `job`, `commit`, `open` (finding ids still open, including any the verify added), `surveyor` (of `open`, the `UNDECIDED` findings whose proposed doc line changes what a user sees; empty when absent) |
 | `findings.settled` | `findings`, `by`: surveyor settled findings held for it; written by `Store::settle_findings` with closing them; `yard settle` also records the ruling as a `role` decision in that transaction |
+| `tier.raised` | `to` (`deep`), `paths`: the conductor found the branch's diff under a deep path of the repo and raised the ticket's review tier. Written once, the first time a job launches with the diff in place; the effective tier is the higher of the set tier and this raise |
+| `tier.set` | `tier`, `by`: a role set the ticket's tier with `yard ticket tier`, which also writes the tier on the ticket in the same transaction. Not a conductor event |
 | `merge.done` | `pr`, `commit` (the merge commit) |
 | `close.requested` | `reason`, `by`: close with no merge (won't-do, duplicate, split, abandoned). Appended by anyone, or by `yard ticket close`, which also drops any live claim in the same transaction; the next step is after-merge |
 | `after_merge.pr_closed` | `pr`: a close request's PR is closed, by this pass with a comment naming the reason, or found closed without a merge (no comment). A PR merged by hand makes the ticket merged, so this is not written |
