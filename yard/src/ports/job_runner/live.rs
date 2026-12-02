@@ -716,11 +716,24 @@ impl LiveJobRunner {
         self.end(key, &lock, "stopped", "the job was stopped")
     }
 
+    /// Stop the base run of a check, if one was started, and remove its
+    /// checkout. A run that was started and outlived a restart, or a change
+    /// that unset `check_tests`, must not be left running.
+    fn stop_base(&self, key: &str) -> Result<(), PortError> {
+        let base = base_key(key);
+        if !self.dir(&base).is_dir() {
+            return Ok(());
+        }
+        self.stop_run(&base)?;
+        self.drop_base(key, &base)
+    }
+
     /// Wait for a check. A check that fails and names failing tests runs them
     /// again on the base when the repo sets `check_tests`, unless it was
     /// stopped or lost: its result says which fail there too. A check that
     /// names no test, a build error for one, or that has no `check_tests`
-    /// fails at once with no base run.
+    /// fails at once with no base run. Such a check also stops any base run
+    /// left from before, so none keeps running or holds a checkout.
     fn wait_check(&self, key: &str, timeout: Duration) -> Result<Option<JobState>, PortError> {
         let begun = Instant::now();
         let Some(ended) = self.supervised(key, timeout)? else {
@@ -732,6 +745,7 @@ impl LiveJobRunner {
         let failed = self.check_failed(key)?;
         let no_base = self.config.check_tests.is_none();
         if failed.is_empty() || no_base || matches!(ended.trim(), "stopped" | "lost") {
+            self.stop_base(key)?;
             return Ok(Some(JobState::Failed));
         }
         let base = base_key(key);

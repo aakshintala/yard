@@ -1741,6 +1741,50 @@ fn a_failed_check_with_no_check_tests_makes_no_base_run_and_names_none_failing_t
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
 }
 
+/// A restart after `check_tests` was unset finds a base run the old config
+/// started. It is stopped and its checkout removed, not left running.
+#[test]
+fn a_base_run_left_running_when_check_tests_is_unset_is_stopped_on_wait() {
+    let setup = Setup::new("check-base-unset");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "if [ \"$(git rev-parse --abbrev-ref HEAD)\" = HEAD ]; then sleep 30 & wait; fi\n\
+         echo 'test widgets::a ... FAILED'\n\
+         exit 101\n",
+    );
+    config.check_tests = Some(config.check.clone());
+    let runner = LiveJobRunner::new(config.clone());
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    let base = setup.root.join(format!("state/{key}-base"));
+    let deadline = Instant::now() + MINUTE;
+    while !base.join("lock").exists() {
+        assert!(Instant::now() < deadline, "the base run never started");
+        assert_eq!(
+            runner.wait_for(&job, Duration::from_millis(20)).unwrap(),
+            None
+        );
+    }
+
+    // The restarted runner has `check_tests` unset.
+    config.check_tests = None;
+    let restarted = LiveJobRunner::new(config);
+    assert_eq!(
+        restarted.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert_eq!(fs::read_to_string(base.join("exit")).unwrap(), "stopped");
+    assert!(!base.join("checkout").exists());
+    let clone = setup.root.join("clones/example/widgets");
+    assert!(!run_git(&clone, &["worktree", "list"]).contains("checkout"));
+}
+
 #[test]
 fn a_check_that_times_out_after_naming_failing_tests_runs_them_on_the_base() {
     let setup = Setup::new("check-timeout-base");
