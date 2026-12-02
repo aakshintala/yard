@@ -135,19 +135,55 @@ impl LiveGit {
     /// The lock of the clone `worktree` belongs to: its repo is the
     /// worktree's path below the root, less the ticket.
     fn lock_clone_of(&self, worktree: &Worktree) -> Result<CloneLock, PortError> {
-        let relative = worktree
-            .path
+        self.lock_clone_at(&worktree.path)
+    }
+
+    /// The lock of the clone the lane worktree at `path` belongs to.
+    fn lock_clone_at(&self, path: &Path) -> Result<CloneLock, PortError> {
+        let relative = path
             .strip_prefix(&self.worktrees)
             .ok()
             .and_then(Path::parent)
             .ok_or_else(|| {
                 failed(format!(
                     "{} is not a worktree under {}",
-                    worktree.path.display(),
+                    path.display(),
                     self.worktrees.display()
                 ))
             })?;
         self.lock_clone(relative)
+    }
+
+    /// Add a detached worktree at `checkout` on the tip of `origin/<base>` as
+    /// last fetched, made from the lane worktree at `lane`. Nothing is
+    /// fetched. Holds the clone's lock.
+    pub fn add_base_worktree(
+        &self,
+        lane: &Path,
+        checkout: &Path,
+        base: &str,
+    ) -> Result<(), PortError> {
+        let _clone = self.lock_clone_at(lane)?;
+        let rev = format!("refs/remotes/{REMOTE}/{base}");
+        let checkout = path_text(checkout)?;
+        self.git(
+            lane,
+            &["worktree", "add", "--quiet", "--detach", checkout, &rev],
+        )?;
+        Ok(())
+    }
+
+    /// Remove the worktree at `checkout`, made by [`LiveGit::add_base_worktree`]
+    /// from the lane at `lane`, and prune the clone's list of worktrees. A
+    /// `checkout` already gone is no error. Holds the clone's lock.
+    pub fn remove_base_worktree(&self, lane: &Path, checkout: &Path) -> Result<(), PortError> {
+        let _clone = self.lock_clone_at(lane)?;
+        if checkout.exists() {
+            let checkout = path_text(checkout)?;
+            self.git(lane, &["worktree", "remove", "--force", checkout])?;
+        }
+        self.git(lane, &["worktree", "prune"])?;
+        Ok(())
     }
 
     /// Push exactly `commit` to the branch, so a moving `HEAD` cannot change what is sent.
@@ -239,6 +275,11 @@ fn describe<S: AsRef<OsStr>>(args: &[S]) -> String {
         .map(|arg| arg.as_ref().to_string_lossy())
         .collect();
     format!("git {}", words.join(" "))
+}
+
+fn path_text(path: &Path) -> Result<&str, PortError> {
+    path.to_str()
+        .ok_or_else(|| failed(format!("{} is not UTF-8", path.display())))
 }
 
 fn failed(message: String) -> PortError {
