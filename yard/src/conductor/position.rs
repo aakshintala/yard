@@ -143,7 +143,7 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
 
 /// The first step the record does not show as done. Check, push and wait-CI
 /// are keyed on the head commit, so each new commit goes through them again.
-fn next_step(kind: TicketKind, facts: &Facts) -> Step {
+pub(super) fn next_step(kind: TicketKind, facts: &Facts) -> Step {
     if facts.worktree.is_none() {
         Step::Claim
     } else if facts.head.is_none() {

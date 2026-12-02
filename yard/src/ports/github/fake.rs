@@ -7,7 +7,8 @@ use crate::types::{CommitSha, PrNumber};
 /// GitHub held in memory. A PR opens with one passing check, `ci`, unless the
 /// branch already has an open PR, which is returned instead; a test
 /// changes what later reads see with [`FakeGitHub::set_pr`]. Like the real
-/// ruleset, `merge` refuses a head with no approved review status.
+/// ruleset, `merge` refuses a head with no approved review status; like the
+/// API, a moved head and an unmergeable PR are different errors.
 pub struct FakeGitHub {
     opened: RefCell<Vec<OpenPr>>,
     prs: RefCell<Vec<PrSnapshot>>,
@@ -120,11 +121,20 @@ impl GitHub for FakeGitHub {
                 .checks
                 .iter()
                 .all(|check| check.state == CheckState::Passed);
-        if snapshot.state != PrState::Open || snapshot.head != *head || !green || !approved {
-            return Err(failed(format!(
-                "merge of #{pr} at {head} refused: it needs an open PR at that head, \
-                 passing checks and an approved review status"
-            )));
+        if snapshot.state == PrState::Open && snapshot.head != *head {
+            return Err(PortError::HeadMoved {
+                port: "github",
+                message: format!("#{pr} is at {}, not {head}", snapshot.head),
+            });
+        }
+        if snapshot.state != PrState::Open || !green || !approved {
+            return Err(PortError::NotMergeable {
+                port: "github",
+                message: format!(
+                    "#{pr} at {head} needs to be open, with passing checks and an \
+                     approved review status"
+                ),
+            });
         }
         snapshot.state = PrState::Merged;
         Ok(CommitSha(format!("merge-{head}")))
