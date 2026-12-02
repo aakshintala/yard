@@ -41,6 +41,7 @@ A step that finishes appends `<step>.done` to the ticket's record. The store kee
 | `open_pr.done` | `pr` |
 | `wait_ci.done` | `commit` (every check passed on it) |
 | `wait_ci.rerun` | `commit`, `tests`, `runs`: GitHub accepted a rerun of the failed jobs on `commit`; `runs` are the Actions runs rerun, each `{run, attempt}` with the attempt asked for; `tests` are the failed tests the first attempt's logs named. A later `wait_ci.rerun` on the same commit adds its runs and tests |
+| `wait_ci.merged_main` | `commit`: the PR conflicted with main at the CI wait and merging main made `commit`, the new head |
 | `flake.seen` | `test`, `commit`: `test` failed in CI on `commit` and passed when rerun |
 | `flake.filed` | `test`, `ticket`: a flake ticket was filed for `test` |
 | `host.filed` | `test`, `ticket`: a host ticket was filed for `test` |
@@ -86,6 +87,7 @@ Every model job's brief is the ticket's title and body, then an `## Amendments` 
 - A round is one fix and its verify. Starting round 4 or later sets `alert`; starting round 6 or later without `rounds.acknowledged` parks with `round_limit`.
 - `parked` is a record, not a state. The next pass derives the same step and tries it again.
 - The PR is read only through `GitHub::read_pr`, which compares the head to the pushed commit. While the PR is open, a different head or an empty check list is `Wait`, never a state. A merged or closed PR is read as that, whatever its head and checks.
+- A PR read carries whether GitHub reports the PR as conflicting with its base; while GitHub is still computing it, it counts as not conflicting. A conflicting open PR at the pushed head is read as it is, with no checks: GitHub runs none on it. At the CI wait, a conflicting read merges main into the worktree (never a rebase): a clean merge appends `wait_ci.merged_main`, and check, push and wait-CI run on the new head as after a fix; a conflict parks with `merge_conflict` and the paths, leaving the worktree as it was. After two `wait_ci.merged_main`, a conflicting read parks with `merge_conflict`.
 - Merge needs a read it can trust: at Merge, a `Wait` read or no read is `Wait`. Review runs on a `Wait` read once CI passed on the head.
 
 ## Rules

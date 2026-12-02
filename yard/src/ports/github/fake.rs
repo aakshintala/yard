@@ -67,6 +67,7 @@ impl FakeGitHub {
                 state,
                 run: Some(RunAttempt { run: 1, attempt }),
             }],
+            conflicting: false,
         }
     }
 

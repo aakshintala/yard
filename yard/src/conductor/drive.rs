@@ -428,6 +428,31 @@ impl Conductor<'_> {
                     }
                 }
             }
+            // The check, push and CI wait then run on the new head as after
+            // a fix. A conflict parks with the worktree as it was, as at claim.
+            Step::MergeMain => {
+                let worktree = need(&facts.worktree, "a worktree")?;
+                let seen = match self.git.merge_main(worktree)? {
+                    MergeMain::Merged(commit) => {
+                        self.append(ticket.id, &Event::MainMerged { commit })?;
+                        return Ok(());
+                    }
+                    MergeMain::Conflict { paths } => {
+                        format!("merging main conflicts in {}", paths.join(", "))
+                    }
+                    // GitHub's view of main is ahead of the fetch, or its
+                    // answer is stale: merging again would loop in this pass.
+                    MergeMain::UpToDate => "GitHub reports the pull request conflicts with \
+                                            main, and main is already merged into the branch"
+                        .to_string(),
+                };
+                return Err(Halt::Park(ParkReport {
+                    step: Step::WaitCi,
+                    reason: ParkReason::MergeConflict,
+                    seen,
+                    logs: Vec::new(),
+                }));
+            }
             Step::Review => {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let commit = need(&facts.head, "a commit")?.clone();

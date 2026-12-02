@@ -21,7 +21,8 @@ pub struct Facts {
     pub questions_answered: bool,
     /// Where the diagnosis report is.
     pub diagnosis: Option<String>,
-    /// The newest commit on the branch: the build's, then each fix's.
+    /// The newest commit on the branch: the build's, then each fix's or
+    /// main merge's.
     pub head: Option<CommitSha>,
     /// The commit the local check last passed on.
     pub checked: Option<CommitSha>,
@@ -53,6 +54,8 @@ pub struct Facts {
     /// A fix was made since the findings were last judged.
     pub fix_unverified: bool,
     pub fixes: u32,
+    /// How many times main was merged into the branch at the CI wait.
+    pub main_merges: u32,
     pub acknowledged: bool,
     pub merged: bool,
     /// The merge commit, when the conductor merged.
@@ -82,6 +85,10 @@ impl Facts {
                 Event::Pushed { commit } => facts.pushed = Some(commit.clone()),
                 Event::PrOpened { pr } => facts.pr = Some(*pr),
                 Event::CiPassed { commit } => facts.ci_passed = Some(commit.clone()),
+                Event::MainMerged { commit } => {
+                    facts.head = Some(commit.clone());
+                    facts.main_merges += 1;
+                }
                 Event::RerunRequested {
                     commit,
                     tests,
@@ -293,6 +300,11 @@ fn trusted(step: Step, pr: Option<&PrRead>) -> Result<&PrSnapshot, Position> {
     Err(Position::Wait { step, on })
 }
 
+/// How many times the CI wait merges main into a conflicting branch before a
+/// conflicting read parks the ticket.
+pub const MAIN_MERGES: u32 = 2;
+
+/// Conflicting with main: merge main, up to [`MAIN_MERGES`] times, then park.
 /// Green: record it. Failed: rerun the failed jobs once per pushed commit,
 /// and park when they fail again. Otherwise wait.
 ///
@@ -305,10 +317,24 @@ fn judge_ci(facts: &Facts, pr: Option<&PrRead>) -> Position {
         step: Step::WaitCi,
         on,
     };
-    let checks = match trusted(Step::WaitCi, pr) {
-        Ok(snapshot) => &snapshot.checks,
+    let snapshot = match trusted(Step::WaitCi, pr) {
+        Ok(snapshot) => snapshot,
         Err(wait) => return wait,
     };
+    if snapshot.conflicting {
+        return match facts.main_merges < MAIN_MERGES {
+            true => Position::Run(Step::MergeMain),
+            false => park(
+                Step::WaitCi,
+                ParkReason::MergeConflict,
+                format!(
+                    "the pull request conflicts with main after {} merges of main",
+                    facts.main_merges
+                ),
+            ),
+        };
+    }
+    let checks = &snapshot.checks;
     let rerun: &[RunAttempt] = match &facts.rerun {
         Some(commit) if facts.pushed.as_ref() == Some(commit) => &facts.rerun_runs,
         _ => &[],
@@ -491,6 +517,7 @@ mod tests {
             head: sha(head),
             state,
             checks: checks.collect(),
+            conflicting: false,
         })
     }
 
@@ -807,6 +834,43 @@ mod tests {
         let facts = Facts::fold(&events);
         assert_eq!(facts.rerun_tests, ["a", "b"]);
         assert_eq!(facts.rerun_runs.len(), 2);
+    }
+
+    fn conflicting() -> PrRead {
+        PrRead::Ready(PrSnapshot {
+            head: sha("c1"),
+            state: PrState::Open,
+            checks: Vec::new(),
+            conflicting: true,
+        })
+    }
+
+    #[test]
+    fn a_conflict_at_the_ci_wait_merges_main_twice_then_parks() {
+        let mut events = waiting_for_ci();
+        assert_eq!(
+            at(&events, Some(&conflicting())),
+            Position::Run(Step::MergeMain)
+        );
+
+        // The merge is a new head: it is checked and pushed before CI again.
+        events.push(Event::MainMerged { commit: sha("m1") });
+        assert_eq!(at(&events, None), Position::Run(Step::Check));
+        events.extend(shipped("m1").into_iter().take(2));
+        assert_eq!(
+            at(&events, Some(&conflicting())),
+            Position::Run(Step::MergeMain)
+        );
+
+        events.push(Event::MainMerged { commit: sha("m2") });
+        events.extend(shipped("m2").into_iter().take(2));
+        match at(&events, Some(&conflicting())) {
+            Position::Park(report) => {
+                assert_eq!(report.step, Step::WaitCi);
+                assert_eq!(report.reason, ParkReason::MergeConflict);
+            }
+            other => panic!("expected a park, got {other:?}"),
+        }
     }
 
     #[test]
