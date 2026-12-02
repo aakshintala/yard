@@ -84,3 +84,4 @@ After merge runs in sub-steps, each appended after its work: the note, the issue
 11. A job is recorded before it starts. The conductor writes the job's row and key, starts the job under that key, then records the handle. A step that runs a job first looks for the ticket's unfinished job of that kind and waits on it, asking `JobRunner::find` for it by key when no handle was recorded, so a pass that died never leads to two jobs in one worktree.
 12. `GitHub::open_pr` is idempotent by repo and branch: an adapter returns the branch's open PR when there is one.
 13. `GitHub::post_resolution` is idempotent by marker: an adapter posts nothing when the agents App has already commented with the marker as the first line of the body. A comment by anyone else, or a marker that is quoted or not on the first line, does not count. The adapter posts the marker first, then the note.
+<!-- throwaway closed -->
