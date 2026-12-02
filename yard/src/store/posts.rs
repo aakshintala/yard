@@ -1,7 +1,12 @@
 //! The board: posts an agent or the owner writes on purpose. A post is not an
 //! event and the conductor never reads one.
+//!
+//! A topic is a root post, a question or a note, and every `reply`, `answer`
+//! and `closed` post that replies into it. Each of those carries the root's
+//! id in `topic`. A topic is open until an `answer` or a `closed` post is in
+//! it.
 
-use rusqlite::{Row, params};
+use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Store, StoreError, parsed};
@@ -16,6 +21,8 @@ pub enum PostKind {
     Alert,
     Report,
     Note,
+    Reply,
+    Closed,
 }
 
 impl PostKind {
@@ -29,7 +36,14 @@ impl PostKind {
             PostKind::Alert => "alert",
             PostKind::Report => "report",
             PostKind::Note => "note",
+            PostKind::Reply => "reply",
+            PostKind::Closed => "closed",
         }
+    }
+
+    /// A question or a note: the kinds that open a topic.
+    fn opens_topic(self) -> bool {
+        matches!(self, PostKind::Question | PostKind::Note)
     }
 }
 
@@ -42,16 +56,21 @@ pub struct Post {
     pub addressee: String,
     pub kind: PostKind,
     pub ticket: Option<TicketId>,
-    /// The post this one replies to. An answer's names a question.
+    /// The post this one replies to. A reply's, answer's or close's is in its
+    /// topic.
     pub reply_to: Option<i64>,
     /// Kept exactly as written.
     pub body: String,
+    /// The root's id, on a reply, answer or close; none on any other post.
+    pub topic: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewPost {
     pub sender: String,
-    pub addressee: String,
+    /// Needed for a post that opens no topic. A reply's or answer's is the
+    /// other party of its topic; when given, it must be that.
+    pub addressee: Option<String>,
     pub kind: PostKind,
     pub ticket: Option<TicketId>,
     pub reply_to: Option<i64>,
@@ -65,8 +84,67 @@ pub struct PostFilter<'a> {
     /// Only posts with an id above this.
     pub after: i64,
     pub kind: Option<PostKind>,
-    /// Only questions that no answer replies to.
+    /// Only questions whose topic is open.
     pub open_questions: bool,
+}
+
+/// A root post and the replies, answers and closes in its topic, oldest
+/// first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Topic {
+    pub root: Post,
+    pub replies: Vec<Post>,
+    pub open: bool,
+    /// Who writes the next post while the topic is open: the party that did
+    /// not write the last one, or `all` when the author of a topic for `all`
+    /// did. None once closed.
+    pub owes: Option<String>,
+}
+
+impl Topic {
+    fn new(root: Post, replies: Vec<Post>) -> Topic {
+        let open = !replies
+            .iter()
+            .any(|post| matches!(post.kind, PostKind::Answer | PostKind::Closed));
+        // Every post in a topic is addressed to the other party of its
+        // writer, so the last post's addressee owes the next.
+        let last = replies.last().unwrap_or(&root);
+        let owes = open.then(|| last.addressee.clone());
+        Topic {
+            root,
+            replies,
+            open,
+            owes,
+        }
+    }
+
+    /// The party `name` writes to in this topic.
+    pub fn other_party(&self, name: &str) -> String {
+        other_party(&self.root, name).unwrap_or_else(|_| self.root.sender.clone())
+    }
+}
+
+/// Who a post by `sender` in the topic of `root` is addressed to. In a topic
+/// between two names it is the other one, and no one else may write. In a
+/// topic for `all`, anyone may: the author writes to `all` and everyone else
+/// to the author.
+fn other_party(root: &Post, sender: &str) -> Result<String, StoreError> {
+    if root.addressee == "all" {
+        return Ok(match sender == root.sender {
+            true => "all".to_string(),
+            false => root.sender.clone(),
+        });
+    }
+    if sender == root.sender {
+        Ok(root.addressee.clone())
+    } else if sender == root.addressee {
+        Ok(root.sender.clone())
+    } else {
+        Err(StoreError::NotAParty {
+            name: sender.to_string(),
+            topic: root.id,
+        })
+    }
 }
 
 /// A name is lowercase letters, digits and hyphens, starting with a letter.
@@ -80,7 +158,16 @@ fn check_name(name: &str) -> Result<(), StoreError> {
     }
 }
 
-const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body";
+/// A name that may send: well formed and not `all`.
+fn check_sender(name: &str) -> Result<(), StoreError> {
+    check_name(name)?;
+    match name {
+        "all" => Err(StoreError::ReservedSender),
+        _ => Ok(()),
+    }
+}
+
+const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic";
 
 fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
     Ok(Post {
@@ -92,20 +179,23 @@ fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
         ticket: row.get::<_, Option<i64>>(5)?.map(TicketId),
         reply_to: row.get(6)?,
         body: row.get(7)?,
+        topic: row.get(8)?,
     })
 }
 
 impl Store {
     /// Write a post and return it with its id. Fails, writing nothing, on a
-    /// bad name, a blank body, an unknown ticket or post, and an answer that
-    /// does not reply to a question.
+    /// bad name, a blank body, an unknown ticket or post, and a reply or
+    /// answer the topic rules refuse: one that names no post in a topic (for
+    /// an answer, a question's), one on a closed topic, one by someone not a
+    /// party to the topic, or one with an addressee other than the other
+    /// party. A `closed` post is written by [`Store::close_topic`] only.
     pub fn new_post(&self, new: &NewPost) -> Result<Post, StoreError> {
-        check_name(&new.sender)?;
-        if new.sender == "all" {
-            return Err(StoreError::ReservedSender);
-        }
-        if new.addressee != "all" {
-            check_name(&new.addressee)?;
+        check_sender(&new.sender)?;
+        if let Some(addressee) = &new.addressee
+            && addressee != "all"
+        {
+            check_name(addressee)?;
         }
         if new.body.trim().is_empty() {
             return Err(StoreError::BlankPost);
@@ -114,42 +204,177 @@ impl Store {
         if let Some(ticket) = new.ticket {
             self.ticket(ticket)?;
         }
-        match (new.kind, new.reply_to) {
+        let (addressee, topic) = match (new.kind, new.reply_to) {
+            (PostKind::Closed, _) => return Err(StoreError::CloseByPost),
             (PostKind::Answer, None) => return Err(StoreError::AnswerWithoutQuestion),
-            (PostKind::Answer, Some(id)) if self.post(id)?.kind != PostKind::Question => {
-                return Err(StoreError::NotAQuestion(id));
+            (PostKind::Reply, None) => return Err(StoreError::ReplyWithoutPost),
+            (PostKind::Answer | PostKind::Reply, Some(id)) => {
+                let root = match (new.kind, self.topic_root(id)) {
+                    (PostKind::Answer, Ok(root)) if root.kind != PostKind::Question => {
+                        return Err(StoreError::NotAQuestion(id));
+                    }
+                    (PostKind::Answer, Err(StoreError::NotInTopic(_))) => {
+                        return Err(StoreError::NotAQuestion(id));
+                    }
+                    (_, root) => root?,
+                };
+                self.refuse_closed(root.id)?;
+                let derived = other_party(&root, &new.sender)?;
+                if let Some(given) = &new.addressee
+                    && *given != derived
+                {
+                    return Err(StoreError::WrongAddressee {
+                        given: given.clone(),
+                        derived,
+                        topic: root.id,
+                    });
+                }
+                (derived, Some(root.id))
             }
-            (_, Some(id)) => {
-                self.post(id)?;
+            (_, reply_to) => {
+                if let Some(id) = reply_to {
+                    self.post(id)?;
+                }
+                let addressee = new.addressee.clone().ok_or(StoreError::NoAddressee)?;
+                (addressee, None)
             }
-            (_, None) => {}
-        }
-        let at = self.now();
-        let id: i64 = self.conn.query_row(
-            "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id",
-            params![
-                at.0,
-                new.sender,
-                new.addressee,
-                new.kind.word(),
-                new.ticket.map(|ticket| ticket.0),
-                new.reply_to,
-                new.body
-            ],
-            |row| row.get(0),
-        )?;
-        tx.commit()?;
-        Ok(Post {
-            id,
-            at,
+        };
+        let post = self.insert_post(Post {
+            id: 0,
+            at: self.now(),
             sender: new.sender.clone(),
-            addressee: new.addressee.clone(),
+            addressee,
             kind: new.kind,
             ticket: new.ticket,
             reply_to: new.reply_to,
             body: new.body.clone(),
-        })
+            topic,
+        })?;
+        tx.commit()?;
+        Ok(post)
+    }
+
+    /// Close the topic `id` is in, by appending a `closed` post with `text`
+    /// (empty when none) that replies to `id` and carries the root's ticket.
+    /// The root's author or its recipient may close a topic between two
+    /// names; only the author may close one for `all`. Fails, writing
+    /// nothing, on a closed topic and on a post in no topic.
+    pub fn close_topic(&self, id: i64, by: &str, text: Option<&str>) -> Result<Post, StoreError> {
+        check_sender(by)?;
+        let tx = self.transaction()?;
+        let root = self.topic_root(id)?;
+        self.refuse_closed(root.id)?;
+        if root.addressee == "all" && by != root.sender {
+            return Err(StoreError::MayNotClose {
+                name: by.to_string(),
+                topic: root.id,
+            });
+        }
+        let addressee = other_party(&root, by).map_err(|_| StoreError::MayNotClose {
+            name: by.to_string(),
+            topic: root.id,
+        })?;
+        let post = self.insert_post(Post {
+            id: 0,
+            at: self.now(),
+            sender: by.to_string(),
+            addressee,
+            kind: PostKind::Closed,
+            ticket: root.ticket,
+            reply_to: Some(id),
+            body: text.unwrap_or_default().to_string(),
+            topic: Some(root.id),
+        })?;
+        tx.commit()?;
+        Ok(post)
+    }
+
+    /// The topic any of its posts is in.
+    pub fn topic(&self, id: i64) -> Result<Topic, StoreError> {
+        let root = self.topic_root(id)?;
+        let replies = self.topic_replies(root.id)?;
+        Ok(Topic::new(root, replies))
+    }
+
+    /// The open topics `name` takes part in, oldest first. In a topic
+    /// between two names, both take part; in one for `all`, the author and
+    /// everyone who has written in it.
+    pub fn open_topics(&self, name: &str) -> Result<Vec<Topic>, StoreError> {
+        check_name(name)?;
+        let roots: Vec<Post> = self
+            .conn
+            .prepare(
+                "SELECT r.id, r.at, r.sender, r.addressee, r.kind, r.ticket, r.reply_to, r.body, r.topic
+                 FROM posts r
+                 WHERE r.kind IN ('question', 'note')
+                   AND NOT EXISTS (SELECT 1 FROM posts c
+                                   WHERE c.topic = r.id AND c.kind IN ('answer', 'closed'))
+                   AND (r.sender = ?1
+                        OR (r.addressee <> 'all' AND r.addressee = ?1)
+                        OR (r.addressee = 'all' AND EXISTS
+                            (SELECT 1 FROM posts w WHERE w.topic = r.id AND w.sender = ?1)))
+                 ORDER BY r.id",
+            )?
+            .query_map([name], row_post)?
+            .collect::<Result<_, _>>()?;
+        roots
+            .into_iter()
+            .map(|root| Ok(Topic::new(root.clone(), self.topic_replies(root.id)?)))
+            .collect()
+    }
+
+    /// The root of the topic `id` is in: the post itself when it is a
+    /// question or a note, else the one its `topic` names.
+    fn topic_root(&self, id: i64) -> Result<Post, StoreError> {
+        let post = self.post(id)?;
+        match post.topic {
+            Some(root) => self.post(root),
+            None if post.kind.opens_topic() => Ok(post),
+            None => Err(StoreError::NotInTopic(id)),
+        }
+    }
+
+    fn topic_replies(&self, root: i64) -> Result<Vec<Post>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM posts WHERE topic = ?1 ORDER BY id"
+        ))?;
+        let rows = statement.query_map([root], row_post)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    fn refuse_closed(&self, root: i64) -> Result<(), StoreError> {
+        let closed = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM posts WHERE topic = ?1 AND kind IN ('answer', 'closed') LIMIT 1",
+                [root],
+                |_| Ok(()),
+            )
+            .optional()?;
+        match closed {
+            Some(()) => Err(StoreError::TopicClosed(root)),
+            None => Ok(()),
+        }
+    }
+
+    /// Insert `post`, ignoring its id, and return it with the id given.
+    fn insert_post(&self, post: Post) -> Result<Post, StoreError> {
+        let id: i64 = self.conn.query_row(
+            "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id",
+            params![
+                post.at.0,
+                post.sender,
+                post.addressee,
+                post.kind.word(),
+                post.ticket.map(|ticket| ticket.0),
+                post.reply_to,
+                post.body,
+                post.topic
+            ],
+            |row| row.get(0),
+        )?;
+        Ok(Post { id, ..post })
     }
 
     /// One post by id, unfiltered.
@@ -166,8 +391,8 @@ impl Store {
         }
     }
 
-    /// The posts a filter selects, oldest first. A question with no answer
-    /// is open.
+    /// The posts a filter selects, oldest first. A question is open while
+    /// its topic is.
     pub fn read_posts(&self, filter: &PostFilter<'_>) -> Result<Vec<Post>, StoreError> {
         if filter.addressee != "all" {
             check_name(filter.addressee)?;
@@ -180,12 +405,12 @@ impl Store {
             false => filter.kind.map(PostKind::word),
         };
         let mut statement = self.conn.prepare(
-            "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body
+            "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic
              FROM posts p
              WHERE (p.addressee = ?1 OR p.addressee = 'all') AND p.id > ?2
                AND (?3 IS NULL OR p.kind = ?3)
                AND (?4 = 0 OR NOT EXISTS
-                    (SELECT 1 FROM posts a WHERE a.reply_to = p.id AND a.kind = 'answer'))
+                    (SELECT 1 FROM posts a WHERE a.topic = p.id AND a.kind IN ('answer', 'closed')))
              ORDER BY p.id",
         )?;
         let rows = statement.query_map(
@@ -209,12 +434,32 @@ mod tests {
     fn post(sender: &str, addressee: &str, kind: PostKind, body: &str) -> NewPost {
         NewPost {
             sender: sender.to_string(),
-            addressee: addressee.to_string(),
+            addressee: Some(addressee.to_string()),
             kind,
             ticket: None,
             reply_to: None,
             body: body.to_string(),
         }
+    }
+
+    fn reply(sender: &str, reply_to: i64, body: &str) -> NewPost {
+        NewPost {
+            addressee: None,
+            reply_to: Some(reply_to),
+            ..post(sender, "all", PostKind::Reply, body)
+        }
+    }
+
+    fn answer(sender: &str, reply_to: i64, body: &str) -> NewPost {
+        NewPost {
+            kind: PostKind::Answer,
+            ..reply(sender, reply_to, body)
+        }
+    }
+
+    /// Who owes the next post in the topic of `id`, or none once closed.
+    fn owes(store: &Store, id: i64) -> Option<String> {
+        store.topic(id).unwrap().owes
     }
 
     fn filter(addressee: &str) -> PostFilter<'_> {
@@ -414,5 +659,401 @@ mod tests {
             .unwrap();
         assert_eq!(store.post(made.id).unwrap(), made);
         assert!(matches!(store.post(42), Err(StoreError::NoPost(42))));
+    }
+
+    #[test]
+    fn a_reply_goes_to_the_other_party_and_the_one_that_did_not_write_last_owes() {
+        let (store, _) = store();
+        let root = store
+            .new_post(&post("owner", "surveyor", PostKind::Note, "look at t-3"))
+            .unwrap();
+        assert_eq!(owes(&store, root.id).as_deref(), Some("surveyor"));
+        let first = store
+            .new_post(&reply("surveyor", root.id, "looked"))
+            .unwrap();
+        assert_eq!(
+            (first.addressee.as_str(), first.topic),
+            ("owner", Some(root.id))
+        );
+        assert_eq!(owes(&store, root.id).as_deref(), Some("owner"));
+        let second = store.new_post(&reply("owner", first.id, "and?")).unwrap();
+        assert_eq!(second.addressee, "surveyor");
+        assert_eq!(owes(&store, root.id).as_deref(), Some("surveyor"));
+        // Two posts in a row by one party: the other still owes.
+        store.new_post(&reply("owner", root.id, "well?")).unwrap();
+        assert_eq!(owes(&store, second.id).as_deref(), Some("surveyor"));
+    }
+
+    #[test]
+    fn a_reply_to_a_reply_joins_the_roots_topic() {
+        let (store, _) = store();
+        let root = store
+            .new_post(&post("surveyor", "owner", PostKind::Question, "tier?"))
+            .unwrap();
+        let first = store.new_post(&reply("owner", root.id, "why?")).unwrap();
+        let second = store
+            .new_post(&reply("surveyor", first.id, "deep paths"))
+            .unwrap();
+        assert_eq!(
+            (second.reply_to, second.topic),
+            (Some(first.id), Some(root.id))
+        );
+        let topic = store.topic(second.id).unwrap();
+        assert_eq!(topic.root, root);
+        assert_eq!(topic.replies, vec![first, second]);
+        assert!(topic.open);
+        assert_eq!(store.topic(root.id).unwrap(), topic);
+    }
+
+    #[test]
+    fn only_the_two_parties_may_reply_and_a_given_addressee_must_be_the_other() {
+        let (store, _) = store();
+        let root = store
+            .new_post(&post("owner", "surveyor", PostKind::Note, "x"))
+            .unwrap();
+        assert!(matches!(
+            store.new_post(&reply("flywheel", root.id, "me too")),
+            Err(StoreError::NotAParty { name, topic }) if name == "flywheel" && topic == root.id
+        ));
+        let to_self = NewPost {
+            addressee: Some("owner".to_string()),
+            ..reply("owner", root.id, "x")
+        };
+        assert!(matches!(
+            store.new_post(&to_self),
+            Err(StoreError::WrongAddressee { derived, .. }) if derived == "surveyor"
+        ));
+        let named = NewPost {
+            addressee: Some("surveyor".to_string()),
+            ..reply("owner", root.id, "x")
+        };
+        assert_eq!(store.new_post(&named).unwrap().addressee, "surveyor");
+        assert_eq!(store.topic(root.id).unwrap().replies.len(), 1);
+    }
+
+    #[test]
+    fn a_reply_must_name_a_post_in_a_topic_and_closed_is_not_a_post_kind() {
+        let (store, _) = store();
+        let report = store
+            .new_post(&post("owner", "surveyor", PostKind::Report, "done"))
+            .unwrap();
+        assert!(matches!(
+            store.new_post(&reply("surveyor", report.id, "x")),
+            Err(StoreError::NotInTopic(id)) if id == report.id
+        ));
+        assert!(matches!(
+            store.new_post(&NewPost {
+                reply_to: None,
+                ..reply("surveyor", 0, "x")
+            }),
+            Err(StoreError::ReplyWithoutPost)
+        ));
+        assert!(matches!(
+            store.new_post(&reply("surveyor", 99, "x")),
+            Err(StoreError::NoPost(99))
+        ));
+        assert!(matches!(
+            store.new_post(&NewPost {
+                kind: PostKind::Closed,
+                ..reply("owner", report.id, "x")
+            }),
+            Err(StoreError::CloseByPost)
+        ));
+        assert!(matches!(
+            store.new_post(&NewPost {
+                addressee: None,
+                ..post("owner", "all", PostKind::Note, "x")
+            }),
+            Err(StoreError::NoAddressee)
+        ));
+        assert!(matches!(
+            store.topic(report.id),
+            Err(StoreError::NotInTopic(_))
+        ));
+    }
+
+    #[test]
+    fn an_answer_closes_a_question_and_may_name_any_post_in_its_topic() {
+        let (store, _) = store();
+        let question = store
+            .new_post(&post("surveyor", "owner", PostKind::Question, "tier?"))
+            .unwrap();
+        let why = store
+            .new_post(&reply("owner", question.id, "why?"))
+            .unwrap();
+        assert!(matches!(
+            store.new_post(&answer("flywheel", why.id, "normal")),
+            Err(StoreError::NotAParty { .. })
+        ));
+        let made = store.new_post(&answer("owner", why.id, "normal")).unwrap();
+        assert_eq!(
+            (made.addressee.as_str(), made.topic),
+            ("surveyor", Some(question.id))
+        );
+        let topic = store.topic(question.id).unwrap();
+        assert!(!topic.open);
+        assert_eq!(topic.owes, None);
+        let note = store
+            .new_post(&post("owner", "surveyor", PostKind::Note, "x"))
+            .unwrap();
+        let in_note = store.new_post(&reply("surveyor", note.id, "y")).unwrap();
+        assert!(matches!(
+            store.new_post(&answer("owner", in_note.id, "z")),
+            Err(StoreError::NotAQuestion(id)) if id == in_note.id
+        ));
+    }
+
+    #[test]
+    fn the_author_or_the_recipient_may_close_a_topic_and_no_one_else() {
+        let (store, _) = store();
+        let one = store
+            .new_post(&post("owner", "surveyor", PostKind::Note, "one"))
+            .unwrap();
+        let two = store
+            .new_post(&post("surveyor", "owner", PostKind::Question, "two?"))
+            .unwrap();
+        assert!(matches!(
+            store.close_topic(one.id, "flywheel", None),
+            Err(StoreError::MayNotClose { name, topic }) if name == "flywheel" && topic == one.id
+        ));
+        let by_author = store.close_topic(one.id, "owner", Some("done")).unwrap();
+        assert_eq!(
+            (
+                by_author.kind,
+                by_author.addressee.as_str(),
+                by_author.body.as_str(),
+                by_author.topic
+            ),
+            (PostKind::Closed, "surveyor", "done", Some(one.id))
+        );
+        let first = store.new_post(&reply("owner", two.id, "hm")).unwrap();
+        let by_recipient = store.close_topic(first.id, "owner", None).unwrap();
+        assert_eq!(
+            (
+                by_recipient.sender.as_str(),
+                by_recipient.addressee.as_str(),
+                by_recipient.body.as_str(),
+                by_recipient.reply_to,
+                by_recipient.topic
+            ),
+            ("owner", "surveyor", "", Some(first.id), Some(two.id))
+        );
+        for id in [one.id, two.id] {
+            let topic = store.topic(id).unwrap();
+            assert!(!topic.open && topic.owes.is_none(), "{topic:?}");
+        }
+    }
+
+    #[test]
+    fn every_write_on_a_closed_topic_is_refused_and_names_it() {
+        let (store, _) = store();
+        let question = store
+            .new_post(&post("surveyor", "owner", PostKind::Question, "tier?"))
+            .unwrap();
+        let answered = store
+            .new_post(&answer("owner", question.id, "deep"))
+            .unwrap();
+        let note = store
+            .new_post(&post("owner", "surveyor", PostKind::Note, "x"))
+            .unwrap();
+        store.close_topic(note.id, "surveyor", None).unwrap();
+        let before = store.read_posts(&filter("owner")).unwrap().len();
+        for (root, error) in [
+            (
+                question.id,
+                store.new_post(&reply("surveyor", answered.id, "ok")),
+            ),
+            (
+                question.id,
+                store.new_post(&answer("owner", question.id, "no")),
+            ),
+            (question.id, store.close_topic(question.id, "owner", None)),
+            (note.id, store.new_post(&reply("owner", note.id, "x"))),
+            (note.id, store.close_topic(note.id, "owner", None)),
+        ] {
+            let error = error.unwrap_err();
+            assert!(matches!(error, StoreError::TopicClosed(id) if id == root));
+            assert_eq!(error.to_string(), format!("topic {root} is closed"));
+        }
+        assert_eq!(store.read_posts(&filter("owner")).unwrap().len(), before);
+        // A post of another kind may still point at it.
+        let pointer = NewPost {
+            reply_to: Some(note.id),
+            ..post("owner", "surveyor", PostKind::Report, "see")
+        };
+        assert_eq!(store.new_post(&pointer).unwrap().topic, None);
+    }
+
+    #[test]
+    fn a_topic_for_all_takes_a_reply_from_anyone_and_only_its_author_closes_it() {
+        let (store, _) = store();
+        let root = store
+            .new_post(&post("owner", "all", PostKind::Question, "who?"))
+            .unwrap();
+        assert_eq!(owes(&store, root.id).as_deref(), Some("all"));
+        let from_lane = store.new_post(&reply("lane-t-3", root.id, "me")).unwrap();
+        assert_eq!(from_lane.addressee, "owner");
+        assert_eq!(owes(&store, root.id).as_deref(), Some("owner"));
+        let from_author = store.new_post(&reply("owner", from_lane.id, "ok")).unwrap();
+        assert_eq!(from_author.addressee, "all");
+        assert_eq!(owes(&store, root.id).as_deref(), Some("all"));
+        assert!(matches!(
+            store.close_topic(root.id, "lane-t-3", None),
+            Err(StoreError::MayNotClose { .. })
+        ));
+        let names = |name| -> Vec<i64> {
+            let topics = store.open_topics(name).unwrap();
+            topics.iter().map(|topic| topic.root.id).collect()
+        };
+        assert_eq!(names("lane-t-3"), vec![root.id]);
+        assert_eq!(names("owner"), vec![root.id]);
+        assert!(names("surveyor").is_empty());
+        let topic = &store.open_topics("lane-t-3").unwrap()[0];
+        assert_eq!(topic.other_party("lane-t-3"), "owner");
+        assert_eq!(topic.other_party("owner"), "all");
+        let closed = store.close_topic(root.id, "owner", None).unwrap();
+        assert_eq!(closed.addressee, "all");
+        assert!(names("owner").is_empty());
+    }
+
+    #[test]
+    fn open_topics_are_the_ones_a_name_takes_part_in_oldest_first() {
+        let (store, _) = store();
+        let t = ticket(&store, "one", &[]).id;
+        let first = store
+            .new_post(&NewPost {
+                ticket: Some(t),
+                ..post(
+                    "surveyor",
+                    "owner",
+                    PostKind::Question,
+                    "tier?\nlong context",
+                )
+            })
+            .unwrap();
+        store
+            .new_post(&post("flywheel", "surveyor", PostKind::Note, "not owner's"))
+            .unwrap();
+        let answered = store
+            .new_post(&post("owner", "surveyor", PostKind::Question, "done?"))
+            .unwrap();
+        store
+            .new_post(&answer("surveyor", answered.id, "yes"))
+            .unwrap();
+        store
+            .new_post(&post("owner", "surveyor", PostKind::Report, "not a topic"))
+            .unwrap();
+        let second = store
+            .new_post(&post("owner", "flywheel", PostKind::Note, "merge?"))
+            .unwrap();
+        store
+            .new_post(&reply("flywheel", second.id, "after CI"))
+            .unwrap();
+        let topics = store.open_topics("owner").unwrap();
+        let rows: Vec<_> = topics
+            .iter()
+            .map(|topic| {
+                (
+                    topic.root.id,
+                    topic.root.kind,
+                    topic.root.ticket,
+                    topic.other_party("owner"),
+                    topic.owes.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    first.id,
+                    PostKind::Question,
+                    Some(t),
+                    "surveyor".to_string(),
+                    Some("owner".to_string())
+                ),
+                (
+                    second.id,
+                    PostKind::Note,
+                    None,
+                    "flywheel".to_string(),
+                    Some("owner".to_string())
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_question_closed_by_close_is_no_longer_an_open_question() {
+        let (store, _) = store();
+        let question = store
+            .new_post(&post("surveyor", "owner", PostKind::Question, "one?"))
+            .unwrap();
+        let open = PostFilter {
+            open_questions: true,
+            ..filter("owner")
+        };
+        store.new_post(&reply("owner", question.id, "hm")).unwrap();
+        assert_eq!(store.read_posts(&open).unwrap(), vec![question.clone()]);
+        store.close_topic(question.id, "surveyor", None).unwrap();
+        assert!(store.read_posts(&open).unwrap().is_empty());
+    }
+
+    #[test]
+    fn posts_from_before_topics_read_as_topics_with_no_replies() {
+        use crate::ports::clock::fake::FakeClock;
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        let store = Store {
+            conn,
+            clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
+        };
+        let upto = super::super::MIGRATIONS
+            .iter()
+            .position(|(name, _)| *name == "0013_posts")
+            .unwrap();
+        store
+            .migrate_with(&super::super::MIGRATIONS[..=upto])
+            .unwrap();
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO posts (at, sender, addressee, kind, reply_to, body) VALUES
+                   (1, 'surveyor', 'owner', 'question', NULL, 'open?'),
+                   (2, 'surveyor', 'owner', 'question', NULL, 'answered?'),
+                   (3, 'flywheel', 'surveyor', 'answer', 2, 'yes'),
+                   (4, 'owner', 'surveyor', 'note', NULL, 'a note'),
+                   (5, 'owner', 'all', 'report', 4, 'about the note');",
+            )
+            .unwrap();
+        store.migrate().unwrap();
+        let open = store.topic(1).unwrap();
+        assert!(open.open && open.replies.is_empty());
+        assert_eq!(open.owes.as_deref(), Some("owner"));
+        let answered = store.topic(3).unwrap();
+        assert_eq!(answered.root.id, 2);
+        assert!(!answered.open);
+        assert_eq!(answered.replies[0].topic, Some(2));
+        let note = store.topic(4).unwrap();
+        assert!(note.open && note.replies.is_empty());
+        assert_eq!(store.post(5).unwrap().topic, None);
+        let open_questions = store
+            .read_posts(&PostFilter {
+                open_questions: true,
+                ..filter("owner")
+            })
+            .unwrap();
+        assert_eq!(open_questions, vec![open.root]);
+        // The rebuilt table still refuses a reply to a post that is not there.
+        assert!(
+            store
+                .conn
+                .execute(
+                    "INSERT INTO posts (at, sender, addressee, kind, reply_to, body, topic)
+                     VALUES (6, 'owner', 'surveyor', 'reply', 99, 'x', 99)",
+                    [],
+                )
+                .is_err()
+        );
     }
 }

@@ -22,7 +22,8 @@ use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
 use crate::ports::job_runner::{JobKind, JobRunner};
 use crate::service::server::{self, Request};
 use crate::store::{
-    EventRow, NewPost, NewTicket, Post, PostFilter, PostKind, Store, StoreError, Ticket, TicketKind,
+    EventRow, NewPost, NewTicket, Post, PostFilter, PostKind, Store, StoreError, Ticket,
+    TicketKind, Topic,
 };
 use crate::types::{BadTicketId, FindingId, IssueNumber, TicketId, Tier, Timestamp};
 
@@ -144,16 +145,19 @@ pub enum Command {
         /// Who writes it: a name.
         #[arg(long)]
         from: String,
-        /// Who it is for: a name, or `all`.
+        /// Who it is for: a name, or `all`. A reply or answer goes to the
+        /// other party of its topic, so needs none; when given it must be
+        /// that party.
         #[arg(long)]
-        to: String,
-        /// question, answer, decision, alert, report or note.
+        to: Option<String>,
+        /// question, answer, decision, alert, report, note or reply.
         #[arg(long, value_parser = parse_post_kind)]
         kind: PostKind,
         /// The ticket it is about.
         #[arg(long, value_parser = parse_ticket)]
         ticket: Option<TicketId>,
-        /// The post it replies to. An answer must name a question.
+        /// The post it replies to. A reply must name a post in a topic, and
+        /// an answer one in a question's topic.
         #[arg(long)]
         reply_to: Option<i64>,
         /// The body.
@@ -171,7 +175,7 @@ pub enum Command {
     /// line each. With `--id`, print one post's body unescaped instead.
     Read {
         /// The name reading.
-        #[arg(long = "for", required_unless_present = "id")]
+        #[arg(long = "for", required_unless_present_any = ["id", "topic"])]
         for_name: Option<String>,
         /// Only posts with an id above this.
         #[arg(long)]
@@ -179,12 +183,32 @@ pub enum Command {
         /// Only posts of this kind.
         #[arg(long, value_parser = parse_post_kind)]
         kind: Option<PostKind>,
-        /// Only questions that no answer replies to.
+        /// Only questions whose topic is open.
         #[arg(long)]
         open_questions: bool,
+        /// The open topics the name takes part in, oldest first: root id,
+        /// kind, ticket, the other party, who owes the next post and the
+        /// root's first line.
+        #[arg(long, conflicts_with_all = ["after", "kind", "open_questions"])]
+        open_topics: bool,
         /// One post by id, unfiltered.
-        #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions"])]
+        #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics"])]
         id: Option<i64>,
+        /// The topic this post is in: a line with its root, state and who
+        /// owes the next post, then the root and every reply in order.
+        #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "id"])]
+        topic: Option<i64>,
+    },
+    /// Close the topic a post is in, appending a post of kind `closed`.
+    Close {
+        /// The topic's root, or any post in it.
+        id: i64,
+        /// Who closes it: the root's author or recipient.
+        #[arg(long)]
+        by: String,
+        /// Why it closes.
+        #[arg(long)]
+        text: Option<String>,
     },
     /// Block until a post for a name, or for `all`, has an id above `--after`,
     /// then print every such post in the `read` format. Prints nothing at the
@@ -620,14 +644,30 @@ pub fn execute_store(
             after,
             kind,
             open_questions,
+            open_topics,
             id,
-        } => match (id, for_name) {
-            (Some(id), _) => {
+            topic,
+        } => match (id, topic, for_name) {
+            (Some(id), _, _) => {
                 let post = store.post(*id)?;
                 let text = post.body.clone();
                 Output::raw(post, text)
             }
-            (None, Some(name)) => {
+            (None, Some(id), _) => {
+                let topic = store.topic(*id)?;
+                let text = topic_lines(&topic);
+                Output::new(topic, text)
+            }
+            (None, None, Some(name)) if *open_topics => {
+                let topics = store.open_topics(name)?;
+                let text = topics
+                    .iter()
+                    .map(|topic| open_topic_line(topic, name))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Output::new(topics, text)
+            }
+            (None, None, Some(name)) => {
                 let posts = store.read_posts(&PostFilter {
                     addressee: name,
                     after: after.unwrap_or(0),
@@ -636,8 +676,13 @@ pub fn execute_store(
                 })?;
                 Output::new(posts.clone(), post_lines(&posts))
             }
-            (None, None) => Err(CliError::Usage("read needs --for or --id".into())),
+            (None, None, None) => Err(CliError::Usage("read needs --for, --id or --topic".into())),
         },
+        Command::Close { id, by, text } => {
+            let post = store.close_topic(*id, by, text.as_deref())?;
+            let text = post.id.to_string();
+            Output::new(post, text)
+        }
         Command::Wait {
             for_name,
             after,
@@ -843,6 +888,42 @@ fn post_line(post: &Post) -> String {
         post.addressee,
         post.kind.word(),
         escape(&post.body)
+    )
+}
+
+/// A topic as `yard read --topic` prints it: `topic`, the root's id, `open`
+/// and who owes the next post, or `closed` and `-`; then each post in the
+/// `read` format.
+fn topic_lines(topic: &Topic) -> String {
+    let state = match &topic.owes {
+        Some(owes) => format!("open\t{owes}"),
+        None => "closed\t-".to_string(),
+    };
+    let mut lines = vec![format!("topic\t{}\t{state}", topic.root.id)];
+    lines.extend(
+        std::iter::once(&topic.root)
+            .chain(&topic.replies)
+            .map(post_line),
+    );
+    lines.join("\n")
+}
+
+/// One open topic as `yard read --open-topics` prints it for `name`: root
+/// id, kind, ticket or `-`, the other party, who owes the next post and the
+/// root's first line escaped, tab-separated.
+fn open_topic_line(topic: &Topic, name: &str) -> String {
+    let root = &topic.root;
+    let ticket = root
+        .ticket
+        .map_or("-".to_string(), |ticket| ticket.to_string());
+    let first = root.body.lines().next().unwrap_or_default();
+    format!(
+        "{}\t{}\t{ticket}\t{}\t{}\t{}",
+        root.id,
+        root.kind.word(),
+        topic.other_party(name),
+        topic.owes.as_deref().unwrap_or("-"),
+        escape(first)
     )
 }
 
@@ -2045,6 +2126,7 @@ esac
             ticket: None,
             reply_to: Some(3),
             body: body.to_string(),
+            topic: Some(3),
         };
         let line = post_line(&post);
         let fields: Vec<&str> = line.split('\t').collect();
@@ -2059,7 +2141,7 @@ esac
     fn board_post(sender: &str, addressee: &str, body: &str) -> NewPost {
         NewPost {
             sender: sender.to_string(),
-            addressee: addressee.to_string(),
+            addressee: Some(addressee.to_string()),
             kind: PostKind::Note,
             ticket: None,
             reply_to: None,
@@ -2075,6 +2157,41 @@ esac
     ) -> Result<Vec<Post>, CliError> {
         let pace = Pace { clock, sleep };
         wait_for_posts(store, &pace, "owner", 0, timeout, &mut || false)
+    }
+
+    #[test]
+    fn a_wait_returns_a_reply_and_a_close_addressed_to_the_waiter() {
+        let (store, clock) = crate::store::testing::store();
+        let pace = Pace {
+            clock: clock.as_ref(),
+            sleep: &|_| {},
+        };
+        let wait = |after| {
+            wait_for_posts(
+                &store,
+                &pace,
+                "owner",
+                after,
+                Some(Duration::ZERO),
+                &mut || false,
+            )
+            .unwrap()
+        };
+        let root = store
+            .new_post(&board_post("owner", "surveyor", "look"))
+            .unwrap();
+        assert!(wait(root.id).is_empty());
+        let reply = store
+            .new_post(&NewPost {
+                addressee: None,
+                kind: PostKind::Reply,
+                reply_to: Some(root.id),
+                ..board_post("surveyor", "all", "looked")
+            })
+            .unwrap();
+        assert_eq!(wait(root.id), vec![reply.clone()]);
+        let closed = store.close_topic(root.id, "surveyor", None).unwrap();
+        assert_eq!(wait(reply.id), vec![closed]);
     }
 
     #[test]
