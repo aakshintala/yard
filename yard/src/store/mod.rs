@@ -8,6 +8,7 @@ mod decisions;
 mod events;
 mod filings;
 mod github_calls;
+mod posts;
 mod reviews;
 mod runs;
 mod service;
@@ -31,6 +32,7 @@ pub use claims::{Claim, Held};
 pub use decisions::{Decision, DecisionKind};
 pub use events::EventRow;
 pub use github_calls::GithubCall;
+pub use posts::{NewPost, Post, PostFilter, PostKind};
 pub use reviews::{Finding, FindingState, ReviewKind, Verdict};
 pub use runs::{Job, Run};
 pub use service::{Spend, UnfinishedJob};
@@ -51,6 +53,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0009_job_models.sql"),
     include_str!("migrations/0010_role_decisions.sql"),
     include_str!("migrations/0011_tiers.sql"),
+    include_str!("migrations/0012_posts.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -91,6 +94,22 @@ pub enum StoreError {
     },
     #[error("{reason}")]
     Refused { ticket: TicketId, reason: String },
+    #[error(
+        "\"{0}\" is not a name: use lowercase letters, digits and hyphens, starting with a letter"
+    )]
+    BadName(String),
+    #[error("all names everyone, so it cannot be a sender")]
+    ReservedSender,
+    #[error("the body is blank")]
+    BlankPost,
+    #[error("post {0} does not exist")]
+    NoPost(i64),
+    #[error("an answer must name the question it replies to, with --reply-to")]
+    AnswerWithoutQuestion,
+    #[error("post {0} is not a question, so an answer cannot reply to it")]
+    NotAQuestion(i64),
+    #[error("open questions are questions: no other kind can be filtered as open")]
+    OpenNotQuestion,
 }
 
 fn list(tickets: &[TicketId]) -> String {
