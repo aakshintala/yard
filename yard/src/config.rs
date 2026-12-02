@@ -133,7 +133,12 @@ impl Config {
             path: path.to_path_buf(),
             source,
         })?;
-        let base = path.parent().unwrap_or(Path::new(""));
+        // Absolute, so git and the conductor, run from other dirs, agree.
+        let absolute = std::path::absolute(path).map_err(|source| ConfigError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let base = absolute.parent().unwrap_or(Path::new("/"));
         Config::parse(&text, base).map_err(|source| ConfigError::Parse {
             path: path.to_path_buf(),
             source: Box::new(source),
@@ -256,6 +261,28 @@ mod tests {
             error.to_string().contains("missing field `check`"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn load_makes_every_path_absolute_against_the_files_dir() {
+        // Tests run in the crate dir, so this path is relative.
+        let config = Config::load(Path::new("yard.example.toml")).unwrap();
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let jobs = &config.jobs;
+        for (path, relative) in [
+            (&config.database, "yard.db"),
+            (&config.clones, "clones"),
+            (&config.worktrees, "worktrees"),
+            (&config.github.agents.key_path, "keys/agents.pem"),
+            (&config.github.reviewer.key_path, "keys/reviewer.pem"),
+            (&jobs.state, "jobs"),
+            (&jobs.briefs, "briefs"),
+            (&jobs.check_tmp, "tmp"),
+        ] {
+            assert!(path.is_absolute(), "{}", path.display());
+            assert_eq!(*path, dir.join(relative));
+        }
+        assert_eq!(jobs.delegate, PathBuf::from("delegate"));
     }
 
     #[test]
