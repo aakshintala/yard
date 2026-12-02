@@ -45,7 +45,7 @@ A step that finishes appends `<step>.done` to the ticket's record. The store kee
 | `fix.done` | `job`, `commit`, `round` |
 | `verify.done` | `job`, `commit`, `open` (finding ids still open) |
 | `merge.done` | `pr`, `commit` (the merge commit) |
-| `close.requested` | `reason`, `by`: close with no merge (won't-do, duplicate, split, abandoned). Appended by anyone; the next step is after-merge |
+| `close.requested` | `reason`, `by`: close with no merge (won't-do, duplicate, split, abandoned). Appended by anyone, or by `yard ticket close`, which also drops any live claim in the same transaction; the next step is after-merge |
 | `after_merge.noted` | `issue`: the resolution note is on the issue |
 | `after_merge.issue_closed` | `issue` |
 | `after_merge.worktree_removed` | `path`: the worktree and its build output are gone |

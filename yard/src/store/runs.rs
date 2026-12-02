@@ -173,6 +173,18 @@ impl Store {
         Ok(job)
     }
 
+    /// The ticket's jobs that have not ended, of any kind and run, oldest first.
+    pub fn unfinished_jobs(&self, ticket: TicketId) -> Result<Vec<Job>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {JOB_COLUMNS} FROM jobs JOIN runs ON runs.id = jobs.run_id
+             WHERE runs.ticket_id = ?1 AND state IS NULL ORDER BY jobs.id"
+        ))?;
+        let jobs = statement
+            .query_map([ticket.0], job_from)?
+            .collect::<Result<_, _>>()?;
+        Ok(jobs)
+    }
+
     /// Record how a job ended.
     pub fn finish_job(
         &self,

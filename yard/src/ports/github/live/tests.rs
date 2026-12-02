@@ -40,7 +40,7 @@ fn key() -> &'static (String, Vec<u8>) {
 }
 
 /// The key written to a file of the test's own, as config names it.
-fn key_file(test: &str) -> PathBuf {
+pub(crate) fn key_file(test: &str) -> PathBuf {
     let path =
         std::env::temp_dir().join(format!("yard-github-key-{}-{test}.pem", std::process::id()));
     std::fs::write(&path, &key().0).unwrap();
@@ -902,6 +902,7 @@ fn one_ticket_from_open_pr_to_merge_logs_seventeen_calls() {
             holder: "lane-a".to_string(),
             host: "test-host".to_string(),
             lease: Duration::from_secs(600),
+            passes: std::env::temp_dir().join(format!("yard-gh-passes-{}", std::process::id())),
         },
     };
 
