@@ -201,6 +201,66 @@ impl LiveGitHub {
         self
     }
 
+    /// The check runs and the commit statuses on `reference`, a commit or a
+    /// branch: two calls, plus one for each further page of 100.
+    fn checks(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
+        let what = format!("read the checks on {reference}");
+        let mut runs = Vec::new();
+        for page in 1.. {
+            let read: CheckRuns = self
+                .call(
+                    App::Agents,
+                    repo,
+                    "GET",
+                    "/repos/{owner}/{repo}/commits/{ref}/check-runs",
+                    &format!(
+                        "/repos/{repo}/commits/{reference}/check-runs?{}",
+                        query(&[("per_page", &PAGE.to_string()), ("page", &page.to_string())])
+                    ),
+                    None,
+                )?
+                .expect_ok(&what)?
+                .json(&what)?;
+            let last = read.check_runs.len() < PAGE;
+            runs.extend(read.check_runs);
+            if last {
+                break;
+            }
+        }
+        let what = format!("read the statuses on {reference}");
+        let mut statuses = Vec::new();
+        for page in 1.. {
+            let read: CombinedStatus = self
+                .call(
+                    App::Agents,
+                    repo,
+                    "GET",
+                    "/repos/{owner}/{repo}/commits/{ref}/status",
+                    &format!(
+                        "/repos/{repo}/commits/{reference}/status?{}",
+                        query(&[("per_page", &PAGE.to_string()), ("page", &page.to_string())])
+                    ),
+                    None,
+                )?
+                .expect_ok(&what)?
+                .json(&what)?;
+            let last = read.statuses.len() < PAGE;
+            statuses.extend(read.statuses);
+            if last {
+                break;
+            }
+        }
+        let runs = runs.iter().map(|run| Check {
+            name: run.name.clone(),
+            state: run.state(),
+        });
+        let statuses = statuses.iter().map(|status| Check {
+            name: status.context.clone(),
+            state: status.state(),
+        });
+        Ok(runs.chain(statuses).collect())
+    }
+
     /// The open PR from the request's branch, if there is one.
     fn find_open_pr(&self, request: &OpenPr) -> Result<Option<PrNumber>, PortError> {
         let repo = &request.repo;
@@ -628,70 +688,16 @@ impl GitHub for LiveGitHub {
             .expect_ok(&what)?
             .json(&what)?;
         let head = pull.head.sha;
-        let what = format!("read the checks on {head}");
-        let mut runs = Vec::new();
-        for page in 1.. {
-            let read: CheckRuns = self
-                .call(
-                    App::Agents,
-                    repo,
-                    "GET",
-                    "/repos/{owner}/{repo}/commits/{ref}/check-runs",
-                    &format!(
-                        "/repos/{repo}/commits/{head}/check-runs?{}",
-                        query(&[("per_page", &PAGE.to_string()), ("page", &page.to_string())])
-                    ),
-                    None,
-                )?
-                .expect_ok(&what)?
-                .json(&what)?;
-            let last = read.check_runs.len() < PAGE;
-            runs.extend(read.check_runs);
-            if last {
-                break;
-            }
-        }
-        let what = format!("read the statuses on {head}");
-        let mut statuses = Vec::new();
-        for page in 1.. {
-            let read: CombinedStatus = self
-                .call(
-                    App::Agents,
-                    repo,
-                    "GET",
-                    "/repos/{owner}/{repo}/commits/{ref}/status",
-                    &format!(
-                        "/repos/{repo}/commits/{head}/status?{}",
-                        query(&[("per_page", &PAGE.to_string()), ("page", &page.to_string())])
-                    ),
-                    None,
-                )?
-                .expect_ok(&what)?
-                .json(&what)?;
-            let last = read.statuses.len() < PAGE;
-            statuses.extend(read.statuses);
-            if last {
-                break;
-            }
-        }
-
+        let checks = self.checks(repo, &head)?;
         let state = match (pull.state.as_str(), pull.merged_at.is_some()) {
             (_, true) => PrState::Merged,
             ("open", false) => PrState::Open,
             _ => PrState::Closed,
         };
-        let runs = runs.iter().map(|run| Check {
-            name: run.name.clone(),
-            state: run.state(),
-        });
-        let statuses = statuses.iter().map(|status| Check {
-            name: status.context.clone(),
-            state: status.state(),
-        });
         Ok(PrSnapshot {
             head: CommitSha(head),
             state,
-            checks: runs.chain(statuses).collect(),
+            checks,
         })
     }
 
@@ -841,6 +847,108 @@ impl GitHub for LiveGitHub {
         )?
         .expect_ok(&format!("close #{issue}"))?;
         Ok(())
+    }
+
+    /// Lists the Actions runs on `commit`. For each run that failed on its
+    /// first attempt, or has been rerun, reads the logs of the first
+    /// attempt's failed jobs; then asks for a rerun of the failed jobs of
+    /// each run that failed and is still on its first attempt. A run on a
+    /// later attempt has been rerun already and is not rerun again. A log
+    /// that cannot be had (an expired one) names no tests and fails nothing.
+    fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Vec<String>, PortError> {
+        #[derive(Deserialize)]
+        struct Runs {
+            workflow_runs: Vec<Run>,
+        }
+        #[derive(Deserialize)]
+        struct Run {
+            id: i64,
+            run_attempt: u32,
+            conclusion: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Jobs {
+            jobs: Vec<Job>,
+        }
+        #[derive(Deserialize)]
+        struct Job {
+            id: i64,
+            conclusion: Option<String>,
+        }
+        let failure = |conclusion: &Option<String>| conclusion.as_deref() == Some("failure");
+        let what = format!("list the CI runs on {commit}");
+        let runs: Runs = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/actions/runs",
+                &format!(
+                    "/repos/{repo}/actions/runs?{}",
+                    query(&[("head_sha", &commit.0), ("per_page", &PAGE.to_string())])
+                ),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        let mut tests: Vec<String> = Vec::new();
+        for run in runs.workflow_runs {
+            let first_failed = run.run_attempt == 1 && failure(&run.conclusion);
+            if !first_failed && run.run_attempt == 1 {
+                continue;
+            }
+            let id = run.id;
+            let what = format!("list the jobs of CI run {id}");
+            let jobs: Jobs = self
+                .call(
+                    App::Agents,
+                    repo,
+                    "GET",
+                    "/repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs",
+                    &format!(
+                        "/repos/{repo}/actions/runs/{id}/attempts/1/jobs?{}",
+                        query(&[("per_page", &PAGE.to_string())])
+                    ),
+                    None,
+                )?
+                .expect_ok(&what)?
+                .json(&what)?;
+            for job in jobs.jobs.iter().filter(|job| failure(&job.conclusion)) {
+                let log = self.call(
+                    App::Agents,
+                    repo,
+                    "GET",
+                    "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
+                    &format!("/repos/{repo}/actions/jobs/{}/logs", job.id),
+                    None,
+                )?;
+                if log.ok() {
+                    for name in super::failed_tests(&log.body) {
+                        if !tests.contains(&name) {
+                            tests.push(name);
+                        }
+                    }
+                }
+            }
+            if first_failed {
+                self.call(
+                    App::Agents,
+                    repo,
+                    "POST",
+                    "/repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs",
+                    &format!("/repos/{repo}/actions/runs/{id}/rerun-failed-jobs"),
+                    Some(&json!({})),
+                )?
+                .expect_ok(&format!("rerun the failed jobs of CI run {id}"))?;
+            }
+        }
+        Ok(tests)
+    }
+
+    fn base_ci_green(&self, repo: &str) -> Result<bool, PortError> {
+        let checks = self.checks(repo, &self.config.base_branch)?;
+        let passed = checks.iter().all(|check| check.state == CheckState::Passed);
+        Ok(!checks.is_empty() && passed)
     }
 
     fn set_ticket(&self, ticket: Option<TicketId>) {

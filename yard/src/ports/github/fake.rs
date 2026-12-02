@@ -16,6 +16,9 @@ pub struct FakeGitHub {
     comments: RefCell<Vec<(IssueNumber, String)>>,
     closed: RefCell<Vec<(IssueNumber, IssueClose)>>,
     fail_close: Cell<bool>,
+    failed_tests: RefCell<Vec<(CommitSha, Vec<String>)>>,
+    reruns: RefCell<Vec<CommitSha>>,
+    base_green: Cell<bool>,
 }
 
 fn failed(message: String) -> PortError {
@@ -34,6 +37,9 @@ impl FakeGitHub {
             comments: RefCell::new(Vec::new()),
             closed: RefCell::new(Vec::new()),
             fail_close: Cell::new(false),
+            failed_tests: RefCell::new(Vec::new()),
+            reruns: RefCell::new(Vec::new()),
+            base_green: Cell::new(true),
         }
     }
 
@@ -79,6 +85,22 @@ impl FakeGitHub {
     /// Make the next `close_issue` fail, as a crash partway would.
     pub fn fail_next_close_issue(&self) {
         self.fail_close.set(true);
+    }
+
+    /// The test names the failed jobs' logs give for `commit`.
+    pub fn set_failed_tests(&self, commit: &CommitSha, tests: &[&str]) {
+        let tests = tests.iter().map(|name| name.to_string()).collect();
+        self.failed_tests.borrow_mut().push((commit.clone(), tests));
+    }
+
+    /// Every commit whose failed jobs were rerun, oldest first.
+    pub fn reruns(&self) -> Vec<CommitSha> {
+        self.reruns.borrow().clone()
+    }
+
+    /// Set what [`GitHub::base_ci_green`] answers. True at first.
+    pub fn set_base_green(&self, green: bool) {
+        self.base_green.set(green);
     }
 
     fn index(&self, pr: PrNumber) -> Result<usize, PortError> {
@@ -192,5 +214,29 @@ impl GitHub for FakeGitHub {
             closed.push((issue, how));
         }
         Ok(())
+    }
+
+    /// Reruns once per commit: the failed checks on PRs at `commit` go back
+    /// to pending.
+    fn rerun_failed(&self, _repo: &str, commit: &CommitSha) -> Result<Vec<String>, PortError> {
+        if !self.reruns.borrow().contains(commit) {
+            self.reruns.borrow_mut().push(commit.clone());
+            for pr in self.prs.borrow_mut().iter_mut() {
+                let failed = pr
+                    .checks
+                    .iter_mut()
+                    .filter(|c| c.state == CheckState::Failed);
+                if pr.head == *commit {
+                    failed.for_each(|check| check.state = CheckState::Pending);
+                }
+            }
+        }
+        let tests = self.failed_tests.borrow();
+        let found = tests.iter().find(|(on, _)| on == commit);
+        Ok(found.map(|(_, tests)| tests.clone()).unwrap_or_default())
+    }
+
+    fn base_ci_green(&self, _repo: &str) -> Result<bool, PortError> {
+        Ok(self.base_green.get())
     }
 }

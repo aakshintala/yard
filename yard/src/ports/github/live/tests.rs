@@ -926,3 +926,118 @@ fn the_retries_of_one_call_never_sleep_longer_than_a_minute_in_total() {
     assert!(limited.to_string().contains("rate limited"), "{limited}");
     assert_eq!(*h.slept.borrow(), [Duration::from_secs(40)]);
 }
+
+fn runs_on_c1(runs: &[(i64, u32, &str)]) -> Reply {
+    let runs: Vec<String> = runs
+        .iter()
+        .map(|(id, attempt, conclusion)| {
+            format!(r#"{{"id": {id}, "run_attempt": {attempt}, "conclusion": {conclusion}}}"#)
+        })
+        .collect();
+    reply(
+        "GET /repos/example/widgets/actions/runs?head_sha=c1&per_page=100",
+        200,
+        &format!(
+            r#"{{"total_count": {}, "workflow_runs": [{}]}}"#,
+            runs.len(),
+            runs.join(",")
+        ),
+    )
+}
+
+fn first_attempt_jobs(run: i64, jobs: &[(i64, &str)]) -> Reply {
+    let jobs: Vec<String> = jobs
+        .iter()
+        .map(|(id, conclusion)| format!(r#"{{"id": {id}, "conclusion": "{conclusion}"}}"#))
+        .collect();
+    reply(
+        &format!("GET /repos/example/widgets/actions/runs/{run}/attempts/1/jobs?per_page=100"),
+        200,
+        &format!(
+            r#"{{"total_count": {}, "jobs": [{}]}}"#,
+            jobs.len(),
+            jobs.join(",")
+        ),
+    )
+}
+
+#[test]
+fn rerun_failed_reruns_each_failed_first_attempt_once_and_names_the_failed_tests() {
+    let log = "2026-12-01T10:00:00Z test store::a ... ok\n\
+               2026-12-01T10:00:01Z test store::b ... FAILED\n";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        // Run 1 failed on its first attempt; run 2 passed; run 3 was rerun
+        // already, by an earlier call that crashed before it was recorded.
+        runs_on_c1(&[
+            (1, 1, r#""failure""#),
+            (2, 1, r#""success""#),
+            (3, 2, "null"),
+        ]),
+        first_attempt_jobs(1, &[(11, "success"), (12, "failure")]),
+        reply("GET /repos/example/widgets/actions/jobs/12/logs", 200, log),
+        reply(
+            "POST /repos/example/widgets/actions/runs/1/rerun-failed-jobs",
+            201,
+            "{}",
+        ),
+        first_attempt_jobs(3, &[(31, "failure")]),
+        // An expired log names nothing and fails nothing.
+        reply(
+            "GET /repos/example/widgets/actions/jobs/31/logs",
+            410,
+            r#"{"message": "Gone"}"#,
+        ),
+    ]);
+    let h = harness(&stub, "rerun");
+    let tests = h
+        .github
+        .rerun_failed(REPO, &CommitSha("c1".to_string()))
+        .unwrap();
+    assert_eq!(tests, ["store::b"]);
+    let posts: Vec<String> = stub
+        .sent()
+        .into_iter()
+        .map(|sent| sent.line)
+        .filter(|line| line.contains("rerun"))
+        .collect();
+    assert_eq!(
+        posts,
+        ["POST /repos/example/widgets/actions/runs/1/rerun-failed-jobs"]
+    );
+}
+
+#[test]
+fn base_ci_is_green_only_when_every_check_on_the_base_branch_passed() {
+    let base = |runs: String, statuses_json: String| {
+        vec![
+            reply(
+                "GET /repos/example/widgets/commits/main/check-runs?per_page=100&page=1",
+                200,
+                &runs,
+            ),
+            reply(
+                "GET /repos/example/widgets/commits/main/status?per_page=100&page=1",
+                200,
+                &statuses_json,
+            ),
+        ]
+    };
+    let mut script = vec![installation(), token(1)];
+    script.extend(base(
+        check_runs(&[("test", "completed", r#""success""#)]),
+        statuses(&[]),
+    ));
+    script.extend(base(
+        check_runs(&[("test", "completed", r#""success""#)]),
+        statuses(&[("lint", "pending")]),
+    ));
+    script.extend(base(check_runs(&[]), statuses(&[])));
+    let stub = Stub::start(script);
+    let h = harness(&stub, "base");
+    let answers: Vec<bool> = (0..3)
+        .map(|_| h.github.base_ci_green(REPO).unwrap())
+        .collect();
+    assert_eq!(answers, [true, false, false]);
+}
