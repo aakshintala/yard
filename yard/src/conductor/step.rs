@@ -88,6 +88,10 @@ pub enum ParkReason {
     /// An `UNDECIDED` finding's proposed doc line changes what a user sees;
     /// surveyor settles it, and the merge waits.
     Surveyor,
+    /// The PR's head is a commit the record never pushed and not an ancestor
+    /// of the pushed commit: someone else pushed. Yard never force-pushes or
+    /// adopts that commit; a role decides.
+    HeadMoved,
     /// Passes in a row ended in an error; `yardd` parked the ticket.
     PassFailed,
 }

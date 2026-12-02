@@ -1,14 +1,21 @@
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::{Git, MergeMain, Worktree};
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
 
-/// Git with no repository behind it. Commits are named `c1`, `c2`, and so on.
+/// The commit a branch starts from. It is the parent of the first commit made.
+const BASE: &str = "c0";
+
+/// Git with no repository behind it. Commits are named `c1`, `c2`, and so on,
+/// and `c0` is the base the branch starts from.
 pub struct FakeGit {
     commits: Cell<u32>,
     head: RefCell<Option<CommitSha>>,
+    /// Each commit's parent. `BASE` has none.
+    parents: RefCell<HashMap<CommitSha, CommitSha>>,
     pushed: RefCell<Vec<CommitSha>>,
     merge_main: RefCell<MergeMain>,
     removed: RefCell<Vec<Worktree>>,
@@ -22,6 +29,7 @@ impl FakeGit {
         FakeGit {
             commits: Cell::new(0),
             head: RefCell::new(None),
+            parents: RefCell::new(HashMap::new()),
             pushed: RefCell::new(Vec::new()),
             merge_main: RefCell::new(MergeMain::UpToDate),
             removed: RefCell::new(Vec::new()),
@@ -68,6 +76,28 @@ impl FakeGit {
     pub fn pushed(&self) -> Vec<CommitSha> {
         self.pushed.borrow().clone()
     }
+
+    /// Put a commit on the branch from outside, as someone pushing to it
+    /// would: its parent is the branch's head, and the worktree does not
+    /// have it.
+    pub fn commit_from_outside(&self) -> CommitSha {
+        let parent = self.branch_head();
+        let commit = self.new_commit();
+        self.parents.borrow_mut().insert(commit.clone(), parent);
+        commit
+    }
+
+    fn branch_head(&self) -> CommitSha {
+        self.head
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| CommitSha(BASE.to_string()))
+    }
+
+    fn new_commit(&self) -> CommitSha {
+        self.commits.set(self.commits.get() + 1);
+        CommitSha(format!("c{}", self.commits.get()))
+    }
 }
 
 impl Default for FakeGit {
@@ -86,8 +116,9 @@ impl Git for FakeGit {
     }
 
     fn commit(&self, _worktree: &Worktree, _message: &str) -> Result<CommitSha, PortError> {
-        self.commits.set(self.commits.get() + 1);
-        let head = CommitSha(format!("c{}", self.commits.get()));
+        let head = self.new_commit();
+        let parent = self.branch_head();
+        self.parents.borrow_mut().insert(head.clone(), parent);
         *self.head.borrow_mut() = Some(head.clone());
         Ok(head)
     }
@@ -114,6 +145,23 @@ impl Git for FakeGit {
             *self.head.borrow_mut() = Some(commit.clone());
         }
         Ok(result)
+    }
+
+    fn is_ancestor(
+        &self,
+        _worktree: &Worktree,
+        ancestor: &CommitSha,
+        descendant: &CommitSha,
+    ) -> Result<bool, PortError> {
+        let parents = self.parents.borrow();
+        let mut at = Some(descendant);
+        while let Some(commit) = at {
+            if commit == ancestor {
+                return Ok(true);
+            }
+            at = parents.get(commit);
+        }
+        Ok(false)
     }
 
     fn remove_worktree(&self, _repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {

@@ -272,7 +272,9 @@ fn a_pr_read_with_a_stale_head_or_no_checks_is_a_wait() {
     let worktree = world.git.worktree(REPO, ticket).unwrap();
     let pr = world.github.open_pr(&open_pr(&worktree, "c0")).unwrap();
     let job = JobId(1);
-    let commit = sha("c1");
+    // Made through the fake git, so its ancestry is known to the fake.
+    let commit = world.git.commit(&worktree, "t-7: work").unwrap();
+    assert_eq!(commit, sha("c1"));
     for event in [
         Event::Claimed {
             holder: "lane-a".to_string(),
@@ -2091,4 +2093,61 @@ fn a_third_conflicting_read_parks_without_merging_main_again() {
     let merges = world.record(ticket);
     let merges = merges.iter().filter(|name| *name == "wait_ci.merged_main");
     assert_eq!(merges.count(), 2);
+}
+
+#[test]
+fn a_head_someone_else_pushed_parks_as_head_moved_and_the_pushed_head_resumes_it() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    // The PR opens on the pushed commit, c1, with its checks still running.
+    world.github.open_with(CheckState::Pending);
+    let waiting = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::ChecksPending,
+    };
+    assert_eq!(world.run(ticket).outcome, waiting);
+
+    // Someone pushes c2 to the branch, a commit on top of c1. GitHub shows it.
+    let outside = world.git.commit_from_outside();
+    assert_eq!(outside, sha("c2"));
+    let shows = FakeGitHub::snapshot(&outside, CheckState::Passed);
+    world.github.set_pr(PrNumber(1), shows).unwrap();
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::WaitCi);
+    assert_eq!(report.reason, ParkReason::HeadMoved);
+    assert!(report.seen.contains("c2"), "{}", report.seen);
+    assert!(report.seen.contains("c1"), "{}", report.seen);
+    assert_eq!(world.record(ticket).last().unwrap(), "parked");
+
+    // The conductor neither pushed nor merged over the outside commit.
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+    assert!(world.github.statuses().is_empty());
+
+    // The head goes back to the pushed commit: the same ticket carries on.
+    let back = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), back).unwrap();
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+}
+
+#[test]
+fn a_moved_head_on_a_conflicting_pr_parks_before_main_is_merged() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    let outside = world.git.commit_from_outside();
+    conflict_on(&world, &outside.0);
+    // Were main merged, it would push m1.
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::WaitCi);
+    assert_eq!(report.reason, ParkReason::HeadMoved);
+    let record = world.record(ticket);
+    assert!(!record.contains(&"wait_ci.merged_main".to_string()));
+    assert!(!record.contains(&"wait_ci.rerun".to_string()));
+    assert_eq!(world.git.pushed(), [sha("c1")]);
 }

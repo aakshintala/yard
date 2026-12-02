@@ -10,7 +10,9 @@ use super::position::{Facts, Position, REVIEWS, next_step, place};
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Worktree};
-use crate::ports::github::{GitHub, IssueClose, OpenPr, PrRead, PrState, Rerun, ReviewStatus};
+use crate::ports::github::{
+    GitHub, IssueClose, OpenPr, PrRead, PrState, PrWait, Rerun, ReviewStatus,
+};
 use crate::ports::job_runner::{
     JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
 };
@@ -275,17 +277,36 @@ impl Conductor<'_> {
     }
 
     /// Read the PR once it is open and until the record shows it merged.
+    ///
+    /// A head the record never pushed is `Moved` when git says it is not in
+    /// the history of the pushed commit. GitHub can lag on a push, so the
+    /// head it shows may be an earlier pushed commit or the branch's base;
+    /// both are ancestors and keep waiting.
     fn read_pr(&self, ticket: &Ticket, facts: &Facts) -> Result<Option<PrRead>, PortError> {
         match (
             facts.pr,
             &facts.pushed,
+            &facts.worktree,
             facts.merged || facts.finished || facts.close_reason.is_some(),
         ) {
-            (Some(pr), Some(pushed), false) => Ok(Some(
-                self.github
+            (Some(pr), Some(pushed), Some(worktree), false) => {
+                let read = self
+                    .github
                     .for_ticket(ticket.id)
-                    .read_pr(&ticket.repo, pr, pushed)?,
-            )),
+                    .read_pr(&ticket.repo, pr, pushed)?;
+                let PrRead::Wait(PrWait::StaleHead { seen, pushed }) = &read else {
+                    return Ok(Some(read));
+                };
+                if facts.pushed_all.contains(seen)
+                    || self.git.is_ancestor(worktree, seen, pushed)?
+                {
+                    return Ok(Some(read));
+                }
+                Ok(Some(PrRead::Moved {
+                    seen: seen.clone(),
+                    pushed: pushed.clone(),
+                }))
+            }
             _ => Ok(None),
         }
     }

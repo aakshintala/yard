@@ -51,6 +51,16 @@ pub trait Git {
     /// Merge main into the branch.
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError>;
 
+    /// Whether `ancestor` is in the history of `descendant`. Fetches the
+    /// ticket's branch from the remote first, so a commit someone pushed to
+    /// it from outside is known here.
+    fn is_ancestor(
+        &self,
+        worktree: &Worktree,
+        ancestor: &CommitSha,
+        descendant: &CommitSha,
+    ) -> Result<bool, PortError>;
+
     /// Delete the ticket's worktree and everything in it, build output
     /// included, and return the worktree that was removed. The branch is
     /// kept. The worktree's path and branch depend only on the repo and the
