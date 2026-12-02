@@ -64,7 +64,9 @@ Do not use "hub", "session", "keeper" or "delegate" for yard's own parts: they a
   - A published ticket has a GitHub issue carrying its description and, at close, its resolution: what was done and the PR.
   - Each field has one writer. Yard owns title, description and state and publishes them. GitHub owns what outsiders write: a new issue or outside comment is pulled into yard one way.
   - A ticket can be marked internal and is then not published.
-  - OPEN: surveyor asks that decisions settling scope, cause or design, owner answers and the final plan also be published as one comment each, because Fiber's ADRs cite issue comments as their authority. The owner's decision so far is description and resolution only.
+  - Nothing else is published: no comment per decision and no plan. A decision that settles design is written into an ADR or a doc line in the same PR, so the repo holds the reason.
+  - The resolution note states each decision in one sentence, not only its yard id, because yard is not reachable from outside. Example: "Abandoned extensions get a notice that fades after 10 s (owner, yard D-4672-3; docs/tui.md)."
+  - Every close gets a resolution note with its reason, including closes with no PR: won't-do, duplicate, split, and a fix whose diagnosed cause changed.
 - One-time import: open issues become live tickets. Closed issues come in as a read-only archive with their comments, searchable with SQLite's full-text index. The import is resumable.
 - Tickets have dependency edges. The ready list is every ticket with nothing blocking it. A claim has a lease, so a dead lane's ticket frees itself.
 - Surveyor owns triage of every new ticket (outside issues, flake reports, sightings filed by lanes): labelling, deduplication and state. A "new ticket" event wakes it.
@@ -124,8 +126,7 @@ Alerts and brakes:
 - A behaviour finding blocks only when the PR introduced or changed that behaviour; the scoped verify decides that too. Older defects are filed as tickets.
 - An `UNDECIDED` row closes when the lane proposes the answer as a doc line in the same PR. If the answer changes what a user sees, it goes to surveyor and holds the merge; surveyor sends it to the owner when no doc, ADR or decision settles it. If it is internal, the review judges the doc line against the code.
 - Reviews come from a different model family than the author.
-- Question pass: a job lists every question no doc answers before a lane builds; surveyor settles them, sending user-visible ones to the owner. `plan-check` stays inside planning.
-  - OPEN: the owner chose to run it on `needs-plan` tickets only. Surveyor asks for it on every ticket at claim, passing straight through when it finds nothing (fiber#4584 and fiber#688 churned on questions nobody asked up front).
+- Question pass: on every ticket at claim, a job lists every question no doc answers; surveyor settles them, sending user-visible ones to the owner. It passes straight through when it finds nothing. (fiber#4584 and fiber#688 churned on questions nobody asked up front.) The conductor logs how often it finds something. `plan-check` stays inside planning, and the `needs-plan` label means only that a plan is needed.
 - A standing architecture review runs on a cadence, reads whole modules, starts with the most-edited ones, files tickets through surveyor and blocks nothing. There is no line-count gate.
 
 ### 4.6 Permissions
@@ -134,7 +135,7 @@ Alerts and brakes:
 - Allowed without asking: anything reversible inside the configured repos and the lane's worktree (comment, open issues, label, edit its own PR, push its own branch).
 - Denied: force-pushing or deleting another's branch; changing repo settings, rulesets or workflow permissions; touching credentials; spending money; installing anything that keeps running.
 - Merging is gated by GitHub. The ruleset on `main` requires CI and a review status on the exact commit.
-- Two GitHub Apps. Agents act through the agents App. The review status is posted by a reviewer App whose key only `yardd` holds, and the ruleset pins the required check to that App, so a lane cannot approve itself. `yardd` issues 1-hour tokens; no agent holds a long-lived credential or admin rights. The owner's account stays the only admin.
+- Two GitHub Apps, `switchyard-agents` and `switchyard-reviewer-agent`. Agents act through the agents App. The review status is posted by a reviewer App whose key only `yardd` holds, and the ruleset pins the required check to that App, so a lane cannot approve itself. `yardd` issues 1-hour tokens; no agent holds a long-lived credential or admin rights. The owner's account stays the only admin.
 - In yard: the owner signs in with a passkey; each role and each lane gets its own token; lanes run as their own Unix user, so file permissions protect role tokens and the store.
 - Owner's steps (credentials and settings): create the two Apps and store their keys; log the lane user in to each harness; add the review status to the rulesets; update the keep list.
 
@@ -150,17 +151,19 @@ Alerts and brakes:
 - Served by `yardd` on the tailnet, built for the phone first.
 - Shows open questions, a thread with each role, tickets, lanes, merges and quota. Writing to a role's thread wakes that role and its reply lands on the thread.
 - A fixed set of action buttons and nothing free-form: restart a role, restart `yardd`'s workers, pause and resume launching, stop a lane. Each press needs the owner's passkey and is recorded on the board. SSH stays as the fallback when `yardd` is down.
-- OPEN: whether a role still writes the owner a narrative summary, or the console's lists replace it.
+- No role writes the owner a narrative summary; the console's lists replace it for now.
+- The console is mocked up and shown to the owner before it is built.
 
 ### 4.9 Hosts
 
 - `yardd` and the three roles on the box; the Mac is a lane host.
+- Each lane host runs a yard worker that connects out to `yardd` and takes launch orders. `yardd` never connects in to a lane host, so no host holds an SSH key for another. (Today the box cannot start a job on the Mac.)
 - Lanes on the box run inside a systemd slice with a memory ceiling and a lower CPU weight, so `yardd` and the roles keep a reserved share.
 - Requirements:
   1. A role outage does not stop tickets that need no decision, and the conductor brakes by itself. This is a buffer of hours.
   2. Whatever restarts the factory runs at boot with no login.
   3. The owner can restart any part of it from a phone.
-- UNVERIFIED, to test in the first slices: that `yardd` and the roles come back after a reboot with nobody logged in; how the box starts a job on the Mac; whether Fiber refuses prompts from a process started by systemd (fiber#4483); whether a GitHub App's rate limit is separate from the owner's.
+- UNVERIFIED, to test in the first slices: that `yardd` and the roles come back after a reboot with nobody logged in; whether Fiber refuses prompts from a process started by systemd (fiber#4483); whether a GitHub App's rate limit is separate from the owner's.
 
 ## 5. Kept from the old tooling, with reasons
 
@@ -195,8 +198,5 @@ Round grants; rulings whose only purpose is to let a tool continue; STOP-AT-TWO;
 
 ## 8. Open items
 
-- Whether decisions and the final plan are published to GitHub issues (4.2).
-- Whether the question pass runs on every ticket (4.5).
-- Whether the owner's narrative summary stays (4.8).
 - An audit of `delegate` by the same standard, after the first slice.
 - GitHub calls per ticket, once the conductor logs them.
