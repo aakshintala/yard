@@ -4,12 +4,14 @@
 //! block. The schema lives in `migrations/`, applied in name order at open.
 
 mod claims;
+mod commitments;
 mod decisions;
 mod events;
 mod filings;
 mod github_calls;
 mod posts;
 mod reviews;
+mod roles;
 mod runs;
 mod service;
 mod slots;
@@ -30,13 +32,15 @@ use crate::ports::clock::Clock;
 use crate::types::{TicketId, Timestamp};
 
 pub use claims::{Claim, Held};
+pub use commitments::{Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD};
 pub use decisions::{Decision, DecisionKind};
 pub use events::EventRow;
 pub use github_calls::GithubCall;
-pub use posts::{NewPost, Post, PostFilter, PostKind, Topic};
+pub use posts::{NewPost, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic};
 pub use reviews::{Finding, FindingState, ReviewKind, Verdict};
+pub use roles::{ROLES, RoleStatus};
 pub use runs::{Job, Run};
-pub use service::{Spend, UnfinishedJob};
+pub use service::{MainChange, Spend, UnfinishedJob};
 pub use slots::Caps;
 pub use tickets::{NewTicket, Ticket, TicketKind, TicketState};
 pub use tokens::{NewToken, Revoke, Token};
@@ -127,6 +131,26 @@ pub enum StoreError {
     NoAddressee,
     #[error("close a topic with yard close, not a post of kind closed")]
     CloseByPost,
+    #[error("only yardd writes a post of kind due, when a commitment fires")]
+    DueByPost,
+    #[error("\"{0}\" is not a trigger; the forms are: {forms}", forms = commitments::TRIGGER_FORMS)]
+    BadTrigger(String),
+    #[error("{role} has {cap} open commitments, the cap: mark one done or drop it first")]
+    CommitmentCap { role: String, cap: u32 },
+    #[error("the text is blank")]
+    BlankCommitmentText,
+    #[error("the text is {0} bytes; at most {max} are allowed", max = commitments::TEXT_MAX_BYTES)]
+    CommitmentTextTooLong(usize),
+    #[error("commitment C-{0} does not exist")]
+    NoCommitment(i64),
+    #[error(
+        "commitment C-{id} is {state}: only an open or fired one can be marked done or dropped"
+    )]
+    CommitmentNotLive { id: i64, state: String },
+    #[error("{0} is not a role: the roles are surveyor, flywheel and switchyard")]
+    UnknownRole(String),
+    #[error("say what the role is doing: --doing is blank")]
+    BlankDoing,
 }
 
 fn list(tickets: &[TicketId]) -> String {
@@ -138,6 +162,8 @@ fn list(tickets: &[TicketId]) -> String {
 pub struct Store {
     conn: Connection,
     clock: Arc<dyn Clock>,
+    /// A job end waiting for the next write fenced by its ticket's claim.
+    ending: std::cell::RefCell<Option<runs::JobEnd>>,
 }
 
 impl Store {
@@ -160,7 +186,11 @@ impl Store {
     fn prepare(conn: Connection, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", true)?;
-        let store = Store { conn, clock };
+        let store = Store {
+            conn,
+            clock,
+            ending: Default::default(),
+        };
         store.migrate()?;
         Ok(store)
     }
@@ -432,6 +462,7 @@ mod tests {
         let store = Store {
             conn,
             clock: Arc::new(SystemClock),
+            ending: Default::default(),
         };
         store
             .conn
@@ -511,6 +542,7 @@ mod tests {
         let store = Store {
             conn,
             clock: Arc::new(SystemClock),
+            ending: Default::default(),
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),

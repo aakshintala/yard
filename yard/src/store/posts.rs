@@ -23,6 +23,8 @@ pub enum PostKind {
     Note,
     Reply,
     Closed,
+    /// A commitment fired: written by `yardd` only.
+    Due,
 }
 
 impl PostKind {
@@ -38,6 +40,7 @@ impl PostKind {
             PostKind::Note => "note",
             PostKind::Reply => "reply",
             PostKind::Closed => "closed",
+            PostKind::Due => "due",
         }
     }
 
@@ -89,6 +92,52 @@ pub struct PostFilter<'a> {
     pub kind: Option<PostKind>,
     /// Only questions whose topic is open.
     pub open_questions: bool,
+}
+
+/// The body of a question: a JSON object, checked by `yard post --kind
+/// question`. Every other kind's body is plain text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuestionBody {
+    /// A short label: the repo, or a few words.
+    pub topic: String,
+    /// It asks approval for a keep-list matter.
+    pub keep_list: bool,
+    /// The question in one sentence.
+    pub title: String,
+    /// Facts the owner needs.
+    pub context: Vec<String>,
+    pub options: Vec<QuestionOption>,
+    /// The recommendation and why.
+    pub recommendation: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuestionOption {
+    /// `A`, `B`, …
+    pub key: String,
+    pub label: String,
+    pub recommended: bool,
+    #[serde(rename = "for")]
+    pub for_: Vec<String>,
+    pub against: Vec<String>,
+}
+
+impl QuestionBody {
+    /// The body of a question post, or why it is not one.
+    pub fn parse(body: &str) -> Result<QuestionBody, String> {
+        // Serde reads a struct from an array too, by position; the body is an
+        // object, and so is each option.
+        let value: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
+        let options = value.get("options").and_then(|options| options.as_array());
+        let objects = value.is_object()
+            && options.is_none_or(|options| options.iter().all(|option| option.is_object()));
+        if !objects {
+            return Err("the body and each option must be a JSON object, not an array".into());
+        }
+        serde_json::from_value(value).map_err(|error| error.to_string())
+    }
 }
 
 /// A root post and the replies, answers and closes in its topic, oldest
@@ -162,7 +211,7 @@ fn check_name(name: &str) -> Result<(), StoreError> {
 }
 
 /// A name that may send: well formed and not `all`.
-fn check_sender(name: &str) -> Result<(), StoreError> {
+pub(super) fn check_sender(name: &str) -> Result<(), StoreError> {
     check_name(name)?;
     match name {
         "all" => Err(StoreError::ReservedSender),
@@ -170,9 +219,9 @@ fn check_sender(name: &str) -> Result<(), StoreError> {
     }
 }
 
-const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic";
+pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic";
 
-fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
+pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
     Ok(Post {
         id: row.get(0)?,
         at: Timestamp(row.get(1)?),
@@ -209,6 +258,7 @@ impl Store {
         }
         let (addressee, topic) = match (new.kind, new.reply_to) {
             (PostKind::Closed, _) => return Err(StoreError::CloseByPost),
+            (PostKind::Due, _) => return Err(StoreError::DueByPost),
             (PostKind::Answer, None) => return Err(StoreError::AnswerWithoutQuestion),
             (PostKind::Reply, None) => return Err(StoreError::ReplyWithoutPost),
             (PostKind::Answer | PostKind::Reply, Some(id)) => {
@@ -313,6 +363,16 @@ impl Store {
     /// between two names, both take part; in one for `all`, the author and
     /// everyone who has written in it.
     pub fn open_topics(&self, name: &str) -> Result<Vec<Topic>, StoreError> {
+        self.topics_of(name, true)
+    }
+
+    /// The closed topics `name` takes part in, oldest first, as
+    /// [`Store::open_topics`] counts taking part.
+    pub fn closed_topics(&self, name: &str) -> Result<Vec<Topic>, StoreError> {
+        self.topics_of(name, false)
+    }
+
+    fn topics_of(&self, name: &str, open: bool) -> Result<Vec<Topic>, StoreError> {
         check_name(name)?;
         // One snapshot for the roots and their replies, so a close that lands
         // between the two reads cannot leave a closed topic in the list.
@@ -326,7 +386,7 @@ impl Store {
                 "SELECT r.id, r.at, r.sender, r.addressee, r.kind, r.ticket, r.reply_to, r.body, r.topic
                  FROM posts r
                  WHERE r.kind IN ('question', 'note')
-                   AND NOT EXISTS (SELECT 1 FROM posts c
+                   AND ?2 = NOT EXISTS (SELECT 1 FROM posts c
                                    WHERE c.topic = r.id AND c.kind IN ('answer', 'closed'))
                    AND (r.sender = ?1
                         OR (r.addressee <> 'all' AND r.addressee = ?1)
@@ -334,7 +394,7 @@ impl Store {
                             (SELECT 1 FROM posts w WHERE w.topic = r.id AND w.sender = ?1)))
                  ORDER BY r.id",
             )?
-            .query_map([name], row_post)?
+            .query_map(params![name, open], row_post)?
             .collect::<Result<_, _>>()?;
         roots
             .into_iter()
@@ -377,7 +437,7 @@ impl Store {
     }
 
     /// Insert `post`, ignoring its id, and return it with the id given.
-    fn insert_post(&self, post: Post) -> Result<Post, StoreError> {
+    pub(super) fn insert_post(&self, post: Post) -> Result<Post, StoreError> {
         let id: i64 = self.conn.query_row(
             "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id",
@@ -441,6 +501,15 @@ impl Store {
             ],
             row_post,
         )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Every post from `since` on, whoever it is for, oldest first.
+    pub fn posts_since(&self, since: Timestamp) -> Result<Vec<Post>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM posts WHERE at >= ?1 ORDER BY id"
+        ))?;
+        let rows = statement.query_map([since.0], row_post)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 }
@@ -1130,6 +1199,7 @@ mod tests {
         let store = Store {
             conn,
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
+            ending: Default::default(),
         };
         let upto = super::super::MIGRATIONS
             .iter()
@@ -1178,5 +1248,15 @@ mod tests {
                 )
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_question_body_is_an_object_not_a_positional_array() {
+        let object = r#"{"topic": "yard", "keep_list": false, "title": "T", "context": [], "options": [{"key": "A", "label": "L", "recommended": true, "for": [], "against": []}], "recommendation": "A"}"#;
+        assert!(QuestionBody::parse(object).is_ok());
+        let array = r#"["yard", false, "Title", [], [], "A"]"#;
+        assert!(QuestionBody::parse(array).is_err());
+        let option_array = r#"{"topic": "yard", "keep_list": false, "title": "T", "context": [], "options": [["A", "L", true, [], []]], "recommendation": "A"}"#;
+        assert!(QuestionBody::parse(option_array).is_err());
     }
 }

@@ -235,7 +235,7 @@ impl Store {
         Ok(())
     }
 
-    /// [`Store::settle_findings`], recording `ruling` as a role's decision
+    /// [`Store::settle_findings`], recording `ruling` as `by`'s decision
     /// in the same transaction, so the briefs' amendments carry it. `held`
     /// reads the ticket's record inside the transaction and names the
     /// findings held for surveyor; when one of `findings` is not among them,
@@ -246,8 +246,8 @@ impl Store {
         findings: &[FindingId],
         held: impl FnOnce(&[EventRow]) -> Result<Vec<FindingId>, String>,
         ruling: &str,
-        name: &str,
-        payload: &Value,
+        by: &str,
+        (name, payload): &(String, Value),
     ) -> Result<Decision, StoreError> {
         let tx = self.transaction()?;
         let held =
@@ -259,7 +259,8 @@ impl Store {
             });
         }
         self.settle(ticket, findings, name, payload)?;
-        let decision = self.insert_decision(ticket, DecisionKind::Role, ruling, None, None)?;
+        let decision =
+            self.insert_decision(ticket, DecisionKind::Role, ruling, None, Some(by), None)?;
         tx.commit()?;
         Ok(decision)
     }

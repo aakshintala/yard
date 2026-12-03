@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ports::PortError;
 use crate::ports::job_runner::live::Order;
-use crate::ports::job_runner::{JobKind, JobResult, JobState};
+use crate::ports::job_runner::{JobKind, JobOutput, JobState};
 
 /// The version both sides must run: a skewed worker is refused.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -60,6 +60,18 @@ impl CallError {
     }
 }
 
+/// The job files `yardd` copies, named as they are in its copy of the job
+/// dir. `base/stdout` is the worker's `<key>-base/stdout`, the check's base
+/// run. A name outside this list is refused on both sides.
+pub const FILES: [&str; 4] = ["text", "stdout", "stderr", "base/stdout"];
+
+/// A job file and its size when the job ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobFile {
+    pub name: String,
+    pub bytes: u64,
+}
+
 /// What a worker says of a job that has ended: `finished`, and the reply to
 /// `result`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,9 +80,21 @@ pub struct Ended {
     /// The supervisor's `exit` file: `0`, `exit <n>`, `signal`, `timeout`,
     /// `cleanup`, `stopped` or `lost`.
     pub exit: String,
-    /// `log` is the worker's path to the job's log file.
-    #[serde(flatten)]
-    pub result: JobResult,
+    /// The name, one of [`FILES`], of the job's log: `stdout` for a check,
+    /// `text` for a model job, `stderr` for a failed launch.
+    pub log: String,
+    pub tokens: Option<u64>,
+    pub output: JobOutput,
+    /// The [`FILES`] the job dir holds.
+    pub files: Vec<JobFile>,
+}
+
+/// The reply to `fetch`: up to `max` bytes from `offset`, base64, and
+/// whether they reach the end of the file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fetched {
+    pub data: String,
+    pub eof: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +142,15 @@ pub enum Message {
         id: u64,
         key: String,
     },
+    /// yardd: up to `max` bytes of the job file `file`, one of [`FILES`],
+    /// from `offset`. The reply carries a [`Fetched`].
+    Fetch {
+        id: u64,
+        key: String,
+        file: String,
+        offset: u64,
+        max: u64,
+    },
     /// yardd: stop the job under `key`, or tombstone the key.
     Cancel {
         id: u64,
@@ -126,7 +159,7 @@ pub enum Message {
     },
     /// Worker: the reply to any call but `launch` that went well. `find`
     /// gets a handle or null, `result` an [`Ended`] or null while the job
-    /// runs, `cancel` null.
+    /// runs, `fetch` a [`Fetched`], `cancel` null.
     Reply {
         id: u64,
         #[serde(default)]
@@ -164,7 +197,6 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ports::job_runner::JobOutput;
     use crate::ports::job_runner::live::CheckOrder;
     use crate::types::TicketId;
 
@@ -180,14 +212,16 @@ mod tests {
         Ended {
             state: JobState::Failed,
             exit: "exit 1".to_string(),
-            result: JobResult {
-                log: "/jobs/t-1-check-1-1/stdout".to_string(),
-                tokens: None,
-                output: JobOutput::Check {
-                    failed: vec!["a::b".to_string()],
-                    failed_on_base: Vec::new(),
-                },
+            log: "stdout".to_string(),
+            tokens: None,
+            output: JobOutput::Check {
+                failed: vec!["a::b".to_string()],
+                failed_on_base: Vec::new(),
             },
+            files: vec![JobFile {
+                name: "stdout".to_string(),
+                bytes: 12,
+            }],
         }
     }
 
@@ -268,6 +302,25 @@ mod tests {
     }
 
     #[test]
+    fn fetch_round_trips() {
+        let (key, file) = ("t-1-check-1-1".to_string(), "base/stdout".to_string());
+        let message = Message::Fetch {
+            id: 6,
+            key,
+            file,
+            offset: 3,
+            max: 1024,
+        };
+        round_trip(message, "fetch");
+        let fetched = Fetched {
+            data: "aGk=".to_string(),
+            eof: true,
+        };
+        let ok = serde_json::to_value(fetched).unwrap();
+        round_trip(Message::Reply { id: 6, ok }, "reply");
+    }
+
+    #[test]
     fn cancel_round_trips() {
         let key = "t-1-review-behaviour-1-1".to_string();
         let kind = JobKind::Behaviour;
@@ -287,7 +340,8 @@ mod tests {
             ended: ended(),
         };
         let value = serde_json::to_value(&message).unwrap();
-        assert_eq!(value["log"], "/jobs/t-1-check-1-1/stdout");
+        assert_eq!(value["log"], "stdout");
+        assert_eq!(value["files"][0]["bytes"], 12);
         assert_eq!(value["output"]["type"], "check");
         round_trip(message, "finished");
     }

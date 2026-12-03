@@ -14,7 +14,8 @@ use super::actor::{self, Caller, Presented};
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    CliError, Command, Output, Pace, TicketCommand, execute_store, outcome, wait_output,
+    CliError, Command, CommitmentCommand, Output, Pace, TicketCommand, execute_store, outcome,
+    wait_output,
 };
 use crate::config::{Config, Enforce};
 use crate::dispatcher::{admit, pass};
@@ -212,7 +213,7 @@ impl Server {
                 self.shared.lock().paused = false;
                 self.status()
             }
-            Command::Status => self.status(),
+            Command::Status { role: None, .. } => self.status(),
             Command::Wait {
                 for_name,
                 after,
@@ -228,7 +229,7 @@ impl Server {
             }
             command => {
                 let store = Store::open(&self.config.database, self.clock.clone())?;
-                execute_store(command, &store, &mut request.stdin.as_bytes())
+                execute_store(command, &store, &self.config, &mut request.stdin.as_bytes())
             }
         }
     }
@@ -297,11 +298,12 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Unpark { .. }
         | Command::Pause
         | Command::Resume
-        | Command::Status
+        | Command::Status { .. }
         | Command::Read { .. }
         | Command::Close { .. }
         | Command::Wait { .. }
-        | Command::Token { .. } => None,
+        | Command::Token { .. }
+        | Command::Commitment { .. } => None,
     }
 }
 
@@ -316,7 +318,8 @@ fn command_word(command: &Command) -> String {
 
 /// The actor a command names by argument, when it names one: `--by` on
 /// `ack`, `unpark`, `answer`, `settle`, `close`, `ticket close` and
-/// `ticket tier`, and `--holder` on `claim` and `run`.
+/// `ticket tier`, `--holder` on `claim` and `run`, and `--role` on
+/// `status` and `commitment add`.
 fn claimed_name(command: &Command) -> Option<&str> {
     match command {
         Command::Ack { by, .. }
@@ -328,7 +331,11 @@ fn claimed_name(command: &Command) -> Option<&str> {
             command: TicketCommand::Close { by, .. } | TicketCommand::Tier { by, .. },
         } => Some(by),
         Command::Claim { holder, .. } => Some(holder),
+        Command::Status { role, .. } => role.as_deref(),
         Command::Run { holder, .. } => holder.as_deref(),
+        Command::Commitment {
+            command: CommitmentCommand::Add { role, .. },
+        } => Some(role),
         _ => None,
     }
 }

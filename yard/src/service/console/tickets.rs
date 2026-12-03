@@ -194,7 +194,7 @@ fn detail(store: &Store, read: &Read) -> Result<Value, StoreError> {
                 "id": decision.name(),
                 "text": decision.text,
                 "kind": decision.kind,
-                "decided_by": null,
+                "decided_by": decision.decided_by,
                 "ratified_by": decision.ratified_by,
             })
         })
@@ -294,7 +294,7 @@ fn stop(read: &Read) -> Option<&Event> {
     }
 }
 
-fn park_reason(reason: ParkReason) -> &'static str {
+pub(super) fn park_reason(reason: ParkReason) -> &'static str {
     match reason {
         ParkReason::JobFailed => "a job failed",
         ParkReason::MergeConflict => "merge conflict with main",
