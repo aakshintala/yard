@@ -65,6 +65,7 @@ impl JobRunner for Stopped<'_> {
 }
 
 struct World {
+    clock: Arc<FakeClock>,
     passes: std::path::PathBuf,
     store: Store,
     github: FakeGitHub,
@@ -77,6 +78,7 @@ impl World {
         let passes = std::env::temp_dir().join(format!("yard-stop-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&passes);
         World {
+            clock: clock.clone(),
             passes,
             store: Store::in_memory(clock).unwrap(),
             github: FakeGitHub::new(),
@@ -232,6 +234,7 @@ fn a_stopped_job_that_ended_well_still_parks() {
 /// A fake `delegate`: job 1, the question pass, is done with no questions;
 /// every later job never ends until cancelled, and its `run` backdates the
 /// job dir's lock, so the job is past its timeout as soon as it starts.
+/// `cancel` appends its caller's command line to `cancelled-by`.
 const FAKE_DELEGATE: &str = r#"#!/bin/sh
 bin=$(dirname "$0")
 case "$1" in
@@ -257,13 +260,18 @@ status)
     elif [ -f "$bin/$2.cancelled" ]; then echo "$2: CANCELLED"
     else echo "$2: RUNNING"; fi
     ;;
-cancel) : > "$bin/$2.cancelled" ;;
+cancel)
+    ps -o args= -p "$PPID" >> "$bin/cancelled-by"
+    : > "$bin/$2.cancelled"
+    ;;
 *) exit 2 ;;
 esac
 "#;
 
 /// #181, the ticket's test: a build whose `delegate` job never ends parks
-/// with `job_failed` once past `job_timeout_secs`, through the live runner.
+/// with `job_failed` once past `job_timeout_secs`, through the live runner,
+/// and its supervisor is what cancels it: the runner's own fallback cancels
+/// too, so the test reads who called `delegate cancel`.
 #[test]
 fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
     use std::collections::HashMap;
@@ -319,11 +327,23 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
 
     let outcome = world.run(ticket, &jobs);
 
+    let build = world.store.jobs(ticket).unwrap();
+    let build = build.iter().find(|job| job.kind == JobKind::Build).unwrap();
+    let lock = std::fs::read_to_string(root.join("state").join(&build.key).join("lock")).unwrap();
+    let supervisor = lock.split_whitespace().next().unwrap().parse().unwrap();
+    let gone = yard::ports::job_runner::live::wait_gone(supervisor, Duration::from_secs(60));
+    assert!(gone.unwrap(), "the supervisor did not end");
+    let callers = std::fs::read_to_string(bin.join("cancelled-by")).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&root);
     assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
     let park = the_park(&world, ticket);
     assert_eq!(park.reason, ParkReason::JobFailed);
     assert_eq!(park.seen, "the build job failed");
+    let by_supervisor = callers.lines().any(|caller| caller.contains(" supervise "));
+    assert!(
+        by_supervisor,
+        "the supervisor did not cancel; cancels came from:\n{callers}"
+    );
 }
 
 #[test]
@@ -340,4 +360,196 @@ fn a_ticket_with_no_job_running_has_nothing_to_stop() {
     let error = error.to_string();
     assert!(error.contains("has no job running"), "{error}");
     assert!(world.events(ticket).is_empty());
+}
+
+/// A job that fails to stop records nothing, and does not keep the ticket's
+/// other jobs from being stopped and recorded.
+#[test]
+fn a_job_that_fails_to_stop_records_nothing_and_the_others_are_stopped() {
+    let world = World::new("partial");
+    let ticket = world.ticket();
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let first = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let second = world.store.new_job(run, ticket, JobKind::Review).unwrap();
+    let by = Some("admin".to_string());
+    let stopped = RefCell::new(Vec::new());
+
+    let result = stop_jobs(&world.store, ticket, &by, &|key| {
+        stopped.borrow_mut().push(key.to_string());
+        if key == first.key {
+            return Err(PortError::Failed {
+                port: "job runner",
+                message: "no".to_string(),
+            }
+            .into());
+        }
+        Ok(())
+    });
+
+    assert!(result.is_err());
+    assert_eq!(*stopped.borrow(), vec![first.key, second.key]);
+    let recorded: Vec<_> = world
+        .events(ticket)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::JobStopped { job, .. } => Some(job),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(recorded, vec![second.id]);
+}
+
+/// `job.stopped` is written for a job when the loop reaches it, not for all
+/// jobs before the loop: a process that ends after job 1 is stopped leaves
+/// job 2 with no `job.stopped`, so startup finds it unfinished.
+#[test]
+fn a_stop_is_recorded_when_the_loop_reaches_the_job() {
+    let world = World::new("per-job");
+    let ticket = world.ticket();
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let first = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let second = world.store.new_job(run, ticket, JobKind::Review).unwrap();
+    let by = Some("admin".to_string());
+    let seen = RefCell::new(Vec::new());
+
+    stop_jobs(&world.store, ticket, &by, &|key| {
+        // The process ending here is the loop returning: what the record
+        // holds now is what a restart finds.
+        let recorded: Vec<_> = world
+            .events(ticket)
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::JobStopped { job, .. } => Some(job),
+                _ => None,
+            })
+            .collect();
+        seen.borrow_mut().push((key.to_string(), recorded));
+        Ok(())
+    })
+    .unwrap();
+
+    assert_eq!(
+        *seen.borrow(),
+        vec![(first.key, vec![]), (second.key, vec![first.id]),]
+    );
+}
+
+/// A job that ended by itself before its stop began gets no `job.stopped`,
+/// and the command names it and fails.
+#[test]
+fn a_job_that_ended_by_itself_is_named_and_fails() {
+    let world = World::new("ended");
+    let ticket = world.ticket();
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let first = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let second = world.store.new_job(run, ticket, JobKind::Review).unwrap();
+    let by = Some("admin".to_string());
+
+    let error = stop_jobs(&world.store, ticket, &by, &|key| {
+        if key == first.key {
+            // The second job ends by itself while the first is stopped,
+            // before the loop reaches it.
+            world
+                .store
+                .finish_job(second.id, JobState::Succeeded, "", None)
+                .unwrap();
+            world.clock.advance(Duration::from_secs(1));
+        }
+        Ok(())
+    })
+    .unwrap_err()
+    .to_string();
+
+    assert!(
+        error.contains(&format!(
+            "job {} had already ended (succeeded); not stopped",
+            second.id
+        )),
+        "{error}"
+    );
+    assert!(
+        error.contains(&format!("stopped build job {}", first.id)),
+        "{error}"
+    );
+    assert_eq!(stopped_jobs(&world, ticket), vec![first.id]);
+}
+
+/// A job whose end the stop caused, recorded by the conductor before the
+/// append runs, is still recorded as stopped: the end was the stop's.
+#[test]
+fn a_job_that_ends_because_of_its_stop_is_recorded_as_stopped() {
+    let world = World::new("caused");
+    let ticket = world.ticket();
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let by = Some("admin".to_string());
+
+    let output = stop_jobs(&world.store, ticket, &by, &|_| {
+        world.clock.advance(Duration::from_millis(5));
+        world
+            .store
+            .finish_job(job.id, JobState::Failed, "", None)
+            .unwrap();
+        Ok(())
+    })
+    .unwrap();
+
+    assert!(
+        output
+            .text
+            .contains(&format!("stopped build job {}", job.id)),
+        "{}",
+        output.text
+    );
+    assert_eq!(stopped_jobs(&world, ticket), vec![job.id]);
+}
+
+/// A job that ended by itself is still named when another job's stop fails.
+#[test]
+fn an_ended_job_is_named_even_when_another_stop_fails() {
+    let world = World::new("ended-and-failed");
+    let ticket = world.ticket();
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let first = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let second = world.store.new_job(run, ticket, JobKind::Review).unwrap();
+    let by = Some("admin".to_string());
+
+    let error = stop_jobs(&world.store, ticket, &by, &|key| {
+        if key == first.key {
+            world
+                .store
+                .finish_job(second.id, JobState::Succeeded, "", None)
+                .unwrap();
+            world.clock.advance(Duration::from_secs(1));
+            return Err(PortError::Failed {
+                port: "job runner",
+                message: "no".to_string(),
+            }
+            .into());
+        }
+        Ok(())
+    })
+    .unwrap_err()
+    .to_string();
+
+    assert!(
+        error.contains(&format!(
+            "job {} had already ended (succeeded); not stopped",
+            second.id
+        )),
+        "{error}"
+    );
+    assert!(error.contains("no"), "{error}");
+    assert!(world.events(ticket).is_empty());
+}
+
+fn stopped_jobs(world: &World, ticket: TicketId) -> Vec<yard::types::JobId> {
+    world
+        .events(ticket)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::JobStopped { job, .. } => Some(job),
+            _ => None,
+        })
+        .collect()
 }

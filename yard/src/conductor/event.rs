@@ -8,7 +8,7 @@ use super::step::ParkReport;
 use crate::ports::git::Worktree;
 use crate::ports::github::RunAttempt;
 use crate::ports::job_runner::JobKind;
-use crate::store::{EventRow, ReviewKind};
+use crate::store::{Cause, EventRow, ReviewKind};
 use crate::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, ReviewId, TicketId, Tier};
 
 /// A step that finishes appends `<step>.done`. A name this build does not know
@@ -102,13 +102,24 @@ pub enum Event {
     MergeRepairStarted { main: CommitSha, files: Vec<String> },
     /// The fix job `job` finished the merge of `main`: `commit`, a merge
     /// commit of the head before and `main` with no marker left in `files`,
-    /// is the new head. The reviews before it no longer count.
+    /// is the new head. The reviews before it still count: the review of
+    /// the resolution `merge.resolved` asks for reads what the job wrote.
     #[serde(rename = "merge.repaired")]
     MergeRepaired {
         job: JobId,
         commit: CommitSha,
         main: CommitSha,
         files: Vec<String>,
+    },
+    /// `commit`, a merge of main, is not the merge git makes of its two
+    /// parents: the merge conflicted in `conflicted`, and the merge commit's
+    /// content differs from git's own merge in `differs`. One review of the
+    /// resolution runs before the merge step.
+    #[serde(rename = "merge.resolved")]
+    MergeResolved {
+        commit: CommitSha,
+        conflicted: Vec<String>,
+        differs: Vec<String>,
     },
     /// CI failed on the pushed head and main had commits the branch lacked,
     /// so main was merged before any rerun was asked: `commit` is the new
@@ -142,6 +153,10 @@ pub enum Event {
         /// Absent in records from before the behaviour review: `code`.
         #[serde(default)]
         kind: ReviewKind,
+        /// One cause per entry of `findings`, in the same order. Absent in
+        /// records from before finding causes.
+        #[serde(default)]
+        causes: Vec<Cause>,
     },
     /// A fix job ended. `commit` is the new head, or the head before when
     /// the fix changed no file (it refuted every finding). `report` is where

@@ -16,10 +16,10 @@ use crate::config::{Config, ConfigError};
 use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
-use crate::ports::github::live::{self as live_github, AppConfig, LiveGitHub};
+use crate::ports::github::live::{self as live_github, AppConfig, LiveGitHub, TokenCache};
 use crate::ports::github::{GitHub, PrWait};
 use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
-use crate::ports::job_runner::{JobKind, JobRunner};
+use crate::ports::job_runner::{JobKind, JobRunner, JobState};
 use crate::service::server::{self, Request};
 use crate::store::{
     Commitment, CommitmentState, EventRow, NewPost, NewTicket, Post, PostFilter, PostKind,
@@ -119,6 +119,11 @@ pub enum Command {
         /// A file holding the note, or `-` for stdin.
         #[arg(long)]
         note_file: Option<PathBuf>,
+    },
+    /// Hand a parked ticket to another taker.
+    Park {
+        #[command(subcommand)]
+        command: ParkCommand,
     },
     /// Adopt a head pushed by hand to a ticket parked `head_moved`: the
     /// worktree must be clean and its head the PR's head on GitHub,
@@ -520,6 +525,31 @@ pub struct NewArgs {
     /// A ticket that must close first. Repeat for several.
     #[arg(long = "blocked-by", value_parser = parse_ticket)]
     pub blocked_by: Vec<TicketId>,
+    /// Who files it, recorded as the ticket's filer. Checked against the
+    /// caller's token: it must be the caller's own name. Default: the caller.
+    #[arg(long)]
+    pub by: Option<String>,
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParkCommand {
+    /// Hand a parked ticket to another role: appends `park.moved`, closes
+    /// the park's topic and opens one to the new taker.
+    Move {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The new taker: a role, or `owner`.
+        #[arg(long)]
+        to: String,
+        /// Why it moves.
+        #[arg(long)]
+        why: String,
+        /// The role moving it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
 }
 
 /// A resolution note: refused when blank.
@@ -718,7 +748,7 @@ fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
         }
         _ => None,
     };
-    let live = live_ports(&config, yard, repo.as_deref())?;
+    let live = live_ports(&config, yard, repo.as_deref(), &TokenCache::default())?;
     let env = Env {
         store: &store,
         config: &config,
@@ -747,11 +777,13 @@ pub struct LivePorts {
 
 /// Wire the live adapters from the config for a ticket in `repo`, with
 /// `yard` as the binary the job runner starts supervisors with. GitHub calls
-/// are logged through a connection of their own.
+/// are logged through a connection of their own, and use the tokens in
+/// `tokens`, which a long-lived caller passes on every call.
 pub fn live_ports(
     config: &Config,
     yard: &Path,
     repo: Option<&str>,
+    tokens: &TokenCache,
 ) -> Result<LivePorts, StoreError> {
     // The base branch and check are the ticket's repo's; with no ticket, or
     // one in a repo the config does not name, nothing runs that reads them.
@@ -781,7 +813,8 @@ pub fn live_ports(
         },
         Arc::new(SystemClock),
         Box::new(move |call| log.record_github_call(call)),
-    );
+    )
+    .with_cache(tokens.clone());
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
         yard: yard.to_path_buf(),
         delegate: config.jobs.delegate.clone(),
@@ -1025,6 +1058,19 @@ pub fn execute_store_guarded(
             *timeout,
             &mut || false,
         ),
+        Command::Park {
+            command:
+                ParkCommand::Move {
+                    ticket,
+                    to,
+                    why,
+                    by,
+                },
+        } => {
+            let row = store.move_park(*ticket, to, named(by)?, why, guard)?;
+            let text = event_line(&row);
+            Output::new(row, text)
+        }
         Command::Unpark {
             ticket,
             by,
@@ -1089,7 +1135,9 @@ pub fn execute_store_guarded(
             // Only a ticket whose last record is the question pass's park
             // takes an answer: the park and `questions.done` go in together,
             // so an answer cannot land between them and be parked over.
-            let parked_on_questions = |rows: &[EventRow]| match rows.last().map(Event::from_row) {
+            let parked_on_questions = |rows: &[EventRow]| match crate::store::last_record(rows)
+                .map(Event::from_row)
+            {
                 Some(Ok(Event::Parked(report))) if report.reason == ParkReason::Questions => Ok(()),
                 _ => Err(format!(
                     "{ticket} has no unanswered questions: its last record is not the questions park"
@@ -1127,8 +1175,7 @@ pub fn execute_store_guarded(
             // `surveyor` or `finding_stuck` park: the ticket goes on from where its events put
             // it. Any other stop stays the last record.
             let stop = |rows: &[EventRow], left: bool| {
-                let Some(last) = rows
-                    .last()
+                let Some(last) = crate::store::last_record(rows)
                     .filter(|last| crate::dispatcher::STOPS.contains(&last.name.as_str()))
                 else {
                     return Ok(None);
@@ -1194,14 +1241,26 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         }
         | Command::Ticket {
             command: TicketCommand::Close { by, .. } | TicketCommand::Tier { by, .. },
+        }
+        | Command::Park {
+            command: ParkCommand::Move { by, .. },
         } => Some(by),
+        Command::Ticket {
+            command: TicketCommand::New(new),
+        } => Some(&mut new.by),
         _ => None,
     }
 }
 
-/// `yard job stop`: for each job of `ticket` that has not ended, append
-/// `job.stopped`, then `stop` it by key. The event goes first, so the pass
-/// that sees the job end failed always finds it and parks.
+/// `yard job stop`: for each job of `ticket` that has not ended, `stop` it
+/// by key and, once that succeeds, append `job.stopped`. The check that the
+/// job has not ended and the append are one transaction. A job whose stop
+/// fails records nothing, and the loop goes on to the next; the first
+/// failure is returned once all were tried. Each event is written when the
+/// loop reaches its job, so a process that dies mid-loop leaves the later
+/// jobs unfinished in the record. A job that ended before its stop began
+/// gets no event: the output names it and the command fails. One that ended
+/// after the stop began is taken as ended by it, and is recorded.
 pub fn stop_jobs(
     store: &Store,
     ticket: TicketId,
@@ -1214,20 +1273,57 @@ pub fn stop_jobs(
         return Err(CliError::Service(format!("{ticket} has no job running")));
     }
     let mut lines = Vec::new();
+    let mut stopped = Vec::new();
+    let mut failed = None;
+    let mut ended = false;
     for job in &jobs {
-        let event = Event::JobStopped {
-            job: job.id,
-            by: by.to_string(),
-        };
-        let (name, payload) = event.to_row()?;
-        store.append_event(ticket, &name, &payload)?;
-        stop(&job.key)?;
-        lines.push(format!(
-            "stopped {} job {} of {ticket}; its pass parks it",
-            job.kind, job.id
-        ));
+        let began = store.now();
+        if let Err(error) = stop(&job.key) {
+            failed.get_or_insert(error);
+            continue;
+        }
+        let recorded = store.append_unless_ended_before(ticket, job.id, began, || {
+            let event = Event::JobStopped {
+                job: job.id,
+                by: by.to_string(),
+            };
+            Ok(event.to_row()?)
+        })?;
+        if recorded {
+            lines.push(format!(
+                "stopped {} job {} of {ticket}; its pass parks it",
+                job.kind, job.id
+            ));
+            stopped.push(job);
+        } else {
+            let result = match store
+                .jobs(ticket)?
+                .iter()
+                .find(|row| row.id == job.id)
+                .and_then(|row| row.state)
+            {
+                Some(JobState::Succeeded) => "succeeded",
+                Some(JobState::Failed) => "failed",
+                None => "unknown",
+            };
+            lines.push(format!(
+                "job {} had already ended ({result}); not stopped",
+                job.id
+            ));
+            ended = true;
+        }
     }
-    Output::new(jobs, lines.join("\n"))
+    if let Some(error) = failed {
+        if lines.is_empty() {
+            return Err(error.into());
+        }
+        lines.push(error.to_string());
+        return Err(CliError::Service(lines.join("\n")));
+    }
+    if ended {
+        return Err(CliError::Service(lines.join("\n")));
+    }
+    Output::new(stopped, lines.join("\n"))
 }
 
 /// Set the `by` a command's record carries to `name`: where the caller gave
@@ -1485,16 +1581,19 @@ fn ticket_command(
                 }
                 Some(path) => std::fs::read_to_string(path).map_err(CliError::Body)?,
             };
-            let ticket = store.new_ticket(&NewTicket {
-                github_issue: new.github_issue.map(IssueNumber),
-                repo: new.repo.clone(),
-                title: new.title.clone(),
-                body,
-                kind: new.kind,
-                internal: new.internal,
-                blocked_by: new.blocked_by.clone(),
-                tier: new.tier.unwrap_or_default(),
-            })?;
+            let ticket = store.new_ticket_by(
+                new.by.as_deref(),
+                &NewTicket {
+                    github_issue: new.github_issue.map(IssueNumber),
+                    repo: new.repo.clone(),
+                    title: new.title.clone(),
+                    body,
+                    kind: new.kind,
+                    internal: new.internal,
+                    blocked_by: new.blocked_by.clone(),
+                    tier: new.tier.unwrap_or_default(),
+                },
+            )?;
             let text = ticket_line(&ticket);
             Output::new(ticket, text)
         }
@@ -1714,6 +1813,7 @@ mod tests {
     use crate::ports::github::live::tests::key_file;
     use crate::ports::job_runner::fake::FakeJobRunner;
     use crate::ports::job_runner::{JobHandle, JobOutput, JobResult, JobSpec, JobState, Pick};
+    use crate::store::Cause;
     use crate::types::Timestamp;
 
     /// A temp directory with a config file and its database, the fakes, and
@@ -1807,13 +1907,17 @@ mod tests {
         let run = store.start_run(ticket, "lane-host").unwrap();
         let job = store.new_job(run, ticket, JobKind::Review).unwrap().id;
         let commit = CommitSha("c1".to_string());
+        let bodies: Vec<(String, Cause)> = bodies
+            .iter()
+            .map(|body| (body.clone(), Cause::Implementation))
+            .collect();
         let (_, findings) = store
             .record_review(
                 held,
                 ReviewKind::Code,
                 &commit,
                 job,
-                bodies,
+                &bodies,
                 |review, ids| {
                     Event::Reviewed {
                         job,
@@ -1821,6 +1925,7 @@ mod tests {
                         commit: commit.clone(),
                         findings: ids.to_vec(),
                         kind: ReviewKind::Code,
+                        causes: vec![Cause::Implementation; ids.len()],
                     }
                     .to_row()
                 },
@@ -1895,7 +2000,10 @@ mod tests {
         world.new_ticket("Work", &[]);
         let findings: Vec<String> = bodies.iter().map(|body| body.to_string()).collect();
         let review = JobOutput::Review {
-            findings: findings.clone(),
+            findings: findings
+                .iter()
+                .map(|body| (body.clone(), Cause::Implementation))
+                .collect(),
         };
         world
             .jobs
@@ -1926,7 +2034,7 @@ mod tests {
         let world = World::new("finding-stuck");
         world.new_ticket("Work", &[]);
         let review = JobOutput::Review {
-            findings: vec!["off by one\nin the loop".to_string()],
+            findings: vec![("off by one\nin the loop".to_string(), Cause::Implementation)],
         };
         world
             .jobs
@@ -2047,6 +2155,35 @@ mod tests {
         assert_eq!(world.value(&["events", "t-1"])[3]["name"], "unparked");
     }
 
+    /// A park moved to another taker is still the ticket's last park: the
+    /// new taker answers its questions.
+    #[test]
+    fn answer_works_after_the_park_moved() {
+        use crate::conductor::{ParkReport, Step};
+
+        let world = World::new("answer-moved");
+        world.new_ticket("a", &[]);
+        let (store, id) = (&world.store, TicketId(1));
+        let park = Event::Parked(ParkReport {
+            step: Step::Questions,
+            reason: ParkReason::Questions,
+            seen: "questions no doc answers".to_string(),
+            logs: Vec::new(),
+        });
+        let (name, payload) = park.to_row().unwrap();
+        store.append_event(id, &name, &payload).unwrap();
+        world
+            .yard(&[
+                "park", "move", "t-1", "--to", "flywheel", "--why", "yours", "--by", "surveyor",
+            ])
+            .unwrap();
+        assert_eq!(store.events(id).unwrap().last().unwrap().name, "park.moved");
+        world
+            .yard(&["answer", "t-1", "--by", "flywheel", "--text", "A fade."])
+            .unwrap();
+        assert_eq!(store.events(id).unwrap().last().unwrap().name, "unparked");
+    }
+
     /// A ticket whose `kind` job failed, parked `job_failed`.
     fn parked_on_failed(name: &str, kind: JobKind) -> World {
         let world = World::new(name);
@@ -2117,7 +2254,7 @@ mod tests {
 
         // The review finds one thing; its fix is pushed.
         let review = JobOutput::Review {
-            findings: vec!["off by one".to_string()],
+            findings: vec![("off by one".to_string(), Cause::Implementation)],
         };
         world
             .jobs
@@ -2144,7 +2281,7 @@ mod tests {
         let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
         world.yard(&unpark).unwrap();
         let review = JobOutput::Review {
-            findings: vec!["off by one".to_string()],
+            findings: vec![("off by one".to_string(), Cause::Implementation)],
         };
         world
             .jobs
@@ -2824,7 +2961,10 @@ mod tests {
         let world = World::new("run-wait");
         world.new_ticket("Work", &[]);
         let review = JobOutput::Review {
-            findings: vec!["The widget drops its fourth item.".to_string()],
+            findings: vec![(
+                "The widget drops its fourth item.".to_string(),
+                Cause::Implementation,
+            )],
         };
         world
             .jobs
@@ -2937,6 +3077,46 @@ esac
             "POST /repos/example/widgets/pulls" => reply("", 201, pull),
             other => reply("", 404, &format!("unexpected `{other}`")),
         }
+    }
+
+    /// Adapters wired twice from one cache make one token between them.
+    #[test]
+    fn live_ports_built_twice_share_one_token() {
+        let dir = temp_dir("shared-token");
+        let stub =
+            Stub::serve(
+                |line| match line.starts_with("GET /repos/example/widgets/pulls?") {
+                    true => reply("", 200, "[]"),
+                    false => open_pr_router(line),
+                },
+            );
+        let key = key_file("cli-shared-token");
+        let text = testing::text("yard.db")
+            .replacen(
+                "api = \"https://api.github.com\"",
+                &format!("api = {:?}", stub.url),
+                1,
+            )
+            .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1)
+            .replacen("\"keys/reviewer.pem\"", &format!("{key:?}"), 1);
+        let path = dir.join("yard.toml");
+        std::fs::write(&path, text).unwrap();
+        let config = Config::load(&path).unwrap();
+        let tokens = TokenCache::default();
+        for _ in 0..2 {
+            let live =
+                live_ports(&config, &yard_binary(), Some("example/widgets"), &tokens).unwrap();
+            live.github.find_pr("example/widgets", "yard/t-1").unwrap();
+        }
+        let posts = |prefix: &str| {
+            stub.lines()
+                .iter()
+                .filter(|line| line.starts_with(prefix))
+                .count()
+        };
+        assert_eq!(posts("POST /app/installations/42/access_tokens"), 1);
+        assert_eq!(posts("GET /repos/example/widgets/installation"), 1);
+        let _ = std::fs::remove_file(&key);
     }
 
     #[test]

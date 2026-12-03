@@ -17,7 +17,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
 use super::live::{LiveJobRunner, check_key};
-use super::{JobHandle, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick};
+use super::{JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick};
 use crate::ports::PortError;
 use crate::worker::key_kind;
 use crate::worker::protocol::{Ended, FILES, Fetched, JobFile, Message};
@@ -274,6 +274,34 @@ impl JobRunner for RemoteJobRunner {
             return Ok(handle);
         }
         let order = self.policy.prepare(spec)?;
+        let key = key.to_string();
+        match connection.call(|id| Message::Launch { id, key, order })? {
+            Message::Started { handle, .. } => Ok(JobHandle(handle)),
+            other => Err(failed(format!("unexpected reply to launch: {other:?}"))),
+        }
+    }
+
+    /// A model job's session lives on its worker, which says at launch
+    /// whether it can be resumed: a resume it cannot start is an error, and
+    /// the caller starts the job fresh.
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        key_kind(&job.0).is_some_and(|kind| kind != JobKind::Check)
+    }
+
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        let connection = self.connection()?;
+        if let Some(handle) = self.find(key)? {
+            return Ok(handle);
+        }
+        let mut order = self.policy.prepare(spec)?;
+        order.prompt = Some(prompt.to_string());
+        order.resume = Some(from.0.clone());
         let key = key.to_string();
         match connection.call(|id| Message::Launch { id, key, order })? {
             Message::Started { handle, .. } => Ok(JobHandle(handle)),

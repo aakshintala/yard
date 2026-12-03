@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use super::{Git, MergeMain, Worktree};
+use super::{Git, MergeMain, MergeTree, Resolution, Worktree};
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
 
@@ -38,6 +38,9 @@ pub struct FakeGit {
     /// Merges of main whose tree a role changed by hand: git's own merge of
     /// the parents gives another tree.
     by_hand: RefCell<Vec<CommitSha>>,
+    /// Each merge a job finished from a conflict, with the files that
+    /// conflicted.
+    conflicted: RefCell<HashMap<CommitSha, Vec<String>>>,
 }
 
 /// What the job sent a conflicted merge leaves in the worktree, seen at the
@@ -74,6 +77,7 @@ impl FakeGit {
             merges: RefCell::new(HashMap::new()),
             markers: RefCell::new(Vec::new()),
             by_hand: RefCell::new(Vec::new()),
+            conflicted: RefCell::new(HashMap::new()),
         }
     }
 
@@ -159,6 +163,36 @@ impl FakeGit {
         self.fail_remove.set(true);
     }
 
+    /// Whether the worktree has anything to commit, as `changed` says it.
+    fn changed_now(&self) -> bool {
+        let merging = self.merging.borrow().clone();
+        if let Some((head, main, paths)) = merging {
+            let repair = self.repair.get();
+            if repair == FakeRepair::NoCommit {
+                return true;
+            }
+            let merge = self.new_commit();
+            self.parents
+                .borrow_mut()
+                .insert(merge.clone(), head.clone());
+            self.merges
+                .borrow_mut()
+                .insert(merge.clone(), vec![head, main]);
+            self.conflicted
+                .borrow_mut()
+                .insert(merge.clone(), paths.clone());
+            *self.head.borrow_mut() = Some(merge);
+            *self.merging.borrow_mut() = None;
+            if repair == FakeRepair::Markers {
+                *self.markers.borrow_mut() = paths;
+            }
+            return false;
+        }
+        let left = self.unchanged.get();
+        self.unchanged.set(left.saturating_sub(1));
+        left == 0
+    }
+
     /// Every commit pushed so far, oldest first.
     pub fn pushed(&self) -> Vec<CommitSha> {
         self.pushed.borrow().clone()
@@ -198,37 +232,64 @@ impl Git for FakeGit {
         Ok(located(ticket))
     }
 
+    /// Clean, with no tree: a fake has none.
+    fn merge_tree(
+        &self,
+        _worktree: &Worktree,
+        _ours: &CommitSha,
+        _theirs: &CommitSha,
+    ) -> Result<MergeTree, PortError> {
+        Ok(MergeTree {
+            tree: String::new(),
+            conflicted: Vec::new(),
+        })
+    }
+
+    /// A merge a job finished from a conflict names its conflicted files; a
+    /// merge resolved by hand differs in `by-hand`. Any other commit is clean.
+    fn resolution(
+        &self,
+        _worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Option<Resolution>, PortError> {
+        let conflicted = self.conflicted.borrow().get(commit).cloned();
+        let by_hand = self.by_hand.borrow().contains(commit);
+        let (conflicted, differs) = match (conflicted, by_hand) {
+            (Some(files), _) => (files.clone(), files),
+            (None, true) => (Vec::new(), vec!["by-hand".to_string()]),
+            (None, false) => return Ok(None),
+        };
+        let diff = format!("(the fake diff of {commit})");
+        let subjects = differs
+            .iter()
+            .map(|file| (file.clone(), Vec::new()))
+            .collect();
+        Ok(Some(Resolution {
+            conflicted,
+            differs,
+            diff,
+            subjects,
+        }))
+    }
+
     fn changed_paths(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {
         Ok(self.changed_paths.borrow().clone())
     }
 
     fn changed(&self, _worktree: &Worktree) -> Result<bool, PortError> {
-        let merging = self.merging.borrow().clone();
-        if let Some((head, main, paths)) = merging {
-            let repair = self.repair.get();
-            if repair == FakeRepair::NoCommit {
-                return Ok(true);
-            }
-            let merge = self.new_commit();
-            self.parents
-                .borrow_mut()
-                .insert(merge.clone(), head.clone());
-            self.merges
-                .borrow_mut()
-                .insert(merge.clone(), vec![head, main]);
-            *self.head.borrow_mut() = Some(merge);
-            *self.merging.borrow_mut() = None;
-            if repair == FakeRepair::Markers {
-                *self.markers.borrow_mut() = paths;
-            }
-            return Ok(false);
-        }
-        let left = self.unchanged.get();
-        self.unchanged.set(left.saturating_sub(1));
-        Ok(left == 0)
+        Ok(self.changed_now())
     }
 
     fn commit(&self, _worktree: &Worktree, _message: &str) -> Result<CommitSha, PortError> {
+        // Where `changed` would now say false, there is nothing to commit, as
+        // live git's `nothing to commit` says. This does not consume the
+        // count `changed` reads.
+        if self.unchanged.get() > 0 && self.merging.borrow().is_none() {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "nothing to commit, working tree clean".to_string(),
+            });
+        }
         let head = self.new_commit();
         let parent = self.branch_head();
         self.parents.borrow_mut().insert(head.clone(), parent);
@@ -391,5 +452,28 @@ fn located(ticket: TicketId) -> Worktree {
     Worktree {
         path: PathBuf::from(format!("worktrees/{ticket}")),
         branch: format!("yard/{ticket}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_commit_with_nothing_changed_fails_without_a_changed_call_first() {
+        let git = FakeGit::new();
+        let worktree = git.worktree("repo", TicketId(1)).unwrap();
+        git.leave_unchanged();
+
+        assert!(git.commit(&worktree, "nothing").is_err());
+        assert!(git.pushed().is_empty());
+        // The failed commit did not use up the setting: `changed` still
+        // says nothing changed, once.
+        assert!(!git.changed(&worktree).unwrap());
+        assert!(git.changed(&worktree).unwrap());
+        assert_eq!(
+            git.commit(&worktree, "work").unwrap(),
+            CommitSha("c1".into())
+        );
     }
 }

@@ -23,6 +23,8 @@ pub struct FakeJobRunner {
     fail_stop: std::cell::Cell<bool>,
     models: RefCell<HashMap<JobKind, JobModel>>,
     lists: RefCell<HashMap<(JobKind, Tier), Vec<live::Model>>>,
+    resumable: std::cell::Cell<bool>,
+    resumed: RefCell<Vec<(JobHandle, String)>>,
 }
 
 impl FakeJobRunner {
@@ -35,6 +37,8 @@ impl FakeJobRunner {
             fail_stop: std::cell::Cell::new(false),
             models: RefCell::new(HashMap::new()),
             lists: RefCell::new(HashMap::new()),
+            resumable: std::cell::Cell::new(false),
+            resumed: RefCell::new(Vec::new()),
         }
     }
 
@@ -93,9 +97,36 @@ impl FakeJobRunner {
         self.stopped.borrow().clone()
     }
 
+    /// Say that every ended job can be resumed from now on.
+    pub fn resumable(&self) {
+        self.resumable.set(true);
+    }
+
+    /// The job each resume went on from, and its prompt, oldest first.
+    pub fn resumed(&self) -> Vec<(JobHandle, String)> {
+        self.resumed.borrow().clone()
+    }
+
     /// Make the next `stop` fail, as a job that will not end would.
     pub fn fail_next_stop(&self) {
         self.fail_stop.set(true);
+    }
+
+    fn begin(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        self.keys.borrow_mut().push(key.to_string());
+        let (state, output, text) = self
+            .scripted
+            .borrow_mut()
+            .get_mut(&spec.kind)
+            .and_then(VecDeque::pop_front)
+            .unwrap_or_else(|| (JobState::Succeeded, default_output(spec.kind), None));
+        let log = match text {
+            Some(text) => Some(write_text(&text)?),
+            None => None,
+        };
+        let mut jobs = self.jobs.borrow_mut();
+        jobs.push((spec.clone(), (state, output, log)));
+        Ok(JobHandle(format!("job-{}", jobs.len())))
     }
 
     fn job(&self, handle: &JobHandle) -> Result<(JobState, JobOutput, Option<String>), PortError> {
@@ -162,20 +193,31 @@ impl JobRunner for FakeJobRunner {
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
-        self.keys.borrow_mut().push(key.to_string());
-        let (state, output, text) = self
-            .scripted
+        self.begin(key, spec)
+    }
+
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        self.resumable.get() && self.job(job).is_ok()
+    }
+
+    /// A resume ends as a started job does: as the kind's next scripted job.
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        if !self.can_resume(from) {
+            return Err(PortError::Failed {
+                port: "job_runner",
+                message: format!("job {} cannot be resumed", from.0),
+            });
+        }
+        self.resumed
             .borrow_mut()
-            .get_mut(&spec.kind)
-            .and_then(VecDeque::pop_front)
-            .unwrap_or_else(|| (JobState::Succeeded, default_output(spec.kind), None));
-        let log = match text {
-            Some(text) => Some(write_text(&text)?),
-            None => None,
-        };
-        let mut jobs = self.jobs.borrow_mut();
-        jobs.push((spec.clone(), (state, output, log)));
-        Ok(JobHandle(format!("job-{}", jobs.len())))
+            .push((from.clone(), prompt.to_string()));
+        self.begin(key, spec)
     }
 
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
