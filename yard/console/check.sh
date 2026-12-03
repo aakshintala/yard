@@ -39,7 +39,7 @@ def check_all(root, doc):
             continue
         paths, types = [], {}
         for cell, typ in re.findall(r"^\| (`[^|]+`) \| ([^|]*) \|", sec, flags=re.M):
-            for p in re.findall(r"[a-z_\[\].]+", cell.replace("`", "")):
+            for p in re.findall(r"[a-z0-9_\[\].]+", cell.replace("`", "")):
                 paths.append(p)
                 types[p] = typ
         files = sorted(glob.glob(os.path.join(root, m.group(1))))
@@ -180,6 +180,9 @@ def selftest(root, doc):
         ("non-nullable object null", "system.json", lambda d: d.update(launching=None), "launching"),
         ("non-nullable leaf null", "needs-you.json", lambda d: d["topics"][0].update(title=None), "title"),
         ("home dir without slash", "topics/1.json", lambda d: d["question"]["context"].append("/Users/alice"), "home directory"),
+        ("lessons[].scope missing", "roles/flywheel.json", lambda d: d["lessons"][0].pop("scope"), "lessons[].scope"),
+        ("commitments[].id null", "roles/flywheel.json", lambda d: d["commitments"][0].update(id=None), "commitments[].id"),
+        ("lessons_changed_7d missing", "roles/flywheel.json", lambda d: d.pop("lessons_changed_7d"), "lessons_changed_7d"),
         ("home dir /home/bob", "topics/1.json", lambda d: d["question"]["context"].append("see /home/bob"), "home directory"),
     ]
     for label, fix, mutate, want in cases:

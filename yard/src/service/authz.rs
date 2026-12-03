@@ -2,7 +2,7 @@
 //! `docs/design/identities.md`, as one function.
 
 use super::actor::Actor;
-use crate::cli::{Command, CommitmentCommand, TicketCommand, TokenCommand};
+use crate::cli::{Command, CommitmentCommand, LessonCommand, TicketCommand, TokenCommand};
 use crate::conductor::{Event, ParkReason};
 use crate::store::{Store, StoreError};
 use crate::types::TicketId;
@@ -203,10 +203,34 @@ pub fn authorize(actor: &Actor, command: &Command, facts: &dyn Facts) -> Result<
             _ if role => Ok(()),
             _ => refuse("add, finish or drop a commitment"),
         },
+        // Not in the table either (`docs/design/roles.md`, sections 2c, 9
+        // and 6): lessons as commitments; a miss is marked by the owner,
+        // admin or a role; a session's usage is recorded by admin.
+        Command::Lesson { command } => match (command, who) {
+            (LessonCommand::List { .. }, _) | (_, Admin) => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("add, rescope or retire a lesson"),
+        },
+        Command::Miss { .. } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("mark a miss"),
+        },
+        Command::Session { .. } => match who {
+            Admin => Ok(()),
+            _ => refuse("record a session's usage: only admin does"),
+        },
         Command::Token { command } => match (command, who) {
             // Rotate acts on the token the request carries, whoever holds it.
             (TokenCommand::Rotate, _) | (_, Admin) => Ok(()),
             _ => Err(Refusal("only admin manages tokens".to_string())),
+        },
+        // Enrolling and revoking the owner's passkeys (section 4).
+        Command::Owner { .. } => match who {
+            Admin => Ok(()),
+            _ => Err(Refusal(
+                "only admin manages the owner's passkeys".to_string(),
+            )),
         },
     }
 }
@@ -223,7 +247,7 @@ pub fn claim_holder(actor: &Actor) -> Option<String> {
 /// Whether the design added `command`: its row holds under every `enforce`
 /// value. Every other command had a `warn` period.
 pub fn always_applied(command: &Command) -> bool {
-    matches!(command, Command::Token { .. })
+    matches!(command, Command::Token { .. } | Command::Owner { .. })
 }
 
 #[cfg(test)]
@@ -403,6 +427,67 @@ mod tests {
         );
         row(&["token", "list"], &facts, "-y-------");
         row(&["token", "revoke", "--all"], &facts, "-y-------");
+    }
+
+    #[test]
+    fn lessons_misses_and_session_days_by_their_rows() {
+        let facts = holding();
+        //                                              oasfslwru
+        row(&["lesson", "list"], &facts, "yyyyyyyy-");
+        row(
+            &[
+                "lesson",
+                "add",
+                "--role",
+                "flywheel",
+                "--kind",
+                "fact",
+                "--scope",
+                "always",
+                "--evidence",
+                "P-1",
+                "--text",
+                "x",
+            ],
+            &facts,
+            "-yyyy----",
+        );
+        row(
+            &["lesson", "retire", "L-1", "--why", "x"],
+            &facts,
+            "-yyyy----",
+        );
+        row(
+            &[
+                "miss", "P-1", "--kind", "context", "--why", "x", "--by", "owner",
+            ],
+            &facts,
+            "yyyyy----",
+        );
+        row(
+            &[
+                "session",
+                "record",
+                "--role",
+                "coordinator",
+                "--day",
+                "2026-12-01",
+                "--in",
+                "1",
+                "--cache-read",
+                "1",
+                "--cache-write",
+                "1",
+                "--out",
+                "1",
+                "--wall-ms",
+                "1",
+                "--turns",
+                "1",
+            ],
+            &facts,
+            "-y-------",
+        );
     }
 
     #[test]
