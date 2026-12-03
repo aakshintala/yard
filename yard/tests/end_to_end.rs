@@ -185,6 +185,35 @@ fn done() -> Report {
 }
 
 #[test]
+fn a_pass_on_another_host_than_the_one_a_ticket_is_placed_on_touches_no_disk() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    // An earlier pass, on another host, died before `claim.done`.
+    let payload = serde_json::json!({"host": "other-host"});
+    world
+        .store
+        .append_event(ticket, "placed", &payload)
+        .unwrap();
+
+    let error = world.conductor("lane-a").run(ticket).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("placed on other-host, not test-host"),
+        "{error}"
+    );
+    let names: Vec<String> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .map(|event| event.name)
+        .collect();
+    assert_eq!(names, ["placed"]);
+    assert_eq!(world.git.worktree_calls(), 0);
+}
+
+#[test]
 fn a_ticket_runs_from_claim_to_after_merge_with_each_step_in_the_record_once() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);

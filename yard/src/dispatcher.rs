@@ -237,10 +237,14 @@ impl Dispatcher {
                 continue;
             }
             let is_ready = ready.iter().any(|ready| ready.id == id);
-            if host.is_none() && is_ready && pinned(&self.store.events(id)?, &self.config).is_none()
-            {
+            if host.is_none() && is_ready {
+                // A ready ticket that is already placed runs where it is
+                // placed; one no connected host lists is unplaced all the
+                // same.
+                let pinned = pinned(&self.store.events(id)?, &self.config).is_some();
                 match place_ready(&self.store, &self.config, &self.shared, &ticket.repo)? {
-                    Ok(chosen) => host = Some(chosen),
+                    Ok(chosen) if !pinned => host = Some(chosen),
+                    Ok(_) => {}
                     Err(why) => {
                         unplaced.insert(id, (ticket.repo.clone(), why));
                         continue;
@@ -547,12 +551,16 @@ pub fn admit(
             if !config.hosts.contains_key(&host) {
                 return Ok(Err(format!("host {host} is not in [hosts]")));
             }
-            if connected(config, shared, &host) && !serves(config, shared, &host, &ticket.repo) {
-                return Ok(Err(format!("{host} does not list {}", ticket.repo)));
-            }
             host
         }
     };
+    // A host that was asked for, pinned or not, must list the repo.
+    if (asked.is_some() || pinned(&events, config).is_none())
+        && connected(config, shared, &host)
+        && !serves(config, shared, &host, &ticket.repo)
+    {
+        return Ok(Err(format!("{host} does not list {}", ticket.repo)));
+    }
     if let Some(refused) = refused(&shared.lock(), config, shared, Some(&host), id) {
         return Ok(Err(refused));
     }

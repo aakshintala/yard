@@ -1517,8 +1517,11 @@ fn capacity_follows_registered_and_a_reread_sends_the_new_ceiling() {
     let (_, addr) = listen(&dir, shared.clone());
     let mut config = worker_config(&dir, &addr, RIGHT);
     config.lanes = Some(1);
-    fs::create_dir_all(config.clones.join("example/widgets")).unwrap();
-    fs::create_dir_all(config.clones.join("example/gadgets")).unwrap();
+    fs::create_dir_all(config.clones.join("example/widgets/.git")).unwrap();
+    fs::create_dir_all(config.clones.join("example/gadgets/.git")).unwrap();
+    // An empty dir and a non-git dir are not clones, so not served.
+    fs::create_dir_all(config.clones.join("example/empty")).unwrap();
+    fs::create_dir_all(config.clones.join("example/leftover/src")).unwrap();
     // The file a `SIGHUP` rereads: the same config with another ceiling.
     let file = dir.join("worker.toml");
     let text = |lanes: u32| {
@@ -1553,6 +1556,59 @@ fn capacity_follows_registered_and_a_reread_sends_the_new_ceiling() {
         RELOAD.store(true, Ordering::SeqCst);
         capacity().is_some_and(|c| c.lanes == Some(3))
     });
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_sighup_while_disconnected_is_applied_before_the_next_connection_sends_capacity() {
+    let dir = temp_dir("hup-offline");
+    let mut config = worker_config(&dir, "unused", RIGHT);
+    config.lanes = Some(1);
+    let file = dir.join("worker.toml");
+    fs::write(
+        &file,
+        format!(
+            "yardd = \"unused\"\nhost = \"lane-host\"\ntoken_file = {:?}\nyard = {:?}\n\
+             delegate = {:?}\nstate = {:?}\ncheck_tmp = {:?}\nclones = {:?}\n\
+             worktrees = {:?}\nlanes = 3\nbuilds = 0\n",
+            config.token_file,
+            config.yard,
+            config.delegate,
+            config.state,
+            config.check_tmp,
+            config.clones,
+            config.worktrees,
+        ),
+    )
+    .unwrap();
+    // The flag is the process's: another test's worker may take it first, so
+    // a fresh worker and listener try again until one keeps it.
+    let first_sent = (0..20).find_map(|attempt| {
+        let shared = Arc::new(Shared::new(1));
+        let (_, addr) = listen(&dir, shared.clone());
+        let mut config = config.clone();
+        config.yardd = addr;
+        let mut worker = Worker::new(config).unwrap();
+        worker.path = Some(file.clone());
+        RELOAD.store(true, Ordering::SeqCst);
+        let worker = Arc::new(worker);
+        let serving = worker.clone();
+        std::thread::spawn(move || serving.connect_once());
+        wait_until("the capacity", || {
+            shared
+                .workers
+                .get("lane-host")
+                .is_some_and(|c| c.capacity().is_some())
+        });
+        let sent = shared.workers.get("lane-host")?.capacity()?;
+        if sent.lanes == Some(3) {
+            // yardd applies the lowered builds ceiling to its slots at once,
+            // not at the next tick.
+            wait_until("the slot cap", || shared.slots("lane-host").cap() == 0);
+        }
+        (sent.lanes == Some(3) || attempt == 19).then_some(sent.lanes)
+    });
+    assert_eq!(first_sent, Some(Some(3)));
     let _ = fs::remove_dir_all(&dir);
 }
 

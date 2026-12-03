@@ -184,7 +184,13 @@ extern "C" fn on_hup(_: libc::c_int) {
     RELOAD.store(true, Ordering::SeqCst);
 }
 
-/// The `owner/name` of each clone under `clones`: each `<owner>/<name>` dir.
+/// Whether `path` is a git clone: a work tree with a `.git`, or a bare repo.
+fn is_clone(path: &Path) -> bool {
+    path.join(".git").exists() || (path.join("HEAD").is_file() && path.join("objects").is_dir())
+}
+
+/// The `owner/name` of each clone under `clones`: each `<owner>/<name>` dir
+/// that is a git clone.
 pub fn repos(clones: &Path) -> Vec<String> {
     let dirs = |path: &Path| -> Vec<(String, PathBuf)> {
         let Ok(entries) = fs::read_dir(path) else {
@@ -201,6 +207,7 @@ pub fn repos(clones: &Path) -> Vec<String> {
         .flat_map(|(owner, path)| {
             dirs(&path)
                 .into_iter()
+                .filter(|(_, clone)| is_clone(clone))
                 .map(move |(name, _)| format!("{owner}/{name}"))
         })
         .collect();
@@ -300,6 +307,11 @@ impl Worker {
         }
         *self.lock_writer() = Some((number, writer.try_clone().map_err(protocol)?));
         self.live.store(number, Ordering::SeqCst);
+        // A `SIGHUP` while no connection was live is still owed its reread:
+        // the first `capacity` of this connection must carry the new ceiling.
+        if RELOAD.swap(false, Ordering::SeqCst) {
+            self.reload();
+        }
         self.send_capacity();
         self.heartbeats(number);
         self.reloads(number);

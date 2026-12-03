@@ -3395,6 +3395,45 @@ fn a_repo_no_host_serves_launches_nowhere_and_shows_as_unplaced() {
 }
 
 #[test]
+fn a_ticket_pinned_to_a_host_that_no_longer_lists_its_repo_is_refused_and_unplaced() {
+    let mut world = two_hosts("pinned-unserved", |text| {
+        text.replacen(
+            "builds = 1\n",
+            "builds = 1\nworker_token = \"keys/lane.token\"\n",
+            1,
+        )
+    });
+    // Neither worker lists the repo now; b was placed on far-host earlier.
+    let _far = fake_worker(&world.shared, "far-host", &["example/other"]);
+    let _lane = fake_worker(&world.shared, "lane-host", &["example/other"]);
+    let b = world.ticket("b", TicketKind::Task);
+    let payload = json!({"host": "far-host"});
+    world.store.append_event(b, "placed", &payload).unwrap();
+
+    assert_eq!(world.tick(), []);
+    let status = world.ask(&["status"]);
+    let why = "no connected host lists example/widgets";
+    assert_eq!(
+        status.value["unplaced"],
+        json!([{"ticket": "t-1", "repo": "example/widgets", "why": why}])
+    );
+    let request = Request {
+        command: Cli::try_parse_from(["yard", "--config", "c", "run", "t-1", "--host", "far-host"])
+            .unwrap()
+            .command,
+        stdin: String::new(),
+        token: None,
+    };
+    let Response::Error(refused) = world.server().answer(&request) else {
+        panic!("a run on a pinned host without the repo started");
+    };
+    assert!(
+        refused.contains("far-host does not list example/widgets"),
+        "{refused}"
+    );
+}
+
+#[test]
 fn a_pass_that_dies_after_its_worktree_runs_again_on_that_host_and_reuses_it() {
     let mut world = two_hosts("dies", |text| {
         text.replacen("lanes = 1\n", "lanes = 2\n", 1)
@@ -3427,6 +3466,8 @@ fn a_pass_that_dies_after_its_worktree_runs_again_on_that_host_and_reuses_it() {
     assert_eq!(names, ["placed"]);
     assert_eq!(placed_on(&world, b).as_deref(), Some("far-host"));
     assert_eq!(world.lanes.git.lock().unwrap().worktree_calls(), 2);
+    // Made once: a's and b's, none made again by the second pass.
+    assert_eq!(world.lanes.git.lock().unwrap().worktrees_made(), 2);
 
     // a is done with lane-host's lane; b's claim lapses. b runs again on
     // far-host though lane-host now has the lane free.
@@ -3452,6 +3493,11 @@ fn a_pass_that_dies_after_its_worktree_runs_again_on_that_host_and_reuses_it() {
     let worktree = &claimed.payload["worktree"]["path"];
     let first = yard::ports::git::fake::located(b);
     assert_eq!(worktree, &json!(first.path));
+    // The second pass found b's worktree: it was made once and not removed.
+    let git = world.lanes.git.lock().unwrap();
+    assert_eq!(git.worktree_calls(), 3);
+    assert_eq!(git.worktrees_made(), 2);
+    assert!(git.removed().is_empty());
 }
 
 #[test]

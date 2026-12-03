@@ -223,6 +223,8 @@ pub fn run_pass(
     let host = &host.to_string();
     let held_by = holder(host);
     let slots = shared.slots(host);
+    // The cap the host has now, not the last tick's.
+    slots.set_cap(dispatcher::caps(ports.store, config, shared, host)?.builds);
     let github = HoldMerges {
         github: ports.github,
         shared,
@@ -454,7 +456,22 @@ impl Lanes for LiveLanes {
         let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
-        crate::conductor::adopt(&store, &live.git, &live.github, ticket, by, note)
+        // The worktree is on the ticket's host: read it through that host's
+        // worker when the host has one.
+        let host = ticket_host(&store, &self.config, ticket)?;
+        let remote;
+        let git: &dyn Git = match self.config.remote(&host) {
+            true => {
+                remote = RemoteGit {
+                    workers: self.workers.clone(),
+                    host,
+                    main: live.git.main.clone(),
+                };
+                &remote
+            }
+            false => &live.git,
+        };
+        crate::conductor::adopt(&store, git, &live.github, ticket, by, note)
     }
 
     fn stop_job(&self, ticket: TicketId, key: &str) -> Result<(), ConductorError> {

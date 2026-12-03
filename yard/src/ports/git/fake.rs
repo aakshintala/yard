@@ -27,6 +27,10 @@ pub struct FakeGit {
     fail_merge: Cell<bool>,
     /// How many times `worktree` was called.
     worktrees: Cell<u32>,
+    /// The tickets with a worktree now, and how many were made in all: a
+    /// call for a ticket in the first is found, not made.
+    existing: RefCell<Vec<TicketId>>,
+    made: Cell<u32>,
     deleted: RefCell<Vec<String>>,
     unchanged: Cell<u32>,
     changed_paths: RefCell<Vec<String>>,
@@ -75,6 +79,8 @@ impl FakeGit {
             fail_remove: Cell::new(false),
             fail_merge: Cell::new(false),
             worktrees: Cell::new(0),
+            existing: RefCell::new(Vec::new()),
+            made: Cell::new(0),
             deleted: RefCell::new(Vec::new()),
             unchanged: Cell::new(0),
             changed_paths: RefCell::new(Vec::new()),
@@ -180,6 +186,12 @@ impl FakeGit {
         self.worktrees.get()
     }
 
+    /// How many worktrees `worktree` made, as opposed to found: a ticket's
+    /// second call finds the first's unless `remove_worktree` came between.
+    pub fn worktrees_made(&self) -> u32 {
+        self.made.get()
+    }
+
     /// Whether the worktree has anything to commit, as `changed` says it.
     fn changed_now(&self) -> bool {
         let merging = self.merging.borrow().clone();
@@ -247,6 +259,11 @@ impl Default for FakeGit {
 impl Git for FakeGit {
     fn worktree(&self, _repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
         self.worktrees.set(self.worktrees.get() + 1);
+        let mut existing = self.existing.borrow_mut();
+        if !existing.contains(&ticket) {
+            existing.push(ticket);
+            self.made.set(self.made.get() + 1);
+        }
         Ok(located(ticket))
     }
 
@@ -457,6 +474,7 @@ impl Git for FakeGit {
             });
         }
         let worktree = located(ticket);
+        self.existing.borrow_mut().retain(|t| *t != ticket);
         self.removed.borrow_mut().push(worktree.clone());
         Ok(worktree)
     }

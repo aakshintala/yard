@@ -20,6 +20,7 @@ use super::lines::{Deadline, read_line_max};
 use super::{ServiceError, Shared, reserve_unfinished};
 use crate::cli::live_ports;
 use crate::config::Config;
+use crate::dispatcher;
 use crate::ports::clock::SystemClock;
 use crate::ports::github::live::TokenCache;
 use crate::ports::job_runner::remote::{Connection, RemoteJobRunner};
@@ -226,11 +227,29 @@ impl Listener {
                 Ok(Some(Message::Heartbeat { seq, .. })) => {
                     let _ = connection.send(&Message::HeartbeatAck { seq });
                 }
-                Ok(Some(message)) => connection.receive(message),
+                Ok(Some(message)) => {
+                    let capacity = matches!(message, Message::Capacity { .. });
+                    connection.receive(message);
+                    if capacity {
+                        self.apply_ceiling(&host);
+                    }
+                }
                 Ok(None) | Err(_) => break,
             }
         }
         self.shared.workers.remove(&connection);
+    }
+
+    /// Set the host's build slots to its caps now that its worker's ceiling
+    /// changed, so builds already waiting or starting before the next tick
+    /// see the new cap.
+    fn apply_ceiling(&self, host: &str) {
+        let caps = Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| dispatcher::caps(&store, &self.config, &self.shared, host));
+        match caps {
+            Ok(caps) => self.shared.slots(host).set_cap(caps.builds),
+            Err(error) => eprintln!("yardd: reading {host}'s caps: {error}"),
+        }
     }
 
     /// The host a `register` proves, or why it is refused.

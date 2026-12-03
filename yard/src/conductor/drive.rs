@@ -89,6 +89,12 @@ pub enum ConductorError {
     },
     #[error("the pass panicked: {0}")]
     Panicked(String),
+    #[error("ticket {ticket} is placed on {placed}, not {host}: a lapsed claim does not move it")]
+    PlacedElsewhere {
+        ticket: TicketId,
+        placed: String,
+        host: String,
+    },
 }
 
 impl ConductorError {
@@ -545,10 +551,21 @@ impl Conductor<'_> {
                 // disk, so a pass that dies here runs again on this host
                 // and finds the worktree it made.
                 let host = &self.config.host;
-                if placed(&self.store.events(ticket.id)?) != Some(host.as_str()) {
-                    let payload = serde_json::json!({ "host": host });
-                    self.store
-                        .append_held(self.held(ticket.id), PLACED, &payload)?;
+                let events = self.store.events(ticket.id)?;
+                match placed(&events) {
+                    Some(placed) if placed != host => {
+                        return Err(Halt::Error(ConductorError::PlacedElsewhere {
+                            ticket: ticket.id,
+                            placed: placed.to_string(),
+                            host: host.clone(),
+                        }));
+                    }
+                    Some(_) => {}
+                    None => {
+                        let payload = serde_json::json!({ "host": host });
+                        self.store
+                            .append_held(self.held(ticket.id), PLACED, &payload)?;
+                    }
                 }
                 let worktree = self.git.worktree(&ticket.repo, ticket.id)?;
                 if let MergeMain::Conflict { paths, .. } = self.git.merge_main(&worktree)? {
