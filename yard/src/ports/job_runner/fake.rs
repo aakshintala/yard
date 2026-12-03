@@ -157,6 +157,8 @@ fn default_output(kind: JobKind) -> JobOutput {
         },
         JobKind::Questions => JobOutput::Questions {
             questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
         },
         _ => JobOutput::None,
     }

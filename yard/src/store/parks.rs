@@ -38,6 +38,10 @@ pub struct ParkRouting {
     pub roles: Vec<String>,
     pub parks: BTreeMap<String, String>,
     pub workflows: Vec<String>,
+    /// The role `[tickets] unknown_filer` names: it takes the missing-part
+    /// note of a ticket whose filer is not a configured role
+    /// (`docs/design/descriptions.md`, section 3).
+    pub unknown_filer: String,
 }
 
 impl Default for ParkRouting {
@@ -47,6 +51,7 @@ impl Default for ParkRouting {
             roles: crate::config::DEFAULT_ROLES.map(String::from).to_vec(),
             parks: BTreeMap::new(),
             workflows: vec!["switchyard".to_string()],
+            unknown_filer: "surveyor".to_string(),
         }
     }
 }
@@ -567,6 +572,7 @@ mod tests {
                 .map(|(reason, role)| (reason.to_string(), role.to_string()))
                 .collect(),
             workflows: workflows.iter().map(|role| role.to_string()).collect(),
+            unknown_filer: "surveyor".to_string(),
         }
     }
 

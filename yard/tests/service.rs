@@ -645,6 +645,8 @@ fn an_answer_unparks_a_ticket_parked_on_questions() {
         let jobs = world.lanes.jobs.lock().unwrap();
         let questions = JobOutput::Questions {
             questions: vec!["Fade or cut?".to_string()],
+            description: Default::default(),
+            warning: None,
         };
         jobs.script(JobKind::Questions, JobState::Succeeded, questions);
     }

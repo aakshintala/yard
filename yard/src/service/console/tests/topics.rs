@@ -142,6 +142,8 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
         Event::QuestionsAsked {
             job: JobId(1),
             questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
         },
         Event::Built {
             job: JobId(1),

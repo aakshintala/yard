@@ -133,6 +133,13 @@ model = "model-b"
 effort = "high"
 family = "family-b"
 
+# The role sent the note about a ticket that does not say what goes wrong
+# today or what changes after it, when the ticket's filer is not a configured
+# role: `admin`, `owner`, `unknown` (filed before filers were recorded) or a
+# role since removed. Required; it must name a role.
+[tickets]
+unknown_filer = "surveyor"
+
 # yardd: the service that owns the database and runs passes.
 [service]
 # The Unix socket the CLI talks to yardd on.

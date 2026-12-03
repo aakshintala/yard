@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::step::ParkReport;
 use crate::ports::git::Worktree;
 use crate::ports::github::RunAttempt;
-use crate::ports::job_runner::JobKind;
+use crate::ports::job_runner::{Description, JobKind};
 use crate::store::{Cause, EventRow, ReviewKind};
 use crate::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, ReviewId, TicketId, Tier};
 
@@ -22,9 +22,18 @@ pub enum Event {
     Claimed { holder: String, worktree: Worktree },
     /// The question pass ran; `questions` are the ones no doc answers. Empty
     /// passes straight through; otherwise the ticket parks until
-    /// `questions.answered`.
+    /// `questions.answered`. `description` is the pass's `DESCRIPTION:`
+    /// line: a missing part sends the filer one note and parks nothing.
+    /// `warning` says why a missing or malformed line was read as `ok`.
     #[serde(rename = "questions.done")]
-    QuestionsAsked { job: JobId, questions: Vec<String> },
+    QuestionsAsked {
+        job: JobId,
+        questions: Vec<String>,
+        #[serde(default)]
+        description: Description,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
+    },
     /// Surveyor settled the question pass's questions.
     #[serde(rename = "questions.answered")]
     QuestionsAnswered { by: String },

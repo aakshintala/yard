@@ -21,9 +21,12 @@ use yard::ports::github::{
 };
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
-    JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, MergeConflict,
+    Description, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
+    MergeConflict,
 };
-use yard::store::{Cause, NewTicket, Store, StoreError, TicketKind, TicketState};
+use yard::store::{
+    Cause, NewTicket, ParkRouting, PostKind, Store, StoreError, TicketKind, TicketState,
+};
 use yard::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, TicketId, Tier, Timestamp};
 
 const REPO: &str = "example/widgets";
@@ -57,10 +60,17 @@ struct World {
 
 impl World {
     fn new() -> World {
+        World::routed(ParkRouting::default())
+    }
+
+    /// A world with `routing` as who takes parks and missing-part notes.
+    fn routed(routing: ParkRouting) -> World {
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
         World {
             passes: passes_dir("e2e"),
-            store: Store::in_memory(clock.clone()).unwrap(),
+            store: Store::in_memory(clock.clone())
+                .unwrap()
+                .with_routing(routing),
             clock,
             github: FakeGitHub::new(),
             jobs: FakeJobRunner::new(),
@@ -362,6 +372,8 @@ fn a_pr_read_with_a_stale_head_or_no_checks_is_a_wait() {
         Event::QuestionsAsked {
             job,
             questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
         },
         Event::Built {
             job,
@@ -2877,6 +2889,8 @@ fn a_failed_check_on_a_head_no_job_made_parks_with_no_repair() {
         Event::QuestionsAsked {
             job: JobId(1),
             questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
         },
         Event::Built {
             job: JobId(2),
@@ -2911,6 +2925,8 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
         Event::QuestionsAsked {
             job: JobId(1),
             questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
         },
         Event::Built {
             job: JobId(2),
@@ -2973,6 +2989,8 @@ fn failed_check_awaiting_repair(world: &World, ticket: TicketId) -> yard::types:
         Event::QuestionsAsked {
             job: JobId(1),
             questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
         },
         Event::Built {
             job: JobId(2),
@@ -3069,6 +3087,8 @@ fn a_question_pass_with_questions_parks_and_the_answers_reach_the_build() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     let questions = JobOutput::Questions {
         questions: vec!["Does the widget refuse a fifth item or drop it?".to_string()],
+        description: Default::default(),
+        warning: None,
     };
     world
         .jobs
@@ -4519,6 +4539,8 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
         Event::QuestionsAsked {
             job: JobId(1),
             questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
         },
         Event::Built {
             job: JobId(2),
@@ -4586,6 +4608,8 @@ fn the_push_loop_from_the_incident_parks_and_after_an_unpark_reaches_the_ci_wait
         Event::QuestionsAsked {
             job: JobId(1),
             questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
         },
         Event::Built {
             job: JobId(2),
@@ -5059,6 +5083,8 @@ fn a_build_job_that_ended_with_no_done_event_is_taken_and_not_run_again() {
         Event::QuestionsAsked {
             job: JobId(1),
             questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
         },
     ] {
         append(&world, ticket, &event);
@@ -5876,4 +5902,253 @@ fn a_no_block_retry_is_counted_apart_from_a_refusal() {
         .map(|retry| retry["rule"].clone())
         .collect();
     assert_eq!(rules, ["hub_rejected_prompt", "no_block"]);
+}
+
+/// A ticket `filed_by` filed, with `body`.
+fn filed(world: &World, filed_by: Option<&str>, body: &str) -> TicketId {
+    let new = NewTicket {
+        github_issue: None,
+        repo: REPO.to_string(),
+        title: "Add the widget".to_string(),
+        body: body.to_string(),
+        kind: TicketKind::Task,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    world.store.new_ticket_by(filed_by, &new).unwrap().id
+}
+
+/// Script the next question pass to give no questions and `description`.
+fn description_is(world: &World, description: Description, warning: Option<&str>) {
+    let output = JobOutput::Questions {
+        questions: Vec::new(),
+        description,
+        warning: warning.map(String::from),
+    };
+    world
+        .jobs
+        .script(JobKind::Questions, JobState::Succeeded, output);
+}
+
+/// Every post on `ticket`.
+fn posts_on(world: &World, ticket: TicketId) -> Vec<yard::store::Post> {
+    let posts = world.store.posts_since(Timestamp(0)).unwrap();
+    posts
+        .into_iter()
+        .filter(|post| post.ticket == Some(ticket))
+        .collect()
+}
+
+/// The default roles, with `unknown_filer` taking notes no role filed.
+fn unknown_filer_is(unknown_filer: &str) -> ParkRouting {
+    ParkRouting {
+        unknown_filer: unknown_filer.to_string(),
+        ..ParkRouting::default()
+    }
+}
+
+/// descriptions.md D1: a body that starts at `## Done when` gets its filer
+/// one note naming both parts, and the ticket builds and merges: no park,
+/// no question.
+#[test]
+fn a_body_that_starts_at_done_when_sends_its_filer_a_note_and_builds() {
+    let world = World::new();
+    let ticket = filed(
+        &world,
+        Some("flywheel"),
+        "## Done when\n\n- [ ] It holds three items.",
+    );
+    description_is(&world, Description::Both, None);
+
+    assert_eq!(world.run(ticket), done());
+
+    let kinds = world.job_kinds();
+    assert!(kinds.contains(&JobKind::Build), "{kinds:?}");
+    let posts = posts_on(&world, ticket);
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    let note = &posts[0];
+    assert_eq!(note.kind, PostKind::Note);
+    assert_eq!(
+        (note.sender.as_str(), note.addressee.as_str()),
+        ("yardd", "flywheel")
+    );
+    assert!(
+        note.body.contains(&format!("{ticket} Add the widget")),
+        "{}",
+        note.body
+    );
+    assert!(
+        note.body.contains("`## Problem` and `## After this`"),
+        "{}",
+        note.body
+    );
+    let names: Vec<String> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .map(|row| row.name)
+        .collect();
+    assert!(!names.iter().any(|name| name == "parked"), "{names:?}");
+    let asked = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "questions.done")
+        .unwrap();
+    assert_eq!(asked.payload["description"], "problem,after");
+    assert_eq!(
+        world.store.description_notes(Timestamp(0)).unwrap(),
+        [("flywheel".to_string(), 1)]
+    );
+}
+
+/// A note names only the part that is missing.
+#[test]
+fn a_note_names_only_the_missing_part() {
+    for (description, named, unnamed) in [
+        (Description::Problem, "`## Problem`", "After this"),
+        (Description::After, "`## After this`", "Problem"),
+    ] {
+        let world = World::new();
+        let ticket = filed(
+            &world,
+            Some("surveyor"),
+            "## Problem\n\nIt drops a fifth item.\n\n## Done when\n\n- [ ] Refused.",
+        );
+        description_is(&world, description, None);
+        assert_eq!(world.run(ticket), done());
+        let posts = posts_on(&world, ticket);
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert!(posts[0].body.contains(named), "{}", posts[0].body);
+        assert!(!posts[0].body.contains(unnamed), "{}", posts[0].body);
+    }
+}
+
+/// A ticket with both parts, or with their meaning under other headings,
+/// reads `ok` and gets no note.
+#[test]
+fn a_ticket_with_both_parts_or_their_meaning_elsewhere_gets_no_note() {
+    let world = World::new();
+    let both = filed(
+        &world,
+        Some("flywheel"),
+        "## Problem\n\nA fifth item is dropped.\n\n## After this\n\nIt is refused.\n\n## Done when\n\n- [ ] Refused.",
+    );
+    let elsewhere = filed(
+        &world,
+        Some("flywheel"),
+        "## What happens\n\nA fifth item is dropped.\n\n## Why\n\nAfter this it is refused.\n\n## Done when\n\n- [ ] Refused.",
+    );
+    for ticket in [both, elsewhere] {
+        description_is(&world, Description::Ok, None);
+        assert_eq!(world.run(ticket), done());
+        assert_eq!(posts_on(&world, ticket), []);
+    }
+    assert_eq!(world.store.description_notes(Timestamp(0)).unwrap(), []);
+}
+
+/// A ticket yardd filed opens with its failure: it gets no note, and none
+/// is counted.
+#[test]
+fn a_ticket_yardd_filed_gets_no_note() {
+    let world = World::new();
+    let ticket = filed(
+        &world,
+        Some("yardd"),
+        "## Done when\n\n- [ ] The test passes.",
+    );
+    description_is(&world, Description::Both, None);
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(posts_on(&world, ticket), []);
+    assert_eq!(world.store.description_notes(Timestamp(0)).unwrap(), []);
+}
+
+/// D-86-1: a filer that is not a configured role (`unknown`, `owner`, a
+/// role since removed) has its note sent to `[tickets] unknown_filer`, and
+/// each note is counted under the filer stored on the ticket.
+#[test]
+fn a_filer_that_is_not_a_role_has_its_note_sent_to_the_unknown_filer() {
+    let world = World::routed(unknown_filer_is("switchyard"));
+    let unknown = filed(&world, None, "## Done when\n\n- [ ] Three items.");
+    let owner = filed(&world, Some("owner"), "## Done when\n\n- [ ] Three items.");
+    let removed = filed(
+        &world,
+        Some("designer"),
+        "## Done when\n\n- [ ] Three items.",
+    );
+    assert_eq!(world.store.ticket(unknown).unwrap().filed_by, "unknown");
+    for ticket in [unknown, owner, removed] {
+        description_is(&world, Description::After, None);
+        assert_eq!(world.run(ticket), done());
+        let posts = posts_on(&world, ticket);
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].addressee, "switchyard");
+    }
+    let mut counts = world.store.description_notes(Timestamp(0)).unwrap();
+    counts.sort();
+    assert_eq!(
+        counts,
+        [
+            ("designer".to_string(), 1),
+            ("owner".to_string(), 1),
+            ("unknown".to_string(), 1)
+        ]
+    );
+}
+
+/// D-86-1 Q2: a missing or malformed `DESCRIPTION:` line reads as `ok`:
+/// no note, and the warning is recorded on the pass's `questions.done`.
+#[test]
+fn a_description_line_that_does_not_read_sends_no_note_and_is_recorded() {
+    let world = World::new();
+    let ticket = filed(
+        &world,
+        Some("flywheel"),
+        "## Done when\n\n- [ ] Three items.",
+    );
+    let warning = "no `DESCRIPTION:` line before the `yard-questions` block: read as ok";
+    description_is(&world, Description::Ok, Some(warning));
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(posts_on(&world, ticket), []);
+    let asked = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "questions.done")
+        .unwrap();
+    assert_eq!(asked.payload["description"], "ok");
+    assert_eq!(asked.payload["warning"], warning);
+}
+
+/// A pass that asks questions parks on them as before, and its filer's
+/// note goes in with the park.
+#[test]
+fn a_pass_with_questions_parks_and_still_sends_the_note() {
+    let world = World::new();
+    let ticket = filed(
+        &world,
+        Some("flywheel"),
+        "## Done when\n\n- [ ] Three items.",
+    );
+    let output = JobOutput::Questions {
+        questions: vec!["Refuse or drop a fifth item?".to_string()],
+        description: Description::Problem,
+        warning: None,
+    };
+    world
+        .jobs
+        .script(JobKind::Questions, JobState::Succeeded, output);
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::Questions);
+    let notes: Vec<_> = posts_on(&world, ticket)
+        .into_iter()
+        .filter(|post| post.kind == PostKind::Note)
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
 }

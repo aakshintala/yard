@@ -41,6 +41,7 @@ pub struct Config {
     /// Optional: the console over HTTP. Absent, `yardd` opens no TCP port.
     #[serde(default)]
     pub console: Option<Console>,
+    pub tickets: Tickets,
     /// Per-role settings, by role name. A role with no table takes the
     /// defaults. The roles are its keys and [`DEFAULT_ROLES`].
     #[serde(default)]
@@ -49,6 +50,16 @@ pub struct Config {
     /// a park looks for a grant holder in (`docs/design/parks.md`, section 2).
     #[serde(skip)]
     pub role_order: Vec<String>,
+}
+
+/// `[tickets]`: who hears of a ticket whose filer is not a role.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tickets {
+    /// The role sent the missing-part note of a ticket whose filer is not
+    /// a configured role (`docs/design/descriptions.md`, section 3). No
+    /// default: a role's name is config.
+    pub unknown_filer: String,
 }
 
 /// One role's settings (`docs/design/roles.md`, section 1).
@@ -618,6 +629,7 @@ impl Config {
             roles,
             parks,
             workflows,
+            unknown_filer: self.tickets.unknown_filer.clone(),
         }
     }
 
@@ -745,6 +757,12 @@ impl Config {
         // A bare `delegate` is looked up on `PATH`, not beside the file.
         if jobs.delegate.components().count() > 1 {
             resolve(&mut jobs.delegate);
+        }
+        let filer = &config.tickets.unknown_filer;
+        if !config.role_names().contains(&filer.as_str()) {
+            return Err(serde::de::Error::custom(format!(
+                "[tickets] unknown_filer = {filer:?} names no configured role"
+            )));
         }
         Ok(config)
     }
@@ -1325,6 +1343,42 @@ mod tests {
                 .as_deref(),
             Some("127.0.0.1:7879")
         );
+    }
+
+    #[test]
+    fn tickets_unknown_filer_is_required_and_must_name_a_role() {
+        let full = testing::text("yard.db");
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert_eq!(config.tickets.unknown_filer, "surveyor");
+        assert_eq!(config.park_routing().unknown_filer, "surveyor");
+        let line = "[tickets]\nunknown_filer = \"surveyor\"\n";
+        assert!(full.contains(line));
+        let absent = full.replacen(line, "", 1);
+        let error = Config::parse(&absent, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("tickets"), "{error}");
+        let empty = full.replacen(line, "[tickets]\n", 1);
+        let error = Config::parse(&empty, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("unknown_filer"), "{error}");
+        for name in ["nobody", "owner", "admin"] {
+            let text = full.replacen(
+                "unknown_filer = \"surveyor\"",
+                &format!("unknown_filer = \"{name}\""),
+                1,
+            );
+            let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+            assert!(error.contains("[tickets] unknown_filer"), "{error}");
+        }
+        let added = full.replacen(
+            "unknown_filer = \"surveyor\"",
+            "unknown_filer = \"triage\"",
+            1,
+        ) + "\n[roles.triage]\n";
+        let config = Config::parse(&added, Path::new("")).unwrap();
+        assert_eq!(config.park_routing().unknown_filer, "triage");
     }
 
     #[test]

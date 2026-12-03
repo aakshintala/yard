@@ -6,6 +6,7 @@
 mod claims;
 mod commitments;
 mod decisions;
+mod descriptions;
 mod events;
 mod experiment;
 mod filings;
@@ -52,7 +53,7 @@ pub use roles::RoleStatus;
 pub use runs::{Job, Run};
 pub use service::{MainChange, Spend, UnfinishedJob};
 pub use slots::Caps;
-pub use tickets::{NewTicket, Ticket, TicketKind, TicketState};
+pub use tickets::{NewTicket, Ticket, TicketKind, TicketState, UNKNOWN_FILER};
 pub use tokens::{NewToken, Revoke, Token};
 
 /// Every migration as `(name, sql)`, in name order: each file in
