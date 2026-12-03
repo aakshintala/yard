@@ -424,7 +424,9 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
     fs::write(job_dir.join("kind"), "build").unwrap();
     fs::write(job_dir.join("lock"), "1 running").unwrap();
 
-    let refused = crate::dispatcher::admit(&store, &config, &shared, ticket, &mut None).unwrap();
+    let refused =
+        crate::dispatcher::admit(&store, &config, &shared, ticket, &mut Default::default())
+            .unwrap();
     assert!(refused.unwrap_err().contains("has not registered"));
     assert_eq!(shared.slots.in_use(), 0);
 
