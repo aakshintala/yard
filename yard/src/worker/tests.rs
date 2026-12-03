@@ -1458,6 +1458,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
 
     let spec = JobSpec {
         ticket: TicketId(1),
+        ticket_kind: crate::store::TicketKind::Task,
         kind: JobKind::Build,
         worktree: dir.join("worktrees/t-1"),
         brief: "Add the widget".to_string(),

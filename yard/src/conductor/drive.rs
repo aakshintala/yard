@@ -9,7 +9,7 @@ use super::claims;
 use super::event::Event;
 use super::position::{
     CheckFailed, Facts, LOST_CHECKS, MAIN_MERGES, MERGE_REPAIRS, MergeRepair, Position, REVIEWS,
-    failed_checks, next_step, place,
+    failed_checks, next_step, place, stuck_seen,
 };
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::touches_deep;
@@ -210,6 +210,15 @@ impl Conductor<'_> {
         let mut alerts = Vec::new();
         loop {
             let facts = Facts::fold(&self.events(ticket.id)?);
+            // The worktree is read before the PR: a failed or limited read
+            // of the old head must not hold back the new one. A requested
+            // close reads no PR and holds its own claim below.
+            if facts.unparked && !facts.finished && facts.close_reason.is_none() {
+                self.hold_claim(ticket.id, false)?;
+                if self.unparked_head(ticket.id, &facts)? {
+                    continue;
+                }
+            }
             let pr = match self.read_pr(ticket, &facts) {
                 Ok(pr) => pr,
                 Err(PortError::RateLimited { wait, .. }) => {
@@ -231,6 +240,9 @@ impl Conductor<'_> {
                 let closing = derived.position == Position::Run(Step::AfterMerge)
                     && facts.close_reason.is_some();
                 self.hold_claim(ticket.id, closing)?;
+                if facts.close_reason.is_some() && self.unparked_head(ticket.id, &facts)? {
+                    continue;
+                }
             }
             // Position is pure, so the window is judged here, against the
             // record the park is written to: a PR with no check is a wait until
@@ -253,6 +265,12 @@ impl Conductor<'_> {
             let outcome = match position {
                 Position::Finished => Outcome::Done,
                 Position::Wait { step, on } => Outcome::Wait { step, on },
+                Position::Park(report) if report.reason == ParkReason::FindingStuck => {
+                    Outcome::Park(ParkReport {
+                        seen: self.stuck_seen(ticket.id, &facts)?,
+                        ..report
+                    })
+                }
                 Position::Park(report) => Outcome::Park(report),
                 Position::Run(step) => match self.step(step, ticket, run, &facts, pr.as_ref()) {
                     Ok(()) => continue,
@@ -277,7 +295,7 @@ impl Conductor<'_> {
             };
             // When a settle landed since the record was read, place again.
             if let Outcome::Park(report) = &outcome
-                && !self.append_park(ticket, report, pr.as_ref())?
+                && !self.append_park(ticket, report, &facts, pr.as_ref())?
             {
                 continue;
             }
@@ -285,7 +303,19 @@ impl Conductor<'_> {
         }
     }
 
-    /// Append the park. A `round_limit` or `surveyor` park comes from the
+    /// The `seen` of a `finding_stuck` park: each stuck finding's id and the
+    /// first line of its stored text, so every pass writes the same `seen`.
+    fn stuck_seen(&self, ticket: TicketId, facts: &Facts) -> Result<String, ConductorError> {
+        let findings = self.store.findings_named(ticket, &facts.stuck())?;
+        Ok(stuck_seen(facts, |id| {
+            findings
+                .iter()
+                .find(|finding| finding.id == id)
+                .map(|finding| finding.body.lines().next().unwrap_or("").to_string())
+        }))
+    }
+
+    /// Append the park. A `round_limit`, `surveyor` or `finding_stuck` park comes from the
     /// open findings, which a role settles without the claim: the record is
     /// read again inside the write transaction, and the park is written only
     /// when it is still what the record places. Returns whether it was
@@ -294,12 +324,16 @@ impl Conductor<'_> {
         &self,
         ticket: &Ticket,
         report: &ParkReport,
+        facts: &Facts,
         pr: Option<&PrRead>,
     ) -> Result<bool, ConductorError> {
         let (name, payload) = Event::Parked(report.clone())
             .to_row()
             .map_err(StoreError::Json)?;
-        let from_findings = matches!(report.reason, ParkReason::RoundLimit | ParkReason::Surveyor);
+        let from_findings = matches!(
+            report.reason,
+            ParkReason::RoundLimit | ParkReason::Surveyor | ParkReason::FindingStuck
+        );
         let mut written = true;
         let mut failure = None;
         self.store.append_held_if(self.held(ticket.id), |rows| {
@@ -319,9 +353,13 @@ impl Conductor<'_> {
                     }
                 }
                 let placed = place(ticket.kind, &Facts::fold(&events), pr).position;
+                // A stuck park also names its findings: one settled since the
+                // read makes the `seen` stale, so the pass places again.
                 let still = matches!(
                     placed,
                     Position::Park(ref now) if now.reason == report.reason
+                        && (report.reason != ParkReason::FindingStuck
+                            || now.seen == stuck_seen(facts, |_| None))
                 );
                 if !still {
                     written = false;
@@ -461,6 +499,7 @@ impl Conductor<'_> {
         let job_on = |kind, worktree: &Worktree, brief, findings, on: Option<&CommitSha>| {
             let spec = JobSpec {
                 ticket: ticket.id,
+                ticket_kind: ticket.kind,
                 kind,
                 worktree: worktree.path.clone(),
                 brief,
@@ -599,6 +638,7 @@ impl Conductor<'_> {
                 let commit = commit.clone();
                 let spec = JobSpec {
                     ticket: ticket.id,
+                    ticket_kind: ticket.kind,
                     kind: JobKind::Check,
                     worktree: worktree.path.clone(),
                     brief,
@@ -1136,6 +1176,37 @@ impl Conductor<'_> {
         Ok(true)
     }
 
+    /// The first step after an unpark: whether the worktree, clean, is at a
+    /// head other than the one the record gives, as a role that committed a
+    /// repair there leaves it. When it is, that head is recorded before any
+    /// step judges the old one (a CI failure on it included): a merge of main
+    /// onto the recorded head whose tree git's own merge reproduces as
+    /// `main.merged`, which keeps the reviews, and any other commit as
+    /// `worktree.moved`, which both reviews read again. A dirty worktree is
+    /// left to the step, which parks as before.
+    fn unparked_head(&self, ticket: TicketId, facts: &Facts) -> Result<bool, ConductorError> {
+        let (true, false, Some(worktree), Some(recorded)) = (
+            facts.unparked,
+            facts.worktree_removed,
+            &facts.worktree,
+            &facts.head,
+        ) else {
+            return Ok(false);
+        };
+        let commit = self.git.current_head(worktree)?;
+        if &commit == recorded || self.git.changed(worktree)? {
+            return Ok(false);
+        }
+        let event = match self.git.is_main_merge(worktree, &commit, recorded)?
+            && self.git.reproduces_merge(worktree, &commit)?
+        {
+            true => Event::MainMerged { commit },
+            false => Event::WorktreeMoved { commit },
+        };
+        self.append(ticket, &event)?;
+        Ok(true)
+    }
+
     /// Whether the worktree's head is a commit other than `head`, the one the
     /// record gives, made while CI was failing or waiting. A merge of main
     /// onto `head` is the merge a pass made and died before recording: it is
@@ -1351,6 +1422,7 @@ impl Conductor<'_> {
         };
         let spec = JobSpec {
             ticket: ticket.id,
+            ticket_kind: ticket.kind,
             kind,
             worktree: worktree.path.clone(),
             brief,
@@ -1442,6 +1514,7 @@ impl Conductor<'_> {
             None => {
                 let spec = JobSpec {
                     ticket: ticket.id,
+                    ticket_kind: ticket.kind,
                     kind: JobKind::Fix,
                     worktree: worktree.path.clone(),
                     brief,

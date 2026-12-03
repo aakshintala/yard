@@ -596,6 +596,8 @@ mod tests {
             .settle_findings(id, &[a], "findings.settled", &json!({}))
             .unwrap();
 
+        // Nor file a pre-existing ticket for it: its settlement is final.
+        let filed = [(a, new_ticket("Pre-existing: flag name", &[]))];
         let verdict = Verdict {
             commit: &commit,
             job,
@@ -603,7 +605,7 @@ mod tests {
             open: &[a],
             surveyor: &[a],
             new: &[],
-            preexisting: &[],
+            preexisting: &filed,
         };
         store.record_verify(held(id), verdict, verified).unwrap();
 
@@ -611,6 +613,46 @@ mod tests {
         let events = store.events(id).unwrap();
         let last = &events.last().unwrap().payload;
         assert_eq!(last, &json!({"open": [], "surveyor": []}));
+        assert!(!events.iter().any(|e| e.name == "finding.filed"));
+        assert_eq!(store.list_tickets().unwrap().len(), 1);
+    }
+
+    /// A verify that names a finding both open and pre-existing keeps it
+    /// open and files nothing: an open finding still blocks this change.
+    #[test]
+    fn a_finding_left_open_is_not_filed_as_preexisting() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Review).unwrap().id;
+        let commit = CommitSha("c1".to_string());
+        let bodies = [("old crash".to_string(), Cause::Implementation)];
+        store.claim(id, "lane-a", LEASE).unwrap();
+        let (_, findings) = store
+            .record_review(held(id), ReviewKind::Code, &commit, job, &bodies, reviewed)
+            .unwrap();
+        let filed = [(findings[0], new_ticket("Pre-existing: old crash", &[]))];
+        let verdict = Verdict {
+            commit: &commit,
+            job,
+            sent: &findings,
+            open: &findings,
+            surveyor: &[],
+            new: &[],
+            preexisting: &filed,
+        };
+        store.record_verify(held(id), verdict, verified).unwrap();
+
+        let open: Vec<FindingId> = store
+            .open_findings(id)
+            .unwrap()
+            .iter()
+            .map(|f| f.id)
+            .collect();
+        assert_eq!(open, findings);
+        let events = store.events(id).unwrap();
+        assert!(!events.iter().any(|e| e.name == "finding.filed"));
+        assert_eq!(store.list_tickets().unwrap().len(), 1);
     }
 
     /// A finding the verify says was there before this change closes, and

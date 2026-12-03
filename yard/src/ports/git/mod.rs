@@ -86,6 +86,12 @@ pub trait Git {
         onto: &CommitSha,
     ) -> Result<bool, PortError>;
 
+    /// Whether `commit` is a merge whose tree is the one `git merge-tree
+    /// --write-tree` gives for its two parents: a merge git makes clean, with
+    /// nothing changed by hand. A commit without exactly two parents, a
+    /// merge-tree that conflicts, and one that fails to run are not.
+    fn reproduces_merge(&self, worktree: &Worktree, commit: &CommitSha) -> Result<bool, PortError>;
+
     /// The paths the ticket's branch changes against main: the files its pull
     /// request's diff holds, whichever commits made them.
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;

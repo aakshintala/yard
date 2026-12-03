@@ -114,6 +114,9 @@ pub enum ParkReason {
     /// A build job left the branch with no commit main lacks: nothing to
     /// push or review.
     NothingBuilt,
+    /// A finding the last two verifies in a row left open: a third fix on the
+    /// same brief will not close it, so a role decides.
+    FindingStuck,
 }
 
 /// The short report the conductor writes when it stops a ticket: the step,

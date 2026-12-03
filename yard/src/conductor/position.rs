@@ -70,6 +70,10 @@ pub struct Facts {
     pub settled: Vec<FindingId>,
     /// A fix was made since the findings were last judged.
     pub fix_unverified: bool,
+    /// Each finding the last verify left open, with how many verifies in a
+    /// row have left it open, counted from the verify that added it. An
+    /// `unparked` after a `finding_stuck` park starts the counts again.
+    pub left_open: Vec<(FindingId, u32)>,
     pub fixes: u32,
     /// How many times main was merged into the branch, at the CI wait or the
     /// merge step.
@@ -115,6 +119,10 @@ pub struct Facts {
     pub retried: Vec<(JobKind, Option<CommitSha>, String)>,
     /// The jobs `yard job stop` stopped, and who stopped each.
     pub stopped: Vec<(JobId, String)>,
+    /// The record's last event, but for those a role or the CLI adds (a tier
+    /// set, a settle, an answer, a stop, a close request), is `unparked`: the
+    /// pass reads the worktree's head before anything else.
+    pub unparked: bool,
     /// Who stopped a job last, when no park or unpark has followed: the
     /// ticket parks next, whatever its job's end recorded meanwhile.
     pub stop_pending: Option<String>,
@@ -150,6 +158,10 @@ pub struct MergeRepair {
 /// conflict parks.
 pub const MERGE_REPAIRS: u32 = 1;
 
+/// How many verifies in a row that leave a finding open park the ticket with
+/// `finding_stuck`.
+pub const STUCK: u32 = 2;
+
 /// How many equal events in a row park a ticket with `no_progress`.
 pub const NO_PROGRESS: u32 = 3;
 
@@ -160,11 +172,34 @@ impl Facts {
         self.raised.map_or(set, |raised| raised.max(set))
     }
 
+    /// The open findings [`STUCK`] verifies in a row have left open.
+    pub fn stuck(&self) -> Vec<FindingId> {
+        self.left_open
+            .iter()
+            .filter(|(id, count)| *count >= STUCK && self.open_findings.contains(id))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
     pub fn fold(events: &[Event]) -> Facts {
         let mut facts = Facts::default();
         // The run is kept by reference and cloned once, at the end.
         let mut repeated: Option<(&Event, u32)> = None;
         for event in events {
+            // The look at the worktree after an unpark is owed until a pass
+            // acts: an event a role or the CLI records between (a tier, a
+            // settle, a stop, an answer) does not pay it.
+            facts.unparked = match event {
+                Event::Unparked { .. } => true,
+                Event::Other { .. }
+                | Event::Unknown
+                | Event::QuestionsAnswered { .. }
+                | Event::FindingsSettled { .. }
+                | Event::CloseRequested { .. }
+                | Event::RoundsAcknowledged { .. }
+                | Event::JobStopped { .. } => facts.unparked,
+                _ => false,
+            };
             match event {
                 Event::Parked(_) => facts.stop_pending = None,
                 Event::Unparked { .. } => {
@@ -362,12 +397,25 @@ impl Facts {
                     };
                     facts.open_findings = live(open);
                     facts.surveyor = live(surveyor);
+                    facts.left_open = facts
+                        .open_findings
+                        .iter()
+                        .map(|id| {
+                            let before = facts
+                                .left_open
+                                .iter()
+                                .find(|(known, _)| known == id)
+                                .map_or(0, |(_, count)| *count);
+                            (*id, before + 1)
+                        })
+                        .collect();
                     facts.fix_unverified = false;
                 }
                 Event::FindingsSettled { findings, .. } => {
                     facts.settled.extend(findings.iter().copied());
                     facts.open_findings.retain(|id| !findings.contains(id));
                     facts.surveyor.retain(|id| !findings.contains(id));
+                    facts.left_open.retain(|(id, _)| !findings.contains(id));
                 }
                 Event::MergeRefused {
                     commit, message, ..
@@ -396,13 +444,17 @@ impl Facts {
                     facts.stopped.push((*job, by.clone()));
                     facts.stop_pending = Some(by.clone());
                 }
-                // A conflict or refusal park hands the branch to a role:
-                // what happens after its unpark is not what the cap counts,
-                // so the count starts again there. Until then the park
-                // holds. A repair that parked is over; the per-ticket count
-                // stays.
+                // A conflict, refusal or stuck finding park hands the
+                // branch to a role: what happens after its unpark is not
+                // what the cap counts, so the count starts again there.
+                // Until then the park holds. A repair that parked is over;
+                // the per-ticket count stays.
                 Event::Parked(report) => {
-                    let counted = [ParkReason::MergeConflict, ParkReason::MergeRefused];
+                    let counted = [
+                        ParkReason::MergeConflict,
+                        ParkReason::MergeRefused,
+                        ParkReason::FindingStuck,
+                    ];
                     facts.held_park = counted.contains(&report.reason).then_some(report.reason);
                     if report.reason == ParkReason::MergeConflict {
                         facts.merge_repair = None;
@@ -413,6 +465,7 @@ impl Facts {
                     match facts.held_park.take() {
                         Some(ParkReason::MergeConflict) => facts.main_merges = 0,
                         Some(ParkReason::MergeRefused) => facts.merge_refusals = 0,
+                        Some(ParkReason::FindingStuck) => facts.left_open.clear(),
                         _ => {}
                     }
                 }
@@ -536,6 +589,16 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                     facts.questions.join(" | ")
                 ),
             ),
+            // A stuck finding wins over a surveyor hold and the round limit.
+            // The round alert is the one the fix would have raised.
+            Step::Fix if !facts.stuck().is_empty() => {
+                rounds = Rounds::starting(facts.fixes + 1, facts.acknowledged);
+                park(
+                    Step::Verify,
+                    ParkReason::FindingStuck,
+                    stuck_seen(facts, |_| None),
+                )
+            }
             Step::Fix
                 if facts
                     .open_findings
@@ -728,6 +791,28 @@ pub(super) fn failed_checks(facts: &Facts, checks: &[Check]) -> (Option<String>,
 /// The reviews every PR gets before its first fix.
 pub(super) const REVIEWS: [ReviewKind; 2] = [ReviewKind::Code, ReviewKind::Behaviour];
 
+/// The `seen` of a `finding_stuck` park: one line per stuck finding, its id
+/// and then the first line of its text when `first_line` gives one, and a
+/// line saying so when the round limit is reached too. The conductor places
+/// the park with no text and adds each finding's from the store.
+pub fn stuck_seen(facts: &Facts, first_line: impl Fn(FindingId) -> Option<String>) -> String {
+    let mut seen = format!("findings {STUCK} verifies in a row left open:");
+    for id in facts.stuck() {
+        seen.push_str(&format!("\n{id}"));
+        if let Some(line) = first_line(id) {
+            seen.push_str(&format!(" {line}"));
+        }
+    }
+    let rounds = Rounds::starting(facts.fixes + 1, facts.acknowledged);
+    if rounds.stop {
+        seen.push_str(&format!(
+            "\nthe round limit is reached too: round {} would start and no role has acknowledged",
+            rounds.round
+        ));
+    }
+    seen
+}
+
 fn ids(findings: &[FindingId]) -> String {
     let names: Vec<String> = findings.iter().map(FindingId::to_string).collect();
     names.join(", ")
@@ -831,8 +916,15 @@ mod tests {
         events
     }
 
-    /// One whole round that leaves finding 1 open: fix, check, push, CI, verify.
+    /// One whole round that leaves finding `number` open, and only it: fix,
+    /// check, push, CI, verify.
     fn round(number: u32) -> Vec<Event> {
+        round_open(number, &[i64::from(number)], &[])
+    }
+
+    /// One whole round whose verify leaves `open` open and holds `surveyor`.
+    fn round_open(number: u32, open: &[i64], surveyor: &[i64]) -> Vec<Event> {
+        let ids = |ids: &[i64]| ids.iter().copied().map(FindingId).collect();
         let commit = format!("f{number}");
         let mut events = vec![Event::Fixed {
             job: JobId(4),
@@ -846,8 +938,8 @@ mod tests {
         events.push(Event::Verified {
             job: JobId(5),
             commit: sha(&commit),
-            open: vec![FindingId(1)],
-            surveyor: Vec::new(),
+            open: ids(open),
+            surveyor: ids(surveyor),
         });
         events
     }
@@ -1109,6 +1201,100 @@ mod tests {
         assert_eq!(derived.position, Position::Run(Step::Fix));
         assert_eq!(derived.rounds, Rounds::starting(6, true));
         assert!(derived.rounds.alert);
+    }
+
+    fn stuck_on(events: &[Event]) -> ParkReport {
+        match at(events, None) {
+            Position::Park(report) if report.reason == ParkReason::FindingStuck => report,
+            other => panic!("expected a finding_stuck park, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_finding_two_verifies_leave_open_parks() {
+        let mut events = up_to_review(&[1]);
+        events.extend(round_open(1, &[1], &[]));
+        assert_eq!(at(&events, None), Position::Run(Step::Fix));
+        events.extend(round_open(2, &[1], &[]));
+        let report = stuck_on(&events);
+        assert_eq!(report.step, Step::Verify);
+        assert_eq!(report.seen, "findings 2 verifies in a row left open:\n1");
+        assert_eq!(Facts::fold(&events).stuck(), [FindingId(1)]);
+    }
+
+    #[test]
+    fn a_finding_a_verify_added_counts_from_that_verify() {
+        let mut events = up_to_review(&[1]);
+        events.extend(round_open(1, &[1], &[]));
+        // 1 closed, 2 added: neither was left open twice.
+        events.extend(round_open(2, &[2], &[]));
+        assert_eq!(at(&events, None), Position::Run(Step::Fix));
+        events.extend(round_open(3, &[2], &[]));
+        assert_eq!(
+            stuck_on(&events).seen,
+            "findings 2 verifies in a row left open:\n2"
+        );
+    }
+
+    #[test]
+    fn after_an_unpark_a_stuck_finding_parks_again_after_two_more_verifies() {
+        let mut events = up_to_review(&[1]);
+        events.extend(round_open(1, &[1], &[]));
+        events.extend(round_open(2, &[1], &[]));
+        events.push(Event::Parked(stuck_on(&events)));
+        events.push(Event::Unparked {
+            by: "flywheel".to_string(),
+        });
+        assert_eq!(at(&events, None), Position::Run(Step::Fix));
+        events.extend(round_open(3, &[1], &[]));
+        assert_eq!(at(&events, None), Position::Run(Step::Fix));
+        events.extend(round_open(4, &[1], &[]));
+        stuck_on(&events);
+    }
+
+    #[test]
+    fn a_settled_stuck_finding_parks_no_more() {
+        let mut events = up_to_review(&[1]);
+        events.extend(round_open(1, &[1], &[]));
+        events.extend(round_open(2, &[1], &[]));
+        events.push(Event::FindingsSettled {
+            findings: vec![FindingId(1)],
+            by: "flywheel".to_string(),
+        });
+        assert_eq!(
+            next_step(TicketKind::Task, &Facts::fold(&events)),
+            Step::Merge
+        );
+        assert!(!matches!(at(&events, None), Position::Park(_)));
+    }
+
+    #[test]
+    fn a_stuck_park_at_the_round_limit_keeps_the_round_alert() {
+        let mut events = up_to_review(&[1]);
+        (1..=4).for_each(|number| events.extend(round(number)));
+        events.extend(round_open(5, &[4], &[]));
+        let derived = position(TicketKind::Task, &events, None);
+        assert!(matches!(derived.position, Position::Park(_)));
+        assert_eq!(derived.rounds, Rounds::starting(6, false));
+        assert!(derived.rounds.alert);
+    }
+
+    #[test]
+    fn a_stuck_finding_wins_over_the_round_limit_and_surveyor() {
+        let mut events = up_to_review(&[1]);
+        (1..=4).for_each(|number| events.extend(round(number)));
+        events.extend(round_open(5, &[4], &[]));
+        let report = stuck_on(&events);
+        assert_eq!(
+            report.seen,
+            "findings 2 verifies in a row left open:\n4\nthe round limit is reached too: \
+             round 6 would start and no role has acknowledged"
+        );
+
+        let mut events = up_to_review(&[1]);
+        events.extend(round_open(1, &[1], &[1]));
+        events.extend(round_open(2, &[1], &[1]));
+        stuck_on(&events);
     }
 
     #[test]
@@ -1758,6 +1944,21 @@ mod tests {
             Position::Park(report) => Some(report.reason),
             _ => None,
         }
+    }
+
+    /// A head someone else pushed parks once CI passed too: the review, fix
+    /// and verify steps never read the PR, so only the fold stops them.
+    #[test]
+    fn a_moved_head_after_ci_parks_the_fix() {
+        let moved = PrRead::Moved {
+            seen: sha("x9"),
+            pushed: sha("c1"),
+        };
+        let Position::Park(report) = at(&up_to_review(&[1]), Some(&moved)) else {
+            panic!("a moved head parks");
+        };
+        assert_eq!(report.step, Step::Fix);
+        assert_eq!(report.reason, ParkReason::HeadMoved);
     }
 
     #[test]

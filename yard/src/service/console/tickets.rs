@@ -309,6 +309,7 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::NoProgress => "no progress",
         ParkReason::NothingBuilt => "the build job built nothing",
         ParkReason::MergeRefused => "GitHub kept refusing the merge",
+        ParkReason::FindingStuck => "a finding two verifies left open",
     }
 }
 
