@@ -1,0 +1,15 @@
+{
+  "source": "GET /pulls?state=open&head=<owner>:<branch> for a branch with an open PR, this repo",
+  "status": 200,
+  "body": [
+    {
+      "number": 84,
+      "state": "open",
+      "merged_at": null,
+      "mergeable": null,
+      "head": {
+        "sha": "6e9524e661c5eb308338d016f77f90d121d88c6d"
+      }
+    }
+  ]
+}

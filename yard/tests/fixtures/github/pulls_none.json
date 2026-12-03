@@ -1,0 +1,5 @@
+{
+  "source": "GET /pulls?state=open&head=<owner>:<branch> for a branch with no PR, this repo",
+  "status": 200,
+  "body": []
+}

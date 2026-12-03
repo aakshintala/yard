@@ -1,0 +1,9 @@
+{
+  "source": "https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request (405)",
+  "status": 405,
+  "body": {
+    "message": "Pull Request is not mergeable",
+    "documentation_url": "https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request",
+    "status": "405"
+  }
+}

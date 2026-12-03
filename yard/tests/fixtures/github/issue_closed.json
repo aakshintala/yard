@@ -1,0 +1,9 @@
+{
+  "source": "PATCH /issues/{n} answers the issue; a closed issue, this repo",
+  "status": 200,
+  "body": {
+    "number": 74,
+    "state": "closed",
+    "state_reason": "completed"
+  }
+}

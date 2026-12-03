@@ -1,0 +1,9 @@
+{
+  "source": "GET /commits/{ref}/status on a commit with no statuses, this repo",
+  "status": 200,
+  "body": {
+    "state": "pending",
+    "total_count": 0,
+    "statuses": []
+  }
+}

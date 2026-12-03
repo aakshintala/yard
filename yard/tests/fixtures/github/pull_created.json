@@ -1,0 +1,13 @@
+{
+  "source": "POST /pulls answers the new PR; the open PR as GET answered it, this repo",
+  "status": 201,
+  "body": {
+    "number": 84,
+    "state": "open",
+    "merged_at": null,
+    "mergeable": null,
+    "head": {
+      "sha": "6e9524e661c5eb308338d016f77f90d121d88c6d"
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "source": "https://docs.github.com/en/rest/actions/workflow-runs#re-run-failed-jobs-from-a-workflow-run: 403 when the App lacks actions:write",
+  "status": 403,
+  "body": {
+    "message": "Resource not accessible by integration",
+    "documentation_url": "https://docs.github.com/en/rest/actions/workflow-runs#re-run-failed-jobs-from-a-workflow-run",
+    "status": "403"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "source": "GET /actions/jobs/{id} for a job that does not exist, this repo",
+  "status": 404,
+  "body": {
+    "message": "Not Found",
+    "documentation_url": "https://docs.github.com/en/rest/actions/workflow-jobs#get-a-job-for-a-workflow-run",
+    "status": "404"
+  }
+}

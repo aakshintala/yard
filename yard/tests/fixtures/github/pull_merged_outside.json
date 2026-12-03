@@ -1,0 +1,13 @@
+{
+  "source": "GET /pulls/{n} of a PR the owner merged by hand, this repo",
+  "status": 200,
+  "body": {
+    "number": 78,
+    "state": "closed",
+    "merged_at": "2026-12-02T23:22:45Z",
+    "mergeable": null,
+    "head": {
+      "sha": "1580136f19781902625d21ce7d1294173b7edbaa"
+    }
+  }
+}

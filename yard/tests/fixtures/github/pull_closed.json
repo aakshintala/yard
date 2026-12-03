@@ -1,0 +1,13 @@
+{
+  "source": "PATCH /pulls/{n} state=closed answers the closed PR; a PR closed unmerged, this repo",
+  "status": 200,
+  "body": {
+    "number": 48,
+    "state": "closed",
+    "merged_at": null,
+    "mergeable": true,
+    "head": {
+      "sha": "2c586cbb3eed8e8b4dddb0b9aa54b4da173f653e"
+    }
+  }
+}

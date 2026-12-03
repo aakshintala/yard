@@ -1,0 +1,9 @@
+{
+  "source": "https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request (409 when sha is not the head)",
+  "status": 409,
+  "body": {
+    "message": "Head branch was modified. Review and try the merge again.",
+    "documentation_url": "https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request",
+    "status": "409"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "source": "GET /actions/jobs/{id} of a failed Actions job, this repo",
+  "status": 200,
+  "body": {
+    "id": 143852742210,
+    "run_id": 46989628195,
+    "run_attempt": 1,
+    "status": "completed",
+    "conclusion": "failure"
+  }
+}

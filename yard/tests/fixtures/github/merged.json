@@ -1,0 +1,9 @@
+{
+  "source": "PUT /pulls/{n}/merge: GitHub's example message, with this repo's squash commit for a PR yard merged",
+  "status": 200,
+  "body": {
+    "sha": "4e6ce745599f7e8098b56a649ec4560a5a5589fa",
+    "merged": true,
+    "message": "Pull Request successfully merged"
+  }
+}

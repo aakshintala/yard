@@ -1,0 +1,5 @@
+{
+  "source": "GET /issues/{n}/comments on an issue with no comments, this repo",
+  "status": 200,
+  "body": []
+}

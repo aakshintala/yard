@@ -1,0 +1,1 @@
+{"source":"placeholder","status":422,"body":{"message":"Validation Failed","errors":[{"resource":"PullRequest","code":"custom","message":"A pull request already exists for example:yard/t-1."}]}}

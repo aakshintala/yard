@@ -1,0 +1,14 @@
+{
+  "source": "GET /commits/{ref}/status on a head the reviewer App approved, this repo",
+  "status": 200,
+  "body": {
+    "state": "success",
+    "total_count": 1,
+    "statuses": [
+      {
+        "context": "yard/review",
+        "state": "success"
+      }
+    ]
+  }
+}
