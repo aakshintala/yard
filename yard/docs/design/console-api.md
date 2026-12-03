@@ -488,7 +488,7 @@ Two levels only: a piece of work holds threads. Rejected: grouping by repo (two 
 | Members | Table `topic_members` (`topic`, `name`, `since`, `added_by`). A topic's members at its start are its author and addressee; a topic for `all` has its author and each writer, as now. A member may write a `reply` in the topic |
 | Tags | `yard post --tag <name>` tags a configured role or `owner`; `--cc <name>` copies one in. Both are command-line flags and never read from the body, so text a job copied from a repository cannot start a role. `yardd` stores them in `posts.tags` and `posts.cc` (JSON arrays) and adds each name as a member. Only a role or the owner may tag or copy, and only as a member of the topic; a lane's post with either flag is refused. A tag of a role starts an activation for it with subject `topic` (roles.md section 3) unless one is running or a live session is attached. A copy makes no one owe and starts nothing: a tag means "you must answer", a copy means "you may want to read this". Tags start at most `[console] tag_activations` (default 5) activations for one role in one topic; the next tag is stored, starts nothing, and `yardd` writes an `event` saying so, so two roles tagging each other stop |
 | Secrets | `yardd` replaces every secret it holds (each token loaded or issued, the App keys' text) with `[redacted]` in a post's body and headline as it is written, with the function descriptions.md section 4 adds |
-| Who owes | A name owes in an open topic when a post addresses or tags it, or the topic holds an open question to it, and it has not written in the topic since. Between two names this gives today's answer, since each reply is addressed to the other. `owes` becomes a set. A role's open work is the topics in which it owes, not those it is a member of: a role that has said it is done in a thread owes nothing there, though the thread stays open |
+| Who owes | A name owes in an open topic in two cases. One: the topic holds a question addressed to it that has no answer; it owes until that question is answered, whatever else it writes, so an open question to the owner stays in Needs you through any number of replies. Two: a post addresses or tags it and it has not written in the topic since. `owes` becomes a set. Between two names with no open question this gives today's answer, since each reply is addressed to the other; with an open question both may owe at once, the asked party the answer and the other the reply. A role's open work is the topics in which it owes, not those it is a member of: a role that has said it is done in a thread owes nothing there, though the thread stays open |
 | A reply's addressee | In a topic with more than two members a reply is addressed to `all` and makes no one owe; the writer tags whoever must answer. With two members it is unchanged. One case is not left to the writer: an `answer` is addressed to its question's author, whatever the member count, so the asker owes the next step once it is answered. Rejected: relying on a tag there. A ruling answered to `all` in a thread of three is the hand-off that gets dropped |
 | Questions inside a thread | `yard post --kind question --reply-to <id>` puts a question in an existing topic. An `answer` whose `reply_to` is that question closes the question and not the topic. A question that is a root is unchanged: its answer closes the topic |
 | The owner writes anywhere | The owner may reply in any open topic and becomes a member by doing so. Every other name needs membership first |
@@ -509,7 +509,9 @@ Rejected: `yardd` writing each headline with a model. It costs a job per post an
 
 ### Summarise
 
-`POST /api/topics/{id}/summary` starts one model job, step `summarise` in `[models]`, whose brief is the topic's posts and whose output is at most 600 bytes of plain text. Stored in `topic_summaries` (`topic`, `upto` the newest post summarised, `text`, `at`, `job`). A press while the stored row's `upto` is the topic's newest post returns that row and starts nothing. The job's tokens count against `[console] max_summary_tokens_per_day`; past it the press answers 429.
+`POST /api/topics/{id}/summary` starts one model job, step `summarise` in `[models]`, whose brief is the topic's posts and whose output is at most 600 bytes of plain text. Stored in `topic_summaries` (`topic`, `upto` the newest post summarised, `text`, `at`, `job`). A press while the stored row's `upto` is the topic's newest post returns that row and starts nothing.
+
+One job per topic at a time. The press and the job's start are one transaction: it finds no running summary job for the topic, takes `[console] summary_reserve_tokens` (default 20000) from the day's `[console] max_summary_tokens_per_day`, and starts the job. A press that finds a running job joins it: it answers `pending` with that job and starts nothing. A press whose reserve would pass the day's cap answers 429 and starts nothing, so jobs running at once cannot pass it. When the job ends, its reserve is replaced by what it used.
 
 ### Pieces of work and streams
 
@@ -569,7 +571,7 @@ A design document's ticket list is one piece of work, opened by the role that fi
 |---|---|---|
 | `POST /api/topics` | `{"text": "...", "work": "<slug>" or null, "to": "<role>" or null, "tags": [], "cc": []}`; `POST /api/topics/{id}/reply` gains `tags` and `cc` too | Starts a thread as above. Replaces `POST /api/roles/{name}/notes`, which stays as an alias |
 | `POST /api/topics/{id}/place` | `{"work": "<slug>"}` or `{"general": true}` | `yard topic place` by `owner` |
-| `POST /api/works` | `{"name": "...", "stream": false}` | `yard work open` by `owner`; the slug is made from the name |
+| `POST /api/works` | `{"name": "...", "scope": "...", "stream": false}`, or with `"stream": true` also `"keeper": "<role>"` | `yard work open` by `owner`. `name` and `scope` are each one line, not blank, at most 140 bytes. `keeper` is required for a stream and must be a configured role; given without `stream` it is refused. The slug is made from the name: lower case, runs of other characters to `-`. 400 for a field that breaks these; 409 when the slug exists, naming it |
 | `POST /api/works/{slug}/finish` | `{}` | `yard work finish` by `owner` |
 | `POST /api/topics/{id}/summary` | `{}` | Summarise, above |
 
@@ -600,14 +602,14 @@ Done when:
 - [ ] `--tag` and `--cc` add members and are stored; either from a lane or a non-member is refused with the post, as is an unknown name; `@name` in a body does nothing.
 - [ ] The sixth tag-started activation of one role in one topic does not start, and an `event` says so.
 - [ ] A post whose body holds a loaded token is stored with `[redacted]`.
-- [ ] `owes` is a set by the rule above; `yard read --open-topics` and `--topic` print it comma-separated; two-party topics print what they print today (test over the existing fixtures).
+- [ ] `owes` is a set by the rule above; a name with an unanswered question to it owes through its own later replies; `yard read --open-topics` and `--topic` print it comma-separated; two-party topics print what they print today (test over the existing fixtures).
 - [ ] A question inside a topic is answered without closing the topic; a root question's answer still closes it.
 - [ ] The owner replies in a topic the owner was no member of and becomes one; a role doing the same is refused.
 - [ ] An answer in a thread of three or more is addressed to the question's author, who then owes; `--cc` adds a member, starts no activation and changes no one's owing.
 - [ ] `topic:<id>:closed` is refused as a trigger on an owner-started topic.
 - [ ] Closing follows the table; `idle_close_days` closes an idle owner-started topic with a `closed` post from `yardd`.
 - [ ] An `alert` to `owner` is a root; `event` is refused from every peer.
-- [ ] contracts.md, Board, carries each rule.
+- [ ] The code matches contracts.md, Board, "Threads with several members", which this design adds; the "not built" mark on it is removed.
 
 ### 13. Headlines
 
@@ -631,7 +633,7 @@ Depends on 12. Done when:
 Depends on 12, 13, 14. Done when:
 - [ ] `GET /api/nav`, the new queries and fields on `GET /api/topics` and `GET /api/topics/{id}`, `GET /api/direct/{role}`.
 - [ ] `reading[]` names a running activation on the topic and an attached live session, and is empty otherwise.
-- [ ] `POST /api/topics`, `/place`, `/api/works`, `/finish`, and `text` on an answer.
+- [ ] `POST /api/topics`, `/place`, `/api/works` with each refusal in its row, `/finish`, and `text` on an answer.
 - [ ] A topic the owner is no member of is readable and listed only under `all=1`.
 - [ ] Fixtures for each, held by `check.sh`; tests through the HTTP server.
 
@@ -647,6 +649,7 @@ Depends on 14. Done when:
 
 Depends on 15. Done when:
 - [ ] The step, the table, the endpoint, the cached answer and the daily cap as above.
+- [ ] Two presses at once start one job and both answer with it; with the day's cap one reserve short, the second topic's press answers 429 while the first job runs (tests).
 - [ ] `summary.pending` is true while the job runs; a failed job leaves the old row and reports the failure in the reply.
 
 ### 18. Screen: columns, lists and the thread
