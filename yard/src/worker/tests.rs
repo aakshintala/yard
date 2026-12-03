@@ -364,7 +364,9 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
     fs::write(job_dir.join("kind"), "build").unwrap();
     fs::write(job_dir.join("lock"), "1 running").unwrap();
 
-    let refused = crate::dispatcher::admit(&store, &config, &shared, ticket, &mut None).unwrap();
+    let refused =
+        crate::dispatcher::admit(&store, &config, &shared, ticket, &mut Default::default())
+            .unwrap();
     assert!(refused.unwrap_err().contains("has not registered"));
     assert_eq!(shared.slots.in_use(), 0);
 
@@ -930,6 +932,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
             tests: vec!["x".to_string()],
             log: named,
         }),
+        conflict: None,
     };
     runner.start("t-1-build-1001-2", &spec).unwrap();
     let prompt = prompt.recv_timeout(Duration::from_secs(10)).unwrap();
