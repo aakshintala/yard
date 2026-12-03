@@ -16,7 +16,8 @@ use crate::dispatcher::UNPARKED;
 use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Worktree};
 use crate::ports::github::{
-    BaseCi, CheckState, GitHub, IssueClose, OpenPr, PrRead, PrState, PrWait, Rerun, ReviewStatus,
+    BaseCi, CheckState, GitHub, IssueClose, OpenPr, PrRead, PrSnapshot, PrState, PrWait, Rerun,
+    Reruns, ReviewStatus,
 };
 use crate::ports::job_runner::{
     CheckEnd, CheckFailure, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
@@ -675,6 +676,25 @@ impl Conductor<'_> {
                     return Ok(());
                 }
                 let commit = need(&facts.pushed, "a pushed commit")?.clone();
+                // A pass that died after GitHub accepted a rerun and before
+                // `wait_ci.rerun` left green checks and no rerun in the
+                // record. `GitHub::past_reruns` only reads: any run already past
+                // its first attempt is the rerun of a pass that died, so it
+                // is recorded now and the pass after it takes the
+                // passed-on-rerun path. A failed run nobody reran is not one.
+                if facts.rerun.as_ref() != Some(&commit) {
+                    let github = self.github.for_ticket(ticket.id);
+                    let Reruns { runs, tests } = github.past_reruns(&ticket.repo, &commit)?;
+                    if !runs.is_empty() {
+                        let event = Event::RerunRequested {
+                            commit,
+                            tests,
+                            runs,
+                        };
+                        self.append(ticket.id, &event)?;
+                        return Ok(());
+                    }
+                }
                 if facts.rerun.as_ref() == Some(&commit) && !facts.rerun_tests.is_empty() {
                     self.passed_on_rerun(ticket, &commit, &facts.rerun_tests)?;
                     return Ok(());
@@ -1139,7 +1159,9 @@ impl Conductor<'_> {
     /// CI passed on a rerun of `commit`. Record each test that failed the
     /// first attempt, file a flake ticket for each one seen before, and
     /// record CI green: one transaction, so a pass that dies writes none of
-    /// it and the next pass counts no sighting twice.
+    /// it and the next pass counts no sighting twice. The earlier sightings
+    /// are read in that transaction too, so of two tickets' first sightings
+    /// the later one files.
     fn passed_on_rerun(
         &self,
         ticket: &Ticket,
@@ -1149,17 +1171,15 @@ impl Conductor<'_> {
         let mut file = Vec::new();
         let mut then = Vec::new();
         for test in tests {
-            if self.store.sighted("flake.seen", test)? {
-                let body = format!(
-                    "`{test}` failed in CI on {commit} for {} and passed when rerun. \
-                     It had done the same before, so it is flaky.",
-                    ticket.id
-                );
-                file.push((
-                    test.clone(),
-                    filed(ticket, format!("Flaky test: {test}"), body),
-                ));
-            }
+            let body = format!(
+                "`{test}` failed in CI on {commit} for {} and passed when rerun. \
+                 It had done the same before, so it is flaky.",
+                ticket.id
+            );
+            file.push((
+                test.clone(),
+                filed(ticket, format!("Flaky test: {test}"), body),
+            ));
             let (test, commit) = (test.clone(), commit.clone());
             then.push(row(&Event::FlakeSeen { test, commit })?);
         }
@@ -1167,7 +1187,8 @@ impl Conductor<'_> {
             commit: commit.clone(),
         })?);
         let held = self.held(ticket.id);
-        self.store.file_once(held, "flake.filed", &file, &then)?;
+        self.store
+            .file_seen_before(held, "flake.seen", "flake.filed", &file, &then)?;
         Ok(())
     }
 
@@ -1561,21 +1582,43 @@ impl Conductor<'_> {
             _ => None,
         };
         // A close request does not say whether its PR merged. GitHub does, and
-        // a PR merged by hand makes the ticket merged, not abandoned.
-        let mut pr_state = match (&facts.close_reason, pr) {
-            (Some(_), Some(pr)) if !facts.merged => Some(github.fetch_pr(&ticket.repo, pr)?.state),
+        // a PR merged by hand makes the ticket merged, not abandoned. With no
+        // close request and no `merge.done`, the PR read merged: by hand, or
+        // by a pass that died before it recorded the merge.
+        let mut seen = match pr {
+            Some(pr) if !facts.merged => Some(github.fetch_pr(&ticket.repo, pr)?),
             _ => None,
         };
         if let (Some(reason), Some(pr)) = (&facts.close_reason, pr)
-            && pr_state == Some(PrState::Open)
+            && seen.as_ref().map(|seen| seen.state) == Some(PrState::Open)
         {
             let marker = format!("<!-- yard:pr-closed {} -->", ticket.id);
             let body = format!("Closed without a merge: {}.", reason.trim_end_matches('.'));
             github.close_pr(&ticket.repo, pr, &marker, &body)?;
             // A merge may have landed between the read and the close, and then
             // the close changed nothing. What GitHub says now is the state.
-            pr_state = Some(github.fetch_pr(&ticket.repo, pr)?.state);
+            seen = Some(github.fetch_pr(&ticket.repo, pr)?);
         }
+        let pr_state = seen.as_ref().map(|seen| seen.state);
+        // A merged PR the record has no `merge.done` for gets it now, before
+        // the other sub-steps, so the ticket counts as merged in the spend
+        // median and the note names the merge commit.
+        let refolded;
+        let facts = match (pr, seen) {
+            (
+                Some(pr),
+                Some(PrSnapshot {
+                    state: PrState::Merged,
+                    merge_commit: Some(commit),
+                    ..
+                }),
+            ) => {
+                self.append(ticket.id, &Event::Merged { pr, commit })?;
+                refolded = Facts::fold(&self.events(ticket.id)?);
+                &refolded
+            }
+            _ => facts,
+        };
         let merged =
             facts.close_reason.is_none() || facts.merged || pr_state == Some(PrState::Merged);
         if let (Some(_), Some(pr)) = (&facts.close_reason, pr)

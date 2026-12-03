@@ -707,6 +707,7 @@ impl World {
             checks,
             conflicting: self.rng.chance(8),
             behind: self.rng.chance(8),
+            merge_commit: None,
         }))
     }
 
@@ -1329,6 +1330,7 @@ fn green(head: &str) -> PrRead {
         }],
         conflicting: false,
         behind: false,
+        merge_commit: None,
     })
 }
 

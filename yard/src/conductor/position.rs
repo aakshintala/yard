@@ -865,6 +865,7 @@ mod tests {
             state,
             checks: checks.collect(),
             conflicting: false,
+            merge_commit: None,
             behind: false,
         })
     }
@@ -1366,6 +1367,7 @@ mod tests {
             state: PrState::Open,
             checks: Vec::new(),
             conflicting: true,
+            merge_commit: None,
             behind: false,
         })
     }

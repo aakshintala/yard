@@ -17,7 +17,7 @@ use yard::ports::git::{Git, MergeMain, Worktree};
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::github::{
     BaseCi, Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, PrWait, Rerun,
-    ReviewStatus,
+    Reruns, ReviewStatus,
 };
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
@@ -1166,6 +1166,10 @@ impl GitHub for Limited<'_> {
         self.inner.rerun_failed(repo, commit)
     }
 
+    fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
+        self.inner.past_reruns(repo, commit)
+    }
+
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
         self.inner.base_ci(repo)
     }
@@ -1627,7 +1631,8 @@ fn a_merge_that_wins_the_race_with_a_close_request_makes_the_ticket_merged() {
             .record(ticket)
             .contains(&"after_merge.pr_closed".to_string())
     );
-    let note = "<!-- yard:resolution t-1 -->\n\nResolved by #1.";
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+    let note = "<!-- yard:resolution t-1 -->\n\nResolved by #1, merged as merge-c1.";
     assert_eq!(world.github.comments(), [(ISSUE, note.to_string())]);
     assert_eq!(
         world.github.closed_issues(),
@@ -2268,6 +2273,105 @@ fn a_test_that_passes_on_rerun_is_recorded_and_its_second_sighting_files_one_fla
     assert_eq!(filed.title, format!("Flaky test: {flaky}"));
     assert_eq!(filed.kind, TicketKind::Bug);
     assert_eq!(filed.state, TicketState::Open);
+}
+
+/// GitHub accepted the rerun and the pass died before `wait_ci.rerun`. The
+/// next read is green on attempt 2: the rerun is recorded then, and the test
+/// it named is sighted.
+#[test]
+fn a_rerun_whose_event_was_lost_still_records_the_flake_sighting() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let flaky = "widgets::holds_three";
+    world.github.set_failed_tests(&sha("c1"), &[flaky]);
+    world.github.open_with(CheckState::Failed);
+    world.github.die_after_next_rerun();
+    assert!(world.conductor("lane-a").run(ticket).is_err());
+    assert!(!world.record(ticket).contains(&"wait_ci.rerun".to_string()));
+    assert_eq!(world.github.reruns(), [sha("c1")]);
+
+    let green = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Passed, 2);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+    assert_eq!(world.run(ticket), done());
+
+    let record = world.record(ticket);
+    let at = record
+        .iter()
+        .position(|name| name == "wait_ci.rerun")
+        .unwrap();
+    assert_eq!(
+        record[at..at + 3],
+        ["wait_ci.rerun", "flake.seen", "wait_ci.done"]
+    );
+    assert_eq!(world.github.reruns(), [sha("c1")]);
+}
+
+/// Green checks never start CI work. A failed run on the commit that nobody
+/// reran (an older run a later one superseded, or one that failed after the
+/// PR was read) is not a lost rerun: recovering one only reads.
+#[test]
+fn green_checks_beside_a_failed_run_nobody_reran_rerun_nothing() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.add_failed_run(&sha("c1"), 7, true);
+
+    assert_eq!(world.run(ticket), done());
+
+    let record = world.record(ticket);
+    assert!(!record.contains(&"wait_ci.rerun".to_string()), "{record:?}");
+    assert!(record.contains(&"wait_ci.done".to_string()));
+    assert!(world.github.reruns().is_empty());
+}
+
+/// The pass died after GitHub accepted the rerun. Another run on the commit
+/// is on its first attempt with a failed job and has not completed, which
+/// would make `rerun_failed` answer "not yet". Recovery reads only, so the
+/// rerun is still recorded and its sighting kept.
+#[test]
+fn a_lost_rerun_is_recorded_though_another_run_is_still_failing() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let flaky = "widgets::holds_three";
+    world.github.set_failed_tests(&sha("c1"), &[flaky]);
+    world.github.open_with(CheckState::Failed);
+    world.github.die_after_next_rerun();
+    assert!(world.conductor("lane-a").run(ticket).is_err());
+    world.github.add_failed_run(&sha("c1"), 9, false);
+    let green = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Passed, 2);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+
+    assert_eq!(world.run(ticket), done());
+
+    let record = world.record(ticket);
+    let at = record
+        .iter()
+        .position(|name| name == "wait_ci.rerun")
+        .unwrap();
+    assert_eq!(
+        record[at..at + 3],
+        ["wait_ci.rerun", "flake.seen", "wait_ci.done"]
+    );
+}
+
+/// GitHub merged and the pass died before `merge.done`. The next pass finds
+/// the PR merged and records the merge before the rest of after-merge.
+#[test]
+fn a_merge_whose_event_was_lost_is_recorded_and_counts_in_the_spend_median() {
+    let world = World::new();
+    let ticket = world.published(false);
+    world.github.die_after_next_merge();
+    assert!(world.conductor("lane-a").run(ticket).is_err());
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+    assert!(world.store.merged_spends(REPO).unwrap().is_empty());
+
+    assert_eq!(world.run(ticket), done());
+
+    let record = world.record(ticket);
+    let merges = record.iter().filter(|name| *name == "merge.done").count();
+    assert_eq!(merges, 1);
+    assert_eq!(world.store.merged_spends(REPO).unwrap().len(), 1);
+    let (_, note) = &world.github.comments()[0];
+    assert!(note.contains("merged as merge-c1"), "{note}");
 }
 
 #[test]
