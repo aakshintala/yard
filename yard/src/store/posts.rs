@@ -1201,6 +1201,7 @@ mod tests {
         let store = Store {
             conn,
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
+            ending: Default::default(),
         };
         let upto = super::super::MIGRATIONS
             .iter()
