@@ -2908,7 +2908,10 @@ fn unparking_after_a_repair_that_changed_nothing_checks_the_same_head_again() {
     let record = world.record(ticket);
     let unparked = record.iter().position(|name| name == "unparked").unwrap();
     assert_eq!(record[unparked + 1], "check.done", "{record:?}");
-    assert!(!record.contains(&"check.repaired".to_string()), "{record:?}");
+    assert!(
+        !record.contains(&"check.repaired".to_string()),
+        "{record:?}"
+    );
     assert_eq!(checked(&world, ticket), [head]);
     assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
     assert!(jobs_of(&world, JobKind::Fix).is_empty());
