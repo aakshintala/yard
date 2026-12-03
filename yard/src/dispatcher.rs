@@ -314,6 +314,7 @@ pub fn admit(
     if let Some(refused) = refused(&shared.lock(), config, id) {
         return Ok(Err(refused));
     }
+    let host = &config.service.host;
     let worker_host = config
         .hosts
         .get(host)
