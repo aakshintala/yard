@@ -648,6 +648,27 @@ impl Git for LiveGit {
             && !self.contains(path, second, &onto.0)?)
     }
 
+    fn reproduces_merge(&self, worktree: &Worktree, commit: &CommitSha) -> Result<bool, PortError> {
+        let path = &worktree.path;
+        let parents = self.git(path, &["rev-parse", &format!("{}^@", commit.0)])?;
+        let parents: Vec<&str> = parents.lines().collect();
+        let [first, second] = parents[..] else {
+            return Ok(false);
+        };
+        // Exit 0 is a clean merge, its tree on the first line; a conflict
+        // (exit 1) or a failure to run is a merge git does not reproduce.
+        let args = ["merge-tree", "--write-tree", first, second];
+        let output = match self.run(path, &args) {
+            Ok(output) if output.success => output,
+            _ => return Ok(false),
+        };
+        let Some(tree) = output.stdout.lines().next() else {
+            return Ok(false);
+        };
+        let own = self.git(path, &["rev-parse", &format!("{}^{{tree}}", commit.0)])?;
+        Ok(tree.trim() == own)
+    }
+
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
         let main = format!("refs/remotes/{REMOTE}/{}...HEAD", self.main);
         // `-z`: each path is written as stored, with no quoting for non-ASCII,
@@ -1070,6 +1091,34 @@ mod tests {
         sandbox.run(path, &["merge", "--quiet", "--no-edit", side.0.as_str()]);
         let side_merge = git.head(path).unwrap();
         assert!(!git.is_main_merge(&worktree, &side_merge, &by_hand).unwrap());
+    }
+
+    #[test]
+    fn a_merge_git_makes_is_reproduced_and_one_changed_by_hand_is_not() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let path = &worktree.path;
+        sandbox.write(path, "work", "one\n");
+        let mine = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        sandbox.push_to_main("other", "upstream", "upstream\n");
+        let MergeMain::Merged(merged) = sandbox.git.merge_main(&worktree).unwrap() else {
+            panic!("expected a merge");
+        };
+        let git = &sandbox.git;
+        assert!(git.reproduces_merge(&worktree, &merged).unwrap());
+        // A plain commit is no merge.
+        assert!(!git.reproduces_merge(&worktree, &mine).unwrap());
+
+        // The same merge with a file changed before its commit, as a
+        // conflict resolved by hand leaves it.
+        sandbox.run(path, &["reset", "--quiet", "--hard", mine.0.as_str()]);
+        sandbox.run(path, &["merge", "--quiet", "--no-commit", "origin/main"]);
+        sandbox.write(path, "work", "by hand\n");
+        sandbox.run(path, &["add", "work"]);
+        sandbox.run(path, &["commit", "--quiet", "--no-edit"]);
+        let by_hand = git.head(path).unwrap();
+        assert_eq!(git.parents(&worktree, &by_hand).unwrap().len(), 2);
+        assert!(!git.reproduces_merge(&worktree, &by_hand).unwrap());
     }
 
     #[test]

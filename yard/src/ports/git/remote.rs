@@ -141,6 +141,14 @@ impl Git for RemoteGit {
         })
     }
 
+    fn reproduces_merge(&self, worktree: &Worktree, commit: &CommitSha) -> Result<bool, PortError> {
+        let commit = commit.clone();
+        self.in_worktree(worktree, |worktree| GitCall::ReproducesMerge {
+            worktree,
+            commit,
+        })
+    }
+
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::ChangedPaths { worktree })
     }

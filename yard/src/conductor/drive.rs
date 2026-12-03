@@ -210,6 +210,15 @@ impl Conductor<'_> {
         let mut alerts = Vec::new();
         loop {
             let facts = Facts::fold(&self.events(ticket.id)?);
+            // The worktree is read before the PR: a failed or limited read
+            // of the old head must not hold back the new one. A requested
+            // close reads no PR and holds its own claim below.
+            if facts.unparked && !facts.finished && facts.close_reason.is_none() {
+                self.hold_claim(ticket.id, false)?;
+                if self.unparked_head(ticket.id, &facts)? {
+                    continue;
+                }
+            }
             let pr = match self.read_pr(ticket, &facts) {
                 Ok(pr) => pr,
                 Err(PortError::RateLimited { wait, .. }) => {
@@ -231,6 +240,9 @@ impl Conductor<'_> {
                 let closing = derived.position == Position::Run(Step::AfterMerge)
                     && facts.close_reason.is_some();
                 self.hold_claim(ticket.id, closing)?;
+                if facts.close_reason.is_some() && self.unparked_head(ticket.id, &facts)? {
+                    continue;
+                }
             }
             // Position is pure, so the window is judged here, against the
             // record the park is written to: a PR with no check is a wait until
@@ -1159,6 +1171,37 @@ impl Conductor<'_> {
             return Ok(false);
         }
         self.append(ticket, &Event::WorktreeMoved { commit })?;
+        Ok(true)
+    }
+
+    /// The first step after an unpark: whether the worktree, clean, is at a
+    /// head other than the one the record gives, as a role that committed a
+    /// repair there leaves it. When it is, that head is recorded before any
+    /// step judges the old one (a CI failure on it included): a merge of main
+    /// onto the recorded head whose tree git's own merge reproduces as
+    /// `main.merged`, which keeps the reviews, and any other commit as
+    /// `worktree.moved`, which both reviews read again. A dirty worktree is
+    /// left to the step, which parks as before.
+    fn unparked_head(&self, ticket: TicketId, facts: &Facts) -> Result<bool, ConductorError> {
+        let (true, false, Some(worktree), Some(recorded)) = (
+            facts.unparked,
+            facts.worktree_removed,
+            &facts.worktree,
+            &facts.head,
+        ) else {
+            return Ok(false);
+        };
+        let commit = self.git.current_head(worktree)?;
+        if &commit == recorded || self.git.changed(worktree)? {
+            return Ok(false);
+        }
+        let event = match self.git.is_main_merge(worktree, &commit, recorded)?
+            && self.git.reproduces_merge(worktree, &commit)?
+        {
+            true => Event::MainMerged { commit },
+            false => Event::WorktreeMoved { commit },
+        };
+        self.append(ticket, &event)?;
         Ok(true)
     }
 

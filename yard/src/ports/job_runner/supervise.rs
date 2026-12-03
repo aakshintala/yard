@@ -38,6 +38,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -342,13 +343,13 @@ pub(super) fn append(path: &Path, text: &str) -> io::Result<()> {
 }
 
 /// Write `text` to a temp file beside `path`, then rename it over `path`.
-/// The temp name is unique per call, not only per process: two threads of
-/// one process (the worker's watch and a cancel) may write one `path` at once.
+/// The temp name carries the pid and a per-call counter, so two threads
+/// writing the same `path` at once never share a temp file.
 pub(super) fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
-    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
     let mut temp = path.as_os_str().to_owned();
-    temp.push(format!(".{}.{n}.tmp", std::process::id()));
+    temp.push(format!(".{}.{call}.tmp", std::process::id()));
     fs::write(&temp, text)?;
     fs::rename(&temp, path)
 }
@@ -391,4 +392,49 @@ pub(super) fn command(yard: &Path, dir: &Path) -> Command {
         });
     }
     command
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Barrier};
+
+    use super::*;
+
+    #[test]
+    fn concurrent_write_atomic_calls_on_one_target_both_succeed() {
+        let dir = std::env::temp_dir().join(format!("yard-write-atomic-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("exit");
+        for round in 0..200 {
+            let barrier = Arc::new(Barrier::new(2));
+            let writers: Vec<_> = ["0", "stopped"]
+                .into_iter()
+                .map(|text| {
+                    let (barrier, target) = (Arc::clone(&barrier), target.clone());
+                    thread::spawn(move || {
+                        barrier.wait();
+                        write_atomic(&target, text)
+                    })
+                })
+                .collect();
+            for writer in writers {
+                writer
+                    .join()
+                    .unwrap()
+                    .unwrap_or_else(|e| panic!("round {round}: {e}"));
+            }
+            let ended = fs::read_to_string(&target).unwrap();
+            assert!(
+                ended == "0" || ended == "stopped",
+                "round {round}: {ended:?}"
+            );
+        }
+        let left: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["exit"], "no temp file is left behind");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
