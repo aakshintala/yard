@@ -40,7 +40,7 @@ A wait has no end, so one that lasts needs a voice. `yardd` keeps one record per
 |---|---|
 | Opened | When the first pass waits on the condition |
 | Alert | One `alert` post to the condition's role once it has been open `[waits] alert_after_minutes` (default 30; `ci:<repo>` alerts when it opens): switchyard for `github`, `host:<name>` and `ci:<repo>`, flywheel for `main:<repo>`. The `github` alert goes to flywheel as well, which paces lanes through an outage. The post lists how many tickets wait on it; a `main:<repo>` alert names each failed check, its run and the platform it runs on, and a `ci:<repo>` alert the runs that are stuck. It is not repeated |
-| Closed | When a pass that waited on it gets past it. A condition that closes before its alert posts nothing. One that closes after it writes a `note` from `yardd` to the same role, with `reply_to` the alert, saying it cleared and after how long. An `alert` is not a topic, so nothing is left open and the board's rules do not change |
+| Closed | When a pass that waited on it gets past it; for `ci:<repo>`, when no ticket of the repo is still past the threshold, so the last one to clear closes it, not the first. A condition that closes before its alert posts nothing. One that closes after it writes a `note` from `yardd` to the same role, with `reply_to` the alert, saying it cleared and after how long. An `alert` is not a topic, so nothing is left open and the board's rules do not change |
 | Shown | `yard status` and `GET /api/status` list open conditions with their age and ticket count |
 
 A red main that lasts is work, not waiting. The `main:<repo>` alert is flywheel's cue to file the ticket that fixes main, with the check and run from the alert; tickets go on waiting until main is green or the repo's `main_checks` (repos.md) stop counting that check.
@@ -185,6 +185,8 @@ UNVERIFIED: that a role activation clears a `job_failed` or `ci_failed` park as 
 Each is filed by the coordinator. #182 is replaced by P1 and P2; #131 and #175 stand as filed.
 
 ### P1. A park has a taker and a topic
+
+Depends on: review-rounds.md RR4 for `tickets.filed_by`, or P1 adds that column and `yard ticket new` sets it when RR4 has not merged.
 
 Done when:
 - [ ] The store call that appends `parked` or `spend.stopped` sets `for` from section 2's table and the roles' `parks` lists, and opens a `park` topic to that role in the same transaction; `unparked` and `close.requested` close it.

@@ -72,7 +72,7 @@ Storage:
 
 | Where | What | Written by |
 |---|---|---|
-| `findings.cause` | The current cause: one of the six, or NULL for a finding recorded before this column | Migration `<stamp>_finding_causes.sql`: `ALTER TABLE findings ADD COLUMN cause TEXT CHECK (cause IS NULL OR cause IN ('implementation', 'regression', 'spec_gap', 'test_gap', 'older', 'disputed'))` |
+| `findings.cause` | The current cause: one of the seven, or NULL for a finding recorded before this column | Migration `<stamp>_finding_causes.sql`: `ALTER TABLE findings ADD COLUMN cause TEXT CHECK (cause IS NULL OR cause IN ('implementation', 'regression', 'spec_gap', 'test_gap', 'environment', 'older', 'disputed'))` |
 | `review.done` | New field `causes`: one cause per id of `findings`, in the same order | `Store::record_review`, in its transaction |
 | `verify.done` | New field `causes`: an object from finding id to cause, for every finding whose cause the verify set: those it changed, every id of `preexisting` (`older`) and every id it added (`regression`). Absent or empty when it changed none | `Store::record_verify`, in its transaction, with the column updates |
 | `findings.settled` | New field `cause`: `disputed` | `Store::settle_findings` and `settle_findings_with_ruling`, with the column update |
@@ -99,7 +99,7 @@ and "with one string per finding" becomes "with one object per finding". A findi
 
 `briefs/verify.md`: after the bullet list, add:
 
-> Each finding shows its cause after its id. When the evidence shows another cause, give it in `causes`: `implementation`, `test_gap` or `spec_gap`. Leave out a finding whose cause stands. A finding in `preexisting` takes the cause `older`; do not list it in `causes`.
+> Each finding shows its cause after its id. When the evidence shows another cause, give it in `causes`: `implementation`, `test_gap`, `spec_gap`, or `environment` when the host or a tool failed and the change did not. Leave out a finding whose cause stands. A finding in `preexisting` takes the cause `older`; do not list it in `causes`.
 
 The sentence "You may add a new finding only when it is a P1 (wrong results, a crash, lost data or a security hole) that the fix diff itself introduces. Nothing else is new." becomes:
 
@@ -352,8 +352,8 @@ Each line of `contracts.md` or `spec.md` this design changes, for the ticket tha
 | contracts.md Events | `diagnose.done` | Adds `verdict`, `file`, `line`, `test`, `command`, `local`, `ci_job`, `ruled_out` | RR7 |
 | contracts.md Events | new | `diagnose.again` {`by`} | RR7 |
 | contracts.md Events, reasons | `reason` list | Adds `spec_gap`, `cause_not_found`, `no_ci_job` | RR4, RR7, RR8 |
-| contracts.md Events | `ticket.body_changed` | New: `old`, `ruling`, `by` | RR9 |
-| contracts.md Reviews | Causes | Adds `environment`; such a finding parks `environment` (parks.md) | RR9 |
+| contracts.md Events | `ticket.body_changed` | New: `old`, `ruling`, `by` | RR10 |
+| contracts.md Reviews | Causes | Adds `environment`; such a finding parks `environment` (parks.md) | RR10 |
 | contracts.md Reviews | "may add only a new P1 that the fix diff introduces" | "on a line the fix diff added or changed, cause `regression`; anything else goes in `elsewhere` and becomes a ticket" | RR2 |
 | contracts.md Reviews | "An `UNDECIDED` finding closes by a doc line the fix proposes..." and the `#19` line | Prefixed: "For findings recorded before finding causes:"; new findings use `spec_gap` (section 1d) | RR4 |
 | spec 4.5 | "An `UNDECIDED` row closes when the lane proposes the answer as a doc line..." | Replaced by: "A `spec_gap` finding parks for the role that filed the ticket, which rules with `yard unpark --ruling`" | RR4 |
@@ -467,11 +467,12 @@ Done when:
 
 Depends on: nothing.
 
-### RR9. An `environment` cause, and a ruling that changes the ticket's body
+### RR10. An `environment` cause, and a ruling that changes the ticket's body
 
 Depends on: RR2, RR4; parks.md P5 for the `environment` park.
 
 Done when:
+- [ ] `briefs/verify.md` carries section 1c's text with `environment`, the verify block's parser accepts it, and the `findings.cause` constraint admits it (a new migration when RR1's has shipped).
 - [ ] A verify may give a finding the cause `environment`; the position parks with `environment` before a fix job starts, and a plain `yard unpark` runs the verify again.
 - [ ] `yard unpark --ruling <text> --body <file>` replaces the body and appends `ticket.body_changed` in the ruling's transaction; `--body` without `--ruling` is refused; later briefs are built from the new body.
 - [ ] Tests on `position`: an `environment` finding parks and starts no fix; after `unparked` the verify runs. CLI: after a ruling with `--body`, the next review brief holds the new done-when lines and not the old ones.
