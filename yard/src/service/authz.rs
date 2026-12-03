@@ -4,7 +4,7 @@
 use super::actor::Actor;
 use crate::cli::{Command, CommitmentCommand, TicketCommand, TokenCommand};
 use crate::conductor::{Event, ParkReason};
-use crate::store::{Store, StoreError, TicketKind};
+use crate::store::{Store, StoreError};
 use crate::types::TicketId;
 
 /// Why a request is refused.
@@ -107,22 +107,16 @@ pub fn authorize(actor: &Actor, command: &Command, facts: &dyn Facts) -> Result<
     match command {
         Command::Ticket { command } => match command {
             TicketCommand::Show { .. } | TicketCommand::List | TicketCommand::Ready => Ok(()),
-            TicketCommand::New(new) => match who {
+            // The table gives a worker flake and host tickets. Those are
+            // filed by the conductor's pass inside yardd
+            // (`Store::file_once`), once per test, under the claim; this
+            // command cannot say what a ticket is for, so a worker gets none.
+            TicketCommand::New(_) => match who {
                 Owner | ReviewWorker => refuse("create a ticket"),
-                // A flake or host ticket, as the conductor files them: a
-                // public bug with nothing else set.
-                Worker(_)
-                    if new.kind != TicketKind::Bug
-                        || new.tier.is_some()
-                        || new.internal
-                        || new.github_issue.is_some()
-                        || !new.blocked_by.is_empty() =>
-                {
-                    refuse(
-                        "create this ticket: a worker files flake and host tickets only, \
-                         --kind bug with no tier, issue, blocker or --internal",
-                    )
-                }
+                Worker(_) => refuse(
+                    "create a ticket: yardd files flake and host tickets itself, in the \
+                     conductor's pass",
+                ),
                 _ => Ok(()),
             },
             TicketCommand::Close { ticket, .. } => match who {
@@ -339,13 +333,13 @@ mod tests {
             &facts,
             "-yyyyy---",
         );
-        // A flake or host ticket: the one shape a worker may file.
+        // A worker files none, whatever its shape.
         row(
             &[
                 "ticket", "new", "--repo", "o/r", "--title", "T", "--kind", "bug",
             ],
             &facts,
-            "-yyyyyy--",
+            "-yyyyy---",
         );
         row(
             &["ticket", "close", "t-1", "--note", "split"],
@@ -478,11 +472,12 @@ mod tests {
     }
 
     #[test]
-    fn a_worker_files_only_what_the_conductor_would() {
+    fn a_worker_files_no_ticket_through_the_command() {
         let worker = Actor::Identity("worker:mac".to_string());
         let new = ["ticket", "new", "--repo", "o/r", "--title", "T"];
         for extra in [
             &[][..],
+            &["--kind", "bug"],
             &["--kind", "task"],
             &["--kind", "sweep"],
             &["--kind", "bug", "--tier", "small"],

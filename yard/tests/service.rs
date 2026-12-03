@@ -1984,8 +1984,10 @@ fn under_on_a_worker_claims_as_its_host_and_names_no_holder() {
     ));
 }
 
+/// Flake and host tickets are filed by the conductor's pass in yardd, never
+/// through `ticket new`, so a worker's token creates no ticket of any kind.
 #[test]
-fn under_on_a_worker_files_a_bug_and_no_other_ticket() {
+fn under_on_a_worker_creates_no_ticket_through_the_command() {
     let world = enforcing("on-worker-new", "on");
     let worker = issued(ask_as(
         &world,
@@ -1994,14 +1996,18 @@ fn under_on_a_worker_files_a_bug_and_no_other_ticket() {
         None,
     ));
     let new = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
-    for kind in ["task", "sweep"] {
+    for kind in ["bug", "task", "sweep"] {
         let args: Vec<&str> = new.iter().copied().chain(["--kind", kind]).collect();
         let error = refusal(ask_as(&world, &args, own() + 4, Some(&worker)));
-        assert!(error.contains("flake and host tickets only"), "{error}");
+        assert!(
+            error.contains("yardd files flake and host tickets itself"),
+            "{error}"
+        );
     }
     assert!(world.store.list_tickets().unwrap().is_empty());
-    let args: Vec<&str> = new.iter().copied().chain(["--kind", "bug"]).collect();
-    let filed = ask_as(&world, &args, own() + 4, Some(&worker));
+    // A role still files one.
+    let flywheel = role_token(&world, "flywheel");
+    let filed = ask_as(&world, &new, role_uid(), Some(&flywheel));
     assert!(matches!(filed, Response::Ok(_)), "{filed:?}");
     assert_eq!(world.store.list_tickets().unwrap().len(), 1);
 }
