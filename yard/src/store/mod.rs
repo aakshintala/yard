@@ -237,7 +237,8 @@ impl Store {
     /// [`Store::open`], but when a migration is pending (or the store counts
     /// its migrations the old way) it first writes a `VACUUM INTO` copy of the
     /// database to `backup_dir`, named `yard-before-<last applied
-    /// migration>.db`, so the binary that wrote the store can be put back. A
+    /// migration>-<UTC time>.db`, so the binary that wrote the store can be
+    /// put back. A
     /// fresh store has nothing to copy. Fails, leaving the store as it was,
     /// when the copy cannot be written.
     pub fn open_backed_up(
@@ -259,7 +260,7 @@ impl Store {
         std::fs::create_dir_all(backup_dir).map_err(error)?;
         let lock = std::fs::File::create(backup_dir.join("yard-upgrade.lock")).map_err(error)?;
         lock.lock().map_err(error)?;
-        back_up_before_migrating(&conn, MIGRATIONS, backup_dir)?;
+        back_up_before_migrating(&conn, MIGRATIONS, backup_dir, clock.now())?;
         // The lock is released when `lock` drops, after the migration.
         Store::prepare(conn, clock)
     }
@@ -471,13 +472,15 @@ fn copy_name(conn: &Connection, migrations: &[(&str, &str)]) -> Result<Option<St
     Ok(Some(last))
 }
 
-/// Write `dir/yard-before-<name from [`copy_name`]>.db` when there is one. The
-/// file for a state that was copied before is replaced, since the data has
-/// moved on.
+/// Write `dir/yard-before-<name from [`copy_name`]>-<UTC time of `now`>.db`
+/// when there is one. A name is never reused: a second attempt from the same
+/// recorded state, say after a crash between two pending migrations, gets a
+/// later time, so the copy from before the first attempt is kept.
 fn back_up_before_migrating(
     conn: &Connection,
     migrations: &[(&str, &str)],
     dir: &Path,
+    now: Timestamp,
 ) -> Result<(), StoreError> {
     let Some(last) = copy_name(conn, migrations)? else {
         return Ok(());
@@ -487,10 +490,19 @@ fn back_up_before_migrating(
         source,
     };
     std::fs::create_dir_all(dir).map_err(error)?;
-    let target = dir.join(format!("yard-before-{last}.db"));
-    match std::fs::remove_file(&target) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(error(e)),
-        _ => {}
+    // Two attempts in one second, or a wall clock stepped back, would name a
+    // file that exists, which `VACUUM INTO` refuses: take the next second.
+    let mut at = now;
+    let mut target = dir.join(format!(
+        "yard-before-{last}-{}.db",
+        commitments::file_stamp(at)
+    ));
+    while target.exists() {
+        at = Timestamp(at.0 + 1_000);
+        target = dir.join(format!(
+            "yard-before-{last}-{}.db",
+            commitments::file_stamp(at)
+        ));
     }
     conn.execute("VACUUM INTO ?1", [target.to_string_lossy()])?;
     Ok(())
@@ -732,6 +744,9 @@ mod tests {
         found
     }
 
+    /// 2026-12-03T12:00:00Z.
+    const NOON: Timestamp = Timestamp(1_796_299_200_000);
+
     #[test]
     fn a_pending_migration_is_preceded_by_a_copy_that_the_old_list_opens() {
         let dir = std::env::temp_dir().join(format!("yard-pre-migration-{}", std::process::id()));
@@ -747,18 +762,62 @@ mod tests {
         let mut list = MIGRATIONS.to_vec();
         list.push(("299912312359_next", "CREATE TABLE next (x INTEGER) STRICT;"));
         let conn = Store::connect(&path).unwrap();
-        back_up_before_migrating(&conn, &list, &backup_dir).unwrap();
+        back_up_before_migrating(&conn, &list, &backup_dir, NOON).unwrap();
         let store = Store::prepare(conn, Arc::new(SystemClock)).unwrap();
         store.migrate_with(&list).unwrap();
         drop(store);
-        assert_eq!(backups(&backup_dir), [format!("yard-before-{last}.db")]);
-        let old = Store::open(
-            &backup_dir.join(format!("yard-before-{last}.db")),
-            Arc::new(SystemClock),
-        )
-        .unwrap();
+        let copy = format!("yard-before-{last}-20261203T120000Z.db");
+        assert_eq!(backups(&backup_dir), std::slice::from_ref(&copy));
+        let old = Store::open(&backup_dir.join(copy), Arc::new(SystemClock)).unwrap();
         assert_eq!(names(&old), known());
         assert_eq!(old.list_tickets().unwrap().len(), 1);
+        drop(old);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_crash_between_two_pending_migrations_keeps_the_copy_from_before_both() {
+        let dir = std::env::temp_dir().join(format!("yard-crash-between-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("yard.db");
+        let backup_dir = dir.join("backups");
+        std::fs::create_dir_all(&dir).unwrap();
+        drop(Store::open(&path, Arc::new(SystemClock)).unwrap());
+        let last = known().pop().unwrap();
+        // Both sort before the last recorded migration, so the name of the
+        // last applied one does not change when the first is applied.
+        let first = (
+            "000000000001_first",
+            "CREATE TABLE first (x INTEGER) STRICT;",
+        );
+        let second = (
+            "000000000002_second",
+            "CREATE TABLE second (x INTEGER) STRICT;",
+        );
+        let mut upgrade = MIGRATIONS.to_vec();
+        upgrade.extend([first, second]);
+        // The first start copies, applies `first` and crashes before `second`.
+        let conn = Store::connect(&path).unwrap();
+        back_up_before_migrating(&conn, &upgrade, &backup_dir, NOON).unwrap();
+        let store = Store::prepare(conn, Arc::new(SystemClock)).unwrap();
+        let mut crashed = MIGRATIONS.to_vec();
+        crashed.push(first);
+        store.migrate_with(&crashed).unwrap();
+        drop(store);
+        // The next start, in the same second, copies the half-migrated store.
+        let conn = Store::connect(&path).unwrap();
+        back_up_before_migrating(&conn, &upgrade, &backup_dir, NOON).unwrap();
+        drop(conn);
+        let before = format!("yard-before-{last}-20261203T120000Z.db");
+        assert_eq!(
+            backups(&backup_dir),
+            [
+                before.clone(),
+                format!("yard-before-{last}-20261203T120001Z.db")
+            ]
+        );
+        let old = Store::open(&backup_dir.join(before), Arc::new(SystemClock)).unwrap();
+        assert_eq!(names(&old), known());
         drop(old);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -782,8 +841,10 @@ mod tests {
         let path = store_from_before(&dir);
         let backup_dir = dir.join("backups");
         drop(Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir).unwrap());
-        assert_eq!(backups(&backup_dir), ["yard-before-user_version_13.db"]);
-        let copy = Connection::open(backup_dir.join("yard-before-user_version_13.db")).unwrap();
+        let found = backups(&backup_dir);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].starts_with("yard-before-user_version_13-"));
+        let copy = Connection::open(backup_dir.join(&found[0])).unwrap();
         let version: i64 = copy
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
@@ -819,7 +880,9 @@ mod tests {
             for opener in openers {
                 opener.join().unwrap();
             }
-            let copy = Connection::open(backup_dir.join("yard-before-user_version_13.db")).unwrap();
+            let found = backups(&backup_dir);
+            assert_eq!(found.len(), 1, "round {round}: {found:?}");
+            let copy = Connection::open(backup_dir.join(&found[0])).unwrap();
             let version: i64 = copy
                 .query_row("PRAGMA user_version", [], |row| row.get(0))
                 .unwrap();

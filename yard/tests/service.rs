@@ -839,6 +839,38 @@ fn backups_are_made_on_schedule_and_the_oldest_are_deleted() {
 }
 
 #[test]
+fn backup_keep_keeps_the_newest_copies_from_before_a_migration() {
+    let mut world = World::with("backup-before", |text| {
+        text.replacen("backup_keep = 24", "backup_keep = 2", 1)
+    });
+    let dir = world.config().service.backup_dir.clone();
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in [
+        "yard-before-202612010000_a-20261201T000000Z.db",
+        "yard-before-202612010000_a-20261202T000000Z.db",
+        "yard-before-202612020000_b-20261203T000000Z.db",
+        "yard-before-user_version_13.db",
+    ] {
+        std::fs::write(dir.join(name), "").unwrap();
+    }
+    world.tick();
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "yard-1000000.db",
+            "yard-before-202612010000_a-20261202T000000Z.db",
+            "yard-before-202612020000_b-20261203T000000Z.db",
+            "yard-before-user_version_13.db",
+        ]
+    );
+}
+
+#[test]
 fn a_backup_written_after_the_wall_clock_steps_back_is_kept() {
     let mut world = World::with("backup-step", |text| {
         text.replacen("backup_keep = 24", "backup_keep = 2", 1)

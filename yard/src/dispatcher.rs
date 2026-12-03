@@ -308,6 +308,26 @@ impl Dispatcher {
         for (_, path) in kept.into_iter().take(extra) {
             std::fs::remove_file(&path).map_err(error)?;
         }
+        // The copies taken before migrating, `yard-before-<migration>-<UTC
+        // time>.db`, are kept to the newest `backup_keep` of their own.
+        let mut before: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
+            .map_err(error)?
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                let name = path.file_name()?.to_str()?;
+                let rest = name.strip_prefix("yard-before-")?.strip_suffix(".db")?;
+                let (_, stamp) = rest.rsplit_once('-')?;
+                let shape =
+                    stamp.len() == 16 && stamp.as_bytes()[8] == b'T' && stamp.ends_with('Z');
+                let stamp = shape.then(|| stamp.to_string())?;
+                Some((stamp, path))
+            })
+            .collect();
+        before.sort();
+        let extra = before.len().saturating_sub(service.backup_keep);
+        for (_, path) in before.into_iter().take(extra) {
+            std::fs::remove_file(&path).map_err(error)?;
+        }
         Ok(())
     }
 }

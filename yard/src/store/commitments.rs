@@ -218,6 +218,20 @@ pub fn format_at(at: Timestamp) -> String {
     )
 }
 
+/// `at` as `YYYYMMDDTHHMMSSZ`, UTC: a timestamp for a file name, which
+/// sorts by time.
+pub(super) fn file_stamp(at: Timestamp) -> String {
+    let days = at.0.div_euclid(DAY_MS);
+    let seconds = at.0.rem_euclid(DAY_MS) / 1_000;
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}{month:02}{day:02}T{:02}{:02}{:02}Z",
+        seconds / 3_600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
 /// Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's
 /// algorithm).
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
