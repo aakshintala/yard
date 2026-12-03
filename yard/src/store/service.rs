@@ -7,7 +7,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use super::{Held, Store, StoreError};
-use crate::ports::job_runner::{JobKind, JobState};
+use crate::ports::job_runner::{JobKind, JobState, Usage};
 use crate::types::{JobId, TicketId, Timestamp};
 
 /// What a ticket has spent so far: tokens (input plus output) over all its
@@ -56,7 +56,8 @@ const SPEND: &str = "
      WHERE runs.ticket_id = tickets.id AND COALESCE(jobs.cost_estimated, 1) = 1),
     (SELECT COUNT(*) FROM jobs JOIN runs ON runs.id = jobs.run_id
      WHERE runs.ticket_id = tickets.id AND jobs.kind != 'check'
-       AND jobs.cost_usd IS NULL)";
+       AND jobs.cost_usd IS NULL
+       AND NOT (jobs.state IS NULL AND jobs.handle IS NULL))";
 
 fn spend_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<Spend> {
     let uncosted: i64 = row.get(4)?;
@@ -157,18 +158,30 @@ impl Store {
         key: &str,
         log: &str,
     ) -> Result<(), StoreError> {
-        self.while_held(held, || self.end_unstarted(key, log))
+        self.while_held(held, || self.end_unstarted(key, log, None, &Usage::default()))
     }
 
     /// End the unfinished job under `key` as [`Store::end_unstarted_job`]
     /// does, with no claim to fence it. For yardd only, on a job no pass will
     /// end: at its start, before it serves anything, and on a ticket it has
-    /// just stopped, which no pass runs until a release.
-    pub fn end_job_unfenced(&self, key: &str, log: &str) -> Result<(), StoreError> {
-        self.end_unstarted(key, log)
+    /// just stopped, which no pass runs until a release. `tokens` and `usage`
+    /// are what the job's record gave before it was stopped.
+    pub fn end_job_unfenced(
+        &self,
+        key: &str,
+        log: &str,
+        (tokens, usage): (Option<u64>, Usage),
+    ) -> Result<(), StoreError> {
+        self.end_unstarted(key, log, tokens, &usage)
     }
 
-    fn end_unstarted(&self, key: &str, log: &str) -> Result<(), StoreError> {
+    fn end_unstarted(
+        &self,
+        key: &str,
+        log: &str,
+        tokens: Option<u64>,
+        usage: &Usage,
+    ) -> Result<(), StoreError> {
         let job = self
             .conn
             .query_row(
@@ -178,7 +191,7 @@ impl Store {
             )
             .optional()?;
         if let Some(job) = job {
-            self.finish_job(JobId(job), JobState::Failed, log, None)?;
+            self.finish_job_using(JobId(job), JobState::Failed, log, tokens, usage)?;
         }
         Ok(())
     }

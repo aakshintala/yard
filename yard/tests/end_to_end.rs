@@ -2004,6 +2004,28 @@ fn a_close_stops_the_tickets_running_job_and_records_it_ended_before_removing_th
 }
 
 #[test]
+fn a_close_keeps_the_usage_of_the_job_it_stops() {
+    let world = World::new();
+    let (ticket, _) = abandoned_mid_build(&world);
+    let usage = yard::ports::job_runner::Usage {
+        input_tokens: Some(144),
+        output_tokens: Some(51_142),
+        cache_read_tokens: Some(9_050_561),
+        cache_write_tokens: Some(173_988),
+        cost_usd: Some(4.23),
+        cost_estimated: Some(false),
+    };
+    world.jobs.use_usage(usage);
+
+    assert_eq!(world.run(ticket), done());
+
+    let job = world.store.jobs(ticket).unwrap().remove(0);
+    assert_eq!(job.state, Some(JobState::Failed));
+    assert_eq!(job.usage, usage);
+    assert_eq!(job.tokens, Some(100));
+}
+
+#[test]
 fn a_job_that_cannot_be_stopped_leaves_the_worktree_in_place() {
     let world = World::new();
     let (ticket, _) = abandoned_mid_build(&world);

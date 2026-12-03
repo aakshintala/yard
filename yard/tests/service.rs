@@ -1052,6 +1052,38 @@ fn a_model_job_with_no_cost_makes_the_brake_count_tokens_whatever_it_recorded() 
 }
 
 #[test]
+fn the_brake_at_a_job_boundary_counts_cost_though_the_next_job_is_reserved() {
+    let world = World::new("brake-boundary");
+    let spent = costed_merges(&world, 1.0);
+    let measure_of = |id| {
+        let mut medians = yard::dispatcher::Medians::new();
+        (
+            yard::dispatcher::brake(&world.store, id, &mut medians).unwrap(),
+            world.store.events(id).unwrap(),
+        )
+    };
+    // $2 and 1,000 tokens against a median of $1 and 100 tokens: cheap by
+    // cost, dear by tokens.
+    let t = world.ticket("t", TicketKind::Task);
+    spent(t, Some(1_000), paid(2.0));
+    // The conductor reserves the next job before it asks the brake.
+    let run = world.store.start_run(t, "lane-host").unwrap();
+    world.store.new_job(run, t, JobKind::Build).unwrap();
+    let (stopped, _) = measure_of(t);
+    assert!(!stopped, "the brake counted the job that has not started");
+
+    // A job that started and gave no cost yet still makes the cost unknown.
+    let u = world.ticket("u", TicketKind::Task);
+    spent(u, Some(1_000), paid(2.0));
+    let run = world.store.start_run(u, "lane-host").unwrap();
+    let running = world.store.new_job(run, u, JobKind::Build).unwrap();
+    world.store.set_job_handle(running.id, "job-1").unwrap();
+    let (stopped, events) = measure_of(u);
+    assert!(stopped);
+    assert_eq!(events.last().unwrap().payload["measure"], "tokens");
+}
+
+#[test]
 fn the_spend_brake_compares_a_ticket_with_its_own_repos_median() {
     let world = World::new("brake-repo");
     let spent = |id: TicketId, tokens: u64| {
@@ -1446,6 +1478,59 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
     assert_eq!(shared.slots.in_use(), 1);
     let rows = world.store.jobs(a).unwrap();
     assert_eq!(rows.iter().find(|j| j.id == far.id).unwrap().state, None);
+}
+
+/// A record with every field the runner gives.
+fn full_usage() -> Usage {
+    Usage {
+        input_tokens: Some(144),
+        output_tokens: Some(51_142),
+        cache_read_tokens: Some(9_050_561),
+        cache_write_tokens: Some(173_988),
+        cost_usd: Some(4.23),
+        cost_estimated: Some(false),
+    }
+}
+
+#[test]
+fn a_restart_keeps_the_usage_of_a_stopped_tickets_build() {
+    let world = World::new("recover-usage");
+    let a = world.ticket("a", TicketKind::Task);
+    world
+        .store
+        .claim(a, "run@lane-host", Duration::from_secs(3600))
+        .unwrap();
+    let key = world.running_build(a);
+    world
+        .store
+        .append_event(
+            a,
+            "parked",
+            &json!({"step": "build", "reason": "pass_failed", "seen": "", "logs": []}),
+        )
+        .unwrap();
+    let shared = Shared::new(1);
+    let jobs = world.lanes.jobs.lock().unwrap();
+    jobs.use_usage(full_usage());
+    yard::service::reserve_unfinished(&world.store, "lane-host", &shared, &*jobs).unwrap();
+    assert!(jobs.stopped().contains(&key));
+    let ended = world.store.jobs(a).unwrap().pop().unwrap();
+    assert_eq!(ended.usage, full_usage());
+    assert_eq!(ended.tokens, Some(100));
+}
+
+#[test]
+fn a_service_stop_keeps_the_usage_of_the_jobs_it_ends() {
+    let world = World::new("stop-usage");
+    let a = world.ticket("a", TicketKind::Task);
+    let key = world.running_build(a);
+    let jobs = world.lanes.jobs.lock().unwrap();
+    jobs.use_usage(full_usage());
+    yard::service::stop_jobs(&world.store, "lane-host", &world.shared, &*jobs, a, None).unwrap();
+    assert!(jobs.stopped().contains(&key));
+    let ended = world.store.jobs(a).unwrap().pop().unwrap();
+    assert_eq!(ended.state, Some(JobState::Failed));
+    assert_eq!(ended.usage, full_usage());
 }
 
 #[test]

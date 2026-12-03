@@ -1,7 +1,9 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 
-use super::{JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState};
+use super::{
+    JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, Usage,
+};
 use crate::ports::PortError;
 use crate::types::Tier;
 
@@ -21,6 +23,7 @@ pub struct FakeJobRunner {
     models: RefCell<HashMap<JobKind, JobModel>>,
     resumable: std::cell::Cell<bool>,
     resumed: RefCell<Vec<(JobHandle, String)>>,
+    usage: RefCell<Usage>,
 }
 
 impl FakeJobRunner {
@@ -34,7 +37,13 @@ impl FakeJobRunner {
             models: RefCell::new(HashMap::new()),
             resumable: std::cell::Cell::new(false),
             resumed: RefCell::new(Vec::new()),
+            usage: RefCell::new(Usage::default()),
         }
+    }
+
+    /// Say what every job's record gives for its usage from now on.
+    pub fn use_usage(&self, usage: Usage) {
+        *self.usage.borrow_mut() = usage;
     }
 
     /// Say that jobs of `kind` run on `model` of `family` from now on.
@@ -221,7 +230,7 @@ impl JobRunner for FakeJobRunner {
         Ok(JobResult {
             log: log.unwrap_or_else(|| format!("logs/{}.log", job.0)),
             tokens: Some(100),
-            usage: Default::default(),
+            usage: *self.usage.borrow(),
             output,
         })
     }

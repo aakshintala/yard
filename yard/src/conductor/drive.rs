@@ -22,7 +22,7 @@ use crate::ports::github::{
 };
 use crate::ports::job_runner::{
     CheckEnd, CheckFailure, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
-    MergeConflict,
+    MergeConflict, Usage,
 };
 use crate::store::{
     DecisionKind, EventRow, Finding, Held, Job, NewTicket, ReviewKind, Store, StoreError, Ticket,
@@ -1850,12 +1850,15 @@ impl Conductor<'_> {
                 Some(handle) => Some(JobHandle(handle)),
                 None => self.jobs.find(&job.key)?,
             };
-            let log = match handle {
-                Some(handle) => self.jobs.result(&handle)?.log,
-                None => String::new(),
+            let (log, tokens, usage) = match handle {
+                Some(handle) => {
+                    let result = self.jobs.result(&handle)?;
+                    (result.log, result.tokens, result.usage)
+                }
+                None => (String::new(), None, Usage::default()),
             };
             self.store
-                .finish_job(job.id, JobState::Failed, &log, None)?;
+                .finish_job_using(job.id, JobState::Failed, &log, tokens, &usage)?;
         }
         Ok(())
     }

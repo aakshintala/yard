@@ -37,10 +37,10 @@ use crate::ports::git::Git;
 use crate::ports::git::remote::RemoteGit;
 use crate::ports::github::live::TokenCache;
 use crate::ports::github::{BaseCi, GitHub};
-use crate::ports::job_runner::JobRunner;
+use crate::ports::job_runner::{JobHandle, JobRunner, Usage};
 use crate::ports::job_runner::live::LiveJobRunner;
 use crate::ports::job_runner::remote::{RemoteJobRunner, Workers};
-use crate::store::{EventRow, Store, StoreError};
+use crate::store::{EventRow, Store, StoreError, UnfinishedJob};
 use crate::types::TicketId;
 
 use gate::{BuildSlots, Gated};
@@ -273,7 +273,7 @@ pub fn reserve_unfinished(
         };
         match slots.stop(jobs, &job.key) {
             Ok(()) => {
-                store.end_job_unfenced(&job.key, ended)?;
+                store.end_job_unfenced(&job.key, ended, spent_by(jobs, &job))?;
                 shared.lock().unstopped.remove(&job.key);
             }
             Err(error) => {
@@ -286,6 +286,19 @@ pub fn reserve_unfinished(
         }
     }
     Ok(())
+}
+
+/// What a job's record gave before yardd stopped it: nothing known when the
+/// runner has no record of it.
+fn spent_by(jobs: &dyn JobRunner, job: &UnfinishedJob) -> (Option<u64>, Usage) {
+    let handle = match &job.handle {
+        Some(handle) => Some(JobHandle(handle.clone())),
+        None => jobs.find(&job.key).ok().flatten(),
+    };
+    match handle.and_then(|handle| jobs.result(&handle).ok()) {
+        Some(result) => (result.tokens, result.usage),
+        None => (None, Usage::default()),
+    }
 }
 
 /// The log of a job yardd stopped because its ticket was stopped.
@@ -320,7 +333,7 @@ pub fn stop_jobs(
         seen.push(job.key.clone());
         match shared.slots.stop(jobs, &job.key) {
             Ok(()) => {
-                store.end_job_unfenced(&job.key, STOPPED)?;
+                store.end_job_unfenced(&job.key, STOPPED, spent_by(jobs, &job))?;
                 shared.lock().unstopped.remove(&job.key);
             }
             Err(error) => {
