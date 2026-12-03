@@ -310,7 +310,7 @@ impl Server {
             Command::Job {
                 command: JobCommand::Stop { ticket, by },
             } => {
-                let store = Store::open(&self.config.database, self.clock.clone())?;
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
                 stop_jobs(&store, *ticket, by, &|key| {
                     self.lanes.stop_job(*ticket, key)
                 })

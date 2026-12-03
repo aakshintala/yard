@@ -298,14 +298,14 @@ impl Lanes for LiveLanes {
         by: &str,
         note: &str,
     ) -> Result<Vec<EventRow>, ConductorError> {
-        let store = Store::open(&self.config.database, Arc::new(SystemClock))?;
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config, &self.yard, Some(&repo))?;
         crate::conductor::adopt(&store, &live.git, &live.github, ticket, by, note)
     }
 
     fn stop_job(&self, ticket: TicketId, key: &str) -> Result<(), ConductorError> {
-        let store = Store::open(&self.config.database, Arc::new(SystemClock))?;
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config, &self.yard, Some(&repo))?;
         Ok(self.jobs(live.jobs).stop(key)?)
