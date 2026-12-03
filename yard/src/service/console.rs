@@ -364,7 +364,7 @@ impl Console {
                 415,
                 "send the body as Content-Type: application/json",
             )),
-            true => Store::open(&self.config.database, self.clock.clone())
+            true => Store::open_configured(&self.config, self.clock.clone())
                 .map_err(writes::Refusal::from)
                 .and_then(|store| writes::run(&store, target, body)),
         };
@@ -384,7 +384,7 @@ impl Console {
         what: &str,
         read: impl FnOnce(&Store) -> Result<Option<Value>, crate::store::StoreError>,
     ) -> Answer {
-        let value = Store::open(&self.config.database, self.clock.clone()).and_then(|s| read(&s));
+        let value = Store::open_configured(&self.config, self.clock.clone()).and_then(|s| read(&s));
         match value {
             Ok(Some(value)) => Answer::json(200, &value),
             Ok(None) => Answer::error(404, true),
@@ -397,7 +397,7 @@ impl Console {
 
     /// The system table of the console API, from slots, claims and memory.
     pub fn system(&self) -> Result<Value, crate::store::StoreError> {
-        let store = Store::open(&self.config.database, self.clock.clone())?;
+        let store = Store::open_configured(&self.config, self.clock.clone())?;
         let state = self.shared.lock().clone();
         let service_host = &self.config.service.host;
         let mut hosts = Vec::new();

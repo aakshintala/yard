@@ -15,6 +15,10 @@ Restart=on-failure
 RestartSec=5
 # Passes are resumable: a stop kills them and the next start reruns them.
 KillMode=control-group
+# Jobs run in this unit. systemd's default, OOMPolicy=stop, stops the whole
+# unit when the kernel kills one process for memory, such as a compiler's link
+# step: yardd would restart with every job dead. Continue instead.
+OOMPolicy=continue
 
 [Install]
 WantedBy=multi-user.target

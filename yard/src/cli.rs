@@ -658,7 +658,7 @@ fn request(command: &Command) -> Result<Request, CliError> {
 /// [`run`], with `yard` as the binary the job runner starts supervisors with.
 fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let config = Config::load(&cli.config)?;
-    let store = Store::open(&config.database, Arc::new(SystemClock))?;
+    let store = Store::open_configured(&config, Arc::new(SystemClock))?;
     let repo = match &cli.command {
         Command::Run { ticket, .. } => Some(store.ticket(*ticket)?.repo),
         _ => None,
@@ -711,7 +711,7 @@ pub fn live_ports(
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
     // The call log writes through its own connection to the same database.
-    let log = Store::open(&config.database, Arc::new(SystemClock))?;
+    let log = Store::open_configured(config, Arc::new(SystemClock))?;
     let app = |app: &crate::config::App| AppConfig {
         app_id: app.app_id,
         key_path: app.key_path.clone(),

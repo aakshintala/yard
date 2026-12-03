@@ -39,6 +39,7 @@ One ticket owns one row. A ticket that needs another row's file adds to it and c
 - The store records each applied migration by name in the `migrations` table (`name`, `applied_at`). At open it applies, in name order, every known migration not recorded, each in its own transaction with its record. A migration that merges after one that sorts later has been applied still runs.
 - A recorded name this build does not know is refused at open: the binary is older than the store.
 - A store from before the `migrations` table is adopted at its first open: the first `user_version` names are recorded as applied, and `user_version` is set to 1000000 so a binary from before refuses it.
+- `yardd` and the CLI open the store with `Store::open_configured`: when a migration is pending, or the store still counts its migrations in `user_version`, it first writes a `VACUUM INTO` copy to `[service] backup_dir`, named `yard-before-<last applied migration>.db` (`yard-before-user_version_<n>.db` before adoption), and refuses to open if the copy fails. The dispatcher's pruning does not touch these files (#183).
 - A migration, once on `main`, is never edited. Fix it with a new migration.
 
 ## Events
