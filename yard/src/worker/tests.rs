@@ -434,8 +434,49 @@ fn a_restarted_worker_sends_finished_for_a_job_it_did_not_launch() {
         .stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
+    wait_until("the restarted worker to wait on the job", || {
+        restarted.lock_watching().contains(&key)
+    });
     fs::write(lane.join("go"), "").unwrap();
 
+    loop {
+        match read(&mut yardd.reader).expect("no finished within 5 s") {
+            Some(Message::Finished { key: got, .. }) => {
+                assert_eq!(got, key);
+                break;
+            }
+            Some(_) => {}
+            None => panic!("the connection closed"),
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A restarted worker that registers a job dir with no lock yet, as when the
+/// last worker died between spawning the supervisor and its lock.
+#[test]
+fn a_restarted_worker_also_waits_on_a_job_whose_supervisor_has_not_locked_yet() {
+    let dir = temp_dir("pending");
+    let key = "t-1-check-1000-1";
+    let job = dir.join("worker-jobs").join(key);
+    fs::create_dir_all(&job).unwrap();
+    fs::write(job.join("kind"), "check").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let worker = Arc::new(Worker::new(worker_config(&dir, &addr, RIGHT)).unwrap());
+    let serving = worker.clone();
+    let _serving = std::thread::spawn(move || serving.connect_once());
+    let mut yardd = FakeYardd::accept(&listener);
+    yardd
+        .stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    wait_until("the worker to wait on the job", || {
+        worker.lock_watching().contains(key)
+    });
+    // The supervisor comes up, locks and ends.
+    fs::write(job.join("lock"), "1").unwrap();
+    fs::write(job.join("exit"), "0").unwrap();
     loop {
         match read(&mut yardd.reader).expect("no finished within 5 s") {
             Some(Message::Finished { key: got, .. }) => {

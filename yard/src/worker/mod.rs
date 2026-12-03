@@ -18,7 +18,7 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -31,6 +31,9 @@ use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
 use protocol::{
     CallError, Ended, FILES, Fetched, JobDirState, JobEntry, JobFile, Message, VERSION,
 };
+
+/// How long `watch` gives a job dir's supervisor to take its lock.
+const LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// The most a `fetch` reply carries, whatever `max` it was asked for.
 const FETCH_MAX: u64 = 4 << 20;
@@ -242,7 +245,7 @@ impl Worker {
         *self.lock_writer() = Some((number, writer.try_clone().map_err(protocol)?));
         self.live.store(number, Ordering::SeqCst);
         self.heartbeats(number);
-        self.watch_running();
+        self.watch_unfinished();
         while let Ok(Some(message)) = read(&mut reader) {
             let worker = self.clone();
             std::thread::spawn(move || worker.call(number, message));
@@ -401,13 +404,14 @@ impl Worker {
         Ok(Answer::Started(started.0.clone(), started.0))
     }
 
-    /// Wait on every job whose supervisor runs and that no thread of this
-    /// process waits on: one that started before this process did.
-    /// A job dir with no lock has no supervisor yet; the `launch` that made
-    /// it starts its own wait.
-    fn watch_running(self: &Arc<Worker>) {
+    /// Wait on every job that is running or pending and that no thread of
+    /// this process waits on: one that started before this process did. A
+    /// pending one may have a supervisor on its way, and `watch` waits for
+    /// its lock.
+    fn watch_unfinished(self: &Arc<Worker>) {
         for job in self.jobs() {
-            if job.state == JobDirState::Running && key_kind(&job.key).is_some() {
+            let unfinished = matches!(job.state, JobDirState::Running | JobDirState::Pending);
+            if unfinished && key_kind(&job.key).is_some() {
                 self.watch_in_thread(&job.key);
             }
         }
@@ -430,8 +434,18 @@ impl Worker {
         self.watching.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Wait for the job under `key` to end and send `finished`.
+    /// Wait for the job under `key` to end and send `finished`. A job dir
+    /// with no lock yet gets [`LOCK_WAIT`] for its supervisor to take it.
     fn watch(&self, key: &str) {
+        let dir = self.config.state.join(key);
+        let until = Instant::now() + LOCK_WAIT;
+        while !dir.join("lock").exists() && !dir.join("exit").exists() {
+            if Instant::now() >= until {
+                eprintln!("yard worker: {key} has no supervisor to wait on");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let runner = self.runner(key);
         let handle = JobHandle(key.to_string());
         let ended = runner

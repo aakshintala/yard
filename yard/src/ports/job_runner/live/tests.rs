@@ -1916,54 +1916,62 @@ fn a_base_run_that_waits_on_the_clone_lock_does_not_hold_the_wait_past_its_timeo
     );
 }
 
-/// A checkout that exists may be one a start is still writing under the
-/// clone's lock, which the test holds. A second start waits for the lock
-/// rather than run the base in that checkout.
+/// Two calls, each with a runner of its own as the worker builds one per
+/// call, find a check failed and both start its base run. A `post-checkout`
+/// hook makes `git worktree add` slow, and logs where it starts and ends. One
+/// add runs, and the base run starts only after it ends.
 #[test]
-fn a_base_run_never_starts_in_a_checkout_whose_add_is_still_under_the_clone_lock() {
-    let setup = Setup::new("check-base-half-written");
+fn concurrent_waits_on_a_failed_check_add_the_base_checkout_once_and_run_after_it() {
+    let setup = Setup::new("check-base-concurrent");
     let lane = setup.repo();
+    let log = setup.root.join("order.log");
+    let hook = setup
+        .root
+        .join("clones/example/widgets/.git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\necho add-start >> {0}\nsleep 1\necho add-end >> {0}\n",
+            p(&log)
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
     let mut config = setup.config();
-    config.check = setup.script("check.sh", "echo 'test widgets::a ... FAILED'\nexit 101\n");
+    config.check = setup.script(
+        "check.sh",
+        &format!(
+            "if [ \"$(git rev-parse --abbrev-ref HEAD)\" = HEAD ]; then echo base >> {}; fi\n\
+             echo 'test widgets::a ... FAILED'\nexit 101\n",
+            p(&log)
+        ),
+    );
     config.check_tests = Some(config.check.clone());
-    let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
         worktree: lane,
         ..setup.spec(JobKind::Check)
     };
-    runner.start(key, &spec).unwrap();
+    let job = LiveJobRunner::new(config.clone())
+        .start(key, &spec)
+        .unwrap();
     wait_for_file(&setup.root.join(format!("state/{key}/exit")));
 
-    let lock_path = setup.root.join("clones/.yard-locks/example/widgets");
-    fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
-    let held = fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(&lock_path)
-        .unwrap();
-    held.lock().unwrap();
-    // What `git worktree add` has made so far, after the start wrote the
-    // run's inputs.
-    let base_key = format!("{key}-base");
-    runner.write_base_inputs(&base_key).unwrap();
-    let base = setup.root.join(format!("state/{base_key}"));
-    fs::create_dir_all(base.join("checkout")).unwrap();
-
-    let names = ["widgets::a".to_string()];
-    let started = runner
-        .start_base_within(key, &base_key, &names, Duration::ZERO)
-        .unwrap();
-    assert!(!started);
-    thread::sleep(Duration::from_millis(500));
-    assert!(
-        !base.join("lock").exists(),
-        "the base run started in a checkout that was still being written"
-    );
-
-    drop(held);
-    wait_for_file(&base.join("exit"));
+    // The second call comes while the first's add is under way.
+    let wait = |config: LiveJobRunner, job: JobHandle| {
+        thread::spawn(move || config.wait_for(&job, MINUTE))
+    };
+    let first = wait(LiveJobRunner::new(config.clone()), job.clone());
+    wait_for_file(&log);
+    let second = wait(LiveJobRunner::new(config), job);
+    let waits = [first, second];
+    for wait in waits {
+        assert_eq!(wait.join().unwrap().unwrap(), Some(JobState::Failed));
+    }
+    let lines = fs::read_to_string(&log).unwrap();
+    let lines: Vec<&str> = lines.lines().collect();
+    assert_eq!(lines, ["add-start", "add-end", "base"]);
 }
 
 /// A stop that comes before a base run's start claims the run: the start
