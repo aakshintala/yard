@@ -5769,6 +5769,8 @@ fn a_no_block_retry_that_fails_otherwise_parks_with_the_first_job_s_last_message
     assert_eq!(report.reason, ParkReason::JobFailed);
     assert!(report.seen.contains("no_block"), "{}", report.seen);
     assert!(report.seen.contains("FIRST-MESSAGE-AAA"), "{}", report.seen);
+    // The first job's parse error, which the retry's own output does not hold.
+    assert!(report.seen.contains("yard-review"), "{}", report.seen);
     assert!(
         !report.seen.contains("SECOND-BLOCKED-BBB"),
         "{}",

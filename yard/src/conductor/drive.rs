@@ -1846,23 +1846,34 @@ impl Conductor<'_> {
                 false => None,
             };
             let first_tail = no_block.map(|first| {
-                let text = std::fs::read_to_string(&first).unwrap_or_default();
+                let text = std::fs::read_to_string(&first.log).unwrap_or_default();
                 let tail = tail(&text, NO_BLOCK_SEEN).to_string();
-                logs.push(first);
-                tail
+                // The first job's own parse error, when its result still reads.
+                let error = first
+                    .handle
+                    .and_then(|handle| self.jobs.result(&JobHandle(handle)).ok())
+                    .and_then(|first| match first.output {
+                        JobOutput::NoBlock { error } => Some(error),
+                        _ => None,
+                    });
+                logs.push(first.log);
+                (error, tail)
             });
             let seen = match (&result.output, first_tail, retried.first()) {
-                (JobOutput::NoBlock { error }, Some(tail), _) => format!(
+                (JobOutput::NoBlock { error }, Some((_, tail)), _) => format!(
                     "the {kind} job failed its parse twice, retried once ({NO_BLOCK}): \
                      {error}. The first job's last message, its last {NO_BLOCK_SEEN} \
                      bytes:\n\n{tail}"
                 ),
-                (_, Some(tail), _) => format!(
-                    "the {kind} job failed, retried once after its first run's output failed \
-                     its parse ({NO_BLOCK}), and the retry failed for another reason (its log \
-                     is attached). The first job's last message, its last {NO_BLOCK_SEEN} \
-                     bytes:\n\n{tail}"
-                ),
+                (_, Some((error, tail)), _) => {
+                    let error = error.unwrap_or_else(|| "no parse error recorded".to_string());
+                    format!(
+                        "the {kind} job failed, retried once after its first run's output \
+                         failed its parse ({NO_BLOCK}: {error}), and the retry failed for \
+                         another reason (its log is attached). The first job's last message, \
+                         its last {NO_BLOCK_SEEN} bytes:\n\n{tail}"
+                    )
+                }
                 (_, None, Some(rule)) => format!(
                     "the {kind} job failed, retried once after its first run never reached a \
                      model ({rule})"
@@ -2072,7 +2083,7 @@ impl Conductor<'_> {
 
     /// The log of the job of `spec`'s kind whose `no_block` retry is recorded
     /// on the present head, when there is one.
-    fn no_block_retried(&self, spec: &JobSpec) -> Result<Option<String>, Halt> {
+    fn no_block_retried(&self, spec: &JobSpec) -> Result<Option<FirstJob>, Halt> {
         let facts = Facts::fold(&self.events(spec.ticket)?);
         let first = self
             .events(spec.ticket)?
@@ -2093,8 +2104,17 @@ impl Conductor<'_> {
         Ok(jobs
             .into_iter()
             .find(|job| job.id == first)
-            .map(|job| job.log.unwrap_or_default()))
+            .map(|job| FirstJob {
+                log: job.log.unwrap_or_default(),
+                handle: job.handle,
+            }))
     }
+}
+
+/// The job whose `no_block` retry is recorded: its log and runner handle.
+struct FirstJob {
+    log: String,
+    handle: Option<String>,
 }
 
 /// The retry rule for a job that ended done but whose last message held no
