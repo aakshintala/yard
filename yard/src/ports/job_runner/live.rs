@@ -50,7 +50,7 @@ use serde_json::Value;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
     CheckEnd, CheckFailure, JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec,
-    JobState, Usage,
+    JobState, Pick, Usage,
 };
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
@@ -122,6 +122,20 @@ pub struct Model {
     /// on a family recorded on the ticket's build and fix jobs, which wrote
     /// the change.
     pub family: String,
+    /// The subscription the model draws on.
+    pub provider: String,
+    /// What a token on this entry costs against the list's cheapest.
+    pub weight: u32,
+}
+
+impl Model {
+    /// The entry as `delegate --model` takes it: `<model>:<effort>`.
+    fn name(&self) -> String {
+        match &self.effort {
+            Some(effort) => format!("{}:{effort}", self.model),
+            None => self.model.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,9 +151,9 @@ pub struct LiveConfig {
     pub state: PathBuf,
     /// The installed brief templates, one `<kind>.md` per model job kind.
     pub briefs: PathBuf,
-    /// The model for each model job kind at each review tier. A kind with none
-    /// for a tier cannot start.
-    pub models: HashMap<(JobKind, Tier), Model>,
+    /// The list of each model job kind at each ticket tier, in preference
+    /// order. A kind with none for a tier cannot start.
+    pub models: HashMap<(JobKind, Tier), Vec<Model>>,
     /// The repo's check command, run with `/bin/sh -c` in the worktree.
     pub check: String,
     /// The repo's command that runs the tests named in its arguments. A
@@ -296,38 +310,26 @@ impl LiveJobRunner {
         command
     }
 
-    /// The `--model` argument for a kind of model job at `tier`.
-    fn model(&self, kind: JobKind, tier: Tier) -> Result<String, PortError> {
-        let model = self.config.models.get(&(kind, tier));
-        let model = model.ok_or_else(|| {
-            failed(format!(
-                "no model configured for {kind} jobs at tier {tier}"
-            ))
-        })?;
-        Ok(match &model.effort {
-            Some(effort) => format!("{}:{effort}", model.model),
-            None => model.model.clone(),
-        })
+    /// The pick over the list of `spec`'s kind at its tier. `None` for a
+    /// kind with no list.
+    fn pick_entry(&self, spec: &JobSpec) -> Option<Pick> {
+        let list = self.config.models.get(&(spec.kind, spec.tier))?;
+        Some(pick_from(list, spec))
     }
 
-    /// A review or verify job's model must be of another family than every
-    /// model that wrote the change: the families recorded on the ticket's
-    /// build and fix jobs, whatever the config says now.
-    fn cross_family(&self, kind: JobKind, tier: Tier, authors: &[String]) -> Result<(), PortError> {
-        if !matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify) {
-            return Ok(());
-        }
-        let family = self
-            .config
-            .models
-            .get(&(kind, tier))
-            .map(|model| &model.family);
-        match family.filter(|family| authors.contains(family)) {
-            Some(family) => Err(failed(format!(
-                "{kind} jobs must run on another model family than the change's \
-                 build and fix jobs, which ran on {family}"
+    /// The `--model` argument for `spec`'s job: the picked entry, or why
+    /// none may run.
+    fn model(&self, spec: &JobSpec) -> Result<String, PortError> {
+        let (kind, tier) = (spec.kind, spec.tier);
+        match self.pick_entry(spec) {
+            None => Err(failed(format!(
+                "no model configured for {kind} jobs at tier {tier}"
             ))),
-            None => Ok(()),
+            Some(Pick {
+                chosen: Some(entry),
+                ..
+            }) => Ok(entry.model),
+            Some(Pick { skipped, .. }) => Err(failed(unusable(kind, tier, &skipped))),
         }
     }
 
@@ -846,12 +848,11 @@ impl LiveJobRunner {
             order.check = Some(self.check_order());
             return Ok(order);
         }
-        order.model = Some(self.model(spec.kind, spec.tier)?);
+        order.model = Some(self.model(spec)?);
         order.job_timeout_ms = self
             .config
             .job_timeout
             .map(|limit| u64::try_from(limit.as_millis()).unwrap_or(u64::MAX));
-        self.cross_family(spec.kind, spec.tier, &spec.authors)?;
         let name = match (&spec.conflict, &spec.merge_review) {
             (Some(_), _) => MERGE_BRIEF.to_string(),
             (None, Some(_)) => MERGE_REVIEW_BRIEF.to_string(),
@@ -1621,6 +1622,63 @@ fn record_state(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> Jo
     }
 }
 
+/// Walk `list` in order and take the first entry the family rules allow
+/// (`docs/design/models.md`, section 3): a review, behaviour or verify job
+/// never runs on a family recorded on the ticket's build and fix jobs; a fix
+/// job takes the build's family when the list has an entry of it.
+pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
+    let reviews = matches!(
+        spec.kind,
+        JobKind::Review | JobKind::Behaviour | JobKind::Verify
+    );
+    let builder = match spec.kind {
+        JobKind::Fix => spec
+            .builder
+            .as_ref()
+            .filter(|family| list.iter().any(|entry| &entry.family == *family)),
+        _ => None,
+    };
+    let mut skipped = Vec::new();
+    for entry in list {
+        let why = match builder {
+            _ if reviews && spec.authors.contains(&entry.family) => {
+                format!("family {} wrote the change", entry.family)
+            }
+            Some(family) if *family != entry.family => format!("not the build's family {family}"),
+            _ => {
+                let chosen = JobModel {
+                    model: entry.name(),
+                    family: entry.family.clone(),
+                    provider: entry.provider.clone(),
+                    weight: entry.weight,
+                };
+                return Pick {
+                    chosen: Some(chosen),
+                    skipped,
+                };
+            }
+        };
+        skipped.push((entry.name(), why));
+    }
+    Pick {
+        chosen: None,
+        skipped,
+    }
+}
+
+/// Why no entry of a step's list may run: each entry and the rule that
+/// passed over it.
+pub fn unusable(kind: JobKind, tier: Tier, skipped: &[(String, String)]) -> String {
+    let entries: Vec<String> = skipped
+        .iter()
+        .map(|(model, why)| format!("{model} ({why})"))
+        .collect();
+    format!(
+        "no entry of the {kind} list at tier {tier} is usable: {}",
+        entries.join(", ")
+    )
+}
+
 /// Keys name dirs, so only plain names are accepted.
 pub(crate) fn check_key(key: &str) -> Result<(), PortError> {
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
@@ -1631,10 +1689,8 @@ pub(crate) fn check_key(key: &str) -> Result<(), PortError> {
 }
 
 impl JobRunner for LiveJobRunner {
-    fn model(&self, kind: JobKind, tier: Tier) -> Option<JobModel> {
-        let family = self.config.models.get(&(kind, tier))?.family.clone();
-        let model = self.model(kind, tier).ok()?;
-        Some(JobModel { model, family })
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        self.pick_entry(spec)
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {

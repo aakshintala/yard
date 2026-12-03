@@ -90,19 +90,21 @@ impl Setup {
             model: name.to_string(),
             effort: effort.map(str::to_string),
             family: name.to_string(),
+            provider: format!("model:{name}"),
+            weight: 1,
         };
         let models = HashMap::from([
             (
                 (JobKind::Build, Tier::Normal),
-                model("example/builder", None),
+                vec![model("example/builder", None)],
             ),
             (
                 (JobKind::Review, Tier::Normal),
-                model("example/reviewer", Some("medium")),
+                vec![model("example/reviewer", Some("medium"))],
             ),
             (
                 (JobKind::Verify, Tier::Normal),
-                model("example/reviewer", Some("medium")),
+                vec![model("example/reviewer", Some("medium"))],
             ),
         ]);
         // The fake first, then the real `PATH` for the check's own commands.
@@ -228,6 +230,7 @@ impl Setup {
             brief: "Add the widget\n\nIt should hold three items.".to_string(),
             findings: vec![finding],
             authors: vec!["example/builder".to_string()],
+            builder: None,
             tier: Tier::Normal,
             repair: None,
             conflict: None,
@@ -1618,12 +1621,12 @@ fn a_verify_adds_findings_and_holds_undecided_ones_for_surveyor() {
     );
 }
 
-/// The cross-family check reads the families recorded on the ticket's build
-/// and fix jobs, not the config's build model now: a config changed since the
+/// The family rules read the families recorded on the ticket's build and
+/// fix jobs, not the config's build list now: a config changed since the
 /// build neither blocks a review on another family nor lets one through on
 /// the family that wrote the change.
 #[test]
-fn the_cross_family_check_is_against_the_recorded_authors() {
+fn the_family_rules_are_against_the_recorded_authors() {
     let setup = Setup::new("authors");
     let mut config = setup.config();
     let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
@@ -1631,20 +1634,20 @@ fn the_cross_family_check_is_against_the_recorded_authors() {
         .models
         .insert((JobKind::Build, Tier::Normal), reviewer.clone());
     let runner = LiveJobRunner::new(config);
-    let recorded = ["example/builder".to_string()];
-    assert!(
-        runner
-            .cross_family(JobKind::Review, Tier::Normal, &recorded)
-            .is_ok()
-    );
+    let mut spec = setup.spec(JobKind::Review);
+    spec.authors = vec!["example/builder".to_string()];
+    let pick = JobRunner::pick(&runner, &spec).unwrap();
+    assert_eq!(pick.chosen.unwrap().model, "example/reviewer:medium");
 
     let runner = LiveJobRunner::new(setup.config());
-    let wrote = [reviewer.family.clone()];
-    let error = runner
-        .cross_family(JobKind::Verify, Tier::Normal, &wrote)
-        .unwrap_err();
+    let mut spec = setup.spec(JobKind::Verify);
+    spec.authors = vec![reviewer[0].family.clone()];
+    let error = runner.prepare(&spec).unwrap_err();
     assert!(
-        error.to_string().contains("another model family"),
+        error.to_string().contains(
+            "no entry of the verify list at tier normal is usable: \
+             example/reviewer:medium (family example/reviewer wrote the change)"
+        ),
         "{error}"
     );
 
@@ -1655,12 +1658,91 @@ fn the_cross_family_check_is_against_the_recorded_authors() {
         .models
         .insert((JobKind::Verify, Tier::Deep), builder.clone());
     let runner = LiveJobRunner::new(config);
-    let error = runner
-        .cross_family(JobKind::Verify, Tier::Deep, &[builder.family])
-        .unwrap_err();
-    assert!(
-        error.to_string().contains("another model family"),
-        "{error}"
+    let mut spec = setup.spec(JobKind::Verify);
+    (spec.tier, spec.authors) = (Tier::Deep, vec![builder[0].family.clone()]);
+    let pick = JobRunner::pick(&runner, &spec).unwrap();
+    assert_eq!(pick.chosen, None);
+}
+
+/// An entry of `family` named `model`, weight 1.
+fn entry(model: &str, family: &str) -> Model {
+    Model {
+        model: model.to_string(),
+        effort: None,
+        family: family.to_string(),
+        provider: format!("p-{family}"),
+        weight: 1,
+    }
+}
+
+/// A review skips an entry of the build's family and takes the next; the
+/// pick names what it passed over and why.
+#[test]
+fn a_review_skips_an_entry_of_the_builds_family_and_takes_the_next() {
+    let setup = Setup::new("pick-review");
+    let mut config = setup.config();
+    let list = vec![entry("a-1", "a"), entry("b-1", "b"), entry("c-1", "c")];
+    config.models.insert((JobKind::Review, Tier::Normal), list);
+    let runner = LiveJobRunner::new(config);
+    let mut spec = setup.spec(JobKind::Review);
+    spec.authors = vec!["a".to_string()];
+    let pick = JobRunner::pick(&runner, &spec).unwrap();
+    let chosen = pick.chosen.unwrap();
+    assert_eq!(
+        (chosen.model.as_str(), chosen.provider.as_str()),
+        ("b-1", "p-b")
+    );
+    assert_eq!(
+        pick.skipped,
+        [("a-1".to_string(), "family a wrote the change".to_string())]
+    );
+    assert_eq!(runner.prepare(&spec).unwrap().model.as_deref(), Some("b-1"));
+    // With no author recorded the first entry is taken.
+    spec.authors.clear();
+    assert_eq!(
+        JobRunner::pick(&runner, &spec)
+            .unwrap()
+            .chosen
+            .unwrap()
+            .model,
+        "a-1"
+    );
+}
+
+/// A fix takes the build's family when it is second on the list, and the
+/// first entry when the list has none of it.
+#[test]
+fn a_fix_takes_the_builds_family_when_it_is_second_on_the_list() {
+    let setup = Setup::new("pick-fix");
+    let mut config = setup.config();
+    let list = vec![entry("b-1", "b"), entry("a-1", "a")];
+    config.models.insert((JobKind::Fix, Tier::Normal), list);
+    let runner = LiveJobRunner::new(config);
+    let mut spec = setup.spec(JobKind::Fix);
+    spec.builder = Some("a".to_string());
+    let pick = JobRunner::pick(&runner, &spec).unwrap();
+    assert_eq!(pick.chosen.unwrap().model, "a-1");
+    assert_eq!(
+        pick.skipped,
+        [("b-1".to_string(), "not the build's family a".to_string())]
+    );
+    spec.builder = Some("z".to_string());
+    assert_eq!(
+        JobRunner::pick(&runner, &spec)
+            .unwrap()
+            .chosen
+            .unwrap()
+            .model,
+        "b-1"
+    );
+    spec.builder = None;
+    assert_eq!(
+        JobRunner::pick(&runner, &spec)
+            .unwrap()
+            .chosen
+            .unwrap()
+            .model,
+        "b-1"
     );
 }
 
@@ -1702,10 +1784,7 @@ fn a_review_on_the_builder_family_does_not_start() {
     let error = runner
         .start("t-3-behaviour-1-1", &setup.spec(JobKind::Behaviour))
         .unwrap_err();
-    assert!(
-        error.to_string().contains("another model family"),
-        "{error}"
-    );
+    assert!(error.to_string().contains("wrote the change"), "{error}");
     assert!(!setup.root.join("state/t-3-behaviour-1-1").exists());
 }
 
@@ -2277,10 +2356,7 @@ fn a_left_behind_job_dir_is_checked_at_the_tier_it_launches_at() {
         ..setup.spec(JobKind::Review)
     };
     let error = runner.start(key, &deep).unwrap_err();
-    assert!(
-        error.to_string().contains("another model family"),
-        "{error}"
-    );
+    assert!(error.to_string().contains("wrote the change"), "{error}");
 }
 
 /// A start that failed before its supervisor locked leaves a job dir. The

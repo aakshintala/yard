@@ -526,6 +526,7 @@ fn step_text(event: &Event) -> Option<String> {
         | Event::IssueClosed { .. }
         | Event::WorktreeRemoved { .. }
         | Event::BranchDeleted { .. }
+        | Event::JobModelPicked { .. }
         | Event::Unknown => return None,
     })
 }

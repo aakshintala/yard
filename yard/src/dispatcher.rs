@@ -39,7 +39,9 @@ use crate::config::Config;
 use crate::ports::clock::Clock;
 use crate::ports::github::BaseCi;
 use crate::service::{Lanes, Shared, State, holder};
-use crate::store::{Caps, EventRow, Spend, Store, StoreError, Ticket, TicketKind, TicketState};
+use crate::store::{
+    Caps, EventRow, RepoSpends, Store, StoreError, Ticket, TicketKind, TicketState, Weighted,
+};
 use crate::types::{TicketId, Timestamp};
 
 /// Event names that stop a ticket until one of [`RELEASES`] follows.
@@ -601,6 +603,9 @@ pub fn pass(
     };
     let now = clock.monotonic();
     let mut state = shared.lock();
+    if let Some(notice) = no_model_notice(&mut state.no_model, id, &result) {
+        eprintln!("yardd: {notice}");
+    }
     match again {
         Some(after) => state.not_before.insert(id, now + after),
         None => state.not_before.remove(&id),
@@ -651,6 +656,30 @@ pub fn pass(
         }
     }
     result
+}
+
+/// What to tell the operator when a pass ended in [`Wait::NoModel`]: the
+/// step and that no entry is usable, once per distinct reason. `told` holds
+/// the last reason told per ticket and clears when the ticket's pass ends any
+/// other way.
+fn no_model_notice(
+    told: &mut HashMap<TicketId, String>,
+    id: TicketId,
+    result: &Result<Report, ConductorError>,
+) -> Option<String> {
+    let Ok(Report {
+        outcome: Outcome::Wait {
+            step,
+            on: Wait::NoModel(why),
+        },
+        ..
+    }) = result
+    else {
+        told.remove(&id);
+        return None;
+    };
+    (told.insert(id, why.clone()).as_ref() != Some(why))
+        .then(|| format!("ticket {id} waits at {step}: no model entry is usable: {why}"))
 }
 
 /// Stop the jobs of a ticket yardd has just stopped, or only those under
@@ -751,16 +780,19 @@ fn park_failed(
     Ok(())
 }
 
-/// The median spend of merged tickets, per repo, as one pass reads it.
-pub type Medians = HashMap<String, Option<Spend>>;
+/// What each repo's tickets spent, as one pass reads it.
+pub type Medians = HashMap<String, RepoSpends>;
 
 /// The spend brake: stop the ticket when its spend passes [`SPEND_FACTOR`]
-/// times the median of its repo's merged tickets, by appending [`SPEND_STOPPED`].
-/// Spend is cost when the ticket and every merged ticket in the median have
-/// one, estimated or not, and tokens (input plus output) otherwise; the
-/// payload's `measure` says which. Checked at launch and before each job
-/// starts. Wall time is not spend and is not braked on. Once a role unparks a ticket the brake stopped, it
-/// does not stop that ticket again.
+/// times the median of its repo's merged tickets, by appending
+/// [`SPEND_STOPPED`]. Spend is cost when the ticket and every merged ticket
+/// in the median have one, estimated or not, and weighted tokens otherwise;
+/// the payload's `measure` says which. Weighted tokens count each job's
+/// tokens times its entry's weight, and a job that reported none at its
+/// kind's estimate ([`Weighted`]), on both sides. Checked at launch and
+/// before each job starts. Wall time is not spend and is not braked on. Once
+/// a role unparks a ticket the brake stopped, it does not stop that ticket
+/// again.
 pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<bool, StoreError> {
     if store
         .events(ticket)?
@@ -771,35 +803,41 @@ pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<b
     }
     let repo = store.ticket(ticket)?.repo;
     if !medians.contains_key(&repo) {
-        let median = median(&store.merged_spends(&repo)?);
-        medians.insert(repo.clone(), median);
+        medians.insert(repo.clone(), store.repo_spends(&repo)?);
     }
-    let Some(median) = medians[&repo] else {
+    let spends = &medians[&repo];
+    let spent = |id: &TicketId| spends.tickets.get(id).copied().unwrap_or_default();
+    let merged: Vec<Weighted> = spends.merged.iter().map(spent).collect();
+    let Some(median) = median(&merged) else {
         return Ok(false);
     };
-    let spend = store.spend(ticket)?;
-    let payload = match (spend.cost_usd, median.cost_usd) {
-        (Some(cost), Some(median_cost)) => {
-            if cost <= SPEND_FACTOR as f64 * median_cost {
+    let spend = spent(&ticket);
+    let cost = store.spend(ticket)?;
+    let payload = match (cost.cost_usd, median_cost(&spends.merged_costs)) {
+        (Some(cost_usd), Some(median_cost)) => {
+            if cost_usd <= SPEND_FACTOR as f64 * median_cost {
                 return Ok(false);
             }
             json!({
                 "measure": "cost",
                 "tokens": spend.tokens,
                 "median_tokens": median.tokens,
-                "cost_usd": cost,
+                "cost_usd": cost_usd,
                 "median_cost_usd": median_cost,
-                "estimated_share": spend.estimated_usd / cost,
+                "estimated_share": cost.estimated_usd / cost_usd,
             })
         }
         _ => {
-            if median.tokens <= 0 || spend.tokens <= SPEND_FACTOR * median.tokens {
+            if median.weighted <= 0 || spend.weighted <= SPEND_FACTOR * median.weighted {
                 return Ok(false);
             }
             json!({
                 "measure": "tokens",
                 "tokens": spend.tokens,
                 "median_tokens": median.tokens,
+                "weighted_tokens": spend.weighted,
+                "median_weighted_tokens": median.weighted,
+                "estimated_jobs": spend.estimated,
             })
         }
     };
@@ -816,32 +854,33 @@ fn sweep_conflict<'a>(ticket: &Ticket, in_flight: impl Iterator<Item = &'a Ticke
         .any(|other| ticket.kind == TicketKind::Sweep || other.kind == TicketKind::Sweep)
 }
 
-/// The median spend of merged tickets, measure by measure; `None` with
-/// fewer than [`MIN_MERGED`]. Its cost is `None` unless every one has a
-/// cost.
-fn median(spends: &[Spend]) -> Option<Spend> {
+/// The upper median spend of merged tickets, measure by measure; `None`
+/// with fewer than [`MIN_MERGED`].
+fn median(spends: &[Weighted]) -> Option<Weighted> {
     if spends.len() < MIN_MERGED {
         return None;
     }
-    let middle = |measure: fn(&Spend) -> i64| {
+    let middle = |measure: fn(&Weighted) -> i64| {
         let mut values: Vec<i64> = spends.iter().map(measure).collect();
         values.sort_unstable();
         values[values.len() / 2]
     };
-    let cost = spends
-        .iter()
-        .map(|spend| spend.cost_usd)
-        .collect::<Option<Vec<f64>>>()
-        .map(|mut costs| {
-            costs.sort_unstable_by(f64::total_cmp);
-            costs[costs.len() / 2]
-        });
-    Some(Spend {
+    Some(Weighted {
         tokens: middle(|spend| spend.tokens),
-        wall_ms: middle(|spend| spend.wall_ms),
-        cost_usd: cost,
-        estimated_usd: 0.0,
+        weighted: middle(|spend| spend.weighted),
+        estimated: middle(|spend| spend.estimated),
     })
+}
+
+/// The upper median cost of merged tickets; `None` with fewer than
+/// [`MIN_MERGED`], or unless every one has a cost.
+fn median_cost(costs: &[Option<f64>]) -> Option<f64> {
+    if costs.len() < MIN_MERGED {
+        return None;
+    }
+    let mut costs = costs.iter().copied().collect::<Option<Vec<f64>>>()?;
+    costs.sort_unstable_by(f64::total_cmp);
+    Some(costs[costs.len() / 2])
 }
 
 #[cfg(test)]
@@ -1135,6 +1174,99 @@ mod tests {
         fake.advance(asked - wait);
         assert_eq!(dispatcher.tick().unwrap(), [id]);
         dispatcher.settle();
+    }
+
+    /// Every pass ends in a `NoModel` wait for the same reason.
+    struct NoEntry(&'static str);
+
+    impl Lanes for NoEntry {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            Ok(Report {
+                outcome: Outcome::Wait {
+                    step: Step::Review,
+                    on: Wait::NoModel(self.0.to_string()),
+                },
+                alerts: Vec::new(),
+            })
+        }
+
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+    }
+
+    /// The dispatcher's own pass keeps a successful `NoModel` report: it
+    /// notes the reason it told the operator, and retries after the wait.
+    #[test]
+    fn a_pass_that_waits_on_no_model_is_told_to_the_operator_and_retried_later() {
+        let config = config("no-model-pass");
+        let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+            1_000_000,
+        )));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        let shared = Shared::new(1);
+        shared.lock().running.insert(id);
+
+        let lanes = NoEntry("a-2 (family a wrote the change)");
+        let result = pass(&lanes, &shared, &clock, &config, id).unwrap();
+        assert!(matches!(
+            result.outcome,
+            Outcome::Wait {
+                step: Step::Review,
+                on: Wait::NoModel(_)
+            }
+        ));
+        let state = shared.lock();
+        assert_eq!(
+            state.no_model.get(&id).map(String::as_str),
+            Some("a-2 (family a wrote the change)")
+        );
+        assert!(state.not_before.contains_key(&id));
+        assert!(!state.running.contains(&id));
+    }
+
+    #[test]
+    fn a_no_model_wait_is_told_once_naming_the_step_and_that_no_entry_is_usable() {
+        let wait = |why: &str| {
+            Ok(Report {
+                outcome: Outcome::Wait {
+                    step: Step::Review,
+                    on: Wait::NoModel(why.to_string()),
+                },
+                alerts: Vec::new(),
+            })
+        };
+        let id = TicketId(7);
+        let mut told = HashMap::new();
+        let first = no_model_notice(&mut told, id, &wait("a-1 (family a wrote the change)"));
+        let first = first.unwrap();
+        assert!(first.contains(&id.to_string()), "{first}");
+        assert!(first.contains(&Step::Review.to_string()), "{first}");
+        assert!(first.contains("no model entry is usable"), "{first}");
+        assert!(first.contains("a-1 (family a wrote the change)"), "{first}");
+        // The same reason on the next pass is not told again; a new one is.
+        assert_eq!(
+            no_model_notice(&mut told, id, &wait("a-1 (family a wrote the change)")),
+            None
+        );
+        assert!(no_model_notice(&mut told, id, &wait("b-1 (depleted)")).is_some());
+        // A pass that ends otherwise clears it, so the next wait is told.
+        let done = Ok(Report {
+            outcome: Outcome::Done,
+            alerts: Vec::new(),
+        });
+        assert_eq!(no_model_notice(&mut told, id, &done), None);
+        assert!(no_model_notice(&mut told, id, &wait("b-1 (depleted)")).is_some());
     }
 
     /// A held ticket unparked after a block waits behind its blocker and goes
@@ -1796,11 +1928,11 @@ mod tests {
         assert!(!running.is_finished());
     }
 
-    fn spend(tokens: i64, wall_ms: i64) -> Spend {
-        Spend {
+    fn spend(tokens: i64, weighted: i64) -> Weighted {
+        Weighted {
             tokens,
-            wall_ms,
-            ..Spend::default()
+            weighted,
+            estimated: 0,
         }
     }
 

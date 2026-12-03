@@ -9,11 +9,8 @@ use std::time::{Duration, Instant};
 
 use crate::dispatcher::{Medians, brake};
 use crate::ports::PortError;
-use crate::ports::job_runner::{
-    JobHandle, JobKind, JobModel, JobResult, JobRunner, JobSpec, JobState,
-};
+use crate::ports::job_runner::{JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick};
 use crate::store::{Held, Store, StoreError};
-use crate::types::Tier;
 
 /// The kinds that compile or test, and so take a build slot. A diagnose,
 /// review or verify job reads code and takes none.
@@ -233,8 +230,8 @@ fn failed(message: String) -> PortError {
 }
 
 impl JobRunner for Gated<'_> {
-    fn model(&self, kind: JobKind, tier: Tier) -> Option<JobModel> {
-        self.jobs.model(kind, tier)
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        self.jobs.pick(spec)
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
@@ -332,8 +329,9 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     use super::*;
-    use crate::ports::job_runner::JobOutput;
+    use crate::ports::job_runner::{JobModel, JobOutput};
     use crate::store::testing::{store, ticket};
+    use crate::types::Tier;
 
     /// Long enough that a queued start in a test waits for the test to free
     /// a slot, not for the bound.
@@ -368,10 +366,20 @@ mod tests {
     }
 
     impl JobRunner for Held {
-        fn model(&self, kind: JobKind, _tier: Tier) -> Option<JobModel> {
-            let model = format!("example/{kind}");
+        fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+            let model = format!("example/{}", spec.kind);
             let family = "example".to_string();
-            Some(JobModel { model, family })
+            let provider = format!("model:{model}");
+            let chosen = Some(JobModel {
+                model,
+                family,
+                provider,
+                weight: 1,
+            });
+            Some(Pick {
+                chosen,
+                skipped: Vec::new(),
+            })
         }
         fn start(&self, key: &str, _: &JobSpec) -> Result<JobHandle, PortError> {
             let _ended = self.ended.lock().unwrap();
@@ -421,6 +429,7 @@ mod tests {
             brief: String::new(),
             findings: Vec::new(),
             authors: Vec::new(),
+            builder: None,
             tier: Tier::Normal,
             repair: None,
             conflict: None,
@@ -623,8 +632,8 @@ mod tests {
         let jobs = Held::default();
         let slots = BuildSlots::new(1);
         let model = gated(&jobs, &slots, Duration::ZERO, |gate| {
-            gate.model(JobKind::Fix, Tier::Normal)
+            gate.pick(&spec(JobKind::Fix))
         });
-        assert_eq!(model.unwrap().model, "example/fix");
+        assert_eq!(model.unwrap().chosen.unwrap().model, "example/fix");
     }
 }
