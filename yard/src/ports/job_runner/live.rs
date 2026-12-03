@@ -242,6 +242,11 @@ impl LiveJobRunner {
         &self.config.state
     }
 
+    /// The `PATH` `delegate` and the check run with, when one is configured.
+    pub fn path(&self) -> Option<&std::ffi::OsStr> {
+        self.config.path.as_deref()
+    }
+
     fn dir(&self, key: &str) -> PathBuf {
         self.config.state.join(key)
     }

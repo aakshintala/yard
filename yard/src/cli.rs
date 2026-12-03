@@ -27,6 +27,7 @@ use crate::store::{
 };
 use crate::types::{BadTicketId, FindingId, IssueNumber, TicketId, Tier, Timestamp};
 
+pub mod doctor;
 mod lessons;
 pub use lessons::{LessonCommand, SessionCommand};
 
@@ -748,7 +749,7 @@ pub fn live_ports(
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
         yard: yard.to_path_buf(),
         delegate: config.jobs.delegate.clone(),
-        path: None,
+        path: config.jobs.path.clone().map(Into::into),
         state: config.jobs.state.clone(),
         briefs: config.jobs.briefs.clone(),
         models: models(&config.models),

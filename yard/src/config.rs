@@ -400,6 +400,10 @@ pub struct Jobs {
     /// `LANG`, `CARGO_HOME` and `RUSTUP_HOME`.
     #[serde(default)]
     pub check_env: Vec<String>,
+    /// The `PATH` `delegate` and the check run with, and a bare `delegate`
+    /// is looked up on. Absent, yardd's own.
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 /// The model each kind of model job runs on. The check is not a model job.
