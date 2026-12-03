@@ -39,7 +39,7 @@ Why mirrors and not forks: an account cannot fork its own repo, and a pull reque
 | Branch names | Every eval branch starts `eval-<pair>-`. Every mirror's ticket is issue 1, so without the pair a branch name would repeat across mirrors in one worktree root, and without the prefix it could carry the name of an old branch of the real repo |
 | After | The mirrors are archived when the report is written. Nothing is carried back to the real repo by the eval; a ticket's fix lands there later through whichever system is in use |
 
-UNVERIFIED: that the product repo's CI passes on a mirror at the pinned commit with no change. E2 checks it on a smoke pair, two more mirrors made the same way that carry no ticket of the 10 and are deleted after.
+UNVERIFIED: that the product repo's CI passes on a mirror at the pinned commit with no change. E2 checks it on a smoke pair, two more mirrors made the same way that carry no ticket of the 10 and are archived after.
 
 ## 4. The tickets
 
@@ -150,7 +150,7 @@ The report leads with the measured figure. Where the two figures give different 
 | Load | The host's count of running lanes is recorded when each eval lane starts, so a slow ticket can be checked against load |
 | Stopping a ticket | An arm's ticket stops when it has cost more than three times the dearer arm's median so far, or, until three pairs have ended, more than `eval/config`'s fixed cap (40 dollars to start), or has waited 24 hours on anything but quota or a ruling. It is recorded as not merged, with the reason |
 | A bug in a system | A tooling bug that stops a ticket is that arm's result for that ticket. It is filed and may be fixed, but the ticket is not run again |
-| A bug in the eval's setup | A fault in a mirror's CI or in a script of E3 is fixed, and the pair is run again from the start in both arms: both of the pair's mirrors are deleted and made again by the script of section 3, so no merge, issue number or branch of the first run remains. No other pair is touched. The report lists every pair run again and why. Whether a fault is the setup's or a system's is the ruling role's call, made from the fault's description with the arm removed and before the other arm's outcome on that ticket is known. The first attempt's rulings are kept out of replay for other pairs: a like question is answered fresh and marked as also asked in the attempt that was thrown away. When a third pair would be run again, the run stops and its result is Not ready |
+| A bug in the eval's setup | A fault in a mirror's CI or in a script of E3 is fixed, and the pair is run again from the start in both arms: both of the pair's mirrors are archived and two new ones are made under new names by the script of section 3, so no merge, issue number or branch of the first run remains. No other pair is touched. The report lists every pair run again and why. Whether a fault is the setup's or a system's is the ruling role's call, made from the fault's description with the arm removed and before the other arm's outcome on that ticket is known. The first attempt's rulings are kept out of replay for other pairs: a like question is answered fresh and marked as also asked in the attempt that was thrown away. When a third pair would be run again, the run stops and its result is Not ready |
 | Frozen systems | Before the smoke pair, the commit of each system is recorded. Neither system changes until the run ends. A fix to either in mid-run is a setup bug as above for the pair that met it, and the recorded commit moves; the report lists each move |
 | The real repo | Untouched. The fence of move.md section 6 and the old tools' own guards stay as they are; the eval's sessions are configured for the mirrors only |
 
@@ -218,11 +218,11 @@ In the old tools' repo, not yard's. Done when:
 
 Done when:
 
-- [ ] One script makes a pair of mirrors as section 3 gives, and one deletes a pair. A test shows a mirror made from a clone holding later commits, other branches and tags has one ref and no commit past the pinned one.
+- [ ] One script makes a pair of mirrors as section 3 gives, and one archives a pair. No mirror is deleted: deleting a repo needs a credential the eval is not given, and an archived mirror cannot be found by a lane that is not given its name. A test shows a mirror made from a clone holding later commits, other branches and tags has one ref and no commit past the pinned one.
 - [ ] On the smoke pair, CI is green at the pinned commit with the same required checks as the product repo.
 - [ ] Each of the `yard` arm's mirrors is a configured repo of yardd with one-model lists per step and tier; `yard doctor` passes for each.
 - [ ] The `old` arm's clones and worktree root exist, and E1's setting names each ticket's mirror.
-- [ ] One throwaway issue has been run to merge by each arm on the smoke pair, and the smoke pair is deleted. The 10 pairs' mirrors are made after that and hold nothing but the pinned commit.
+- [ ] One throwaway issue has been run to merge by each arm on the smoke pair, and the smoke pair is archived. The 10 pairs' mirrors are made after that and hold nothing but the pinned commit.
 
 ### E3. The collection script and the blind strip
 
@@ -231,7 +231,7 @@ In yard's repo under `eval/`. Done when:
 - [ ] One command, given a ticket and an arm, prints the layer A row of section 7 from that arm's records, and names each field it could not fill.
 - [ ] The cost of an `old` ticket is the sum of section 7.1's sources, with the estimated part apart; a test covers the even split of a shared turn. Delegated jobs are joined by worktree path under the eval's root, never by a time window: the real repo's jobs run on the same host at the same time.
 - [ ] One command prints a ticket's measured and scaled share of the scheduler's fixed work, as section 7.1 defines them; a test covers a tick that also acted on a ticket and one that cost less than F.
-- [ ] One command writes the judge's input for a merged ticket: the frozen issue and the squashed diff with names, trailers and harness markers removed. A test shows a diff from each arm is not told apart by any string the strip should remove.
+- [ ] One command writes the judge's input for a merged ticket: the frozen issue and the squashed diff with names, trailers, harness markers and PR numbers removed. A test shows a diff from each arm is not told apart by any string the strip should remove.
 - [ ] The rubric of section 7 is a file the judge is given word for word.
 - [ ] One command passes a question to the ruling role with the arm, branch and session names removed, and writes the question, its match if any and the answer to the ruling log.
 
