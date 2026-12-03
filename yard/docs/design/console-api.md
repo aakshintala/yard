@@ -635,7 +635,7 @@ Depends on 12, 13, 14. Done when:
 - [ ] `reading[]` names a running activation on the topic and an attached live session, and is empty otherwise.
 - [ ] `POST /api/topics`, `/place`, `/api/works` with each refusal in its row, `/finish`, and `text` on an answer.
 - [ ] A topic the owner is no member of is readable and listed only under `all=1`.
-- [ ] Fixtures for each, held by `check.sh`; tests through the HTTP server.
+- [ ] The fixtures of tickets 18 and 19, held by `check.sh`, match what the server returns; where the two disagree the doc decides and the loser changes. Tests through the HTTP server.
 
 ### 16. Triage of the owner's new threads
 
@@ -654,7 +654,8 @@ Depends on 15. Done when:
 
 ### 18. Screen: columns, lists and the thread
 
-Depends on 15. Done when:
+Depends on nothing: it is built against fixtures (`index.html?fixtures=1`) written to the Reads and Writes above, so the screen can be used and corrected while the server tickets are built. Ticket 15 holds the served API to the same fixtures through `check.sh`, and the screen then runs on it unchanged. Done when:
+- [ ] Fixtures cover: a thread with three roles, a question card answered and unanswered, a quoted reply, events, a tag and a copy, a summary pending and done, a role reading, a piece of work, a stream with keyed threads, General, and a Direct conversation.
 - [ ] The three columns and the phone layout match the sketch at 1440, 900 and 390 wide (screenshot tests).
 - [ ] Needs-you rows first; a question card answers with one press and a confirm; a reply with a post selected quotes it.
 - [ ] Tagging shows which roles will start before Send, and sends names as `tags`.
@@ -665,7 +666,7 @@ Depends on 15. Done when:
 
 ### 19. Screen: Direct, streams, System, all threads
 
-Depends on 18. Done when:
+Depends on 18, and like it is built against fixtures. Done when:
 - [ ] Direct shows one conversation per role and its composer follows the rule above.
 - [ ] A stream lists its threads with its note that they stay out of the default lists.
 - [ ] System shows the cards listed, the paused state and `lanes_held_parked`, and Pause asks for a reason.
