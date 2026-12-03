@@ -1385,7 +1385,8 @@ fn a_merge_that_wins_the_race_with_a_close_request_makes_the_ticket_merged() {
             .record(ticket)
             .contains(&"after_merge.pr_closed".to_string())
     );
-    let note = "<!-- yard:resolution t-1 -->\n\nResolved by #1.";
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+    let note = "<!-- yard:resolution t-1 -->\n\nResolved by #1, merged as merge-c1.";
     assert_eq!(world.github.comments(), [(ISSUE, note.to_string())]);
     assert_eq!(
         world.github.closed_issues(),
@@ -1763,6 +1764,58 @@ fn a_test_that_passes_on_rerun_is_recorded_and_its_second_sighting_files_one_fla
     assert_eq!(filed.title, format!("Flaky test: {flaky}"));
     assert_eq!(filed.kind, TicketKind::Bug);
     assert_eq!(filed.state, TicketState::Open);
+}
+
+/// GitHub accepted the rerun and the pass died before `wait_ci.rerun`. The
+/// next read is green on attempt 2: the rerun is recorded then, and the test
+/// it named is sighted.
+#[test]
+fn a_rerun_whose_event_was_lost_still_records_the_flake_sighting() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let flaky = "widgets::holds_three";
+    world.github.set_failed_tests(&sha("c1"), &[flaky]);
+    world.github.open_with(CheckState::Failed);
+    world.github.die_after_next_rerun();
+    assert!(world.conductor("lane-a").run(ticket).is_err());
+    assert!(!world.record(ticket).contains(&"wait_ci.rerun".to_string()));
+    assert_eq!(world.github.reruns(), [sha("c1")]);
+
+    let green = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Passed, 2);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+    assert_eq!(world.run(ticket), done());
+
+    let record = world.record(ticket);
+    let at = record
+        .iter()
+        .position(|name| name == "wait_ci.rerun")
+        .unwrap();
+    assert_eq!(
+        record[at..at + 3],
+        ["wait_ci.rerun", "flake.seen", "wait_ci.done"]
+    );
+    assert_eq!(world.github.reruns(), [sha("c1")]);
+}
+
+/// GitHub merged and the pass died before `merge.done`. The next pass finds
+/// the PR merged and records the merge before the rest of after-merge.
+#[test]
+fn a_merge_whose_event_was_lost_is_recorded_and_counts_in_the_spend_median() {
+    let world = World::new();
+    let ticket = world.published(false);
+    world.github.die_after_next_merge();
+    assert!(world.conductor("lane-a").run(ticket).is_err());
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+    assert!(world.store.merged_spends().unwrap().is_empty());
+
+    assert_eq!(world.run(ticket), done());
+
+    let record = world.record(ticket);
+    let merges = record.iter().filter(|name| *name == "merge.done").count();
+    assert_eq!(merges, 1);
+    assert_eq!(world.store.merged_spends().unwrap().len(), 1);
+    let (_, note) = &world.github.comments()[0];
+    assert!(note.contains("merged as merge-c1"), "{note}");
 }
 
 #[test]

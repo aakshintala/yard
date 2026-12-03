@@ -22,6 +22,8 @@ pub struct FakeGitHub {
     pr_comments: RefCell<Vec<(PrNumber, String)>>,
     fail_close: Cell<bool>,
     merge_on_close: Cell<bool>,
+    die_after_merge: Cell<bool>,
+    die_after_rerun: Cell<bool>,
     failed_tests: RefCell<Vec<(CommitSha, Vec<String>)>>,
     reruns: RefCell<Vec<CommitSha>>,
     next_rerun: RefCell<Option<Rerun>>,
@@ -47,6 +49,8 @@ impl FakeGitHub {
             pr_comments: RefCell::new(Vec::new()),
             fail_close: Cell::new(false),
             merge_on_close: Cell::new(false),
+            die_after_merge: Cell::new(false),
+            die_after_rerun: Cell::new(false),
             failed_tests: RefCell::new(Vec::new()),
             reruns: RefCell::new(Vec::new()),
             next_rerun: RefCell::new(None),
@@ -72,6 +76,7 @@ impl FakeGitHub {
                 run: Some(RunAttempt { run: 1, attempt }),
             }],
             conflicting: false,
+            merge_commit: None,
         }
     }
 
@@ -110,6 +115,18 @@ impl FakeGitHub {
     /// Every PR comment posted by `close_pr`, oldest first.
     pub fn pr_comments(&self) -> Vec<(PrNumber, String)> {
         self.pr_comments.borrow().clone()
+    }
+
+    /// Make the next `merge` merge and then fail, as a pass that died after
+    /// GitHub merged and before it could record the merge.
+    pub fn die_after_next_merge(&self) {
+        self.die_after_merge.set(true);
+    }
+
+    /// Make the next `rerun_failed` ask for the rerun and then fail, as a
+    /// pass that died after GitHub accepted it and before it was recorded.
+    pub fn die_after_next_rerun(&self) {
+        self.die_after_rerun.set(true);
     }
 
     /// Make the next `close_issue` fail, as a crash partway would.
@@ -237,8 +254,13 @@ impl GitHub for FakeGitHub {
                 ),
             });
         }
+        let commit = CommitSha(format!("merge-{head}"));
         snapshot.state = PrState::Merged;
-        Ok(CommitSha(format!("merge-{head}")))
+        snapshot.merge_commit = Some(commit.clone());
+        if self.die_after_merge.replace(false) {
+            return Err(failed(format!("the pass died after merging #{pr}")));
+        }
+        Ok(commit)
     }
 
     fn post_resolution(
@@ -293,7 +315,10 @@ impl GitHub for FakeGitHub {
         let snapshot = &mut self.prs.borrow_mut()[index];
         if snapshot.state == PrState::Open {
             snapshot.state = match self.merge_on_close.replace(false) {
-                true => PrState::Merged,
+                true => {
+                    snapshot.merge_commit = Some(CommitSha(format!("merge-{}", snapshot.head)));
+                    PrState::Merged
+                }
                 false => PrState::Closed,
             };
         }
@@ -308,6 +333,7 @@ impl GitHub for FakeGitHub {
             return Ok(answer);
         }
         let mut runs = Vec::new();
+        let mut rerun = false;
         let first = !self.reruns.borrow().contains(commit);
         for pr in self.prs.borrow_mut().iter_mut() {
             if pr.head != *commit {
@@ -320,14 +346,18 @@ impl GitHub for FakeGitHub {
                 if first && check.state == CheckState::Failed {
                     check.state = CheckState::Pending;
                     run.attempt += 1;
+                    rerun = true;
                 }
                 if run.attempt > 1 && !runs.contains(run) {
                     runs.push(*run);
                 }
             }
         }
-        if first {
+        if rerun {
             self.reruns.borrow_mut().push(commit.clone());
+        }
+        if self.die_after_rerun.replace(false) {
+            return Err(failed(format!("the pass died after rerunning {commit}")));
         }
         let tests = self.failed_tests.borrow();
         let found = tests.iter().find(|(on, _)| on == commit);

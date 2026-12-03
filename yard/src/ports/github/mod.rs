@@ -62,6 +62,8 @@ pub struct PrSnapshot {
     /// GitHub reports the PR as conflicting with its base. False while
     /// GitHub is still working that out.
     pub conflicting: bool,
+    /// The commit the merge made on the base, once the PR is merged.
+    pub merge_commit: Option<CommitSha>,
 }
 
 /// Why a PR read cannot be trusted yet.
@@ -338,6 +340,7 @@ mod tests {
             state: PrState::Open,
             checks,
             conflicting: false,
+            merge_commit: None,
         }
     }
 

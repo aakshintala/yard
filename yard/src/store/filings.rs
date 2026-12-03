@@ -74,6 +74,34 @@ impl Store {
             Ok(created)
         })
     }
+
+    /// [`Store::file_once`] for the tests in `file` that some record's event
+    /// `seen` already names in its payload's `test`: a repeat sighting. The
+    /// earlier sightings are read inside the same transaction, before `then`
+    /// is appended, so of two first sightings of one test the later one sees
+    /// the earlier and files.
+    pub fn file_seen_before(
+        &self,
+        held: Held<'_>,
+        seen: &str,
+        filed: &str,
+        file: &[(String, NewTicket)],
+        then: &[(String, Value)],
+    ) -> Result<Vec<TicketId>, StoreError> {
+        self.while_held(held, || {
+            let mut repeats = Vec::new();
+            for (test, ticket) in file {
+                if self.sighted(seen, test)? {
+                    repeats.push((test.clone(), ticket.clone()));
+                }
+            }
+            let created = self.file_each(held.ticket, filed, "test", &repeats)?;
+            for (name, payload) in then {
+                self.append_event(held.ticket, name, payload)?;
+            }
+            Ok(created)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -126,6 +154,55 @@ mod tests {
             .map(|e| e.name)
             .collect();
         assert_eq!(names, ["flake.filed", "wait_ci.done"]);
+    }
+
+    #[test]
+    fn of_two_first_sightings_of_one_test_the_later_files_one_ticket() {
+        let (store, _) = store();
+        let lease = Duration::from_secs(60);
+        let one = ticket(&store, "one", &[]).id;
+        let two = ticket(&store, "two", &[]).id;
+        store.claim(one, "lane-a", lease).unwrap();
+        store.claim(two, "lane-b", lease).unwrap();
+        let held = |ticket, holder| Held {
+            ticket,
+            holder,
+            lease,
+        };
+        let file = [("a".to_string(), new_ticket("Flaky: a", &[]))];
+        let seen = |commit: &str| {
+            [(
+                "flake.seen".to_string(),
+                json!({"test": "a", "commit": commit}),
+            )]
+        };
+
+        // Each ticket's pass decided nothing before its transaction: the
+        // sighting is read inside it.
+        let first = store
+            .file_seen_before(
+                held(one, "lane-a"),
+                "flake.seen",
+                "flake.filed",
+                &file,
+                &seen("c1"),
+            )
+            .unwrap();
+        let second = store
+            .file_seen_before(
+                held(two, "lane-b"),
+                "flake.seen",
+                "flake.filed",
+                &file,
+                &seen("c2"),
+            )
+            .unwrap();
+
+        assert!(first.is_empty());
+        assert_eq!(second.len(), 1);
+        let flakes = store.list_tickets().unwrap();
+        let flakes = flakes.iter().filter(|t| t.title == "Flaky: a");
+        assert_eq!(flakes.count(), 1);
     }
 
     #[test]

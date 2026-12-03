@@ -485,8 +485,13 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
         ]),
         statuses(&[("lint", "failure"), ("deploy", "pending")]),
     ));
+    let merged = pull(7, "closed", r#""2026-12-01T12:00:00Z""#, "c1").replacen(
+        '{',
+        r#"{"merge_commit_sha": "m1", "#,
+        1,
+    );
     script.extend(read(
-        pull(7, "closed", r#""2026-12-01T12:00:00Z""#, "c1"),
+        merged,
         check_runs(&[("build", "completed", r#""timed_out""#)]),
         statuses(&[]),
     ));
@@ -512,13 +517,16 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
                 check("deploy", CheckState::Pending),
             ],
             conflicting: false,
+            merge_commit: None,
         }
     );
     let merged = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
     assert_eq!(merged.state, PrState::Merged);
     assert_eq!(merged.checks, [check("build", CheckState::Failed)]);
+    assert_eq!(merged.merge_commit, Some(CommitSha("m1".to_string())));
     let closed = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
     assert_eq!(closed.state, PrState::Closed);
+    assert_eq!(closed.merge_commit, None);
 }
 
 #[test]
@@ -1116,6 +1124,11 @@ fn one_ticket_router(line: &str) -> Reply {
         "GET /repos/example/widgets/commits/c1/status?per_page=100&page=1" => ok(&statuses(&[])),
         "POST /repos/example/widgets/statuses/c1" => reply("", 201, "{}"),
         "PUT /repos/example/widgets/pulls/1/merge" => ok(r#"{"sha": "m1", "merged": true}"#),
+        // Green CI with no rerun recorded asks whether a rerun was lost.
+        "GET /repos/example/widgets/actions/runs?head_sha=c1&per_page=100&page=1" => ok(
+            r#"{"total_count": 1, "workflow_runs": [{"id": 3, "run_attempt": 1,
+                "status": "completed", "conclusion": "success"}]}"#,
+        ),
         other => reply("", 599, &format!("unexpected `{other}`")),
     }
 }
@@ -1124,7 +1137,7 @@ fn one_ticket_router(line: &str) -> Reply {
 /// merge, on fake git and a fake job runner, against the live adapter on the
 /// HTTP stub. Every row logged for the ticket is counted.
 #[test]
-fn one_ticket_from_open_pr_to_merge_logs_twenty_calls() {
+fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
     let stub = Stub::serve(one_ticket_router);
     let h = harness(&stub, "conductor");
     let ticket = h
@@ -1166,7 +1179,8 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_calls() {
         .filter(|(_, call)| call.ticket == Some(ticket))
         .count();
     // The behaviour review is a second pass at the review step: one more PR read.
-    assert_eq!(for_ticket, 20, "{:?}", stub.lines());
+    // Green CI with no rerun recorded lists the commit's Actions runs once.
+    assert_eq!(for_ticket, 21, "{:?}", stub.lines());
     assert_eq!(calls.len(), for_ticket, "a call was logged for no ticket");
 }
 

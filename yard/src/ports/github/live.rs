@@ -780,6 +780,10 @@ struct Pull {
     number: i64,
     state: String,
     merged_at: Option<String>,
+    /// Set once GitHub has merged the PR (and, before that, to a test
+    /// merge commit, which is not read).
+    #[serde(default)]
+    merge_commit_sha: Option<String>,
     head: Head,
     /// `null` while GitHub is still computing it.
     #[serde(default)]
@@ -931,6 +935,10 @@ impl GitHub for LiveGitHub {
             state,
             checks,
             conflicting: pull.mergeable == Some(false),
+            merge_commit: pull
+                .merge_commit_sha
+                .filter(|_| state == PrState::Merged)
+                .map(CommitSha),
         })
     }
 
