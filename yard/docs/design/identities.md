@@ -173,7 +173,7 @@ Enrol:
 2. The owner opens the console's enrol page, types the code, and the browser runs `navigator.credentials.create` with `userVerification: "required"` and a resident key.
 3. `yardd` verifies the attestation (format `none` is accepted; attestation adds nothing for one owner), then in one transaction marks the code used with `UPDATE ... WHERE used_at IS NULL AND expires_at > now` and stores the credential only if that update changed a row.
 
-Sign in: a WebAuthn assertion against a fresh challenge, consumed the same way as a write's (step 3 below). Success sets a session cookie (`HttpOnly`, `Secure`, `SameSite=Strict`, `[console] session_days`, default 7).
+Sign in: a WebAuthn assertion against a fresh challenge, consumed the same way as a write's (step 3 below). Success sets a session cookie (`HttpOnly`, `Secure`, `SameSite=Strict`, `[console] session_days`, default 7). Reads need no session: the console is reachable only from the owner's tailnet, and every device on it is the owner's. Rejected: sign-in to read. It costs one prompt a week per device and protects against a device on the tailnet that is not the owner's, which this setup does not have; it becomes the design again if the tailnet is ever shared.
 
 Writes come in two tiers:
 

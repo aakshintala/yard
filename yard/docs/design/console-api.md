@@ -296,7 +296,7 @@ A code that is unknown, used or expired gets 401. A credential that does not ver
 
 ### Sign in
 
-The app shows a sign-in sheet when a read or write answers 401 `sign_in`. It posts to `POST /auth/login/options`, calls `navigator.credentials.get`, and posts the credential to `POST /auth/login`, which sets the session cookie for `[console] session_days` (default 7). A reply, a note, a close and an answer to a question without `keep_list` then go out with no prompt. `POST /auth/logout` ends the session.
+Reads need no sign-in. The app shows a sign-in sheet when a write answers 401 `sign_in`. It posts to `POST /auth/login/options`, calls `navigator.credentials.get`, and posts the credential to `POST /auth/login`, which sets the session cookie for `[console] session_days` (default 7). A reply, a note, a close and an answer to a question without `keep_list` then go out with no prompt. `POST /auth/logout` ends the session.
 
 ### Each signed write
 
