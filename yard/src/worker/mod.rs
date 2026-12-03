@@ -673,9 +673,9 @@ impl Worker {
                 GitCall::RemoveWorktree { repo } => {
                     json(serde_json::to_value(git.remove_worktree(&repo, ticket)?))
                 }
-                GitCall::DeleteBranch { repo } => {
-                    json(serde_json::to_value(git.delete_branch(&repo, ticket)?))
-                }
+                GitCall::DeleteBranch { repo, imported } => json(serde_json::to_value(
+                    git.delete_branch(&repo, ticket, imported.as_deref())?,
+                )),
             }
         })??;
         Ok(Answer::Value(value))

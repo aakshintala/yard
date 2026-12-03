@@ -130,7 +130,15 @@ pub trait Git {
     fn remove_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
 
     /// Delete the ticket's branch on the remote and return its name. Found by
-    /// repo and ticket, like [`Git::remove_worktree`]. A branch already gone
-    /// from the remote is removed with success. The local branch is kept.
-    fn delete_branch(&self, repo: &str, ticket: TicketId) -> Result<String, PortError>;
+    /// repo and ticket, like [`Git::remove_worktree`]. A moved ticket's work
+    /// is on `imported`, its own remote branch: that one is deleted, even
+    /// when no worktree was ever made and so nothing maps the ticket's
+    /// branch to it. A branch already gone from the remote is removed with
+    /// success. The local branch is kept.
+    fn delete_branch(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        imported: Option<&str>,
+    ) -> Result<String, PortError>;
 }

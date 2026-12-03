@@ -5694,6 +5694,8 @@ fn a_moved_ticket_closed_before_its_first_claim_closes_the_pr_its_branch_already
         world.github.fetch_pr(REPO, existing).unwrap().state,
         PrState::Closed
     );
+    // The imported branch is the one cleaned up, not yard/t-<n>.
+    assert_eq!(world.git.deleted_branches(), [branch]);
     assert!(
         world
             .record(ticket)

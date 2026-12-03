@@ -1277,7 +1277,14 @@ fn a_push_after_remove_worktree_and_delete_branch_fails_and_the_branch_stays_gon
         GitCall::RemoveWorktree { repo: repo.clone() },
     );
     assert_eq!(removed, worktree);
-    let deleted: String = git_ok(&mut yardd, 5, GitCall::DeleteBranch { repo: repo.clone() });
+    let deleted: String = git_ok(
+        &mut yardd,
+        5,
+        GitCall::DeleteBranch {
+            repo: repo.clone(),
+            imported: None,
+        },
+    );
     assert_eq!(deleted, "yard/t-1");
     assert!(!on_remote(&dir, branch));
 
@@ -1296,7 +1303,14 @@ fn a_push_after_remove_worktree_and_delete_branch_fails_and_the_branch_stays_gon
         8,
         GitCall::RemoveWorktree { repo: repo.clone() },
     );
-    let _: String = git_ok(&mut yardd, 9, GitCall::DeleteBranch { repo });
+    let _: String = git_ok(
+        &mut yardd,
+        9,
+        GitCall::DeleteBranch {
+            repo,
+            imported: None,
+        },
+    );
 
     // And a launch for the ticket starts nothing.
     let lane = dir.join("lane");

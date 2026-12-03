@@ -145,6 +145,8 @@ pub enum GitCall {
     },
     DeleteBranch {
         repo: String,
+        #[serde(default)]
+        imported: Option<String>,
     },
 }
 

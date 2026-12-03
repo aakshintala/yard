@@ -405,8 +405,13 @@ impl Git for FakeGit {
         Ok(worktree)
     }
 
-    fn delete_branch(&self, _repo: &str, ticket: TicketId) -> Result<String, PortError> {
-        let branch = located(ticket).branch;
+    fn delete_branch(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+        imported: Option<&str>,
+    ) -> Result<String, PortError> {
+        let branch = imported.map_or_else(|| located(ticket).branch, str::to_string);
         let mut deleted = self.deleted.borrow_mut();
         // Deleting a branch already gone adds nothing.
         if !deleted.contains(&branch) {

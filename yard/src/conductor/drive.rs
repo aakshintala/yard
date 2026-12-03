@@ -1788,7 +1788,8 @@ impl Conductor<'_> {
         }
         // Last, so the PR closed above can no longer reopen onto a deleted branch.
         if !facts.branch_deleted {
-            let branch = self.git.delete_branch(&ticket.repo, ticket.id)?;
+            let imported = ticket.branch.as_deref();
+            let branch = self.git.delete_branch(&ticket.repo, ticket.id, imported)?;
             self.append(ticket.id, &Event::BranchDeleted { branch })?;
         }
         // Closing, the event and the release are one transaction: a closed

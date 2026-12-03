@@ -187,8 +187,14 @@ impl Git for RemoteGit {
         self.call(ticket, GitCall::RemoveWorktree { repo })
     }
 
-    fn delete_branch(&self, repo: &str, ticket: TicketId) -> Result<String, PortError> {
+    fn delete_branch(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        imported: Option<&str>,
+    ) -> Result<String, PortError> {
         let repo = repo.to_string();
-        self.call(ticket, GitCall::DeleteBranch { repo })
+        let imported = imported.map(str::to_string);
+        self.call(ticket, GitCall::DeleteBranch { repo, imported })
     }
 }

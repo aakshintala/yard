@@ -791,11 +791,19 @@ impl Git for LiveGit {
         Ok(worktree)
     }
 
-    fn delete_branch(&self, repo: &str, ticket: TicketId) -> Result<String, PortError> {
+    fn delete_branch(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        imported: Option<&str>,
+    ) -> Result<String, PortError> {
         let relative = repo_path(repo)?;
         let clone = self.clones.join(&relative);
         let local = self.located(&relative, ticket).branch;
-        let branch = self.upstream(&clone, &local)?;
+        let branch = match imported {
+            Some(branch) => branch.to_string(),
+            None => self.upstream(&clone, &local)?,
+        };
         // `--delete` fails on a ref the remote does not have, so look first.
         let reference = format!("refs/heads/{branch}");
         let listed = self.git(&clone, &["ls-remote", "--heads", REMOTE, &reference])?;
@@ -997,7 +1005,7 @@ mod tests {
         );
 
         assert_eq!(
-            sandbox.git.delete_branch(REPO, TICKET).unwrap(),
+            sandbox.git.delete_branch(REPO, TICKET, None).unwrap(),
             "fix/thing"
         );
         assert!(
@@ -1596,14 +1604,41 @@ mod tests {
             "yard/t-7"
         );
 
-        assert_eq!(sandbox.git.delete_branch(REPO, TICKET).unwrap(), "yard/t-7");
+        assert_eq!(
+            sandbox.git.delete_branch(REPO, TICKET, None).unwrap(),
+            "yard/t-7"
+        );
         assert_eq!(sandbox.run(&remote, &["branch", "--list", "yard/t-7"]), "");
         // Deleted already: the second call succeeds, as does one never pushed.
-        sandbox.git.delete_branch(REPO, TICKET).unwrap();
+        sandbox.git.delete_branch(REPO, TICKET, None).unwrap();
         assert_eq!(
-            sandbox.git.delete_branch(REPO, TicketId(8)).unwrap(),
+            sandbox.git.delete_branch(REPO, TicketId(8), None).unwrap(),
             "yard/t-8"
         );
+    }
+
+    #[test]
+    fn an_imported_branch_is_deleted_though_no_worktree_was_ever_made() {
+        let sandbox = Sandbox::new();
+        let other = sandbox.checkout("other");
+        sandbox.run(&other, &["checkout", "--quiet", "-b", "fix/thing"]);
+        sandbox.write(&other, "old", "work\n");
+        sandbox.run(&other, &["add", "old"]);
+        sandbox.run(&other, &["commit", "--quiet", "-m", "old work"]);
+        sandbox.run(&other, &["push", "--quiet", "origin", "fix/thing"]);
+        let remote = sandbox.root.join("remote.git");
+        assert_eq!(
+            sandbox.run(&remote, &["branch", "--list", "fix/thing"]),
+            "fix/thing"
+        );
+
+        let deleted = sandbox
+            .git
+            .delete_branch(REPO, TICKET, Some("fix/thing"))
+            .unwrap();
+
+        assert_eq!(deleted, "fix/thing");
+        assert_eq!(sandbox.run(&remote, &["branch", "--list", "fix/thing"]), "");
     }
 
     #[test]
@@ -1623,7 +1658,10 @@ mod tests {
         .unwrap();
         fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
 
-        assert_eq!(sandbox.git.delete_branch(REPO, TICKET).unwrap(), "yard/t-7");
+        assert_eq!(
+            sandbox.git.delete_branch(REPO, TICKET, None).unwrap(),
+            "yard/t-7"
+        );
         assert_eq!(sandbox.run(&remote, &["branch", "--list", "yard/t-7"]), "");
     }
 
