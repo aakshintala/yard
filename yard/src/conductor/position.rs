@@ -400,10 +400,12 @@ pub(super) fn next_step(kind: TicketKind, facts: &Facts) -> Step {
         Step::WaitCi
     } else if !REVIEWS.iter().all(|kind| facts.reviewed.contains(kind)) {
         Step::Review
+    } else if facts.fix_unverified {
+        // A fix is verified before anything merges, even when a role settled
+        // the last open finding while the fix ran.
+        Step::Verify
     } else if facts.open_findings.is_empty() {
         Step::Merge
-    } else if facts.fix_unverified {
-        Step::Verify
     } else {
         Step::Fix
     }
@@ -746,6 +748,23 @@ mod tests {
         });
         let green = pr_read("c2", PrState::Open, &[CheckState::Passed]);
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
+    }
+
+    #[test]
+    fn a_fix_is_verified_even_when_its_last_open_finding_was_settled() {
+        let mut events = up_to_review(&[1]);
+        events.push(Event::Fixed {
+            job: JobId(4),
+            commit: sha("c2"),
+            report: None,
+            round: 1,
+        });
+        events.extend(shipped("c2"));
+        events.push(Event::FindingsSettled {
+            findings: vec![FindingId(1)],
+            by: "flywheel".to_string(),
+        });
+        assert_eq!(at(&events, None), Position::Run(Step::Verify));
     }
 
     #[test]
