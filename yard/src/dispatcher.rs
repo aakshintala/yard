@@ -334,7 +334,10 @@ pub fn caps(store: &Store, config: &Config) -> Result<Caps, StoreError> {
 /// No pass starts while launching is paused, while one over the ticket
 /// runs, or while a park or a spend stop has no release after it. A ticket
 /// this host does not hold needs a free lane, a green main and no sweep
-/// sharing its repo. The spend brake may stop it here.
+/// sharing its repo; a held ticket that was unparked and has not run since
+/// needs a free lane and no sweep sharing its repo too. A held ticket
+/// stopped by a park or a spend stop, or unparked and waiting, takes no lane
+/// and keeps no repo to itself until its pass starts. The spend brake may stop it here.
 pub fn admit(
     store: &Store,
     config: &Config,
@@ -352,31 +355,44 @@ pub fn admit(
         return Ok(Err(refused));
     }
     let ticket = store.ticket(id)?;
-    if let Some(stop) = stopped(&store.events(id)?) {
+    let events = store.events(id)?;
+    if let Some(stop) = stopped(&events) {
         return Ok(Err(format!(
             "{id} is stopped by {stop}: yard unpark it first"
         )));
     }
     let held = store.held_by(&holder(&config.service.host))?;
-    if !held.contains(&id) {
-        let running = shared.lock().running.clone();
-        let mut in_flight = Vec::new();
-        for other in held.iter().chain(&running) {
-            if !in_flight.iter().any(|known: &Ticket| known.id == *other) {
-                in_flight.push(store.ticket(*other)?);
-            }
+    let running = shared.lock().running.clone();
+    // Only a ticket that takes a lane counts against the cap and shares its
+    // repo with a sweep: a parked ticket gave its lane up, and an unparked
+    // one has not taken one again.
+    let mut in_flight = Vec::new();
+    for other in held.iter().chain(&running) {
+        if *other == id || in_flight.iter().any(|known: &Ticket| known.id == *other) {
+            continue;
         }
+        if !running.contains(other) && standing(store, *other)? != Standing::Taking {
+            continue;
+        }
+        in_flight.push(store.ticket(*other)?);
+    }
+    // A ticket this host does not hold, or one unparked and waiting, takes a
+    // lane and its repo's share with a sweep when its pass starts.
+    let starting = !held.contains(&id) || standing(store, id)? == Standing::Waiting;
+    if starting {
         let lanes = caps(store, config)?.lanes;
         if in_flight.len() >= lanes as usize {
             return Ok(Err(format!("all {lanes} lanes on this host are taken")));
         }
+        if sweep_conflict(&ticket, in_flight.iter()) {
+            return Ok(Err(format!("a sweep keeps {} to itself", ticket.repo)));
+        }
+    }
+    if !held.contains(&id) {
         // Checked again under the final lock; here, so the brake below does
         // not stop a ticket that could not start anyway.
         if shared.lock().red.contains(&ticket.repo) {
             return Ok(Err(format!("main of {} is red", ticket.repo)));
-        }
-        if sweep_conflict(&ticket, in_flight.iter()) {
-            return Ok(Err(format!("a sweep keeps {} to itself", ticket.repo)));
         }
     }
     if brake(store, id, medians)? {
@@ -397,6 +413,51 @@ pub fn admit(
     }
     state.running.insert(id);
     Ok(Ok(()))
+}
+
+/// How a held ticket stands with the lane cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// It holds a lane.
+    Taking,
+    /// A park or a spend stop has no release after it: it keeps its claim
+    /// and takes no lane.
+    Parked,
+    /// An unpark followed its last park or spend stop and no run has
+    /// started since, whatever else was recorded after the unpark: it needs
+    /// a lane, and takes none until its pass starts.
+    Waiting,
+}
+
+fn standing(store: &Store, id: TicketId) -> Result<Standing, StoreError> {
+    let events = store.events(id)?;
+    if stopped(&events).is_some() {
+        return Ok(Standing::Parked);
+    }
+    let unpark = events
+        .iter()
+        .rposition(|event| STOPS.contains(&event.name.as_str()))
+        .and_then(|stop| {
+            events[stop + 1..]
+                .iter()
+                .find(|event| event.name == UNPARKED)
+        });
+    match unpark {
+        Some(unpark) if !store.ran_after(id, unpark.seq)? => Ok(Standing::Waiting),
+        _ => Ok(Standing::Taking),
+    }
+}
+
+/// The tickets in `held` that are stopped by a park or a spend stop: they
+/// keep their claims but take no lane.
+pub fn parked(store: &Store, held: &[TicketId]) -> Result<Vec<TicketId>, StoreError> {
+    let mut parked = Vec::new();
+    for id in held {
+        if standing(store, *id)? == Standing::Parked {
+            parked.push(*id);
+        }
+    }
+    Ok(parked)
 }
 
 /// Why `state` alone refuses a pass over `id`: launching is paused, one
