@@ -1900,6 +1900,25 @@ fn a_failure_after_a_rerun_merges_main_that_moved_meanwhile_instead_of_parking()
     assert_eq!(world.github.reruns(), [sha("c1")]);
 }
 
+/// CI ran, so GitHub saw no conflict; main moved again and conflicts. The
+/// merge is not left in progress for a repair: it is aborted and parks.
+#[test]
+fn a_conflict_merging_main_after_a_ci_failure_parks_with_no_merge_left_in_progress() {
+    let world = World::new();
+    let ticket = ci_failed_after_main_moved(&world);
+    conflict_in_widget(&world);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::WaitCi);
+    assert_eq!(report.reason, ParkReason::MergeConflict);
+    assert!(report.seen.contains("src/widget.rs"), "{}", report.seen);
+    assert!(!world.git.merging());
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+    assert!(world.github.reruns().is_empty());
+}
+
 #[test]
 fn a_commit_by_hand_while_ci_is_failed_is_moved_not_taken_for_the_merge_and_gets_no_repair() {
     let world = World::new();
