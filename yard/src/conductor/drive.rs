@@ -1331,10 +1331,15 @@ fn first_line(text: &str) -> &str {
         .unwrap_or_default()
 }
 
-/// A build's brief: the ticket's, and where the diagnosis report is.
+/// A build's brief: the ticket's, and the diagnosis report's text, read
+/// here, so a build on another host does not need this host's files.
 fn with_diagnosis(brief: String, facts: &Facts) -> String {
     match &facts.diagnosis {
-        Some(report) => format!("{brief}\n\nDiagnosis report: {report}"),
+        Some(path) => {
+            let report = std::fs::read_to_string(path)
+                .unwrap_or_else(|error| format!("(the report at {path} cannot be read: {error})"));
+            format!("{brief}\n\n## Diagnosis report\n\n{report}")
+        }
         None => brief,
     }
 }

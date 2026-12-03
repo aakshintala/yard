@@ -236,6 +236,11 @@ impl LiveJobRunner {
         }
     }
 
+    /// The root of the job dirs.
+    pub fn state(&self) -> &Path {
+        &self.config.state
+    }
+
     fn dir(&self, key: &str) -> PathBuf {
         self.config.state.join(key)
     }
@@ -1257,7 +1262,7 @@ fn record_state(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> Jo
 }
 
 /// Keys name dirs, so only plain names are accepted.
-fn check_key(key: &str) -> Result<(), PortError> {
+pub(crate) fn check_key(key: &str) -> Result<(), PortError> {
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
     match !key.is_empty() && key.chars().all(plain) {
         true => Ok(()),
