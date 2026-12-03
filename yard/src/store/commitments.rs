@@ -45,8 +45,8 @@ pub enum Trigger {
     Merged(TicketId),
     /// The next `parked` on the ticket, with that reason when one is named.
     Parked(TicketId, Option<ParkReason>),
-    /// The next post of that kind addressed to the role or `all`, by someone
-    /// else, about that ticket when one is named.
+    /// The next post of that kind addressed to the role or `all`, about
+    /// that ticket when one is named.
     Post(PostKind, Option<TicketId>),
     /// The post that closes the topic with this root: its `answer` or its
     /// `closed` post.
@@ -81,12 +81,8 @@ impl Trigger {
                 Trigger::Parked(ticket(id)?, Some(reason))
             }
             (Some("post"), (on, None, _)) => {
-                // A `due` post never fires a commitment: firing one is not a
-                // way to raise a role's own wake rate.
                 let kind = serde_json::from_value(serde_json::Value::String(id.into()))
-                    .ok()
-                    .filter(|kind| *kind != PostKind::Due)
-                    .ok_or_else(bad)?;
+                    .map_err(|_| bad())?;
                 Trigger::Post(kind, on.map(ticket).transpose()?)
             }
             (Some("topic"), (Some("closed"), None, _)) => {
@@ -132,7 +128,6 @@ impl Trigger {
             Trigger::Post(kind, ticket) => {
                 post.kind == *kind
                     && (post.addressee == role || post.addressee == "all")
-                    && post.sender != role
                     && ticket.is_none_or(|ticket| post.ticket == Some(ticket))
             }
             Trigger::TopicClosed(root) => {
@@ -510,10 +505,10 @@ impl Store {
                 row_commitment,
             )?
             .collect::<Result<Vec<_>, _>>()?;
-        let posts = due
-            .iter()
-            .map(|commitment| self.fire(commitment, &format!("time: {}", format_at(now))))
-            .collect::<Result<_, _>>()?;
+        let mut posts = Vec::new();
+        for commitment in &due {
+            posts.extend(self.fire(commitment, &format!("time: {}", format_at(now)))?);
+        }
         drop(statement);
         tx.commit()?;
         Ok(posts)
@@ -548,9 +543,15 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Post the `due` post to the commitment's role and mark it fired. The
-    /// body is `C-<id>: <text>`, then the trigger, then `matched`.
-    fn fire(&self, commitment: &Commitment, matched: &str) -> Result<Post, StoreError> {
+    /// Post the `due` post to the commitment's role, mark it fired, and fire
+    /// the `post:due` commitments that post matches. The body is
+    /// `C-<id>: <text>`, then the trigger, then `matched`. None, writing
+    /// nothing, when the commitment is no longer open: a firing it set off
+    /// fired it first.
+    fn fire(&self, commitment: &Commitment, matched: &str) -> Result<Option<Post>, StoreError> {
+        if self.commitment(commitment.id)?.state != CommitmentState::Open {
+            return Ok(None);
+        }
         let at = self.now();
         let post = self.insert_post(Post {
             id: 0,
@@ -577,7 +578,8 @@ impl Store {
                 post.id
             ],
         )?;
-        Ok(post)
+        self.fire_on_post(&post)?;
+        Ok(Some(post))
     }
 }
 
@@ -646,7 +648,6 @@ mod tests {
             "ticket:*:new",
             "post",
             "post:nonsense",
-            "post:due",
             "post:note:x",
             "post:note:t-4:x",
             "topic:x:closed",
@@ -850,7 +851,7 @@ mod tests {
             store.add_commitment("surveyor", &trigger, "x", 2),
             store.add_commitment("surveyor", &format!("ticket:{closed}:merged"), "x", CAP),
             store.add_commitment("surveyor", "ticket:t-99:merged", "x", CAP),
-            store.add_commitment("surveyor", "post:due", "x", CAP),
+            store.add_commitment("surveyor", "post:nonsense", "x", CAP),
             store.add_commitment("surveyor", &trigger, &"x".repeat(401), CAP),
             store.add_commitment("surveyor", &trigger, " ", CAP),
             store.add_commitment("all", &trigger, "x", CAP),
@@ -1022,9 +1023,8 @@ mod tests {
             .unwrap();
         assert_eq!(on.ticket, Some(id));
 
-        // Not to the role, by the role itself, of another kind: none fire.
+        // Not to the role, or of another kind: none fire.
         note(&store, "owner", "flywheel", Some(id));
-        note(&store, "surveyor", "all", Some(id));
         store
             .new_post(&crate::store::NewPost {
                 sender: "owner".into(),
@@ -1231,5 +1231,60 @@ mod tests {
                 .is_ok()
         );
         assert_eq!(count(&store), 1);
+    }
+    #[test]
+    fn a_post_to_all_fires_the_senders_own_post_trigger() {
+        let (store, _) = store();
+        let added = store
+            .add_commitment("surveyor", "post:note", "x", CAP)
+            .unwrap();
+        let own = note(&store, "surveyor", "all", None);
+        let posts = due(&store, "surveyor");
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].body.ends_with(&format!("post: {}", own.id)));
+        assert_eq!(
+            store.commitment(added.id).unwrap().state,
+            CommitmentState::Fired
+        );
+    }
+
+    #[test]
+    fn a_due_post_fires_post_due_commitments_each_once() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let merged = store
+            .add_commitment("surveyor", &format!("ticket:{id}:merged"), "m", CAP)
+            .unwrap();
+        // Both wait on a due post to surveyor; the first's own due post
+        // matches the second, which the outer firing already loaded.
+        let first = store
+            .add_commitment("surveyor", "post:due", "a", CAP)
+            .unwrap();
+        let second = store
+            .add_commitment("surveyor", &format!("post:due:{id}"), "b", CAP)
+            .unwrap();
+        let other = store
+            .add_commitment("flywheel", "post:due", "c", CAP)
+            .unwrap();
+        store
+            .append_event(id, "merge.done", &json!({"pr": 1, "commit": "c"}))
+            .unwrap();
+
+        let posts = due(&store, "surveyor");
+        assert_eq!(posts.len(), 3, "{posts:#?}");
+        assert!(posts[0].body.starts_with(&merged.name()));
+        assert!(posts[1].body.starts_with(&first.name()));
+        assert!(posts[1].body.ends_with(&format!("post: {}", posts[0].id)));
+        assert!(posts[2].body.starts_with(&second.name()));
+        assert_eq!(
+            store.commitment(other.id).unwrap().state,
+            CommitmentState::Open
+        );
+        for c in [&merged, &first, &second] {
+            assert_eq!(
+                store.commitment(c.id).unwrap().state,
+                CommitmentState::Fired
+            );
+        }
     }
 }
