@@ -96,8 +96,9 @@ One table per moved role. A role with no `[roles.<name>]` table, or with `activa
 | `lessons_matched_max_bytes` | `8000` | Budget for the rendered matched lessons, part 5 |
 | `commitments_cap` | `30` | Open commitments at most |
 | `commitments_max_bytes` | `8000` | Budget for the rendered commitments, part 4 |
-| `subject_max_bytes` | `32000` | Budget for the subject, part 6 |
-| `decisions_max_bytes` | `6000` | Budget for decisions, part 7: same-ticket decisions, then live `repo` decisions (section 2b) |
+| `subject_max_bytes` | `28000` | Budget for the subject, part 6 |
+| `decisions_max_bytes` | `6000` | Budget for decisions, part 7: same-ticket decisions, those on joined tickets, then live `repo` decisions (section 2b) |
+| `factory_max_bytes` | `4000` | Budget for the factory's state, part 8 |
 | `parks` | `[]` | Park reasons that start an activation for this role, such as `["round_limit", "spend.stopped", "no_progress", "pass_failed"]` |
 | `wake_on` | `[]` | Standing triggers (section 2) set in config, such as `["ticket:*:new"]`. A role adds its own with a repeating commitment |
 | `max_parallel` | `2` | Activations of this role running at once |
@@ -190,10 +191,10 @@ A ruling on one ticket, such as "this crate may not depend on that one", is ofte
 A `repo` decision is not finished until its document says it. The document is the lasting record: lanes, reviewers and later activations read documents, not old decisions.
 
 `yard post --kind decision --to <r> [--ticket <id>] [--reach ticket|repo] [--repo <owner/name>] [--doc <path>] [--doc-ticket <id>] [--replaces <post>]`:
-- `--reach repo` requires `--doc`: the document the rule belongs in, as a path from the repo root, such as `docs/contracts.md`. An absolute path or one containing `..` is refused. `--doc`, `--doc-ticket` and `--replaces` are refused on a `ticket` decision.
+- `--reach repo` requires `--doc`: the document the rule belongs in, as a path from the repo root, such as `docs/contracts.md`. An absolute path or one containing `..` is refused. `--doc` and `--doc-ticket` are refused on a `ticket` decision.
 - The repo is `--repo`, or else the ticket's repo. The post is refused when there is neither, when the two differ, or when the repo is not configured.
 - The document change. `--doc-ticket <id>` names the open ticket in that repo whose PR makes the change; the subject's own ticket qualifies when its PR edits the document. Without it, `yardd` files a ticket in the repo in the same transaction as the post: title "Record decision P-<id> in <doc>", body the decision's text and the document, done-when "`<doc>` states the rule of P-<id>". A ticket that is closed, or in another repo, is refused.
-- `--replaces <post>` names an earlier live `repo` decision in the same repo that this one supersedes, such as one whose document ticket closed unmerged. It is refused unless that decision is live.
+- `--replaces <post>` names an earlier live `repo` decision in the same repo that this one supersedes, such as one whose document ticket closed unmerged. It is refused unless that decision is live. On a `ticket` decision it names an earlier `ticket` decision on the same ticket: a reading that was corrected, or a note that was wrong. The replaced one is left out of every later brief, the lanes' Amendments included, so nobody reads both and has to work out which stands.
 - `yard answer` and `yard settle` record `ticket` decisions only. A ruling given there that binds other tickets is followed by a `repo` decision post.
 
 Columns added to `posts`. All are NULL on posts of other kinds, and `reach` NULL on a decision from before the migration reads as `ticket`:
@@ -204,7 +205,7 @@ Columns added to `posts`. All are NULL on posts of other kinds, and `reach` NULL
 | `repo` | `owner/name`; `repo` decisions only |
 | `doc` | The document's path; `repo` decisions only |
 | `doc_ticket` | The ticket whose PR changes the document, filed or named; `repo` decisions only |
-| `replaces` | The `repo` decision this one supersedes, or NULL |
+| `replaces` | The decision this one supersedes, or NULL |
 
 A `repo` decision's state is derived from the store, not stored:
 
@@ -228,6 +229,8 @@ A lesson is one short operational fact the role learned. Most lessons re-learned
 | `command` | An exact command form to copy, in one code span | `` `yard wait --for <role>` sleeps until a post to the role arrives; do not loop on `yard read` `` |
 | `quirk` | How a tool, shell, guard or model name behaves | "`zsh` expands `?` in an unquoted URL; quote every URL" |
 | `fact` | Anything else | "a `pass_failed` park after a `yardd` restart clears with `yard unpark`; do not file a ticket" |
+
+Any activation of the role may add one, not only the self-improvement run, and it is in the next brief whose scope it matches. A quirk that stops three lanes in an afternoon is learned on the first and applied to the second. The daily run merges and prunes what the day added.
 
 There is no count cap. A lesson costs bytes in a brief, and only the lessons whose scope matches an activation reach its brief.
 
@@ -343,8 +346,9 @@ A `note` from `owner` wakes the role (spec 4.8), and it is how the owner asks fo
 4. The open and fired commitments.
 5. The live lessons whose scope matches the subject (section 2c).
 6. The subject: a topic's posts in order; a post; a ticket's title, done-when list, last 40 events and park report; a fired commitment and what matched it. For a returning subject, also the block in "A returning subject".
-7. Decisions: first the 10 newest `ticket` decision posts and `decisions` rows that name the same ticket; then the live `repo` decisions (section 2b) of the subject's repo, by any role, newest first. A `repo` decision appears only in the second group, whatever ticket it names, so one that is `recorded` or `replaced` is in neither. The subject's repo is its ticket's repo, or, for a `post` subject with no ticket, the post's `repo`. A subject with neither gets no decisions.
-8. The ask: what settles this subject.
+7. Decisions: first the 10 newest `ticket` decision posts and `decisions` rows that name the same ticket, a replaced one left out; then the 5 newest on tickets joined to it by a blocker edge in either direction, since a ruling on a shared cause binds the tickets around it; then the live `repo` decisions (section 2b) of the subject's repo, by any role, newest first. A `repo` decision appears only in the second group, whatever ticket it names, so one that is `recorded` or `replaced` is in neither. The subject's repo is its ticket's repo, or, for a `post` subject with no ticket, the post's `repo`. A subject with neither gets no decisions.
+8. The factory now, one line each: tickets running, with step and host; parked tickets, with reason, taker and age; open wait conditions (parks.md); each repo's main, with any failed check named; each host's caps and what is in use; blocker edges on the subject's ticket; and the role's last 10 activations, with subject and how each ended. A long session carried this in its head, and wrongly at times: it launched a ticket that was already running. A fresh activation has none of it unless the brief says it.
+9. The ask: what settles this subject.
 
 ### A returning subject
 
@@ -530,9 +534,10 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 | 3 | `always` lessons | 8,000 (`lessons_always_max_bytes`) | 2,000 | Yes | Section 2c |
 | 4 | Open and fired commitments | 8,000 (`commitments_max_bytes`) | 2,000 | No | Fired first, then those on the subject's ticket or topic, then by id. Whole commitments to the budget, then "<n> commitments left out; `yard commitment list --role <r>`" |
 | 5 | Matched lessons | 8,000 (`lessons_matched_max_bytes`) | 2,000 | No | Section 2c |
-| 6 | Subject, returning-subject block included | 32,000 (`subject_max_bytes`) | 8,000 | No | The returning-subject block first; then the first post or event and the newest ones, with the middle replaced by "<n> posts left out; `yard read --topic <id>`" |
+| 6 | Subject, returning-subject block included | 28,000 (`subject_max_bytes`) | 7,000 | No | The returning-subject block first; then the first post or event and the newest ones, with the middle replaced by "<n> posts left out; `yard read --topic <id>`" |
 | 7 | Decisions | 6,000 (`decisions_max_bytes`) | 1,500 | No | Same-ticket `ticket` decisions newest first, then live `repo` decisions of the subject's repo newest first (section 3, part 7), each `repo` entry with its document and document ticket. Each entry cut at 400 bytes. Whole entries to the budget, then "<n> decisions left out; `yard read --decisions --ticket <id>`" and "<n> repo decisions left out; `yard read --decisions --repo <r>`", each only when its count is not zero |
-| 8 | The ask | 1,000, fixed | 250 | No | Fixed template per subject kind |
+| 8 | The factory now | 4,000 (`factory_max_bytes`) | 1,000 | No | In the order of section 3, part 8. Whole lines to the budget, then "<n> lines left out; `yard status`" |
+| 9 | The ask | 1,000, fixed | 250 | No | Fixed template per subject kind |
 | | Total | 81,000, within `brief_max_bytes` 81,920 | 20,250 | | |
 
 Against the evidence. The measured long sessions re-read 116k to 167k tokens on every turn. A full brief is at most about 20k tokens, a sixth to an eighth of that. A subject takes a median of 1 wake or 3 turns, so an activation's context grows little past its brief. The budgets stay: raising them buys context the evidence does not show a need for, and every byte of brief is paid on every turn of every activation.
@@ -687,7 +692,8 @@ Done when:
 - [ ] A migration adds `reach`, `repo`, `doc`, `doc_ticket` and `replaces` to `posts` (section 2b); contracts.md lists them.
 - [ ] `yard post --kind decision` takes `--reach`, `--repo`, `--doc`, `--doc-ticket` and `--replaces` with the rules of section 2b. A `repo` decision with no `--doc-ticket` files the document ticket in the post's transaction; a test shows a refused post files no ticket.
 - [ ] `GET /api/roles/{name}` returns `repo_decisions` (section 2, "What the owner sees"), with the fixture and the role sheet showing a `lapsed` one.
-- [ ] Test: part 7 carries the same-ticket decisions, then the live `repo` decisions of the subject's repo newest first; a decision whose document ticket gets `merge.done`, or that is replaced, leaves it; a `lapsed` one stays; a `repo` decision of another repo is absent. A `repo` decision that names the subject's ticket is not in the same-ticket group, and is absent once its document ticket has `merge.done`. A `post` subject with no ticket whose post is a `repo` decision gets that repo's live `repo` decisions.
+- [ ] Part 8 renders the factory's state within `factory_max_bytes`; a `ticket` decision takes `--replaces` and the replaced one leaves every brief.
+- [ ] Test: part 7 carries the same-ticket decisions, then those on tickets joined by a blocker edge, then the live `repo` decisions of the subject's repo newest first; a decision whose document ticket gets `merge.done`, or that is replaced, leaves it; a `lapsed` one stays; a `repo` decision of another repo is absent. A `repo` decision that names the subject's ticket is not in the same-ticket group, and is absent once its document ticket has `merge.done`. A `post` subject with no ticket whose post is a `repo` decision gets that repo's live `repo` decisions.
 - [ ] `briefs/activation.md` exists, under 6,000 bytes by test, and states what an activation posts and that it posts no status (section 3).
 - [ ] `yard activation brief --role <r> --subject <kind>:<id>` prints the brief in the parts, order and cuts of section 6, for subject kinds `topic`, `post`, `park` and `due`, with the matched lessons of section 2c and, for a returning subject, the block of section 3 "A returning subject". It records nothing.
 - [ ] Test: briefs for two different subjects of one role share their first `stable_bytes` bytes exactly, and differ after; adding a commitment or a matched lesson does not change the stable part; adding an `always` lesson does.
