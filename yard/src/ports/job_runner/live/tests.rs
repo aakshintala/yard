@@ -2192,6 +2192,33 @@ fn the_review_of_a_merge_resolution_gets_the_merge_review_brief_with_its_section
     assert!(prompt.contains("```yard-review"));
 }
 
+/// The format the merge review brief shows must be one the parser takes: a
+/// reviewer who copies it records its finding instead of failing the job.
+#[test]
+fn the_merge_review_brief_example_parses_and_names_the_spec_gap_cause() {
+    let setup = Setup::new("review-merge-format");
+    let brief = fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/review-merge.md"),
+    )
+    .unwrap();
+    assert!(brief.contains("`spec_gap`") && brief.contains("`UNDECIDED:`"));
+    let example = brief
+        .split("```yard-review\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n```").next())
+        .unwrap();
+    let runner = setup.runner();
+    setup.record("DONE", &format!("```yard-review\n{example}\n```"));
+    let job = runner
+        .start("t-3-review-1-1", &setup.spec(JobKind::Review))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let JobOutput::Review { findings } = runner.result(&job).unwrap().output else {
+        panic!("not a review");
+    };
+    assert_eq!(findings.len(), 1);
+}
+
 /// The log a repair brief quotes comes from the store, where a worker's
 /// `finished` put it: `yardd` reads it only inside its own job dirs, so a
 /// worker cannot have a key or the store read back to it in a prompt.

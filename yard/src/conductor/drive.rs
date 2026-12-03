@@ -942,7 +942,7 @@ impl Conductor<'_> {
                 // is due.
                 let kind = match REVIEWS.into_iter().find(|k| !facts.reviewed.contains(k)) {
                     Some(kind) => kind,
-                    None if facts.resolution.is_some() => ReviewKind::Merge,
+                    None if !facts.resolution.is_empty() => ReviewKind::Merge,
                     None => return Err(Halt::Error(ConductorError::Missing("a review to run"))),
                 };
                 let job_kind = match kind {
@@ -952,12 +952,18 @@ impl Conductor<'_> {
                 // A review left behind by a pass that died is the review of
                 // the commit it started on: on another head it is discarded,
                 // so a head adopted since is never merged on an old review.
-                let (job, result) = match &facts.resolution {
-                    Some(resolved) if kind == ReviewKind::Merge => {
-                        let resolution = self
-                            .git
-                            .resolution(worktree, &resolved.commit)?
-                            .unwrap_or_default();
+                let (job, result) = match &facts.resolution[..] {
+                    resolutions if !resolutions.is_empty() && kind == ReviewKind::Merge => {
+                        // Every merge of main still unread goes in: a second
+                        // merge never hides the resolution of the first.
+                        let mut sections = Vec::new();
+                        for resolved in resolutions {
+                            let resolution = self
+                                .git
+                                .resolution(worktree, &resolved.commit)?
+                                .unwrap_or_default();
+                            sections.push(resolution_section(ticket, resolved, &resolution));
+                        }
                         let spec = JobSpec {
                             ticket: ticket.id,
                             ticket_kind: ticket.kind,
@@ -969,7 +975,7 @@ impl Conductor<'_> {
                             tier: self.tier(ticket.id, step)?,
                             repair: None,
                             conflict: None,
-                            merge_review: Some(resolution_section(ticket, resolved, &resolution)),
+                            merge_review: Some(sections.join("\n\n")),
                         };
                         self.job(step, run, &spec, Some(&commit))?
                     }

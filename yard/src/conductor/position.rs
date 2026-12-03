@@ -94,9 +94,10 @@ pub struct Facts {
     pub merge_repairs: u32,
     /// The head is a merge of main a fix job finished: the repair named.
     pub repaired_merge: Option<MergeRepair>,
-    /// A merge of main git does not reproduce whose resolution no review has
-    /// read yet: the merge step waits on that review.
-    pub resolution: Option<MergeResolved>,
+    /// The merges of main git does not reproduce whose resolution no review
+    /// has read yet, oldest first: the merge step waits on one review of them
+    /// all. A later merge adds to the list; it never replaces an earlier one.
+    pub resolution: Vec<MergeResolved>,
     pub acknowledged: bool,
     pub merged: bool,
     /// The merge commit, when the conductor merged.
@@ -342,7 +343,7 @@ impl Facts {
                     conflicted,
                     differs,
                 } => {
-                    facts.resolution = Some(MergeResolved {
+                    facts.resolution.push(MergeResolved {
                         commit: commit.clone(),
                         conflicted: conflicted.clone(),
                         differs: differs.clone(),
@@ -389,7 +390,7 @@ impl Facts {
                 }
                 Event::Reviewed { findings, kind, .. } => {
                     if *kind == ReviewKind::Merge {
-                        facts.resolution = None;
+                        facts.resolution.clear();
                     }
                     facts.reviewed.push(*kind);
                     facts.open_findings.extend(findings.iter().copied());
@@ -683,7 +684,7 @@ pub(super) fn next_step(kind: TicketKind, facts: &Facts) -> Step {
     } else if facts.ci_passed != facts.head {
         Step::WaitCi
     } else if !REVIEWS.iter().all(|kind| facts.reviewed.contains(kind))
-        || facts.resolution.is_some()
+        || !facts.resolution.is_empty()
     {
         Step::Review
     } else if facts.fix_unverified {
@@ -1729,6 +1730,26 @@ mod tests {
         // The code and behaviour reviews stand (D-52-1): one review of the
         // resolution, and the merge step follows.
         events.push(review(ReviewKind::Merge, &[]));
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
+    }
+
+    #[test]
+    fn a_second_merge_of_main_does_not_hide_the_first_ones_unread_resolution() {
+        let mut events = up_to_review(&[]);
+        events.push(Event::MainMerged { commit: sha("h1") });
+        events.push(resolved("h1", &[], &["src/a.rs"]));
+        // CI is still pending on h1 when main moves again.
+        events.push(Event::MainMerged { commit: sha("h2") });
+        events.push(resolved("h2", &["src/b.rs"], &["src/b.rs"]));
+        let facts = Facts::fold(&events);
+        let commits: Vec<_> = facts.resolution.iter().map(|r| r.commit.clone()).collect();
+        assert_eq!(commits, [sha("h1"), sha("h2")]);
+        events.extend(shipped("h2"));
+        let green = pr_read("h2", PrState::Open, &[CheckState::Passed]);
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Review));
+        // One review reads them both.
+        events.push(review(ReviewKind::Merge, &[]));
+        assert!(Facts::fold(&events).resolution.is_empty());
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
     }
 
