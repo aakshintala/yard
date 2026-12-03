@@ -622,9 +622,12 @@ fn a_park_after_a_failed_check_names_a_file_on_yardds_side_with_the_checks_outpu
         .iter()
         .map(|log| PathBuf::from(log.as_str().unwrap()))
         .collect();
-    let check = logs
-        .iter()
-        .find(|log| log.to_string_lossy().contains("-check-"));
+    // The job's directory name, not the whole path: the temp dir the check
+    // runs in may itself have `-check-` in its name.
+    let check = logs.iter().find(|log| {
+        let job = log.parent().and_then(Path::file_name);
+        job.is_some_and(|job| job.to_string_lossy().contains("-check-"))
+    });
     let check = check.unwrap_or_else(|| panic!("{logs:?}"));
     assert!(check.starts_with(&lane.config.jobs.state), "{check:?}");
     assert_eq!(check.file_name().unwrap(), "stdout");
