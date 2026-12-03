@@ -45,6 +45,7 @@ Nothing in flight has to survive the switch (spec, constraint 6). That rule deci
 | `milestone` | One string, or none | The same, `yard ticket milestone` |
 | `branch` | The branch the ticket's work is on, when it is not yard's own `yard/t-<n>` | The import only |
 | `rounds_before` | Fix rounds the ticket used before it came to yard; 0 when absent | The import only |
+| `imported_label` | The process label the issue carried at import, for an export | The import only |
 | `diagnose_first` | The ticket gets a diagnose step before its build, whatever its kind | The import; `yard ticket new --diagnose-first` |
 | `hold` | A condition that ends by itself, before which the ticket is not ready (section 3) | The import; `yard ticket hold` |
 
@@ -68,13 +69,13 @@ Rejected: a field per label family (`area`, `category`, `wayfinder`). Each is on
 
 ## 3. The import
 
-`yard import github <owner>/<name> [--label <label>] [--dry-run]`, admin only.
+`yard import github <owner>/<name> [--dry-run]`, admin only.
 
 | Rule | Detail |
 |---|---|
 | Idempotent | One ticket per repo and issue number (the store's unique index). A second run changes nothing it already imported, so a stopped import is resumed by running it again |
 | Dry run | Prints, per issue, the ticket it would make: kind, labels, milestone, edges, the park and its taker, the decisions and note found. Writes nothing. The roles read this before the real run |
-| `--label` | Imports only issues carrying the label. The trial (section 5) uses it |
+| The fence | While `[repos."<owner>/<name>"] only_label` is set, the import and the poll of section 5 both take only issues carrying that label, and treat every other issue of the repo as not yard's. The trial (section 6) sets it; the switch removes it. One key governs both, so the poll cannot make a ticket the import would have left alone |
 | `outside` | Set as identities.md section 3 gives it, from the issue's author |
 | Calls | Through the `GitHub` adapter, paged, within its rate-limit rules. 143 open issues with comments is a few hundred calls |
 
@@ -92,7 +93,7 @@ The state at import, from a map in the same config table:
 | Result | What the import writes |
 |---|---|
 | `ready` | An open ticket with no park. It is launched when its turn comes |
-| `blocked` | An edge for every "blocked on #N" in the body or the last ruling where #N is an open issue of the repo. When that finds none, the first matching rule of `[[repos."<owner>/<name>".import.blockers]]`, below. When none matches, a park for the role in `unmapped_blocker` with the sentence that names the blocker in `seen` |
+| `blocked` | Every blocker the issue names is kept, not the first found. Each "blocked on #N" in the body or the last ruling becomes an edge when #N is an open issue yard has a ticket for, and an `issue` hold when #N is open and yard has none (it is outside the fence, or skipped). Then every rule of `[[repos."<owner>/<name>".import.blockers]]` that matches the blocking sentence applies, below. The ticket is ready only when all of them have cleared. When the issue yields no edge, no hold, no gate and no park, it gets a park for the role in `unmapped_blocker` with the sentence that names the blocker in `seen` |
 | `{ park = "<taker>" }` | A park with reason `imported`, for that taker |
 | No state label | A park with reason `imported` for the triage role |
 
@@ -120,10 +121,11 @@ then = { park = "owner" }
 |---|---|
 | `hold = "date"` | The ticket is held until the date, then is ready. No role acts |
 | `hold = "sighting"` | The ticket is held until a comment by one of the repo's `sighting_logins` lands on its issue, seen by the poll of section 5 |
+| (no rule: an open issue yard has no ticket for) | An `issue` hold on #N: held until that issue closes on GitHub. The poll reads the state of the issues holds name, and nothing else of them, whatever the fence |
 | `gate = "<title>"` | An edge to one internal ticket of that title, made once per repo and title, parked for the scope role. Closing it frees every ticket behind it |
 | `park = "<taker>"` | A park with reason `imported` |
 
-A hold is not a park and not a conductor wait: the ticket has not started. It is a field the ready list reads, set with `yard ticket hold <ticket> --until <date>` or `--sighting`, cleared with `--clear`, and shown with its reason by `yard ticket show`. A role can set one on any ticket that is not running.
+A hold is not a park and not a conductor wait: the ticket has not started. A ticket carries a set of holds and is ready when the set is empty and no edge blocks it. Each is set with `yard ticket hold <ticket> --until <date>`, `--sighting` or `--issue <n>`, removed with `--clear`, and shown with its reason by `yard ticket show`. A date hold, a sighting hold and an issue hold each end by themselves. A role can set one on any ticket that is not running.
 
 A park written by the import is an ordinary park: it has a taker and a topic (parks.md), and it ends with `yard unpark`, `yard ticket block` or a close. So the blocked issues become edges where a ticket blocks them, holds where time or a sighting frees them, and topics only where a person must say what they wait on. Nothing is launched on a guess.
 
@@ -165,7 +167,7 @@ The spec settles who owns what (section 4.2): yard owns a published ticket's tit
 
 | Direction | Rule |
 |---|---|
-| New issue on GitHub | `yardd` reads each configured repo's issues updated since its cursor, every `[github] issue_poll_secs` (default 300). An issue with no ticket becomes one, `outside` as its author says, parked `imported` for the triage role |
+| New issue on GitHub | `yardd` reads each configured repo's issues updated since its cursor, every `[github] issue_poll_secs` (default 300). An issue with no ticket becomes one, `outside` as its author says, parked `imported` for the triage role. Under `only_label` an unlabelled issue makes no ticket: it is the old tools' until the label goes on or the switch removes the key |
 | Outside comment | Stored in the archive against the ticket and shown in the ticket's topic. It never enters a job's brief by itself: a role that wants it there writes a note in its own words. Text from outside is data, not instruction (identities.md) |
 | An outsider edits an issue yard owns | Before triage (the ticket's `imported` park has not ended), the author's edit is a correction and becomes the ticket's body. After triage the next publish writes yard's text back, and the edit is kept in the archive as a comment, so nothing is lost and the triage role sees it |
 | A report of a vulnerability | Belongs in a private advisory, which is not an issue and which yard never reads. One filed as an issue by mistake is handled by the repo's people; a `skip_labels` label keeps it out of yard from the next poll |
@@ -180,7 +182,7 @@ The spec's order is a trial beside the old tools, then the switch. Two systems m
 
 | Rule | Detail |
 |---|---|
-| The fence | A label, `yard`. The old tools refuse an issue that carries it; `yard import github --label yard` takes only those. The label goes on before the import and is the single thing both sides read |
+| The fence | A label, `yard`. The old tools refuse an issue that carries it; yard, with `only_label = "yard"`, imports and polls only those. The label goes on before the import and is the single thing both sides read |
 | Where the old tools check | At their choke points, not in each launcher: the command that starts a ticket, the command that starts a job, the command that merges, and the query that lists what is ready. Measured on the first repo's tools: about 25 lines. Triage is a reader too: the role that moves process labels leaves a labelled issue's labels alone, or two systems write one state |
 | What goes in | Small ready bugs and docs tickets: no plan needed, Linux only, no test that must start the product's own sessions, no check that runs only on the base branch |
 | What stays out until proven | Flake and diagnosis tickets (they need `yard job cancel` and host marks), anything marked for the Mac |
@@ -235,7 +237,7 @@ For 14 days after the switch the old tools stay installed and untouched.
 | Step | Detail |
 |---|---|
 | 1 | Pause yard's launches for the repo and let running jobs end or cancel them |
-| 2 | `yard export github <repo>`: for each open ticket, push its saved head to its branch, and write its parks, decisions and notes as one issue comment, as `yard ticket return` does. Put back the state label the import map names for the ticket's state, the map read backwards. Write each blocker edge into the comment as "blocked on #N", and each decision made in yard in the form `ruling_pattern` matches, so the old tools find both |
+| 2 | `yard export github <repo>`: for each open ticket, push its saved head to its branch, and write its parks, decisions and notes as one issue comment, as `yard ticket return` does. Put back a process label: the one the issue carried at import (the ticket records it as `imported_label`) when the ticket's state is still what that label mapped to, and otherwise the label `[repos."<owner>/<name>".export] state` gives for the state it has now. That table is one label per state, because the import map is many to one (two labels both mean ready) and cannot be read backwards. Write each blocker edge into the comment as "blocked on #N", and each decision made in yard in the form `ruling_pattern` matches, so the old tools find both |
 | 2a | What an export does not restore: the old tools' review verdicts and file claims. A fresh review run and a fresh claim at launch replace them. State files the old tools keep on a host are rebuilt by their own takeover step |
 | 3 | Remove the marker file. The old tools read issues, labels and branches, as before |
 
@@ -298,8 +300,8 @@ The hint is added to the park's `seen`. The taker sets the mark and unparks; the
 | Where | Change |
 |---|---|
 | spec.md 4.2 | The import and the pull of outside issues are as this document gives them |
-| contracts.md Store | Tickets gain `labels`, `milestone`, `branch`, `rounds_before`, `diagnose_first`, `hold`; the ready list leaves out a held ticket; new archive table with a full-text index; decisions gain `ref` |
-| contracts.md Config | `[repos."<owner>/<name>"] labels`, `ci_labels`; `sighting_logins`, `quiet_close`, `environment_hints`; `.import` (`kind`, `diagnose_first`, `skip_labels`, `default_kind`, `state`, `blockers`, `unmapped_blocker`, `ruling_pattern`, `plan_pattern`); `.docs`; `[github] issue_poll_secs` |
+| contracts.md Store | Tickets gain `labels`, `milestone`, `branch`, `rounds_before`, `imported_label`, `diagnose_first`, `hold`; the ready list leaves out a held ticket; new archive table with a full-text index; decisions gain `ref` |
+| contracts.md Config | `[repos."<owner>/<name>"] labels`, `ci_labels`, `only_label`; `.export` (`state`); `sighting_logins`, `quiet_close`, `environment_hints`; `.import` (`kind`, `diagnose_first`, `skip_labels`, `default_kind`, `state`, `blockers`, `unmapped_blocker`, `ruling_pattern`, `plan_pattern`); `.docs`; `[github] issue_poll_secs` |
 | contracts.md Events | `parked` reason `imported`; `ticket.reopened`; a close reason `quiet` |
 | contracts.md CLI | `yard import github`, `yard export github`, `yard ticket return`, `yard ticket label`, `yard ticket milestone`, `yard ticket hold`, `yard ticket capture`, `yard ticket new --diagnose-first`, `yard archive search`, `yard archive show`; the mark `not-harness:<name>` |
 | briefs | `{{docs}}`; the existing-work paragraph of section 4 |
@@ -312,7 +314,7 @@ Each is filed by the coordinator. V1 to V4 are needed for the trial; V5 to V7 fo
 
 Done when:
 - [ ] `labels`, `milestone` and `branch` exist, with `yard ticket label`, `yard ticket milestone` and the two list filters.
-- [ ] `diagnose_first` gives a `task` the diagnose step; `yard ticket hold --until`, `--sighting`, `--clear` exist and a held ticket is not on the ready list; a date hold ends by itself.
+- [ ] `diagnose_first` gives a `task` the diagnose step; `yard ticket hold --until`, `--sighting`, `--issue`, `--clear` exist; a ticket with any hold is not on the ready list; a date hold ends by itself.
 - [ ] A ticket with `branch` gets its worktree from that branch and the brief paragraph of section 4; `rounds_before` is added to the round number wherever the round limit and its alert are judged; `open_pr` returns the existing PR.
 - [ ] Tests: a ticket with a branch and an open PR on the fakes is built, checked, reviewed and merged through that PR with no second PR; a ticket imported with `rounds_before` 5 parks `round_limit` when its first fix round on yard would start.
 
@@ -321,8 +323,8 @@ Done when:
 Depends on: V1; parks.md P1.
 
 Done when:
-- [ ] `yard import github` follows section 3: the kind and state maps, `skip_labels`, `diagnose_first`, the blocker rules (date and sighting holds, gates, parks), edges from "blocked on #N", parks with reason `imported`, rulings as decisions with `ref`, the newest plan as a note, `--label`, `--parks` (with `for:` and `round:`), `--dry-run`.
-- [ ] Tests on the fake `GitHub`: a second run writes nothing; a run stopped half way and run again ends with the same store as one full run; a blocked issue naming an open issue gets an edge, one matching a date rule gets a hold, two matching one gate rule share one gate ticket, and one matching nothing gets a park; an issue with a skip label is in neither the store nor the archive; a dry run writes nothing and prints every ticket.
+- [ ] `yard import github` follows section 3: the kind and state maps, `skip_labels`, `diagnose_first`, the blocker rules (date and sighting holds, gates, parks), edges from "blocked on #N", parks with reason `imported`, rulings as decisions with `ref`, the newest plan as a note, `only_label`, `--parks` (with `for:` and `round:`), `--dry-run`.
+- [ ] Tests on the fake `GitHub`: a second run writes nothing; a run stopped half way and run again ends with the same store as one full run; a blocked issue naming an open issue gets an edge, one naming an open issue outside the fence gets an `issue` hold that ends when that issue closes, one naming both an open issue and a date gets the edge and the hold and is ready only after both, one matching a date rule gets a hold, two matching one gate rule share one gate ticket, and one matching nothing gets a park; an issue with a skip label is in neither the store nor the archive; a dry run writes nothing and prints every ticket.
 
 ### V3. The archive
 
@@ -346,7 +348,7 @@ Done when:
 - [ ] The poll of section 5 makes a ticket from a new issue, parks it for the triage role, and stores outside comments in the archive and the topic.
 - [ ] A change to a published ticket's title, body, state, carried labels or milestone is written to its issue; a ticket made in yard gets an issue.
 - [ ] A comment by a `sighting_logins` login ends a `sighting` hold. Before triage an author's edit becomes the body.
-- [ ] Tests: an outside issue becomes one ticket across two polls; an outside comment is in no brief; an outsider's edit is overwritten and kept as an archive comment.
+- [ ] Tests: under `only_label` the poll makes no ticket for an unlabelled issue and makes one when the label is added; an outside issue becomes one ticket across two polls; an outside comment is in no brief; an outsider's edit is overwritten and kept as an archive comment.
 
 ### V6. Return and export
 
@@ -354,7 +356,7 @@ Depends on: V2.
 
 Done when:
 - [ ] `yard ticket return` and `yard export github` follow sections 6 and 8.
-- [ ] Tests: after an export every open ticket's branch on the fake holds its saved head, its issue has one comment with its parks and decisions, and its state label is the map read backwards; each edge is in the comment as "blocked on #N".
+- [ ] Tests: after an export every open ticket's branch on the fake holds its saved head, its issue has one comment with its parks and decisions, and its process label is `imported_label` when its state is unchanged and the `export` table's otherwise, for a ticket imported from each of two labels that both map to ready; each edge is in the comment as "blocked on #N".
 
 ### V7. The switch, rehearsed
 
