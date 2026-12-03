@@ -456,7 +456,7 @@ Done when:
 
 ## Amendment 2026-12-03 (2): the console is the board, with the owner on it
 
-This replaces the tabs. The console is a chat app over the board: pieces of work in a left column, threads in the middle, one open thread on the right. `console-sketch.html` beside this file is the reference for layout, type and colour; it is a static page with made-up content. Each state the sections below describe is in it, reachable by a click or by a URL hash (`#thread`, `#tag`, `#answered`, `#summary-pending`, `#stream`, `#new-thread`, `#new-work`, `#new-stream`, `#finish-refused`, `#all`, `#system-paused`, `#trouble`, `#empty-needs`, and others listed at the top of the file's script). Where a picture and this text disagree, the text decides. Everything in the sections above holds unless a row below changes it.
+This replaces the tabs. The console is a chat app over the board: pieces of work in a left column, threads in the middle, one open thread on the right. `console-sketch.html` beside this file is the reference for layout, type and colour; it is a static page with made-up content. Each state the sections below describe is in it, reachable by a click or by a URL hash (`#thread`, `#tag`, `#answered`, `#summary-pending`, `#stream`, `#new-thread`, `#new-work`, `#new-stream`, `#archived`, `#all`, `#system-paused`, `#trouble`, `#empty-needs`, and others listed at the top of the file's script). Where a picture and this text disagree, the text decides. Everything in the sections above holds unless a row below changes it.
 
 ### What it is for
 
