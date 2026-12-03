@@ -1,34 +1,36 @@
 {
-  "id": 100,
-  "kind": "note",
-  "at": 1796206000000,
-  "last_at": 1796216000000,
-  "from": "owner",
-  "to": "flywheel",
-  "ticket": null,
-  "label": "note",
-  "keep_list": false,
-  "title": "Can t-55 go before t-56?",
-  "state": "open",
-  "owes": "owner",
+  "at": 1796195000000,
   "closed_at": null,
   "closed_by": null,
+  "from": "owner",
+  "id": 100,
+  "keep_list": false,
+  "kind": "note",
+  "label": "note",
+  "last": "Yes. t-55 takes the next free lane; t-56 still waits on t-38. Say if you want t-56 first instead.",
+  "last_at": 1796210000000,
   "live_session": false,
-  "question": null,
+  "owes": "owner",
   "posts": [
     {
+      "at": 1796195000000,
       "id": 100,
-      "at": 1796206000000,
-      "sender": "owner",
       "kind": "note",
+      "sender": "owner",
       "text": "Can t-55 go before t-56? It is the smaller change."
     },
     {
+      "at": 1796210000000,
       "id": 211,
-      "at": 1796216000000,
-      "sender": "flywheel",
       "kind": "reply",
+      "sender": "flywheel",
       "text": "Yes. t-55 takes the next free lane; t-56 still waits on t-38. Say if you want t-56 first instead."
     }
-  ]
+  ],
+  "question": null,
+  "replies": 1,
+  "state": "open",
+  "ticket": null,
+  "title": "Can t-55 go before t-56? It is the smaller change.",
+  "to": "flywheel"
 }

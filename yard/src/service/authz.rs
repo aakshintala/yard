@@ -114,8 +114,8 @@ pub fn authorize(actor: &Actor, command: &Command, facts: &dyn Facts) -> Result<
             TicketCommand::Close { ticket, .. } => match who {
                 Admin | Surveyor => Ok(()),
                 Worker(host) => {
-                    let after_merge = held(host, *ticket)
-                        .and_then(|held| Ok(held && facts.merged(*ticket)?));
+                    let after_merge =
+                        held(host, *ticket).and_then(|held| Ok(held && facts.merged(*ticket)?));
                     check(
                         after_merge,
                         "close a ticket unless it holds its claim and the PR merged",
@@ -132,7 +132,7 @@ pub fn authorize(actor: &Actor, command: &Command, facts: &dyn Facts) -> Result<
                 _ => refuse("block or unblock a ticket"),
             },
         },
-        Command::Events { .. } | Command::Status => Ok(()),
+        Command::Events { .. } | Command::Status { .. } => Ok(()),
         Command::Claim { holder, .. } => match who {
             Admin => Ok(()),
             Worker(host) if *holder == super::holder(host) => Ok(()),
@@ -270,7 +270,10 @@ mod tests {
                 Err(_) => '-',
             })
             .collect();
-        assert_eq!(seen, allowed, "{args:?}: owner admin surveyor flywheel switchyard lane worker review uid");
+        assert_eq!(
+            seen, allowed,
+            "{args:?}: owner admin surveyor flywheel switchyard lane worker review uid"
+        );
     }
 
     /// Facts under which a lane's and a worker's conditions hold for t-1.
@@ -292,6 +295,13 @@ mod tests {
         row(&["ticket", "ready"], &facts, "yyyyyyyy-");
         row(&["events", "t-1"], &facts, "yyyyyyyy-");
         row(&["status"], &facts, "yyyyyyyy-");
+        // Setting a role's status line: the caller's name is checked against
+        // `--role` outside the table, like `--by`.
+        row(
+            &["status", "--role", "surveyor", "--doing", "D"],
+            &facts,
+            "yyyyyyyy-",
+        );
         row(
             &["ticket", "new", "--repo", "o/r", "--title", "T"],
             &facts,
@@ -303,7 +313,11 @@ mod tests {
             "-yy---y--",
         );
         row(&["ticket", "tier", "t-1", "deep"], &facts, "-yyy-----");
-        row(&["ticket", "block", "t-1", "--by", "t-2"], &facts, "-yyy-----");
+        row(
+            &["ticket", "block", "t-1", "--by", "t-2"],
+            &facts,
+            "-yyy-----",
+        );
         row(
             &["ticket", "unblock", "t-1", "--by", "t-2"],
             &facts,
@@ -322,7 +336,9 @@ mod tests {
         row(&["pause"], &facts, "yy-y-----");
         row(&["resume"], &facts, "yy-y-----");
         row(
-            &["post", "--from", "x", "--to", "all", "--kind", "note", "--text", "T"],
+            &[
+                "post", "--from", "x", "--to", "all", "--kind", "note", "--text", "T",
+            ],
             &facts,
             "yyyyyy---",
         );
@@ -389,11 +405,17 @@ mod tests {
             merged,
             ..Fixed::default()
         };
-        assert_eq!(authorize(&worker, &run, &facts(Some("run@mac"), false)), Ok(()));
+        assert_eq!(
+            authorize(&worker, &run, &facts(Some("run@mac"), false)),
+            Ok(())
+        );
         assert!(authorize(&worker, &run, &facts(Some("run@box"), false)).is_err());
         assert!(authorize(&worker, &run, &facts(None, false)).is_err());
         // Close: held, and after the merge only.
-        assert_eq!(authorize(&worker, &close, &facts(Some("run@mac"), true)), Ok(()));
+        assert_eq!(
+            authorize(&worker, &close, &facts(Some("run@mac"), true)),
+            Ok(())
+        );
         assert!(authorize(&worker, &close, &facts(Some("run@mac"), false)).is_err());
         assert!(authorize(&worker, &close, &facts(Some("run@box"), true)).is_err());
     }
@@ -462,8 +484,13 @@ mod tests {
         assert_eq!(store.last_park(ticket).unwrap(), None);
         assert!(!store.merged(ticket).unwrap());
 
-        store.claim(ticket, "run@mac", Duration::from_secs(60)).unwrap();
-        assert_eq!(Facts::holder(&store, ticket).unwrap().as_deref(), Some("run@mac"));
+        store
+            .claim(ticket, "run@mac", Duration::from_secs(60))
+            .unwrap();
+        assert_eq!(
+            Facts::holder(&store, ticket).unwrap().as_deref(),
+            Some("run@mac")
+        );
         let park = Event::Parked(ParkReport {
             step: Step::WaitCi,
             reason: ParkReason::CiFailed,

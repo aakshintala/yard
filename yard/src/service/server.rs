@@ -244,7 +244,7 @@ impl Server {
                 self.shared.lock().paused = false;
                 self.status()
             }
-            Command::Status => self.status(),
+            Command::Status { role: None, .. } => self.status(),
             Command::Wait {
                 for_name,
                 after,
@@ -329,7 +329,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Unpark { .. }
         | Command::Pause
         | Command::Resume
-        | Command::Status
+        | Command::Status { .. }
         | Command::Read { .. }
         | Command::Close { .. }
         | Command::Wait { .. }
@@ -348,8 +348,8 @@ fn command_word(command: &Command) -> String {
 
 /// The actor a command names by argument, when it names one: `--by` on
 /// `ack`, `unpark`, `answer`, `settle`, `close`, `ticket close` and
-/// `ticket tier`, and `--from` on `post`. A `--holder` is not the caller's
-/// name: the table decides who may give one.
+/// `ticket tier`, `--from` on `post` and `--role` on `status`. A `--holder`
+/// is not the caller's name: the table decides who may give one.
 fn claimed_name(command: &Command) -> Option<&str> {
     match command {
         Command::Ack { by, .. }
@@ -360,6 +360,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
             command: TicketCommand::Close { by, .. } | TicketCommand::Tier { by, .. },
         } => by.as_deref(),
         Command::Close { by: name, .. } | Command::Post { from: name, .. } => Some(name),
+        Command::Status { role, .. } => role.as_deref(),
         _ => None,
     }
 }

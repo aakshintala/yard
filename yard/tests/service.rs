@@ -537,6 +537,19 @@ fn backups_are_made_on_schedule_and_the_oldest_are_deleted() {
     assert_eq!(copy.list_tickets().unwrap().len(), 1);
 }
 
+/// A question's body: the JSON object `yard post --kind question` takes.
+fn question(title: &str) -> String {
+    json!({
+        "topic": "yard",
+        "keep_list": false,
+        "title": title,
+        "context": ["A fact."],
+        "options": [{"key": "A", "label": "Yes", "recommended": true, "for": [], "against": []}],
+        "recommendation": "A.",
+    })
+    .to_string()
+}
+
 fn cli(config: &Path, args: &[&str]) -> Cli {
     let base = ["yard", "--config", config.to_str().unwrap()];
     Cli::try_parse_from(base.iter().chain(args)).unwrap()
@@ -804,7 +817,7 @@ fn a_wait_through_the_socket_returns_a_post_written_after_it_began() {
     });
 
     let body = world.dir.join("question.md");
-    std::fs::write(&body, "Which tier?\nA line two.").unwrap();
+    std::fs::write(&body, question("Which tier?")).unwrap();
     let posted = cli::run(&cli(
         &path,
         &[
@@ -825,7 +838,10 @@ fn a_wait_through_the_socket_returns_a_post_written_after_it_began() {
     let got = waiter.join().unwrap().unwrap();
     assert_eq!(
         got.text,
-        "1\t1000000\tsurveyor\towner\tquestion\t-\t-\tWhich tier?\\nA line two."
+        format!(
+            "1\t1000000\tsurveyor\towner\tquestion\t-\t-\t{}",
+            question("Which tier?")
+        )
     );
     assert_eq!(got.code, 0);
     wait_until("the wait has ended", || {
@@ -902,8 +918,18 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
     let made = cli::run(&cli(
         path,
         &[
-            "--direct", "post", "--from", "owner", "--to", "all", "--kind", "question", "--ticket",
-            &t, "--text", "Tier?",
+            "--direct",
+            "post",
+            "--from",
+            "owner",
+            "--to",
+            "all",
+            "--kind",
+            "question",
+            "--ticket",
+            &t,
+            "--text",
+            &question("Tier?"),
         ],
     ))
     .unwrap();
@@ -935,7 +961,10 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
             .text
             .lines()
             .next()
-            .is_some_and(|line| line.ends_with(&format!("\towner\tall\tquestion\t{t}\t-\tTier?"))),
+            .is_some_and(|line| line.ends_with(&format!(
+                "\towner\tall\tquestion\t{t}\t-\t{}",
+                question("Tier?")
+            ))),
         "{}",
         flywheel.text
     );
@@ -1037,7 +1066,7 @@ fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
         "--ticket",
         &t,
         "--text",
-        "Tier?\nlong context",
+        &question("Tier?"),
     ])
     .unwrap();
     assert_eq!(root.text, "1");
@@ -1045,7 +1074,8 @@ fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
     assert!(
         open.text.starts_with("1\t")
             && open.text.ends_with(&format!(
-                "\tsurveyor\towner\tquestion\t{t}\t-\tTier?\\nlong context"
+                "\tsurveyor\towner\tquestion\t{t}\t-\t{}",
+                question("Tier?")
             )),
         "--open-questions keeps its eight fields: {}",
         open.text
@@ -1087,7 +1117,10 @@ fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
     let listed = yard(&["read", "--for", "owner", "--open-topics"]).unwrap();
     assert_eq!(
         listed.text,
-        format!("1\tquestion\t{t}\tsurveyor\tsurveyor\tTier?")
+        format!(
+            "1\tquestion\t{t}\tsurveyor\tsurveyor\t{}",
+            question("Tier?")
+        )
     );
 
     let closed = yard(&["close", "1", "--by", "owner", "--text", "settled"]).unwrap();
@@ -1421,11 +1454,7 @@ fn a_busy_database_does_not_stop_an_existing_command_with_a_valid_token() {
 /// jobs in a worker.
 fn enforcing(name: &str, enforce: &str) -> World {
     World::with(name, |text| {
-        let text = text.replacen(
-            "enforce = \"off\"",
-            &format!("enforce = \"{enforce}\""),
-            1,
-        );
+        let text = text.replacen("enforce = \"off\"", &format!("enforce = \"{enforce}\""), 1);
         assert!(text.contains(&format!("enforce = \"{enforce}\"")));
         text.replacen(
             "builds = 1\n",
@@ -1470,7 +1499,10 @@ fn lane_token(world: &World, ticket: TicketId) -> String {
 
 fn park(world: &World, ticket: TicketId, reason: &str) {
     let payload = json!({"step": "wait_ci", "reason": reason, "seen": "", "logs": []});
-    world.store.append_event(ticket, "parked", &payload).unwrap();
+    world
+        .store
+        .append_event(ticket, "parked", &payload)
+        .unwrap();
 }
 
 fn last_by(world: &World, ticket: TicketId) -> (String, String) {
@@ -1653,7 +1685,10 @@ fn under_on_a_lane_unparks_only_its_own_ticket_and_only_a_park_that_is_no_brake(
     ] {
         park(&world, a, reason);
         let response = unpark("t-1");
-        assert!(matches!(response, Response::Ok(_)), "{reason}: {response:?}");
+        assert!(
+            matches!(response, Response::Ok(_)),
+            "{reason}: {response:?}"
+        );
         assert_eq!(last_by(&world, a), ("unparked".into(), "lane:t-1".into()));
     }
     for reason in [
@@ -1666,7 +1701,10 @@ fn under_on_a_lane_unparks_only_its_own_ticket_and_only_a_park_that_is_no_brake(
     ] {
         park(&world, a, reason);
         let error = refusal(unpark("t-1"));
-        assert!(error.contains("not a park a lane may lift"), "{reason}: {error}");
+        assert!(
+            error.contains("not a park a lane may lift"),
+            "{reason}: {error}"
+        );
         assert_eq!(world.last_event(a), "parked");
     }
     // A spend stop after a park a lane could lift is still a brake.
@@ -1704,7 +1742,10 @@ fn under_on_a_holder_is_named_only_by_admin() {
 
     let claimed = ask_as(&world, &claim, own(), None);
     assert!(matches!(claimed, Response::Ok(_)), "{claimed:?}");
-    assert_eq!(world.store.live_holder(a).unwrap().as_deref(), Some("flywheel"));
+    assert_eq!(
+        world.store.live_holder(a).unwrap().as_deref(),
+        Some("flywheel")
+    );
 }
 
 #[test]
@@ -1714,12 +1755,53 @@ fn direct_writes_carry_the_uid_whatever_by_says() {
     let path = &world.config_path;
     let direct = format!("direct:{}", own());
     cli::run(&cli(path, &["--direct", "ack", "t-1", "--by", "surveyor"])).unwrap();
-    assert_eq!(last_by(&world, a), ("rounds.acknowledged".into(), direct.clone()));
+    assert_eq!(
+        last_by(&world, a),
+        ("rounds.acknowledged".into(), direct.clone())
+    );
     cli::run(&cli(path, &["--direct", "unpark", "t-1"])).unwrap();
     assert_eq!(last_by(&world, a), ("unparked".into(), direct.clone()));
     cli::run(&cli(path, &["--direct", "ticket", "tier", "t-1", "deep"])).unwrap();
     assert_eq!(last_by(&world, a), ("tier.set".into(), direct.clone()));
-    let close = ["--direct", "ticket", "close", "t-1", "--note", "split", "--by", "x"];
+    let close = [
+        "--direct", "ticket", "close", "t-1", "--note", "split", "--by", "x",
+    ];
     cli::run(&cli(path, &close)).unwrap();
     assert_eq!(last_by(&world, a), ("close.requested".into(), direct));
+}
+
+#[test]
+fn a_question_whose_body_is_not_the_question_object_is_refused_and_nothing_written() {
+    let world = World::new("board-question-body");
+    let path = &world.config_path;
+    let post = |kind: &str, text: &str| {
+        cli::run(&cli(
+            path,
+            &[
+                "--direct", "post", "--from", "surveyor", "--to", "owner", "--kind", kind,
+                "--text", text,
+            ],
+        ))
+    };
+    let mut missing = serde_json::from_str::<serde_json::Value>(&question("Tier?")).unwrap();
+    missing.as_object_mut().unwrap().remove("recommendation");
+    let mut wrong = serde_json::from_str::<serde_json::Value>(&question("Tier?")).unwrap();
+    wrong["keep_list"] = json!("no");
+    for bad in [
+        "Tier?".to_string(),
+        "[]".to_string(),
+        missing.to_string(),
+        wrong.to_string(),
+    ] {
+        let error = post("question", &bad).unwrap_err().to_string();
+        assert!(
+            error.contains("a question's body is a JSON object"),
+            "{error}"
+        );
+    }
+    let read = cli::run(&cli(path, &["--direct", "read", "--for", "owner"])).unwrap();
+    assert_eq!(read.text, "");
+    // Every other kind keeps a plain-text body.
+    assert_eq!(post("note", "Tier?").unwrap().text, "1");
+    assert_eq!(post("question", &question("Tier?")).unwrap().text, "2");
 }
