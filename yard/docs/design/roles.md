@@ -137,7 +137,7 @@ Trigger forms. Each names something `yardd` already records.
 | `every:<n>h`, `every:<n>d` | Each `n` hours or days from add time (repeating commitments only); at least 1 hour |
 
 Rules:
-- A commitment fires once, unless it was added with `--repeat`. A repeating commitment is a standing wake the role sets for itself: it takes a trigger with `*` for the ticket (`ticket:*:new`, `ticket:*:parked:<reason>`), `post:<kind>` or `every:`, fires each time the trigger matches, and stays open until the role runs `drop`. Four limits hold a role's wake rate:
+- A commitment fires once, unless it was added with `--repeat`. A repeating commitment is a standing wake the role sets for itself: it takes a trigger with `*` for the ticket (`ticket:*:new`, `ticket:*:parked:<reason>`), `post:<kind>` or `every:`, fires each time the trigger matches, and stays open until the role runs `drop`. `post:due` is refused as a repeating trigger, and no post `yardd` writes when a commitment fires is matched against commitments, so a fire cannot fire another. A fire leaves the commitment `open`, not `fired`, so the 24-hour missed rule below does not apply to it. Four limits hold a role's wake rate:
   - `yard commitment add --repeat` is refused for a role with no `max_tokens_per_day`. The owner sets that number; it caps what the role's wakes can spend.
   - `every:` is at least one hour, so a role cannot rebuild a polling loop (Evidence: 34% of the scheduling role's calls were polls).
   - A role holds at most 10 repeating commitments. The eleventh `add` is refused, naming them.
@@ -379,7 +379,7 @@ The session ends when its process exits. The preamble tells it to stop once the 
 
 | End reason | When |
 |---|---|
-| `settled` | The topic is closed, the post answered or ratified, the note answered by a post that replies to it, the ticket unparked or closed, the commitment done or dropped, the self-improvement run's report written |
+| `settled` | The topic is closed, the post answered or ratified, the note answered by a post that replies to it, the ticket unparked or closed, the commitment done or dropped, the self-improvement run's report written; for a fire of a repeating commitment, the session exited without `timeout` or `failed`, since the commitment itself stays open |
 | `waiting` | The subject is a topic and the other party owes the next post |
 | `unsettled` | Neither |
 | `timeout` | Stopped at `activation_max_minutes` |
@@ -455,7 +455,8 @@ For the period since the last run. Each input has a byte budget. Items are rende
 | Retries: each activation that ended `unsettled`, `timeout` or `failed`, its restart and whether that settled, with the first 600 bytes of each final text | Newest first | 12,000 |
 | Refused `yard` commands on the role's subjects, grouped by error text, with a count and the activation ids | Largest count first | 8,000 |
 | Cost: activations and tokens by subject kind and end reason; median and 90th percentile tokens per activation by subject kind, against the previous period; the 10 costliest activations with subject, tokens and `brief_bytes` | Fixed | 6,000 |
-| Every other activation: one line of subject, ticket, end reason and tokens | Newest first | 10,000 |
+| Every other activation: one line of subject, ticket, end reason and tokens | Newest first | 8,000 |
+| Repeating commitments (section 2a): each with its id, trigger, when added, fires in the period, tokens of the activations those fires started, and how many of them made no write | Most no-write fires first | 2,000 |
 | Commitments added, fired, done, dropped, and fired but not done | Fired but not done first, then newest first | 6,000 |
 | Cross-subject: questions and alerts sent by or to the role; pairs of no-ticket decisions made by activations of the role whose run times overlapped (section 5); pairs of `repo` decisions by the role in the period that name the same `--doc` in the same repo | Overlapping pairs, then same-document pairs, then newest first | 14,000 |
 | Reach: the role's live `repo` decisions (section 2b), each with its document ticket's state; then pairs of the role's `ticket` decisions in the period, on different tickets, whose texts share a run of 8 or more words after lowercasing and dropping punctuation (section 5, "What the guard does not prevent") | `lapsed` first, then oldest first; then pairs, newest first | 4,000 |
@@ -475,6 +476,7 @@ It may write:
 | Lesson changes: add, rescope, retire | `yard lesson add`, `yard lesson rescope`, `yard lesson retire` | Each with `--evidence`: the post, event or miss that shows the need |
 | A ticket against yard or a tool, when the root cause is a defect | `yard ticket new` | `yardd` records the activation on the ticket and labels it `improve`, so the console and `yard ticket list` show it came from this run. A defect is not a lesson (section 2c) |
 | Commitments: add, drop, and close out ones fired and not done | `yard commitment add`, `yard commitment drop`, `yard commitment done` | |
+| A miss on one of the role's own posts | `yard miss` | Recorded with the role as `by` (section 9) |
 | A proposed charter edit | A topic opened to `owner` (issue #66) | The body holds the reason, the evidence ids and the exact change as a unified diff against the charter file. The owner applies it by editing the file |
 | A decision that should have had reach `repo`, or a `lapsed` one | A topic opened to `owner` | The body names the decisions and the document. The run may not decide, so a role or the owner posts the `repo` decision |
 | One report, at most 4,000 bytes, addressed to the role itself | `yard post --kind report --to <role>` | Lists every write of the run, with its id and why. It is the next run's input |
@@ -594,7 +596,7 @@ The first role moved is the build coordinator: the session that today files yard
 
 Steps:
 1. R1 and R2 land. The long session uses commitments and lessons for 1 day. Each day's usage is measured from its transcript and recorded with `yard session record` (section 6), which R2 delivers. Misses are marked with `yard miss`.
-2. R3 to R6 and R8 land. The coordinator moves to activations for 3 days. The long session is stopped. When a cost measure misses its pass mark after day 1, the experiment stops there and the long session returns.
+2. R3 to R6, R8 and R9 land. The coordinator moves to activations for 3 days. The long session is stopped. When a cost measure misses its pass mark after day 1, the experiment stops there and the long session returns.
 3. R7 lands before or during the 3 days.
 4. Compare the 3 days with the baseline, per day.
 
@@ -746,13 +748,13 @@ Done when:
 - [ ] Under identities enforcement, the `improve` token permits only the writes of section 4; a test shows `unpark` refused, a topic to `owner` allowed and a topic to another role refused.
 - [ ] Its report post is the next run's input.
 
-Depends on: R5, R2, issue #66 (topics).
+Depends on: R5, R2, R9, issue #66 (topics).
 
 ### R9. Repeating commitments
 
 Done when:
 - [ ] `yard commitment add --repeat` takes the triggers of section 2a, `every:<n>h|d` included, and is refused for a role with no `max_tokens_per_day`, for `every:` under one hour, and past 10 repeating commitments per role, each error naming the limit.
-- [ ] A repeating commitment fires on every match, writes a `due` post each time and stays open until `drop`; `every:` fires on the dispatcher's tick and survives a restart of `yardd` without a double fire.
+- [ ] A repeating commitment fires on every match, writes a `due` post each time and stays `open` until `drop`; `post:due` is refused as its trigger and a `due` post matches no commitment; an activation started by a fire ends `settled` unless it timed out or failed; `every:` fires on the dispatcher's tick and survives a restart of `yardd` without a double fire.
 - [ ] The role sheet and `GET /api/roles/{name}` list repeating commitments with fire count and tokens of the activations they started.
 - [ ] `yard miss` accepts the role's own token on its own posts; the System tab and `yard activation cost` report misses in two parts by `by`.
 - [ ] Tests on the fake clock: an `every:1h` commitment fires three times in three hours and once after a restart that spans a tick; the eleventh `add --repeat` is refused; a role with no budget is refused.
