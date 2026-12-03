@@ -474,3 +474,41 @@ fn a_job_that_ends_before_its_stop_is_recorded_is_named_and_fails() {
         .collect();
     assert_eq!(recorded, vec![second.id]);
 }
+
+/// A job that ended by itself is still named when another job's stop fails.
+#[test]
+fn an_ended_job_is_named_even_when_another_stop_fails() {
+    let world = World::new("ended-and-failed");
+    let ticket = world.ticket();
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let first = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let _second = world.store.new_job(run, ticket, JobKind::Review).unwrap();
+    let by = Some("admin".to_string());
+
+    let error = stop_jobs(&world.store, ticket, &by, &|key| {
+        if key == first.key {
+            world
+                .store
+                .finish_job(first.id, JobState::Succeeded, "", None)
+                .unwrap();
+            return Ok(());
+        }
+        Err(PortError::Failed {
+            port: "job runner",
+            message: "no".to_string(),
+        }
+        .into())
+    })
+    .unwrap_err()
+    .to_string();
+
+    assert!(
+        error.contains(&format!(
+            "job {} had already ended (succeeded); not stopped",
+            first.id
+        )),
+        "{error}"
+    );
+    assert!(error.contains("no"), "{error}");
+    assert!(world.events(ticket).is_empty());
+}

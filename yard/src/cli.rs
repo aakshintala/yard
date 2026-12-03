@@ -1263,7 +1263,11 @@ pub fn stop_jobs(
         }
     }
     if let Some(error) = failed {
-        return Err(error.into());
+        if lines.is_empty() {
+            return Err(error.into());
+        }
+        lines.push(error.to_string());
+        return Err(CliError::Service(lines.join("\n")));
     }
     if ended {
         return Err(CliError::Service(lines.join("\n")));
