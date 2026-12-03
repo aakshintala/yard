@@ -111,8 +111,8 @@ pub struct Facts {
     pub raised: Option<Tier>,
     /// The newest event that counts toward [`NO_PROGRESS`], and how many
     /// times in a row the record shows it. Every event counts, known to the
-    /// fold or not, but `parked`, which neither joins nor breaks the run, and
-    /// `unparked`, which ends it.
+    /// fold or not, but `parked` and `job.model_picked`, which neither join
+    /// nor break the run, and `unparked`, which ends it.
     pub repeated: Option<(Event, u32)>,
     /// The model jobs started once more because they never reached a model:
     /// each kind, the head it ran on, and the rule that matched.
@@ -201,7 +201,12 @@ impl Facts {
                 _ => false,
             };
             match event {
-                Event::Parked(_) => facts.stop_pending = None,
+                // A pick comes before every model job, so it would break any run.
+                Event::Parked(_) | Event::JobModelPicked { .. } => {
+                    if matches!(event, Event::Parked(_)) {
+                        facts.stop_pending = None;
+                    }
+                }
                 Event::Unparked { .. } => {
                     repeated = None;
                     facts.stop_pending = None;
@@ -440,6 +445,7 @@ impl Facts {
                 Event::JobRetried {
                     kind, commit, rule, ..
                 } => facts.retried.push((*kind, commit.clone(), rule.clone())),
+                Event::JobModelPicked { .. } => {}
                 Event::JobStopped { job, by } => {
                     facts.stopped.push((*job, by.clone()));
                     facts.stop_pending = Some(by.clone());

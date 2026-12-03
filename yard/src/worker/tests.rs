@@ -834,7 +834,9 @@ fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
     let through = names.iter().position(|name| name == "push.done");
     let expected = [
         "claim.done",
+        "job.model_picked",
         "questions.done",
+        "job.model_picked",
         "build.done",
         "check.done",
         "push.done",
@@ -1443,8 +1445,12 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         model: "example/builder".to_string(),
         effort: None,
         family: "example".to_string(),
+        provider: "model:example/builder".to_string(),
+        weight: 1,
     };
-    config.models.insert((JobKind::Build, Tier::Normal), model);
+    config
+        .models
+        .insert((JobKind::Build, Tier::Normal), vec![model]);
     let runner = RemoteJobRunner {
         workers,
         host: "lane-host".to_string(),
@@ -1464,6 +1470,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         brief: "Add the widget".to_string(),
         findings: Vec::new(),
         authors: Vec::new(),
+        builder: None,
         tier: Tier::Normal,
         repair: Some(CheckFailure {
             tests: vec!["x".to_string()],

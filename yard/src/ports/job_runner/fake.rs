@@ -1,7 +1,10 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 
-use super::{JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState};
+use super::live;
+use super::{
+    JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick,
+};
 use crate::ports::PortError;
 use crate::types::Tier;
 
@@ -19,6 +22,7 @@ pub struct FakeJobRunner {
     stopped: RefCell<Vec<String>>,
     fail_stop: std::cell::Cell<bool>,
     models: RefCell<HashMap<JobKind, JobModel>>,
+    lists: RefCell<HashMap<(JobKind, Tier), Vec<live::Model>>>,
 }
 
 impl FakeJobRunner {
@@ -30,16 +34,30 @@ impl FakeJobRunner {
             stopped: RefCell::new(Vec::new()),
             fail_stop: std::cell::Cell::new(false),
             models: RefCell::new(HashMap::new()),
+            lists: RefCell::new(HashMap::new()),
         }
     }
 
     /// Say that jobs of `kind` run on `model` of `family` from now on.
     pub fn use_model(&self, kind: JobKind, model: &str, family: &str) {
+        self.use_entry(kind, model, family, 1);
+    }
+
+    /// [`FakeJobRunner::use_model`] with the entry's spend weight.
+    pub fn use_entry(&self, kind: JobKind, model: &str, family: &str, weight: u32) {
         let model = JobModel {
             model: model.to_string(),
             family: family.to_string(),
+            provider: format!("model:{model}"),
+            weight,
         };
         self.models.borrow_mut().insert(kind, model);
+    }
+
+    /// Say that jobs of `kind` at `tier` pick from `list` by the live
+    /// runner's rules from now on.
+    pub fn use_list(&self, kind: JobKind, tier: Tier, list: Vec<live::Model>) {
+        self.lists.borrow_mut().insert((kind, tier), list);
     }
 
     /// Set how the next unscripted job of `kind` ends.
@@ -132,8 +150,15 @@ fn default_output(kind: JobKind) -> JobOutput {
 }
 
 impl JobRunner for FakeJobRunner {
-    fn model(&self, kind: JobKind, _tier: Tier) -> Option<JobModel> {
-        self.models.borrow().get(&kind).cloned()
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        if let Some(list) = self.lists.borrow().get(&(spec.kind, spec.tier)) {
+            return Some(live::pick_from(list, spec));
+        }
+        let chosen = self.models.borrow().get(&spec.kind).cloned()?;
+        Some(Pick {
+            chosen: Some(chosen),
+            skipped: Vec::new(),
+        })
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {

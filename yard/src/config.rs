@@ -437,18 +437,109 @@ pub struct Jobs {
     pub path: Option<String>,
 }
 
-/// The model each kind of model job runs on. The check is not a model job.
-/// The review, behaviour and verify jobs differ by review tier.
+/// The models each kind of model job runs on (`docs/design/models.md`,
+/// section 1). The check is not a model job. Every step is a list, or a table
+/// of one list per ticket tier.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Models {
-    pub diagnose: Model,
-    pub build: Model,
-    pub review: Tiers<Model>,
-    pub behaviour: Tiers<Model>,
-    pub questions: Model,
-    pub fix: Model,
-    pub verify: Tiers<Model>,
+    pub diagnose: Step,
+    pub build: Step,
+    pub review: Step,
+    pub behaviour: Step,
+    pub questions: Step,
+    pub fix: Step,
+    pub verify: Step,
+}
+
+impl Models {
+    /// The steps whose families wrote the change, and those that must run on
+    /// another family.
+    fn authors(&self) -> [&Step; 2] {
+        [&self.build, &self.fix]
+    }
+
+    /// A review, behaviour or verify list with no entry of a family outside
+    /// every build and fix list could reach a review nobody may run.
+    fn check_families(&self) -> Result<(), String> {
+        let authors: Vec<&str> = self
+            .authors()
+            .iter()
+            .flat_map(|step| Tier::ALL.map(|tier| step.get(tier)))
+            .flatten()
+            .map(|entry| entry.family.as_str())
+            .collect();
+        for (name, step) in [
+            ("review", &self.review),
+            ("behaviour", &self.behaviour),
+            ("verify", &self.verify),
+        ] {
+            for tier in Tier::ALL {
+                let list = step.get(tier);
+                if list
+                    .iter()
+                    .all(|entry| authors.contains(&entry.family.as_str()))
+                {
+                    return Err(format!(
+                        "[models] {name} at tier {tier} has no entry of a family outside \
+                         the build and fix lists ({}): no {name} job could run",
+                        authors.join(", ")
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One step's models: an ordered list per ticket tier. Written as one table
+/// (a list of one), a list for every tier, or a table of `small`, `normal`
+/// and `deep`, each a list or one table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step(pub Tiers<Vec<Model>>);
+
+impl Step {
+    /// The list a job of the ticket's `tier` walks, in preference order.
+    pub fn get(&self, tier: Tier) -> &[Model] {
+        self.0.get(tier)
+    }
+}
+
+/// A list, or one table as a list of one. Never empty.
+fn list<E: serde::de::Error>(value: toml::Value) -> Result<Vec<Model>, E> {
+    let list = match value {
+        toml::Value::Array(_) => value.try_into::<Vec<Model>>(),
+        value => value.try_into::<Model>().map(|model| vec![model]),
+    }
+    .map_err(E::custom)?;
+    match list.is_empty() {
+        true => Err(E::custom("a model list with no entry")),
+        false => Ok(list),
+    }
+}
+
+impl<'de> Deserialize<'de> for Step {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Step, D::Error> {
+        use serde::de::Error;
+        let value = toml::Value::deserialize(deserializer)?;
+        let tiered = value
+            .as_table()
+            .is_some_and(|table| !table.contains_key("model"));
+        if !tiered {
+            let list = list(value)?;
+            return Ok(Step(Tiers {
+                small: list.clone(),
+                normal: list.clone(),
+                deep: list,
+            }));
+        }
+        let tiers: Tiers<toml::Value> = value.try_into().map_err(D::Error::custom)?;
+        Ok(Step(Tiers {
+            small: list(tiers.small)?,
+            normal: list(tiers.normal)?,
+            deep: list(tiers.deep)?,
+        }))
+    }
 }
 
 /// One value per review tier. All three are required.
@@ -470,6 +561,7 @@ impl<T> Tiers<T> {
     }
 }
 
+/// One entry of a step's list: a model at an effort.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Model {
@@ -478,6 +570,38 @@ pub struct Model {
     /// The model's family. A review or verify job never runs on the family
     /// of the build or fix model.
     pub family: String,
+    /// The subscription the model draws on. Absent, `model:<model>`.
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// A limit inside the provider that applies to this model alone.
+    #[serde(default)]
+    pub quota_key: Option<String>,
+    /// What a token on this entry costs against a token on the list's
+    /// cheapest, for the spend brake. At least 1.
+    #[serde(default = "default_weight", deserialize_with = "at_least_one_weight")]
+    pub weight: u32,
+}
+
+impl Model {
+    /// The provider the entry draws on: its own, or `model:<model>`.
+    pub fn provider(&self) -> String {
+        match &self.provider {
+            Some(provider) => provider.clone(),
+            None => format!("model:{}", self.model),
+        }
+    }
+}
+
+fn default_weight() -> u32 {
+    1
+}
+
+fn at_least_one_weight<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    use serde::de::Error;
+    match u32::deserialize(deserializer)? {
+        0 => Err(D::Error::custom("weight must be at least 1")),
+        weight => Ok(weight),
+    }
 }
 
 fn default_lease_secs() -> u64 {
@@ -582,6 +706,10 @@ impl Config {
                  and not owner, admin or all"
             )));
         }
+        config
+            .models
+            .check_families()
+            .map_err(serde::de::Error::custom)?;
         if config.service.worker_listen.is_none()
             && let Some((name, _)) = config
                 .hosts
@@ -680,11 +808,19 @@ mod tests {
         assert_eq!(config.check_timeout(), Duration::from_secs(1_800));
         assert_eq!(config.job_timeout(), Duration::from_secs(14_400));
         assert!(jobs.check_env.is_empty());
-        assert_eq!(config.models.diagnose.effort.as_deref(), Some("high"));
-        assert_eq!(config.models.review.normal.model, "model-b");
-        assert_eq!(config.models.review.deep.family, "family-b");
-        assert_eq!(config.models.behaviour.small.family, "family-b");
-        assert_eq!(config.models.verify.get(Tier::Deep).model, "model-b");
+        assert_eq!(
+            config.models.diagnose.get(Tier::Normal)[0]
+                .effort
+                .as_deref(),
+            Some("high")
+        );
+        assert_eq!(config.models.review.get(Tier::Normal)[0].model, "model-b");
+        assert_eq!(config.models.review.get(Tier::Deep)[0].family, "family-b");
+        assert_eq!(
+            config.models.behaviour.get(Tier::Small)[0].family,
+            "family-b"
+        );
+        assert_eq!(config.models.verify.get(Tier::Deep)[0].model, "model-b");
         assert_eq!(
             repo.deep_paths,
             [
@@ -694,8 +830,11 @@ mod tests {
                 "yard/src/ports"
             ]
         );
-        assert_eq!(config.models.questions.model, "model-a");
-        assert_eq!(config.models.build.family, "family-a");
+        assert_eq!(config.models.questions.get(Tier::Small)[0].model, "model-a");
+        assert_eq!(
+            config.models.build.get(Tier::Deep)[0].model,
+            "model-a-large"
+        );
         let service = &config.service;
         assert_eq!(service.socket, PathBuf::from("etc/yardd.sock"));
         assert_eq!(service.host, "lane-host");
@@ -790,18 +929,127 @@ mod tests {
         assert!(!touches(&[]));
     }
 
-    #[test]
-    fn a_model_per_tier_is_required_and_the_old_single_entry_form_fails() {
+    /// The `[models]` section with `body` in place of the example's.
+    fn with_models(body: &str) -> String {
         let text = testing::text("yard.db");
-        // The old form: one model table where the tiers go.
-        let start = text.find("[models.review.small]").unwrap();
-        let end = start + text[start..].find("[models.behaviour.small]").unwrap();
-        let single = "[models]\nreview = { model = \"model-b\", family = \"family-b\" }\n";
-        let old = format!("{}{single}{}", &text[..start], &text[end..]);
-        assert!(Config::parse(&old, Path::new("")).is_err());
-        // A tier left out.
-        let missing = text.replacen("[models.verify.deep]", "[models.verify.other]", 1);
-        assert!(Config::parse(&missing, Path::new("")).is_err());
+        let start = text.find("[models]").unwrap();
+        let end = text.find("# yardd: the service").unwrap();
+        format!("{}{body}\n{}", &text[..start], &text[end..])
+    }
+
+    const REVIEWS: &str = "review = { model = \"model-b\", family = \"family-b\" }\n\
+        behaviour = { model = \"model-b\", family = \"family-b\" }\n\
+        verify = { model = \"model-b\", family = \"family-b\" }\n";
+
+    #[test]
+    fn a_step_loads_as_one_table_a_list_or_a_table_of_the_three_tiers() {
+        let body = format!(
+            "[models]\n{REVIEWS}\
+             diagnose = {{ model = \"model-a\", family = \"family-a\" }}\n\
+             questions = [{{ model = \"q1\", family = \"family-a\" }}, \
+                          {{ model = \"q2\", family = \"family-c\", provider = \"p2\", \
+                            quota_key = \"weekly\", weight = 3 }}]\n\
+             fix = {{ model = \"model-a\", family = \"family-a\" }}\n\
+             [models.build]\n\
+             small = {{ model = \"s\", family = \"family-a\" }}\n\
+             normal = [{{ model = \"n1\", family = \"family-a\" }}, {{ model = \"n2\", family = \"family-a\" }}]\n\
+             deep = [{{ model = \"d\", family = \"family-a\" }}]\n"
+        );
+        let config = Config::parse(&with_models(&body), Path::new("")).unwrap();
+        let models = &config.models;
+        let names = |list: &[Model]| list.iter().map(|m| m.model.clone()).collect::<Vec<_>>();
+        // One table is a list of one at every tier.
+        for tier in Tier::ALL {
+            assert_eq!(names(models.diagnose.get(tier)), ["model-a"]);
+            assert_eq!(names(models.questions.get(tier)), ["q1", "q2"]);
+        }
+        assert_eq!(names(models.build.get(Tier::Small)), ["s"]);
+        assert_eq!(names(models.build.get(Tier::Normal)), ["n1", "n2"]);
+        assert_eq!(names(models.build.get(Tier::Deep)), ["d"]);
+        let first = &models.questions.get(Tier::Normal)[0];
+        assert_eq!(
+            (first.provider(), first.quota_key.as_deref(), first.weight),
+            ("model:q1".to_string(), None, 1)
+        );
+        let second = &models.questions.get(Tier::Normal)[1];
+        assert_eq!(
+            (
+                second.provider(),
+                second.quota_key.as_deref(),
+                second.weight
+            ),
+            ("p2".to_string(), Some("weekly"), 3)
+        );
+
+        // A table missing a tier, an empty list, a zero weight: each fails.
+        for bad in [
+            body.replacen("deep = [{ model = \"d\", family = \"family-a\" }]\n", "", 1),
+            body.replacen(
+                "deep = [{ model = \"d\", family = \"family-a\" }]",
+                "deep = []",
+                1,
+            ),
+            body.replacen("weight = 3", "weight = 0", 1),
+            body.replacen("deep = [", "other = [", 1),
+        ] {
+            assert!(
+                Config::parse(&with_models(&bad), Path::new("")).is_err(),
+                "{bad}"
+            );
+        }
+        let error = Config::parse(
+            &with_models(&body.replacen(
+                "deep = [{ model = \"d\", family = \"family-a\" }]\n",
+                "",
+                1,
+            )),
+            Path::new(""),
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("missing field `deep`"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_review_list_with_no_family_outside_the_author_lists_fails() {
+        let text = testing::text("yard.db");
+        // Every review entry of the build's family.
+        let same = text.replacen(
+            "[models.review.deep]\nmodel = \"model-b\"\neffort = \"high\"\nfamily = \"family-b\"",
+            "[models.review.deep]\nmodel = \"model-b\"\neffort = \"high\"\nfamily = \"family-a\"",
+            1,
+        );
+        let error = Config::parse(&same, Path::new("")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("review at tier deep has no entry of a family outside"),
+            "{error}"
+        );
+        // A family only a fix list at another tier names counts as an author.
+        let body = "[models]\ndiagnose = { model = \"a\", family = \"family-a\" }\n\
+             questions = { model = \"a\", family = \"family-a\" }\n\
+             build = { model = \"a\", family = \"family-a\" }\n\
+             review = [{ model = \"c\", family = \"family-c\" }]\n\
+             behaviour = [{ model = \"a\", family = \"family-a\" }, { model = \"b\", family = \"family-b\" }]\n\
+             verify = { model = \"b\", family = \"family-b\" }\n\
+             [models.fix]\nsmall = { model = \"a\", family = \"family-a\" }\n\
+             normal = { model = \"a\", family = \"family-a\" }\n\
+             deep = { model = \"c\", family = \"family-c\" }\n";
+        let error = Config::parse(&with_models(body), Path::new("")).unwrap_err();
+        assert!(
+            error.to_string().contains("[models] review at tier small"),
+            "{error}"
+        );
+        // A list with one entry outside them loads.
+        let fine = body.replacen(
+            "[{ model = \"c\", family = \"family-c\" }]",
+            "[{ model = \"c\", family = \"family-c\" }, { model = \"b\", family = \"family-b\" }]",
+            1,
+        );
+        assert!(Config::parse(&with_models(&fine), Path::new("")).is_ok());
     }
 
     #[test]

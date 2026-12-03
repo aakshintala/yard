@@ -1,6 +1,7 @@
 //! What `yardd` reads to schedule passes: the claims a holder has, what a
 //! ticket has spent, and the backup copy.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use rusqlite::{OptionalExtension, params};
@@ -16,6 +17,28 @@ use crate::types::{JobId, TicketId, Timestamp};
 pub struct Spend {
     pub tokens: i64,
     pub wall_ms: i64,
+}
+
+/// What a ticket's model jobs cost, as the spend brake counts it
+/// (`docs/design/models.md`, section 3): each job's tokens times its entry's
+/// weight, and a started job that reported no tokens at the upper median of
+/// the jobs of its kind in the repo that did, times its weight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Weighted {
+    /// The tokens the jobs reported.
+    pub tokens: i64,
+    /// Reported and estimated tokens, each times its job's weight.
+    pub weighted: i64,
+    /// The jobs counted at the estimate.
+    pub estimated: i64,
+}
+
+/// What every ticket of a repo has spent by [`Weighted`], and which of them
+/// merged.
+#[derive(Debug, Clone, Default)]
+pub struct RepoSpends {
+    pub tickets: HashMap<TicketId, Weighted>,
+    pub merged: Vec<TicketId>,
 }
 
 /// A repo's main turning red or green, as `yardd` read it.
@@ -73,6 +96,78 @@ impl Store {
             Err(rusqlite::Error::QueryReturnedNoRows) => Err(StoreError::NoTicket(ticket)),
             other => Ok(other?),
         }
+    }
+
+    /// What each ticket of `repo` spent by [`Weighted`], and which merged.
+    /// A job recorded with no weight counts at weight 1; a check, and a job
+    /// that has not ended, are not counted, and a job never started (no
+    /// handle) is not estimated.
+    pub fn repo_spends(&self, repo: &str) -> Result<RepoSpends, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT tickets.id, jobs.kind, jobs.tokens, COALESCE(jobs.weight, 1),
+                    jobs.handle IS NOT NULL
+             FROM jobs JOIN runs ON runs.id = jobs.run_id
+             JOIN tickets ON tickets.id = runs.ticket_id
+             WHERE tickets.repo = ?1 AND jobs.kind != ?2 AND jobs.state IS NOT NULL",
+        )?;
+        let check = super::text(&JobKind::Check)?;
+        let rows: Vec<(i64, String, Option<i64>, i64, bool)> = statement
+            .query_map(params![repo, check], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })?
+            .collect::<Result<_, _>>()?;
+        // The upper median of the reported tokens of each kind.
+        let mut reported: HashMap<&str, Vec<i64>> = HashMap::new();
+        for (_, kind, tokens, _, _) in &rows {
+            if let Some(tokens) = tokens {
+                reported.entry(kind).or_default().push(*tokens);
+            }
+        }
+        let medians: HashMap<&str, i64> = reported
+            .into_iter()
+            .map(|(kind, mut tokens)| {
+                tokens.sort_unstable();
+                (kind, tokens[tokens.len() / 2])
+            })
+            .collect();
+        let mut merged = self.conn.prepare(
+            "SELECT id FROM tickets WHERE repo = ?1 AND EXISTS (
+                 SELECT 1 FROM events
+                 WHERE events.ticket_id = tickets.id AND events.name = 'merge.done')",
+        )?;
+        let merged = merged
+            .query_map([repo], |row| Ok(TicketId(row.get(0)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut spends = RepoSpends {
+            tickets: HashMap::new(),
+            merged,
+        };
+        for (ticket, kind, tokens, weight, started) in &rows {
+            let ticket = TicketId(*ticket);
+            let spend = spends.tickets.entry(ticket).or_default();
+            match tokens {
+                Some(tokens) => {
+                    spend.tokens += tokens;
+                    spend.weighted += tokens * weight;
+                }
+                // A kind none of whose jobs ever reported counts as zero,
+                // and a job never started spent nothing.
+                None if *started => {
+                    if let Some(median) = medians.get(kind.as_str()) {
+                        spend.weighted += median * weight;
+                        spend.estimated += 1;
+                    }
+                }
+                None => {}
+            }
+        }
+        Ok(spends)
     }
 
     /// What each merged ticket of `repo` spent: every ticket in it whose

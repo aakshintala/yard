@@ -920,6 +920,10 @@ struct Hooked<'a> {
 }
 
 impl JobRunner for Hooked<'_> {
+    fn pick(&self, spec: &JobSpec) -> Option<yard::ports::job_runner::Pick> {
+        self.inner.pick(spec)
+    }
+
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         let handle = self.inner.start(key, spec)?;
         (self.started)(spec.kind)?;
@@ -1938,6 +1942,7 @@ fn abandoned_mid_build(world: &World) -> (TicketId, String) {
         brief: "Add the widget".to_string(),
         findings: Vec::new(),
         authors: Vec::new(),
+        builder: None,
         tier: Tier::Normal,
         repair: None,
         conflict: None,
@@ -2851,6 +2856,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
         brief: String::new(),
         findings: Vec::new(),
         authors: Vec::new(),
+        builder: None,
         tier: Tier::Normal,
         repair: None,
         conflict: None,
@@ -3159,6 +3165,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         brief: "Add the widget".to_string(),
         findings: world.store.open_findings(ticket).unwrap(),
         authors: Vec::new(),
+        builder: None,
         tier: Tier::Normal,
         repair: None,
         conflict: None,
@@ -3419,6 +3426,225 @@ fn a_job_records_its_model_and_a_review_is_sent_the_authors() {
     let started = world.jobs.started();
     let review = started.iter().find(|s| s.kind == JobKind::Review).unwrap();
     assert_eq!(review.authors, ["builders"]);
+}
+
+/// An entry of `family` named `model` on provider `p-<family>`.
+fn entry(model: &str, family: &str) -> yard::ports::job_runner::live::Model {
+    yard::ports::job_runner::live::Model {
+        model: model.to_string(),
+        effort: None,
+        family: family.to_string(),
+        provider: format!("p-{family}"),
+        weight: 1,
+    }
+}
+
+/// The model recorded on the ticket's first job of `kind`.
+fn model_of(world: &World, ticket: TicketId, kind: JobKind) -> Option<String> {
+    let jobs = world.store.jobs(ticket).unwrap();
+    jobs.into_iter().find(|job| job.kind == kind)?.model
+}
+
+/// A build takes the list of the ticket's tier when it starts, and the pick
+/// is recorded on the job's row and as `job.model_picked`.
+#[test]
+fn a_small_ticket_builds_on_the_small_list_and_a_deep_one_on_the_deep_list() {
+    let world = World::new();
+    for (tier, model) in [
+        (Tier::Small, "a-small"),
+        (Tier::Normal, "a-medium"),
+        (Tier::Deep, "a-large"),
+    ] {
+        world
+            .jobs
+            .use_list(JobKind::Build, tier, vec![entry(model, "a")]);
+    }
+    let small = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .set_tier(small, Tier::Small, "surveyor")
+        .unwrap();
+    let deep = world.ticket(TicketKind::Task, &[]);
+    world.store.set_tier(deep, Tier::Deep, "surveyor").unwrap();
+
+    assert_eq!(drive(&world, small), Outcome::Done);
+    assert_eq!(drive(&world, deep), Outcome::Done);
+
+    assert_eq!(
+        model_of(&world, small, JobKind::Build).as_deref(),
+        Some("a-small")
+    );
+    assert_eq!(
+        model_of(&world, deep, JobKind::Build).as_deref(),
+        Some("a-large")
+    );
+    let build = world.store.jobs(deep).unwrap();
+    let build = build.iter().find(|job| job.kind == JobKind::Build).unwrap();
+    assert_eq!(build.provider.as_deref(), Some("p-a"));
+    let picked: Vec<_> = world
+        .store
+        .events(deep)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "job.model_picked")
+        .collect();
+    assert_eq!(picked.len(), 1, "{picked:?}");
+    assert_eq!(
+        picked[0].payload,
+        serde_json::json!({
+            "job": build.id.0, "model": "a-large", "provider": "p-a", "skipped": []
+        })
+    );
+}
+
+/// The tier is read at each job's start: a ticket raised to deep after its
+/// build runs its fix on the deep list.
+#[test]
+fn a_ticket_raised_to_deep_after_its_build_runs_its_fix_on_the_deep_list() {
+    let world = World::new();
+    for kind in [JobKind::Build, JobKind::Fix] {
+        world
+            .jobs
+            .use_list(kind, Tier::Normal, vec![entry("a-medium", "a")]);
+        world
+            .jobs
+            .use_list(kind, Tier::Deep, vec![entry("a-large", "a")]);
+    }
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.set_changed_paths(&["README.md"]);
+    let review = JobOutput::Review {
+        findings: vec!["The widget drops its fourth item.".to_string()],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    // The build's diff is what touches the deep path.
+    let built = |kind: JobKind| {
+        if kind == JobKind::Build {
+            world.git.set_changed_paths(&["yard/src/store/mod.rs"]);
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &built,
+        wait: &|| Ok(()),
+    };
+    let mut conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    conductor.config.deep_paths = vec!["yard/src/store".to_string()];
+
+    drive_with(&world, &conductor, ticket);
+
+    let raised = world.store.events(ticket).unwrap();
+    assert!(raised.iter().any(|event| event.name == "tier.raised"));
+
+    assert_eq!(
+        model_of(&world, ticket, JobKind::Build).as_deref(),
+        Some("a-medium")
+    );
+    assert_eq!(
+        model_of(&world, ticket, JobKind::Fix).as_deref(),
+        Some("a-large")
+    );
+}
+
+/// A review skips an entry of the build's family and takes the next; a fix
+/// takes the build's family when it is second on the list.
+#[test]
+fn a_review_skips_the_builds_family_and_a_fix_keeps_it() {
+    let world = World::new();
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Normal, vec![entry("a-1", "a")]);
+    let reviews = vec![entry("a-2", "a"), entry("b-1", "b")];
+    world.jobs.use_list(JobKind::Review, Tier::Normal, reviews);
+    let fixes = vec![entry("c-1", "c"), entry("a-3", "a")];
+    world.jobs.use_list(JobKind::Fix, Tier::Normal, fixes);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let review = JobOutput::Review {
+        findings: vec!["The widget drops its fourth item.".to_string()],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    assert_eq!(
+        model_of(&world, ticket, JobKind::Review).as_deref(),
+        Some("b-1")
+    );
+    assert_eq!(
+        model_of(&world, ticket, JobKind::Fix).as_deref(),
+        Some("a-3")
+    );
+    let events = world.store.events(ticket).unwrap();
+    let skipped: Vec<_> = events
+        .iter()
+        .filter(|event| event.name == "job.model_picked")
+        .map(|event| {
+            (
+                event.payload["model"].clone(),
+                event.payload["skipped"].clone(),
+            )
+        })
+        .collect();
+    assert!(
+        skipped.contains(&(
+            serde_json::json!("b-1"),
+            serde_json::json!([{"model": "a-2", "why": "family a wrote the change"}])
+        )),
+        "{skipped:?}"
+    );
+    assert!(
+        skipped.contains(&(
+            serde_json::json!("a-3"),
+            serde_json::json!([{"model": "c-1", "why": "not the build's family a"}])
+        )),
+        "{skipped:?}"
+    );
+}
+
+/// With no entry the family rules allow, the pass waits at the step, naming
+/// why: no park, and no job left unfinished.
+#[test]
+fn a_list_the_family_rules_leave_empty_is_a_wait_not_a_park() {
+    let world = World::new();
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Normal, vec![entry("a-1", "a")]);
+    world
+        .jobs
+        .use_list(JobKind::Review, Tier::Normal, vec![entry("a-2", "a")]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    let outcome = drive(&world, ticket);
+    let Outcome::Wait {
+        on: Wait::NoModel(why),
+        ..
+    } = &outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert!(
+        why.contains(
+            "no entry of the review list at tier normal is usable: a-2 (family a wrote the change)"
+        ),
+        "{why}"
+    );
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+    let jobs = world.store.jobs(ticket).unwrap();
+    assert!(jobs.iter().all(|job| job.state.is_some()), "{jobs:?}");
+    assert!(
+        !world
+            .jobs
+            .started()
+            .iter()
+            .any(|spec| spec.kind == JobKind::Review)
+    );
 }
 
 /// A ticket at the CI wait on `c1`, its PR now conflicting with main.
@@ -4347,6 +4573,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
         brief: String::new(),
         findings: Vec::new(),
         authors: Vec::new(),
+        builder: None,
         tier: Tier::Normal,
         repair: None,
         conflict: None,
@@ -5177,6 +5404,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
         brief: "Add the widget".to_string(),
         findings: world.store.open_findings(ticket).unwrap(),
         authors: Vec::new(),
+        builder: None,
         tier: Tier::Normal,
         repair: None,
         conflict: None,

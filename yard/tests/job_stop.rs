@@ -289,11 +289,13 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         model: "example/builder".to_string(),
         effort: None,
         family: "example".to_string(),
+        provider: "model:example/builder".to_string(),
+        weight: 1,
     };
     let mut models = HashMap::new();
     for tier in Tier::ALL {
         for kind in [JobKind::Questions, JobKind::Diagnose, JobKind::Build] {
-            models.insert((kind, tier), model.clone());
+            models.insert((kind, tier), vec![model.clone()]);
         }
     }
     let jobs = LiveJobRunner::new(LiveConfig {

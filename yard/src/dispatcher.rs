@@ -37,7 +37,9 @@ use crate::config::Config;
 use crate::ports::clock::Clock;
 use crate::ports::github::BaseCi;
 use crate::service::{Lanes, Shared, State, holder};
-use crate::store::{Caps, EventRow, Spend, Store, StoreError, Ticket, TicketKind, TicketState};
+use crate::store::{
+    Caps, EventRow, RepoSpends, Store, StoreError, Ticket, TicketKind, TicketState, Weighted,
+};
 use crate::types::{TicketId, Timestamp};
 
 /// Event names that stop a ticket until one of [`RELEASES`] follows.
@@ -701,14 +703,16 @@ fn park_failed(
     Ok(())
 }
 
-/// The median spend of merged tickets, per repo, as one pass reads it.
-pub type Medians = HashMap<String, Option<Spend>>;
+/// What each repo's tickets spent, as one pass reads it.
+pub type Medians = HashMap<String, RepoSpends>;
 
-/// The spend brake: stop the ticket when its tokens pass [`SPEND_FACTOR`]
-/// times the median of its repo's merged tickets, by appending [`SPEND_STOPPED`].
-/// Checked at launch and before each job starts. Wall time is not spend
-/// and is not braked on. Once a role unparks a ticket the brake stopped, it
-/// does not stop that ticket again.
+/// The spend brake: stop the ticket when its weighted tokens pass
+/// [`SPEND_FACTOR`] times the median of its repo's merged tickets, by
+/// appending [`SPEND_STOPPED`]. Both sides count each job's tokens times its
+/// entry's weight, and a job that reported none at its kind's estimate
+/// ([`Weighted`]). Checked at launch and before each job starts. Wall time is
+/// not spend and is not braked on. Once a role unparks a ticket the brake
+/// stopped, it does not stop that ticket again.
 pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<bool, StoreError> {
     if store
         .events(ticket)?
@@ -719,19 +723,24 @@ pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<b
     }
     let repo = store.ticket(ticket)?.repo;
     if !medians.contains_key(&repo) {
-        let median = median(&store.merged_spends(&repo)?);
-        medians.insert(repo.clone(), median);
+        medians.insert(repo.clone(), store.repo_spends(&repo)?);
     }
-    let Some(median) = medians[&repo] else {
+    let spends = &medians[&repo];
+    let spent = |id: &TicketId| spends.tickets.get(id).copied().unwrap_or_default();
+    let merged: Vec<Weighted> = spends.merged.iter().map(spent).collect();
+    let Some(median) = median(&merged) else {
         return Ok(false);
     };
-    let spend = store.spend(ticket)?;
-    if median.tokens <= 0 || spend.tokens <= SPEND_FACTOR * median.tokens {
+    let spend = spent(&ticket);
+    if median.weighted <= 0 || spend.weighted <= SPEND_FACTOR * median.weighted {
         return Ok(false);
     }
     let payload = json!({
         "tokens": spend.tokens,
         "median_tokens": median.tokens,
+        "weighted_tokens": spend.weighted,
+        "median_weighted_tokens": median.weighted,
+        "estimated_jobs": spend.estimated,
     });
     store.append_event(ticket, SPEND_STOPPED, &payload)?;
     Ok(true)
@@ -746,20 +755,21 @@ fn sweep_conflict<'a>(ticket: &Ticket, in_flight: impl Iterator<Item = &'a Ticke
         .any(|other| ticket.kind == TicketKind::Sweep || other.kind == TicketKind::Sweep)
 }
 
-/// The median spend of merged tickets, measure by measure; `None` with
-/// fewer than [`MIN_MERGED`].
-fn median(spends: &[Spend]) -> Option<Spend> {
+/// The upper median spend of merged tickets, measure by measure; `None`
+/// with fewer than [`MIN_MERGED`].
+fn median(spends: &[Weighted]) -> Option<Weighted> {
     if spends.len() < MIN_MERGED {
         return None;
     }
-    let middle = |measure: fn(&Spend) -> i64| {
+    let middle = |measure: fn(&Weighted) -> i64| {
         let mut values: Vec<i64> = spends.iter().map(measure).collect();
         values.sort_unstable();
         values[values.len() / 2]
     };
-    Some(Spend {
+    Some(Weighted {
         tokens: middle(|spend| spend.tokens),
-        wall_ms: middle(|spend| spend.wall_ms),
+        weighted: middle(|spend| spend.weighted),
+        estimated: middle(|spend| spend.estimated),
     })
 }
 
@@ -1544,8 +1554,12 @@ mod tests {
         assert!(!running.is_finished());
     }
 
-    fn spend(tokens: i64, wall_ms: i64) -> Spend {
-        Spend { tokens, wall_ms }
+    fn spend(tokens: i64, weighted: i64) -> Weighted {
+        Weighted {
+            tokens,
+            weighted,
+            estimated: 0,
+        }
     }
 
     #[test]
