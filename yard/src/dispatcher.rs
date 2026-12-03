@@ -239,7 +239,13 @@ impl Dispatcher {
             source,
         };
         std::fs::create_dir_all(dir).map_err(error)?;
-        let written = dir.join(format!("yard-{}.db", now.0));
+        // After the wall clock steps back, `now` can name a backup kept from
+        // before the step, and `VACUUM INTO` refuses a file that exists.
+        let mut at = now.0;
+        while dir.join(format!("yard-{at}.db")).exists() {
+            at += 1;
+        }
+        let written = dir.join(format!("yard-{at}.db"));
         self.store.backup_into(&written)?;
         self.last_backup = Some(since);
         let mut kept: Vec<(i64, PathBuf)> = std::fs::read_dir(dir)
@@ -325,9 +331,6 @@ pub fn admit(
         if in_flight.len() >= lanes as usize {
             return Ok(Err(format!("all {lanes} lanes on this host are taken")));
         }
-        if shared.lock().red.contains(&ticket.repo) {
-            return Ok(Err(format!("main of {} is red", ticket.repo)));
-        }
         if sweep_conflict(&ticket, in_flight.iter()) {
             return Ok(Err(format!("a sweep keeps {} to itself", ticket.repo)));
         }
@@ -336,9 +339,12 @@ pub fn admit(
         return Ok(Err(format!("the spend brake stopped {id}")));
     }
     let mut state = shared.lock();
-    // Paused, or a worker gone, while the store was read.
+    // Paused, a worker gone, or main red, while the store was read.
     if let Some(refused) = refused(&state, config, id) {
         return Ok(Err(refused));
+    }
+    if !held.contains(&id) && state.red.contains(&ticket.repo) {
+        return Ok(Err(format!("main of {} is red", ticket.repo)));
     }
     state.running.insert(id);
     Ok(Ok(()))
@@ -1053,6 +1059,40 @@ mod tests {
         assert!(free.is_ok(), "the state lock was held while admit waited");
         assert_eq!(admitting.join().unwrap(), Ok(()));
         assert!(shared.lock().running.contains(&id));
+    }
+
+    #[test]
+    fn main_turning_red_while_admit_reads_the_store_refuses_the_ticket() {
+        let config = config("admit-red");
+        let (entered, stalled) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel();
+        let stalling = Arc::new(Stalling {
+            armed: false.into(),
+            entered: Mutex::new(entered),
+            go: Mutex::new(wait),
+        });
+        let clock: Arc<dyn Clock> = stalling.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let ticket = ticket(&store, "a", &[]);
+        let shared = Arc::new(Shared::new(1));
+
+        stalling
+            .armed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let admitting = {
+            let (config, shared) = (config.clone(), shared.clone());
+            std::thread::spawn(move || {
+                let store = Store::open(&config.database, clock).unwrap();
+                admit(&store, &config, &shared, ticket.id, &mut None).unwrap()
+            })
+        };
+        stalled.recv_timeout(Duration::from_secs(10)).unwrap();
+        shared.lock().red.insert(ticket.repo.clone());
+        go.send(()).unwrap();
+
+        let refused = admitting.join().unwrap().unwrap_err();
+        assert!(refused.contains("is red"), "{refused}");
+        assert!(!shared.lock().running.contains(&ticket.id));
     }
 
     /// Main's first read panics, the second is green; later reads block, so

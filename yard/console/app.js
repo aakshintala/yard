@@ -145,12 +145,14 @@ const httpsOnly = u => typeof u === "string" && u.startsWith("https://") ? u : n
 const failed = name => `<div class="list"><div class="empty">${errors[name] ? `Could not load: ${esc(errors[name])}` : "Loading…"}</div></div>`;
 
 function toast(msg) {
-  const t = $("#toast"); t.textContent = msg; t.hidden = false;
-  clearTimeout(toast.h); toast.h = setTimeout(() => { t.hidden = true; }, 2600);
+  const t = $("#toast"); t.textContent = ""; t.textContent = msg;   // always rendered: a region that appears with its text is not announced
+  clearTimeout(toast.h); toast.h = setTimeout(() => { t.textContent = ""; }, 2600);
 }
+let footErr = false;
 function renderFoot() {
   const f = $("#foot");
   const errs = Object.entries(errors);
+  if (errs.length > 0 !== footErr) { footErr = errs.length > 0; toast(footErr ? "Could not reach yardd" : "yardd is back"); }   // the footer is not a live region
   f.classList.toggle("err", errs.length > 0);
   f.textContent = errs.length
     ? `Could not reach yardd (${errs[0][1]}).${updatedAt ? ` Showing data from ${hm(updatedAt)}.` : ""}`
@@ -193,6 +195,28 @@ function subtitle() {
     case "system": return d.launching.on ? "launching on" : "launching paused";
   }
 }
+/* A rewrite of #main destroys the node the browser anchors the scroll to. Note the first row on screen before it, and put it back after. */
+const rowKey = r => `${r.dataset.id ?? ""}|${r.textContent}`;
+const rowId = r => r.dataset.id === undefined ? null : `${r.dataset.open}|${r.dataset.id}|${r.dataset.src ?? ""}`;
+const mainRows = () => [...document.querySelectorAll("#main .row")];
+/* A row is found again by its text; failing that (the poll changed it), by its place among the rows of its item,
+   when the poll left as many rows for that item as before. */
+function anchorRow() {
+  const below = $("header.top").getBoundingClientRect().bottom, rows = mainRows();
+  const i = rows.findIndex(r => r.getBoundingClientRect().bottom > below);
+  if (i < 0) return null;
+  const key = rowKey(rows[i]), id = rowId(rows[i]), kin = id === null ? [] : rows.filter(r => rowId(r) === id);
+  return {
+    key, nth: rows.slice(0, i).filter(r => rowKey(r) === key).length, top: rows[i].getBoundingClientRect().top,
+    id, idNth: kin.indexOf(rows[i]), idCount: kin.length
+  };
+}
+function holdRow(box, a) {
+  const rows = mainRows();
+  let r = rows.filter(x => rowKey(x) === a.key)[a.nth];
+  if (!r && a.id !== null) { const kin = rows.filter(x => rowId(x) === a.id); if (kin.length === a.idCount) r = kin[a.idNth]; }
+  if (r) box.scrollTop += r.getBoundingClientRect().top - a.top;
+}
 /* Keyboard focus survives a rewrite: before one, the selector of the focused element when it sits in a region about to be rewritten; after, focus the match. */
 function focusKey(regions) {
   const a = document.activeElement;
@@ -215,7 +239,9 @@ function render() {
   document.title = openCount() ? `(${openCount()}) Yard` : "Yard";
   $("#screen-sub").textContent = subtitle();
   const name = TAB_SOURCE[state.tab];
+  const box = wide() ? $(".app") : document.scrollingElement, held = box && box.scrollTop > 0 ? anchorRow() : null;
   $("#main").innerHTML = data[name] ? SCREENS[state.tab](data[name]) : failed(name);
+  if (held) holdRow(box, held);
   markSelected();
   restoreFocus(key, regions);
 }

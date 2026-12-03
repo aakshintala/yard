@@ -624,6 +624,74 @@ fn a_backup_written_after_the_wall_clock_steps_back_is_kept() {
 }
 
 #[test]
+fn a_backup_whose_name_is_taken_after_a_step_back_is_still_written() {
+    let mut world = World::with("backup-collide", |text| {
+        text.replacen("backup_keep = 24", "backup_keep = 3", 1)
+    });
+    let dir = world.config().service.backup_dir.clone();
+    world.tick();
+    world.clock.advance(Duration::from_secs(3_600));
+    world.tick();
+
+    // Stepped back an hour, the next backup's time is the first one's.
+    world.clock.step(Timestamp(4_600_000 - 2 * 3_600_000));
+    world.clock.advance(Duration::from_secs(3_600));
+    world.tick();
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["yard-1000000.db", "yard-1000001.db", "yard-4600000.db"]
+    );
+}
+
+#[test]
+fn a_peer_that_never_reads_its_answer_is_closed_after_the_timeout() {
+    use std::io::{Read, Write};
+    use yard::service::server::RESPONSE_TIMEOUT;
+    let world = World::new("unread-answer");
+    let body = "x".repeat(8 << 20);
+    let id = world.store.new_ticket(&NewTicket {
+        github_issue: None,
+        repo: "example/widgets".to_string(),
+        title: "big".to_string(),
+        body: body.clone(),
+        kind: TicketKind::Task,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    });
+    let id = id.unwrap().id;
+    let socket = world.config().service.socket.clone();
+    let listener = yard::service::bind(&socket).unwrap();
+    let server = world.server();
+    std::thread::spawn(move || server.serve(listener));
+
+    let cli = Cli::try_parse_from(["yard", "--config", "c", "ticket", "show", &id.to_string()]);
+    let request = Request {
+        command: cli.unwrap().command,
+        stdin: String::new(),
+        token: None,
+    };
+    let mut client = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    client
+        .write_all(format!("{}\n", serde_json::to_string(&request).unwrap()).as_bytes())
+        .unwrap();
+    std::thread::sleep(RESPONSE_TIMEOUT + Duration::from_secs(2));
+
+    // yardd gave up on the answer: what it had written ends early.
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut answer = Vec::new();
+    client.read_to_end(&mut answer).unwrap();
+    assert!(answer.len() < body.len(), "{} bytes", answer.len());
+}
+
+#[test]
 fn the_unit_leaves_job_supervisors_running_when_yardd_stops() {
     let unit = include_str!("../deploy/yardd.service");
     let modes: Vec<&str> = unit
@@ -631,51 +699,6 @@ fn the_unit_leaves_job_supervisors_running_when_yardd_stops() {
         .filter(|line| line.starts_with("KillMode="))
         .collect();
     assert_eq!(modes, ["KillMode=process"]);
-}
-
-/// A server on the world's socket, on its own thread.
-fn serve(world: &World) -> std::path::PathBuf {
-    let socket = world.config().service.socket.clone();
-    let listener = yard::service::bind(&socket).unwrap();
-    let server = world.server();
-    std::thread::spawn(move || server.serve(listener));
-    socket
-}
-
-#[test]
-fn a_peer_that_sends_no_request_is_closed_after_the_timeout() {
-    use std::io::Read;
-    let world = World::new("idle-peer");
-    let socket = serve(&world);
-    let mut idle = std::os::unix::net::UnixStream::connect(&socket).unwrap();
-    idle.set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
-
-    let begun = std::time::Instant::now();
-    let mut answer = String::new();
-    idle.read_to_string(&mut answer).unwrap();
-    assert!(begun.elapsed() < Duration::from_secs(6));
-    assert!(answer.contains("timed out"), "{answer}");
-}
-
-#[test]
-fn a_connection_over_the_cap_is_refused_at_once() {
-    use std::io::BufRead;
-    use yard::service::server::MAX_CONNECTIONS;
-    let world = World::new("conn-cap");
-    let socket = serve(&world);
-    let idle: Vec<_> = (0..MAX_CONNECTIONS)
-        .map(|_| std::os::unix::net::UnixStream::connect(&socket).unwrap())
-        .collect();
-
-    let over = std::os::unix::net::UnixStream::connect(&socket).unwrap();
-    over.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-    let mut answer = String::new();
-    std::io::BufReader::new(&over)
-        .read_line(&mut answer)
-        .unwrap();
-    assert!(answer.contains("connections open"), "{answer}");
-    drop(idle);
 }
 
 /// A question's body: the JSON object `yard post --kind question` takes.
@@ -1987,6 +2010,99 @@ fn a_question_whose_body_is_not_the_question_object_is_refused_and_nothing_writt
     // Every other kind keeps a plain-text body.
     assert_eq!(post("note", "Tier?").unwrap().text, "1");
     assert_eq!(post("question", &question("Tier?")).unwrap().text, "2");
+}
+
+/// Send `bytes` to `socket` and return the one line yardd answers.
+fn send_raw(socket: &Path, bytes: &[u8]) -> String {
+    use std::io::{BufRead, Write};
+    let mut client = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    client.write_all(bytes).unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(client)
+        .read_line(&mut line)
+        .unwrap();
+    line
+}
+
+#[test]
+fn a_request_over_the_limit_gets_an_error_and_is_not_buffered() {
+    use std::io::{BufRead, Write};
+    use yard::service::server::MAX_REQUEST;
+    let world = World::new("socket-limit");
+    let socket = world.config().service.socket.clone();
+    let listener = yard::service::bind(&socket).unwrap();
+    let server = world.server();
+    std::thread::spawn(move || server.serve(listener));
+
+    // yardd answers once it has read the limit and closes: had it buffered
+    // the rest, all 64 MiB would be written.
+    let mut client = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    // Count what yardd accepted: at most the limit plus the socket's
+    // buffers, so it cannot hold more than that.
+    let chunk = vec![b'x'; 64 * 1024];
+    let mut taken = 0_u64;
+    let written = (0..1024).try_for_each(|_| {
+        client.write_all(&chunk)?;
+        taken += chunk.len() as u64;
+        Ok::<_, std::io::Error>(())
+    });
+    assert!(written.is_err(), "yardd took 64 MiB with no newline");
+    assert!(taken < 4 * MAX_REQUEST, "yardd took {taken} bytes");
+    let mut line = String::new();
+    std::io::BufReader::new(client)
+        .read_line(&mut line)
+        .unwrap();
+    match serde_json::from_str::<Response>(&line).unwrap() {
+        Response::Error(error) => assert!(error.contains("over 1048576 bytes"), "{error}"),
+        Response::Ok(output) => panic!("answered: {output:?}"),
+    }
+}
+
+#[test]
+fn a_connection_over_the_cap_gets_an_error_and_an_idle_one_is_closed() {
+    use yard::service::server::{MAX_CONNECTIONS, REQUEST_TIMEOUT};
+    let world = World::new("socket-cap");
+    let socket = world.config().service.socket.clone();
+    let listener = yard::service::bind(&socket).unwrap();
+    let server = world.server();
+    std::thread::spawn(move || server.serve(listener));
+
+    let idle: Vec<_> = (0..MAX_CONNECTIONS)
+        .map(|_| std::os::unix::net::UnixStream::connect(&socket).unwrap())
+        .collect();
+    let line = send_raw(&socket, b"");
+    match serde_json::from_str::<Response>(&line).unwrap() {
+        Response::Error(error) => assert!(error.contains("connections open"), "{error}"),
+        Response::Ok(output) => panic!("answered: {output:?}"),
+    }
+    // Each idle one is answered with an error once its time is up.
+    let started = std::time::Instant::now();
+    let mut first = idle.into_iter().next().unwrap();
+    first.set_read_timeout(Some(REQUEST_TIMEOUT * 2)).unwrap();
+    let mut answer = String::new();
+    std::io::Read::read_to_string(&mut first, &mut answer).unwrap();
+    assert!(answer.contains("reading the request"), "{answer}");
+    assert!(started.elapsed() < REQUEST_TIMEOUT + Duration::from_secs(2));
+}
+
+#[test]
+fn bind_makes_its_directory_closed_to_others_and_the_socket_0660() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new("socket-mode");
+    let socket = world.dir.join("run/yard/yardd.sock");
+    let _listener = yard::service::bind(&socket).unwrap();
+    let dir = socket.parent().unwrap();
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(dir) & 0o007, 0, "{:o}", mode(dir));
+    assert_eq!(mode(&socket), 0o660);
+    let left: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().collect();
+    assert_eq!(left.len(), 1, "{left:?}");
 }
 
 #[test]
