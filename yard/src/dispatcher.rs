@@ -332,6 +332,11 @@ pub fn admit(
         if in_flight.len() >= lanes as usize {
             return Ok(Err(format!("all {lanes} lanes on this host are taken")));
         }
+        // Checked again under the final lock; here, so the brake below does
+        // not stop a ticket that could not start anyway.
+        if shared.lock().red.contains(&ticket.repo) {
+            return Ok(Err(format!("main of {} is red", ticket.repo)));
+        }
         if sweep_conflict(&ticket, in_flight.iter()) {
             return Ok(Err(format!("a sweep keeps {} to itself", ticket.repo)));
         }
@@ -1045,7 +1050,7 @@ mod tests {
             let (config, shared, clock) = (config.clone(), shared.clone(), clock.clone());
             std::thread::spawn(move || {
                 let store = Store::open(&config.database, clock).unwrap();
-                admit(&store, &config, &shared, id, &mut None).unwrap()
+                admit(&store, &config, &shared, id, &mut Default::default()).unwrap()
             })
         };
         stalled.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -1085,7 +1090,7 @@ mod tests {
             let (config, shared) = (config.clone(), shared.clone());
             std::thread::spawn(move || {
                 let store = Store::open(&config.database, clock).unwrap();
-                admit(&store, &config, &shared, ticket.id, &mut None).unwrap()
+                admit(&store, &config, &shared, ticket.id, &mut Default::default()).unwrap()
             })
         };
         stalled.recv_timeout(Duration::from_secs(10)).unwrap();
