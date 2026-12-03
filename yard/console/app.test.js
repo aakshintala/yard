@@ -214,9 +214,9 @@ test("a park topic the owner owes offers unpark and move; each is a signed write
   page.el("#park-why").value = "yours to rule";
   await page.click({ dataset: { sheet: "ok" }, disabled: false });
   assert.deepEqual(sent, [
-    ["api/tickets/t-5/unpark", { note: "go on" }, true],
-    ["api/tickets/t-5/unpark", { note: "go on", confirm: true }, true],
-    ["api/tickets/t-5/park-move", { to: "surveyor", why: "yours to rule" }, true],
+    ["api/tickets/t-5/unpark", { note: "go on", topic: 7 }, true],
+    ["api/tickets/t-5/unpark", { note: "go on", confirm: true, topic: 7 }, true],
+    ["api/tickets/t-5/park-move", { to: "surveyor", why: "yours to rule", topic: 7 }, true],
   ]);
 });
 
