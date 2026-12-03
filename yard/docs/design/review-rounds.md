@@ -166,7 +166,7 @@ A fix round's cause: the cause, at the time the store is read, of every finding 
 
 ### 1f. What reads the cause: the roles design's misses
 
-A `spec_gap` finding on a ticket whose question pass ran is a miss twice: the question pass did not ask, and the role that filed the ticket did not settle it in the text.
+A `spec_gap` finding is a miss for the question pass when the pass ran on the ticket, and a miss for the filer when a role filed the ticket: the pass did not ask, and the filer did not settle it in the text.
 
 roles.md section 9's `misses` table (ticket R2) gains three columns and one kind:
 
@@ -177,7 +177,14 @@ roles.md section 9's `misses` table (ticket R2) gains three columns and one kind
 | `ticket`, `finding` | The ticket and finding, for a `spec_gap` miss; NULL otherwise |
 | `against` | Whom the miss counts against: a role name, or `questions` for the question pass |
 
-`yard unpark --ruling` on a `spec_gap` park writes, in its transaction, one miss row per finding it names with `against` the asked role and one with `against` `questions`, `by` the role ruling, `why` the ruling's decision name. A settle (`disputed`) or a close writes none: the gap was not real, or the ticket goes away. The self-improvement run (roles.md section 4) reads the role's `spec_gap` misses with its other misses. The `questions` misses are counted per day on the console's System tab beside the question pass's hit rate, which the conductor already logs (spec 4.5).
+`yard unpark --ruling` on a `spec_gap` park writes, in its transaction, for each finding it names, with `by` the role ruling and `why` the ruling's decision name:
+
+| Row | Written when |
+|---|---|
+| `against` `questions` | The record holds a `questions.done` |
+| `against` `tickets.filed_by` | `tickets.filed_by` is a configured role. When it is NULL, `owner`, `yardd` or not a role, no filer row is written: surveyor, asked as the fallback, did not file the ticket, and the owner's misses are not counted |
+
+The asked role is never charged as such: it is charged only when it is also the filer. A settle (`disputed`) or a close writes none: the gap was not real, or the ticket goes away. The self-improvement run (roles.md section 4) reads the role's `spec_gap` misses with its other misses. The `questions` misses are counted per day on the console's System tab beside the question pass's hit rate, which the conductor already logs (spec 4.5).
 
 ### 1g. A decision made mid-review reaches every later job
 
@@ -252,10 +259,18 @@ The diagnosis says so with `local: false`, and `ci_job` names the CI check that 
 
 | Case | What the conductor does |
 |---|---|
-| `local: false`, `ci_job` named | Builds as usual. At the CI wait, a read whose checks all passed but holds no check named `ci_job` parks with `no_ci_job` at `wait_ci`, `seen` `the fix's proof, CI job <ci_job>, did not run on <7-char sha>`. Otherwise `wait_ci.done` as today: the named job's pass is the proof |
+| `local: false`, `ci_job` named | Builds as usual. At the CI wait, once every check has completed with none failed, the check named `ci_job` must have completed with conclusion `success`. `skipped` and `neutral` count as not failed for the CI wait (contracts.md), but they prove nothing, so a read with no check named `ci_job`, or one whose conclusion is not `success`, parks with `no_ci_job` at `wait_ci`, `seen` `the fix's proof, CI job <ci_job>, did not succeed on <7-char sha> (<conclusion or "absent">)`. Otherwise `wait_ci.done` as today: the named job's `success` is the proof |
 | `local: false`, `ci_job` null | The repo has no job that runs where the bug shows. Parks with `no_ci_job` at `diagnose`, `seen` `reproduces only <where>; no CI job runs there` |
 
-`no_ci_job` is a new `ParkReason`. Who: the roles whose `parks` list holds it; switchyard, owner of the tooling, when none does. Moves: add the job to the repo's workflow (its own ticket), then `yard unpark --ruling "ci_job: <name>"`, which the position reads as the ticket's `ci_job` from then on; or `yard unpark --ruling <why the fix may merge unproven>`, which clears the requirement for this ticket; or close.
+`no_ci_job` is a new `ParkReason`. Who: the roles whose `parks` list holds it; switchyard, owner of the tooling, when none does. Moves, each an explicit flag, never parsed from ruling text:
+
+| Move | Command | Effect |
+|---|---|---|
+| Name the job | `yard unpark <ticket> --ruling <text> --ci-job <name>` | Refused, writing nothing, unless `<name>` matches `[A-Za-z0-9._ -]+` and is at most 100 bytes. Appends `unparked` with `ci_job`; the position reads it as the ticket's `ci_job` from then on. Add the job to the workflow first (its own ticket) |
+| Waive the proof | `yard unpark <ticket> --ruling <why the fix may merge unproven> --waive-proof` | Appends `unparked` with `waive_proof: true`; the requirement is cleared for this ticket |
+| Close | `yard ticket close` | As today |
+
+On a `no_ci_job` park, `yard unpark` refuses to run unless exactly one of `--ci-job` and `--waive-proof` is given. A plain `--ruling` alone changes nothing about the proof. `--ci-job` and `--waive-proof` on any other park are refused.
 
 The wait itself needs nothing new: the CI wait already blocks until every check on the pushed head completes, and a required job is one of them. The new rule only refuses to treat a green read without that job as proof.
 
@@ -279,7 +294,7 @@ A new file `briefs/questions-task.md`, appended by `prepare` to the question bri
 > - The ticket adds or changes behaviour that no design document in the repo describes. Name the behaviour and the document that should own it.
 > - The ticket fixes a defect and also changes the check that would prove the fix: a test helper, a fake, the CI workflow or a lint rule. Ask whether to split them.
 
-`briefs/questions.md` stays under its 120-word cap (the test `the_question_brief_is_short`). The new section is about 70 words; a test caps it under 80. Each hit is an ordinary question: it parks with `questions` and is settled with `yard answer`, so no new park reason.
+The model reads both files, so the cap that matters is the assembled brief's. For a `task` ticket it becomes 200 words around the ticket, up from 120; for a `bug` or `sweep` ticket it stays 120. Why 200: today's 119 words plus the section's 73, with a few words of room. The question pass runs on every ticket, so every word is paid on every claim; 80 more words is about 105 tokens, less than the cost of one fix round it is meant to save. The test `the_question_brief_is_short` changes to build the brief as `prepare` does for each kind and count the words around the ticket: under 120 for `bug` and `sweep`, under 200 for `task`. Each hit is an ordinary question: it parks with `questions` and is settled with `yard answer`, so no new park reason.
 
 ## What is not built
 
@@ -316,7 +331,7 @@ Each line of `contracts.md` or `spec.md` this design changes, for the ticket tha
 | contracts.md Events | `verify.done` | Adds `causes` | RR2 |
 | contracts.md Events | `findings.settled` | Adds `cause` (`disputed`) | RR3 |
 | contracts.md Events | new | `sighting.filed` {`text`, `ticket`} | RR2 |
-| contracts.md Events | `unparked` | Adds `ruling` (decision name) and `findings` (ids), each absent when none | RR4 |
+| contracts.md Events | `unparked` | Adds `ruling` (decision name) and `findings` (ids), each absent when none (RR4); `ci_job` and `waive_proof`, absent when none (RR8) | RR4, RR8 |
 | contracts.md Events | `diagnose.done` | Adds `verdict`, `file`, `line`, `test`, `command`, `local`, `ci_job`, `ruled_out` | RR7 |
 | contracts.md Events | new | `diagnose.again` {`by`} | RR7 |
 | contracts.md Events, reasons | `reason` list | Adds `spec_gap`, `cause_not_found`, `no_ci_job` | RR4, RR7, RR8 |
@@ -397,8 +412,8 @@ Depends on: RR1, RR2.
 
 Done when:
 - [ ] The `misses` migration of roles.md R2 (or a new one after it) has `post_id` nullable, `ticket`, `finding`, `against`, and kind `spec_gap`.
-- [ ] `yard unpark --ruling` on a `spec_gap` park writes the two miss rows per finding of section 1f in its transaction; a settle or a close writes none.
-- [ ] Tests: one ruling on two findings writes four rows; a refused unpark writes none.
+- [ ] `yard unpark --ruling` on a `spec_gap` park writes the miss rows per finding of section 1f, under its conditions, in its transaction; a settle or a close writes none.
+- [ ] Tests: one ruling on two findings of a ticket filed by a role, with `questions.done`, writes four rows; filed by `owner`, two (`questions` only) and none against surveyor though surveyor ruled; with no `questions.done`, no `questions` rows; a refused unpark writes none.
 
 Depends on: RR4, roles.md R2.
 
@@ -428,8 +443,8 @@ Depends on: RR4 (`--ruling`).
 
 Done when:
 - [ ] `ParkReason::NoCiJob` exists; `position` parks with it at `diagnose` for `local: false` and `ci_job` null, and at `wait_ci` when all checks passed and none is named `ci_job`.
-- [ ] An `unparked` with ruling `ci_job: <name>` sets the job; any other ruling clears the requirement for the ticket.
-- [ ] Tests on `position`: a green read without the named check parks; with it, `wait_ci.done`; a ruling clears it.
+- [ ] `yard unpark` takes `--ci-job <name>` and `--waive-proof` as in section 2c, with the name check; on a `no_ci_job` park exactly one is required; on any other park both are refused. `unparked` carries `ci_job` or `waive_proof`.
+- [ ] Tests on `position`: a green read without the named check parks; the named check `skipped` or `neutral` parks; `success` gives `wait_ci.done`; `waive_proof` clears it; `ci_job` sets it. CLI: a `--ruling` alone on a `no_ci_job` park is refused, writing nothing; a name with `;` is refused.
 
 Depends on: RR7.
 
@@ -437,6 +452,6 @@ Depends on: RR7.
 
 Done when:
 - [ ] `briefs/questions-task.md` holds the text of section 2d; `prepare` appends it to the question brief of a `task` ticket only.
-- [ ] Tests: a `task` ticket's question brief holds the section and a `bug` ticket's does not; the section is under 80 words; `the_question_brief_is_short` still passes unchanged.
+- [ ] Tests: a `task` ticket's question brief holds the section and a `bug` ticket's does not; `the_question_brief_is_short` builds the assembled brief per kind and holds it under 200 words around the ticket for `task` and under 120 for `bug` and `sweep`.
 
 Depends on: nothing.
