@@ -167,6 +167,7 @@ fn activity_merges_todays_events_and_posts_newest_first() {
             parked(ParkReason::MergeConflict, Step::MergeMain, "2 files"),
             Event::Unparked {
                 by: "flywheel".to_string(),
+                ruling: None,
             },
         ],
     );

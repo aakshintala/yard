@@ -1290,6 +1290,14 @@ impl GitHub for Limited<'_> {
         self.inner.past_reruns(repo, commit)
     }
 
+    fn failed_logs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+    ) -> Result<Vec<yard::ports::github::FailedLog>, PortError> {
+        self.inner.failed_logs(repo, commit)
+    }
+
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
         self.inner.base_ci(repo)
     }
@@ -2103,6 +2111,66 @@ fn a_rerun_not_yet_possible_waits_and_one_refused_parks_and_neither_is_recorded(
             .iter()
             .any(|name| name == "wait_ci.rerun")
     );
+}
+
+/// An unpark with a ruling on a `ci_failed` park sends a fix, not a rerun:
+/// its brief carries the failed job's log and the ruling, and it gets no
+/// finding.
+#[test]
+fn a_ruling_on_a_ci_failed_park_sends_a_fix_with_the_ci_log() {
+    use yard::store::DecisionKind;
+
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Failed);
+    world
+        .github
+        .answer_next_rerun(Rerun::Refused("403: no rerun here".to_string()));
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::CiFailed);
+    world.github.add_failed_log(
+        &sha("c1"),
+        "test (ubuntu)",
+        "warming up\nerror[E0308]: mismatched types",
+    );
+
+    let ruling = "Make `count` a u32: the parser hands it one.";
+    world
+        .store
+        .record_decision(
+            ticket,
+            DecisionKind::Role,
+            ruling,
+            None,
+            Some("flywheel"),
+            None,
+        )
+        .unwrap();
+    world.append(
+        ticket,
+        &Event::Unparked {
+            by: "flywheel".to_string(),
+            ruling: Some("D-1-1".to_string()),
+        },
+    );
+    world.run(ticket);
+    let fixes: Vec<_> = world
+        .jobs
+        .started()
+        .into_iter()
+        .filter(|spec| spec.kind == JobKind::Fix)
+        .collect();
+    assert_eq!(fixes.len(), 1);
+    let brief = &fixes[0].brief;
+    assert!(brief.contains("## CI failed"), "{brief}");
+    assert!(brief.contains("### test (ubuntu)"), "{brief}");
+    assert!(brief.contains("error[E0308]: mismatched types"), "{brief}");
+    assert!(brief.contains(&format!("- D-1-1: {ruling}")), "{brief}");
+    assert!(fixes[0].findings.is_empty());
+    assert!(world.record(ticket).contains(&"fix.done".to_string()));
+    assert!(world.github.reruns().is_empty());
 }
 
 /// A ticket whose PR at `c1` waits on a pending `ci`, then shows it failed,
@@ -4667,7 +4735,7 @@ fn a_tier_set_while_the_build_runs_is_the_tier_of_the_reviews_after_it() {
 
 fn unpark(world: &World, ticket: TicketId) {
     let by = "lane".to_string();
-    append(world, ticket, &Event::Unparked { by });
+    append(world, ticket, &Event::Unparked { by, ruling: None });
 }
 
 /// The commits the ticket's `check.done` records name, oldest first.
