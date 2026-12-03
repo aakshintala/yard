@@ -292,6 +292,11 @@ pub fn bind(path: &Path) -> Result<UnixListener, ServiceError> {
     bind_new(path)
 }
 
+/// The bytes a Unix socket address holds, its terminating NUL included, on
+/// the smallest of the systems yardd runs on (macOS).
+#[cfg(not(target_os = "linux"))]
+const SUN_PATH: usize = 104;
+
 /// Bind the socket at `path`, where nothing may be. It is bound in a private
 /// 0700 directory, given its mode, and linked into place, so it never
 /// appears with the umask's mode, and a link fails where another yardd's
@@ -325,8 +330,18 @@ fn bind_new(path: &Path) -> Result<UnixListener, ServiceError> {
             use std::os::fd::AsRawFd;
             PathBuf::from(format!("/proc/self/fd/{}/s", handle.as_raw_fd()))
         };
+        // Elsewhere the staged path is longer than `path`. Where it will not
+        // fit an address, bind `path` itself and set its mode after, as
+        // before staging: the umask's mode shows briefly, and a socket that
+        // appeared meanwhile makes the bind fail.
         #[cfg(not(target_os = "linux"))]
         let at = staged.clone();
+        #[cfg(not(target_os = "linux"))]
+        if at.as_os_str().len() >= SUN_PATH {
+            let listener = UnixListener::bind(path)?;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))?;
+            return Ok(listener);
+        }
         let listener = UnixListener::bind(&at)?;
         drop(handle);
         std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o660))?;

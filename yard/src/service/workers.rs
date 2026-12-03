@@ -103,12 +103,27 @@ impl Refusal {
     }
 }
 
-/// Holds one of the [`MAX_UNREGISTERED`] places until dropped.
-struct Unregistered(Arc<AtomicUsize>);
+/// Holds one of the [`MAX_UNREGISTERED`] places until dropped. Unless the
+/// peer registered, dropping it shuts the connection down first, so a place
+/// is never free while its peer is still connected.
+struct Unregistered {
+    open: Arc<AtomicUsize>,
+    stream: Option<TcpStream>,
+}
+
+impl Unregistered {
+    /// The peer registered: give the place up and keep the connection.
+    fn registered(mut self) {
+        self.stream = None;
+    }
+}
 
 impl Drop for Unregistered {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        if let Some(stream) = &self.stream {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+        self.open.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -138,7 +153,15 @@ impl Listener {
                 unregistered.fetch_sub(1, Ordering::SeqCst);
                 continue;
             }
-            let (me, place) = (me.clone(), Unregistered(unregistered.clone()));
+            let Ok(clone) = stream.try_clone() else {
+                unregistered.fetch_sub(1, Ordering::SeqCst);
+                continue;
+            };
+            let place = Unregistered {
+                open: unregistered.clone(),
+                stream: Some(clone),
+            };
+            let me = me.clone();
             std::thread::spawn(move || me.connection(stream, place));
         }
     }
@@ -170,7 +193,7 @@ impl Listener {
             },
             _ => return,
         };
-        drop(place);
+        place.registered();
         reader.get_mut().until = None;
         if stream.set_read_timeout(Some(SILENCE)).is_err() {
             return;
@@ -459,6 +482,25 @@ mod tests {
         );
         drop(checking);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_place_is_freed_only_after_its_connection_is_shut() {
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut peer = TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+        let (stream, _) = tcp.accept().unwrap();
+        let open = Arc::new(AtomicUsize::new(1));
+        let place = Unregistered {
+            open: open.clone(),
+            stream: Some(stream.try_clone().unwrap()),
+        };
+        drop(place);
+        assert_eq!(open.load(Ordering::SeqCst), 0);
+        // `stream` is still held here, yet the peer sees the end.
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut byte = [0_u8; 1];
+        assert_eq!(peer.read(&mut byte).unwrap(), 0);
+        drop(stream);
     }
 
     #[test]

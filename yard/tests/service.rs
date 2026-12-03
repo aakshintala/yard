@@ -1559,9 +1559,17 @@ fn a_request_over_the_limit_gets_an_error_and_is_not_buffered() {
     client
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
-    let chunk = vec![b'x'; MAX_REQUEST as usize];
-    let written = (0..64).try_for_each(|_| client.write_all(&chunk));
+    // Count what yardd accepted: at most the limit plus the socket's
+    // buffers, so it cannot hold more than that.
+    let chunk = vec![b'x'; 64 * 1024];
+    let mut taken = 0_u64;
+    let written = (0..1024).try_for_each(|_| {
+        client.write_all(&chunk)?;
+        taken += chunk.len() as u64;
+        Ok::<_, std::io::Error>(())
+    });
     assert!(written.is_err(), "yardd took 64 MiB with no newline");
+    assert!(taken < 4 * MAX_REQUEST, "yardd took {taken} bytes");
     let mut line = String::new();
     std::io::BufReader::new(client)
         .read_line(&mut line)
