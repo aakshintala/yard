@@ -11,7 +11,7 @@ pub(crate) mod stub;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::path::PathBuf;
@@ -166,6 +166,9 @@ pub struct LiveGitHub {
     log: CallLog,
     /// Whether a failure to write the call log has been reported yet.
     log_failed: Cell<bool>,
+    /// The last failure to write the call log, kept for the caller that
+    /// must not go on without a record (`scoped_token`).
+    log_error: RefCell<Option<String>>,
     warn: Box<dyn Fn(&str)>,
     sleep: Box<dyn Fn(Duration)>,
     /// The ticket calls are made for now, set by `ForTicket`.
@@ -255,6 +258,7 @@ impl LiveGitHub {
             clock,
             log,
             log_failed: Cell::new(false),
+            log_error: RefCell::new(None),
             warn: Box::new(|message| eprintln!("{message}")),
             sleep: Box::new(std::thread::sleep),
             ticket: Cell::new(None),
@@ -704,8 +708,17 @@ impl LiveGitHub {
 
     /// A new token of the agents App on `repo` alone with `permissions`,
     /// never cached: what `yard gh-token` hands out. Needs the key.
+    /// A token whose issuing calls could not be logged is withheld: every
+    /// token has an actor-attributed record.
     pub fn scoped_token(&self, repo: &str, permissions: &Value) -> Result<GhToken, PortError> {
-        self.access_token(App::Agents, repo, Some(permissions))
+        *self.log_error.borrow_mut() = None;
+        let issued = self.access_token(App::Agents, repo, Some(permissions))?;
+        if let Some(error) = self.log_error.borrow_mut().take() {
+            return Err(failed(format!(
+                "a token was issued for {repo} but its calls cannot be logged, so it is withheld: {error}"
+            )));
+        }
+        Ok(issued)
     }
 
     /// The App's installation on `repo`, found once with a JWT.
@@ -825,12 +838,13 @@ impl LiveGitHub {
 
     /// Write one call-log row. A failure is reported once and the call goes on.
     fn log_call(&self, call: GithubCall) {
-        if let Err(error) = (self.log)(&call)
-            && !self.log_failed.replace(true)
-        {
-            (self.warn)(&format!(
-                "yard: the GitHub call log cannot be written, further failures are not reported: {error}"
-            ));
+        if let Err(error) = (self.log)(&call) {
+            *self.log_error.borrow_mut() = Some(error.to_string());
+            if !self.log_failed.replace(true) {
+                (self.warn)(&format!(
+                    "yard: the GitHub call log cannot be written, further failures are not reported: {error}"
+                ));
+            }
         }
     }
 

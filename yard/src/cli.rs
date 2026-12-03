@@ -678,22 +678,7 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     // git runs the helper; it reads git's request and asks yardd itself.
     if let Command::Credential { action } = &cli.command {
         let config = Config::load(&cli.config)?;
-        let mut input = String::new();
-        std::io::stdin()
-            .read_to_string(&mut input)
-            .map_err(|error| CliError::Usage(format!("reading git's request: {error}")))?;
-        let token = token(&config)?;
-        let gh_token = |repo: &str| {
-            let request = Request {
-                command: Command::GhToken {
-                    repo: repo.to_string(),
-                },
-                stdin: String::new(),
-                token: token.clone(),
-            };
-            Ok(server::ask(&config.service.socket, &request)?.text)
-        };
-        return credential(action, &input, &config, &gh_token);
+        return credential_helper(action, &config, &mut std::io::stdin());
     }
     if cli.direct {
         let yard = std::env::current_exe().map_err(CliError::Exe)?;
@@ -703,6 +688,31 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     let mut request = request(&cli.command)?;
     request.token = token(&config)?;
     server::ask(&config.service.socket, &request)
+}
+
+/// `yard credential`: read git's request from `input` and answer it through
+/// `yardd`. The caller's token is read only for a request that will use it:
+/// git sends `store` and `erase` to every helper, and other hosts' requests.
+fn credential_helper(
+    action: &str,
+    config: &Config,
+    input: &mut dyn std::io::Read,
+) -> Result<Output, CliError> {
+    let mut text = String::new();
+    input
+        .read_to_string(&mut text)
+        .map_err(|error| CliError::Usage(format!("reading git's request: {error}")))?;
+    let gh_token = |repo: &str| {
+        let request = Request {
+            command: Command::GhToken {
+                repo: repo.to_string(),
+            },
+            stdin: String::new(),
+            token: token(config)?,
+        };
+        Ok(server::ask(&config.service.socket, &request)?.text)
+    };
+    credential(action, &text, config, &gh_token)
 }
 
 /// The caller's token: `YARD_TOKEN`, else the config's `[client]
@@ -878,6 +888,7 @@ pub fn live_ports(
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
+    git.credential_config = config.source.clone().or(git.credential_config.take());
     let github = live_github(config, &repo.base_branch, tokens)?;
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
         yard: yard.to_path_buf(),
@@ -3206,6 +3217,37 @@ esac
         assert_eq!(posts("POST /app/installations/42/access_tokens"), 1);
         assert_eq!(posts("GET /repos/example/widgets/installation"), 1);
         let _ = std::fs::remove_file(&key);
+    }
+
+    #[test]
+    fn the_credential_helper_reads_no_token_for_a_request_it_ignores() {
+        let text = testing::text("yard.db").replacen(
+            "# token_file = \"surveyor.token\"",
+            "token_file = \"missing.token\"",
+            1,
+        );
+        let config = Config::parse(&text, Path::new("etc")).unwrap();
+        for (action, request) in [
+            (
+                "store",
+                "protocol=https\nhost=github.com\npath=example/widgets\n",
+            ),
+            (
+                "erase",
+                "protocol=https\nhost=github.com\npath=example/widgets\n",
+            ),
+            (
+                "get",
+                "protocol=https\nhost=gitlab.com\npath=example/widgets\n",
+            ),
+            ("get", "protocol=https\nhost=github.com\n"),
+        ] {
+            let output = credential_helper(action, &config, &mut request.as_bytes()).unwrap();
+            assert_eq!(output.text, "", "{action} {request}");
+        }
+        let request = "protocol=https\nhost=github.com\npath=example/widgets\n";
+        let error = credential_helper("get", &config, &mut request.as_bytes()).unwrap_err();
+        assert!(error.to_string().contains("missing.token"), "{error}");
     }
 
     #[test]

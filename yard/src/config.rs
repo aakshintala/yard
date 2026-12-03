@@ -50,6 +50,11 @@ pub struct Config {
     /// a park looks for a grant holder in (`docs/design/parks.md`, section 2).
     #[serde(skip)]
     pub role_order: Vec<String>,
+    /// The absolute path this config was loaded from; none when parsed from
+    /// text. A lane's credential helper is given it, so it finds this
+    /// config from a check's clean environment.
+    #[serde(skip)]
+    pub source: Option<PathBuf>,
 }
 
 /// One role's settings (`docs/design/roles.md`, section 1).
@@ -614,10 +619,12 @@ impl Config {
             source,
         })?;
         let base = absolute.parent().unwrap_or(Path::new("/"));
-        Config::parse(&text, base).map_err(|source| ConfigError::Parse {
+        let mut config = Config::parse(&text, base).map_err(|source| ConfigError::Parse {
             path: path.to_path_buf(),
             source: Box::new(source),
-        })
+        })?;
+        config.source = Some(absolute);
+        Ok(config)
     }
 
     /// Parse config text, reading relative paths against `base`.

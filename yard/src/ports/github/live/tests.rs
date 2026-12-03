@@ -1650,6 +1650,23 @@ fn a_scoped_token_names_its_one_repo_and_permissions_and_is_logged_with_the_acto
 }
 
 #[test]
+fn a_scoped_token_whose_calls_cannot_be_logged_is_withheld() {
+    let stub = Stub::start(vec![installation(), token(1)]);
+    let h = harness(&stub, "scoped-unlogged");
+    let github = LiveGitHub::new(
+        live_config(&stub, key_file("scoped-unlogged")),
+        h.clock.clone(),
+        Box::new(|_| Err(StoreError::NoTicket(TicketId(1)))),
+    )
+    .with_warn(Box::new(|_| {}))
+    .with_actor("lane:t-1".to_string());
+    let error = github
+        .scoped_token(REPO, &serde_json::json!({ "contents": "read" }))
+        .unwrap_err();
+    assert!(error.to_string().contains("withheld"), "{error}");
+}
+
+#[test]
 fn a_worker_s_adapter_takes_its_agents_tokens_from_gh_token_and_signs_nothing() {
     let comments = "GET /repos/example/widgets/issues/9/comments?per_page=100&page=1";
     let stub = Stub::start(vec![
