@@ -184,8 +184,8 @@ textarea{max-height:9.5em;overflow-y:auto}
 .rowacts{position:absolute;right:12px;bottom:6px;display:flex;gap:2px;opacity:0}
 .trow:hover .rowacts,.trow:focus-within .rowacts,.trow.hover .rowacts{opacity:1}
 .mlabel{display:inline-block;margin-left:8px;font-size:12px;font-weight:400;border:1px solid var(--rule);border-radius:5px;padding:0 5px;color:var(--quiet);vertical-align:middle}
-.toast{margin:0;padding:10px 18px;border-top:1px solid var(--rule);font-size:14px;color:var(--quiet);display:flex;align-items:center;gap:6px}
-.toast button{background:none;border:0;color:var(--owner);font-weight:700;padding:4px 6px;border-radius:6px}
+.trow.is-muted .t{opacity:.78}
+.trow.is-muted .t.unread .title::after{display:none}
 
 /* tags and copies in the composer */
 .chips{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 8px}
@@ -259,7 +259,6 @@ dialog textarea{display:block;width:100%;min-height:80px}
   .rowacts{opacity:1;bottom:2px;right:6px}
   .ico{min-width:44px;height:44px}
   .trow .t .in{padding-right:100px}
-  .toast button{min-height:44px}
 }
 @media (prefers-reduced-motion:no-preference){
   .t,.work button,.pick{transition:background-color .12s}
@@ -397,7 +396,7 @@ dialog textarea{display:block;width:100%;min-height:80px}
       <button class="t ask" data-go="#touch"><span class="title">Touch ID on every answer</span><time>4 min</time><span class="last">Design asks: keep the touch off, given the browser gap?</span><span class="in">Identities. You and 4 roles.</span></button>
       <button class="t" data-go="#stream-thread"><span class="title">Socket test fails on the box only</span><time>3 h</time><span class="last">Switchyard: the path was too long for Linux. Fixed in the config.</span><span class="in">Flaky tests. Switchyard and flywheel, not you.</span></button>
       <button class="t" data-go="#all"><span class="title">Headline length in the preamble</span><time>2 h</time><span class="last">Design: 140 bytes, counted by the post command.</span><span class="in">Console. Design and surveyor, not you.</span></button>
-      <button class="t" data-go="#all"><span class="title">Sign-in page wording</span><time>3 d</time><span class="last">You: good, ship it.</span><span class="in">Sign-in, archived. You and design.</span></button>
+      <button class="t" data-go="#all" data-done="1"><span class="title">Sign-in page wording</span><time>3 d</time><span class="last">You: good, ship it.</span><span class="in">Sign-in, archived. You and design.</span></button>
       <header id="finished" style="padding-top:26px"><h2 style="font-size:16px;color:var(--quiet);font-weight:500">Finished</h2></header>
       <button class="t" data-go="#finished"><span class="title">Sign-in</span><time>3 d</time><span class="last">The sign-in page and its wording.</span><span class="in">No open threads</span></button>
     </div>
@@ -1051,37 +1050,56 @@ $$('.app>.thread').forEach(function(th){
 $$('[data-mute]').forEach(function(b){b.dataset.tip=b.title});
 var glyphs=$('#th-touch [data-mute]').outerHTML+$('#th-touch [data-archive]').outerHTML;
 $$('.threads .t').forEach(function(r){
-  if(r.dataset.go==='#finished')return; /* a piece of work, not a thread */
+  if(r.dataset.go==='#finished'||r.dataset.done)return; /* a piece of work, or already archived */
   var w=el('div','trow');r.parentNode.insertBefore(w,r);w.appendChild(r);
+  w._home=document.createComment('row');w.parentNode.insertBefore(w._home,w);
   var a=el('span','rowacts');a.innerHTML=glyphs;w.appendChild(a);
   w.dataset.title=r.querySelector('.title').textContent.trim();
 });
 function archive(th){th.classList.add('archived');th.querySelector('.archbar').hidden=false}
+/* which nav count a list's rows add to, and which rows count */
+var counters={'list-needs':['#needs-n',function(w){return w.querySelector('.t.ask')}],
+  'list-work':['#nav-cutover .n'],'list-stream':['#nav-flaky .n'],'list-reviews':['#nav-reviews .n']};
+for(var k in counters){var c=$(counters[k][0]);c.dataset.base=c.textContent}
+function setMute(b,m,pressed){
+  b.setAttribute('aria-label',m?'Unmute':'Mute');b.title=m?'Unmute':b.dataset.tip;
+  if(pressed)b.setAttribute('aria-pressed',m?'true':'false');else b.removeAttribute('aria-pressed');
+  b.classList.toggle('un',m);b.querySelector('.mt').textContent='Unmute';
+}
+function mutedHead(list){
+  var h=list.querySelector('.mutedh');
+  if(!h){h=el('header','mutedh');h.style.paddingTop='26px';var t=el('h2',null,'Muted');t.style.cssText='font-size:16px;color:var(--quiet);font-weight:500';h.appendChild(t);list.appendChild(h)}
+  return h;
+}
 function applyMuted(){
   $$('.trow').forEach(function(w){
-    var m=!!muted[w.dataset.title],b=w.querySelector('[data-mute]'),l=w.querySelector('.mlabel');
-    if(w.closest('#list-all')){
+    var m=!!muted[w.dataset.title],list=w.closest('.list'),all=list.id==='list-all',l=w.querySelector('.mlabel');
+    setMute(w.querySelector('[data-mute]'),m,false);
+    if(all){
       if(m&&!l){l=el('span','mlabel','muted');w.querySelector('.title').appendChild(l)}
       if(!m&&l)l.parentNode.removeChild(l);
-      b.setAttribute('aria-label',m?'Unmute':'Mute');b.title=m?'Unmute':b.dataset.tip;b.removeAttribute('aria-pressed');b.classList.toggle('un',m);b.querySelector('.mt').textContent=m?'Unmute':'Muted';
-    }else w.hidden=m||!!w.dataset.archived||!!w.dataset.off;
+    }else{
+      w.classList.toggle('is-muted',m);
+      var h=list.querySelector(".mutedh"),inMuted=h&&(h.compareDocumentPosition(w)&Node.DOCUMENT_POSITION_FOLLOWING);
+      if(m&&!inMuted){mutedHead(list);list.appendChild(w)}
+      if(!m&&w._home.nextSibling!==w)w._home.parentNode.insertBefore(w,w._home.nextSibling);
+    }
+    w.hidden=!!w.dataset.archived||!!w.dataset.off;
   });
-  $$('.app>.thread [data-mute]').forEach(function(b){b.setAttribute('aria-pressed',muted[titleOf(b.closest('.thread'))]?'true':'false')});
-}
-function toast(w,title){
-  var list=w.closest('.list'),old=list.querySelector('.toast');if(old)old.parentNode.removeChild(old);
-  var p=el('p','toast added','Muted.'),u=el('button',null,'Undo');u.type='button';
-  u.addEventListener('click',function(){delete muted[title];applyMuted();if(p.parentNode)p.parentNode.removeChild(p)});
-  p.appendChild(u);list.appendChild(p);
-  setTimeout(function(){if(p.parentNode)p.parentNode.removeChild(p)},8000);
+  $$('.mutedh').forEach(function(h){h.hidden=!h.parentNode.querySelector('.trow.is-muted')});
+  for(var k in counters){
+    var c=$(counters[k][0]),f=counters[k][1],n=0;
+    $$('#'+k+' .trow.is-muted').forEach(function(w){if(!f||f(w))n++});
+    c.textContent=isNaN(+c.dataset.base)?c.dataset.base:(+c.dataset.base-n);
+  }
+  $$('.app>.thread [data-mute]').forEach(function(b){setMute(b,!!muted[titleOf(b.closest('.thread'))],true)});
 }
 document.addEventListener('click',function(e){
   var b=e.target.closest('[data-mute]');
   if(b){
     var w=b.closest('.trow'),title=w?w.dataset.title:titleOf(b.closest('.thread'));
     if(muted[title])delete muted[title];else muted[title]=1;
-    applyMuted();
-    if(muted[title]&&w&&!w.closest('#list-all'))toast(w,title);
+    applyMuted();b.focus();
     return;
   }
   b=e.target.closest('[data-archive]');if(!b)return;
@@ -1152,7 +1170,7 @@ var S={
   }},
   'all':{list:'list-all',th:'th-retry',row:'row-retry'},
   'all-thread':{list:'list-all',th:'th-retry',row:'row-retry',open:1},
-  'muted':{list:'list-all',th:'th-socket',row:'row-socket',muted:'Socket test fails on the box only'},
+  'muted':{nav:'nav-cutover',list:'list-work',th:'th-cutover',row:'row-cutover',muted:'Moving the merge queue to the box'},
   'hover':{list:'list-needs',th:'th-touch',row:'row-touch',hover:1},
   'finished':{list:'list-all',th:'th-none',scroll:'finished'},
   'system':{view:'system',nav:'nav-sys'},
@@ -1181,16 +1199,18 @@ function show(){
   $$('.work button').forEach(function(b){b.removeAttribute('aria-current')});
   $('#'+(s.nav||'nav-needs')).setAttribute('aria-current','true');
   if(s.q)app.dataset.q=s.q;
+  muted={};applyMuted();
   var touch=$('#row-touch').parentNode,red=$('#row-red').parentNode,list=$('#list-needs');
-  if(s.q)list.insertBefore(touch,$('#yours').nextSibling);else list.insertBefore(touch,red.nextSibling);
-  var n=$('#needs-n');n.hidden=!!s.empty;n.textContent=s.trouble?'3':s.q?'1':'2';
+  var ref=s.q?$('#yours').nextSibling:red.nextSibling;
+  if(ref!==touch._home&&ref!==touch){list.insertBefore(touch._home,ref);list.insertBefore(touch,ref)}
+  var n=$('#needs-n');n.hidden=!!s.empty;n.dataset.base=s.trouble?'3':s.q?'1':'2';
   if(s.sys)app.dataset.sys=s.sys;
   $('#sys-dot').className='dot '+(s.sys?'paused':s.trouble?'trouble':'ok');
   $('#sys-n').textContent=s.sys?'paused':s.trouble?'main is red':'all running';
   $('#nav-release').hidden=!s.newwork;
   $('#ev-moved').hidden=true;
   $$('.added').forEach(function(a){a.remove()});
-  muted={};$$('.trow').forEach(function(w){w.hidden=false;delete w.dataset.archived;w.classList.remove('hover')});
+  $$('.trow').forEach(function(w){delete w.dataset.archived;w.classList.remove('hover')});
   if(s.muted)muted[s.muted]=1;
   if(s.trouble)delete red.dataset.off;else red.dataset.off='1';
   applyMuted();
