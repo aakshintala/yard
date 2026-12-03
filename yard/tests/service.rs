@@ -925,10 +925,15 @@ fn a_peer_that_never_reads_its_answer_is_closed_after_the_timeout() {
     client
         .write_all(format!("{}\n", serde_json::to_string(&request).unwrap()).as_bytes())
         .unwrap();
+    // yardd's deadline starts when it begins to write, not when the request
+    // lands: on a loaded host building the answer can take seconds. Wait for
+    // its first byte, then outlast the deadline from there.
+    let mut first = [0_u8; 1];
+    client.read_exact(&mut first).unwrap();
     std::thread::sleep(RESPONSE_TIMEOUT + Duration::from_secs(2));
 
     // yardd gave up on the answer: what it had written ends early.
-    let mut answer = Vec::new();
+    let mut answer = first.to_vec();
     client.read_to_end(&mut answer).unwrap();
     assert!(answer.len() < body.len(), "{} bytes", answer.len());
 }
