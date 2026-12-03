@@ -64,8 +64,8 @@ Two sources:
 
 | Source | How |
 |---|---|
-| A feed | `[quota] feed = "<url>"`: a local HTTP endpoint that returns, per provider, a status and its limits with percent left and reset time. `yardd` reads it at most once a minute, and only while a job is about to start. A worker may relay one instead (`worker.toml` `quota_feed`), in its heartbeat, for a host where `yardd` cannot reach the feed. The status is the feed's own: it knows the pace, so 40 percent left on the last day of a week is healthy and 40 percent left on the first is not |
-| A job | A job that fails with a provider's limit message (the patterns that already decide a job "never reached a model", contracts.md) sets that provider to `depleted` until the reset time the message gives, or for `[quota] backoff_minutes` (default 30) when it gives none |
+| A feed | `[quota] feed = "<url>"`: a local HTTP endpoint that returns, per provider, a status and its limits with percent left and reset time. The feed may take many seconds to answer, since it refreshes first, so `yardd` reads it in the background every `[quota] refresh_secs` (default 60, timeout 30) while any ticket is open, and a pick uses the last reading; no job waits on the feed. Hosts that log in to the same subscriptions show the same numbers, so `yardd` reads the one feed on its own host and does not add readings up. The status is the feed's own: it knows the pace, so 40 percent left on the last day of a week is healthy and 40 percent left on the first is not |
+| A job | A job that fails with a provider's limit message sets that provider to `depleted` until, in order: the reset time the message gives; else the feed's reset time for that provider's tightest limit; else `[quota] backoff_minutes` (default 30) from now. The messages are config, `[quota.providers.<name>] limit_patterns`, regular expressions matched against the failed job's output, with an optional capture group named `reset` holding an epoch time. They are config and not code because harnesses change their wording and most of these messages have never been seen in a real run |
 
 Rules for a reading:
 - A feed reading older than `[quota] max_age_minutes` (default 30) is `unknown`. So is a provider the feed does not list, or lists as unavailable.
@@ -124,15 +124,16 @@ Yard spends only what the configured subscriptions hold. It never turns on a pro
 `limit_failures` near zero with a feed, and `waited_minutes` near zero, mean the lists are long enough. Fallback picks that fail review more often than first picks mean a list's second entry is too weak for its step; the rounds report (review-rounds.md) gains the picked model per round so that can be read.
 
 UNVERIFIED:
-- That each harness's limit message can be told from its other failures, and gives a reset time. The existing "never reached a model" patterns cover some.
-- That a quota feed is reachable from the host `yardd` runs on, or from a worker that is always up.
-- That one provider reading fits every login: lanes on two hosts may draw on one subscription or two.
+- The limit patterns. One harness reports a rejected rate limit with a reset time in its event stream; two report a plain error string with none; for the rest no limit message is known. None has been seen in about 12,000 recorded jobs, so every pattern starts as a guess from tests and stream formats. `limit_failures` (above) beside `job_failed` parks whose output names a limit is how a wrong pattern shows.
+- That the job's output as yard stores it still holds the harness's limit event; the layer that runs the harness may drop it.
+
+Checked: the lane hosts each serve a quota feed locally and log in to the same subscriptions, so one reading per provider fits both.
 
 ## Contract changes
 
 | Where | Change |
 |---|---|
-| contracts.md Config | `[models]` entries are lists; `provider`, `quota_key`; `[quota]` `feed`, `max_age_minutes`, `backoff_minutes`; `[quota.providers.<name>] min_left`; `worker.toml` `quota_feed` |
+| contracts.md Config | `[models]` entries are lists; `provider`, `quota_key`; `[quota]` `feed`, `refresh_secs`, `max_age_minutes`, `backoff_minutes`; `[quota.providers.<name>] min_left`, `limit_patterns` |
 | contracts.md Events | New `job.model_picked` (`job`, `model`, `provider`, `skipped[]` of `model` and `why`); `job.retried` `rule` gains `quota` |
 | contracts.md Conductor | A job failed on a limit is started on the next entry; no entry is a wait, not a park |
 | parks.md section 1 | Wait condition `quota:<step>`, alert to flywheel |
@@ -155,7 +156,7 @@ Done when:
 Depends on: M1; parks.md P2.
 
 Done when:
-- [ ] A job that fails with a limit message sets its provider `depleted` until the stated reset or `backoff_minutes`; readings are stored and survive a restart.
+- [ ] A job whose output matches one of its provider's `limit_patterns` sets the provider `depleted` until the captured reset or `backoff_minutes`; a pattern that does not compile fails config load; readings are stored and survive a restart.
 - [ ] That job is started on the next passing entry as `job.retried` with `rule` `quota`, outside the one-retry count.
 - [ ] With no passing entry the pass waits on `quota:<step>`, an unlaunched ticket is not launched, and the alert and clearing note follow section 4.
 - [ ] Tests on the fake runner and clock: a limit failure moves the next job to the second entry; with one entry, twenty tickets give one alert and no park, and run again after the backoff.
@@ -165,9 +166,9 @@ Done when:
 Depends on: M2.
 
 Done when:
-- [ ] `[quota] feed` is read at most once a minute before a job starts; a worker with `quota_feed` relays readings in its heartbeat; stale or missing readings are `unknown`.
+- [ ] `[quota] feed` is read in the background every `refresh_secs` while a ticket is open, and no job start waits on it; stale or missing readings are `unknown`; a `depleted` reading from a job with no reset in its message takes the feed's reset time.
 - [ ] Picking follows section 3's quota and floor rows; a `job` reading of `depleted` outlasts a newer feed reading until its time.
-- [ ] Tests on a fake feed: `depleted` skips an entry; `critical` is used by a ticket in flight and not to launch one; `unknown` is tried after a known entry; an entry under `min_left` is skipped.
+- [ ] Tests on a fake feed: `depleted` skips an entry; `critical` is used by a ticket in flight and not to launch one; `unknown` is tried after a known entry; an entry under `min_left` is skipped; a feed that takes 20 seconds to answer delays no job.
 
 ### M4. Quota on the System tab
 
