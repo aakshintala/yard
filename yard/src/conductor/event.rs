@@ -65,6 +65,18 @@ pub enum Event {
     WorktreeMoved { commit: CommitSha },
     #[serde(rename = "push.done")]
     Pushed { commit: CommitSha },
+    /// `by` adopted `commit`, a head pushed by hand after a `head_moved`
+    /// park, with `note` saying why. `commit` descends from `from`, the last
+    /// commit the record pushed, and is the PR's head on GitHub. It is the
+    /// pushed head from here on, made by no job: the local check, the CI
+    /// wait and the first review run on it again.
+    #[serde(rename = "head.adopted")]
+    HeadAdopted {
+        from: CommitSha,
+        commit: CommitSha,
+        by: String,
+        note: String,
+    },
     #[serde(rename = "open_pr.done")]
     PrOpened { pr: PrNumber },
     #[serde(rename = "wait_ci.done")]
@@ -215,6 +227,11 @@ pub enum Event {
         #[serde(default)]
         commit: Option<CommitSha>,
     },
+    /// `yard job stop` stopped the job `job`, which had not ended: when it
+    /// ends, failed or not, the conductor parks with `job_failed` and no retry or
+    /// check repair. Appended by `by`, not the conductor.
+    #[serde(rename = "job.stopped")]
+    JobStopped { job: JobId, by: String },
     /// The conductor stopped. This is a record, not a state: the next pass
     /// derives the same step and tries it again.
     #[serde(rename = "parked")]

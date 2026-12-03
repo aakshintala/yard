@@ -3,11 +3,16 @@
 //! host's token, and answers each call on its own thread. See
 //! `docs/design/worker.md`.
 //!
-//! Calls about one ticket (`launch`, `cancel`) take that ticket's lock, a
-//! file lock on `<state>/.locks/<ticket>`, so two of them never interleave
-//! whichever connection carried them. A `launch` belongs to the connection
-//! that carried it: once that connection is no longer the live one it starts
-//! nothing when its turn at the lock comes.
+//! Calls about one ticket (`launch`, `cancel`, `git`) take that ticket's
+//! lock, a file lock on `<state>/.locks/<ticket>`, so two of them never
+//! interleave whichever connection carried them. A `launch` or `git` call
+//! belongs to the connection that carried it: once that connection is no
+//! longer the live one it does nothing when its turn at the lock comes.
+//!
+//! `remove_worktree` writes the tombstone `<state>/closed/<ticket>` before it
+//! removes anything. After that every `git` call for the ticket but the two
+//! cleanup calls fails, as does a `launch`, so a late call from a dead pass
+//! cannot bring the worktree or branch back.
 
 pub mod protocol;
 
@@ -24,11 +29,14 @@ use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 
 use crate::ports::PortError;
+use crate::ports::git::Git;
+use crate::ports::git::live::LiveGit;
 use crate::ports::job_runner::live::{LiveConfig, LiveJobRunner, ORDER, Order, check_key};
 use crate::ports::job_runner::supervise::STOPPED;
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
+use crate::types::TicketId;
 use protocol::{
-    CallError, Ended, FILES, Fetched, JobDirState, JobEntry, JobFile, Message, VERSION,
+    CallError, Ended, FILES, Fetched, GitCall, JobDirState, JobEntry, JobFile, Message, VERSION,
 };
 
 /// The most a `fetch` reply carries, whatever `max` it was asked for.
@@ -53,8 +61,8 @@ pub struct WorkerConfig {
     pub state: PathBuf,
     /// The root of the per-lane temp dirs the check runs with.
     pub check_tmp: PathBuf,
-    /// The clones and worktrees roots. Until git runs in the worker they must
-    /// be `yard.toml`'s: `yardd` refuses a worker whose roots differ.
+    /// The roots of this host's clones (`<clones>/owner/name`) and lane
+    /// worktrees, where its `git` calls run.
     pub clones: PathBuf,
     pub worktrees: PathBuf,
 }
@@ -128,6 +136,7 @@ impl WorkerConfig {
             check_tmp: self.check_tmp.clone(),
             check_env: Vec::new(),
             check_timeout: Duration::ZERO,
+            job_timeout: None,
         }
     }
 }
@@ -286,7 +295,7 @@ impl Worker {
             .flatten()
             .filter_map(|entry| {
                 let key = entry.file_name().to_str()?.to_string();
-                if key.starts_with('.') || !entry.path().is_dir() {
+                if key_ticket(&key).is_none() || !entry.path().is_dir() {
                     return None;
                 }
                 let dir = entry.path();
@@ -339,6 +348,12 @@ impl Worker {
                 max,
             } => (id, self.fetch(&key, &file, offset, max)),
             Message::Cancel { id, key, kind } => (id, self.cancel(&key, kind)),
+            Message::Git {
+                id,
+                ticket,
+                base_branch,
+                call,
+            } => (id, self.git(number, ticket, &base_branch, call)),
             Message::HeartbeatAck { .. } => return,
             other => {
                 eprintln!("yard worker: unexpected message: {other:?}");
@@ -384,6 +399,9 @@ impl Worker {
             let lock = fs::read_to_string(self.config.state.join(key).join("lock"));
             if lock.is_ok_and(|lock| lock.trim() == STOPPED) {
                 return Err(failed(format!("launch {key}: the key was cancelled")));
+            }
+            if self.closed(&ticket).exists() {
+                return Err(failed(format!("launch {key}: {ticket} is closed")));
             }
             let config = self.config.live();
             let config = match &order.check {
@@ -499,6 +517,134 @@ impl Worker {
         self.locked(ticket, || self.runner(key).tombstone(key, kind))??;
         Ok(Answer::Value(serde_json::Value::Null))
     }
+}
+
+impl Worker {
+    /// The tombstone `remove_worktree` leaves for `ticket`.
+    fn closed(&self, ticket: &str) -> PathBuf {
+        self.config.state.join("closed").join(ticket)
+    }
+
+    /// Run one `Git` port call under the ticket's lock, unless connection
+    /// `number` has dropped by then, or the ticket is closed and the call is
+    /// not one of the two cleanup calls.
+    fn git(
+        &self,
+        number: u64,
+        ticket: TicketId,
+        base_branch: &str,
+        call: GitCall,
+    ) -> Result<Answer, PortError> {
+        let git_failed = |message: String| PortError::Failed {
+            port: "git",
+            message,
+        };
+        let name = ticket.to_string();
+        if let Some(worktree) = call.worktree()
+            && worktree.branch != format!("yard/{name}")
+        {
+            return Err(git_failed(format!(
+                "worktree {} is on {}, not {name}'s branch",
+                worktree.path.display(),
+                worktree.branch
+            )));
+        }
+        let mut git = LiveGit::new(&self.config.clones, &self.config.worktrees);
+        git.main = base_branch.to_string();
+        let value = self.locked(&name, || {
+            if self.live.load(Ordering::SeqCst) != number {
+                return Err(git_failed(format!(
+                    "git for {name}: the connection that sent it has dropped"
+                )));
+            }
+            let closed = self.closed(&name);
+            if !call.cleanup() && closed.exists() {
+                return Err(git_failed(format!("git for {name}: {name} is closed")));
+            }
+            if let GitCall::RemoveWorktree { .. } = call {
+                write_tombstone(&closed).map_err(|e| git_failed(e.to_string()))?;
+            }
+            let json = |value: Result<serde_json::Value, serde_json::Error>| {
+                value.map_err(|e| git_failed(e.to_string()))
+            };
+            match call {
+                GitCall::Worktree { repo } => {
+                    json(serde_json::to_value(git.worktree(&repo, ticket)?))
+                }
+                GitCall::Changed { worktree } => {
+                    json(serde_json::to_value(git.changed(&worktree)?))
+                }
+                GitCall::Commit { worktree, message } => {
+                    json(serde_json::to_value(git.commit(&worktree, &message)?))
+                }
+                GitCall::CurrentHead { worktree } => {
+                    json(serde_json::to_value(git.current_head(&worktree)?))
+                }
+                GitCall::Push { worktree } => json(serde_json::to_value(git.push(&worktree)?)),
+                GitCall::MergeMain { worktree } => {
+                    json(serde_json::to_value(git.merge_main(&worktree)?))
+                }
+                GitCall::AbortMerge { worktree } => {
+                    json(serde_json::to_value(git.abort_merge(&worktree)?))
+                }
+                GitCall::Reset { worktree, to } => {
+                    json(serde_json::to_value(git.reset(&worktree, &to)?))
+                }
+                GitCall::Parents { worktree, commit } => {
+                    json(serde_json::to_value(git.parents(&worktree, &commit)?))
+                }
+                GitCall::ConflictMarkers { worktree, paths } => json(serde_json::to_value(
+                    git.conflict_markers(&worktree, &paths)?,
+                )),
+                GitCall::IsMainMerge {
+                    worktree,
+                    commit,
+                    onto,
+                } => json(serde_json::to_value(
+                    git.is_main_merge(&worktree, &commit, &onto)?,
+                )),
+                GitCall::ChangedPaths { worktree } => {
+                    json(serde_json::to_value(git.changed_paths(&worktree)?))
+                }
+                GitCall::IsAncestor {
+                    worktree,
+                    ancestor,
+                    descendant,
+                } => json(serde_json::to_value(git.is_ancestor(
+                    &worktree,
+                    &ancestor,
+                    &descendant,
+                )?)),
+                GitCall::RemoveWorktree { repo } => {
+                    json(serde_json::to_value(git.remove_worktree(&repo, ticket)?))
+                }
+                GitCall::DeleteBranch { repo } => {
+                    json(serde_json::to_value(git.delete_branch(&repo, ticket)?))
+                }
+            }
+        })??;
+        Ok(Answer::Value(value))
+    }
+}
+
+/// Create the empty file `path` and its missing directories, then sync the
+/// file and every directory above it, so the file survives a crash whichever
+/// of those directories were just made, here or by an earlier call such as
+/// [`ticket_lock`]. Returns the directories synced, innermost first.
+fn write_tombstone(path: &Path) -> std::io::Result<Vec<PathBuf>> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::File::create(path)?.sync_all()?;
+    let mut synced = Vec::new();
+    for dir in path.ancestors().skip(1) {
+        if dir.as_os_str().is_empty() {
+            break;
+        }
+        fs::File::open(dir)?.sync_all()?;
+        synced.push(dir.to_path_buf());
+    }
+    Ok(synced)
 }
 
 enum Answer {
