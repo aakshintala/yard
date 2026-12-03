@@ -5275,3 +5275,186 @@ fn a_commit_made_just_after_an_adoption_is_moved_checked_and_reviewed_before_the
     let merged = after.iter().position(|e| e.name == "merge.done").unwrap();
     assert!(checked < merged);
 }
+
+/// A ticket whose CI failed on `c1` after its rerun, parked `ci_failed`.
+fn parked_ci_failed(world: &World) -> TicketId {
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    rerun_then(world, ticket, 1, "c1", CheckState::Pending);
+    let failed = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    world.github.set_pr(PrNumber(1), failed).unwrap();
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::CiFailed);
+    ticket
+}
+
+#[test]
+fn an_unpark_after_a_commit_in_the_worktree_checks_and_pushes_the_new_head() {
+    let world = World::new();
+    let ticket = parked_ci_failed(&world);
+    // A role commits the repair in the lane's worktree and unparks.
+    let worktree = world.worktree(ticket);
+    let repair = world.git.commit(&worktree, "repair").unwrap();
+    world.git.leave_unchanged();
+    unpark(&world, ticket);
+    let before = world.record(ticket).len();
+
+    let report = world.run(ticket);
+
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                step: Step::WaitCi,
+                on: Wait::Pr(PrWait::StaleHead { .. })
+            }
+        ),
+        "{report:?}"
+    );
+    assert_eq!(
+        world.record(ticket)[before..],
+        ["worktree.moved", "check.done", "push.done"]
+    );
+    assert_eq!(world.git.pushed(), [sha("c1"), repair]);
+}
+
+#[test]
+fn a_tier_set_after_the_unpark_does_not_park_ci_failed_on_the_old_head() {
+    let world = World::new();
+    let ticket = parked_ci_failed(&world);
+    let worktree = world.worktree(ticket);
+    let repair = world.git.commit(&worktree, "repair").unwrap();
+    world.git.leave_unchanged();
+    unpark(&world, ticket);
+    world
+        .store
+        .set_tier(ticket, Tier::Deep, "surveyor")
+        .unwrap();
+    let before = world.record(ticket).len();
+
+    let report = world.run(ticket);
+
+    assert!(matches!(report.outcome, Outcome::Wait { .. }), "{report:?}");
+    assert_eq!(
+        world.record(ticket)[before..],
+        ["worktree.moved", "check.done", "push.done"]
+    );
+    assert_eq!(world.git.pushed(), [sha("c1"), repair]);
+}
+
+#[test]
+fn a_rate_limited_pr_read_after_the_unpark_does_not_block_recording_the_new_head() {
+    let world = World::new();
+    let ticket = parked_ci_failed(&world);
+    let worktree = world.worktree(ticket);
+    world.git.commit(&worktree, "repair").unwrap();
+    world.git.leave_unchanged();
+    unpark(&world, ticket);
+    let before = world.record(ticket).len();
+    let github = Limited {
+        inner: &world.github,
+        on_open: Cell::new(false),
+        on_read: Cell::new(true),
+        refusals: Cell::new(0),
+        after_read: &|| {},
+    };
+    let conductor = Conductor {
+        github: &github,
+        ..world.conductor("lane-a")
+    };
+
+    let report = conductor.run(ticket).unwrap();
+
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                on: Wait::RateLimited(_),
+                ..
+            }
+        ),
+        "{report:?}"
+    );
+    assert_eq!(world.record(ticket)[before..], ["worktree.moved"]);
+}
+
+#[test]
+fn an_unpark_with_no_new_commit_parks_ci_failed_again() {
+    let world = World::new();
+    let ticket = parked_ci_failed(&world);
+    world.git.leave_unchanged();
+    unpark(&world, ticket);
+    let before = world.record(ticket).len();
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+
+    assert_eq!(report.reason, ParkReason::CiFailed);
+    assert_eq!(world.record(ticket)[before..], ["parked"]);
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+}
+
+/// A ticket parked `merge_conflict` at the merge step, its reviews done,
+/// then a merge of main in its worktree by hand as `r1`, clean, and
+/// unparked: `resolve` makes the merge. Returns the review jobs started
+/// after the unpark, and the event recorded first.
+fn unparked_after_a_merge_by_hand(
+    resolve: fn(&FakeGit, CommitSha),
+    set_tier: bool,
+) -> (usize, String) {
+    let world = World::new();
+    let conflict = MergeMain::Conflict {
+        main: sha("main1"),
+        paths: vec!["src/widget.rs".to_string()],
+    };
+    world.git.set_repair(FakeRepair::Markers);
+    let (ticket, report) = conflicting_at_merge(&world, conflict);
+    assert!(matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    let reviews = |world: &World| {
+        let kinds = world.job_kinds();
+        let reviews = [JobKind::Review, JobKind::Behaviour];
+        kinds.iter().filter(|kind| reviews.contains(kind)).count()
+    };
+    let reviewed = reviews(&world);
+    world.git.set_merge_main(MergeMain::UpToDate);
+    resolve(&world.git, sha("r1"));
+    world.git.leave_unchanged();
+    unpark(&world, ticket);
+    if set_tier {
+        // Metadata recorded between the unpark and the next pass.
+        world
+            .store
+            .set_tier(ticket, Tier::Deep, "surveyor")
+            .unwrap();
+    }
+    let before = world.record(ticket).len();
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    assert!(world.git.pushed().contains(&sha("r1")));
+    let first = world.record(ticket)[before].clone();
+    (reviews(&world) - reviewed, first)
+}
+
+#[test]
+fn an_unpark_after_a_merge_conflict_resolved_by_hand_reruns_both_reviews() {
+    let (reviews, first) = unparked_after_a_merge_by_hand(FakeGit::resolve_merge_by_hand, false);
+    assert_eq!(first, "worktree.moved");
+    assert_eq!(reviews, 2);
+}
+
+#[test]
+fn a_tier_set_after_the_unpark_does_not_skip_the_look_at_a_hand_resolved_merge() {
+    let (reviews, first) = unparked_after_a_merge_by_hand(FakeGit::resolve_merge_by_hand, true);
+    assert_eq!(first, "worktree.moved");
+    assert_eq!(reviews, 2);
+}
+
+#[test]
+fn an_unpark_after_a_merge_git_reproduces_keeps_the_reviews() {
+    let (reviews, first) = unparked_after_a_merge_by_hand(FakeGit::merge_main_by_hand, false);
+    assert_eq!(first, "wait_ci.merged_main");
+    assert_eq!(reviews, 0);
+}
