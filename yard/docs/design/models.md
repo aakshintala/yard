@@ -45,6 +45,8 @@ normal = [
 | `provider` | The subscription the model draws on: the name the quota reading uses. Optional in every config. Two entries that draw on one subscription should name it, or each learns the limit separately. An entry with none gets the provider `model:<model>`, so a limit it hits is still marked, against that model alone, and later jobs on it wait rather than fail in turn |
 | `quota_key` | Optional. A limit inside the provider that applies to this model alone, when the provider has one |
 
+An entry is a model at an effort, so one model at two efforts is two entries, written `<model>:<effort>` wherever an entry is named. Two entries on one provider run out together, so quota never moves a job from one to the other; the second is there for a role to choose (section 3).
+
 The order is the preference: the first entry is the model wanted when quota is no object. A role's `model` (roles.md section 1) takes the same list form.
 
 Config load fails when a review, behaviour or verify list has no entry of a family other than every family on the build and fix lists: such a config could reach a review nobody may run.
@@ -98,9 +100,9 @@ A job that fails for any other reason parks `job_failed`, as today. Quota moves 
 
 | Item | Rule |
 |---|---|
-| The command | `yard unpark <ticket> --model <model>`, on a `job_failed`, `finding_stuck`, `round_limit` or `no_progress` park |
+| The command | `yard unpark <ticket> --model <model>[:<effort>]`, on a `job_failed`, `finding_stuck`, `round_limit` or `no_progress` park |
 | Who | A role that holds the `models` grant (identities.md, `may`). The default config gives it to flywheel alone |
-| What it may name | An entry on the list of the step the ticket parked at. A model not on that list is refused, naming the list, so what can run is still what config says |
+| What it may name | An entry on the list of the step the ticket parked at, by model and, when the list holds the model at more than one effort, by effort too. Raising the effort on the same model is the common move. A model or effort not on that list is refused, naming the list, so what can run is still what config says |
 | What still applies | The family rules and the quota rules of this section. A named entry that fails them is refused, saying which rule |
 | How long it lasts | For that step on that ticket until it merges or closes: later fix jobs do not drift back. A later `--model` replaces it |
 | The record | `unparked` gains `model`; the job's `job.model_picked` carries `chosen_by` with the role |
@@ -202,4 +204,4 @@ Done when:
 - [ ] `yard unpark <ticket> --model <model>` follows section 3's table: the `models` grant, an entry on the parked step's list, the family and quota rules, each refusal naming its rule and writing nothing.
 - [ ] The choice holds for that step on that ticket until merge or close, and `job.model_picked` carries `chosen_by`.
 - [ ] `GET /api/system` returns `model_moves`.
-- [ ] Tests: a role without the grant is refused; a model off the list is refused; after `--model`, the next two fix jobs both run on it; a review is refused an entry of the build's family.
+- [ ] Tests: a role without the grant is refused; a model off the list is refused; with one model listed at two efforts, `--model <model>:<effort>` picks the second and the bare model name is refused as ambiguous; after `--model`, the next two fix jobs both run on it; a review is refused an entry of the build's family.
