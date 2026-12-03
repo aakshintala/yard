@@ -114,6 +114,14 @@ impl Default for Role {
 /// ask), section 6.
 pub const PREAMBLE_MAX_BYTES: usize = 6000;
 pub const ASK_MAX_BYTES: usize = 1000;
+/// The heading and the blank lines a fixed text part wraps its text in
+/// (`## Charter`, a blank line, the text, a blank line). A charter's budget
+/// holds them, so config load counts them against `charter_max_bytes`.
+pub const CHARTER_WRAP_BYTES: usize = "## Charter\n\n".len() + "\n\n".len();
+/// The least budget a variable part may have: its heading, its empty text
+/// and its "left out" lines fit in it, so rendering can hold any budget
+/// config load accepts.
+pub const MIN_PART_BYTES: usize = 512;
 
 impl Role {
     /// Each part budget of a brief, by name, in brief order.
@@ -133,6 +141,20 @@ impl Role {
 
     /// Why the role's budgets or charter do not hold, if they do not.
     fn check(&self, name: &str) -> Result<(), String> {
+        let variable = [
+            ("lessons_always_max_bytes", self.lessons_always_max_bytes),
+            ("commitments_max_bytes", self.commitments_max_bytes),
+            ("lessons_matched_max_bytes", self.lessons_matched_max_bytes),
+            ("subject_max_bytes", self.subject_max_bytes),
+            ("decisions_max_bytes", self.decisions_max_bytes),
+            ("factory_max_bytes", self.factory_max_bytes),
+        ];
+        if let Some((key, bytes)) = variable.iter().find(|(_, bytes)| *bytes < MIN_PART_BYTES) {
+            return Err(format!(
+                "[roles.{name}] {key} is {bytes}, less than the {MIN_PART_BYTES} bytes \
+                 a part needs for its heading and its left-out lines"
+            ));
+        }
         let budgets = self.part_budgets();
         let sum: usize = budgets.iter().map(|(_, bytes)| bytes).sum();
         if sum > self.brief_max_bytes {
@@ -151,9 +173,10 @@ impl Role {
             let size = std::fs::metadata(path)
                 .map_err(|error| format!("[roles.{name}] charter {}: {error}", path.display()))?
                 .len();
-            if size > self.charter_max_bytes as u64 {
+            if size + CHARTER_WRAP_BYTES as u64 > self.charter_max_bytes as u64 {
                 return Err(format!(
-                    "[roles.{name}] charter {} is {size} bytes, more than \
+                    "[roles.{name}] charter {} is {size} bytes, and with the \
+                     {CHARTER_WRAP_BYTES} bytes of its heading more than \
                      charter_max_bytes {}",
                     path.display(),
                     self.charter_max_bytes
@@ -945,7 +968,7 @@ mod tests {
         assert_eq!(Role::default().lessons_always_max_bytes, 8000);
         assert_eq!(Role::default().lessons_matched_max_bytes, 8000);
         let table = "\n[roles.flywheel]\ncommitments_cap = 5\n\
-                     lessons_always_max_bytes = 100\nlessons_matched_max_bytes = 200\n";
+                     lessons_always_max_bytes = 600\nlessons_matched_max_bytes = 700\n";
         let config = Config::parse(&(full.clone() + table), Path::new("")).unwrap();
         let role = config.role("flywheel");
         assert_eq!(
@@ -954,7 +977,7 @@ mod tests {
                 role.lessons_always_max_bytes,
                 role.lessons_matched_max_bytes
             ),
-            (5, 100, 200)
+            (5, 600, 700)
         );
         assert_eq!(config.role("surveyor"), Role::default());
         let unknown = full + "\n[roles.flywheel]\nlessons_max_bytes = 1\n";
@@ -979,20 +1002,36 @@ mod tests {
         std::fs::write(dir.path().join("charter.md"), "x".repeat(101)).unwrap();
         let table =
             |more: &str| format!("{full}\n[roles.coordinator]\ncharter = \"charter.md\"\n{more}");
-        let config = Config::parse(&table("charter_max_bytes = 101\n"), dir.path()).unwrap();
+        let config = Config::parse(&table("charter_max_bytes = 115\n"), dir.path()).unwrap();
         let role = config.role("coordinator");
         assert_eq!(role.charter, Some(dir.path().join("charter.md")));
         assert_eq!(
             (role.decisions_max_bytes, role.brief_max_bytes),
             (6000, 81920)
         );
-        let error = Config::parse(&table("charter_max_bytes = 100\n"), dir.path()).unwrap_err();
+        // The cap holds the rendered part: the file and its 14-byte heading.
+        let error = Config::parse(&table("charter_max_bytes = 114\n"), dir.path()).unwrap_err();
         assert!(
-            error
-                .to_string()
-                .contains("101 bytes, more than charter_max_bytes 100"),
+            error.to_string().contains("101 bytes")
+                && error
+                    .to_string()
+                    .contains("more than charter_max_bytes 114"),
             "{error}"
         );
+        for key in [
+            "subject_max_bytes",
+            "commitments_max_bytes",
+            "decisions_max_bytes",
+            "factory_max_bytes",
+            "lessons_matched_max_bytes",
+            "lessons_always_max_bytes",
+        ] {
+            for small in [0, 1, 511] {
+                let error = Config::parse(&table(&format!("{key} = {small}\n")), dir.path());
+                let error = error.unwrap_err().to_string();
+                assert!(error.contains(&format!("{key} is {small}")), "{error}");
+            }
+        }
         let error = Config::parse(&table("subject_max_bytes = 29000\n"), dir.path()).unwrap_err();
         let error = error.to_string();
         assert!(error.contains("subject_max_bytes 29000"), "{error}");

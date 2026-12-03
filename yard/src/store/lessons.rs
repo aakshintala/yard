@@ -578,6 +578,29 @@ impl Store {
         budget: usize,
     ) -> Result<Matched, StoreError> {
         let facts = self.subject_facts(subject)?;
+        self.matched_in(role, &facts, budget)
+    }
+
+    /// [`Store::matched_lessons`] with a `tool:` scope matched against
+    /// `rendered`, the subject as the brief shows it (section 2c), and every
+    /// matched lesson kept.
+    pub fn matched_lessons_in(
+        &self,
+        role: &str,
+        subject: Subject,
+        rendered: &str,
+    ) -> Result<Matched, StoreError> {
+        let mut facts = self.subject_facts(subject)?;
+        facts.text = rendered.to_string();
+        self.matched_in(role, &facts, usize::MAX)
+    }
+
+    fn matched_in(
+        &self,
+        role: &str,
+        facts: &SubjectFacts,
+        budget: usize,
+    ) -> Result<Matched, StoreError> {
         let mut matched: Vec<Lesson> = Vec::new();
         for lesson in self.live_lessons(role)? {
             if lesson.always() {
@@ -588,7 +611,7 @@ impl Store {
                 .iter()
                 .map(|scope| Scope::parse(scope))
                 .collect::<Result<Vec<_>, _>>()?;
-            if scopes.iter().any(|scope| scope.matches(&facts)) {
+            if scopes.iter().any(|scope| scope.matches(facts)) {
                 matched.push(lesson);
             }
         }

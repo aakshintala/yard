@@ -90,7 +90,7 @@ One table per moved role. A role with no `[roles.<name>]` table, or with `activa
 |---|---|---|
 | `activations` | `true` | `yardd` starts activations for this role |
 | `charter` | required | Path of the charter file, relative to `yard.toml` |
-| `charter_max_bytes` | `12000` | Config load fails when the charter is larger |
+| `charter_max_bytes` | `12000` | Config load fails when the charter, with the 14 bytes of its heading and blank lines, is larger |
 | `model`, `effort` | required | Passed to `delegate`; the model picks the harness |
 | `lessons_always_max_bytes` | `8000` | Budget for the rendered `always` lessons, the brief's part 3. Adding an `always` lesson past it is refused |
 | `lessons_matched_max_bytes` | `8000` | Budget for the rendered matched lessons, part 5 |
@@ -109,7 +109,7 @@ One table per moved role. A role with no `[roles.<name>]` table, or with `activa
 | `brief_max_bytes` | `81920` | Hard cap on a brief (section 6) |
 | `improve_brief_max_bytes` | `131072` | Hard cap on a self-improvement run's brief (section 4) |
 
-Config load fails when the part budgets of section 6 sum to more than `brief_max_bytes`, or the input budgets of section 4 sum to more than `improve_brief_max_bytes`. Each error names the budgets and their sum. Rendering also cuts each part to its budget (section 6), so no stored content can push a brief past its cap.
+Config load fails when a variable part's budget (parts 3 to 8, except the fixed ones) is under 512 bytes, which a heading and its left-out lines need, or when the part budgets of section 6 sum to more than `brief_max_bytes`, or the input budgets of section 4 sum to more than `improve_brief_max_bytes`. Each error names the budgets and their sum. Rendering also cuts each part to its budget (section 6), so no stored content can push a brief past its cap.
 
 The charter file sits with `yard.toml`, owned by `yard`, mode 0644. The role user can read it and cannot write it.
 
@@ -532,11 +532,11 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 | Order | Part | Budget (bytes) | About (tokens) | Stable | Order within the part, and the cut |
 |---|---|---|---|---|---|
 | 1 | `briefs/activation.md` | 6,000, fixed | 1,500 | Yes | Fixed text; a test fails when the file is larger |
-| 2 | Charter | 12,000 (`charter_max_bytes`) | 3,000 | Yes | Config load fails when larger |
+| 2 | Charter | 12,000 (`charter_max_bytes`) | 3,000 | Yes | Config load fails when the charter and its 14 bytes of heading are larger |
 | 3 | `always` lessons | 8,000 (`lessons_always_max_bytes`) | 2,000 | Yes | Section 2c |
 | 4 | Open and fired commitments | 8,000 (`commitments_max_bytes`) | 2,000 | No | Fired first, then those on the subject's ticket or topic, then by id. Whole commitments to the budget, then "<n> commitments left out; `yard commitment list --role <r>`" |
 | 5 | Matched lessons | 8,000 (`lessons_matched_max_bytes`) | 2,000 | No | Section 2c |
-| 6 | Subject, returning-subject block included | 28,000 (`subject_max_bytes`) | 7,000 | No | The returning-subject block first; then the first post or event and the newest ones, with the middle replaced by "<n> posts left out; `yard read --topic <id>`" |
+| 6 | Subject, returning-subject block included | 28,000 (`subject_max_bytes`) | 7,000 | No | The returning-subject block first; then, when the posts or events do not all fit, the first (at most half of what is left) and the newest ones, with the middle replaced by "<n> posts left out; `yard read --topic <id>`" |
 | 7 | Decisions | 6,000 (`decisions_max_bytes`) | 1,500 | No | The 10 newest same-ticket `ticket` decisions, then the 5 newest on tickets joined to it by a blocker edge, then live `repo` decisions of the subject's repo newest first (section 3, part 7), each `repo` entry with its document and document ticket. A replaced decision is left out. Each entry cut at 400 bytes. Whole entries to the budget, then "<n> decisions left out; `yard read --decisions --ticket <id>`" and "<n> repo decisions left out; `yard read --decisions --repo <r>`", each only when its count is not zero. Each count is every live decision that qualified for its groups and is not shown, whether a cap or the budget cut it |
 | 8 | The factory now | 4,000 (`factory_max_bytes`) | 1,000 | No | In the order of section 3, part 8. Whole lines to the budget, then "<n> lines left out; `yard status`" |
 | 9 | The ask | 1,000, fixed | 250 | No | Fixed template per subject kind |

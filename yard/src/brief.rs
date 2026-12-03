@@ -35,9 +35,9 @@ pub enum BriefError {
     Store(#[from] StoreError),
     #[error("an improve subject has its own brief (ticket R8)")]
     Improve,
-    #[error("briefs/activation.md is {0} bytes, more than {PREAMBLE_MAX_BYTES}")]
+    #[error("briefs/activation.md is {0} bytes with its heading, more than {PREAMBLE_MAX_BYTES}")]
     Preamble(usize),
-    #[error("the charter is {size} bytes, more than charter_max_bytes {max}")]
+    #[error("the charter is {size} bytes with its heading, more than charter_max_bytes {max}")]
     Charter { size: usize, max: usize },
 }
 
@@ -86,32 +86,32 @@ pub fn build(
     if subject.kind == SubjectKind::Improve {
         return Err(BriefError::Improve);
     }
-    if preamble.len() > PREAMBLE_MAX_BYTES {
-        return Err(BriefError::Preamble(preamble.len()));
-    }
     let about = about(store, subject)?;
-    let mut parts = Vec::new();
-    parts.push(whole(
-        "How an activation works",
-        preamble,
-        PREAMBLE_MAX_BYTES,
-    ));
+    let preamble_part = whole("How an activation works", preamble, PREAMBLE_MAX_BYTES);
+    if preamble_part.text.len() > PREAMBLE_MAX_BYTES {
+        return Err(BriefError::Preamble(preamble_part.text.len()));
+    }
     let charter_part = whole("Charter", charter, role.charter_max_bytes);
     if charter_part.text.len() > role.charter_max_bytes {
         return Err(BriefError::Charter {
-            size: charter.len(),
+            size: charter_part.text.len(),
             max: role.charter_max_bytes,
         });
     }
-    parts.push(charter_part);
-    parts.push(always(store, name, role)?);
+    let mut parts = vec![
+        preamble_part,
+        charter_part,
+        hold(always(store, name, role)?),
+    ];
     let stable_bytes = parts.iter().map(|part| part.text.len()).sum();
-    parts.push(commitments(store, name, role, &about)?);
-    let (lessons, applied, left_out) = matched(store, name, role, subject)?;
-    parts.push(lessons);
-    parts.push(subject_part(store, name, role, subject, &about)?);
-    parts.push(decisions(store, role, &about)?);
-    parts.push(factory(store, name, role, &about)?);
+    parts.push(hold(commitments(store, name, role, &about)?));
+    // The subject first: a `tool:` lesson matches the subject as rendered.
+    let subject_part = hold(subject_part(store, name, role, subject, &about)?);
+    let (lessons, applied, left_out) = matched(store, name, role, subject, &subject_part.text)?;
+    parts.push(hold(lessons));
+    parts.push(subject_part);
+    parts.push(hold(decisions(store, role, &about)?));
+    parts.push(hold(factory(store, name, role, &about)?));
     parts.push(ask(subject, &about));
     Ok(Brief {
         parts,
@@ -119,6 +119,21 @@ pub fn build(
         lessons_applied: applied,
         lessons_left_out: left_out,
     })
+}
+
+/// `part` cut to its budget at a character boundary, whatever its text
+/// holds: the brief's cap is hard. Config load keeps every budget above
+/// what a part's heading and left-out lines need, so this cuts nothing in
+/// practice.
+fn hold(mut part: Part) -> Part {
+    if part.text.len() > part.budget {
+        let mut end = part.budget;
+        while !part.text.is_char_boundary(end) {
+            end -= 1;
+        }
+        part.text.truncate(end);
+    }
+    part
 }
 
 fn about(store: &Store, subject: Subject) -> Result<About, BriefError> {
@@ -321,8 +336,9 @@ fn matched(
     name: &str,
     role: &Role,
     subject: Subject,
+    rendered: &str,
 ) -> Result<(Part, Vec<i64>, Vec<i64>), BriefError> {
-    let all = store.matched_lessons(name, subject, usize::MAX)?.kept;
+    let all = store.matched_lessons_in(name, subject, rendered)?.kept;
     let entries: Vec<String> = all.iter().map(Lesson::line).collect();
     let left_out = |n| {
         format!(
@@ -344,7 +360,7 @@ fn when(at: Timestamp) -> String {
     crate::store::format_at(at)
 }
 
-fn post_entry(post: &Post, max: usize, new_since: Option<Timestamp>) -> String {
+fn post_entry(post: &Post, new_since: Option<Timestamp>) -> String {
     let new = match new_since {
         Some(since) if post.at > since => " (new)",
         _ => "",
@@ -357,8 +373,15 @@ fn post_entry(post: &Post, max: usize, new_since: Option<Timestamp>) -> String {
         post.addressee,
         when(post.at)
     );
-    let body = cut(post.body.trim_end(), max.saturating_sub(head.len() + 2));
-    format!("{head}{body}\n\n")
+    format!("{head}{}\n\n", post.body.trim_end())
+}
+
+/// An entry ending in a blank line, cut to `max` bytes when it is longer.
+fn cut_entry(entry: &str, max: usize) -> String {
+    if entry.len() <= max {
+        return entry.to_string();
+    }
+    format!("{}\n\n", cut(entry.trim_end(), max.saturating_sub(2)))
 }
 
 /// The returning-subject block: earlier activations on the subject or its
@@ -410,7 +433,7 @@ fn subject_part(
             let topic = store.topic(id)?;
             let posts: Vec<String> = std::iter::once(&topic.root)
                 .chain(&topic.replies)
-                .map(|post| post_entry(post, entry_max, since))
+                .map(|post| post_entry(post, since))
                 .collect();
             let state = match &topic.owes {
                 Some(owes) => format!("open; {owes} owes the next post"),
@@ -425,11 +448,7 @@ fn subject_part(
         }
         SubjectKind::Post => {
             let post = store.post(id)?;
-            (
-                String::new(),
-                vec![post_entry(&post, budget / 2, since)],
-                String::new(),
-            )
+            (String::new(), vec![post_entry(&post, since)], String::new())
         }
         SubjectKind::Park => {
             let event = park_event(store, id)?;
@@ -495,32 +514,40 @@ fn subject_part(
     let head = heading(title);
     let fixed = format!("{head}{block}{lead}");
     let room = budget.saturating_sub(fixed.len() + 1);
-    let line = |n: usize| format!("{n} {left_out_of}\n\n");
+    let line = |n: usize| match n {
+        0 => String::new(),
+        n => format!("{n} {left_out_of}\n\n"),
+    };
     let total: usize = entries.iter().map(String::len).sum();
     let mut text = fixed;
     if total <= room {
         entries.iter().for_each(|entry| text.push_str(entry));
     } else {
-        let first = &entries[0];
+        // Entries are whole while they fit. Over the budget, the first entry
+        // keeps at most half of the room when others follow it, and the
+        // newest ones take what is left, the newest cut when it alone does
+        // not fit.
+        let first = cut_entry(&entries[0], if entries.len() > 1 { room / 2 } else { room });
         let mut used = first.len();
-        let mut newest = 0;
+        let mut newest: Vec<String> = Vec::new();
         for entry in entries[1..].iter().rev() {
-            let rest = entries.len() - 1 - newest - 1;
-            if used + entry.len() + line(rest).len() > room {
+            let rest = entries.len() - 2 - newest.len();
+            let remaining = room.saturating_sub(used + line(rest).len());
+            if entry.len() <= remaining {
+                used += entry.len();
+                newest.push(entry.clone());
+            } else {
+                if newest.is_empty() {
+                    newest.push(cut_entry(entry, remaining));
+                }
                 break;
             }
-            used += entry.len();
-            newest += 1;
         }
-        // Each entry is cut to a quarter of the budget, so the first one
-        // fits; the final cut below holds the budget whatever happens.
-        text.push_str(first);
-        text.push_str(&line(entries.len() - 1 - newest));
-        entries[entries.len() - newest..]
-            .iter()
-            .for_each(|entry| text.push_str(entry));
+        text.push_str(&first);
+        text.push_str(&line(entries.len() - 1 - newest.len()));
+        newest.iter().rev().for_each(|entry| text.push_str(entry));
     }
-    let mut text = cut(text.trim_end(), budget - 2);
+    let mut text = cut(text.trim_end(), budget.saturating_sub(2));
     text.push_str("\n\n");
     Ok(Part {
         name: title,
@@ -1159,5 +1186,201 @@ mod tests {
             commitment.id
         )));
         assert!(text.contains(&format!("`yard commitment done C-{}`", commitment.id)));
+    }
+
+    fn reply(store: &Store, root: &Post, body: &str) -> Post {
+        let new = NewPost {
+            sender: "surveyor".to_string(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: root.ticket,
+            reply_to: Some(root.id),
+            body: body.to_string(),
+        };
+        store.new_post(&new).unwrap()
+    }
+
+    fn fits(brief: &Brief) {
+        for part in &brief.parts {
+            assert!(
+                part.text.len() <= part.budget,
+                "{}: {}",
+                part.name,
+                part.text
+            );
+        }
+    }
+
+    #[test]
+    fn a_charter_that_config_accepts_builds_within_its_budget() {
+        let (store, _) = store();
+        let post = write(&store, PostKind::Alert, None, "subject");
+        let subject = Subject::parse(&format!("post:{}", post.id)).unwrap();
+        let role = Role::default();
+        let wrap = crate::config::CHARTER_WRAP_BYTES;
+        assert_eq!(wrap, heading("Charter").len() + 2);
+        let at_cap = "c".repeat(role.charter_max_bytes - wrap);
+        let built = build(&store, ROLE, &role, subject, PREAMBLE, &at_cap).unwrap();
+        assert_eq!(part(&built, "Charter").len(), role.charter_max_bytes);
+        fits(&built);
+        let over = "c".repeat(role.charter_max_bytes - wrap + 1);
+        let error = build(&store, ROLE, &role, subject, PREAMBLE, &over).unwrap_err();
+        assert!(matches!(error, BriefError::Charter { .. }), "{error}");
+    }
+
+    #[test]
+    fn the_smallest_budgets_config_accepts_still_hold_every_part() {
+        let (store, _) = store();
+        let t1 = ticket(&store, "subject", &[]).id;
+        let min = crate::config::MIN_PART_BYTES;
+        let role = Role {
+            lessons_always_max_bytes: min,
+            lessons_matched_max_bytes: min,
+            commitments_max_bytes: min,
+            subject_max_bytes: min,
+            decisions_max_bytes: min,
+            factory_max_bytes: min,
+            ..Role::default()
+        };
+        let root = write(&store, PostKind::Note, Some(t1), &"r".repeat(5000));
+        for n in 0..30 {
+            reply(&store, &root, &format!("reply {n} {}", "x".repeat(300)));
+        }
+        for n in 0..5 {
+            store
+                .add_commitment(
+                    ROLE,
+                    "ticket:t-1:merged",
+                    &format!("do {n} {}", "y".repeat(200)),
+                    30,
+                )
+                .unwrap();
+            decide(
+                &store,
+                Some(t1),
+                &format!("rule {n} {}", "z".repeat(300)),
+                repo_rule(REPO),
+            );
+            lesson(
+                &store,
+                &["kind:topic"],
+                &format!("lesson {n} {}", "l".repeat(300)),
+            );
+        }
+        for subject in [format!("topic:{}", root.id), format!("post:{}", root.id)] {
+            let built = brief_with(&store, &role, &subject);
+            fits(&built);
+            assert!(part(&built, "Subject").len() >= 2);
+        }
+        assert!(
+            part(
+                &brief_with(&store, &role, &format!("topic:{}", root.id)),
+                "Commitments"
+            )
+            .contains("commitments left out")
+        );
+    }
+
+    #[test]
+    fn a_post_that_fits_the_subject_budget_is_shown_whole() {
+        let (store, _) = store();
+        let big = "w".repeat(20_000);
+        let post = write(&store, PostKind::Alert, None, &big);
+        let built = brief(&store, &format!("post:{}", post.id));
+        assert!(part(&built, "Subject").contains(&big));
+        let t1 = ticket(&store, "subject", &[]).id;
+        let root = write(&store, PostKind::Note, Some(t1), &big);
+        reply(&store, &root, &"v".repeat(3000));
+        let built = brief(&store, &format!("topic:{}", root.id));
+        let subject = part(&built, "Subject");
+        assert!(
+            subject.contains(&big) && subject.contains(&"v".repeat(3000)),
+            "{}",
+            subject.len()
+        );
+        assert!(!subject.contains("left out"));
+        // Past the budget, the first post is cut and the newest kept.
+        for n in 0..10 {
+            reply(&store, &root, &format!("late {n} {}", "q".repeat(4000)));
+        }
+        let built = brief(&store, &format!("topic:{}", root.id));
+        let subject = part(&built, "Subject");
+        assert!(subject.len() <= 28_000 && subject.contains("posts left out"));
+        assert!(subject.contains("late 9 "));
+    }
+
+    #[test]
+    fn a_tool_lesson_matches_the_subject_as_rendered() {
+        let (store, _) = store();
+        let t1 = ticket(&store, "subject", &[]).id;
+        let gh = lesson(&store, &["tool:gh"], "gh needs --repo");
+        let root = write(&store, PostKind::Note, Some(t1), "start");
+        reply(
+            &store,
+            &root,
+            &format!("run gh pr view {}", "m".repeat(9000)),
+        );
+        reply(&store, &root, &format!("again {}", "n".repeat(9000)));
+        reply(&store, &root, &format!("more {}", "o".repeat(9000)));
+        reply(&store, &root, "last");
+        let role = Role {
+            subject_max_bytes: 12_000,
+            ..Role::default()
+        };
+        let built = brief_with(&store, &role, &format!("topic:{}", root.id));
+        assert!(!part(&built, "Subject").contains("gh pr view"));
+        assert!(!built.lessons_applied.contains(&gh));
+        // A park shows the ticket's event history, which names gh.
+        store
+            .append_event(t1, "wait_ci.done", &json!({"note": "ran gh pr checks"}))
+            .unwrap();
+        let park = store
+            .append_event(t1, "parked", &json!({"reason": "questions"}))
+            .unwrap();
+        let built = brief(&store, &format!("park:{}", park.seq));
+        assert!(part(&built, "Subject").contains("gh pr checks"));
+        assert!(built.lessons_applied.contains(&gh));
+    }
+
+    #[test]
+    fn a_parked_ticket_stays_listed_after_a_tier_change_and_takes_no_lane() {
+        let (store, _) = store();
+        let t1 = ticket(&store, "parked one", &[]).id;
+        let t2 = ticket(&store, "running one", &[]).id;
+        store
+            .set_caps(
+                "mac",
+                crate::store::Caps {
+                    lanes: 2,
+                    builds: 2,
+                },
+            )
+            .unwrap();
+        for id in [t1, t2] {
+            store
+                .claim(id, "run@mac", Duration::from_secs(3600))
+                .unwrap();
+        }
+        store.append_event(t2, "claim.done", &json!({})).unwrap();
+        store
+            .append_event(t1, "parked", &json!({"reason": "questions"}))
+            .unwrap();
+        store
+            .append_event(t1, "tier.set", &json!({"tier": "high"}))
+            .unwrap();
+        store
+            .append_event(t1, "rounds.acknowledged", &json!({}))
+            .unwrap();
+        let lines = store.factory_lines(None).unwrap();
+        let text = lines.join("\n");
+        assert!(text.contains("parked t-1: questions"), "{text}");
+        assert!(
+            text.contains("running t-2") && !text.contains("running t-1"),
+            "{text}"
+        );
+        assert!(text.contains("1 lanes in use"), "{text}");
+        store.append_event(t1, "unparked", &json!({})).unwrap();
+        let text = store.factory_lines(None).unwrap().join("\n");
+        assert!(!text.contains("parked t-1"), "{text}");
     }
 }
