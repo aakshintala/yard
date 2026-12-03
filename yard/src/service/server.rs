@@ -29,7 +29,7 @@ use crate::cli::{
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
-use crate::dispatcher::{admit, parked, pass};
+use crate::dispatcher::{admit, caps, held_and_running, lanes_in_use, parked, pass};
 use crate::ports::clock::Clock;
 use crate::ports::github::live::{GhToken, TokenCache};
 use crate::store::{Store, StoreError};
@@ -462,10 +462,12 @@ pub fn status(
     shared: &Shared,
 ) -> Result<(Value, String), StoreError> {
     let store = Store::open_configured(config, clock.clone())?;
-    let held = store.held_by(&holder(&config.service.host))?;
+    let (held, running) = held_and_running(&store, shared, &config.service.host)?;
     let parked = parked(&store, &held)?;
     let parks = store.parks()?;
     let state = shared.lock().clone();
+    let lanes = lanes_in_use(&store, &held, &running, None)?;
+    let lane_cap = caps(&store, config)?.lanes;
     let slots = &shared.slots;
     let tokenless = store.jobs_without_tokens()?;
     let value = json!({
@@ -480,6 +482,7 @@ pub fn status(
             "taker": park.taker,
             "since": park.since,
         })).collect::<Vec<_>>(),
+        "lanes": {"in_use": lanes.taking.len(), "cap": lane_cap},
         "builds": {"in_use": slots.in_use(), "cap": slots.cap()},
         "keys": state.keys,
         "jobs_without_tokens": tokenless,
@@ -497,6 +500,7 @@ pub fn status(
     text += &format!("\nrunning: {}", list(running));
     let parked = parked.iter().map(ToString::to_string).collect();
     text += &format!("\nparked: {}", list(parked));
+    text += &format!("\nlanes: {} of {lane_cap}", lanes.taking.len());
     text += &format!("\nbuilds: {} of {}", slots.in_use(), slots.cap());
     for (step, count) in &tokenless {
         text += &format!("\njobs_without_tokens: {step}\t{count}");
