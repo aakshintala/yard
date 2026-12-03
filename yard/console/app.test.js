@@ -10,6 +10,7 @@ const src = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
 /* A page whose elements are made on first use, one per selector. */
 function boot({ fixtures, fetch, hash = "", wide = false }) {
   const els = {}, listeners = {}, winListeners = {}, store = new Map();
+  let isWide = wide;
   const el = sel => els[sel] || (els[sel] = {
     sel, innerHTML: "", textContent: "", value: "", hidden: false, open: false, disabled: false, dataset: {}, style: {},
     classList: { toggle() {} }, setAttribute() {}, focus() {}, showModal() {}, close() {}, click() { this.clicked = (this.clicked || 0) + 1; }
@@ -22,7 +23,7 @@ function boot({ fixtures, fetch, hash = "", wide = false }) {
   const ctx = vm.createContext({
     document, URLSearchParams, JSON, Promise, Date, setTimeout, clearTimeout, console,
     location: { search: fixtures ? "?fixtures=1" : "", hash },
-    window: { addEventListener: (n, f) => { winListeners[n] = f; }, scrollTo() {}, matchMedia: () => ({ matches: wide }) },
+    window: { addEventListener: (n, f) => { winListeners[n] = f; }, scrollTo() {}, matchMedia: () => ({ matches: isWide }) },
     setInterval() {}, fetch,
     localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) }
   });
@@ -31,7 +32,8 @@ function boot({ fixtures, fetch, hash = "", wide = false }) {
   const click = async button => listeners.click({ target: { closest: () => button }, preventDefault() {} });
   const key = (k, mods = {}) => { const e = { key: k, prevented: false, preventDefault() { this.prevented = true; }, ...mods }; listeners.keydown(e); return e; };
   const go = h => { ctx.location.hash = h; winListeners.hashchange(); };
-  return { el, run, click, key, go, ctx, input: target => listeners.input({ target }), document, store };
+  const resize = w => { isWide = w; winListeners.resize(); };
+  return { el, run, click, key, go, ctx, resize, input: target => listeners.input({ target }), document, store };
 }
 const tick = () => new Promise(r => setTimeout(r, 0));
 const down = async () => ({ ok: false, status: 404, text: async () => "", json: async () => ({}) });
@@ -176,6 +178,56 @@ test("the open item's row is marked, and only that row", async () => {
   assert.deepEqual(rows.map(r => r.attrs["aria-current"]), ["false", "true", "false"]);
   page.go("needs");
   assert.deepEqual(rows.map(r => r.attrs["aria-current"]), ["false", "false", "false"]);
+});
+
+/* Serves the checked-in fixtures, so a screen has its real data. */
+const fromFixtures = async url => {
+  try {
+    const text = fs.readFileSync(path.join(__dirname, url), "utf8");
+    return { ok: true, status: 200, text: async () => text, json: async () => JSON.parse(text) };
+  } catch { return down(); }
+};
+
+test("a ticket opened by link shows the segment that holds its row", async () => {
+  const pasted = boot({ fixtures: true, fetch: fromFixtures, hash: "#tickets/t/t-49" });   // t-49 is parked
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(pasted.run("state.tseg"), "parked");
+  assert.match(pasted.el("#main").innerHTML, /data-id="t-49"/);
+  const page = boot({ fixtures: true, fetch: fromFixtures, hash: "#tickets" });
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(page.run("state.tseg"), "flight");
+  page.go("tickets/t/t-55");   // ready
+  assert.equal(page.run("state.tseg"), "ready");
+  assert.match(page.el("#main").innerHTML, /data-id="t-55"/);
+});
+
+test("a topic listed twice marks the row that was opened", async () => {
+  const page = boot({ fixtures: true, fetch: down, wide: true });
+  await tick();
+  const row = (id, src) => ({ dataset: { open: "topic", id, ...(src && { src }) }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, focus() {} });
+  const waiting = row("2"), alert = row("2", "alert");
+  page.document.querySelectorAll = sel => sel === "#main .row[data-open]" ? [waiting, alert] : [];
+  const marks = () => [waiting, alert].map(r => r.attrs["aria-current"]);
+  await page.click(alert); page.go("needs/topic/2");
+  assert.deepEqual(marks(), ["false", "true"]);
+  await page.click(waiting);   // the same item, from the other row
+  assert.deepEqual(marks(), ["true", "false"]);
+  page.go("needs"); page.go("needs/topic/2");   // a pasted link: the first row
+  assert.deepEqual(marks(), ["true", "false"]);
+});
+
+test("the page scroll lock follows the viewport width while a detail is open", async () => {
+  const page = boot({ fixtures: true, fetch: down, wide: true });
+  await tick();
+  const body = page.document.body.style;
+  page.go("needs/topic/2");
+  assert.equal(body.overflow, "");
+  page.resize(false);
+  assert.equal(body.overflow, "hidden");
+  page.resize(true);
+  assert.equal(body.overflow, "");
+  page.resize(false); page.go("needs");   // closing the detail unlocks
+  assert.equal(body.overflow, "");
 });
 
 test("j and k step through the rows and stop at the ends", async () => {

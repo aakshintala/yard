@@ -4,7 +4,7 @@
 
 const FIXTURES = new URLSearchParams(location.search).get("fixtures") === "1";
 const POLL_MS = 10000;
-const state = { tab: "needs", tseg: "flight", afilter: "all", detail: null };
+const state = { tab: "needs", tseg: "flight", afilter: "all", detail: null, src: null, seek: false };
 const data = {};   // endpoint name -> parsed JSON
 const raw = {};    // endpoint name -> response text, to skip redraws when nothing changed
 const errors = {}; // endpoint name -> message of the last failed load
@@ -197,8 +197,8 @@ const SCREENS = {
     h += `<h2 class="sec">Alerts</h2><div class="list">${d.alerts.length ? d.alerts.map(a => {
       const [tone, text] = label(a);
       const inner = `<div class="l1"><span class="meta">${hm(a.at)}</span><span class="tag ${tone}">${text}</span></div><div class="pos">${esc(a.text)}</div>`;
-      if (a.topic != null) return `<button class="row" type="button" data-open="topic" data-id="${esc(a.topic)}">${inner}</button>`;
-      if (a.ticket) return `<button class="row" type="button" data-open="t" data-id="${esc(a.ticket)}">${inner}</button>`;
+      if (a.topic != null) return `<button class="row" type="button" data-open="topic" data-id="${esc(a.topic)}" data-src="alert">${inner}</button>`;
+      if (a.ticket) return `<button class="row" type="button" data-open="t" data-id="${esc(a.ticket)}" data-src="alert">${inner}</button>`;
       return `<div class="row">${inner}</div>`;
     }).join("") : `<div class="row meta">None.</div>`}</div>`;
     h += `<h2 class="sec">Archive</h2><div class="list"><button class="row" type="button" data-open="archive" data-id="closed"><div class="title">Closed topics</div><div class="meta">Every topic you took part in, newest first</div></button></div>`;
@@ -206,6 +206,11 @@ const SCREENS = {
   },
   tickets(d) {
     const segs = [["flight", "In flight"], ["parked", "Parked"], ["ready", "Ready"], ["done", "Done today"]];
+    if (state.seek) {   // a ticket was opened by link: show the segment that holds its row
+      const open = state.detail && d.tickets.find(t => t.id === state.detail.id);
+      if (open) state.tseg = open.group;
+      state.seek = false;
+    }
     const list = d.tickets.filter(t => t.group === state.tseg);
     return `<div class="seg" role="group" aria-label="Ticket state">${segs.map(([k, l]) =>
       `<button type="button" data-seg="${k}" aria-pressed="${state.tseg === k}">${l}<span class="n">${d.tickets.filter(t => t.group === k).length}</span></button>`).join("")}</div>
@@ -281,20 +286,32 @@ function navigate(tab, detail) {
   const h = routeOf(tab, detail);
   if (location.hash.replace(/^#/, "") === h) applyRoute(parseRoute(h)); else location.hash = h;
 }
+let pendingSrc;   // the row the owner clicked (null: one with no data-src), taken by the openDetail the click causes; undefined: no click
 function applyRoute({ tab, detail }) {
   if (tab !== state.tab) { state.tab = tab; render(); window.scrollTo(0, 0); refresh(); }
   const d = state.detail;
   if (detail && (!d || d.kind !== detail.kind || d.id !== detail.id)) openDetail(detail.kind, detail.id);
   else if (!detail && d) { closeDetail(); refresh(); }
+  if (pendingSrc !== undefined && state.detail) { state.src = pendingSrc; markSelected(); }   // the same item opened from another row
+  pendingSrc = undefined;
 }
 window.addEventListener("hashchange", () => applyRoute(parseRoute(location.hash)));
 /* Two panes from 900px: the list stays beside the open item. */
 const wide = () => !!(window.matchMedia && window.matchMedia("(min-width: 900px)").matches);
 const listRows = () => [...document.querySelectorAll("#main .row[data-open]")];
+/* One row is marked: the one the owner clicked (its data-src), else the first row for the item. */
 function markSelected() {
   const d = state.detail;
-  listRows().forEach(b => b.setAttribute("aria-current", d && b.dataset.open === d.kind && b.dataset.id === String(d.id) ? "true" : "false"));
+  let marked = false;
+  listRows().forEach(b => {
+    const on = !!d && !marked && b.dataset.open === d.kind && b.dataset.id === String(d.id) && (!state.src || b.dataset.src === state.src);
+    if (on) marked = true;
+    b.setAttribute("aria-current", on ? "true" : "false");
+  });
 }
+/* The phone's detail covers the page, so the page must not scroll under it; at laptop width it does not. */
+const syncLock = () => { document.body.style.overflow = state.detail && !wide() ? "hidden" : ""; };
+window.addEventListener("resize", syncLock);
 /* The row index after a j/k step from i of n rows; from no row, j goes to the first and k to the last. */
 const step = (n, i, dir) => !n ? -1 : i < 0 ? (dir > 0 ? 0 : n - 1) : Math.max(0, Math.min(n - 1, i + dir));
 
@@ -302,16 +319,19 @@ const step = (n, i, dir) => !n ? -1 : i < 0 ? (dir > 0 ? 0 : n - 1) : Math.max(0
 function openDetail(kind, id) {
   if (!state.detail) lastFocus = document.activeElement;
   state.detail = { kind, id };
+  state.src = pendingSrc || null; pendingSrc = undefined;
   older.length = 0; older.next = undefined;
   renderDetail(true);
   $("#detail").hidden = false; $("#detail").scrollTop = 0;
+  if (kind === "t" && state.tab === "tickets") { state.seek = true; if (data.tickets) render(); }   // render marks the row
   markSelected();
-  if (!wide()) { document.body.style.overflow = "hidden"; $("#detail [data-back]").focus(); }
+  syncLock();
+  if (!wide()) $("#detail [data-back]").focus();
   refresh();
 }
 function closeDetail() {
   const was = state.detail;
-  state.detail = null;
+  state.detail = null; state.src = null;
   $("#detail").hidden = true; document.body.style.overflow = "";
   render();
   // The list was redrawn: put focus back on the row that was open, else where it was before.
@@ -491,7 +511,7 @@ document.addEventListener("click", async e => {
   if (d.filter) { state.afilter = d.filter; render(); return; }
   if (d.back !== undefined) { navigate(state.tab, null); return; }
   if (d.ext && FIXTURES) { e.preventDefault(); toast(`Opens ${d.ext} on GitHub`); return; }
-  if (d.open) { navigate(state.tab, { kind: d.open, id: d.id }); return; }
+  if (d.open) { pendingSrc = d.src || null; navigate(state.tab, { kind: d.open, id: d.id }); return; }
   if (d.action) { sheetForAction(d.action, d.lane); return; }
   if (d.older) {
     if (b.disabled) return;
