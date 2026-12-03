@@ -835,6 +835,23 @@ test("the sign-in link follows the page as it is now, and a failed origin read i
   assert.equal(await vm.runInContext("originTarget()", ctx), "https://box.tail.ts.net/#system");
 });
 
+test("the origin notice appears once a read that failed for longer than a minute succeeds", async () => {
+  const notice = { hidden: true, textContent: "", children: [], append(c) { this.children.push(c); } };
+  const timers = [];
+  let fails = 12;
+  const ctx = vm.createContext({
+    URL, location: { href: "http://localhost:7878/" }, setTimeout: (f, ms) => timers.push([f, ms]),
+    document: { querySelector: () => notice, createElement: () => ({}) },
+    fetch: async () => { if (fails-- > 0) throw new Error("offline"); return { ok: true, json: async () => ({ origin: "https://box.tail.ts.net" }) }; }
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "origin.js"), "utf8"), ctx);
+  for (let i = 0; i < 12; i++) { await tick(); assert.equal(notice.hidden, true); const [f] = timers.shift(); f(); }
+  await tick();
+  assert.equal(notice.hidden, false);
+  assert.equal(notice.children[0].href, "https://box.tail.ts.net/");
+  assert.equal(timers.length, 0);
+});
+
 test("Escape with the sign-in dialog open leaves the open topic alone", async () => {
   const page = boot({ fixtures: true, fetch: down, wide: true });
   await tick();

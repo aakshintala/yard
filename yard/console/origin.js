@@ -26,7 +26,8 @@ async function originTarget() {
 }
 function showNotice(tries) {
   originTarget().then(target => {
-    if (!target) { if (known === undefined && tries < 6) setTimeout(() => showNotice(tries + 1), 5000); return; }   // a read that failed is tried again
+    // a read that failed is tried again for as long as the page is open, backing off from 5 s to a minute
+    if (!target) { if (known === undefined) setTimeout(() => showNotice(tries + 1), Math.min(5000 * 2 ** tries, 60000)); return; }
     const notice = document.querySelector("#origin-notice"), link = document.createElement("a");
     link.href = target;
     link.textContent = new URL(target).origin;
