@@ -896,6 +896,7 @@ fn the_relying_party_needs_a_secure_origin_that_matches_its_id() {
         rp_id: rp_id.map(str::to_string),
         origin: origin.map(str::to_string),
         session_days: 7,
+        idle_close_days: 14,
     };
     assert!(relying_party(&console(None, None)).unwrap().is_none());
     let no_passkeys = console(None, Some("https://box.example.ts.net"));

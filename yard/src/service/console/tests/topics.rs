@@ -343,7 +343,7 @@ fn topic_reads_rebuild_the_fixtures() {
 }
 
 #[test]
-fn a_question_leaves_needs_you_when_the_owner_replies_and_comes_back_when_the_role_does() {
+fn an_open_question_to_the_owner_stays_in_needs_you_through_the_owners_replies() {
     let world = world("topics-owes", Duration::from_secs(5));
     let store = &world.store;
     let asked = store
@@ -366,12 +366,16 @@ fn a_question_leaves_needs_you_when_the_owner_replies_and_comes_back_when_the_ro
             })
             .unwrap();
     };
+    // The owner owes the answer through any number of replies, and the
+    // role owes the owner's reply until it writes.
     reply("owner");
-    assert_eq!(listed(), Vec::<i64>::new());
+    assert_eq!(listed(), [asked]);
     let mine = json_of(&world, "/api/topics");
-    assert_eq!(mine["topics"][0]["owes"], "surveyor");
+    assert_eq!(mine["topics"][0]["owes"], "owner,surveyor");
     reply("surveyor");
     assert_eq!(listed(), [asked]);
+    let mine = json_of(&world, "/api/topics");
+    assert_eq!(mine["topics"][0]["owes"], "owner");
     let summary = &json_of(&world, "/api/needs-you")["topics"][0];
     assert_eq!(
         (&summary["replies"], &summary["last"], &summary["label"]),

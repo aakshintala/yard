@@ -131,6 +131,9 @@ impl Dispatcher {
         if let Err(error) = self.store.fire_due() {
             eprintln!("yardd: firing timed commitments: {error}");
         }
+        if let Err(error) = self.store.idle_close(self.config.idle_close_days()) {
+            eprintln!("yardd: closing idle topics: {error}");
+        }
         self.read_main();
         self.stop_again();
         let launched = self.launch();
@@ -152,12 +155,24 @@ impl Dispatcher {
                     continue;
                 }
             };
-            match red {
-                true => self.shared.lock().red.insert(repo.clone()),
-                false => self.shared.lock().red.remove(repo),
+            let held = match red {
+                true => {
+                    self.shared.lock().red.insert(repo.clone());
+                    0
+                }
+                false => {
+                    let mut state = self.shared.lock();
+                    state.red.remove(repo);
+                    state.held.remove(repo).map_or(0, |held| held.len())
+                }
             };
             if let Err(error) = self.store.record_main(repo, red) {
                 eprintln!("yardd: recording main of {repo}: {error}");
+            }
+            // Each read of a green main closes an open red-main thread for
+            // it: the turn to green, and at startup one left open.
+            if !red && let Err(error) = self.store.close_red_main(repo, held) {
+                eprintln!("yardd: closing the red-main thread of {repo}: {error}");
             }
         }
     }

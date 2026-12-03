@@ -86,10 +86,24 @@ fn first_line(text: &str) -> &str {
 
 /// The owner wrote the root, is its addressee, or wrote in a topic for
 /// `all`.
+/// The owner's topics as the reads before ticket 15 show them: alert roots
+/// left out (they show in `alerts[]`), and each topic without its `event`
+/// posts, which count in no reply, `last` or `last_at`.
+fn shown(topics: Vec<Topic>) -> Vec<Topic> {
+    topics
+        .into_iter()
+        .filter(|topic| topic.root.kind != PostKind::Alert)
+        .map(without_events)
+        .collect()
+}
+
+fn without_events(mut topic: Topic) -> Topic {
+    topic.replies.retain(|post| post.kind != PostKind::Event);
+    topic
+}
+
 fn with_owner(topic: &Topic) -> bool {
-    topic.root.sender == OWNER
-        || topic.root.addressee == OWNER
-        || topic.replies.iter().any(|post| post.sender == OWNER)
+    topic.members.iter().any(|member| member == OWNER)
 }
 
 /// The post that closed a closed topic: the last one, as nothing follows a
@@ -146,11 +160,8 @@ fn summary(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
 
 /// `GET /api/needs-you`.
 pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
-    let open = store.open_topics(OWNER)?;
-    let mut owed: Vec<&Topic> = open
-        .iter()
-        .filter(|topic| topic.owes.as_deref() == Some(OWNER))
-        .collect();
+    let open = shown(store.open_topics(OWNER)?);
+    let mut owed: Vec<&Topic> = open.iter().filter(|topic| topic.owed_by(OWNER)).collect();
     owed.sort_by_key(|topic| (last_at(topic), topic.root.id));
     let topics = owed
         .into_iter()
@@ -247,7 +258,7 @@ fn note_alerts(store: &Store, open: &[Topic]) -> Vec<Value> {
             let since = last_at(topic);
             let waited = now.0 - since.0;
             // A topic for `all` owes no one a reply.
-            if owes == OWNER || owes == "all" || waited <= NOTE_WAIT_MS {
+            if topic.owed_by(OWNER) || owes == "all" || waited <= NOTE_WAIT_MS {
                 return None;
             }
             Some(json!({
@@ -269,14 +280,14 @@ pub fn list(store: &Store, query: &Query) -> Result<Value, StoreError> {
             && query
                 .role
                 .as_ref()
-                .is_none_or(|role| topic.other_party(OWNER) == *role)
+                .is_none_or(|role| topic.others(OWNER) == *role)
             && query
                 .ticket
                 .is_none_or(|ticket| ticket.is_some() && topic.root.ticket == ticket)
     };
     let (topics, next_before) = match query.open {
         true => {
-            let mut topics: Vec<Topic> = store.open_topics(OWNER)?;
+            let mut topics: Vec<Topic> = shown(store.open_topics(OWNER)?);
             topics.retain(keep);
             topics.sort_by_key(|topic| (last_at(topic), topic.root.id));
             (topics, None)
@@ -284,7 +295,7 @@ pub fn list(store: &Store, query: &Query) -> Result<Value, StoreError> {
         false => {
             // debt: every closed topic is read to page the archive; read a
             // page in SQL once the board holds thousands of topics.
-            let mut topics: Vec<Topic> = store.closed_topics(OWNER)?;
+            let mut topics: Vec<Topic> = shown(store.closed_topics(OWNER)?);
             topics.retain(|topic| {
                 keep(topic)
                     && query
@@ -312,7 +323,7 @@ pub fn list(store: &Store, query: &Query) -> Result<Value, StoreError> {
 /// owner takes no part in.
 pub fn one(store: &Store, id: i64) -> Result<Option<Value>, StoreError> {
     let topic = match store.topic(id) {
-        Ok(topic) => topic,
+        Ok(topic) => without_events(topic),
         Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => return Ok(None),
         Err(error) => return Err(error),
     };

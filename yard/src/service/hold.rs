@@ -46,13 +46,16 @@ impl GitHub for HoldMerges<'_> {
     }
 
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
-        if self.shared.lock().red.contains(repo) {
+        let mut state = self.shared.lock();
+        if state.red.contains(repo) {
+            state.held.entry(repo.to_string()).or_default().insert(pr);
             return Err(PortError::RateLimited {
                 port: "github",
                 wait: self.wait,
                 message: format!("merges into {repo} are held: CI on its main is red"),
             });
         }
+        drop(state);
         self.github.merge(repo, pr, head)
     }
 

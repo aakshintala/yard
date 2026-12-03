@@ -416,8 +416,8 @@ impl Store {
             .query_map([addressee], |row| {
                 Ok(OwnerAnswer {
                     post: super::posts::row_post(row)?,
-                    passkey: row.get(9)?,
-                    signed: row.get::<_, Option<bool>>(10)?.unwrap_or(false),
+                    passkey: row.get(11)?,
+                    signed: row.get::<_, Option<bool>>(12)?.unwrap_or(false),
                 })
             })?
             .collect::<Result<_, _>>()?;
