@@ -20,6 +20,7 @@
 //! `pass_failed`.
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -35,7 +36,7 @@ use crate::conductor::{
 use crate::config::Config;
 use crate::ports::clock::Clock;
 use crate::service::alerts::{alert, alert_main, alert_stops, round_alerts};
-use crate::service::{Lanes, Shared, holder};
+use crate::service::{Lanes, Shared, State, holder};
 use crate::store::{Caps, EventRow, Spend, Store, StoreError, Ticket, TicketKind, TicketState};
 use crate::types::{TicketId, Timestamp};
 
@@ -63,9 +64,10 @@ pub struct Dispatcher {
     lanes: Arc<dyn Lanes>,
     shared: Arc<Shared>,
     passes: Vec<JoinHandle<()>>,
-    last_backup: Option<Timestamp>,
+    /// When the last backup was made, on the clock's monotonic reading.
+    last_backup: Option<Duration>,
     /// The last backup failed: its alert is posted, and the next failure
-    /// posts none until a backup succeeds.
+    /// posts none until a backup is written.
     backup_failing: bool,
 }
 
@@ -139,7 +141,7 @@ impl Dispatcher {
             eprintln!("yardd: firing timed commitments: {error}");
         }
         self.read_main();
-        let launched = self.launch(now);
+        let launched = self.launch();
         // After the launch, so a spend stop admission wrote is in.
         if let Err(error) = alert_stops(&self.store, &self.config) {
             eprintln!("yardd: posting the alerts parks are owed: {error}");
@@ -173,7 +175,7 @@ impl Dispatcher {
         }
     }
 
-    fn launch(&mut self, now: Timestamp) -> Result<Vec<TicketId>, StoreError> {
+    fn launch(&mut self) -> Result<Vec<TicketId>, StoreError> {
         let caps = caps(&self.store, &self.config)?;
         self.shared.slots.set_cap(caps.builds);
         let state = self.shared.lock().clone();
@@ -189,8 +191,9 @@ impl Dispatcher {
         let candidates = held.iter().copied();
         let candidates = candidates.chain(ready.iter().map(|ticket| ticket.id));
         let candidates = candidates.chain(closes);
-        let mut medians = None;
+        let mut medians = Medians::new();
         let mut launched = Vec::new();
+        let now = self.clock.monotonic();
         for id in candidates {
             if state.not_before.get(&id).is_some_and(|at| *at > now) {
                 continue;
@@ -231,7 +234,7 @@ impl Dispatcher {
             Err(error) => {
                 eprintln!("yardd: starting a pass over {id}: {error}");
                 let wait = Duration::from_secs(self.config.service.wait_secs);
-                let again = self.clock.now().plus(wait);
+                let again = self.clock.monotonic() + wait;
                 let mut state = self.shared.lock();
                 state.running.remove(&id);
                 state.not_before.insert(id, again);
@@ -242,12 +245,15 @@ impl Dispatcher {
 
     /// Write a backup when none was made in this run of the service or the
     /// last is `backup_secs` old, then delete the oldest beyond
-    /// `backup_keep`. Whether a backup was written and pruned: none is due
-    /// is `Ok(false)`.
+    /// `backup_keep`. The schedule runs on the monotonic clock; the name
+    /// carries the wall clock, so after the wall clock steps back the new
+    /// backup sorts first, and the prune never deletes it. Whether a backup
+    /// was written and pruned: none is due is `Ok(false)`.
     fn backup(&mut self, now: Timestamp) -> Result<bool, DispatchError> {
         let service = &self.config.service;
         let every = Duration::from_secs(service.backup_secs);
-        if self.last_backup.is_some_and(|last| now < last.plus(every)) {
+        let since = self.clock.monotonic();
+        if self.last_backup.is_some_and(|last| since < last + every) {
             return Ok(false);
         }
         let dir = &service.backup_dir;
@@ -256,9 +262,15 @@ impl Dispatcher {
             source,
         };
         std::fs::create_dir_all(dir).map_err(error)?;
-        self.store
-            .backup_into(&dir.join(format!("yard-{}.db", now.0)))?;
-        self.last_backup = Some(now);
+        // After the wall clock steps back, `now` can name a backup kept from
+        // before the step, and `VACUUM INTO` refuses a file that exists.
+        let mut at = now.0;
+        while dir.join(format!("yard-{at}.db")).exists() {
+            at += 1;
+        }
+        let written = dir.join(format!("yard-{at}.db"));
+        self.store.backup_into(&written)?;
+        self.last_backup = Some(since);
         let mut kept: Vec<(i64, PathBuf)> = std::fs::read_dir(dir)
             .map_err(error)?
             .filter_map(|entry| {
@@ -271,9 +283,13 @@ impl Dispatcher {
                     .ok()?;
                 Some((at, path))
             })
+            .filter(|(_, path)| *path != written)
             .collect();
         kept.sort();
-        let extra = kept.len().saturating_sub(service.backup_keep);
+        // The one just written is kept whatever its name.
+        let extra = kept
+            .len()
+            .saturating_sub(service.backup_keep.saturating_sub(1));
         for (_, path) in kept.into_iter().take(extra) {
             std::fs::remove_file(&path).map_err(error)?;
         }
@@ -309,22 +325,15 @@ pub fn admit(
     config: &Config,
     shared: &Shared,
     id: TicketId,
-    medians: &mut Option<Option<Spend>>,
+    medians: &mut Medians,
 ) -> Result<Result<(), String>, StoreError> {
-    let mut state = shared.lock();
-    if state.paused {
-        return Ok(Err(
-            "launching is paused: yard resume lets passes start".to_string()
-        ));
-    }
-    if state.running.contains(&id) {
-        return Ok(Err(format!("a pass over {id} is running")));
-    }
-    let host = &config.service.host;
-    if state.awaiting.contains(host) {
-        return Ok(Err(format!(
-            "the worker for {host} has not registered since yardd started"
-        )));
+    // The state lock is taken only for in-memory checks: the store calls
+    // below can wait seconds on SQLite, and every user of `state` would
+    // wait with them. The admission lock keeps two admissions from both
+    // taking the last lane.
+    let _admitting = shared.admission();
+    if let Some(refused) = refused(&shared.lock(), config, id) {
+        return Ok(Err(refused));
     }
     let ticket = store.ticket(id)?;
     if let Some(stop) = stopped(&store.events(id)?) {
@@ -334,8 +343,9 @@ pub fn admit(
     }
     let held = store.held_by(&holder(&config.service.host))?;
     if !held.contains(&id) {
+        let running = shared.lock().running.clone();
         let mut in_flight = Vec::new();
-        for other in held.iter().chain(&state.running) {
+        for other in held.iter().chain(&running) {
             if !in_flight.iter().any(|known: &Ticket| known.id == *other) {
                 in_flight.push(store.ticket(*other)?);
             }
@@ -344,7 +354,9 @@ pub fn admit(
         if in_flight.len() >= lanes as usize {
             return Ok(Err(format!("all {lanes} lanes on this host are taken")));
         }
-        if state.red.contains(&ticket.repo) {
+        // Checked again under the final lock; here, so the brake below does
+        // not stop a ticket that could not start anyway.
+        if shared.lock().red.contains(&ticket.repo) {
             return Ok(Err(format!("main of {} is red", ticket.repo)));
         }
         if sweep_conflict(&ticket, in_flight.iter()) {
@@ -354,8 +366,33 @@ pub fn admit(
     if brake(store, id, medians)? {
         return Ok(Err(format!("the spend brake stopped {id}")));
     }
+    let mut state = shared.lock();
+    // Paused, a worker gone, or main red, while the store was read.
+    if let Some(refused) = refused(&state, config, id) {
+        return Ok(Err(refused));
+    }
+    if !held.contains(&id) && state.red.contains(&ticket.repo) {
+        return Ok(Err(format!("main of {} is red", ticket.repo)));
+    }
     state.running.insert(id);
     Ok(Ok(()))
+}
+
+/// Why `state` alone refuses a pass over `id`: launching is paused, one
+/// runs, or the host's worker has not registered.
+fn refused(state: &State, config: &Config, id: TicketId) -> Option<String> {
+    let host = &config.service.host;
+    if state.paused {
+        Some("launching is paused: yard resume lets passes start".to_string())
+    } else if state.running.contains(&id) {
+        Some(format!("a pass over {id} is running"))
+    } else if state.awaiting.contains(host) {
+        Some(format!(
+            "the worker for {host} has not registered since yardd started"
+        ))
+    } else {
+        None
+    }
 }
 
 /// The text a panic was raised with, when it is text.
@@ -389,8 +426,10 @@ fn stopped(events: &[EventRow]) -> Option<&str> {
 /// it is. The count is the larger of this process's own and the ticket's
 /// stored runs that ended in an error, so a restart does not reset it.
 ///
-/// A panic anywhere in the pass also stops counting the ticket as running,
-/// and it runs again after the configured wait.
+/// A panic in the conductor's pass counts as an error, kept in memory only:
+/// it leaves no run with an outcome. A panic anywhere else in this function
+/// also stops counting the ticket as running, and it runs again after the
+/// configured wait.
 pub fn pass(
     lanes: &dyn Lanes,
     shared: &Shared,
@@ -406,7 +445,8 @@ pub fn pass(
         id,
         wait,
     };
-    let result = lanes.pass(id, shared);
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| lanes.pass(id, shared)))
+        .unwrap_or_else(|panic| Err(ConductorError::Panicked(said(&*panic).to_string())));
     if let Ok(report) = &result {
         match Store::open(&config.database, clock.clone()) {
             Ok(store) => round_alerts(&store, config, id, report),
@@ -435,10 +475,10 @@ pub fn pass(
         | Err(_) => Some(wait),
         Ok(_) => None,
     };
-    let now = clock.now();
+    let now = clock.monotonic();
     let mut state = shared.lock();
     match again {
-        Some(after) => state.not_before.insert(id, now.plus(after)),
+        Some(after) => state.not_before.insert(id, now + after),
         None => state.not_before.remove(&id),
     };
     let failed = match &result {
@@ -498,7 +538,7 @@ impl Drop for Unwind<'_> {
         if !std::thread::panicking() {
             return;
         }
-        let again = self.clock.now().plus(self.wait);
+        let again = self.clock.monotonic() + self.wait;
         let mut state = self.shared.lock();
         state.running.remove(&self.id);
         state.not_before.insert(self.id, again);
@@ -555,16 +595,15 @@ fn park_failed(
     Ok(())
 }
 
+/// The median spend of merged tickets, per repo, as one pass reads it.
+pub type Medians = HashMap<String, Option<Spend>>;
+
 /// The spend brake: stop the ticket when its tokens pass [`SPEND_FACTOR`]
-/// times the median of merged tickets, by appending [`SPEND_STOPPED`].
+/// times the median of its repo's merged tickets, by appending [`SPEND_STOPPED`].
 /// Checked at launch and before each job starts. Wall time is not spend
 /// and is not braked on. Once a role unparks a ticket the brake stopped, it
 /// does not stop that ticket again.
-pub fn brake(
-    store: &Store,
-    ticket: TicketId,
-    medians: &mut Option<Option<Spend>>,
-) -> Result<bool, StoreError> {
+pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<bool, StoreError> {
     if store
         .events(ticket)?
         .iter()
@@ -572,10 +611,12 @@ pub fn brake(
     {
         return Ok(false);
     }
-    if medians.is_none() {
-        *medians = Some(median(&store.merged_spends()?));
+    let repo = store.ticket(ticket)?.repo;
+    if !medians.contains_key(&repo) {
+        let median = median(&store.merged_spends(&repo)?);
+        medians.insert(repo.clone(), median);
     }
-    let Some(Some(median)) = *medians else {
+    let Some(median) = medians[&repo] else {
         return Ok(false);
     };
     let spend = store.spend(ticket)?;
@@ -972,10 +1013,121 @@ mod tests {
         let state = shared.lock();
         assert!(!state.running.contains(&id));
         let wait = Duration::from_secs(config.service.wait_secs);
-        assert_eq!(
-            state.not_before.get(&id),
-            Some(&Timestamp(1_000).plus(wait))
-        );
+        assert_eq!(state.not_before.get(&id), Some(&wait));
+    }
+
+    #[test]
+    fn a_pass_that_panics_every_time_parks_after_three() {
+        let config = config("panics-park");
+        let clock: Arc<dyn Clock> =
+            Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        let shared = Shared::new(1);
+        for _ in 0..MAX_ERRORS {
+            shared.lock().running.insert(id);
+            assert!(matches!(
+                pass(&Panicking, &shared, &clock, &config, id),
+                Err(ConductorError::Panicked(_))
+            ));
+        }
+        let parks = store.events(id).unwrap();
+        let park = parks.last().unwrap();
+        assert_eq!(park.name, "parked");
+        assert_eq!(park.payload["reason"], "pass_failed");
+        assert!(!shared.lock().running.contains(&id));
+    }
+
+    /// A clock that, once armed, blocks each read until the test lets it
+    /// go: a store call that waits on SQLite.
+    struct Stalling {
+        armed: std::sync::atomic::AtomicBool,
+        entered: Mutex<std::sync::mpsc::Sender<()>>,
+        go: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl Clock for Stalling {
+        fn now(&self) -> Timestamp {
+            if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                let _ = self.entered.lock().unwrap().send(());
+                let _ = self.go.lock().unwrap().recv();
+            }
+            Timestamp(1_000)
+        }
+    }
+
+    #[test]
+    fn admit_leaves_the_state_lock_free_while_it_waits_on_the_store() {
+        let config = config("admit-lock");
+        let (entered, stalled) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel();
+        let stalling = Arc::new(Stalling {
+            armed: false.into(),
+            entered: Mutex::new(entered),
+            go: Mutex::new(wait),
+        });
+        let clock: Arc<dyn Clock> = stalling.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        let shared = Arc::new(Shared::new(1));
+
+        stalling
+            .armed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let admitting = {
+            let (config, shared, clock) = (config.clone(), shared.clone(), clock.clone());
+            std::thread::spawn(move || {
+                let store = Store::open(&config.database, clock).unwrap();
+                admit(&store, &config, &shared, id, &mut Default::default()).unwrap()
+            })
+        };
+        stalled.recv_timeout(Duration::from_secs(10)).unwrap();
+
+        let (locked, got) = std::sync::mpsc::channel();
+        let locker = shared.clone();
+        std::thread::spawn(move || {
+            drop(locker.lock());
+            let _ = locked.send(());
+        });
+        let free = got.recv_timeout(Duration::from_millis(100));
+        go.send(()).unwrap();
+        assert!(free.is_ok(), "the state lock was held while admit waited");
+        assert_eq!(admitting.join().unwrap(), Ok(()));
+        assert!(shared.lock().running.contains(&id));
+    }
+
+    #[test]
+    fn main_turning_red_while_admit_reads_the_store_refuses_the_ticket() {
+        let config = config("admit-red");
+        let (entered, stalled) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel();
+        let stalling = Arc::new(Stalling {
+            armed: false.into(),
+            entered: Mutex::new(entered),
+            go: Mutex::new(wait),
+        });
+        let clock: Arc<dyn Clock> = stalling.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let ticket = ticket(&store, "a", &[]);
+        let shared = Arc::new(Shared::new(1));
+
+        stalling
+            .armed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let admitting = {
+            let (config, shared) = (config.clone(), shared.clone());
+            std::thread::spawn(move || {
+                let store = Store::open(&config.database, clock).unwrap();
+                admit(&store, &config, &shared, ticket.id, &mut Default::default()).unwrap()
+            })
+        };
+        stalled.recv_timeout(Duration::from_secs(10)).unwrap();
+        shared.lock().red.insert(ticket.repo.clone());
+        go.send(()).unwrap();
+
+        let refused = admitting.join().unwrap().unwrap_err();
+        assert!(refused.contains("is red"), "{refused}");
+        assert!(!shared.lock().running.contains(&ticket.id));
     }
 
     /// Main's first read panics, the second is green; later reads block, so

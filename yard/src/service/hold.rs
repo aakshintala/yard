@@ -39,6 +39,10 @@ impl GitHub for HoldMerges<'_> {
         self.github.post_status(repo, commit, status)
     }
 
+    fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
+        self.github.set_pr_body(repo, pr, body)
+    }
+
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
         if self.shared.lock().red.contains(repo) {
             return Err(PortError::RateLimited {
