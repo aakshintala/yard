@@ -134,6 +134,41 @@ test("a reply left as sent clears the box and its draft", async () => {
   assert.equal(page.store.has("yard.draft.1"), false);
 });
 
+test("reply, close, answer and note post to yardd outside fixtures mode, each signed", async () => {
+  const sent = [], asked = [];
+  const page = boot({ fixtures: false, get: async () => ({ toJSON: () => ({ id: "cred" }) }), fetch: async (url, opt) => {
+    if (!opt || opt.method !== "POST") return down();
+    if (/auth\/challenge$/.test(String(url))) {
+      asked.push(JSON.parse(opt.body).path);
+      return { ok: true, status: 200, json: async () => ({ publicKey: { challenge: "c" } }) };
+    }
+    assert.deepEqual(JSON.parse(atob(opt.headers["X-Yard-Assertion"])), { id: "cred" });
+    sent.push([String(url).replace("https://yard.example/", ""), opt.headers["Content-Type"], JSON.parse(opt.body)]);
+    return { ok: true, status: 200, json: async () => ({ ok: true, text: "done", post: 9, topic: 9 }) };
+  } });
+  await tick();
+  page.run(`data["topics/1"] = { id: 1, state: "open", from: "surveyor", title: "t", ticket: null,
+    question: { options: [{ key: "A", label: "Yes" }] } }`);
+  const box = page.el("#reply-text");
+  Object.assign(box, { value: "hi", dataset: { draft: "1" } });
+  await page.click({ dataset: { reply: "1" }, disabled: false });
+  box.value = "last word";
+  await page.click({ dataset: { close: "1" }, disabled: false });
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  await page.click({ dataset: { answer: "1", key: "A" }, disabled: false });
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  await page.click({ dataset: { note: "flywheel" }, disabled: false });
+  page.el("#note-text").value = "look";
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  assert.deepEqual(sent, [
+    ["api/topics/1/reply", "application/json", { text: "hi" }],
+    ["api/topics/1/close", "application/json", { text: "last word" }],
+    ["api/questions/1/answer", "application/json", { option: "A" }],
+    ["api/roles/flywheel/notes", "application/json", { text: "look" }],
+  ]);
+  assert.deepEqual(asked, sent.map(([url]) => "/" + url));
+});
+
 test("a write gets a challenge for exactly that request and carries the passkey's assertion", async () => {
   const calls = [];
   const fetch = async (url, opt) => {

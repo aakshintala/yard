@@ -7,7 +7,8 @@
 //! the cap is closed unanswered. One request per connection, answered with
 //! `Connection: close`. `GET` and `HEAD` read. Every other method under
 //! `/api/` is a write and runs only past [`Console::guard`], which wants the
-//! owner's passkey assertion over that request ([`passkey`]).
+//! owner's passkey assertion over that request ([`passkey`]); `POST` to a
+//! topic write then writes, through [`Console::write`].
 //!
 //! A request must name the console in `Host`: the listen address,
 //! `localhost` on its port, or the host of `[console] origin`; anything else
@@ -212,11 +213,23 @@ impl Console {
             };
         // Read the whole body, also when no endpoint takes it, so closing
         // does not reset the connection before the client reads the answer.
+        let length = body.len() + rest;
         if (&mut request)
             .take(rest as u64)
             .read_to_end(&mut body)
             .is_err()
         {
+            return;
+        }
+        // A body cut short by the client's end of stream is no request.
+        if body.len() < length {
+            let mut answer = Timed::new(stream, self.timeout);
+            let _ = write(
+                &mut answer,
+                &Answer::error(400, true),
+                method == "HEAD",
+                true,
+            );
             return;
         }
         let path = target.split(['?', '#']).next().unwrap_or("");
@@ -274,6 +287,17 @@ impl Console {
         {
             return Answer::json(200, &json!({ "ok": true, "by": by.label }));
         }
+        if let Some(write) = writes::Target::of(path) {
+            // `by` is there only for a write past the guard.
+            return match (&by, method) {
+                (Some(_), "POST") => self.write(&write, content_type, body),
+                _ => {
+                    let mut answer = Answer::error(405, true);
+                    answer.allow = Some("POST");
+                    answer
+                }
+            };
+        }
         let _ = by;
         if !read {
             let mut answer = Answer::error(405, api);
@@ -326,6 +350,30 @@ impl Console {
                     Answer::error(404, api)
                 }
             }
+        }
+    }
+
+    /// Answer a topic write: every topic write comes through here, and
+    /// only past [`Console::guard`].
+    fn write(&self, target: &writes::Target, content_type: Option<&str>, body: &[u8]) -> Answer {
+        let json = content_type
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"));
+        let done = match json {
+            false => Err(writes::Refusal::new(
+                415,
+                "send the body as Content-Type: application/json",
+            )),
+            true => Store::open(&self.config.database, self.clock.clone())
+                .map_err(writes::Refusal::from)
+                .and_then(|store| writes::run(&store, target, body)),
+        };
+        match done {
+            Ok(value) => Answer::json(200, &value),
+            Err(refusal) => Answer::json(
+                refusal.status,
+                &json!({ "ok": false, "error": refusal.error }),
+            ),
         }
     }
 
@@ -612,6 +660,7 @@ use passkey::CHALLENGE_LIFE;
 pub use passkey::relying_party;
 mod tickets;
 mod topics;
+mod writes;
 
 #[cfg(test)]
 mod tests;
