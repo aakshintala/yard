@@ -92,6 +92,12 @@ pub struct State {
     /// whatever the ticket's state. No pass over the ticket starts meanwhile.
     #[serde(skip)]
     pub unstopped: BTreeMap<String, TicketId>,
+    /// Tickets yardd stopped whose stop failed before its jobs could be
+    /// listed, so none is in `unstopped` yet: all its jobs are stopped again
+    /// on every tick until one stop gets through. No pass over the ticket
+    /// starts meanwhile.
+    #[serde(skip)]
+    pub unlisted: BTreeSet<TicketId>,
 }
 
 impl Shared {

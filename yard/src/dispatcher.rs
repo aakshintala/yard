@@ -174,9 +174,17 @@ impl Dispatcher {
         for (key, id) in state.unstopped {
             by_ticket.entry(id).or_default().push(key);
         }
-        for (id, keys) in by_ticket {
+        // A ticket whose jobs could not be listed has no keys: all of them.
+        for id in &state.unlisted {
+            by_ticket.remove(id);
+        }
+        let unlisted = state.unlisted.iter().map(|id| (*id, None));
+        let keyed = by_ticket
+            .iter()
+            .map(|(id, keys)| (*id, Some(keys.as_slice())));
+        for (id, keys) in unlisted.chain(keyed) {
             if self.shared.lock().running.insert(id) {
-                stop_jobs(&*self.lanes, &self.shared, id, Some(&keys));
+                stop_jobs(&*self.lanes, &self.shared, id, keys);
             }
         }
     }
@@ -467,7 +475,7 @@ fn refused(state: &State, config: &Config, id: TicketId) -> Option<String> {
         Some("launching is paused: yard resume lets passes start".to_string())
     } else if state.running.contains(&id) {
         Some(format!("a pass over {id} is running"))
-    } else if state.unstopped.values().any(|ticket| *ticket == id) {
+    } else if state.unlisted.contains(&id) || state.unstopped.values().any(|ticket| *ticket == id) {
         Some(format!("a job of {id} has not stopped yet"))
     } else if state.awaiting.contains(host) {
         Some(format!(
@@ -610,12 +618,21 @@ pub fn pass(
 /// Stop the jobs of a ticket yardd has just stopped, or only those under
 /// `keys`, which counts as running until this returns, so no pass a release
 /// lets in starts beside the stop. A job whose stop fails stays in
-/// `unstopped`, for the next tick to try again.
+/// `unstopped`, for the next tick to try again; a stop of all the ticket's
+/// jobs that fails before they are listed leaves the ticket in `unlisted`.
 fn stop_jobs(lanes: &dyn Lanes, shared: &Shared, id: TicketId, keys: Option<&[String]>) {
-    if let Err(error) = lanes.stop_jobs(id, keys, shared) {
+    let stopped = lanes.stop_jobs(id, keys, shared);
+    let mut state = shared.lock();
+    if let Err(error) = &stopped {
         eprintln!("yardd: stopping {id}'s jobs: {error}");
     }
-    shared.lock().running.remove(&id);
+    if keys.is_none() {
+        match stopped {
+            Ok(()) => state.unlisted.remove(&id),
+            Err(_) => state.unlisted.insert(id),
+        };
+    }
+    state.running.remove(&id);
 }
 
 /// Errors that neither count toward [`MAX_ERRORS`] nor reset the count:

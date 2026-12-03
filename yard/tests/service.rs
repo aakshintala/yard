@@ -34,6 +34,8 @@ struct FakeLanes {
     green: AtomicBool,
     /// How many passes from now end in an error before reaching the conductor.
     errors: AtomicU32,
+    /// How many stops of a ticket's jobs from now fail before listing them.
+    stop_errors: AtomicU32,
 }
 
 impl Lanes for FakeLanes {
@@ -71,6 +73,10 @@ impl Lanes for FakeLanes {
         keys: Option<&[String]>,
         shared: &Shared,
     ) -> Result<(), ServiceError> {
+        if self.stop_errors.load(Ordering::SeqCst) > 0 {
+            self.stop_errors.fetch_sub(1, Ordering::SeqCst);
+            return Err(ServiceError::UnknownHost("database is busy".to_string()));
+        }
         let store = Store::open(&self.config.database, self.clock.clone())?;
         let jobs = self.jobs.lock().unwrap();
         let host = &self.config.service.host;
@@ -127,6 +133,7 @@ impl World {
             git: Mutex::new(FakeGit::new()),
             green: AtomicBool::new(true),
             errors: AtomicU32::new(0),
+            stop_errors: AtomicU32::new(0),
         });
         let shared = Arc::new(Shared::new(1));
         let dispatcher =
@@ -1192,6 +1199,26 @@ fn a_stop_that_fails_after_a_park_is_tried_again_on_the_next_tick() {
     assert_eq!(world.tick(), []);
     world.assert_stopped(a, &key);
     assert!(world.shared.lock().unstopped.is_empty());
+}
+
+#[test]
+fn a_stop_that_fails_before_listing_the_jobs_is_tried_again_on_the_next_tick() {
+    let mut world = World::new("park-listing-retry");
+    let a = world.ticket("a", TicketKind::Task);
+    let key = world.running_build(a);
+    world.lanes.stop_errors.store(1, Ordering::SeqCst);
+    world.lanes.errors.store(MAX_ERRORS, Ordering::SeqCst);
+    for _ in 0..MAX_ERRORS {
+        assert_eq!(world.tick(), [a]);
+        world.clock.advance(WAIT);
+    }
+    assert_eq!(world.last_event(a), "parked");
+    assert_eq!(world.shared.slots.in_use(), 1);
+    assert!(world.shared.lock().unlisted.contains(&a));
+
+    assert_eq!(world.tick(), []);
+    world.assert_stopped(a, &key);
+    assert!(world.shared.lock().unlisted.is_empty());
 }
 
 #[test]
