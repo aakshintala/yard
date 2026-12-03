@@ -31,6 +31,13 @@ One long-lived TCP connection per worker, opened by the worker to `yardd`'s addr
 
 `yardd` listens only on the address in `[service] worker_listen`, which is the box's tailnet address. Each worker proves its host with a token: `register` carries it, `yardd` compares it in constant time with the file named by `[hosts.<name>] worker_token`, and a wrong token gets `refused` and a closed connection.
 
+Until its token is proven the peer is anyone who can reach the address, so `yardd` limits what it accepts from it (#116):
+
+- The first line is at most 64 KiB and must arrive whole within 5 s of connecting; otherwise the connection is closed unanswered. At most 16 connections that have not registered are open at once; one over the cap is closed unanswered.
+- A refusal before the token is proven (not `register`, unknown host, no or unusable token file, wrong token) says only `refused`; the detail goes to `yardd`'s log. A refusal after it (version, roots, a host already connected) names the reason.
+- A token file whose trimmed content is shorter than 32 bytes accepts no token, and `yardd` refuses to start with one.
+- After `registered`, each line is at most 16 MiB (a `fetch` reply carries 4 MiB as base64), and a worker silent for 45 s is dropped.
+
 ## 2. Messages
 
 One JSON object per line, with a `type`. Calls from `yardd` have an `id`; the worker answers each with `reply {id, ok}` or `reply {id, error: {kind, message}}`, where `kind` is `failed`, `head_moved`, `rate_limited` or `not_mergeable`, matching `PortError`.
@@ -39,7 +46,7 @@ One JSON object per line, with a `type`. Calls from `yardd` have an `id`; the wo
 |---|---|---|---|
 | `register` | worker | `host`, `token`, `version`, `clones`, `worktrees` (until W3 they must equal `yard.toml`'s), `jobs`: `[{key, state}]`, `state` one of `pending`, `running`, `ended`, `lost` | First line on every connection. `jobs` lists every job dir under the worker's state root, and as `pending` every `launch` accepted on an earlier connection that has not yet started, so `yardd` can rebuild slots and wake waiting passes after either side restarts |
 | `registered` | yardd | `lease_secs`, `stop`: `[key]` | The worker is accepted. `stop` lists each `running` or `pending` job in `register.jobs` whose ticket is closed, being closed, or not placed on this host; the worker stops them, and leaves a `STOPPED` tombstone for each `pending` one, before it reads another line. `lease_secs` is `[service] worker_lease_secs`; see section 5 |
-| `refused` | yardd | `reason` | Bad token, unknown host, a host already connected, or a `version` other than `yardd`'s. `yardd` logs it and closes |
+| `refused` | yardd | `reason` | Bad token, unknown host, a host already connected, or a `version` other than `yardd`'s. `yardd` logs it and closes. Before the token is proven the reason is only `refused` (section 1) |
 | `capacity` | worker | `lanes`, `builds`, `repos` (`owner/name` with a clone present) | After `registered`, and again after the worker rereads its config (`SIGHUP`). The host's own ceiling; see section 6 |
 | `launch` | yardd | `id`, `key`, `order` (below) | `RemoteJobRunner::start`. Under the ticket's lock, at the moment of start, the worker checks the fences of section 5 (connection live, order within `start_within_secs`, lease not past, no `closed/<ticket>`, no `STOPPED` for the key) and replies `failed` if one has moved. Otherwise it writes the job dir and starts `yard supervise`, as `LiveJobRunner::start` does today |
 | `started` | worker | `id`, `key`, `handle` | The reply to `launch`: the job dir is locked and running |

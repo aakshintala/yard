@@ -10,6 +10,7 @@ pub mod actor;
 pub mod console;
 pub mod gate;
 pub mod hold;
+mod lines;
 pub mod server;
 pub mod tokens;
 pub mod workers;
@@ -268,6 +269,8 @@ pub enum ServiceError {
         addr: std::net::SocketAddr,
         source: std::io::Error,
     },
+    #[error("{0}")]
+    WorkerToken(String),
     #[error("the yard binary: {0}")]
     Exe(std::io::Error),
 }
@@ -275,8 +278,11 @@ pub enum ServiceError {
 /// Bind the CLI's socket. A socket file nobody answers on is left from a
 /// yardd that died, and is replaced; one that answers is another yardd.
 /// The socket is readable and writable by its owner and group, so lanes
-/// running as another user in the group can reach it.
+/// running as another user in the group can reach it. It is bound in a
+/// private directory and moved into place once its mode is set, so it never
+/// appears with the umask's mode; a directory made for it is 0750.
 pub fn bind(path: &Path) -> Result<UnixListener, ServiceError> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let error = |source| ServiceError::Socket {
         path: path.to_path_buf(),
         source,
@@ -287,13 +293,28 @@ pub fn bind(path: &Path) -> Result<UnixListener, ServiceError> {
         }
         std::fs::remove_file(path).map_err(error)?;
     }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(error)?;
-    }
-    let listener = UnixListener::bind(path).map_err(error)?;
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o660);
-    std::fs::set_permissions(path, mode).map_err(error)?;
-    Ok(listener)
+    let dir = path.parent().unwrap_or(Path::new(""));
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o750)
+        .create(dir)
+        .map_err(error)?;
+    static BINDS: AtomicUsize = AtomicUsize::new(0);
+    let bind = BINDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let private = dir.join(format!(".yardd-{}-{bind}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&private);
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&private)
+        .map_err(error)?;
+    let staged = private.join("s");
+    let bound = UnixListener::bind(&staged).and_then(|listener| {
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o660))?;
+        std::fs::rename(&staged, path)?;
+        Ok(listener)
+    });
+    let _ = std::fs::remove_dir_all(&private);
+    bound.map_err(error)
 }
 
 /// The build cap the config gives `host`, before any set in the store.
@@ -323,6 +344,7 @@ struct Args {
 pub fn main() -> Result<(), ServiceError> {
     let args = Args::parse();
     let config = Config::load(&args.config)?;
+    workers::check_tokens(&config).map_err(ServiceError::WorkerToken)?;
     let yard = std::env::current_exe().map_err(ServiceError::Exe)?;
     let shared = Arc::new(Shared::new(configured_build_cap(&config)?));
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
