@@ -771,7 +771,7 @@ pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<b
     let spend = store.spend(ticket)?;
     let payload = match (spend.cost_usd, median.cost_usd) {
         (Some(cost), Some(median_cost)) => {
-            if median_cost <= 0.0 || cost <= SPEND_FACTOR as f64 * median_cost {
+            if cost <= SPEND_FACTOR as f64 * median_cost {
                 return Ok(false);
             }
             json!({

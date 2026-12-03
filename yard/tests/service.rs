@@ -940,6 +940,92 @@ fn the_spend_brake_counts_cost_when_every_ticket_compared_has_one() {
     assert_eq!(stop.payload["median_tokens"], 100);
 }
 
+/// Three merged tickets, each one build job of 100 tokens and `median_cost`
+/// dollars, and a closure that spends on a ticket.
+fn costed_merges(world: &World, median_cost: f64) -> impl Fn(TicketId, Option<u64>, Usage) + '_ {
+    let spent = move |id: TicketId, tokens: Option<u64>, usage: Usage| {
+        let run = world.store.start_run(id, "lane-host").unwrap();
+        let job = world.store.new_job(run, id, JobKind::Build).unwrap();
+        world
+            .store
+            .finish_job_using(job.id, JobState::Succeeded, "log", tokens, &usage)
+            .unwrap();
+        world.store.end_run(run, "done").unwrap();
+    };
+    for title in ["m1", "m2", "m3"] {
+        let merged = world.ticket(title, TicketKind::Task);
+        let usage = Usage {
+            cost_usd: Some(median_cost),
+            cost_estimated: Some(false),
+            ..Usage::default()
+        };
+        spent(merged, Some(100), usage);
+        let merge = json!({"pr": 1, "commit": "m"});
+        world
+            .store
+            .append_event(merged, "merge.done", &merge)
+            .unwrap();
+    }
+    spent
+}
+
+fn paid(cost_usd: f64) -> Usage {
+    Usage {
+        cost_usd: Some(cost_usd),
+        cost_estimated: Some(false),
+        ..Usage::default()
+    }
+}
+
+#[test]
+fn a_zero_dollar_median_stops_a_ticket_that_spent_anything() {
+    let world = World::new("brake-zero");
+    let spent = costed_merges(&world, 0.0);
+    let brake = |id| {
+        let mut medians = yard::dispatcher::Medians::new();
+        yard::dispatcher::brake(&world.store, id, &mut medians).unwrap()
+    };
+    let free = world.ticket("free", TicketKind::Task);
+    spent(free, Some(100), paid(0.0));
+    assert!(!brake(free));
+
+    let dear = world.ticket("dear", TicketKind::Task);
+    spent(dear, Some(100), paid(4.0));
+    assert!(brake(dear));
+    let events = world.store.events(dear).unwrap();
+    let stop = events.last().unwrap();
+    assert_eq!(stop.payload["measure"], "cost");
+    assert_eq!(stop.payload["median_cost_usd"], 0.0);
+}
+
+#[test]
+fn a_model_job_with_no_cost_makes_the_brake_count_tokens_whatever_it_recorded() {
+    let world = World::new("brake-uncosted");
+    let spent = costed_merges(&world, 1.0);
+    let measure = |id| {
+        let mut medians = yard::dispatcher::Medians::new();
+        assert!(yard::dispatcher::brake(&world.store, id, &mut medians).unwrap());
+        let events = world.store.events(id).unwrap();
+        events.last().unwrap().payload["measure"].clone()
+    };
+    // One job costs $2 and 1,000 tokens; the other ended with no usage at all.
+    let bare = world.ticket("bare", TicketKind::Task);
+    spent(bare, Some(1_000), paid(2.0));
+    spent(bare, None, Usage::default());
+    assert_eq!(measure(bare), "tokens");
+
+    // A record that gave input but not output has a count that is not
+    // input plus output, and no cost.
+    let half = world.ticket("half", TicketKind::Task);
+    spent(half, Some(1_000), paid(2.0));
+    let only_input = Usage {
+        input_tokens: Some(5),
+        ..Usage::default()
+    };
+    spent(half, None, only_input);
+    assert_eq!(measure(half), "tokens");
+}
+
 #[test]
 fn the_spend_brake_compares_a_ticket_with_its_own_repos_median() {
     let world = World::new("brake-repo");

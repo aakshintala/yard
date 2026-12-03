@@ -56,12 +56,15 @@ pub struct Job {
 /// figure is partial when fewer than `jobs` gave it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Spent {
-    /// The jobs that ran a model and ended: every job but a check.
+    /// The jobs that ran a model, ended or not: every job but a check. A
+    /// job still running has given nothing yet, so it makes every figure
+    /// partial.
     pub jobs: usize,
     pub cost_usd: f64,
     /// How many of `jobs` gave a cost.
     pub cost_jobs: usize,
-    /// How much of `cost_usd` is the runner's estimate.
+    /// How much of `cost_usd` is the runner's estimate; a cost whose record
+    /// lacks the flag counts as estimated.
     pub estimated_usd: f64,
     /// Input, output, cache read and cache write, in that order.
     pub tokens: Vec<TokenSum>,
@@ -80,7 +83,7 @@ impl Spent {
     pub fn of(jobs: &[Job]) -> Spent {
         let ended: Vec<&Usage> = jobs
             .iter()
-            .filter(|job| job.kind != JobKind::Check && job.state.is_some())
+            .filter(|job| job.kind != JobKind::Check)
             .map(|job| &job.usage)
             .collect();
         let sum = |kind, field: fn(&Usage) -> Option<u64>| {
@@ -96,12 +99,11 @@ impl Spent {
             .filter_map(|usage| Some((usage.cost_usd?, usage.cost_estimated)));
         Spent {
             jobs: ended.len(),
-            cost_usd: costs.clone().map(|(cost, _)| cost).sum(),
+            cost_usd: costs.clone().fold(0.0, |sum, (cost, _)| sum + cost),
             cost_jobs: costs.clone().count(),
             estimated_usd: costs
-                .filter(|(_, estimated)| *estimated == Some(true))
-                .map(|(cost, _)| cost)
-                .sum(),
+                .filter(|(_, estimated)| *estimated != Some(false))
+                .fold(0.0, |sum, (cost, _)| sum + cost),
             tokens: vec![
                 sum("input", |usage| usage.input_tokens),
                 sum("output", |usage| usage.output_tokens),
@@ -674,7 +676,7 @@ mod tests {
                 .finish_job_using(job, JobState::Succeeded, "log", Some(1), &usage)
                 .unwrap();
         }
-        // A check and a job still running are not counted.
+        // A check is not counted; a job still running is, and gave nothing yet.
         let check = store.new_job(run, id, JobKind::Check).unwrap().id;
         store
             .finish_job(check, JobState::Failed, "log", None)
@@ -682,7 +684,7 @@ mod tests {
         store.new_job(run, id, JobKind::Fix).unwrap();
 
         let spent = Spent::of(&store.jobs(id).unwrap());
-        assert_eq!(spent.jobs, 2);
+        assert_eq!(spent.jobs, 3);
         assert_eq!((spent.cost_usd, spent.cost_jobs), (4.0, 1));
         assert_eq!(spent.estimated_usd, 4.0);
         let sums: Vec<_> = spent
@@ -701,8 +703,9 @@ mod tests {
         );
         assert_eq!(
             spent.line(),
-            "$4.00 (1 of 2 jobs), $4.00 estimated; tokens: input 150, output 51150, \
-             cache read 9050561 (1 of 2 jobs), cache write 173988 (1 of 2 jobs)"
+            "$4.00 (1 of 3 jobs), $4.00 estimated; tokens: input 150 (2 of 3 jobs), \
+             output 51150 (2 of 3 jobs), cache read 9050561 (1 of 3 jobs), \
+             cache write 173988 (1 of 3 jobs)"
         );
     }
 

@@ -17,10 +17,12 @@ use crate::types::{JobId, TicketId, Timestamp};
 pub struct Spend {
     pub tokens: i64,
     pub wall_ms: i64,
-    /// The cost of its jobs, estimated or not, in USD. `None` when a job
-    /// that recorded tokens recorded no cost, so the sum would leave it out.
+    /// The cost of its jobs, estimated or not, in USD. `None` when a model
+    /// job (any but a check), ended or not, has no cost, so the sum would
+    /// leave it out.
     pub cost_usd: Option<f64>,
-    /// How much of `cost_usd` is the runner's estimate.
+    /// How much of `cost_usd` is the runner's estimate. A cost whose record
+    /// lacks the flag counts as estimated: it is not known to be exact.
     pub estimated_usd: f64,
 }
 
@@ -51,9 +53,9 @@ const SPEND: &str = "
      JOIN runs ON runs.id = jobs.run_id WHERE runs.ticket_id = tickets.id),
     (SELECT COALESCE(SUM(jobs.cost_usd), 0.0) FROM jobs
      JOIN runs ON runs.id = jobs.run_id
-     WHERE runs.ticket_id = tickets.id AND jobs.cost_estimated = 1),
+     WHERE runs.ticket_id = tickets.id AND COALESCE(jobs.cost_estimated, 1) = 1),
     (SELECT COUNT(*) FROM jobs JOIN runs ON runs.id = jobs.run_id
-     WHERE runs.ticket_id = tickets.id AND jobs.tokens IS NOT NULL
+     WHERE runs.ticket_id = tickets.id AND jobs.kind != 'check'
        AND jobs.cost_usd IS NULL)";
 
 fn spend_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<Spend> {
@@ -373,6 +375,36 @@ mod tests {
         assert_eq!(spend.estimated_usd, 1.0);
 
         end(None, None);
+        assert_eq!(store.spend(t).unwrap().cost_usd, None);
+    }
+
+    #[test]
+    fn a_cost_with_no_estimated_flag_counts_as_estimated() {
+        let (store, _) = store();
+        let t = ticket(&store, "t", &[]).id;
+        let run = store.start_run(t, "h").unwrap();
+        let job = store.new_job(run, t, JobKind::Build).unwrap();
+        let usage = Usage {
+            cost_usd: Some(4.0),
+            ..Usage::default()
+        };
+        store
+            .finish_job_using(job.id, JobState::Succeeded, "log", None, &usage)
+            .unwrap();
+        let spend = store.spend(t).unwrap();
+        assert_eq!(spend.cost_usd, Some(4.0));
+        assert_eq!(spend.estimated_usd, 4.0);
+    }
+
+    #[test]
+    fn a_model_job_that_ended_with_no_cost_leaves_the_cost_unknown_with_or_without_tokens() {
+        let (store, _) = store();
+        let t = ticket(&store, "t", &[]).id;
+        let run = store.start_run(t, "h").unwrap();
+        let job = store.new_job(run, t, JobKind::Build).unwrap();
+        store
+            .finish_job_using(job.id, JobState::Succeeded, "log", None, &Usage::default())
+            .unwrap();
         assert_eq!(store.spend(t).unwrap().cost_usd, None);
     }
 
