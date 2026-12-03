@@ -2709,12 +2709,15 @@ mod tests {
         world.config.roles = Config::parse(&text, Path::new("")).unwrap().roles;
         let set = world.yard(&["status", "--role", "coordinator", "--doing", "x"]);
         assert_eq!(set.unwrap().text, "coordinator: x");
-        let refused = world.yard(&["status", "--role", "surveyor", "--doing", "x"]);
+        // A built-in stays a role when the table leaves it out.
+        let built_in = world.yard(&["status", "--role", "surveyor", "--doing", "x"]);
+        assert_eq!(built_in.unwrap().text, "surveyor: x");
+        let refused = world.yard(&["status", "--role", "nobody", "--doing", "x"]);
         assert!(
             refused
                 .unwrap_err()
                 .to_string()
-                .contains("surveyor is not a role")
+                .contains("nobody is not a role")
         );
     }
 
