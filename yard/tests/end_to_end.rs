@@ -830,6 +830,86 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
     assert!(!world.record(ticket).contains(&"parked".to_string()));
 }
 
+/// A role settles one of two stuck findings after the pass has read the
+/// record and before it appends the `finding_stuck` park it derived. The park
+/// that is written must not name the settled finding.
+#[test]
+fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let findings = vec![
+        "The widget drops its fourth item.".to_string(),
+        "The widget leaks its handle.".to_string(),
+    ];
+    let review = JobOutput::Review { findings };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    for _ in 0..2 {
+        let still_open = JobOutput::Verify {
+            open: vec![FindingId(1), FindingId(2)],
+            new: Vec::new(),
+            surveyor: Vec::new(),
+            preexisting: Vec::new(),
+        };
+        world
+            .jobs
+            .script(JobKind::Verify, JobState::Succeeded, still_open);
+    }
+    let verifies = || {
+        let kinds = world.job_kinds();
+        kinds.iter().filter(|k| **k == JobKind::Verify).count()
+    };
+    let settled = Cell::new(false);
+    let settle = || {
+        // Once, on the read that precedes the park: two verifies ran.
+        if verifies() < 2 || settled.replace(true) {
+            return;
+        }
+        let one = vec![FindingId(1)];
+        let event = Event::FindingsSettled {
+            findings: one.clone(),
+            by: "flywheel".to_string(),
+        };
+        let (name, payload) = event.to_row().unwrap();
+        world
+            .store
+            .settle_findings(ticket, &one, &name, &payload)
+            .unwrap();
+    };
+    let github = Limited {
+        inner: &world.github,
+        on_open: Cell::new(false),
+        on_read: Cell::new(false),
+        after_read: &settle,
+        refusals: Cell::new(0),
+    };
+    let conductor = Conductor {
+        github: &github,
+        ..world.conductor("lane-a")
+    };
+    let outcome = loop {
+        let report = conductor.run(ticket).unwrap();
+        let Outcome::Wait { on, .. } = &report.outcome else {
+            break report.outcome;
+        };
+        let Wait::Pr(PrWait::StaleHead { pushed, .. }) = on else {
+            panic!("unexpected wait: {on:?}");
+        };
+        let caught_up = FakeGitHub::snapshot(pushed, CheckState::Passed);
+        world.github.set_pr(PrNumber(1), caught_up).unwrap();
+    };
+
+    assert!(settled.get());
+    let Outcome::Park(report) = outcome else {
+        panic!("expected a park, got {outcome:?}");
+    };
+    assert_eq!(report.reason, ParkReason::FindingStuck);
+    let lines: Vec<&str> = report.seen.lines().collect();
+    assert_eq!(lines.len(), 2, "{}", report.seen);
+    assert!(lines[1].starts_with("2 "), "{}", report.seen);
+}
+
 /// The fake job runner with something a test makes happen while a job runs:
 /// `started` is called with the kind of each job just after it starts, and
 /// `wait` before each wait. An error from either is the conductor dying there.

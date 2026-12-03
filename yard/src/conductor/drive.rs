@@ -283,7 +283,7 @@ impl Conductor<'_> {
             };
             // When a settle landed since the record was read, place again.
             if let Outcome::Park(report) = &outcome
-                && !self.append_park(ticket, report, pr.as_ref())?
+                && !self.append_park(ticket, report, &facts, pr.as_ref())?
             {
                 continue;
             }
@@ -312,6 +312,7 @@ impl Conductor<'_> {
         &self,
         ticket: &Ticket,
         report: &ParkReport,
+        facts: &Facts,
         pr: Option<&PrRead>,
     ) -> Result<bool, ConductorError> {
         let (name, payload) = Event::Parked(report.clone())
@@ -340,9 +341,13 @@ impl Conductor<'_> {
                     }
                 }
                 let placed = place(ticket.kind, &Facts::fold(&events), pr).position;
+                // A stuck park also names its findings: one settled since the
+                // read makes the `seen` stale, so the pass places again.
                 let still = matches!(
                     placed,
                     Position::Park(ref now) if now.reason == report.reason
+                        && (report.reason != ParkReason::FindingStuck
+                            || now.seen == stuck_seen(facts, |_| None))
                 );
                 if !still {
                     written = false;

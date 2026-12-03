@@ -572,11 +572,15 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 ),
             ),
             // A stuck finding wins over a surveyor hold and the round limit.
-            Step::Fix if !facts.stuck().is_empty() => park(
-                Step::Verify,
-                ParkReason::FindingStuck,
-                stuck_seen(facts, |_| None),
-            ),
+            // The round alert is the one the fix would have raised.
+            Step::Fix if !facts.stuck().is_empty() => {
+                rounds = Rounds::starting(facts.fixes + 1, facts.acknowledged);
+                park(
+                    Step::Verify,
+                    ParkReason::FindingStuck,
+                    stuck_seen(facts, |_| None),
+                )
+            }
             Step::Fix
                 if facts
                     .open_findings
@@ -1243,6 +1247,17 @@ mod tests {
             Step::Merge
         );
         assert!(!matches!(at(&events, None), Position::Park(_)));
+    }
+
+    #[test]
+    fn a_stuck_park_at_the_round_limit_keeps_the_round_alert() {
+        let mut events = up_to_review(&[1]);
+        (1..=4).for_each(|number| events.extend(round(number)));
+        events.extend(round_open(5, &[4], &[]));
+        let derived = position(TicketKind::Task, &events, None);
+        assert!(matches!(derived.position, Position::Park(_)));
+        assert_eq!(derived.rounds, Rounds::starting(6, false));
+        assert!(derived.rounds.alert);
     }
 
     #[test]
