@@ -1,16 +1,18 @@
 //! The dispatcher: the part of `yardd` that launches conductor passes.
 //!
-//! Each tick it makes a backup when one is due, reads main's CI for every
-//! repo, then, unless launching is paused, launches a pass on its own thread
+//! Each tick it makes a backup when one is due, fires the commitments whose
+//! time has come, reads main's CI for every repo, then, unless launching is paused, launches a pass on its own thread
 //! for each ticket that may run:
 //!
 //! - A ticket this host holds the claim on (in flight, last pass ended in a
 //!   wait) runs again once its wait is over. It already holds a lane.
 //! - A ticket on the ready list starts while the host has a free lane, its
 //!   repo's main is green, and no sweep shares its repo.
+//! - A ticket whose close was requested starts as a ready ticket does, even
+//!   with open blockers: the close runs whatever blocks the ticket.
 //!
-//! Neither runs while a pass over it is running, nor while its last record
-//! is a park or a spend stop: `yard unpark` puts it back. [`admit`] holds
+//! None runs while a pass over it is running, nor while a park or a spend
+//! stop has no unpark or close request after it. [`admit`] holds
 //! these checks, and `yard run` through `yardd` goes through it too.
 //!
 //! A pass that ends in an error is not a park: the ticket runs again after
@@ -31,11 +33,14 @@ use crate::conductor::{
 use crate::config::Config;
 use crate::ports::clock::Clock;
 use crate::service::{Lanes, Shared, holder};
-use crate::store::{Caps, Spend, Store, StoreError, Ticket, TicketKind, TicketState};
+use crate::store::{Caps, EventRow, Spend, Store, StoreError, Ticket, TicketKind, TicketState};
 use crate::types::{TicketId, Timestamp};
 
-/// Event names that stop a ticket until a later record (`unparked`) follows.
+/// Event names that stop a ticket until one of [`RELEASES`] follows.
 pub const STOPS: [&str; 2] = ["parked", SPEND_STOPPED];
+/// Event names that release a stop: an unpark, or a close request, which
+/// must run.
+pub const RELEASES: [&str; 2] = [UNPARKED, "close.requested"];
 /// Appended when a ticket's spend passes the brake.
 pub const SPEND_STOPPED: &str = "spend.stopped";
 /// Appended by `yard unpark`: the ticket may run again.
@@ -111,6 +116,9 @@ impl Dispatcher {
         self.passes.retain(|pass| !pass.is_finished());
         let now = self.clock.now();
         let backup = self.backup(now);
+        if let Err(error) = self.store.fire_due() {
+            eprintln!("yardd: firing timed commitments: {error}");
+        }
         self.read_main();
         let launched = self.launch(now);
         backup?;
@@ -148,8 +156,13 @@ impl Dispatcher {
         }
         let held = self.store.held_by(&holder(&self.config.service.host))?;
         let ready = self.store.ready_list()?;
+        // A requested close drops the claim and may have open blockers, so
+        // it can be in neither list.
+        let closes = self.store.close_requested()?;
+        // A ticket in two lists is let in once: `admit` counts it running.
         let candidates = held.iter().copied();
         let candidates = candidates.chain(ready.iter().map(|ticket| ticket.id));
+        let candidates = candidates.chain(closes);
         let mut medians = None;
         let mut launched = Vec::new();
         for id in candidates {
@@ -240,9 +253,9 @@ pub fn caps(store: &Store, config: &Config) -> Result<Caps, StoreError> {
 /// nothing starts.
 ///
 /// No pass starts while launching is paused, while one over the ticket
-/// runs, or while its last record is a park or a spend stop. A ticket this
-/// host does not hold needs a free lane, a green main and no sweep sharing
-/// its repo. The spend brake may stop it here.
+/// runs, or while a park or a spend stop has no release after it. A ticket
+/// this host does not hold needs a free lane, a green main and no sweep
+/// sharing its repo. The spend brake may stop it here.
 pub fn admit(
     store: &Store,
     config: &Config,
@@ -266,14 +279,9 @@ pub fn admit(
         )));
     }
     let ticket = store.ticket(id)?;
-    let events = store.events(id)?;
-    if let Some(last) = events
-        .last()
-        .filter(|last| STOPS.contains(&last.name.as_str()))
-    {
+    if let Some(stop) = stopped(&store.events(id)?) {
         return Ok(Err(format!(
-            "{id}'s last record is {}: yard unpark it first",
-            last.name
+            "{id} is stopped by {stop}: yard unpark it first"
         )));
     }
     let held = store.held_by(&holder(&config.service.host))?;
@@ -302,13 +310,27 @@ pub fn admit(
     Ok(Ok(()))
 }
 
+/// The name of the last stop in `events` when no release follows it: any
+/// other record after a park (a tier change, an ack, a settle) leaves the
+/// ticket stopped.
+fn stopped(events: &[EventRow]) -> Option<&str> {
+    let at = events
+        .iter()
+        .rposition(|event| STOPS.contains(&event.name.as_str()))?;
+    let released = events[at + 1..]
+        .iter()
+        .any(|event| RELEASES.contains(&event.name.as_str()));
+    (!released).then(|| events[at].name.as_str())
+}
+
 /// Run one pass over a ticket [`admit`] let in, then stop counting it as
 /// running and note when it may run again: after the time GitHub asked for
 /// on a rate limit, after the configured wait on any other wait or an
 /// error, at once otherwise. The [`MAX_ERRORS`]th error in a row parks the
 /// ticket with `pass_failed` and the error's text; the ticket counts as
 /// running until the park is written, and the error count clears only once
-/// it is.
+/// it is. The count is the larger of this process's own and the ticket's
+/// stored runs that ended in an error, so a restart does not reset it.
 pub fn pass(
     lanes: &dyn Lanes,
     shared: &Shared,
@@ -318,6 +340,12 @@ pub fn pass(
 ) -> Result<Report, ConductorError> {
     let wait = Duration::from_secs(config.service.wait_secs);
     let result = lanes.pass(id, shared);
+    let stored = match &result {
+        Err(ConductorError::PassRunning(_)) | Ok(_) => None,
+        Err(_) => stored_errors(config, clock, id)
+            .inspect_err(|error| eprintln!("yardd: reading {id}'s errors in a row: {error}"))
+            .ok(),
+    };
     let again = match &result {
         Ok(Report {
             outcome:
@@ -344,9 +372,15 @@ pub fn pass(
         // Another pass over the ticket is at work: this one did nothing.
         Err(ConductorError::PassRunning(_)) => None,
         Err(error) => {
-            let errors = state.errors.entry(id).or_insert(0);
-            *errors += 1;
-            (*errors >= MAX_ERRORS).then(|| error.to_string())
+            let (since, count) = state.errors.entry(id).or_insert((0, 0));
+            // An unpark since the last error starts the count again.
+            if let Some((unparked, _)) = stored
+                && unparked != *since
+            {
+                (*since, *count) = (unparked, 0);
+            }
+            *count = (*count + 1).max(stored.map_or(0, |(_, count)| count));
+            (*count >= MAX_ERRORS).then(|| error.to_string())
         }
         Ok(_) => {
             state.errors.remove(&id);
@@ -375,6 +409,23 @@ pub fn pass(
         }
     }
     result
+}
+
+/// The seq of the ticket's latest `unparked` (0 if none), and how many of its
+/// stored runs in a row ended in an error since.
+fn stored_errors(
+    config: &Config,
+    clock: &Arc<dyn Clock>,
+    id: TicketId,
+) -> Result<(i64, u32), StoreError> {
+    let store = Store::open(&config.database, clock.clone())?;
+    let since = store
+        .events(id)?
+        .into_iter()
+        .rev()
+        .find(|event| event.name == UNPARKED)
+        .map_or(0, |event| event.seq);
+    Ok((since, store.errors_in_a_row(id, since)?))
 }
 
 /// Park the ticket with `pass_failed`, at the step its record puts it at.
@@ -567,7 +618,10 @@ mod tests {
         Store::open(&config.database, clock.clone()).unwrap();
 
         fail_out(&config, &shared, &clock, missing);
-        assert_eq!(shared.lock().errors.get(&missing), Some(&MAX_ERRORS));
+        assert_eq!(
+            shared.lock().errors.get(&missing).map(|(_, count)| *count),
+            Some(MAX_ERRORS)
+        );
         assert!(!shared.lock().running.contains(&missing));
 
         // The ticket appears; the next error parks it.
@@ -578,6 +632,159 @@ mod tests {
         assert!(pass(&Failing, &shared, &clock, &config, id).is_err());
         assert_eq!(store.events(id).unwrap().last().unwrap().name, "parked");
         assert!(!shared.lock().errors.contains_key(&id));
+    }
+
+    /// Every pass records a run that ends in an error, as the conductor does.
+    struct Erring {
+        database: PathBuf,
+        clock: Arc<crate::ports::clock::fake::FakeClock>,
+        /// How far the clock moves after each run.
+        step: Duration,
+    }
+
+    impl Lanes for Erring {
+        fn pass(&self, id: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            let store = Store::open(&self.database, self.clock.clone()).unwrap();
+            let run = store.start_run(id, "test-host").unwrap();
+            store.end_run(run, "error").unwrap();
+            self.clock.advance(self.step);
+            Failing.pass(id, &Shared::new(1))
+        }
+
+        fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
+            Ok(true)
+        }
+    }
+
+    /// One erring pass over the ticket on `shared`.
+    fn err(lanes: &Erring, shared: &Shared, config: &Config, id: TicketId) {
+        let clock: Arc<dyn Clock> = lanes.clock.clone();
+        shared.lock().running.insert(id);
+        assert!(pass(lanes, shared, &clock, config, id).is_err());
+    }
+
+    fn reasons(store: &Store, id: TicketId) -> Vec<String> {
+        store
+            .events(id)
+            .unwrap()
+            .iter()
+            .filter(|event| event.name == "parked")
+            .map(|event| event.payload["reason"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn errors_before_a_restart_count_toward_the_pass_failed_park() {
+        let config = config("restart");
+        let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+            1_000_000,
+        )));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        let lanes = Erring {
+            database: config.database.clone(),
+            clock,
+            step: Duration::from_millis(1),
+        };
+
+        let before = Shared::new(1);
+        err(&lanes, &before, &config, id);
+        err(&lanes, &before, &config, id);
+        assert!(reasons(&store, id).is_empty());
+
+        // yardd restarts: its memory is gone, the runs are not.
+        let after = Shared::new(1);
+        err(&lanes, &after, &config, id);
+        assert_eq!(reasons(&store, id), ["pass_failed"]);
+    }
+
+    #[test]
+    fn an_unpark_starts_the_count_again_after_a_restart() {
+        let config = config("unpark");
+        let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+            1_000_000,
+        )));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        let lanes = Erring {
+            database: config.database.clone(),
+            clock: clock.clone(),
+            step: Duration::from_millis(1),
+        };
+        let before = Shared::new(1);
+        for _ in 0..MAX_ERRORS {
+            err(&lanes, &before, &config, id);
+        }
+        assert_eq!(reasons(&store, id), ["pass_failed"]);
+
+        clock.advance(Duration::from_millis(1));
+        store
+            .append_event(id, UNPARKED, &json!({ "by": "yard unpark" }))
+            .unwrap();
+        let after = Shared::new(1);
+        err(&lanes, &after, &config, id);
+        err(&lanes, &after, &config, id);
+        assert_eq!(reasons(&store, id), ["pass_failed"]);
+        err(&lanes, &after, &config, id);
+        assert_eq!(reasons(&store, id), ["pass_failed", "pass_failed"]);
+    }
+
+    #[test]
+    fn an_unpark_starts_the_count_again_without_a_restart() {
+        let config = config("unpark-memory");
+        let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+            1_000_000,
+        )));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        let lanes = Erring {
+            database: config.database.clone(),
+            clock: clock.clone(),
+            step: Duration::from_millis(1),
+        };
+        let shared = Shared::new(1);
+        let dyn_clock: Arc<dyn Clock> = clock.clone();
+        // Two errors that wrote no run, then the ticket is stopped and
+        // unparked by other means.
+        for _ in 0..2 {
+            shared.lock().running.insert(id);
+            assert!(pass(&Failing, &shared, &dyn_clock, &config, id).is_err());
+        }
+        clock.advance(Duration::from_millis(1));
+        store
+            .append_event(id, UNPARKED, &json!({ "by": "yard unpark" }))
+            .unwrap();
+
+        err(&lanes, &shared, &config, id);
+        assert!(reasons(&store, id).is_empty());
+    }
+
+    #[test]
+    fn runs_and_an_unpark_in_one_millisecond_are_ordered_by_the_record() {
+        let config = config("unpark-same-ms");
+        let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+            1_000_000,
+        )));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        // The clock never moves.
+        let lanes = Erring {
+            database: config.database.clone(),
+            clock,
+            step: Duration::ZERO,
+        };
+        err(&lanes, &Shared::new(1), &config, id);
+        err(&lanes, &Shared::new(1), &config, id);
+        store
+            .append_event(id, UNPARKED, &json!({ "by": "yard unpark" }))
+            .unwrap();
+
+        // Each pass on a fresh `Shared`, as after a restart.
+        err(&lanes, &Shared::new(1), &config, id);
+        err(&lanes, &Shared::new(1), &config, id);
+        assert!(reasons(&store, id).is_empty());
+        err(&lanes, &Shared::new(1), &config, id);
+        assert_eq!(reasons(&store, id), ["pass_failed"]);
     }
 
     /// Main reads as `green` says; no pass is ever launched.

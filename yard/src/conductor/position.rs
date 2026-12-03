@@ -168,6 +168,12 @@ impl Facts {
                     facts.head_job = None;
                     facts.check_failed = None;
                     facts.checked = None;
+                    // No review saw a commit by hand, so both run again. A
+                    // fix waiting on its verify needs none: the verify's
+                    // diff, from the fix base to the head, holds the move.
+                    if !facts.fix_unverified {
+                        facts.reviewed.clear();
+                    }
                 }
                 Event::Pushed { commit } => {
                     facts.pushed = Some(commit.clone());
@@ -1278,6 +1284,43 @@ mod tests {
         assert_eq!(facts.head, Some(sha("h1")));
         assert_eq!(facts.checked, None);
         assert_eq!(at(&events, None), Position::Run(Step::Check));
+    }
+
+    #[test]
+    fn a_commit_by_hand_after_the_reviews_is_reviewed_before_merge() {
+        let mut events = up_to_review(&[]);
+        events.push(Event::WorktreeMoved { commit: sha("x9") });
+        events.extend(shipped("x9"));
+        let green = pr_read("x9", PrState::Open, &[CheckState::Passed]);
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Review));
+
+        for kind in [ReviewKind::Code, ReviewKind::Behaviour] {
+            events.push(Event::Reviewed {
+                job: JobId(6),
+                review: ReviewId(2),
+                commit: sha("x9"),
+                findings: Vec::new(),
+                kind,
+            });
+        }
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
+    }
+
+    #[test]
+    fn a_commit_by_hand_during_a_fix_round_is_left_to_its_verify() {
+        let mut events = up_to_review(&[1]);
+        events.push(Event::Fixed {
+            job: JobId(4),
+            commit: sha("f1"),
+            report: None,
+            round: 1,
+            findings: Vec::new(),
+        });
+        events.push(Event::WorktreeMoved { commit: sha("x9") });
+        events.extend(shipped("x9"));
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.fix_base, Some(sha("c1")));
+        assert_eq!(at(&events, None), Position::Run(Step::Verify));
     }
 
     #[test]

@@ -203,6 +203,26 @@ impl Store {
         Ok(tickets)
     }
 
+    /// Open tickets with a `close.requested` and no `after_merge.done`,
+    /// blocked or not: the dispatcher launches these to run the close.
+    pub fn close_requested(&self) -> Result<Vec<TicketId>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id FROM tickets
+             WHERE state = ?1
+               AND EXISTS (SELECT 1 FROM events
+                   WHERE ticket_id = tickets.id AND name = 'close.requested')
+               AND NOT EXISTS (SELECT 1 FROM events
+                   WHERE ticket_id = tickets.id AND name = 'after_merge.done')
+             ORDER BY id",
+        )?;
+        let ids = statement
+            .query_map(params![text(&TicketState::Open)?], |row| {
+                Ok(TicketId(row.get(0)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(ids)
+    }
+
     /// Close a ticket and return the open tickets this leaves with no open
     /// blocker. Closing a closed ticket changes nothing and returns the same.
     pub fn close_ticket(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
@@ -228,7 +248,20 @@ impl Store {
         name: &str,
         payload: &Value,
     ) -> Result<EventRow, StoreError> {
+        self.request_close_checked(id, name, payload, || Ok(()))
+    }
+
+    /// [`Store::request_close`] after `check`, which reads inside the same
+    /// transaction; when it refuses, nothing is written.
+    pub fn request_close_checked(
+        &self,
+        id: TicketId,
+        name: &str,
+        payload: &Value,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<EventRow, StoreError> {
         let tx = self.transaction()?;
+        check().map_err(|reason| StoreError::Refused { ticket: id, reason })?;
         if self.ticket(id)?.state == TicketState::Closed {
             return Err(StoreError::Closed(id));
         }

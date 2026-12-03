@@ -23,16 +23,42 @@ impl Drop for World {
 }
 
 fn world(name: &str, timeout: Duration) -> World {
+    world_at(name, timeout, None, false)
+}
+
+/// A world whose config has `[console] origin`.
+fn world_with(name: &str, timeout: Duration, origin: Option<&str>) -> World {
+    world_at(name, timeout, origin, false)
+}
+
+/// A world whose console is a WebAuthn relying party on `localhost`.
+fn world_with_passkeys(name: &str) -> World {
+    world_at(name, Duration::from_secs(5), None, true)
+}
+
+fn world_at(name: &str, timeout: Duration, origin: Option<&str>, passkeys: bool) -> World {
     let dir = std::env::temp_dir().join(format!("yard-console-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let mut config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    config.console = origin.map(|origin| crate::config::Console {
+        listen: "127.0.0.1:7878".parse().unwrap(),
+        origin: Some(origin.to_string()),
+        rp_id: None,
+    });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
     let store = Store::open(&config.database, clock.clone()).unwrap();
     let shared = Arc::new(Shared::new(1));
     let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = listener.local_addr().unwrap();
+    if passkeys {
+        config.console = Some(crate::config::Console {
+            listen: addr,
+            rp_id: Some("localhost".to_string()),
+            origin: Some(format!("http://localhost:{}", addr.port())),
+        });
+    }
     let console = Console {
         config,
         clock,
@@ -49,20 +75,29 @@ fn world(name: &str, timeout: Duration) -> World {
     }
 }
 
-/// Send `request` as is and read the whole answer.
+/// Send `request`, with `Host: <addr>` after its first line unless it names
+/// a host, and read the whole answer.
 fn send(addr: SocketAddr, request: &[u8]) -> String {
     let mut stream = TcpStream::connect(addr).unwrap();
-    stream.write_all(request).unwrap();
+    let mut request = request.to_vec();
+    let named = request
+        .windows(6)
+        .any(|w| w.eq_ignore_ascii_case(b"\nhost:"));
+    if let Some(at) = request.iter().position(|&b| b == b'\n')
+        && !named
+    {
+        let host = format!("Host: {addr}\r\n");
+        request.splice(at + 1..at + 1, host.bytes());
+    }
+    // One write: a server that refuses early closes before a later one.
+    stream.write_all(&request).unwrap();
     let mut answer = String::new();
     stream.read_to_string(&mut answer).unwrap();
     answer
 }
 
 fn get(addr: SocketAddr, path: &str) -> String {
-    send(
-        addr,
-        format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes(),
-    )
+    send(addr, format!("GET {path} HTTP/1.1\r\n\r\n").as_bytes())
 }
 
 fn status(answer: &str) -> &str {
@@ -208,14 +243,20 @@ fn bad_requests_get_their_status() {
 
     let post = send(
         world.addr,
-        b"POST /api/system HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}",
+        format!(
+            "POST /api/system HTTP/1.1\r\nOrigin: http://{}\r\nContent-Length: 2\r\n\r\n{{}}",
+            world.addr
+        )
+        .as_bytes(),
     );
-    assert_eq!(status(&post), "405");
-    assert_eq!(header(&post, "allow"), Some("GET, HEAD"));
-    assert_eq!(
-        status(&send(world.addr, b"DELETE / HTTP/1.1\r\n\r\n")),
-        "405"
+    // A write under /api/ is refused before its route is looked at.
+    assert_eq!(status(&post), "401");
+    let delete = send(
+        world.addr,
+        format!("DELETE / HTTP/1.1\r\nOrigin: http://{}\r\n\r\n", world.addr).as_bytes(),
     );
+    assert_eq!(status(&delete), "405");
+    assert_eq!(header(&delete, "allow"), Some("GET, HEAD"));
 
     // 8200 bytes and no end of the head: over 8 KiB.
     let mut long = b"GET / HTTP/1.1\r\nX-Long: ".to_vec();
@@ -274,7 +315,7 @@ fn connections_over_the_cap_are_closed_unanswered() {
     loop {
         let mut stream = TcpStream::connect(world.addr).unwrap();
         stream
-            .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+            .write_all(format!("GET / HTTP/1.1\r\nHost: {}\r\n\r\n", world.addr).as_bytes())
             .unwrap();
         let mut answer = String::new();
         let _ = stream.read_to_string(&mut answer);
@@ -310,7 +351,160 @@ fn a_refusal_before_the_path_is_known_is_not_cached_and_keeps_head_bodiless() {
     assert!(!body(&send(world.addr, &long_get)).is_empty());
 }
 
+#[test]
+fn a_request_that_names_another_host_reads_nothing() {
+    let world = world_with(
+        "host",
+        Duration::from_secs(5),
+        Some("https://Box.example.ts.net"),
+    );
+    let port = world.addr.port();
+    for host in [
+        "attacker.example",
+        "attacker.example:7878",
+        "127.0.0.2",
+        "box.example.ts.net.evil",
+    ] {
+        let request = format!("GET /api/system HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        let answer = send(world.addr, request.as_bytes());
+        assert_eq!(status(&answer), "421", "{host}");
+        assert_eq!(header(&answer, "cache-control"), Some("no-store"));
+        assert!(!body(&answer).contains("hosts"), "{host}");
+    }
+    // HTTP/1.1 needs `Host`; without one, or with two, nothing is read.
+    let mut bare = TcpStream::connect(world.addr).unwrap();
+    bare.write_all(b"GET /api/system HTTP/1.1\r\n\r\n").unwrap();
+    let mut answer = String::new();
+    bare.read_to_string(&mut answer).unwrap();
+    assert_eq!(status(&answer), "421");
+    let two = format!(
+        "GET /api/system HTTP/1.1\r\nHost: {}\r\nHost: attacker.example\r\n\r\n",
+        world.addr
+    );
+    assert_eq!(status(&send(world.addr, two.as_bytes())), "400");
+
+    for host in [
+        world.addr.to_string(),
+        format!("localhost:{port}"),
+        format!("LocalHost:{port}"),
+        "box.example.ts.net".to_string(),
+    ] {
+        let request = format!("GET /api/system HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        assert_eq!(
+            status(&send(world.addr, request.as_bytes())),
+            "200",
+            "{host}"
+        );
+    }
+}
+
+#[test]
+fn a_configured_origin_matches_what_a_browser_sends_for_its_default_port() {
+    let world = world_with(
+        "default-port",
+        Duration::from_secs(5),
+        Some("https://box.example.ts.net:443"),
+    );
+    let request = b"POST /api/system HTTP/1.1\r\nHost: box.example.ts.net\r\n\
+        Origin: https://box.example.ts.net\r\nContent-Length: 2\r\n\r\n{}";
+    // Past the origin check, to the passkey guard.
+    assert_eq!(status(&send(world.addr, request)), "401");
+}
+
+#[test]
+fn a_write_needs_the_consoles_own_origin() {
+    let world = world_with(
+        "origin",
+        Duration::from_secs(5),
+        Some("https://box.example.ts.net"),
+    );
+    let post = |origin: Option<&str>| {
+        let origin = origin.map_or(String::new(), |origin| format!("Origin: {origin}\r\n"));
+        let request = format!("POST /api/system HTTP/1.1\r\n{origin}Content-Length: 2\r\n\r\n{{}}");
+        status(&send(world.addr, request.as_bytes())).to_string()
+    };
+    for origin in [
+        None,
+        Some("null"),
+        Some("http://attacker.example"),
+        Some("https://box.example.ts.net.evil"),
+        Some("http://box.example.ts.net"),
+    ] {
+        assert_eq!(post(origin), "403", "{origin:?}");
+    }
+    // A known origin gets past the check to the passkey guard.
+    let port = world.addr.port();
+    for origin in [
+        format!("http://{}", world.addr),
+        format!("http://localhost:{port}"),
+        "https://box.example.ts.net".to_string(),
+    ] {
+        assert_eq!(post(Some(&origin)), "401", "{origin}");
+    }
+    // A read needs no `Origin`.
+    assert_eq!(status(&get(world.addr, "/api/system")), "200");
+}
+
+#[test]
+fn a_client_that_sends_slowly_is_dropped_at_its_deadline() {
+    let world = world("slow", Duration::from_secs(3));
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let slow: Vec<_> = (0..MAX_CONNECTIONS)
+        .map(|_| {
+            let mut stream = TcpStream::connect(world.addr).unwrap();
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                // One byte of a head that never ends, every thirtieth of a
+                // timeout: a per-read timeout fires only if this thread
+                // stalls for the whole 3 s.
+                while !stop.load(Ordering::SeqCst) && stream.write_all(b"x").is_ok() {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            })
+        })
+        .collect();
+    // Every slot is held once a probe is closed unanswered; one under the
+    // cap is held open instead, and its read times out. The accept loop
+    // takes connections in order, so every slow client was counted before
+    // any probe, and a probe never takes a slow client's slot.
+    let full = Instant::now();
+    loop {
+        let mut probe = TcpStream::connect(world.addr).unwrap();
+        probe
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        if probe.read(&mut [0u8; 1]).is_ok_and(|read| read == 0) {
+            break;
+        }
+        assert!(
+            full.elapsed() < Duration::from_secs(1),
+            "the slow clients never held every slot"
+        );
+    }
+    let started = Instant::now();
+    let answered = loop {
+        let mut stream = TcpStream::connect(world.addr).unwrap();
+        let request = format!("GET / HTTP/1.1\r\nHost: {}\r\n\r\n", world.addr);
+        let _ = stream.write_all(request.as_bytes());
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer);
+        if status(&answer) == "200" {
+            break true;
+        }
+        if started.elapsed() > Duration::from_secs(10) {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    stop.store(true, Ordering::SeqCst);
+    for thread in slow {
+        thread.join().unwrap();
+    }
+    assert!(answered, "16 slow clients held every slot past 10 s");
+}
+
 mod activity;
+mod passkey;
 mod roles;
 mod tickets;
 mod topics;

@@ -241,6 +241,51 @@ fn a_parked_ticket_is_not_relaunched_until_it_is_unparked() {
     assert_eq!(world.last_event(a), "after_merge.done");
 }
 
+/// A record after the park that is not `unparked` or `close.requested`
+/// leaves it parked; a close request releases it.
+#[test]
+fn only_an_unpark_or_a_close_request_releases_a_park() {
+    let mut world = World::new("park-release");
+    let a = world.ticket("a", TicketKind::Task);
+    {
+        let jobs = world.lanes.jobs.lock().unwrap();
+        jobs.script(JobKind::Check, JobState::Failed, JobOutput::None);
+    }
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.last_event(a), "parked");
+
+    world.ask(&["ticket", "tier", "t-1", "deep", "--by", "surveyor"]);
+    assert_eq!(world.last_event(a), "tier.set");
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), []);
+
+    world.ask(&[
+        "ticket", "close", "t-1", "--note", "dup", "--by", "surveyor",
+    ]);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.last_event(a), "after_merge.done");
+}
+
+/// A close requested on a ticket with an open blocker is launched: it is in
+/// neither the held list nor the ready list.
+#[test]
+fn a_close_requested_on_a_blocked_ticket_is_launched() {
+    let mut world = World::new("close-blocked");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    let b = world.ticket("b", TicketKind::Task);
+    world.store.block(b, a).unwrap();
+    world.ask(&[
+        "ticket", "close", "t-2", "--note", "dup", "--by", "surveyor",
+    ]);
+
+    assert_eq!(world.tick(), [a, b]);
+    assert_eq!(world.last_event(b), "after_merge.done");
+    world.clock.advance(WAIT);
+    assert!(!world.tick().contains(&b));
+}
+
 /// A pass that errors runs again after the wait; the third error in a row
 /// parks the ticket with `pass_failed`. A pass that does not error resets
 /// the count.
@@ -391,8 +436,10 @@ fn settle_closes_findings_held_for_surveyor_with_a_ruling() {
     );
     assert_eq!(world.last_event(a), "findings.settled");
     assert!(world.store.decisions(a).unwrap()[0].settled());
-    // The last record is no longer the park: the ticket runs on.
+    // A settle does not release the park: only an unpark does.
     world.clock.advance(WAIT);
+    assert_eq!(world.tick(), []);
+    world.ask(&["unpark", "t-1", "--by", "surveyor"]);
     world.tick();
     assert_eq!(world.last_event(a), "after_merge.done");
 }
@@ -1492,6 +1539,326 @@ fn a_busy_database_does_not_stop_an_existing_command_with_a_valid_token() {
     assert!(matches!(response, Response::Ok(_)), "{response:?}");
 }
 
+/// A world under `enforce = "on"`, which loads only with the service host's
+/// jobs in a worker.
+fn enforcing(name: &str, enforce: &str) -> World {
+    World::with(name, |text| {
+        let text = text.replacen("enforce = \"off\"", &format!("enforce = \"{enforce}\""), 1);
+        assert!(text.contains(&format!("enforce = \"{enforce}\"")));
+        text.replacen(
+            "builds = 1\n",
+            "builds = 1\nworker_token = \"keys/lane.token\"\n",
+            1,
+        )
+        .replacen(
+            "[service]\n",
+            "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
+            1,
+        )
+    })
+}
+
+/// The uid the role tokens of these tests are bound to.
+fn role_uid() -> u32 {
+    own() + 1
+}
+
+/// A role token for `role`, issued by admin and bound to [`role_uid`].
+fn role_token(world: &World, role: &str) -> String {
+    let uid = role_uid().to_string();
+    let args = ["token", "issue", "--identity", role, "--bind-uid", &uid];
+    issued(ask_as(world, &args, own(), None))
+}
+
+/// A lane token for `ticket`, as yardd will mint at launch.
+fn lane_token(world: &World, ticket: TicketId) -> String {
+    let token = format!("yard_lane_{ticket}");
+    let new = yard::store::NewToken {
+        identity: format!("lane:{ticket}"),
+        hash: yard::service::actor::hash(&token),
+        scope: json!({}),
+        bind_uid: None,
+        ticket: None,
+        claim_gen: None,
+        expires_at: None,
+    };
+    world.store.issue_token(&new, "admin").unwrap();
+    token
+}
+
+fn park(world: &World, ticket: TicketId, reason: &str) {
+    let payload = json!({"step": "wait_ci", "reason": reason, "seen": "", "logs": []});
+    world
+        .store
+        .append_event(ticket, "parked", &payload)
+        .unwrap();
+}
+
+fn last_by(world: &World, ticket: TicketId) -> (String, String) {
+    let events = world.store.events(ticket).unwrap();
+    let last = events.last().unwrap();
+    let by = last.payload["by"].as_str().unwrap_or_default().to_string();
+    (last.name.clone(), by)
+}
+
+#[test]
+fn under_on_a_request_without_a_valid_token_from_another_uid_is_refused() {
+    let world = enforcing("on-no-token", "on");
+    world.ticket("a", TicketKind::Task);
+    let error = refusal(ask_as(&world, &["ticket", "list"], own() + 1, None));
+    assert!(error.contains("no valid token"), "{error}");
+    let bad = ask_as(&world, &["ticket", "list"], own() + 1, Some("yard_role_x"));
+    assert_eq!(refusal(bad), "unauthorized");
+    // A role token from a uid it is not bound to is no token.
+    let surveyor = role_token(&world, "surveyor");
+    let elsewhere = ask_as(&world, &["ticket", "list"], own() + 2, Some(&surveyor));
+    assert_eq!(refusal(elsewhere), "unauthorized");
+    // Admin needs none, and a role's own token works.
+    assert!(matches!(
+        ask_as(&world, &["ticket", "list"], own(), None),
+        Response::Ok(_)
+    ));
+    let listed = ask_as(&world, &["ticket", "list"], role_uid(), Some(&surveyor));
+    assert!(matches!(listed, Response::Ok(_)), "{listed:?}");
+}
+
+#[test]
+fn under_off_and_warn_what_the_table_refuses_still_runs() {
+    for enforce in ["off", "warn"] {
+        let world = enforcing(&format!("lenient-{enforce}"), enforce);
+        let a = world.ticket("a", TicketKind::Task);
+        // No token, a name that is not the caller's, and a role the table
+        // gives no `ticket tier`: all logged, none applied.
+        let args = ["ticket", "tier", "t-1", "deep", "--by", "surveyor"];
+        let response = ask_as(&world, &args, own() + 1, None);
+        assert!(matches!(response, Response::Ok(_)), "{response:?}");
+        assert_eq!(last_by(&world, a), ("tier.set".into(), "surveyor".into()));
+        // With no --by the record names the actor.
+        let response = ask_as(&world, &["ack", "t-1"], own() + 1, None);
+        assert!(matches!(response, Response::Ok(_)), "{response:?}");
+        let by = format!("uid:{}", own() + 1);
+        assert_eq!(last_by(&world, a), ("rounds.acknowledged".into(), by));
+    }
+}
+
+#[test]
+fn under_on_by_must_be_the_caller_and_an_absent_one_is_the_caller() {
+    let world = enforcing("on-by", "on");
+    let a = world.ticket("a", TicketKind::Task);
+    let surveyor = role_token(&world, "surveyor");
+    let ask = |args: &[&str]| ask_as(&world, args, role_uid(), Some(&surveyor));
+    let before = world.store.events(a).unwrap().len();
+    for args in [
+        &["ack", "t-1"][..],
+        &["unpark", "t-1"],
+        &["answer", "t-1", "--text", "A"],
+        &["settle", "t-1", "1", "--text", "R"],
+        &["ticket", "close", "t-1", "--note", "split"],
+        &["ticket", "tier", "t-1", "deep"],
+    ] {
+        let named: Vec<&str> = args.iter().copied().chain(["--by", "flywheel"]).collect();
+        let error = refusal(ask(&named));
+        assert!(
+            error.contains("names flywheel but the caller is surveyor"),
+            "{error}"
+        );
+    }
+    let error = refusal(ask(&["close", "1", "--by", "flywheel"]));
+    assert!(error.contains("names flywheel"), "{error}");
+    assert_eq!(world.store.events(a).unwrap().len(), before);
+
+    // Absent, or the caller's own name: the record carries the actor.
+    let by = |name: &str| (name.to_string(), "surveyor".to_string());
+    for args in [&["ack", "t-1"][..], &["ack", "t-1", "--by", "surveyor"]] {
+        let response = ask(args);
+        assert!(matches!(response, Response::Ok(_)), "{response:?}");
+        assert_eq!(last_by(&world, a), by("rounds.acknowledged"));
+    }
+    assert!(matches!(ask(&["unpark", "t-1"]), Response::Ok(_)));
+    assert_eq!(last_by(&world, a), by("unparked"));
+    assert!(matches!(
+        ask(&["ticket", "tier", "t-1", "deep"]),
+        Response::Ok(_)
+    ));
+    assert_eq!(last_by(&world, a), by("tier.set"));
+    park(&world, a, "questions");
+    let response = ask(&["answer", "t-1", "--text", "A fade."]);
+    assert!(matches!(response, Response::Ok(_)), "{response:?}");
+    let events = world.store.events(a).unwrap();
+    let answered = &events[events.len() - 2];
+    assert_eq!(answered.name, "questions.answered");
+    assert_eq!(answered.payload["by"], "surveyor");
+    assert_eq!(last_by(&world, a), by("unparked"));
+    let close = ask(&["ticket", "close", "t-1", "--note", "split"]);
+    assert!(matches!(close, Response::Ok(_)), "{close:?}");
+    assert_eq!(last_by(&world, a), by("close.requested"));
+    // Admin's records say admin.
+    let b = world.ticket("b", TicketKind::Task);
+    assert!(matches!(
+        ask_as(&world, &["ack", "t-2"], own(), None),
+        Response::Ok(_)
+    ));
+    assert_eq!(
+        last_by(&world, b),
+        ("rounds.acknowledged".into(), "admin".into())
+    );
+}
+
+/// `yard settle` with no `--by`, through a real surveyor park.
+#[test]
+fn under_on_settle_is_surveyors_and_carries_its_name() {
+    let mut world = enforcing("on-settle", "on");
+    let a = world.ticket("a", TicketKind::Task);
+    {
+        let jobs = world.lanes.jobs.lock().unwrap();
+        let review = JobOutput::Review {
+            findings: vec!["UNDECIDED: does a full widget refuse a fifth item?".to_string()],
+        };
+        jobs.script(JobKind::Review, JobState::Succeeded, review);
+        let verify = JobOutput::Verify {
+            open: vec![yard::types::FindingId(1)],
+            new: Vec::new(),
+            surveyor: vec![yard::types::FindingId(1)],
+            preexisting: Vec::new(),
+        };
+        jobs.script(JobKind::Verify, JobState::Succeeded, verify);
+    }
+    for _ in 0..10 {
+        let events = world.store.events(a).unwrap();
+        if events.last().is_some_and(|last| last.name == "parked") {
+            break;
+        }
+        world.tick();
+        world.clock.advance(WAIT);
+        world.pr_green_at_pushed_head();
+    }
+    let events = world.store.events(a).unwrap();
+    assert_eq!(events.last().unwrap().payload["reason"], "surveyor");
+
+    let args = ["settle", "t-1", "1", "--text", "It refuses."];
+    for role in ["flywheel", "switchyard"] {
+        let token = role_token(&world, role);
+        let error = refusal(ask_as(&world, &args, role_uid(), Some(&token)));
+        assert!(error.contains("only surveyor rules"), "{error}");
+    }
+    let lane = lane_token(&world, a);
+    let error = refusal(ask_as(&world, &args, own() + 3, Some(&lane)));
+    assert!(error.contains("only surveyor rules"), "{error}");
+    assert_eq!(world.last_event(a), "parked");
+
+    let surveyor = role_token(&world, "surveyor");
+    let settled = ask_as(&world, &args, role_uid(), Some(&surveyor));
+    assert!(matches!(settled, Response::Ok(_)), "{settled:?}");
+    assert_eq!(
+        last_by(&world, a),
+        ("findings.settled".into(), "surveyor".into())
+    );
+}
+
+#[test]
+fn under_on_a_lane_unparks_only_its_own_ticket_and_only_a_park_that_is_no_brake() {
+    let world = enforcing("on-lane-unpark", "on");
+    let a = world.ticket("a", TicketKind::Task);
+    let b = world.ticket("b", TicketKind::Task);
+    let lane = lane_token(&world, a);
+    let unpark = |ticket: &str| ask_as(&world, &["unpark", ticket], own() + 3, Some(&lane));
+
+    // Nothing parked: nothing for a lane to lift.
+    assert!(refusal(unpark("t-1")).contains("not a park a lane may lift"));
+    for reason in [
+        "job_failed",
+        "merge_conflict",
+        "ci_failed",
+        "head_moved",
+        "pass_failed",
+    ] {
+        park(&world, a, reason);
+        let response = unpark("t-1");
+        assert!(
+            matches!(response, Response::Ok(_)),
+            "{reason}: {response:?}"
+        );
+        assert_eq!(last_by(&world, a), ("unparked".into(), "lane:t-1".into()));
+    }
+    for reason in [
+        "round_limit",
+        "questions",
+        "surveyor",
+        "ci_missing",
+        "pr_closed",
+        "no_progress",
+    ] {
+        park(&world, a, reason);
+        let error = refusal(unpark("t-1"));
+        assert!(
+            error.contains("not a park a lane may lift"),
+            "{reason}: {error}"
+        );
+        assert_eq!(world.last_event(a), "parked");
+    }
+    // A spend stop after a park a lane could lift is still a brake.
+    park(&world, a, "ci_failed");
+    let stop = json!({"tokens": 9, "median_tokens": 1});
+    world.store.append_event(a, "spend.stopped", &stop).unwrap();
+    assert!(matches!(unpark("t-1"), Response::Error(_)));
+    // Another lane's ticket, whatever its park.
+    park(&world, b, "ci_failed");
+    let error = refusal(unpark("t-2"));
+    assert!(error.contains("other than its own"), "{error}");
+    assert_eq!(world.last_event(b), "parked");
+    // A role lifts any of them.
+    let flywheel = role_token(&world, "flywheel");
+    let lifted = ask_as(&world, &["unpark", "t-2"], role_uid(), Some(&flywheel));
+    assert!(matches!(lifted, Response::Ok(_)), "{lifted:?}");
+}
+
+#[test]
+fn under_on_a_holder_is_named_only_by_admin() {
+    let world = enforcing("on-holder", "on");
+    let a = world.ticket("a", TicketKind::Task);
+    let flywheel = role_token(&world, "flywheel");
+    let claim = ["claim", "t-1", "--holder", "flywheel", "--lease-secs", "60"];
+    let error = refusal(ask_as(&world, &claim, role_uid(), Some(&flywheel)));
+    assert!(error.contains("may not claim"), "{error}");
+    let run = ["run", "t-1", "--holder", "run@lane-host"];
+    let error = refusal(ask_as(&world, &run, role_uid(), Some(&flywheel)));
+    assert!(error.contains("--holder is admin only"), "{error}");
+    let lane = lane_token(&world, a);
+    let error = refusal(ask_as(&world, &run, own() + 3, Some(&lane)));
+    assert!(error.contains("--holder is admin only"), "{error}");
+    assert!(!world.store.is_claimed(a).unwrap());
+    assert!(world.store.events(a).unwrap().is_empty());
+
+    let claimed = ask_as(&world, &claim, own(), None);
+    assert!(matches!(claimed, Response::Ok(_)), "{claimed:?}");
+    assert_eq!(
+        world.store.live_holder(a).unwrap().as_deref(),
+        Some("flywheel")
+    );
+}
+
+#[test]
+fn direct_writes_carry_the_uid_whatever_by_says() {
+    let world = World::new("direct-by");
+    let a = world.ticket("a", TicketKind::Task);
+    let path = &world.config_path;
+    let direct = format!("direct:{}", own());
+    cli::run(&cli(path, &["--direct", "ack", "t-1", "--by", "surveyor"])).unwrap();
+    assert_eq!(
+        last_by(&world, a),
+        ("rounds.acknowledged".into(), direct.clone())
+    );
+    cli::run(&cli(path, &["--direct", "unpark", "t-1"])).unwrap();
+    assert_eq!(last_by(&world, a), ("unparked".into(), direct.clone()));
+    cli::run(&cli(path, &["--direct", "ticket", "tier", "t-1", "deep"])).unwrap();
+    assert_eq!(last_by(&world, a), ("tier.set".into(), direct.clone()));
+    let close = [
+        "--direct", "ticket", "close", "t-1", "--note", "split", "--by", "x",
+    ];
+    cli::run(&cli(path, &close)).unwrap();
+    assert_eq!(last_by(&world, a), ("close.requested".into(), direct));
+}
+
 #[test]
 fn a_question_whose_body_is_not_the_question_object_is_refused_and_nothing_written() {
     let world = World::new("board-question-body");
@@ -1526,4 +1893,268 @@ fn a_question_whose_body_is_not_the_question_object_is_refused_and_nothing_writt
     // Every other kind keeps a plain-text body.
     assert_eq!(post("note", "Tier?").unwrap().text, "1");
     assert_eq!(post("question", &question("Tier?")).unwrap().text, "2");
+}
+
+#[test]
+fn the_socket_refuses_a_post_from_owner_or_admin_and_writes_nothing() {
+    let world = World::new("post-owner");
+    let asked = ask_as(
+        &world,
+        &[
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "owner",
+            "--kind",
+            "question",
+            "--text",
+            &question("Approve?"),
+        ],
+        own() + 1,
+        None,
+    );
+    assert!(matches!(asked, Response::Ok(_)), "{asked:?}");
+    for (from, peer) in [
+        ("owner", own() + 1),
+        ("owner", own()),
+        ("admin", own() + 1),
+        ("admin", own()),
+    ] {
+        let refused = refusal(ask_as(
+            &world,
+            &[
+                "post",
+                "--from",
+                from,
+                "--kind",
+                "answer",
+                "--reply-to",
+                "1",
+                "--text",
+                "A: approve",
+            ],
+            peer,
+            None,
+        ));
+        assert!(refused.contains("console"), "{from} as {peer}: {refused}");
+    }
+    let posts = world.store.posts_since(Timestamp(0)).unwrap();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    let open = world
+        .store
+        .read_posts(&yard::store::PostFilter {
+            addressee: "owner",
+            after: 0,
+            kind: None,
+            open_questions: true,
+        })
+        .unwrap();
+    assert_eq!(open.len(), 1, "the question is still open: {open:?}");
+}
+
+/// A clock that plays another writer: on one chosen reading it tries, once
+/// and without waiting, to record a spend stop on t-1 from its own
+/// connection.
+struct Racing {
+    inner: Arc<FakeClock>,
+    database: PathBuf,
+    calls: AtomicU32,
+    fire_at: AtomicU32,
+    /// Whether the other writer's stop was written.
+    landed: AtomicBool,
+}
+
+impl yard::ports::clock::Clock for Racing {
+    fn now(&self) -> Timestamp {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if call == self.fire_at.load(Ordering::SeqCst) {
+            let other = rusqlite::Connection::open(&self.database).unwrap();
+            other.busy_timeout(Duration::ZERO).unwrap();
+            let stop = other.execute(
+                "INSERT INTO events (ticket_id, name, payload, at)
+                 VALUES (1, 'spend.stopped', '{}', 0)",
+                [],
+            );
+            self.landed.store(stop.is_ok(), Ordering::SeqCst);
+        }
+        self.inner.now()
+    }
+}
+
+/// The table check and the write are one transaction: a spend stop that
+/// another writer records after yardd admitted a lane's unpark either comes
+/// after the unpark or refuses it. It never sits under the lane's `unparked`.
+#[test]
+fn under_on_a_brake_recorded_while_a_lane_unparks_is_never_lifted() {
+    let world = enforcing("on-unpark-race", "on");
+    let a = world.ticket("a", TicketKind::Task);
+    let lane = lane_token(&world, a);
+    let clock = Arc::new(Racing {
+        inner: world.clock.clone(),
+        database: world.config().database.clone(),
+        calls: AtomicU32::new(0),
+        fire_at: AtomicU32::new(0),
+        landed: AtomicBool::new(false),
+    });
+    let server = Server {
+        clock: clock.clone(),
+        ..world.server()
+    };
+    let cli = Cli::try_parse_from(["yard", "--config", "c", "unpark", "t-1"]).unwrap();
+    let request = Request {
+        command: cli.command,
+        stdin: String::new(),
+        token: Some(lane),
+    };
+    // Count the clock readings of one unpark: the last is the event's time,
+    // read after the table check.
+    park(&world, a, "job_failed");
+    let response = server.answer_from(&request, own() + 3);
+    assert!(matches!(response, Response::Ok(_)), "{response:?}");
+    let readings = clock.calls.swap(0, Ordering::SeqCst);
+    assert!(readings > 0);
+
+    // The same unpark, with the other writer arriving at that last reading.
+    park(&world, a, "job_failed");
+    clock.fire_at.store(readings, Ordering::SeqCst);
+    let response = server.answer_from(&request, own() + 3);
+    assert_eq!(clock.calls.load(Ordering::SeqCst), readings);
+    let names: Vec<String> = world
+        .store
+        .events(a)
+        .unwrap()
+        .into_iter()
+        .map(|event| event.name)
+        .collect();
+    let lifted = names.ends_with(&["spend.stopped".to_string(), "unparked".to_string()]);
+    assert!(!lifted, "{names:?}");
+    if clock.landed.load(Ordering::SeqCst) {
+        assert!(matches!(response, Response::Error(_)), "{response:?}");
+    }
+}
+
+#[test]
+fn a_checked_write_checks_inside_its_transaction_and_writes_nothing_when_refused() {
+    let world = World::new("checked-writes");
+    let a = world.ticket("a", TicketKind::Task);
+    world
+        .store
+        .claim(a, "run@lane-host", Duration::from_secs(60))
+        .unwrap();
+    // While the check runs, no other connection can write.
+    let locked = || {
+        let other = rusqlite::Connection::open(&world.config().database).unwrap();
+        other.busy_timeout(Duration::ZERO).unwrap();
+        let written = other.execute("DELETE FROM claims", []);
+        assert!(written.is_err(), "another writer got in during the check");
+        Ok(())
+    };
+    let payload = json!({"by": "x"});
+    let store = &world.store;
+    store
+        .append_event_checked(a, "unparked", &payload, locked)
+        .unwrap();
+    assert_eq!(world.last_event(a), "unparked");
+    let no = || Err("no".to_string());
+    let refused = store.append_event_checked(a, "unparked", &payload, no);
+    assert_eq!(refused.unwrap_err().to_string(), "no");
+    let refused = store.request_close_checked(a, "close.requested", &payload, no);
+    assert_eq!(refused.unwrap_err().to_string(), "no");
+    assert_eq!(store.events(a).unwrap().len(), 1);
+    assert!(store.is_claimed(a).unwrap());
+    store
+        .request_close_checked(a, "close.requested", &payload, locked)
+        .unwrap();
+    assert_eq!(world.last_event(a), "close.requested");
+    assert!(!store.is_claimed(a).unwrap());
+}
+
+/// A worker's close is checked against the claim and the record in the
+/// transaction that writes it.
+#[test]
+fn under_on_a_worker_closes_only_a_merged_ticket_its_host_holds() {
+    let world = enforcing("on-worker-close", "on");
+    let a = world.ticket("a", TicketKind::Task);
+    let worker = issued(ask_as(
+        &world,
+        &["token", "issue", "--identity", "worker:lane-host"],
+        own(),
+        None,
+    ));
+    let close = |world: &World| {
+        let args = ["ticket", "close", "t-1", "--note", "merged"];
+        ask_as(world, &args, own() + 4, Some(&worker))
+    };
+    let lease = Duration::from_secs(60);
+    world.store.claim(a, "run@lane-host", lease).unwrap();
+    assert!(refusal(close(&world)).contains("unless it holds its claim and the PR merged"));
+    let merged = json!({"pr": 1, "commit": "c0ffee"});
+    world.store.append_event(a, "merge.done", &merged).unwrap();
+    let closed = close(&world);
+    assert!(matches!(closed, Response::Ok(_)), "{closed:?}");
+    assert_eq!(
+        last_by(&world, a),
+        ("close.requested".into(), "worker:lane-host".into())
+    );
+}
+
+#[test]
+fn under_on_a_worker_claims_as_its_host_and_names_no_holder() {
+    let world = enforcing("on-worker-claim", "on");
+    let a = world.ticket("a", TicketKind::Task);
+    let worker = issued(ask_as(
+        &world,
+        &["token", "issue", "--identity", "worker:lane-host"],
+        own(),
+        None,
+    ));
+    let ask = |args: &[&str]| ask_as(&world, args, own() + 4, Some(&worker));
+    for holder in ["run@lane-host", "run@elsewhere", "flywheel"] {
+        let args = ["claim", "t-1", "--holder", holder, "--lease-secs", "60"];
+        let error = refusal(ask(&args));
+        assert!(error.contains("--holder is admin only"), "{error}");
+    }
+    assert!(!world.store.is_claimed(a).unwrap());
+    let claimed = ask(&["claim", "t-1", "--lease-secs", "60"]);
+    assert!(matches!(claimed, Response::Ok(_)), "{claimed:?}");
+    let holder = world.store.live_holder(a).unwrap();
+    assert_eq!(holder.as_deref(), Some("run@lane-host"));
+    // Admin names one, and has to.
+    world.ticket("b", TicketKind::Task);
+    let bare = ask_as(&world, &["claim", "t-2", "--lease-secs", "60"], own(), None);
+    assert!(refusal(bare).contains("give --holder"));
+    let args = ["claim", "t-2", "--holder", "lane-a", "--lease-secs", "60"];
+    assert!(matches!(
+        ask_as(&world, &args, own(), None),
+        Response::Ok(_)
+    ));
+}
+
+/// Flake and host tickets are filed by the conductor's pass in yardd, never
+/// through `ticket new`, so a worker's token creates no ticket of any kind.
+#[test]
+fn under_on_a_worker_creates_no_ticket_through_the_command() {
+    let world = enforcing("on-worker-new", "on");
+    let worker = issued(ask_as(
+        &world,
+        &["token", "issue", "--identity", "worker:lane-host"],
+        own(),
+        None,
+    ));
+    let new = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
+    for kind in ["bug", "task", "sweep"] {
+        let args: Vec<&str> = new.iter().copied().chain(["--kind", kind]).collect();
+        let error = refusal(ask_as(&world, &args, own() + 4, Some(&worker)));
+        assert!(
+            error.contains("yardd files flake and host tickets itself"),
+            "{error}"
+        );
+    }
+    assert!(world.store.list_tickets().unwrap().is_empty());
+    // A role still files one.
+    let flywheel = role_token(&world, "flywheel");
+    let filed = ask_as(&world, &new, role_uid(), Some(&flywheel));
+    assert!(matches!(filed, Response::Ok(_)), "{filed:?}");
+    assert_eq!(world.store.list_tickets().unwrap().len(), 1);
 }

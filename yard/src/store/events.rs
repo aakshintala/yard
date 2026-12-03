@@ -61,6 +61,23 @@ impl Store {
         Ok(row)
     }
 
+    /// [`Store::append_event`] after `check`, in one transaction. `check`
+    /// reads inside it, so what it saw still holds when the event is
+    /// written; when it refuses, nothing is written.
+    pub fn append_event_checked(
+        &self,
+        ticket: TicketId,
+        name: &str,
+        payload: &Value,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<EventRow, StoreError> {
+        let tx = self.transaction()?;
+        check().map_err(|reason| StoreError::Refused { ticket, reason })?;
+        let row = self.append_event(ticket, name, payload)?;
+        tx.commit()?;
+        Ok(row)
+    }
+
     /// Append one event as the holder of the ticket's claim, renewing the
     /// claim in the same transaction. Fails with [`StoreError::ClaimLost`],
     /// and appends nothing, when the holder has no live claim. Every append

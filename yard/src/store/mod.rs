@@ -9,6 +9,7 @@ mod decisions;
 mod events;
 mod filings;
 mod github_calls;
+mod owner;
 mod posts;
 mod reviews;
 mod roles;
@@ -36,6 +37,7 @@ pub use commitments::{Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS
 pub use decisions::{Decision, DecisionKind};
 pub use events::EventRow;
 pub use github_calls::GithubCall;
+pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerCredential};
 pub use posts::{NewPost, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic};
 pub use reviews::{Finding, FindingState, ReviewKind, Verdict};
 pub use roles::{ROLES, RoleStatus};
@@ -135,6 +137,8 @@ pub enum StoreError {
     DueByPost,
     #[error("\"{0}\" is not a trigger; the forms are: {forms}", forms = commitments::TRIGGER_FORMS)]
     BadTrigger(String),
+    #[error("{0} is not in the future: act now instead")]
+    PastTime(String),
     #[error("{role} has {cap} open commitments, the cap: mark one done or drop it first")]
     CommitmentCap { role: String, cap: u32 },
     #[error("the text is blank")]
