@@ -255,7 +255,7 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/actions/restart-role` | `{"role": "..."}` | Restarts the role's process |
 | `POST /api/actions/restart-workers` | `{}` | Restarts the worker on each lane host |
 | `POST /api/actions/stop-lane` | `{"ticket": "t-<n>"}` | Cancels the ticket's running job and parks it with reason `stopped` |
-| `POST /api/tickets/{id}/unpark` | `{}` or `{"note": "..."}` | Signed. `yard unpark` by `owner`, with the note when given (parks.md section 2). Refused with 409 when the ticket's last record is not a park |
+| `POST /api/tickets/{id}/unpark` | `{}` or `{"note": "..."}` | Signed. `yard unpark` by `owner`, with the note when given (parks.md section 2). Refused with 409 when the ticket is not parked. Parked is what the position fold says, not the last record: a `tier.set` or `park.moved` after the park leaves it parked (contracts.md, `unparked`) |
 | `POST /api/tickets/{id}/park-move` | `{"to": "<role>", "why": "..."}` | Signed. `yard park move` by `owner` |
 
 Status codes for the topic writes:
@@ -408,4 +408,4 @@ Depends on: parks.md P1; identities ticket 8.
 Done when:
 - [ ] `POST /api/tickets/{id}/unpark` and `POST /api/tickets/{id}/park-move` exist as signed writes and do what the CLI commands do, by `owner`.
 - [ ] A park topic the owner owes shows both as buttons, each behind a confirm sheet.
-- [ ] Tests through a socket: each write with a valid assertion changes the record; each without one is refused and writes nothing; unpark on a ticket that is not parked returns 409.
+- [ ] Tests through a socket: each write with a valid assertion changes the record; each without one is refused and writes nothing; unpark on a ticket that is not parked returns 409; unpark on a parked ticket whose last record is `park.moved` succeeds.

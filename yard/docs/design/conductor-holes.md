@@ -20,7 +20,7 @@ The rule: a merge of main keeps the branch's reviews only when the conductor can
 | The test | For a head that is a merge of main, the conductor merges the head's two parents again in memory (`git merge-tree --write-tree <parent1> <parent2>`). The merge is clean when that succeeds with no conflict and its tree is the head's tree |
 | Clean | As today: the reviews stand, the local check and CI run on the new head |
 | Not clean | The conductor appends `merge.resolved` with the head, the files that conflicted and the files that differ from the automatic result, and one review job runs before the merge step |
-| That review | Kind `review`, the repo's `small` tier unless the ticket's tier is higher, on a family other than the author's. Its diff is the resolution only: for each file named in `merge.resolved`, the head against the automatic merge where there is one, and the combined diff against both parents where the file conflicted. Its brief says what it is looking at: "this is how a conflict with the base branch was resolved; report where the resolution drops or changes behaviour from either side, reintroduces anything the base branch removed, or adds anything else". The brief names what each side meant to do: the ticket's title, and for each file named, the subject lines of the base branch's commits that touched it since the merge base |
+| That review | Kind `review`, the repo's `small` tier unless the ticket's tier is higher, on a family other than the author's. Its diff is the resolution only: for each file named in `merge.resolved`, the head against the automatic merge where there is one, and, where the file conflicted, two diffs: the head against each parent. A combined diff would not do: it leaves out a file resolved as one parent's version, which is the resolution that drops the other side's change. Its brief says what it is looking at: "this is how a conflict with the base branch was resolved; report where the resolution drops or changes behaviour from either side, reintroduces anything the base branch removed, or adds anything else". The brief names what each side meant to do: the ticket's title, and for each file named, the subject lines of the base branch's commits that touched it since the merge base |
 | Two sides, one rule | Where both sides changed the same rule of a doc or spec in different ways, the reviewer reports a finding with cause `spec_gap`, which goes to the role that rules on the spec (review-rounds.md). The merge cannot pick a side. An adjacent doc edit is an ordinary resolution |
 | The head | The merge commit is the ticket's head in the record before the next step starts, as contracts.md already requires of every merge of main; H1 tests it, because a merged head nobody recorded is the commoner failure in practice |
 | Findings | The usual path: a fix round and its verify |
@@ -41,7 +41,7 @@ Today: a review, behaviour review or verify answers with one fenced block in its
 | A second failure | Parks `job_failed`, as today. `seen` holds the parse error and the first job's last message, cut to 2,000 bytes: a block cut short by a full context says a fresh run will fail the same way |
 | What does not change | Only the last message is read. An earlier complete block is not used: a reviewer may write a draft block and then correct it, and reading the draft would record findings it withdrew |
 
-Applies to `review`, `review-behaviour`, `verify`, `diagnose` and `questions`, the jobs whose output is a block.
+Applies to the jobs whose output is a block: `review`, `review-behaviour`, `verify` and `questions` today, and `diagnose` from the ticket that gives it the `yard-diagnosis` block (review-rounds.md section 2a). Until then a diagnosis is free text and has no parse to fail.
 
 Rejected: having the reviewer write its block to a file. Reviewers write nothing (contracts.md, Reviews), and a file adds a second place for the answer to be wrong.
 
@@ -76,13 +76,13 @@ Done when:
 - [ ] `Git` gains a call that merges two commits in memory and returns the tree or the conflicted files. The worker's startup check fails on a git older than 2.40.
 - [ ] A head that is a merge of main and not clean by section 1 appends `merge.resolved` and runs one review of the resolution, on a family other than the author's, before the merge step; a clean one behaves as today.
 - [ ] `briefs/review-merge.md` exists with section 1's text, and its diff holds only the files `merge.resolved` names.
-- [ ] Tests on `position` and a temp repo: a clean merge of main starts no review; a conflict resolved by the merge-repair job starts one; a hand merge with an edit to a file that did not conflict starts one, and the edit is in its diff; after any merge of main the record's head is the merge commit before the next step starts.
+- [ ] Tests on `position` and a temp repo: a clean merge of main starts no review; a conflict resolved by the merge-repair job starts one; a hand merge with an edit to a file that did not conflict starts one, and the edit is in its diff; a conflicted file resolved as one parent's version is in the diff against the other parent; after any merge of main the record's head is the merge commit before the next step starts.
 - [ ] The brief carries the ticket's title and, per named file, the base branch's commit subjects since the merge base.
 
 ### H2. A block job whose parse fails runs once more
 
 Done when:
-- [ ] A `review`, `review-behaviour`, `verify`, `diagnose` or `questions` job whose output fails its parse is started again once as `job.retried` with `rule` `no_block`; a second failure parks `job_failed`.
+- [ ] A `review`, `review-behaviour`, `verify` or `questions` job, and a `diagnose` job once its block exists, whose output fails its parse is started again once as `job.retried` with `rule` `no_block`; a second failure parks `job_failed`.
 - [ ] Tests on the fake runner: a review with no block, then one with a block, records the second's findings and no park; two with no block park once, with the first job's last message in `seen`. On a fake runner that can resume, the retry is a resume of the first job's session with the short ask.
 - [ ] `JobRunner` gains whether a job can be resumed and a call that resumes it with a new prompt.
 

@@ -151,7 +151,7 @@ What a role does to a ticket that is not parked. A job is one run with one brief
 |---|---|
 | Leave guidance for the next job | `yard note <ticket> --text <text> [--replaces <note>]`: a `ticket` decision post (roles.md section 2b), so it is in every later brief's Amendments. `--replaces` withdraws an earlier note that was wrong, and briefs then leave the withdrawn one out |
 | Stop a job that is going wrong | `yard job cancel <job>`, then a note; the ticket parks `job_failed` for the canceller's `yard unpark` |
-| Run it on another host | `yard ticket mark <ticket> host:<name>` (identities.md section 3), the command that already sets the mark. The next job starts on that host from the ticket's saved head (below) |
+| Run it on another host | `yard ticket mark <ticket> host:<name>` (identities.md section 3), the command that already sets the mark. On a ticket not yet placed that is all it takes. A placed ticket runs only on the host its `placed` event names (worker.md section 5), so the mark then moves the placement, by the rules below |
 | Hold it for another ticket or PR | `yard ticket block <ticket> --on <ticket>`: a blocker edge, removed with `--remove`. A hold that is a guess is still an edge, with the reason in a note |
 
 Saving work after each job. A commit that exists on one host only is lost when that host is, and cannot follow the ticket to another. Pushing the lane's branch after every job would fix that and start a CI run each time, on a repo whose CI takes most of an hour. So:
@@ -166,6 +166,16 @@ Saving work after each job. A commit that exists on one host only is lost when t
 | A save that fails | Is not a job failure. The conductor appends `wip.failed` with git's error and the ticket goes on; its work is then on one host only, and a move to another host parks `environment` saying so. One known cause: an App token without the `workflows` permission is refused any push whose commits touch `.github/workflows/`, to any ref |
 | Who can read it | Anyone who can read the repo, as with a pushed branch. A saved head can hold half-finished work |
 | Removed | With the remote branch, after merge or close |
+
+Moving a placed ticket. Today nothing moves one: a lapsed claim never sends a lane elsewhere, so that two hosts cannot work one ticket. A role's mark is the one thing that does:
+
+| Rule | Detail |
+|---|---|
+| When it is allowed | The ticket has no job running or pending. A role that wants to move a running ticket cancels its job first (`yard job cancel`) |
+| What is written | `placement.moved` (`from`, `to`, `by`) in the same transaction that sets the mark and releases the old host's claim. `admit` reads the newest of `placed` and `placement.moved` |
+| Unsaved work | When the ticket's last save failed (`wip.failed`) or the old host never saved, the move is refused, naming the commit that is on the old host only. `--from-branch` gives that work up and starts from the branch's head |
+| The old host | Its worktree is no longer the ticket's. The worker removes it when it next registers, and a job it reports for the ticket after the move is stopped and its result dropped |
+| The new host | Makes its worktree from the saved head, as below |
 
 UNVERIFIED: that an installation token with `contents` write may push to a ref under `refs/yard/`, and that no workflow starts for it. No ruleset can target such a ref, and a workflow whose `push` trigger filters on `branches` cannot match it; a workflow with a bare `on: push` is the open case. P5 settles both by hand on the scratch repo before the rule is relied on: push a saved ref with the token, list it with `git/matching-refs/yard/wip/`, and find no run for its commit.
 
@@ -210,9 +220,10 @@ UNVERIFIED: that a role activation clears a `job_failed` or `ci_failed` park as 
 | contracts.md Service | Wait conditions, their alert and clearing note, `[waits] alert_after_minutes` and `ci_minutes`; `[parks] stale_hours` and `absent_minutes` |
 | contracts.md Events, reasons | Adds `environment`, `denied` |
 | contracts.md Jobs | A job's result may carry `blocked` (`kind`, `text`, `command`) |
-| contracts.md Conductor | The lane's branch is pushed at the end of every job; `ci_missing` records its cause; a conflicting PR with no checks parks `merge_conflict` |
+| contracts.md Conductor | After every job the work is saved to `refs/yard/wip/<branch>`, and the branch is pushed at the push step only; `ci_missing` records its cause; a conflicting PR with no checks parks `merge_conflict` |
 | contracts.md CLI | `yard note`; `yard ticket mark` and `yard ticket block` exist |
-| contracts.md Conductor | After each job the lane's head is pushed to `refs/yard/wip/<branch>` |
+| contracts.md Events | New `placement.moved` (`from`, `to`, `by`), `wip.failed` (`error`) |
+| worker.md section 5 | A ticket runs on the host its newest `placed` or `placement.moved` names |
 | briefs | `build.md`, `fix.md`, `merge.md`, `check-repair.md`, `diagnose.md` gain the `STATUS: BLOCKED` forms of section 2 |
 | console-api.md | `POST /api/tickets/{id}/unpark`, `POST /api/tickets/{id}/park-move` |
 | roles.md section 1, `parks` | A reason on no role's list takes the default of section 2; two roles listing one reason fail config load |
@@ -271,3 +282,5 @@ Done when:
 - [ ] `[parks] absent_minutes` applies while the taker has no running activation and no connected waiter.
 - [ ] `GET /api/rounds` returns `park_moves[]`.
 - [ ] Tests: a note replaced by a second appears once in the next brief; a ticket marked for another host starts its next job from the head saved under `refs/yard/wip/`, and no CI run starts for a job-end push on the fake `GitHub`; a `blocked` result of each kind parks to switchyard and starts no fix job; a park whose taker has no waiter alerts the owner after 30 minutes on the fake clock, and one whose taker is connected does not.
+- [ ] By hand on the scratch repo, before the saved ref is relied on, with the result written into this document: the agents App's installation token pushes `refs/yard/wip/<branch>`; `git/matching-refs/yard/wip/` lists it; no workflow run exists for its commit, with one workflow in the repo that has a bare `on: push`.
+- [ ] `yard ticket mark <ticket> host:<name>` on a placed ticket follows the table "Moving a placed ticket". Tests: refused while a job runs; refused after `wip.failed` and allowed with `--from-branch`; after a move the old host is offered nothing for the ticket and its late job result is dropped; the new host starts from the saved head.
