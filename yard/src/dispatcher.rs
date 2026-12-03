@@ -351,7 +351,7 @@ pub fn pass(
         // Another pass over the ticket is at work: this one did nothing.
         Err(ConductorError::PassRunning(_)) => None,
         Err(error) => {
-            let (since, count) = state.errors.entry(id).or_insert((Timestamp(i64::MIN), 0));
+            let (since, count) = state.errors.entry(id).or_insert((0, 0));
             // An unpark since the last error starts the count again.
             if let Some((unparked, _)) = stored
                 && unparked != *since
@@ -390,20 +390,20 @@ pub fn pass(
     result
 }
 
-/// When the ticket was last unparked, and how many of its stored runs in a
-/// row ended in an error since.
+/// The seq of the ticket's latest `unparked` (0 if none), and how many of its
+/// stored runs in a row ended in an error since.
 fn stored_errors(
     config: &Config,
     clock: &Arc<dyn Clock>,
     id: TicketId,
-) -> Result<(Timestamp, u32), StoreError> {
+) -> Result<(i64, u32), StoreError> {
     let store = Store::open(&config.database, clock.clone())?;
     let since = store
         .events(id)?
         .into_iter()
         .rev()
         .find(|event| event.name == UNPARKED)
-        .map_or(Timestamp(i64::MIN), |event| event.at);
+        .map_or(0, |event| event.seq);
     Ok((since, store.errors_in_a_row(id, since)?))
 }
 
@@ -617,6 +617,8 @@ mod tests {
     struct Erring {
         database: PathBuf,
         clock: Arc<crate::ports::clock::fake::FakeClock>,
+        /// How far the clock moves after each run.
+        step: Duration,
     }
 
     impl Lanes for Erring {
@@ -624,7 +626,7 @@ mod tests {
             let store = Store::open(&self.database, self.clock.clone()).unwrap();
             let run = store.start_run(id, "test-host").unwrap();
             store.end_run(run, "error").unwrap();
-            self.clock.advance(Duration::from_millis(1));
+            self.clock.advance(self.step);
             Failing.pass(id, &Shared::new(1))
         }
 
@@ -661,6 +663,7 @@ mod tests {
         let lanes = Erring {
             database: config.database.clone(),
             clock,
+            step: Duration::from_millis(1),
         };
 
         let before = Shared::new(1);
@@ -685,6 +688,7 @@ mod tests {
         let lanes = Erring {
             database: config.database.clone(),
             clock: clock.clone(),
+            step: Duration::from_millis(1),
         };
         let before = Shared::new(1);
         for _ in 0..MAX_ERRORS {
@@ -715,6 +719,7 @@ mod tests {
         let lanes = Erring {
             database: config.database.clone(),
             clock: clock.clone(),
+            step: Duration::from_millis(1),
         };
         let shared = Shared::new(1);
         let dyn_clock: Arc<dyn Clock> = clock.clone();
@@ -734,22 +739,26 @@ mod tests {
     }
 
     #[test]
-    fn a_run_in_the_same_millisecond_as_the_unpark_counts() {
+    fn runs_and_an_unpark_in_one_millisecond_are_ordered_by_the_record() {
         let config = config("unpark-same-ms");
         let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
             1_000_000,
         )));
         let store = Store::open(&config.database, clock.clone()).unwrap();
         let id = ticket(&store, "a", &[]).id;
+        // The clock never moves.
         let lanes = Erring {
             database: config.database.clone(),
-            clock: clock.clone(),
+            clock,
+            step: Duration::ZERO,
         };
-        clock.advance(Duration::from_millis(1));
+        err(&lanes, &Shared::new(1), &config, id);
+        err(&lanes, &Shared::new(1), &config, id);
         store
             .append_event(id, UNPARKED, &json!({ "by": "yard unpark" }))
             .unwrap();
-        // The first run starts in the unpark's millisecond.
+
+        // Each pass on a fresh `Shared`, as after a restart.
         err(&lanes, &Shared::new(1), &config, id);
         err(&lanes, &Shared::new(1), &config, id);
         assert!(reasons(&store, id).is_empty());

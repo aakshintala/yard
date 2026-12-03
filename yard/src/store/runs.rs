@@ -75,7 +75,9 @@ impl Store {
     pub fn start_run(&self, ticket: TicketId, host: &str) -> Result<RunId, StoreError> {
         self.ticket(ticket)?;
         let id = self.conn.query_row(
-            "INSERT INTO runs (ticket_id, host, started_at) VALUES (?1, ?2, ?3) RETURNING id",
+            "INSERT INTO runs (ticket_id, host, started_at, after_seq)
+             VALUES (?1, ?2, ?3, (SELECT COALESCE(MAX(seq), 0) FROM events WHERE ticket_id = ?1))
+             RETURNING id",
             params![ticket.0, host, self.now().0],
             |row| row.get(0),
         )?;
@@ -111,16 +113,17 @@ impl Store {
         Ok(runs)
     }
 
-    /// How many of the ticket's latest runs started at or after `since` ended
-    /// in `error`, counting back to the latest run with another outcome. A run
-    /// with no outcome yet neither counts nor breaks the count.
-    pub fn errors_in_a_row(&self, ticket: TicketId, since: Timestamp) -> Result<u32, StoreError> {
+    /// How many of the ticket's latest runs started after its event `seq`
+    /// ended in `error`, counting back to the latest run with another outcome.
+    /// A run with no outcome yet neither counts nor breaks the count, and a run
+    /// recorded before runs noted their event is taken to precede every event.
+    pub fn errors_in_a_row(&self, ticket: TicketId, seq: i64) -> Result<u32, StoreError> {
         let count = self.conn.query_row(
             "SELECT COUNT(*) FROM runs
-             WHERE ticket_id = ?1 AND started_at >= ?2 AND outcome = 'error'
+             WHERE ticket_id = ?1 AND COALESCE(after_seq, 0) >= ?2 AND outcome = 'error'
                AND id > (SELECT COALESCE(MAX(id), 0) FROM runs
                          WHERE ticket_id = ?1 AND outcome <> 'error')",
-            params![ticket.0, since.0],
+            params![ticket.0, seq],
             |row| row.get(0),
         )?;
         Ok(count)
@@ -431,17 +434,16 @@ mod tests {
     }
 
     #[test]
-    fn errors_in_a_row_count_back_to_another_outcome_and_after_since() {
-        let (store, clock) = store();
+    fn errors_in_a_row_count_back_to_another_outcome_and_after_the_event() {
+        // The clock never moves: order comes from the record, not from time.
+        let (store, _clock) = store();
         let id = ticket(&store, "work", &[]).id;
         let ended = |outcome: Option<&str>| {
-            clock.advance(Duration::from_millis(1));
             let run = store.start_run(id, "test-host").unwrap();
             if let Some(outcome) = outcome {
                 store.end_run(run, outcome).unwrap();
             }
         };
-        let since = Timestamp(0);
 
         ended(Some("error"));
         ended(Some("wait"));
@@ -449,14 +451,18 @@ mod tests {
         // A run still going, or cut off by a crash, is passed over.
         ended(None);
         ended(Some("error"));
-        assert_eq!(store.errors_in_a_row(id, since).unwrap(), 2);
+        assert_eq!(store.errors_in_a_row(id, 0).unwrap(), 2);
 
-        // The next run starts in the same millisecond as `later`: it counts.
-        let later = Timestamp(store.now().0 + 1);
+        let seq = store
+            .append_event(id, "unparked", &serde_json::json!({ "by": "yard unpark" }))
+            .unwrap()
+            .seq;
+        assert_eq!(store.errors_in_a_row(id, seq).unwrap(), 0);
         ended(Some("error"));
-        assert_eq!(store.errors_in_a_row(id, later).unwrap(), 1);
+        assert_eq!(store.errors_in_a_row(id, seq).unwrap(), 1);
+        assert_eq!(store.errors_in_a_row(id, 0).unwrap(), 3);
 
         ended(Some("done"));
-        assert_eq!(store.errors_in_a_row(id, since).unwrap(), 0);
+        assert_eq!(store.errors_in_a_row(id, 0).unwrap(), 0);
     }
 }
