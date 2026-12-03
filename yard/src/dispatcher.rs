@@ -11,8 +11,9 @@
 //! - A ticket whose close was requested starts as a ready ticket does, even
 //!   with open blockers: the close runs whatever blocks the ticket.
 //!
-//! None runs while a pass over it is running, nor while a park or a spend
-//! stop has no unpark or close request after it. [`admit`] holds
+//! None runs while a pass over it is running, while a job of it whose stop
+//! failed has not stopped, nor while a park or a spend stop has no unpark or
+//! close request after it. [`admit`] holds
 //! these checks, and `yard run` through `yardd` goes through it too.
 //!
 //! A pass that ends in an error is not a park: the ticket runs again after
@@ -20,7 +21,7 @@
 //! `pass_failed`.
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -158,27 +159,32 @@ impl Dispatcher {
         }
     }
 
-    /// Try again to stop the jobs of each ticket whose stop failed, while it
-    /// stays stopped and no pass over it runs. A release lets a pass take the
-    /// jobs over, so the ticket is dropped from the list then.
+    /// Try again to stop the jobs of each ticket whose stop failed, whatever
+    /// the ticket's state, unless a pass over it runs. Each job keeps its
+    /// build slot until its stop succeeds.
+    /// Only the jobs whose stop failed are stopped again, and not while the
+    /// host's worker has not registered: its reservation is still deciding
+    /// which jobs hold slots.
     fn stop_again(&self) {
-        let unstopped = self.shared.lock().unstopped.clone();
-        for id in unstopped {
-            let still = self
-                .store
-                .events(id)
-                .map(|events| stopped(&events).is_some());
-            let mut state = self.shared.lock();
-            match still {
-                Ok(true) if state.running.insert(id) => {
-                    drop(state);
-                    stop_jobs(&*self.lanes, &self.shared, id);
-                }
-                Ok(true) => {}
-                Ok(false) => {
-                    state.unstopped.remove(&id);
-                }
-                Err(error) => eprintln!("yardd: reading {id}'s record: {error}"),
+        let state = self.shared.lock().clone();
+        if state.awaiting.contains(&self.config.service.host) {
+            return;
+        }
+        let mut by_ticket: BTreeMap<TicketId, Vec<String>> = BTreeMap::new();
+        for (key, id) in state.unstopped {
+            by_ticket.entry(id).or_default().push(key);
+        }
+        // A ticket whose jobs could not be listed has no keys: all of them.
+        for id in &state.unlisted {
+            by_ticket.remove(id);
+        }
+        let unlisted = state.unlisted.iter().map(|id| (*id, None));
+        let keyed = by_ticket
+            .iter()
+            .map(|(id, keys)| (*id, Some(keys.as_slice())));
+        for (id, keys) in unlisted.chain(keyed) {
+            if self.shared.lock().running.insert(id) {
+                stop_jobs(&*self.lanes, &self.shared, id, keys);
             }
         }
     }
@@ -308,6 +314,21 @@ impl Dispatcher {
         for (_, path) in kept.into_iter().take(extra) {
             std::fs::remove_file(&path).map_err(error)?;
         }
+        // The copies taken before migrating, `yard-before-<migration>-<UTC
+        // time>.db`, are kept to the newest `backup_keep` of their own.
+        let mut before: Vec<(Timestamp, PathBuf)> = std::fs::read_dir(dir)
+            .map_err(error)?
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                let at = crate::store::pre_migration_copy_time(path.file_name()?.to_str()?)?;
+                Some((at, path))
+            })
+            .collect();
+        before.sort();
+        let extra = before.len().saturating_sub(service.backup_keep);
+        for (_, path) in before.into_iter().take(extra) {
+            std::fs::remove_file(&path).map_err(error)?;
+        }
         Ok(())
     }
 }
@@ -400,7 +421,7 @@ pub fn admit(
         // build slot frees. The ticket counts as running meanwhile, so no
         // pass a release lets in starts beside the stop.
         shared.lock().running.insert(id);
-        stop_jobs(lanes, shared, id);
+        stop_jobs(lanes, shared, id, None);
         return Ok(Err(format!("the spend brake stopped {id}")));
     }
     let mut state = shared.lock();
@@ -461,13 +482,16 @@ pub fn parked(store: &Store, held: &[TicketId]) -> Result<Vec<TicketId>, StoreEr
 }
 
 /// Why `state` alone refuses a pass over `id`: launching is paused, one
-/// runs, or the host's worker has not registered.
+/// runs, a job of it has not stopped, or the host's worker has not
+/// registered.
 fn refused(state: &State, config: &Config, id: TicketId) -> Option<String> {
     let host = &config.service.host;
     if state.paused {
         Some("launching is paused: yard resume lets passes start".to_string())
     } else if state.running.contains(&id) {
         Some(format!("a pass over {id} is running"))
+    } else if state.unlisted.contains(&id) || state.unstopped.values().any(|ticket| *ticket == id) {
+        Some(format!("a job of {id} has not stopped yet"))
     } else if state.awaiting.contains(host) {
         Some(format!(
             "the worker for {host} has not registered since yardd started"
@@ -595,7 +619,7 @@ pub fn pass(
             drop(state);
             // No pass waits on the ticket's jobs now: stop them so their
             // build slots free.
-            stop_jobs(lanes, shared, id);
+            stop_jobs(lanes, shared, id, None);
         }
         Err(park) => {
             state.running.remove(&id);
@@ -606,20 +630,23 @@ pub fn pass(
     result
 }
 
-/// Stop the jobs of a ticket yardd has just stopped, which counts as running
-/// until this returns, so no pass a release lets in starts beside the stop.
-/// A stop that fails leaves the ticket in `unstopped`, for the next tick to
-/// try again.
-fn stop_jobs(lanes: &dyn Lanes, shared: &Shared, id: TicketId) {
-    let stopped = lanes.stop_jobs(id, shared);
+/// Stop the jobs of a ticket yardd has just stopped, or only those under
+/// `keys`, which counts as running until this returns, so no pass a release
+/// lets in starts beside the stop. A job whose stop fails stays in
+/// `unstopped`, for the next tick to try again; a stop of all the ticket's
+/// jobs that fails before they are listed leaves the ticket in `unlisted`.
+fn stop_jobs(lanes: &dyn Lanes, shared: &Shared, id: TicketId, keys: Option<&[String]>) {
+    let stopped = lanes.stop_jobs(id, keys, shared);
     let mut state = shared.lock();
-    match stopped {
-        Ok(()) => state.unstopped.remove(&id),
-        Err(error) => {
-            eprintln!("yardd: stopping {id}'s jobs: {error}");
-            state.unstopped.insert(id)
-        }
-    };
+    if let Err(error) = &stopped {
+        eprintln!("yardd: stopping {id}'s jobs: {error}");
+    }
+    if keys.is_none() {
+        match stopped {
+            Ok(()) => state.unlisted.remove(&id),
+            Err(_) => state.unlisted.insert(id),
+        };
+    }
     state.running.remove(&id);
 }
 
