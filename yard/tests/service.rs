@@ -1848,6 +1848,64 @@ fn a_question_whose_body_is_not_the_question_object_is_refused_and_nothing_writt
     assert_eq!(post("question", &question("Tier?")).unwrap().text, "2");
 }
 
+#[test]
+fn the_socket_refuses_a_post_from_owner_or_admin_and_writes_nothing() {
+    let world = World::new("post-owner");
+    let asked = ask_as(
+        &world,
+        &[
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "owner",
+            "--kind",
+            "question",
+            "--text",
+            &question("Approve?"),
+        ],
+        own() + 1,
+        None,
+    );
+    assert!(matches!(asked, Response::Ok(_)), "{asked:?}");
+    for (from, peer) in [
+        ("owner", own() + 1),
+        ("owner", own()),
+        ("admin", own() + 1),
+        ("admin", own()),
+    ] {
+        let refused = refusal(ask_as(
+            &world,
+            &[
+                "post",
+                "--from",
+                from,
+                "--kind",
+                "answer",
+                "--reply-to",
+                "1",
+                "--text",
+                "A: approve",
+            ],
+            peer,
+            None,
+        ));
+        assert!(refused.contains("console"), "{from} as {peer}: {refused}");
+    }
+    let posts = world.store.posts_since(Timestamp(0)).unwrap();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    let open = world
+        .store
+        .read_posts(&yard::store::PostFilter {
+            addressee: "owner",
+            after: 0,
+            kind: None,
+            open_questions: true,
+        })
+        .unwrap();
+    assert_eq!(open.len(), 1, "the question is still open: {open:?}");
+}
+
 /// A clock that plays another writer: on one chosen reading it tries, once
 /// and without waiting, to record a spend stop on t-1 from its own
 /// connection.
