@@ -30,9 +30,13 @@ header.top {
 header.top h1 { font-size: 20px; margin: 0; flex: 1; }
 .sub { color: var(--muted); font-size: 13px; }
 button, textarea, input { font: inherit; color: inherit; }
+/* iOS Safari zooms the page when a field under 16px takes focus. */
+textarea, input { font-size: 16px; }
 button { cursor: pointer; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .screen { padding: 8px 12px 16px; }
+/* A URL, path or hash in model text must wrap, not widen the pane or hide in a list row. */
+.screen, .list { overflow-wrap: anywhere; }
 h2.sec { font-size: 13px; font-weight: 600; color: var(--muted); margin: 18px 4px 6px; }
 .list { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .row {
@@ -42,7 +46,7 @@ h2.sec { font-size: 13px; font-weight: 600; color: var(--muted); margin: 18px 4p
 .row:first-child { border-top: 0; }
 button.row:active { background: var(--accent-bg); }
 .row .l1 { display: flex; gap: 8px; align-items: baseline; }
-.row .title { font-weight: 600; flex: 1; }
+.row .title { font-weight: 600; flex: 1; min-width: 0; }
 .row .meta { color: var(--muted); font-size: 13px; }
 .id { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px; color: var(--muted); }
 .tag {
@@ -129,7 +133,7 @@ ol.tl li.todo .dot { background: transparent; border: 2px solid var(--bar); }
 ol.tl li.todo .what { color: var(--muted); }
 dl.kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 4px 0; }
 dl.kv dt { color: var(--muted); }
-dl.kv dd { margin: 0; }
+dl.kv dd { margin: 0; min-width: 0; }
 a { color: var(--accent); }
 .linkrow { display: flex; gap: 8px; flex-wrap: wrap; }
 .linkrow a { min-height: 44px; display: inline-flex; align-items: center; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; text-decoration: none; background: var(--surface); }
@@ -167,7 +171,8 @@ dialog.sheet::backdrop { background: rgba(0,0,0,.45); }
   position: fixed; left: 50%; bottom: 88px; transform: translateX(-50%); z-index: 40;
   background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 10px; font-size: 14px; max-width: 92%;
 }
-.toast[hidden] { display: none; }
+/* Always rendered: a live region that appears already holding its text is not announced. Empty, it is invisible. */
+.toast:empty { opacity: 0; pointer-events: none; }
 .foot { font-size: 12px; color: var(--muted); text-align: center; padding: 6px; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .foot.err { color: var(--red); }
