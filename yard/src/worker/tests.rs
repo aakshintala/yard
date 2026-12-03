@@ -473,17 +473,42 @@ fn a_restarted_worker_also_waits_on_a_job_whose_supervisor_has_not_locked_yet() 
     wait_until("the worker to wait on the job", || {
         worker.lock_watching().contains(key)
     });
-    // The supervisor comes up, locks and ends. A lock of "1" names no live
-    // supervisor, so the worker must never see it before `exit` exists:
-    // write `exit` whole (temp then rename, as a supervisor does), then the
-    // lock. Lock first and a poll between the writes reads the job as lost.
+    // The supervisor comes up and locks, as `supervise` does: `<pid> <start
+    // time>`, whole. This process stands in for it, so the lock names a live
+    // supervisor. The worker must wait on it and not read the job as lost
+    // while `exit` is missing: give it many polls (20 ms each) to get it wrong.
+    let pid = std::process::id();
+    let start = std::process::Command::new("ps")
+        .args(["-o", "lstart=", "-p", &pid.to_string()])
+        .env("LC_ALL", "C")
+        .output()
+        .unwrap();
+    let start = String::from_utf8(start.stdout).unwrap();
+    fs::write(job.join("lock.tmp"), format!("{pid} {}", start.trim())).unwrap();
+    fs::rename(job.join("lock.tmp"), job.join("lock")).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    yardd
+        .stream
+        .set_read_timeout(Some(Duration::from_millis(1)))
+        .unwrap();
+    while let Ok(message) = read(&mut yardd.reader) {
+        assert!(
+            !matches!(message, Some(Message::Finished { .. })),
+            "finished before the supervisor ended: {message:?}"
+        );
+    }
+    yardd
+        .stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    // The supervisor ends: `exit` whole, as it writes it.
     fs::write(job.join("exit.tmp"), "0").unwrap();
     fs::rename(job.join("exit.tmp"), job.join("exit")).unwrap();
-    fs::write(job.join("lock"), "1").unwrap();
     loop {
         match read(&mut yardd.reader).expect("no finished within 5 s") {
-            Some(Message::Finished { key: got, .. }) => {
+            Some(Message::Finished { key: got, ended }) => {
                 assert_eq!(got, key);
+                assert_eq!(ended.exit, "0");
                 break;
             }
             Some(_) => {}
