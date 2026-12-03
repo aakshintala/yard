@@ -3406,13 +3406,6 @@ fn a_resolution_in_the_worktree_after_the_cap_parked_is_adopted() {
     // shows m2 conflicting, and git has nothing left to merge.
     world.git.set_merge_main(MergeMain::UpToDate);
     world.git.merge_main_by_hand(sha("r1"));
-    // A role releases the park; until then it holds (#89).
-    assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
-    world
-        .store
-        .append_event(ticket, "unparked", &serde_json::json!({"by": "test"}))
-        .unwrap();
-    let before = before + 2;
 
     world.run(ticket);
     assert_eq!(

@@ -148,13 +148,15 @@ impl Facts {
 
     pub fn fold(events: &[Event]) -> Facts {
         let mut facts = Facts::default();
+        // The run is kept by reference and cloned once, at the end.
+        let mut repeated: Option<(&Event, u32)> = None;
         for event in events {
             match event {
                 Event::Parked(_) => {}
-                Event::Unparked { .. } => facts.repeated = None,
-                _ => match &mut facts.repeated {
-                    Some((last, count)) if last == event => *count += 1,
-                    _ => facts.repeated = Some((event.clone(), 1)),
+                Event::Unparked { .. } => repeated = None,
+                _ => match &mut repeated {
+                    Some((last, count)) if *last == event => *count += 1,
+                    _ => repeated = Some((event, 1)),
                 },
             }
             match event {
@@ -374,6 +376,7 @@ impl Facts {
                 | Event::Unknown => {}
             }
         }
+        facts.repeated = repeated.map(|(event, count)| (event.clone(), count));
         facts
     }
 }
