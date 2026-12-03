@@ -22,8 +22,8 @@ use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
 use crate::ports::job_runner::{JobKind, JobRunner};
 use crate::service::server::{self, Request};
 use crate::store::{
-    EventRow, NewPost, NewTicket, Post, PostFilter, PostKind, QuestionBody, Store, StoreError,
-    Ticket, TicketKind, Topic,
+    Commitment, CommitmentState, EventRow, NewPost, NewTicket, Post, PostFilter, PostKind,
+    QuestionBody, Store, StoreError, Ticket, TicketKind, Topic,
 };
 use crate::types::{BadTicketId, FindingId, IssueNumber, TicketId, Tier, Timestamp};
 
@@ -246,6 +246,57 @@ pub enum Command {
         #[command(subcommand)]
         command: TokenCommand,
     },
+    /// Add, list, mark done and drop a role's commitments: "when <trigger>
+    /// then <text>". yardd posts a `due` post to the role when one fires.
+    Commitment {
+        #[command(subcommand)]
+        command: CommitmentCommand,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommitmentCommand {
+    /// Add an open commitment. Prints its id, `C-<n>`.
+    Add {
+        /// The role that owns it.
+        #[arg(long)]
+        role: String,
+        /// ticket:<id>:closed, ticket:<id>:merged, ticket:<id>:parked or
+        /// ticket:<id>:parked:<reason>.
+        #[arg(long)]
+        when: String,
+        /// What to do when it fires, at most 400 bytes.
+        #[arg(long)]
+        then: String,
+    },
+    /// Print commitments, oldest first. Default: open and fired.
+    List {
+        /// Only this role's.
+        #[arg(long)]
+        role: Option<String>,
+        /// open, fired or all.
+        #[arg(long, value_parser = ["open", "fired", "all"])]
+        state: Option<String>,
+    },
+    /// Mark an open or fired commitment done.
+    Done {
+        /// `C-<n>` or `<n>`.
+        #[arg(value_parser = parse_commitment)]
+        id: i64,
+        /// What was done.
+        #[arg(long)]
+        text: Option<String>,
+    },
+    /// Drop an open or fired commitment.
+    Drop {
+        /// `C-<n>` or `<n>`.
+        #[arg(value_parser = parse_commitment)]
+        id: i64,
+        /// Why it is dropped.
+        #[arg(long)]
+        why: String,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -379,6 +430,16 @@ fn parse_post_kind(text: &str) -> Result<PostKind, serde_json::Error> {
 
 fn parse_tier(text: &str) -> Result<Tier, serde_json::Error> {
     serde_json::from_value(Value::String(text.to_string()))
+}
+
+/// A commitment id, written `C-<n>` or `<n>`.
+fn parse_commitment(text: &str) -> Result<i64, String> {
+    text.strip_prefix("C-")
+        .unwrap_or(text)
+        .parse()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| format!("`{text}` is not a commitment id (expected C-<n>)"))
 }
 
 /// A ticket id, written `t-<n>` or `<n>`.
@@ -655,7 +716,7 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
             host,
             holder,
         } => run_pass(*ticket, host.as_deref(), holder.as_deref(), env),
-        command => execute_store(command, env.store, stdin),
+        command => execute_store(command, env.store, env.config, stdin),
     }
 }
 
@@ -664,10 +725,12 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
 pub fn execute_store(
     command: &Command,
     store: &Store,
+    config: &Config,
     stdin: &mut dyn Read,
 ) -> Result<Output, CliError> {
     match command {
         Command::Ticket { command } => ticket_command(command, store, stdin),
+        Command::Commitment { command } => commitment_command(command, store, config),
         Command::Claim {
             ticket,
             holder,
@@ -1042,6 +1105,65 @@ fn read_text(path: &Path, stdin: &mut dyn Read) -> Result<String, CliError> {
         return Ok(text);
     }
     std::fs::read_to_string(path).map_err(CliError::Body)
+}
+
+fn commitment_command(
+    command: &CommitmentCommand,
+    store: &Store,
+    config: &Config,
+) -> Result<Output, CliError> {
+    let commitment = match command {
+        CommitmentCommand::Add { role, when, then } => {
+            let cap = config.role(role).commitments_cap;
+            store.add_commitment(role, when, then, cap)?
+        }
+        CommitmentCommand::List { role, state } => {
+            let states: &[CommitmentState] = match state.as_deref() {
+                Some("open") => &[CommitmentState::Open],
+                Some("fired") => &[CommitmentState::Fired],
+                Some("all") => &[
+                    CommitmentState::Open,
+                    CommitmentState::Fired,
+                    CommitmentState::Done,
+                    CommitmentState::Dropped,
+                ],
+                None => &[CommitmentState::Open, CommitmentState::Fired],
+                Some(other) => {
+                    return Err(CliError::Usage(format!(
+                        "--state is open, fired or all, not {other}"
+                    )));
+                }
+            };
+            let list = store.commitments(role.as_deref(), states)?;
+            let text = list
+                .iter()
+                .map(commitment_line)
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Output::new(list, text);
+        }
+        CommitmentCommand::Done { id, text } => {
+            store.close_commitment(*id, CommitmentState::Done, text.as_deref())?
+        }
+        CommitmentCommand::Drop { id, why } => {
+            store.close_commitment(*id, CommitmentState::Dropped, Some(why))?
+        }
+    };
+    let text = commitment_line(&commitment);
+    Output::new(commitment, text)
+}
+
+/// One commitment: `C-<id>`, role, state, trigger and the text escaped,
+/// tab-separated.
+fn commitment_line(commitment: &Commitment) -> String {
+    format!(
+        "{}\t{}\t{}\t{}\t{}",
+        commitment.name(),
+        commitment.role,
+        word(&commitment.state).unwrap_or_default(),
+        commitment.trigger,
+        escape(&commitment.text)
+    )
 }
 
 fn ticket_command(
@@ -2300,6 +2422,92 @@ esac
     ) -> Result<Vec<Post>, CliError> {
         let pace = Pace { clock, sleep };
         wait_for_posts(store, &pace, "owner", 0, timeout, &mut || false)
+    }
+
+    #[test]
+    fn a_commitment_is_added_listed_fired_to_a_waiter_and_closed() {
+        let mut world = World::new("commitments");
+        world.config.roles.insert(
+            "flywheel".to_string(),
+            crate::config::Role { commitments_cap: 1 },
+        );
+        world.new_ticket("one", &[]);
+        let add = |world: &World, role: &str, when: &str| {
+            world.yard(&[
+                "commitment",
+                "add",
+                "--role",
+                role,
+                "--when",
+                when,
+                "--then",
+                "rebase t-2",
+            ])
+        };
+        let added = add(&world, "surveyor", "ticket:1:merged").unwrap();
+        assert_eq!(
+            added.text,
+            "C-1\tsurveyor\topen\tticket:1:merged\trebase t-2"
+        );
+        // The cap is the role's own: flywheel's is 1, surveyor's the default.
+        add(&world, "flywheel", "ticket:t-1:parked").unwrap();
+        let capped = add(&world, "flywheel", "ticket:t-1:closed").unwrap_err();
+        assert!(capped.to_string().contains("cap"), "{capped}");
+        add(&world, "surveyor", "ticket:t-1:closed").unwrap();
+        let bad = add(&world, "surveyor", "ticket:t-1:opened").unwrap_err();
+        assert!(bad.to_string().contains(crate::store::TRIGGER_FORMS));
+
+        world
+            .store
+            .append_event(TicketId(1), "merge.done", &json!({"pr": 1, "commit": "c"}))
+            .unwrap();
+        let waited = world.yard(&[
+            "wait",
+            "--for",
+            "surveyor",
+            "--after",
+            "0",
+            "--timeout",
+            "0",
+        ]);
+        let waited = waited.unwrap();
+        let posts = waited.value.as_array().unwrap();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0]["kind"], "due");
+        assert_eq!(posts[0]["sender"], "yardd");
+        assert_eq!(posts[0]["addressee"], "surveyor");
+        assert!(
+            posts[0]["body"]
+                .as_str()
+                .unwrap()
+                .starts_with("C-1: rebase t-2\ntrigger: ticket:1:merged\n")
+        );
+
+        let listed = world
+            .yard(&["commitment", "list", "--role", "surveyor"])
+            .unwrap();
+        assert_eq!(
+            listed.text,
+            "C-1\tsurveyor\tfired\tticket:1:merged\trebase t-2\n\
+             C-3\tsurveyor\topen\tticket:t-1:closed\trebase t-2"
+        );
+        let fired = world
+            .yard(&["commitment", "list", "--state", "fired"])
+            .unwrap();
+        assert_eq!(fired.value.as_array().unwrap().len(), 1);
+
+        world.yard(&["commitment", "done", "C-1"]).unwrap();
+        world
+            .yard(&["commitment", "drop", "3", "--why", "moot"])
+            .unwrap();
+        let again = world.yard(&["commitment", "done", "C-3"]).unwrap_err();
+        assert!(again.to_string().contains("dropped"), "{again}");
+        let all = world
+            .yard(&["commitment", "list", "--state", "all"])
+            .unwrap();
+        assert_eq!(all.value.as_array().unwrap().len(), 3);
+        let live = world.yard(&["commitment", "list"]).unwrap();
+        assert_eq!(live.value.as_array().unwrap().len(), 1);
     }
 
     #[test]
