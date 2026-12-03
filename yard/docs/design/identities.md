@@ -201,7 +201,7 @@ Writes come in two tiers:
 | Signed | An answer to a question whose `keep_list` field names an item; `pause` and `resume`; each action button | A live session and a fresh assertion over that action, as below |
 
 - A session write is recorded on the board with the session's credential label and `signed: false`; a signed one with `signed: true`.
-- An owner answer counts as approval of a keep-list item only when it is `signed: true`. A role that asks for such an approval without setting `keep_list` gets an answer that does not count, so the flag cannot be left off to skip the prompt. `yard read --decisions` shows the field.
+- An owner answer counts as approval of a keep-list item only when it is `signed: true`, or when it is an answer in session (section 4a). A role that asks for such an approval without setting `keep_list` gets an answer that does not count, so the flag cannot be left off to skip the prompt. `yard read --decisions` shows the field.
 - `yard owner revoke <id>` ends that credential's sessions. `POST /auth/logout` ends the current one.
 - Rejected: an assertion on every write. One device prompt per reply made the console slower to use than the SSH session it replaces. Rejected: session writes for every action. A script injected into the console page through text a model wrote could then approve a keep-list item while the owner is signed in; with tiers it can post a note or an ordinary answer, which the board shows, and nothing on the keep list.
 - The console renders every post body as text, never as HTML, and serves `Content-Security-Policy: default-src 'self'`, so the injected-script case needs a bug in the console's own code.
@@ -223,6 +223,25 @@ Recovery: a lost passkey is revoked with `yard owner revoke <id>` and replaced w
 Library: `webauthn-rs`. Rejected: hand-written WebAuthn verification; the CBOR, COSE and origin checks are where bugs hide.
 
 Passkeys: one is enough, enrolled from the phone. A passkey kept in a synced store (a phone's cloud keychain, a password manager) is already on the owner's other devices and outlives the phone. A second can be enrolled at any time with another code. A lost passkey is recovered over SSH, as above.
+
+
+## 4a. An answer given in a role's session
+
+The owner often answers a role in that role's own session, not on the console. Under section 4 that answer could not be recorded as the owner's at all: the role could only record its own decision and quote the words. The record then says a role decided what the owner decided.
+
+| Item | Rule |
+|---|---|
+| The record | A decision of kind `owner_session`: `yard answer --owner-said <text>` on a question, or `yard decision record --owner-said <text>` with a subject. `text` is the owner's words, quoted, with nothing added |
+| Who may write it | A role, with its own token, for what the owner said in that role's session. The decision carries the role as `recorded_by`. A lane, a worker and admin cannot |
+| What may not be written | An answer another role or session relayed. The role that heard it records it; nobody else can. Yard cannot check where words were heard, so this is a standing rule in every role's charter, and `recorded_by` says who answers for the record |
+| What it counts for | Everything an owner answer counts for, keep-list items included. It is shown everywhere as "owner, in session, recorded by <role>", never as a signed answer, and `yard read --decisions` gives the kind |
+| The owner sees each one | `yardd` posts a note to the owner for every such record, with the quoted text and a button "not what I said". The Queue tab lists the last 30 days of them |
+| Retracting | "Not what I said" is a session write. It appends `decision.retracted` with the owner as actor; the decision no longer counts from then, a ticket it unparked is parked again with reason `questions` when it has not merged, and the recording role is told. What was already done under it is not undone: the note says what that was |
+| A signed answer wins | Where a signed answer and one in session disagree on a subject, the signed one holds, whichever is newer |
+
+What this gives up. A signed answer proves the owner's device made it. An answer in session proves only that a role's token wrote it, so a role that misreads the owner, or a session that is taken over, can put words in the record as the owner's, for a keep-list item too. The note for each record, and the retraction, are what stand against that; they act after the fact.
+
+Rejected: answers only through the console. It moves the owner to another tool in the middle of a conversation for every answer. Rejected: leaving keep-list items out. The answers given in session are often exactly those.
 
 ## 5. The two GitHub App keys
 
@@ -425,3 +444,13 @@ Done when:
 - [ ] The permission table's rows for `ticket mark`, `note`, `park move`, the `unpark` flags, `job cancel`, `caps`, `cache clear`, `slot run`, `commitment`, `lesson` and `miss` are enforced as written; `own role` and `the park's taker` are checked against the caller's token and the park's `for`.
 - [ ] A lane token is refused `post`.
 - [ ] Tests: one refusal and one success per new row; a role is refused another role's `lesson add` and `commitment drop`; a role that is not a park's taker is refused `park move` and `unpark --ruling` on it; a lane token's `post` is refused and its `read` is not.
+
+### 14. An owner answer recorded from a role's session
+
+Depends on: 8, 10; parks.md P1.
+
+Done when:
+- [ ] Decision kind `owner_session` with `recorded_by`; `yard answer --owner-said` and `yard decision record --owner-said` write it for a role token and are refused for a lane, a worker and admin.
+- [ ] It counts as an owner answer, keep-list items included; a signed answer on the same subject wins.
+- [ ] `yardd` posts the owner a note per record; `POST /api/decisions/{id}/retract` is a session write that appends `decision.retracted`, stops the decision counting, parks again an unmerged ticket it unparked, and tells the recording role.
+- [ ] Tests: each refusal; a retracted decision is absent from the next brief and from `yard read --decisions`'s live set; a signed answer beats a newer one in session.
