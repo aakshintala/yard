@@ -24,6 +24,9 @@ pub struct FakeGit {
     fail_remove: Cell<bool>,
     deleted: RefCell<Vec<String>>,
     unchanged: Cell<u32>,
+    /// Whether the last `changed` said there was nothing to commit. A commit
+    /// then fails, as live git's `nothing to commit` does.
+    clean: Cell<bool>,
     changed_paths: RefCell<Vec<String>>,
     /// Calls to `is_ancestor` left before the head moves, and where to.
     moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
@@ -67,6 +70,7 @@ impl FakeGit {
             fail_remove: Cell::new(false),
             deleted: RefCell::new(Vec::new()),
             unchanged: Cell::new(0),
+            clean: Cell::new(false),
             changed_paths: RefCell::new(Vec::new()),
             moves_on_ancestor: RefCell::new(None),
             merging: RefCell::new(None),
@@ -80,6 +84,12 @@ impl FakeGit {
     /// Every remote branch deleted so far, oldest first.
     pub fn deleted_branches(&self) -> Vec<String> {
         self.deleted.borrow().clone()
+    }
+
+    /// Change a file in the worktree outside any job, as a role editing it
+    /// by hand does: a `commit` after it succeeds whatever `changed` said.
+    pub fn edit(&self) {
+        self.clean.set(false);
     }
 
     /// Make the next `changed` say the worktree has nothing to commit, as
@@ -159,6 +169,33 @@ impl FakeGit {
         self.fail_remove.set(true);
     }
 
+    /// Whether the worktree has anything to commit, as `changed` says it.
+    fn changed_now(&self) -> bool {
+        let merging = self.merging.borrow().clone();
+        if let Some((head, main, paths)) = merging {
+            let repair = self.repair.get();
+            if repair == FakeRepair::NoCommit {
+                return true;
+            }
+            let merge = self.new_commit();
+            self.parents
+                .borrow_mut()
+                .insert(merge.clone(), head.clone());
+            self.merges
+                .borrow_mut()
+                .insert(merge.clone(), vec![head, main]);
+            *self.head.borrow_mut() = Some(merge);
+            *self.merging.borrow_mut() = None;
+            if repair == FakeRepair::Markers {
+                *self.markers.borrow_mut() = paths;
+            }
+            return false;
+        }
+        let left = self.unchanged.get();
+        self.unchanged.set(left.saturating_sub(1));
+        left == 0
+    }
+
     /// Every commit pushed so far, oldest first.
     pub fn pushed(&self) -> Vec<CommitSha> {
         self.pushed.borrow().clone()
@@ -203,32 +240,18 @@ impl Git for FakeGit {
     }
 
     fn changed(&self, _worktree: &Worktree) -> Result<bool, PortError> {
-        let merging = self.merging.borrow().clone();
-        if let Some((head, main, paths)) = merging {
-            let repair = self.repair.get();
-            if repair == FakeRepair::NoCommit {
-                return Ok(true);
-            }
-            let merge = self.new_commit();
-            self.parents
-                .borrow_mut()
-                .insert(merge.clone(), head.clone());
-            self.merges
-                .borrow_mut()
-                .insert(merge.clone(), vec![head, main]);
-            *self.head.borrow_mut() = Some(merge);
-            *self.merging.borrow_mut() = None;
-            if repair == FakeRepair::Markers {
-                *self.markers.borrow_mut() = paths;
-            }
-            return Ok(false);
-        }
-        let left = self.unchanged.get();
-        self.unchanged.set(left.saturating_sub(1));
-        Ok(left == 0)
+        let changed = self.changed_now();
+        self.clean.set(!changed);
+        Ok(changed)
     }
 
     fn commit(&self, _worktree: &Worktree, _message: &str) -> Result<CommitSha, PortError> {
+        if self.clean.get() {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "nothing to commit, working tree clean".to_string(),
+            });
+        }
         let head = self.new_commit();
         let parent = self.branch_head();
         self.parents.borrow_mut().insert(head.clone(), parent);

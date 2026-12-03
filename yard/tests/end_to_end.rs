@@ -2366,6 +2366,39 @@ fn a_test_that_passes_on_rerun_is_recorded_and_its_second_sighting_files_one_fla
     assert_eq!(filed.state, TicketState::Open);
 }
 
+/// A rerun's tests are sighted on the commit it ran on, and only there: CI
+/// green first time on a later fix commit sights nothing.
+#[test]
+fn ci_green_on_a_fix_after_a_rerun_sights_no_flake() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let review = JobOutput::Review {
+        findings: vec!["src/widget.rs:9: a fifth item is dropped".to_string()],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    world
+        .github
+        .set_failed_tests(&sha("c1"), &["widgets::holds_three"]);
+    rerun_then(&world, ticket, 1, "c1", CheckState::Passed);
+    // The rerun passes, the review finds something, the fix pushes c2.
+    world.run(ticket);
+    let green = FakeGitHub::snapshot(&sha("c2"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+
+    assert_eq!(world.run(ticket), done());
+
+    let events = world.store.events(ticket).unwrap();
+    assert!(events.iter().any(|e| e.name == "fix.done"));
+    let seen: Vec<_> = events
+        .iter()
+        .filter(|e| e.name == "flake.seen")
+        .map(|e| e.payload["commit"].clone())
+        .collect();
+    assert_eq!(seen, ["c1"]);
+}
+
 /// GitHub accepted the rerun and the pass died before `wait_ci.rerun`. The
 /// next read is green on attempt 2: the rerun is recorded then, and the test
 /// it named is sighted.
@@ -2745,6 +2778,28 @@ fn a_check_that_fails_again_after_its_repair_parks() {
     assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
 }
 
+/// A check that fails after its repair with no test named, as a compile
+/// error does, parks too: no named test means no host failure to blame.
+#[test]
+fn a_check_that_fails_with_no_test_named_after_its_repair_parks() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let first = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, first);
+    let second = local_failure(&[], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, second);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::Check);
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    let record = world.record(ticket);
+    assert!(!record.contains(&"check.done".to_string()), "{record:?}");
+    let tickets = world.store.list_tickets().unwrap();
+    assert_eq!(tickets.len(), 1, "no ticket is filed");
+}
+
 #[test]
 fn a_repair_that_changes_nothing_parks_and_the_check_is_not_run_again() {
     let world = World::new();
@@ -3116,6 +3171,39 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
     assert_eq!(world.store.open_findings(ticket).unwrap(), Vec::new());
 }
 
+/// Finding A is held for surveyor and B stays open: the next fix is sent B
+/// alone, since A waits on surveyor, not on a fix.
+#[test]
+fn a_finding_held_for_surveyor_is_not_sent_to_the_next_fix() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let review = JobOutput::Review {
+        findings: vec![
+            "UNDECIDED: does a full widget refuse or drop a fifth item?".to_string(),
+            "src/widget.rs:9: the handle leaks".to_string(),
+        ],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    let held = JobOutput::Verify {
+        open: vec![FindingId(1), FindingId(2)],
+        new: Vec::new(),
+        surveyor: vec![FindingId(1)],
+        preexisting: Vec::new(),
+    };
+    world
+        .jobs
+        .script(JobKind::Verify, JobState::Succeeded, held);
+
+    drive(&world, ticket);
+
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert!(fixes.len() >= 2, "{:?}", world.record(ticket));
+    let sent: Vec<FindingId> = fixes[1].findings.iter().map(|f| f.id).collect();
+    assert_eq!(sent, [FindingId(2)]);
+}
+
 /// Finding A is held for surveyor and B is not. A verify sent both is left
 /// running (its pass died); surveyor settles A meanwhile; the verify then
 /// answers `open: [A], surveyor: [A]`. Settlement is final: A stays closed,
@@ -3351,6 +3439,36 @@ fn a_fix_committed_before_the_pass_died_is_pushed_and_verified() {
     let verify = started.iter().find(|s| s.kind == JobKind::Verify).unwrap();
     assert!(verify.brief.contains("git diff c1..c2"), "{}", verify.brief);
     assert!(!verify.brief.contains("The fix changed no file"));
+}
+
+/// A pass that dies after the build job's commit and before `build.done`
+/// leaves nothing to commit. The resumed pass takes the head from the
+/// worktree rather than committing again, which live git refuses.
+#[test]
+fn a_build_committed_before_the_pass_died_is_pushed() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    // The first build job ends without `build.done`: the pass stops there.
+    world
+        .jobs
+        .script(JobKind::Build, JobState::Failed, JobOutput::None);
+    let died = drive(&world, ticket);
+    assert!(matches!(died, Outcome::Park(_)), "{died:?}");
+    assert!(!world.record(ticket).contains(&"build.done".to_string()));
+
+    // The build commit exists in the worktree; the resumed pass finds
+    // nothing to commit.
+    world
+        .git
+        .commit(&world.worktree(ticket), "the build job's own commit")
+        .unwrap();
+    world.git.leave_unchanged();
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let events = world.store.events(ticket).unwrap();
+    let built = events.iter().find(|e| e.name == "build.done").unwrap();
+    assert_eq!(built.payload["commit"], "c1");
+    assert_eq!(world.git.pushed(), [sha("c1")]);
 }
 
 /// A behaviour finding the verify judges older than this change closes, and
@@ -5242,6 +5360,7 @@ fn a_commit_made_just_after_an_adoption_is_moved_checked_and_reviewed_before_the
     // A role commits c3 between adopt's last read of the worktree and its
     // append: nothing serializes yard with an editor.
     let worktree = world.git.worktree(REPO, ticket).unwrap();
+    world.git.edit();
     let late = world.git.commit(&worktree, "late edit").unwrap();
     assert_ne!(late, by_hand);
     // Not pushed: GitHub still shows the adopted c2.
