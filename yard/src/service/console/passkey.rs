@@ -253,7 +253,9 @@ impl Console {
     /// names no question is left to the write to refuse.
     fn signed_tier(store: &Store, path: &str) -> Result<bool, StoreError> {
         let id = match Target::of(path) {
-            Some(Target::Reply(_) | Target::Close(_) | Target::Note(_)) => return Ok(false),
+            Some(Target::Reply(_) | Target::Close(_) | Target::Note(_) | Target::Retract(_)) => {
+                return Ok(false);
+            }
             Some(Target::Answer(id)) => id,
             None => return Ok(true),
         };

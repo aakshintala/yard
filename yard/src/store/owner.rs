@@ -67,6 +67,9 @@ pub struct OwnerAnswer {
     pub passkey: Option<String>,
     pub signed: bool,
     pub approves: bool,
+    /// Whether it holds on its subject: no owner answer said later is
+    /// there, in session or on the console.
+    pub holds: bool,
 }
 
 impl OwnerAnswer {
@@ -464,10 +467,12 @@ impl Store {
                     passkey: row.get(9)?,
                     signed: row.get::<_, Option<bool>>(10)?.unwrap_or(false),
                     approves: false,
+                    holds: true,
                 })
             })?
             .collect::<Result<_, _>>()?;
         for answer in &mut answers {
+            answer.holds = self.console_answer_holds(&answer.post)?;
             // An answer the console did not record approves nothing.
             let (Some(_), Some(question)) = (&answer.passkey, answer.post.reply_to) else {
                 continue;
