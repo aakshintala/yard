@@ -212,6 +212,28 @@ fn fold_before_park(before: &[Event], derive: impl FnOnce(&Facts) -> Derived) ->
     })
 }
 
+/// The ticket's invariant read strictly: any park, a step's or `yardd`'s
+/// too, holds until something releases it. The fold does not hold these
+/// today: `parked` is a record, not a state, and the dispatcher holds the
+/// parks it did not give. See [`random_tickets_hold_every_park`].
+const EVERY_PARK_HOLDS: Invariant = Invariant {
+    name: "every park holds until an unpark, answer or settle",
+    check: |case| {
+        let Some(at) = case.events.iter().rposition(releases_or_parks) else {
+            return Ok(());
+        };
+        match (&case.events[at], &case.position) {
+            (Event::Parked(report), Ok(position)) if !matches!(position, Position::Park(_)) => {
+                Err(format!(
+                    "the record parked with {:?} at {:?} and the position is now {position:?}",
+                    report.reason, report.step
+                ))
+            }
+            _ => Ok(()),
+        }
+    },
+};
+
 /// A park, or an event that releases one: an unpark, an answer, a settle,
 /// or what ends a park by its own rule (a close request, an acknowledgement
 /// of the rounds).
@@ -1214,6 +1236,18 @@ fn random_tickets_hold_every_invariant() {
     run(ALL, true, play_ticket);
 }
 
+/// Fails today, on 4,706 of the 10,000 seeds, first seed 1: a `pr_closed`
+/// park, then a read that shows the PR open, and the fold derives the fix
+/// again. A `job_failed` park does the same with no read at all. The
+/// contract says so (`parked` is a record, not a state; the dispatcher holds
+/// a park until `unparked`). Holding every park in the fold changes that
+/// contract and is not a few lines, so it is listed on #89 and left here.
+#[test]
+#[ignore = "fails today: the fold holds only the parks it gives (#89)"]
+fn random_tickets_hold_every_park() {
+    run(&[EVERY_PARK_HOLDS], false, play_ticket);
+}
+
 /// Sequences no conductor writes: only the invariants that hold for any
 /// record, and the store round trip, which covers every event this way.
 #[test]
@@ -1425,6 +1459,20 @@ fn the_park_check_fails_on_a_fold_that_runs_past_its_own_park() {
         by: "surveyor".to_string(),
     });
     assert!(holds(&A_PARK_HOLDS, runs_past_a_post, &events, None));
+}
+
+#[test]
+fn the_strict_park_check_fails_on_a_job_failure_park() {
+    let mut events = reviewed(&[1]);
+    events.push(park(Step::Fix, ParkReason::JobFailed));
+    // The fold gave no park here: the park the fold-given check holds does
+    // not apply, and the strict one fails.
+    assert!(holds(&A_PARK_HOLDS, the_fold, &events, None));
+    assert!(!holds(&EVERY_PARK_HOLDS, the_fold, &events, None));
+    events.push(Event::Unparked {
+        by: "flywheel".to_string(),
+    });
+    assert!(holds(&EVERY_PARK_HOLDS, the_fold, &events, None));
 }
 
 #[test]
