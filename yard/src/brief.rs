@@ -761,63 +761,71 @@ fn decisions(store: &Store, role: &Role, about: &About) -> Result<Part, BriefErr
     );
     let repo_total = repo.len();
     let repo_arg = about.repo.clone().unwrap_or_default();
-    // One line per ticket with any left out, each with its own count, then
-    // the repo line: what is left out when `shown` are the entries kept.
     let count = |shown: &[(Option<TicketId>, String)], of: Option<TicketId>| {
         shown.iter().filter(|(id, _)| *id == of).count()
     };
-    let ticket_lines = |shown: &[(Option<TicketId>, String)]| {
-        let mut text = String::new();
-        for &(ticket, total) in &tickets {
-            let n = total - count(shown, Some(ticket));
-            if n > 0 {
-                text +=
-                    &format!("{n} decisions left out; `yard read --decisions --ticket {ticket}`\n");
-            }
-        }
-        text
-    };
-    // The per-ticket lines grow with the joined tickets. When they would
-    // not fit the budget with nothing kept, one line stands for them all:
-    // the subject's reader returns the joined group too.
-    let repo_line = |n: usize| {
-        format!("{n} repo decisions left out; `yard read --decisions --repo {repo_arg}`\n")
-    };
-    let collapse = !tickets.is_empty() && {
-        let repo = if repo_total > 0 {
-            repo_line(repo_total).len()
-        } else {
-            0
-        };
-        head.len() + 1 + ticket_lines(&[]).len() + repo > budget
-    };
-    let left_out = |shown: &[(Option<TicketId>, String)]| {
-        let mut text = String::new();
-        if collapse {
-            let n: usize = tickets
-                .iter()
-                .map(|&(ticket, total)| total - count(shown, Some(ticket)))
-                .sum();
-            if n > 0 {
-                let subject = tickets[0].0;
-                text += &format!(
-                    "{n} decisions left out across {subject} and the tickets joined to it; \
-                     `yard read --decisions --ticket {subject}`\n"
-                );
-            }
-        } else {
-            text += &ticket_lines(shown);
-        }
+    // What is left out when `shown` are the entries kept and `room` bytes
+    // are left for it: one line per ticket with any left out, each with its
+    // own count, the subject first, then the repo line. When the ticket
+    // lines would not fit, as many as fit are kept and one closing line,
+    // reserved first and never cut, counts the rest: the subject's reader
+    // returns the joined group too, each decision named with its ticket.
+    let footer = |shown: &[(Option<TicketId>, String)], room: usize| {
         let n = repo_total - count(shown, None);
-        if n > 0 {
-            text += &repo_line(n);
+        let repo_line = if n > 0 {
+            format!("{n} repo decisions left out; `yard read --decisions --repo {repo_arg}`\n")
+        } else {
+            String::new()
+        };
+        let left: Vec<(TicketId, usize)> = tickets
+            .iter()
+            .map(|&(ticket, total)| (ticket, total - count(shown, Some(ticket))))
+            .filter(|&(_, n)| n > 0)
+            .collect();
+        let ticket_line = |&(ticket, n): &(TicketId, usize)| {
+            format!("{n} decisions left out; `yard read --decisions --ticket {ticket}`\n")
+        };
+        let closing = |rest: &[(TicketId, usize)]| {
+            let n: usize = rest.iter().map(|&(_, n)| n).sum();
+            format!(
+                "{n} decisions left out on {} more tickets; `yard read --decisions --ticket {}`\n",
+                rest.len(),
+                tickets[0].0
+            )
+        };
+        let room = room.saturating_sub(repo_line.len());
+        let all: String = left.iter().map(ticket_line).collect();
+        let mut text = String::new();
+        if all.len() <= room {
+            text = all;
+        } else {
+            // The closing line with every count is the longest it can be.
+            let reserve = closing(&left).len();
+            let mut listed = 0;
+            for entry in &left {
+                let line = ticket_line(entry);
+                if text.len() + line.len() + reserve > room {
+                    break;
+                }
+                text += &line;
+                listed += 1;
+            }
+            text += &closing(&left[listed..]);
         }
-        text
+        text + &repo_line
+    };
+    // When every line fits with nothing kept, the footer is reserved whole and
+    // entries are kept only beside all of it. Otherwise entries share the
+    // room with the lines that fit and the closing line.
+    let whole = head.len() + 1 + footer(&[], usize::MAX).len() <= budget;
+    let left_out = |shown: &[(Option<TicketId>, String)], room: usize| {
+        footer(shown, if whole { usize::MAX } else { room })
     };
     let mut kept = 0;
     let mut used = head.len() + 1;
     for (index, (_, entry)) in entries.iter().enumerate() {
-        if used + entry.len() + left_out(&entries[..=index]).len() > budget {
+        let room = budget.saturating_sub(used + entry.len());
+        if used + entry.len() + left_out(&entries[..=index], room).len() > budget {
             break;
         }
         used += entry.len();
@@ -830,7 +838,7 @@ fn decisions(store: &Store, role: &Role, about: &About) -> Result<Part, BriefErr
     entries[..kept]
         .iter()
         .for_each(|(_, entry)| text.push_str(entry));
-    text.push_str(&left_out(&entries[..kept]));
+    text.push_str(&left_out(&entries[..kept], budget.saturating_sub(used)));
     text.push('\n');
     Ok(Part { name, text, budget })
 }
@@ -1202,42 +1210,119 @@ mod tests {
         assert!(decisions.ends_with("`\n\n"), "{decisions}");
         let shown = decisions.lines().filter(|l| l.starts_with("- ")).count();
         let total: usize = ticket_left_out(decisions).iter().map(|(n, _)| n).sum();
-        assert_eq!(total, SAME_TICKET_CAP + 1 + JOINED_CAP + 2 - shown);
+        assert_eq!(
+            total,
+            SAME_TICKET_CAP + 1 + JOINED_CAP + 2 - shown,
+            "{decisions}"
+        );
     }
 
-    #[test]
-    fn many_joined_tickets_collapse_the_footer_into_one_line_that_fits() {
+    /// Twenty tickets blocked by `t-1`, each with one decision, and a brief
+    /// on a topic of `t-1`, whose ticket is made from `subject`.
+    fn twenty_joined(subject: NewTicket) -> (Store, TicketId, String) {
         let (store, clock) = store();
-        let t1 = ticket(&store, "subject", &[]).id;
+        let t1 = store.new_ticket(&subject).unwrap().id;
         for n in 0..20 {
             let joined = ticket(&store, "joined", &[t1]).id;
             clock.advance(Duration::from_secs(1));
             decide(&store, Some(joined), &format!("J {n}"), NewReach::default());
         }
-        let subject = write(&store, PostKind::Note, Some(t1), "What now?");
-        let subject = format!("topic:{}", subject.id);
-        for min in [crate::config::MIN_PART_BYTES, 700] {
-            let role = Role {
-                decisions_max_bytes: min,
-                ..Role::default()
-            };
-            let built = brief_with(&store, &role, &subject);
-            let decisions = part(&built, "Decisions");
-            assert!(decisions.len() <= min, "{}", decisions.len());
-            let shown = decisions.lines().filter(|l| l.starts_with("- ")).count();
-            let last = decisions.trim_end().lines().last().unwrap();
-            assert_eq!(
-                last,
-                format!(
-                    "{} decisions left out across {t1} and the tickets joined to it; \
-                     `yard read --decisions --ticket {t1}`",
-                    20 - shown
-                ),
-                "{decisions}"
-            );
-            assert!(decisions.ends_with("`\n\n"), "{decisions}");
-            assert!(ticket_left_out(decisions).is_empty(), "{decisions}");
-        }
+        let topic = write(&store, PostKind::Note, Some(t1), "What now?");
+        (store, t1, format!("topic:{}", topic.id))
+    }
+
+    /// Checks part 7's footer: every line is whole, the closing line is
+    /// there and whole, and the shown entries, the per-ticket counts and
+    /// the closing count sum to `total`. Returns how many per-ticket lines
+    /// were listed.
+    fn check_footer(decisions: &str, subject: TicketId, total: usize) -> usize {
+        let closing = |line: &str| -> Option<(usize, usize)> {
+            let rest = line.strip_suffix(&format!(
+                " more tickets; `yard read --decisions --ticket {subject}`"
+            ))?;
+            let (n, tickets) = rest.split_once(" decisions left out on ")?;
+            Some((n.parse().ok()?, tickets.parse().ok()?))
+        };
+        let listed = ticket_left_out(decisions);
+        let lines: Vec<&str> = decisions.trim_end().lines().collect();
+        let closings: Vec<(usize, usize)> = lines.iter().filter_map(|l| closing(l)).collect();
+        assert_eq!(closings.len(), 1, "{decisions}");
+        let whole = lines
+            .iter()
+            .filter(|line| {
+                line.is_empty()
+                    || **line == "## Decisions"
+                    || line.starts_with("- ")
+                    || closing(line).is_some()
+                    || line.starts_with("1 repo decisions left out; ")
+            })
+            .count();
+        assert_eq!(whole + listed.len(), lines.len(), "a cut line: {decisions}");
+        let shown = lines.iter().filter(|l| l.starts_with("- ")).count();
+        let (rest, more) = closings[0];
+        let counted: usize = listed.iter().map(|(n, _)| n).sum();
+        assert_eq!(shown + counted + rest, total, "{decisions}");
+        assert_eq!(listed.len() + more + shown, total, "{decisions}");
+        listed.len()
+    }
+
+    #[test]
+    fn many_joined_tickets_list_what_fits_and_close_with_one_whole_line_for_the_rest() {
+        let (store, t1, subject) = twenty_joined(crate::store::testing::new_ticket("subject", &[]));
+        let min = crate::config::MIN_PART_BYTES;
+        let role = Role {
+            decisions_max_bytes: min,
+            ..Role::default()
+        };
+        let built = brief_with(&store, &role, &subject);
+        let decisions = part(&built, "Decisions");
+        assert!(decisions.len() <= min, "{}", decisions.len());
+        assert!(decisions.ends_with("`\n\n"), "{decisions}");
+        let last = decisions.trim_end().lines().last().unwrap();
+        assert!(last.contains(" more tickets; `yard read --decisions --ticket "));
+        assert!(check_footer(decisions, t1, 20) > 0, "{decisions}");
+        // With room for every line there is no closing line.
+        let role = Role::default();
+        let built = brief_with(&store, &role, &subject);
+        let decisions = part(&built, "Decisions");
+        assert!(!decisions.contains(" more tickets; "), "{decisions}");
+        let counted: usize = ticket_left_out(decisions).iter().map(|(n, _)| n).sum();
+        assert_eq!(counted, 20 - JOINED_CAP, "{decisions}");
+    }
+
+    #[test]
+    fn the_footer_is_the_closing_line_alone_when_no_ticket_line_fits_beside_it() {
+        // A repo line long enough that the closing line fits beside it and
+        // no per-ticket line does.
+        let room = crate::config::MIN_PART_BYTES - heading("Decisions").len() - 1;
+        let closing = "20 decisions left out on 20 more tickets; \
+                       `yard read --decisions --ticket t-1`\n";
+        let fixed = "1 repo decisions left out; `yard read --decisions --repo `\n".len();
+        let repo = format!(
+            "example/{}",
+            "w".repeat(room - closing.len() - 20 - fixed - 8)
+        );
+        let (store, t1, subject) = twenty_joined(NewTicket {
+            repo: repo.clone(),
+            ..crate::store::testing::new_ticket("subject", &[])
+        });
+        let reach = NewReach {
+            repos: vec![repo.clone()],
+            ..repo_rule(&repo)
+        };
+        decide(&store, Some(t1), "R", reach);
+        let min = crate::config::MIN_PART_BYTES;
+        let role = Role {
+            decisions_max_bytes: min,
+            ..Role::default()
+        };
+        let built = brief_with(&store, &role, &subject);
+        let decisions = part(&built, "Decisions");
+        assert!(decisions.len() <= min, "{}", decisions.len());
+        assert_eq!(check_footer(decisions, t1, 20), 0, "{decisions}");
+        let lines: Vec<&str> = decisions.trim_end().lines().collect();
+        assert_eq!(lines[lines.len() - 2], closing.trim_end(), "{decisions}");
+        assert!(lines[lines.len() - 1].ends_with(&format!("--repo {repo}`")));
     }
 
     /// The per-ticket "decisions left out" lines of part 7, in order: each
