@@ -4,6 +4,7 @@
 //! block. The schema lives in `migrations/`, applied in name order at open.
 
 mod claims;
+mod commitments;
 mod decisions;
 mod events;
 mod filings;
@@ -31,6 +32,7 @@ use crate::ports::clock::Clock;
 use crate::types::{TicketId, Timestamp};
 
 pub use claims::{Claim, Held};
+pub use commitments::{Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD};
 pub use decisions::{Decision, DecisionKind};
 pub use events::EventRow;
 pub use github_calls::GithubCall;
@@ -129,6 +131,22 @@ pub enum StoreError {
     NoAddressee,
     #[error("close a topic with yard close, not a post of kind closed")]
     CloseByPost,
+    #[error("only yardd writes a post of kind due, when a commitment fires")]
+    DueByPost,
+    #[error("\"{0}\" is not a trigger; the forms are: {forms}", forms = commitments::TRIGGER_FORMS)]
+    BadTrigger(String),
+    #[error("{role} has {cap} open commitments, the cap: mark one done or drop it first")]
+    CommitmentCap { role: String, cap: u32 },
+    #[error("the text is blank")]
+    BlankCommitmentText,
+    #[error("the text is {0} bytes; at most {max} are allowed", max = commitments::TEXT_MAX_BYTES)]
+    CommitmentTextTooLong(usize),
+    #[error("commitment C-{0} does not exist")]
+    NoCommitment(i64),
+    #[error(
+        "commitment C-{id} is {state}: only an open or fired one can be marked done or dropped"
+    )]
+    CommitmentNotLive { id: i64, state: String },
     #[error("{0} is not a role: the roles are surveyor, flywheel and switchyard")]
     UnknownRole(String),
     #[error("say what the role is doing: --doing is blank")]
