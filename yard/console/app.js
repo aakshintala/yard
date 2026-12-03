@@ -127,12 +127,14 @@ const httpsOnly = u => typeof u === "string" && u.startsWith("https://") ? u : n
 const failed = name => `<div class="list"><div class="empty">${errors[name] ? `Could not load: ${esc(errors[name])}` : "Loading…"}</div></div>`;
 
 function toast(msg) {
-  const t = $("#toast"); t.textContent = msg; t.hidden = false;
-  clearTimeout(toast.h); toast.h = setTimeout(() => { t.hidden = true; }, 2600);
+  const t = $("#toast"); t.textContent = ""; t.textContent = msg;   // always rendered: a region that appears with its text is not announced
+  clearTimeout(toast.h); toast.h = setTimeout(() => { t.textContent = ""; }, 2600);
 }
+let footErr = false;
 function renderFoot() {
   const f = $("#foot");
   const errs = Object.entries(errors);
+  if (errs.length > 0 !== footErr) { footErr = errs.length > 0; toast(footErr ? "Could not reach yardd" : "yardd is back"); }   // the footer is not a live region
   f.classList.toggle("err", errs.length > 0);
   f.textContent = errs.length
     ? `Could not reach yardd (${errs[0][1]}).${updatedAt ? ` Showing data from ${hm(updatedAt)}.` : ""}`
@@ -175,6 +177,20 @@ function subtitle() {
     case "system": return d.launching.on ? "launching on" : "launching paused";
   }
 }
+/* A rewrite of #main destroys the node the browser anchors the scroll to. Note the first row on screen before it, and put it back after. */
+const rowKey = r => `${r.dataset.id ?? ""}|${r.textContent}`;
+const mainRows = () => [...document.querySelectorAll("#main .row")];
+function anchorRow() {
+  const below = $("header.top").getBoundingClientRect().bottom, rows = mainRows();
+  const i = rows.findIndex(r => r.getBoundingClientRect().bottom > below);
+  if (i < 0) return null;
+  const key = rowKey(rows[i]);
+  return { key, nth: rows.slice(0, i).filter(r => rowKey(r) === key).length, top: rows[i].getBoundingClientRect().top };
+}
+function holdRow(box, a) {
+  const r = mainRows().filter(x => rowKey(x) === a.key)[a.nth];
+  if (r) box.scrollTop += r.getBoundingClientRect().top - a.top;
+}
 function render() {
   renderTabs();
   const title = TABS.find(t => t[0] === state.tab)[1];
@@ -183,7 +199,9 @@ function render() {
   $("#screen-sub").textContent = subtitle();
   const name = TAB_SOURCE[state.tab];
   const a = document.activeElement, keep = a && a.dataset && a.dataset.open ? [a.dataset.open, a.dataset.id] : null;
+  const box = wide() ? $(".app") : document.scrollingElement, held = box && box.scrollTop > 0 ? anchorRow() : null;
   $("#main").innerHTML = data[name] ? SCREENS[state.tab](data[name]) : failed(name);
+  if (held) holdRow(box, held);
   markSelected();
   if (keep) { const r = listRows().find(b => b.dataset.open === keep[0] && b.dataset.id === keep[1]); if (r) r.focus(); }
 }
