@@ -1842,7 +1842,6 @@ mod tests {
         github: FakeGitHub,
         jobs: FakeJobRunner,
         git: FakeGit,
-        clock: Arc<FakeClock>,
     }
 
     impl World {
@@ -1853,13 +1852,12 @@ mod tests {
             let config = Config::load(&path).unwrap();
             let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
             World {
-                store: Store::open(&config.database, clock.clone()).unwrap(),
+                store: Store::open(&config.database, clock).unwrap(),
                 config,
                 dir,
                 github: FakeGitHub::new(),
                 jobs: FakeJobRunner::new(),
                 git: FakeGit::new(),
-                clock,
             }
         }
 
@@ -2233,35 +2231,44 @@ mod tests {
         assert!(brief.contains(&format!("- D-1-1: {NOTE}")), "{brief}");
     }
 
-    /// A bare unpark names a decision recorded after the park as its
-    /// ruling, and none recorded before it.
+    /// A bare unpark names a settled decision recorded after the park as
+    /// its ruling, though the clock has not moved since the park; an
+    /// unratified team decision, or one recorded before the park, it does not.
     #[test]
-    fn a_bare_unpark_names_a_decision_recorded_since_the_park() {
+    fn a_bare_unpark_names_a_settled_decision_recorded_since_the_park() {
         use crate::store::DecisionKind;
 
         let world = parked_on_failed("unpark-since", JobKind::Build);
-        world.clock.advance(Duration::from_millis(1));
         let (store, id) = (&world.store, TicketId(1));
-        let sentence = "Build it from the parser down.";
-        let role = Some("flywheel");
-        store
-            .record_decision(id, DecisionKind::Role, sentence, None, role, None)
-            .unwrap();
-        world.yard(&["unpark", "t-1", "--by", "flywheel"]).unwrap();
-        let record = store.events(id).unwrap();
-        assert_eq!(record.last().unwrap().payload["ruling"], "D-1-1");
+        let decide = |kind, sentence| {
+            let role = Some("flywheel");
+            store
+                .record_decision(id, kind, sentence, None, role, None)
+                .unwrap()
+        };
+        let unpark = || {
+            world.yard(&["unpark", "t-1", "--by", "flywheel"]).unwrap();
+            let record = store.events(id).unwrap();
+            assert_eq!(record.last().unwrap().name, "unparked");
+            record.last().unwrap().payload.get("ruling").cloned()
+        };
+        decide(DecisionKind::Team, "Maybe build it from the parser down.");
+        assert_eq!(unpark(), None);
 
-        // The build fails again and parks after the decision: a bare
-        // unpark of that park names none.
-        world.clock.advance(Duration::from_millis(1));
         world
             .jobs
             .script(JobKind::Build, JobState::Failed, JobOutput::None);
         assert_eq!(drive(&world).value["report"]["reason"], "job_failed");
-        world.yard(&["unpark", "t-1", "--by", "flywheel"]).unwrap();
-        let record = store.events(id).unwrap();
-        assert_eq!(record.last().unwrap().name, "unparked");
-        assert!(record.last().unwrap().payload.get("ruling").is_none());
+        decide(DecisionKind::Role, "Build it from the parser down.");
+        assert_eq!(unpark(), Some(serde_json::json!("D-1-2")));
+
+        // The build fails again and parks after the decision: a bare
+        // unpark of that park names none.
+        world
+            .jobs
+            .script(JobKind::Build, JobState::Failed, JobOutput::None);
+        assert_eq!(drive(&world).value["report"]["reason"], "job_failed");
+        assert_eq!(unpark(), None);
     }
 
     /// `yard answer` takes an answer only while the ticket's last record is

@@ -2131,7 +2131,6 @@ fn a_ruling_on_a_ci_failed_park_sends_a_fix_with_the_ci_log() {
         "warming up\nerror[E0308]: mismatched types",
     );
 
-    world.clock.advance(Duration::from_millis(1));
     let ruling = "Make `count` a u32: the parser hands it one.";
     world
         .store
