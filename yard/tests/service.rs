@@ -563,6 +563,47 @@ fn the_spend_brake_stops_a_ticket_at_three_times_the_median() {
 }
 
 #[test]
+fn the_spend_brake_compares_a_ticket_with_its_own_repos_median() {
+    let world = World::new("brake-repo");
+    let spent = |id: TicketId, tokens: u64| {
+        let run = world.store.start_run(id, "lane-host").unwrap();
+        let job = world.store.new_job(run, id, JobKind::Build).unwrap();
+        world
+            .store
+            .finish_job(job.id, JobState::Succeeded, "log", Some(tokens))
+            .unwrap();
+        world.store.end_run(run, "done").unwrap();
+    };
+    for title in ["m1", "m2", "m3"] {
+        let merged = world.ticket(title, TicketKind::Task);
+        spent(merged, 100);
+        let merge = json!({"pr": 1, "commit": "m"});
+        world
+            .store
+            .append_event(merged, "merge.done", &merge)
+            .unwrap();
+    }
+    let new = NewTicket {
+        github_issue: None,
+        repo: "example/large".to_string(),
+        title: "large".to_string(),
+        body: String::new(),
+        kind: TicketKind::Task,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let large = world.store.new_ticket(&new).unwrap().id;
+    spent(large, 1_000);
+
+    // The other repo has no merged tickets, so it has no median to pass.
+    let mut medians = yard::dispatcher::Medians::new();
+    assert!(!yard::dispatcher::brake(&world.store, large, &mut medians).unwrap());
+    let events = world.store.events(large).unwrap();
+    assert!(events.iter().all(|event| event.name != "spend.stopped"));
+}
+
+#[test]
 fn backups_are_made_on_schedule_and_the_oldest_are_deleted() {
     let mut world = World::with("backup", |text| {
         text.replacen("backup_keep = 24", "backup_keep = 2", 1)
@@ -753,6 +794,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
         authors: Vec::new(),
         tier: Tier::Normal,
         repair: None,
+        conflict: None,
     };
     jobs.start(&build.key, &spec).unwrap();
     world.store.new_job(here, a, JobKind::Review).unwrap();
@@ -807,6 +849,7 @@ impl World {
             authors: Vec::new(),
             tier: Tier::Normal,
             repair: None,
+            conflict: None,
         };
         let jobs = self.lanes.jobs.lock().unwrap();
         let handle = jobs.start(&build.key, &spec).unwrap();
@@ -2030,6 +2073,99 @@ fn a_question_whose_body_is_not_the_question_object_is_refused_and_nothing_writt
     // Every other kind keeps a plain-text body.
     assert_eq!(post("note", "Tier?").unwrap().text, "1");
     assert_eq!(post("question", &question("Tier?")).unwrap().text, "2");
+}
+
+/// Send `bytes` to `socket` and return the one line yardd answers.
+fn send_raw(socket: &Path, bytes: &[u8]) -> String {
+    use std::io::{BufRead, Write};
+    let mut client = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    client.write_all(bytes).unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(client)
+        .read_line(&mut line)
+        .unwrap();
+    line
+}
+
+#[test]
+fn a_request_over_the_limit_gets_an_error_and_is_not_buffered() {
+    use std::io::{BufRead, Write};
+    use yard::service::server::MAX_REQUEST;
+    let world = World::new("socket-limit");
+    let socket = world.config().service.socket.clone();
+    let listener = yard::service::bind(&socket).unwrap();
+    let server = world.server();
+    std::thread::spawn(move || server.serve(listener));
+
+    // yardd answers once it has read the limit and closes: had it buffered
+    // the rest, all 64 MiB would be written.
+    let mut client = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    // Count what yardd accepted: at most the limit plus the socket's
+    // buffers, so it cannot hold more than that.
+    let chunk = vec![b'x'; 64 * 1024];
+    let mut taken = 0_u64;
+    let written = (0..1024).try_for_each(|_| {
+        client.write_all(&chunk)?;
+        taken += chunk.len() as u64;
+        Ok::<_, std::io::Error>(())
+    });
+    assert!(written.is_err(), "yardd took 64 MiB with no newline");
+    assert!(taken < 4 * MAX_REQUEST, "yardd took {taken} bytes");
+    let mut line = String::new();
+    std::io::BufReader::new(client)
+        .read_line(&mut line)
+        .unwrap();
+    match serde_json::from_str::<Response>(&line).unwrap() {
+        Response::Error(error) => assert!(error.contains("over 1048576 bytes"), "{error}"),
+        Response::Ok(output) => panic!("answered: {output:?}"),
+    }
+}
+
+#[test]
+fn a_connection_over_the_cap_gets_an_error_and_an_idle_one_is_closed() {
+    use yard::service::server::{MAX_CONNECTIONS, REQUEST_TIMEOUT};
+    let world = World::new("socket-cap");
+    let socket = world.config().service.socket.clone();
+    let listener = yard::service::bind(&socket).unwrap();
+    let server = world.server();
+    std::thread::spawn(move || server.serve(listener));
+
+    let idle: Vec<_> = (0..MAX_CONNECTIONS)
+        .map(|_| std::os::unix::net::UnixStream::connect(&socket).unwrap())
+        .collect();
+    let line = send_raw(&socket, b"");
+    match serde_json::from_str::<Response>(&line).unwrap() {
+        Response::Error(error) => assert!(error.contains("connections open"), "{error}"),
+        Response::Ok(output) => panic!("answered: {output:?}"),
+    }
+    // Each idle one is answered with an error once its time is up.
+    let started = std::time::Instant::now();
+    let mut first = idle.into_iter().next().unwrap();
+    first.set_read_timeout(Some(REQUEST_TIMEOUT * 2)).unwrap();
+    let mut answer = String::new();
+    std::io::Read::read_to_string(&mut first, &mut answer).unwrap();
+    assert!(answer.contains("reading the request"), "{answer}");
+    assert!(started.elapsed() < REQUEST_TIMEOUT + Duration::from_secs(2));
+}
+
+#[test]
+fn bind_makes_its_directory_closed_to_others_and_the_socket_0660() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new("socket-mode");
+    let socket = world.dir.join("run/yard/yardd.sock");
+    let _listener = yard::service::bind(&socket).unwrap();
+    let dir = socket.parent().unwrap();
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(dir) & 0o007, 0, "{:o}", mode(dir));
+    assert_eq!(mode(&socket), 0o660);
+    let left: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().collect();
+    assert_eq!(left.len(), 1, "{left:?}");
 }
 
 #[test]

@@ -75,16 +75,16 @@ impl Store {
         }
     }
 
-    /// What each merged ticket spent: every ticket whose record has
-    /// `merge.done`.
-    pub fn merged_spends(&self) -> Result<Vec<Spend>, StoreError> {
+    /// What each merged ticket of `repo` spent: every ticket in it whose
+    /// record has `merge.done`.
+    pub fn merged_spends(&self, repo: &str) -> Result<Vec<Spend>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
-            "SELECT {SPEND} FROM tickets WHERE EXISTS (
+            "SELECT {SPEND} FROM tickets WHERE repo = ?1 AND EXISTS (
                  SELECT 1 FROM events
                  WHERE events.ticket_id = tickets.id AND events.name = 'merge.done')"
         ))?;
         let spends = statement
-            .query_map([], |row| {
+            .query_map([repo], |row| {
                 Ok(Spend {
                     tokens: row.get(0)?,
                     wall_ms: row.get(1)?,
@@ -309,7 +309,7 @@ mod tests {
             wall_ms: 3_000,
         };
         assert_eq!(store.spend(t).unwrap(), want);
-        assert_eq!(store.merged_spends().unwrap(), [want]);
+        assert_eq!(store.merged_spends("example/widgets").unwrap(), [want]);
         assert!(matches!(
             store.spend(TicketId(99)),
             Err(StoreError::NoTicket(_))

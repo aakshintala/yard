@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::dispatcher::brake;
+use crate::dispatcher::{Medians, brake};
 use crate::ports::PortError;
 use crate::ports::job_runner::{
     JobHandle, JobKind, JobModel, JobResult, JobRunner, JobSpec, JobState,
@@ -186,7 +186,7 @@ impl Gated<'_> {
     /// job the conductor recorded under `key` is ended as not started, so
     /// no unfinished job is left behind the stop.
     fn brake(&self, key: &str, spec: &JobSpec) -> Result<(), PortError> {
-        match brake(self.store, spec.ticket, &mut None) {
+        match brake(self.store, spec.ticket, &mut Medians::new()) {
             Ok(false) => Ok(()),
             Ok(true) => {
                 let message = format!(
@@ -394,6 +394,7 @@ mod tests {
             authors: Vec::new(),
             tier: Tier::Normal,
             repair: None,
+            conflict: None,
         }
     }
 
