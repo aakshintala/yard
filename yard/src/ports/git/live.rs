@@ -668,6 +668,11 @@ impl Git for LiveGit {
             .collect())
     }
 
+    fn ahead_of_main(&self, worktree: &Worktree) -> Result<bool, PortError> {
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        Ok(!self.contains(&worktree.path, "HEAD", &main)?)
+    }
+
     fn is_ancestor(
         &self,
         worktree: &Worktree,
@@ -1090,6 +1095,17 @@ mod tests {
                 .is_main_merge(&worktree, &forward, &forward)
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn ahead_of_main_is_false_on_a_fresh_branch_and_true_after_a_commit() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        assert!(!sandbox.git.ahead_of_main(&worktree).unwrap());
+
+        sandbox.write(&worktree.path, "work", "one\n");
+        sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        assert!(sandbox.git.ahead_of_main(&worktree).unwrap());
     }
 
     #[test]

@@ -546,16 +546,29 @@ impl Conductor<'_> {
                     .find(|job| job.kind == JobKind::Build)
                     .filter(|job| job.state == Some(JobState::Succeeded))
                     .filter(|job| Some(job.id.0) > last);
-                let job = match done {
-                    Some(done) => done.id,
-                    None => job(JobKind::Build, worktree, brief, Vec::new())?.0,
+                let (job, log) = match done {
+                    Some(done) => (done.id, done.log.unwrap_or_default()),
+                    None => {
+                        let (job, result) = job(JobKind::Build, worktree, brief, Vec::new())?;
+                        (job, result.log)
+                    }
                 };
                 // As in a fix: a pass that died after the commit leaves
                 // nothing to commit, and the head is where the worktree is.
+                // A branch with no commit main lacks has nothing to push or
+                // review: the job built nothing.
                 let commit = match self.git.changed(worktree)? {
                     true => {
                         let message = format!("{}: {}", ticket.id, ticket.title);
                         self.git.commit(worktree, &message)?
+                    }
+                    false if !self.git.ahead_of_main(worktree)? => {
+                        return Err(Halt::Park(ParkReport {
+                            step,
+                            reason: ParkReason::NothingBuilt,
+                            seen: last_lines(&read_report(&log), NOTHING_BUILT_LINES),
+                            logs: vec![log],
+                        }));
                     }
                     false => self.git.current_head(worktree)?,
                 };
@@ -1830,6 +1843,15 @@ fn never_reached_model(state: JobState, text: &str) -> Option<&'static str> {
         .iter()
         .find(|(_, matches)| matches(text))
         .map(|(rule, _)| *rule)
+}
+
+/// How many of a build job's last lines a `nothing_built` park shows.
+const NOTHING_BUILT_LINES: usize = 20;
+
+/// The last `count` lines of `text`, in order.
+fn last_lines(text: &str, count: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(count)..].join("\n")
 }
 
 /// The first line of `text` that is not blank.

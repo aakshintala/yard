@@ -90,6 +90,11 @@ pub trait Git {
     /// request's diff holds, whichever commits made them.
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
 
+    /// Whether the worktree's head holds a commit that main, as the clone
+    /// last fetched it (`origin/<main>`), lacks: the branch has something to
+    /// push and review. No fetch.
+    fn ahead_of_main(&self, worktree: &Worktree) -> Result<bool, PortError>;
+
     /// Whether `ancestor` is in the history of `descendant`. Fetches the
     /// ticket's branch from the remote first, so a commit someone pushed to
     /// it from outside is known here.

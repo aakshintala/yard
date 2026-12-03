@@ -307,6 +307,7 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::HeadMoved => "someone else pushed to the branch",
         ParkReason::PassFailed => "passes kept failing",
         ParkReason::NoProgress => "no progress",
+        ParkReason::NothingBuilt => "the build job built nothing",
         ParkReason::MergeRefused => "GitHub kept refusing the merge",
     }
 }
