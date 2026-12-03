@@ -195,6 +195,11 @@ fn worker_toml_requires_every_key_refuses_unknown_ones_and_reads_paths_against_t
 
 /// A yardd listener for `dir`, serving on a fresh loopback port.
 fn listen(dir: &Path, shared: Arc<Shared>) -> (Config, String) {
+    listen_with(dir, shared, crate::service::workers::SILENCE)
+}
+
+/// [`listen`], dropping a worker that sends nothing for `silence`.
+fn listen_with(dir: &Path, shared: Arc<Shared>, silence: Duration) -> (Config, String) {
     let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = tcp.local_addr().unwrap().to_string();
     let config = yard_config(dir, &addr);
@@ -203,6 +208,7 @@ fn listen(dir: &Path, shared: Arc<Shared>) -> (Config, String) {
         yard: yard_binary(),
         shared,
         workers: Arc::new(Workers::default()),
+        silence,
     };
     std::thread::spawn(move || listener.serve(tcp));
     (config, addr)
@@ -234,6 +240,60 @@ fn a_wrong_token_or_other_roots_are_refused() {
         }
         other => panic!("not refused: {other:?}"),
     }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Connect to `addr` and send a `register` for `lane-host`; return yardd's
+/// first reply. The stream is returned so the caller decides when it closes.
+fn register(dir: &Path, addr: &str) -> (TcpStream, Message) {
+    let config = worker_config(dir, addr, RIGHT);
+    let mut stream = TcpStream::connect(addr).unwrap();
+    let message = Message::Register {
+        host: config.host,
+        token: RIGHT.to_string(),
+        version: protocol::VERSION.to_string(),
+        clones: config.clones,
+        worktrees: config.worktrees,
+        jobs: Vec::new(),
+    };
+    stream.write_all(message.line().as_bytes()).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    (stream, read(&mut reader).unwrap().unwrap())
+}
+
+#[test]
+fn a_worker_silent_past_the_limit_is_dropped_so_its_host_can_register_again() {
+    let dir = temp_dir("silent");
+    let silence = Duration::from_millis(300);
+    let (_, addr) = listen_with(&dir, Arc::new(Shared::new(1)), silence);
+    // The first connection registers, then goes quiet without closing.
+    let (silent, first) = register(&dir, &addr);
+    assert!(matches!(first, Message::Registered { .. }), "{first:?}");
+    // yardd closes the socket when it drops the worker: block until that
+    // event, with a deadline so a missing drop fails the test, not hangs it.
+    silent
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let mut closed = BufReader::new(silent.try_clone().unwrap());
+    let end = read(&mut closed);
+    let dropped = match &end {
+        Ok(None) => true,
+        Ok(Some(_)) => false,
+        Err(e) => !matches!(
+            e.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ),
+    };
+    assert!(dropped, "yardd did not drop the silent worker: {end:?}");
+    // The map entry goes a moment after the close.
+    wait_until("the silent worker's host to be free", || {
+        let (_second, reply) = register(&dir, &addr);
+        match reply {
+            Message::Registered { .. } => true,
+            Message::Refused { .. } => false,
+            other => panic!("unexpected reply: {other:?}"),
+        }
+    });
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -478,6 +538,7 @@ impl Lane {
             yard: yard_binary(),
             shared: shared.clone(),
             workers: workers.clone(),
+            silence: crate::service::workers::SILENCE,
         };
         std::thread::spawn(move || listener.serve(tcp));
         let worker = Arc::new(Worker::new(worker_config(&dir, &addr, RIGHT)).unwrap());
