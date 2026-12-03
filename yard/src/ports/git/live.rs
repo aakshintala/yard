@@ -558,6 +558,10 @@ impl Git for LiveGit {
         // may hold the separators each parent has, less those both took from
         // their merge base, so two headings each side added are kept and a
         // line the base already had is kept once. Any more is a leftover.
+        // When each side rewrites a heading the base had, keeping both is
+        // byte for byte the conflict with only `<<<<<<<` and `>>>>>>>` lines
+        // removed: no rule can tell them apart, and this one parks both, as
+        // every conflict parked before repairs.
         let head = self.head(&worktree.path)?;
         let parents = self.parents(worktree, &head)?;
         let base = match parents.as_slice() {
@@ -1249,6 +1253,22 @@ mod tests {
 
     /// Each side adds its own Markdown heading: a merge that keeps both keeps
     /// both underlines, which is no leftover separator.
+    /// Each side rewrites the base's heading. Keeping both is the same text
+    /// as the conflict with only its outer marker lines removed, so it is
+    /// taken for a leftover separator and parks.
+    #[test]
+    fn keeping_both_rewrites_of_a_base_heading_cannot_be_told_from_a_leftover_and_parks() {
+        let kept_both = "Mine\n=======\nTheirs\n=======\nx\n";
+        let (_, markers) = merged_with(
+            "notes.md",
+            "Title\n=======\nx\n",
+            "Mine\n=======\nx\n",
+            "Theirs\n=======\nx\n",
+            kept_both,
+        );
+        assert_eq!(markers, ["notes.md"]);
+    }
+
     #[test]
     fn a_merge_keeping_a_heading_from_each_side_has_no_marker() {
         let (_, markers) = merged_with(
