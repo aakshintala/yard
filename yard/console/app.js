@@ -4,6 +4,7 @@
 
 const FIXTURES = new URLSearchParams(location.search).get("fixtures") === "1";
 const POLL_MS = 10000;
+const FETCH_MS = 8000; // a request that has not finished by then fails, so a stalled one cannot hold the poll
 const state = { tab: "needs", tseg: "flight", afilter: "all", detail: null, src: null, seek: false };
 const data = {};   // endpoint name -> parsed JSON
 const raw = {};    // endpoint name -> response text, to skip redraws when nothing changed
@@ -25,9 +26,10 @@ function fixtureTopics(name, text) {
   const page = ts.slice(0, PAGE);
   return JSON.stringify({ topics: page, next_before: ts.length > PAGE ? page[PAGE - 1].closed_post : null });
 }
+const getJSON = url => fetch(url, { cache: "no-store", headers: { Accept: "application/json" }, signal: AbortSignal.timeout(FETCH_MS) });
 async function load(name) {
   try {
-    const r = await fetch(source(name), { cache: "no-store", headers: { Accept: "application/json" } });
+    const r = await getJSON(source(name));
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     let text = await r.text();
     if (FIXTURES && name.startsWith("topics?")) text = fixtureTopics(name, text);
@@ -65,6 +67,8 @@ async function refresh() {
       const names = new Set(["needs-you", TAB_SOURCE[state.tab]]);
       detailSources().forEach(n => names.add(n));
       const changed = await Promise.all([...names].map(load));
+      for (const n of Object.keys(errors)) if (!names.has(n)) delete errors[n];   // an endpoint no longer on screen is not polled, so its error would never clear
+      if (await syncOlder()) changed.push(true);
       if (![...names].some(n => errors[n])) updatedAt = Date.now();
       if (changed.some(Boolean)) { render(); renderDetail(false); }
       renderFoot();
@@ -141,12 +145,14 @@ const httpsOnly = u => typeof u === "string" && u.startsWith("https://") ? u : n
 const failed = name => `<div class="list"><div class="empty">${errors[name] ? `Could not load: ${esc(errors[name])}` : "Loading…"}</div></div>`;
 
 function toast(msg) {
-  const t = $("#toast"); t.textContent = msg; t.hidden = false;
-  clearTimeout(toast.h); toast.h = setTimeout(() => { t.hidden = true; }, 2600);
+  const t = $("#toast"); t.textContent = ""; t.textContent = msg;   // always rendered: a region that appears with its text is not announced
+  clearTimeout(toast.h); toast.h = setTimeout(() => { t.textContent = ""; }, 2600);
 }
+let footErr = false;
 function renderFoot() {
   const f = $("#foot");
   const errs = Object.entries(errors);
+  if (errs.length > 0 !== footErr) { footErr = errs.length > 0; toast(footErr ? "Could not reach yardd" : "yardd is back"); }   // the footer is not a live region
   f.classList.toggle("err", errs.length > 0);
   f.textContent = errs.length
     ? `Could not reach yardd (${errs[0][1]}).${updatedAt ? ` Showing data from ${hm(updatedAt)}.` : ""}`
@@ -189,6 +195,28 @@ function subtitle() {
     case "system": return d.launching.on ? "launching on" : "launching paused";
   }
 }
+/* A rewrite of #main destroys the node the browser anchors the scroll to. Note the first row on screen before it, and put it back after. */
+const rowKey = r => `${r.dataset.id ?? ""}|${r.textContent}`;
+const rowId = r => r.dataset.id === undefined ? null : `${r.dataset.open}|${r.dataset.id}|${r.dataset.src ?? ""}`;
+const mainRows = () => [...document.querySelectorAll("#main .row")];
+/* A row is found again by its text; failing that (the poll changed it), by its place among the rows of its item,
+   when the poll left as many rows for that item as before. */
+function anchorRow() {
+  const below = $("header.top").getBoundingClientRect().bottom, rows = mainRows();
+  const i = rows.findIndex(r => r.getBoundingClientRect().bottom > below);
+  if (i < 0) return null;
+  const key = rowKey(rows[i]), id = rowId(rows[i]), kin = id === null ? [] : rows.filter(r => rowId(r) === id);
+  return {
+    key, nth: rows.slice(0, i).filter(r => rowKey(r) === key).length, top: rows[i].getBoundingClientRect().top,
+    id, idNth: kin.indexOf(rows[i]), idCount: kin.length
+  };
+}
+function holdRow(box, a) {
+  const rows = mainRows();
+  let r = rows.filter(x => rowKey(x) === a.key)[a.nth];
+  if (!r && a.id !== null) { const kin = rows.filter(x => rowId(x) === a.id); if (kin.length === a.idCount) r = kin[a.idNth]; }
+  if (r) box.scrollTop += r.getBoundingClientRect().top - a.top;
+}
 /* Keyboard focus survives a rewrite: before one, the selector of the focused element when it sits in a region about to be rewritten; after, focus the match. */
 function focusKey(regions) {
   const a = document.activeElement;
@@ -211,7 +239,9 @@ function render() {
   document.title = openCount() ? `(${openCount()}) Yard` : "Yard";
   $("#screen-sub").textContent = subtitle();
   const name = TAB_SOURCE[state.tab];
+  const box = wide() ? $(".app") : document.scrollingElement, held = box && box.scrollTop > 0 ? anchorRow() : null;
   $("#main").innerHTML = data[name] ? SCREENS[state.tab](data[name]) : failed(name);
+  if (held) holdRow(box, held);
   markSelected();
   restoreFocus(key, regions);
 }
@@ -353,7 +383,7 @@ function openDetail(kind, id) {
   if (!state.detail) lastFocus = document.activeElement;
   state.detail = { kind, id };
   state.src = pendingSrc || null; pendingSrc = undefined;
-  older.length = 0; older.next = undefined;
+  older.length = 0; older.next = undefined; older.start = undefined;
   renderDetail(true);
   $("#detail").hidden = false; $("#detail").scrollTop = 0;
   if (kind === "t" && state.tab === "tickets") { state.seek = true; if (data.tickets) render(); }   // render marks the row
@@ -373,21 +403,53 @@ function closeDetail() {
 }
 /* Closed pages after the first, in the archive and on a ticket page, fetched by "Show older"; polling refreshes only the first. */
 const older = [];
+older.start = undefined;   // the cursor the first older page was fetched with
 const olderButton = first => { const next = older.next === undefined ? first : older.next; return next != null ? `<button type="button" class="btn" data-older="${esc(next)}">Show older</button>` : ""; };
 /* The closed-topics query behind the open archive or ticket page. */
 const closedQuery = () => state.detail.kind === "t" ? `topics?state=closed&ticket=${encodeURIComponent(state.detail.id)}` : "topics?state=closed";
+/* One page of closed topics older than `before`. */
+async function closedPage(before) {
+  const name = `${closedQuery()}&before=${encodeURIComponent(before)}`;
+  const r = await getJSON(source(name));
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const text = await r.text();
+  return JSON.parse(FIXTURES ? fixtureTopics(name, text) : text);
+}
+const olderMark = () => `${older.length}|${older.start}|${older.next}`;   // changes when loadOlder or syncOlder changes the list
 /* The next page of closed topics: true when it was added, else toasts why not. */
 async function loadOlder(before) {
-  const d = state.detail, name = `${closedQuery()}&before=${encodeURIComponent(before)}`;
+  const d = state.detail, was = olderMark();
   try {
-    const r = await fetch(source(name), { cache: "no-store", headers: { Accept: "application/json" } });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const text = await r.text();
-    const j = JSON.parse(FIXTURES ? fixtureTopics(name, text) : text);
-    if (state.detail !== d) return false;   // the owner moved on while it loaded
+    const j = await closedPage(before);
+    if (state.detail !== d || olderMark() !== was) return false;   // the owner moved on, or a sync rebuilt the list, while it loaded
+    if (!older.length) older.start = before;
     older.push(...j.topics); older.next = j.next_before;
     return true;
   } catch (e) { toast(`Could not load older topics: ${e.message}`); return false; }
+}
+/* When a topic closes, the first page's last topic drops off it and the older pages start below that topic.
+   Fetch the pages again from the first page's new cursor, down to the oldest topic held. True when the list changed. */
+async function syncOlder() {
+  const d = state.detail, first = d && (d.kind === "t" || d.kind === "archive") ? data[closedQuery()] : null;
+  if (!first || !older.length || String(first.next_before) === String(older.start)) return false;
+  const was = olderMark();
+  try {
+    const held = older.next, got = [];
+    let before = first.next_before, next = before;
+    while (before != null) {
+      const j = await closedPage(before);
+      if (state.detail !== d || olderMark() !== was) return false;   // a "Show older" landed meanwhile: the next poll starts again
+      got.push(...j.topics); next = before = j.next_before;
+      if (held != null && before != null && Number(before) <= Number(held)) break;   // reached the oldest page held
+    }
+    const onFirst = new Set(first.topics.map(t => t.id));
+    older.length = 0; older.push(...got.filter(t => !onFirst.has(t.id)));
+    older.next = next; older.start = first.next_before;
+    return true;
+  } catch (e) {   // keep the list as it is; the footer says so, and the next poll tries again
+    errors[closedQuery()] = e.message;
+    return false;
+  }
 }
 function detailLabel() {
   const d = state.detail, t = data[`topics/${d.id}`];

@@ -17,7 +17,8 @@ use std::sync::Arc;
 
 use serde_json::json;
 use yard::conductor::{
-    Derived, Event, Facts, ParkReason, ParkReport, Position, Rounds, Step, place, position,
+    Derived, Event, Facts, MERGE_REPAIRS, ParkReason, ParkReport, Position, Rounds, Step, place,
+    position,
 };
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::Worktree;
@@ -299,8 +300,11 @@ impl Model {
                 Event::Built { commit, .. }
                 | Event::CheckRepaired { commit, .. }
                 | Event::WorktreeMoved { commit }
+                | Event::MergeRepaired { commit, .. }
                 | Event::Fixed { commit, .. } => model.head = Some(commit.clone()),
-                Event::MainMerged { commit } => {
+                // A clean merge of main changes no reviewed code; a merge a
+                // fix job repaired (above) does, and is read again.
+                Event::MainMerged { commit } | Event::MainMergedBeforeRerun { commit } => {
                     if model.head.is_some() && model.head == model.latest_read {
                         model.read.push(commit.clone());
                         model.latest_read = Some(commit.clone());
@@ -819,6 +823,12 @@ impl World {
                 }
                 Event::CiPassed { commit: pushed }
             }
+            // Main moved since the push: it is merged before any rerun.
+            Step::RerunCi if self.rng.chance(15) => {
+                let commit = self.commit("m");
+                self.git_head = Some(commit.clone());
+                Event::MainMergedBeforeRerun { commit }
+            }
             Step::RerunCi => {
                 let Some(PrRead::Ready(snapshot)) = pr else {
                     return;
@@ -840,9 +850,29 @@ impl World {
                     runs,
                 }
             }
-            Step::MergeMain if self.rng.chance(10) => {
-                park(yard_next_step(facts), ParkReason::MergeConflict)
-            }
+            // A conflicting merge goes to a fix job once per ticket; the
+            // job finishes it, or the repair parks.
+            Step::MergeMain if facts.merge_repair.is_some() => match self.rng.chance(75) {
+                true => {
+                    let commit = self.commit("r");
+                    self.git_head = Some(commit.clone());
+                    let repair = facts.merge_repair.clone().unwrap();
+                    Event::MergeRepaired {
+                        job: self.job(),
+                        commit,
+                        main: repair.main,
+                        files: repair.files,
+                    }
+                }
+                false => park(yard_next_step(facts), ParkReason::MergeConflict),
+            },
+            Step::MergeMain if self.rng.chance(10) => match facts.merge_repairs < MERGE_REPAIRS {
+                true => Event::MergeRepairStarted {
+                    main: sha("main1"),
+                    files: vec!["src/lib.rs".to_string()],
+                },
+                false => park(yard_next_step(facts), ParkReason::MergeConflict),
+            },
             Step::MergeMain => {
                 let commit = self.commit("m");
                 self.git_head = Some(commit.clone());
@@ -999,7 +1029,7 @@ fn any_event(rng: &mut Rng) -> Event {
     let finding = FindingId(rng.below(4) as i64);
     let job = JobId(rng.below(4) as i64);
     let by = "flywheel".to_string();
-    match rng.below(37) {
+    match rng.below(40) {
         0 => Event::Claimed {
             holder: "lane-a".to_string(),
             worktree: worktree(),
@@ -1119,6 +1149,17 @@ fn any_event(rng: &mut Rng) -> Event {
         ),
         33 => Event::RoundsAcknowledged { by },
         34 => Event::Unparked { by },
+        35 => Event::MergeRepairStarted {
+            main: commit,
+            files: vec!["a".to_string()],
+        },
+        36 => Event::MergeRepaired {
+            job,
+            commit,
+            main: sha("main1"),
+            files: vec!["a".to_string()],
+        },
+        37 => Event::MainMergedBeforeRerun { commit },
         _ => Event::Other {
             name: "board.posted".to_string(),
             payload: json!({ "thread": rng.below(2) }),
@@ -1404,7 +1445,18 @@ fn the_row_check_fails_on_an_event_that_reads_back_as_another() {
 fn a_conflict_park_holds_until_its_unpark() {
     // The fold once started the main-merge cap again at the conflict park
     // itself, so the position ran a third merge of main past it (seed 574).
+    // The ticket's one merge repair is spent and its park released.
     let mut events = reviewed(&[]);
+    events.extend([
+        Event::MergeRepairStarted {
+            main: sha("main1"),
+            files: vec!["src/lib.rs".to_string()],
+        },
+        park(Step::Merge, ParkReason::MergeConflict),
+        Event::Unparked {
+            by: "flywheel".to_string(),
+        },
+    ]);
     for commit in ["m1", "m2"] {
         events.push(Event::MainMerged {
             commit: sha(commit),

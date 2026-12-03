@@ -1,5 +1,61 @@
 {
+  "commitments": [
+    {
+      "fired_at": null,
+      "id": "C-1",
+      "state": "open",
+      "text": "start t-56",
+      "trigger": "ticket:t-38:merged"
+    },
+    {
+      "fired_at": 1796220600000,
+      "id": "C-2",
+      "state": "fired",
+      "text": "ask surveyor whether the plan covers the git watcher",
+      "trigger": "ticket:t-58:parked"
+    }
+  ],
   "doing": "holding t-56 until t-38 lands",
+  "lessons": [
+    {
+      "created_at": 1796220400000,
+      "evidence": "P-15",
+      "id": "L-1",
+      "kind": "command",
+      "last_applied_at": null,
+      "replaces": null,
+      "scope": [
+        "always"
+      ],
+      "text": "`yard wait --for flywheel` sleeps until a post arrives; do not loop on `yard read`"
+    },
+    {
+      "created_at": 1796220410000,
+      "evidence": "P-13",
+      "id": "L-2",
+      "kind": "quirk",
+      "last_applied_at": null,
+      "replaces": null,
+      "scope": [
+        "tool:gh"
+      ],
+      "text": "`gh pr checks` lists a check twice while its rerun runs; read the newest"
+    },
+    {
+      "created_at": 1796220430000,
+      "evidence": "P-14",
+      "id": "L-4",
+      "kind": "fact",
+      "last_applied_at": null,
+      "replaces": "L-3",
+      "scope": [
+        "repo:example/fiber",
+        "ticket:t-38"
+      ],
+      "text": "a merge-conflict park on a pane split clears after main is merged by hand"
+    }
+  ],
+  "lessons_changed_7d": 4,
   "name": "flywheel",
   "posts": [
     {
