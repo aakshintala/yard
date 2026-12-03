@@ -457,6 +457,7 @@ fn step_text(event: &Event) -> Option<String> {
         Event::CiPassed { .. } => "CI green".to_string(),
         Event::RerunRequested { .. } => "CI failed: rerun asked".to_string(),
         Event::JobRetried { kind, .. } => format!("Job retried once: {kind}"),
+        Event::JobStopped { by, .. } => format!("Job stopped by {by}"),
         Event::MainMerged { .. } => "Merged main into the branch".to_string(),
         Event::MainMergedBeforeRerun { .. } => "CI failed: merged main before a rerun".to_string(),
         Event::FlakeSeen { test, .. } => format!("Flaky test: {test}"),

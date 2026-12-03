@@ -183,6 +183,11 @@ pub enum Event {
         #[serde(default)]
         commit: Option<CommitSha>,
     },
+    /// `yard job stop` stopped the job `job`, which had not ended: when it
+    /// ends failed, the conductor parks with `job_failed` and no retry or
+    /// check repair. Appended by `by`, not the conductor.
+    #[serde(rename = "job.stopped")]
+    JobStopped { job: JobId, by: String },
     /// The conductor stopped. This is a record, not a state: the next pass
     /// derives the same step and tries it again.
     #[serde(rename = "parked")]

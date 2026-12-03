@@ -2138,7 +2138,10 @@ fn a_model_job_past_its_timeout_is_cancelled_and_fails() {
     assert_eq!(state, JobState::Failed);
     assert!(begun.elapsed() >= Duration::from_millis(900));
     assert!(setup.bin("job-1.cancelled").exists());
-    assert_eq!(worker.wait_for(&job, MINUTE).unwrap(), Some(JobState::Failed));
+    assert_eq!(
+        worker.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
     let result = worker.result(&job).unwrap();
     assert_eq!(result.output, JobOutput::None);
     let log = fs::read_to_string(&result.log).unwrap();
@@ -2159,7 +2162,10 @@ fn a_model_job_whose_delegate_run_hangs_past_its_timeout_is_killed_and_fails() {
     wait_for_file(&setup.bin("run-started"));
     let run = fs::read_to_string(setup.bin("run-started")).unwrap();
 
-    assert_eq!(runner.wait_for(&job, MINUTE).unwrap(), Some(JobState::Failed));
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
     assert!(!running(run.trim()));
     let exit = setup.root.join(format!("state/{key}/exit"));
     assert_eq!(fs::read_to_string(exit).unwrap(), "timeout");

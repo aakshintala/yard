@@ -92,6 +92,8 @@ pub struct Facts {
     /// The model jobs started once more because they never reached a model:
     /// each kind, the head it ran on, and the rule that matched.
     pub retried: Vec<(JobKind, Option<CommitSha>, String)>,
+    /// The jobs `yard job stop` stopped, and who stopped each.
+    pub stopped: Vec<(JobId, String)>,
 }
 
 /// A failed local check waiting on its repair job.
@@ -273,6 +275,7 @@ impl Facts {
                 Event::JobRetried {
                     kind, commit, rule, ..
                 } => facts.retried.push((*kind, commit.clone(), rule.clone())),
+                Event::JobStopped { job, by } => facts.stopped.push((*job, by.clone())),
                 // A conflict park hands the branch to a role or lane agent:
                 // what happens after it is not the mechanical merges the cap
                 // counts, so the count starts again.
