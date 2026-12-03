@@ -25,6 +25,8 @@ pub struct FakeGit {
     deleted: RefCell<Vec<String>>,
     unchanged: Cell<u32>,
     changed_paths: RefCell<Vec<String>>,
+    /// Calls to `is_ancestor` left before the head moves, and where to.
+    moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
 }
 
 impl FakeGit {
@@ -41,6 +43,7 @@ impl FakeGit {
             deleted: RefCell::new(Vec::new()),
             unchanged: Cell::new(0),
             changed_paths: RefCell::new(Vec::new()),
+            moves_on_ancestor: RefCell::new(None),
         }
     }
 
@@ -78,6 +81,12 @@ impl FakeGit {
     /// a commit and before its event leaves it.
     pub fn set_head(&self, head: CommitSha) {
         *self.head.borrow_mut() = Some(head);
+    }
+
+    /// Move the branch head to `head` while the `call`th `is_ancestor` from
+    /// now (1 is the next) runs, as a commit made during its fetch would.
+    pub fn move_head_on_ancestor(&self, call: u32, head: CommitSha) {
+        *self.moves_on_ancestor.borrow_mut() = Some((call, head));
     }
 
     /// Merge main onto the branch head as `commit` with no record of it, as
@@ -204,6 +213,14 @@ impl Git for FakeGit {
         ancestor: &CommitSha,
         descendant: &CommitSha,
     ) -> Result<bool, PortError> {
+        let mut moves = self.moves_on_ancestor.borrow_mut();
+        if let Some((call, head)) = moves.take() {
+            match call {
+                1 => self.set_head(head),
+                _ => *moves = Some((call - 1, head)),
+            }
+        }
+        drop(moves);
         let parents = self.parents.borrow();
         let mut at = Some(descendant);
         while let Some(commit) = at {

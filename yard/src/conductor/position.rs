@@ -180,8 +180,12 @@ impl Facts {
                     facts.pushed_all.push(commit.clone());
                 }
                 // A head pushed by hand: pushed, not checked, made by no job,
-                // and not reviewed, so the first review runs on it again.
+                // and not reviewed, so the first review runs on it again. A
+                // fix that waited on its verify waits no more: the reviews of
+                // the adopted head replace it, and their findings go to a
+                // fresh fix and its own verify.
                 Event::HeadAdopted { commit, .. } => {
+                    facts.fix_unverified = false;
                     facts.head = Some(commit.clone());
                     facts.head_job = None;
                     facts.check_failed = None;

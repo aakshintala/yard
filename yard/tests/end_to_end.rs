@@ -2579,6 +2579,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
     // A verify started on both findings by a pass that then died.
     let run = world.store.start_run(ticket, "test-host").unwrap();
     let job = world.store.new_job(run, ticket, JobKind::Verify).unwrap();
+    world.store.set_job_commit(job.id, &sha("c2")).unwrap();
     let stale = JobOutput::Verify {
         open: vec![a],
         new: Vec::new(),
@@ -3977,13 +3978,9 @@ fn an_adoption_is_refused_when_the_worktree_head_is_not_the_pr_head() {
 #[test]
 fn an_adoption_is_refused_when_the_worktree_is_dirty() {
     let world = World::new();
-    let outside = world.git.commit_from_outside();
-    let ticket = parked_head_moved(&world, &outside);
-    world.git.set_head(outside);
-    // `changed` answers true again: an uncommitted change.
-    let _ = world
-        .git
-        .changed(&world.git.worktree(REPO, ticket).unwrap());
+    // The head c2 is the PR's and descends from c1; only the tree is dirty:
+    // `changed` answers true.
+    let (ticket, _) = hand_pushed(&world, CheckState::Pending);
     adoption_refused(&world, ticket, "uncommitted changes");
 }
 
@@ -4085,4 +4082,89 @@ fn an_adoption_is_refused_when_the_worktree_changes_while_it_is_checked() {
     // Clean at the first read, edited by the time the events are appended.
     world.git.leave_unchanged_for(1);
     adoption_refused(&world, ticket, "uncommitted changes");
+}
+
+#[test]
+fn an_adoption_is_refused_when_the_head_moves_while_the_ancestry_is_fetched() {
+    let world = World::new();
+    let (ticket, _) = hand_pushed(&world, CheckState::Pending);
+    world.git.leave_unchanged_for(2);
+    // A commit lands while the recheck inside the transaction fetches.
+    world.git.move_head_on_ancestor(2, sha("c9"));
+    adoption_refused(&world, ticket, "moved from c2 to c9");
+}
+
+#[test]
+fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_findings() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    one_finding(&world);
+    // The fix c2 is pushed; CI has not been read on it yet.
+    let outcome = world.run(ticket).outcome;
+    assert!(matches!(outcome, Outcome::Wait { .. }), "{outcome:?}");
+    // A verify of the fix on c2 finished, closing every finding, and yardd
+    // died before recording it.
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let left = world.store.new_job(run, ticket, JobKind::Verify).unwrap();
+    world.store.set_job_commit(left.id, &sha("c2")).unwrap();
+    let spec = JobSpec {
+        ticket,
+        kind: JobKind::Verify,
+        worktree: world.worktree(ticket).path,
+        brief: "Add the widget".to_string(),
+        findings: world.store.open_findings(ticket).unwrap(),
+        authors: Vec::new(),
+        tier: Tier::Normal,
+        repair: None,
+    };
+    let handle = world.jobs.start(&left.key, &spec).unwrap();
+    world.store.set_job_handle(left.id, &handle.0).unwrap();
+    // A role repairs the lane by hand on c3, and the ticket is adopted there.
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    let by_hand = world.git.commit(&worktree, "repair by hand").unwrap();
+    assert_eq!(by_hand, sha("c3"));
+    let pending = FakeGitHub::snapshot(&by_hand, CheckState::Pending);
+    world.github.set_pr(PrNumber(1), pending).unwrap();
+    assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
+    world.git.leave_unchanged_for(2);
+    adopt(&world, ticket).unwrap();
+    // The review of c3 finds a new blocking defect.
+    let blocking = "src/widget.rs:4: the hand repair drops the fifth item";
+    let review = JobOutput::Review {
+        findings: vec![blocking.to_string()],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    let green = FakeGitHub::snapshot(&by_hand, CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
+
+    // The new finding went to a fix, not to the verify left on c2.
+    let fixes = jobs_of(&world, JobKind::Fix);
+    let last_fix = fixes.last().unwrap();
+    assert!(
+        last_fix.findings.iter().any(|f| f.body == blocking),
+        "{last_fix:?}"
+    );
+    assert!(
+        world
+            .store
+            .open_findings(ticket)
+            .unwrap()
+            .iter()
+            .any(|f| f.body == blocking)
+    );
+
+    // The fix c4 passes CI; a fresh verify on c4 runs, and the one left on c2
+    // was discarded and recorded nothing.
+    let fixed = FakeGitHub::snapshot(&sha("c4"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), fixed).unwrap();
+    assert_eq!(world.run(ticket), done());
+    assert!(world.jobs.stopped().contains(&left.key));
+    let events = world.store.events(ticket).unwrap();
+    let verifies: Vec<_> = events.iter().filter(|e| e.name == "verify.done").collect();
+    assert_eq!(verifies.len(), 1);
+    assert_ne!(verifies[0].payload["job"], left.id.0);
+    assert_eq!(verifies[0].payload["commit"], "c4");
 }

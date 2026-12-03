@@ -96,6 +96,8 @@ fn head_moved_park(ticket: TicketId, rows: &[EventRow]) -> Result<i64, String> {
 
 /// The worktree's head when the worktree is clean, the head is the PR's head
 /// on GitHub, and it descends from the last pushed commit; else the refusal.
+/// The worktree is read last, after GitHub and the fetch `is_ancestor` makes,
+/// so an edit or a commit made while those wait is seen.
 fn verify(
     git: &dyn Git,
     github: &dyn GitHub,
@@ -106,12 +108,6 @@ fn verify(
     pr: PrNumber,
 ) -> Result<CommitSha, ConductorError> {
     let refused = |reason: String| ConductorError::Store(StoreError::Refused { ticket, reason });
-    if git.changed(worktree)? {
-        return Err(refused(format!(
-            "the worktree {} has uncommitted changes",
-            worktree.path.display()
-        )));
-    }
     let head = git.current_head(worktree)?;
     let shown = github.fetch_pr(repo, pr)?.head;
     if shown != head {
@@ -122,6 +118,18 @@ fn verify(
     if !git.is_ancestor(worktree, pushed, &head)? {
         return Err(refused(format!(
             "the head {head} does not descend from the last pushed commit {pushed}"
+        )));
+    }
+    if git.changed(worktree)? {
+        return Err(refused(format!(
+            "the worktree {} has uncommitted changes",
+            worktree.path.display()
+        )));
+    }
+    let now = git.current_head(worktree)?;
+    if now != head {
+        return Err(refused(format!(
+            "the worktree's head moved from {head} to {now} while it was checked"
         )));
     }
     Ok(head)
