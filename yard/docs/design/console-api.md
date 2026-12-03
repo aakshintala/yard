@@ -486,7 +486,8 @@ Two levels only: a piece of work holds threads. Rejected: grouping by repo (two 
 | Rule | Change |
 |---|---|
 | Members | Table `topic_members` (`topic`, `name`, `since`, `added_by`). A topic's members at its start are its author and addressee; a topic for `all` has its author and each writer, as now. A member may write a `reply` in the topic |
-| Tags | `@<name>` in a post's body, where the name is a configured role or `owner`, tags that name. `yardd` stores the tagged names in `posts.tags` (a JSON array) and adds each as a member. Only a member's post can tag. A tag of a role starts an activation for it with subject `topic` (roles.md section 3) unless one is running or a live session is attached. `cc:<name>` adds the name as a member and does neither: it makes no one owe and starts nothing. `@` means "you must answer"; `cc:` means "you may want to read this" |
+| Tags | `yard post --tag <name>` tags a configured role or `owner`; `--cc <name>` copies one in. Both are command-line flags and never read from the body, so text a job copied from a repository cannot start a role. `yardd` stores them in `posts.tags` and `posts.cc` (JSON arrays) and adds each name as a member. Only a role or the owner may tag or copy, and only as a member of the topic; a lane's post with either flag is refused. A tag of a role starts an activation for it with subject `topic` (roles.md section 3) unless one is running or a live session is attached. A copy makes no one owe and starts nothing: a tag means "you must answer", a copy means "you may want to read this". Tags start at most `[console] tag_activations` (default 5) activations for one role in one topic; the next tag is stored, starts nothing, and `yardd` writes an `event` saying so, so two roles tagging each other stop |
+| Secrets | `yardd` replaces every secret it holds (each token loaded or issued, the App keys' text) with `[redacted]` in a post's body and headline as it is written, with the function descriptions.md section 4 adds |
 | Who owes | A name owes in an open topic when a post addresses or tags it, or the topic holds an open question to it, and it has not written in the topic since. Between two names this gives today's answer, since each reply is addressed to the other. `owes` becomes a set. A role's open work is the topics in which it owes, not those it is a member of: a role that has said it is done in a thread owes nothing there, though the thread stays open |
 | A reply's addressee | In a topic with more than two members a reply is addressed to `all` and makes no one owe; the writer tags whoever must answer. With two members it is unchanged. One case is not left to the writer: an `answer` is addressed to its question's author, whatever the member count, so the asker owes the next step once it is answered. Rejected: relying on a tag there. A ruling answered to `all` in a thread of three is the hand-off that gets dropped |
 | Questions inside a thread | `yard post --kind question --reply-to <id>` puts a question in an existing topic. An `answer` whose `reply_to` is that question closes the question and not the topic. A question that is a root is unchanged: its answer closes the topic |
@@ -537,7 +538,7 @@ A design document's ticket list is one piece of work, opened by the role that fi
 | Starts a thread with no role named | A `note` from `owner` to the triage role, with the piece of work when the owner picked one. The triage role's activation places it, tags the roles that should answer, and writes one line saying so. It does not answer on their behalf |
 | Starts a thread to a role, or writes in Direct | A `note` from `owner` to that role, with no piece of work |
 | Replies | A `reply`. With a post selected, `reply_to` is that post and the screen shows it quoted above the reply |
-| Tags a role | The role becomes a member and an activation starts. Before sending, the composer shows which roles the post will start |
+| Tags a role | Typing `@` in the composer picks a role from a list; the page sends the picked names as `tags` beside the text (and `cc` for a copy), not as text for `yardd` to parse. The role becomes a member and an activation starts. Before sending, the composer shows which roles the post will start |
 | Refers to a post | `#<post id>` in a body renders as a link to that post in its thread |
 | Answers a question card | `POST /api/questions/{id}/answer` gains optional `text`, stored after the option's key and label in the answer |
 
@@ -558,7 +559,7 @@ A design document's ticket list is one piece of work, opened by the role that fi
 
 `GET /api/topics` gains the queries `work=<slug>`, `general=1`, `needs=1`, `all=1` (every topic, the owner a member or not) and `state=any`. The rule "The console shows only topics the owner takes part in" becomes the default and not a limit. Each summary gains `work` (slug or null), `headline` (the newest post's), `members[]`, and `owes` as a string array.
 
-`GET /api/topics/{id}` gains, per post, `headline`, `tags[]`, `reply_to`, and for a question inside the thread its `question` object and `answered` (the answer's post id or null); `kind` may be `event`, `alert` or `park`. Per topic it gains `work`, `members[]`, `summary` (`text`, `upto`, `at`, `pending`) or null, and `reading[]`: `role` and `since` for each activation now running whose subject is this topic, and for an attached live session. `live_session` is dropped in favour of `reading`. A topic the owner is no member of answers 200, not 404.
+`GET /api/topics/{id}` gains, per post, `headline`, `tags[]`, `cc[]`, `reply_to`, and for a question inside the thread its `question` object and `answered` (the answer's post id or null); `kind` may be `event`, `alert` or `park`. Per topic it gains `work`, `members[]`, `summary` (`text`, `upto`, `at`, `pending`) or null, and `reading[]`: `role` and `since` for each activation now running whose subject is this topic, and for an attached live session. `live_session` is dropped in favour of `reading`. A topic the owner is no member of answers 200, not 404.
 
 `GET /api/direct/{role}`: the posts of every thread between the owner and that role that has no piece of work, oldest first, 50 to a page with `before=<id>`, each post with its `topic` and the topic's `state`. The composer there replies in the newest open one, or starts a new note when none is open.
 
@@ -566,7 +567,7 @@ A design document's ticket list is one piece of work, opened by the role that fi
 
 | Endpoint | Body | Effect |
 |---|---|---|
-| `POST /api/topics` | `{"text": "...", "work": "<slug>" or null, "to": "<role>" or null}` | Starts a thread as above. Replaces `POST /api/roles/{name}/notes`, which stays as an alias |
+| `POST /api/topics` | `{"text": "...", "work": "<slug>" or null, "to": "<role>" or null, "tags": [], "cc": []}`; `POST /api/topics/{id}/reply` gains `tags` and `cc` too | Starts a thread as above. Replaces `POST /api/roles/{name}/notes`, which stays as an alias |
 | `POST /api/topics/{id}/place` | `{"work": "<slug>"}` or `{"general": true}` | `yard topic place` by `owner` |
 | `POST /api/works` | `{"name": "...", "stream": false}` | `yard work open` by `owner`; the slug is made from the name |
 | `POST /api/works/{slug}/finish` | `{}` | `yard work finish` by `owner` |
@@ -583,6 +584,7 @@ One page; the hash routes as now, with `#needs`, `#w/<slug>`, `#general`, `#dm/<
 - A thread: the owner's posts to the right; a role's post is its coloured initial, name, time, headline, and the body behind "Show the detail"; an `event` is one quiet line; a question is a card with its options, each with For and Against, and the recommendation; a quoted post is one line above the reply.
 - The composer: for an open question to the owner, a button per option, then a text box, then Send. Below it, who is reading (`reading[]`), or "Replies take a few minutes" when nobody is. Text entry and drafts keep the rules above.
 - System: today's merges, each repo's main, workers, tickets waiting on someone with who holds each, subscription use, and Pause. A paused yard and `lanes_held_parked` over zero are stated at the top. Dashboards added later are cards on this page.
+- A post's body and headline are set as text, never as HTML. The page loads no image, frame or script a post names. A URL in a body is a link that opens in a new tab with no referrer; `#<post id>` is the only other thing made a link.
 - Each role has one colour, used only for its initial and name. The amber is used only for what needs the owner.
 - The typeface's files are served by `yardd` from `yard/console/fonts/`. The page loads nothing from another origin.
 - The Tickets, Roles and Activity tabs are removed. `GET /api/tickets`, `/api/roles` and `/api/activity` stay served; the ticket page and the role sheet are reached by links, the role sheet from the head of a Direct conversation.
@@ -595,11 +597,13 @@ One page; the hash routes as now, with `#needs`, `#w/<slug>`, `#general`, `#dm/<
 
 Done when:
 - [ ] Migration adds `topic_members`, `posts.tags`, and fills members for every existing topic.
-- [ ] A tag adds a member and is stored; a non-member's tag is refused with the post; a tag of an unknown name is plain text.
+- [ ] `--tag` and `--cc` add members and are stored; either from a lane or a non-member is refused with the post, as is an unknown name; `@name` in a body does nothing.
+- [ ] The sixth tag-started activation of one role in one topic does not start, and an `event` says so.
+- [ ] A post whose body holds a loaded token is stored with `[redacted]`.
 - [ ] `owes` is a set by the rule above; `yard read --open-topics` and `--topic` print it comma-separated; two-party topics print what they print today (test over the existing fixtures).
 - [ ] A question inside a topic is answered without closing the topic; a root question's answer still closes it.
 - [ ] The owner replies in a topic the owner was no member of and becomes one; a role doing the same is refused.
-- [ ] An answer in a thread of three or more is addressed to the question's author, who then owes; `cc:<name>` adds a member, starts no activation and changes no one's owing.
+- [ ] An answer in a thread of three or more is addressed to the question's author, who then owes; `--cc` adds a member, starts no activation and changes no one's owing.
 - [ ] `topic:<id>:closed` is refused as a trigger on an owner-started topic.
 - [ ] Closing follows the table; `idle_close_days` closes an idle owner-started topic with a `closed` post from `yardd`.
 - [ ] An `alert` to `owner` is a root; `event` is refused from every peer.
@@ -650,7 +654,8 @@ Depends on 15. Done when:
 Depends on 15. Done when:
 - [ ] The three columns and the phone layout match the sketch at 1440, 900 and 390 wide (screenshot tests).
 - [ ] Needs-you rows first; a question card answers with one press and a confirm; a reply with a post selected quotes it.
-- [ ] Tagging shows which roles will start before Send.
+- [ ] Tagging shows which roles will start before Send, and sends names as `tags`.
+- [ ] A post body holding `<img>` and `<script>` renders as those characters and causes no request (test).
 - [ ] Fonts are served locally; the page makes no request to another origin (test).
 - [ ] Keys: the existing ones, with `g` then `n`, `g`, `s` for Needs you, General, System; the removed tabs' keys are gone.
 - [ ] Each control has a name a screen reader announces; focus is visible; colour is never the only mark of "needs you".
