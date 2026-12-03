@@ -45,13 +45,17 @@ DROP TABLE aside_fired;
 DROP TABLE aside_misses;
 DROP TABLE aside_writes;
 
--- Backfill: every ticket whose last record is a park or a spend stop gets
--- an open `park` topic to its taker by the default table. No ticket has a
--- filer yet, so a `questions` or `spec_gap` park goes to surveyor. The
--- migration cannot read the config, so a `workflow_edit` park goes to
--- switchyard, the default holder of the grant, and the topic's last line
--- marks it: the first open that has the config sets the taker from the
--- roles' `parks` lists and grants (`Store::route_backfilled`).
+-- Backfill: every ticket that is stopped (its last park or spend stop has
+-- no `unparked` or `close.requested` after it, as the dispatcher reads it:
+-- an ack or a tier change leaves the stop in force) gets an open `park`
+-- topic to its taker by the default table, with the step, `seen`, logs, how
+-- often it stopped with this reason and the commands that end it, as
+-- `Store::park_body` writes them. No ticket has a filer yet, so a
+-- `questions` or `spec_gap` park goes to surveyor. The migration cannot read
+-- the config, so a `workflow_edit` park goes to switchyard, the default
+-- holder of the grant, and the topic's last line marks it: the first open
+-- that has the config sets the taker from the roles' `parks` lists and
+-- grants (`Store::route_backfilled`).
 INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic)
 SELECT e.at, 'yardd',
        CASE
@@ -68,11 +72,32 @@ SELECT e.at, 'yardd',
        't-' || e.ticket_id || ' ' || t.title || char(10) || 'reason: '
            || CASE e.name WHEN 'spend.stopped' THEN 'spend.stopped'
                           ELSE json_extract(e.payload, '$.reason') END
-           || coalesce(char(10) || 'seen: ' || json_extract(e.payload, '$.seen'), '')
+           || coalesce(char(10) || 'step: ' || json_extract(e.payload, '$.step'), '')
+           || CASE e.name WHEN 'spend.stopped' THEN char(10) || 'seen: ' || e.payload
+                          ELSE coalesce(char(10) || 'seen: ' || json_extract(e.payload, '$.seen'), '') END
+           || coalesce(char(10) || 'logs: ' ||
+                  (SELECT group_concat(value, ', ') FROM json_each(e.payload, '$.logs')), '')
+           || char(10) || 'parked with '
+           || CASE e.name WHEN 'spend.stopped' THEN 'spend.stopped'
+                          ELSE json_extract(e.payload, '$.reason') END
+           || ': '
+           || (SELECT count(*) FROM events c
+               WHERE c.ticket_id = e.ticket_id AND c.name = e.name
+                 AND (e.name = 'spend.stopped'
+                      OR json_extract(c.payload, '$.reason') = json_extract(e.payload, '$.reason')))
+           || ' time(s)'
+           || char(10) || 'ends with: yard unpark t-' || e.ticket_id
+           || ', yard answer t-' || e.ticket_id
+           || ', yard settle t-' || e.ticket_id
+           || ', yard ticket close t-' || e.ticket_id
            || char(10) || 'parked before parks had takers',
        NULL
 FROM events e
 JOIN tickets t ON t.id = e.ticket_id
 WHERE e.name IN ('parked', 'spend.stopped')
-  AND e.seq = (SELECT max(seq) FROM events l WHERE l.ticket_id = e.ticket_id)
+  AND e.seq = (SELECT max(seq) FROM events l
+               WHERE l.ticket_id = e.ticket_id AND l.name IN ('parked', 'spend.stopped'))
+  AND NOT EXISTS (SELECT 1 FROM events r
+                  WHERE r.ticket_id = e.ticket_id AND r.seq > e.seq
+                    AND r.name IN ('unparked', 'close.requested'))
 ORDER BY e.ticket_id;

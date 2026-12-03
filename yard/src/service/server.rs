@@ -432,6 +432,14 @@ fn age(minutes: i64) -> String {
 /// request as sent, before yardd fills an absent `--by` with the actor.
 fn refuse_reserved(command: &Command) -> Result<(), CliError> {
     let board = matches!(command, Command::Post { .. } | Command::Close { .. });
+    // A park's topic is closed by the store when the park ends, never by a
+    // caller who names yardd: that would leave the ticket stopped and
+    // unlisted.
+    if matches!(command, Command::Close { by, .. } if by == "yardd") {
+        return Err(CliError::Service(
+            "yardd takes no close from yardd on the socket; yardd closes its own topics".into(),
+        ));
+    }
     match claimed_name(command) {
         Some(name) if name == "owner" || (board && name == "admin") => {
             Err(CliError::Service(format!(

@@ -1075,10 +1075,6 @@ fn a_peer_that_never_reads_its_answer_is_closed_after_the_timeout() {
     client
         .write_all(format!("{}\n", serde_json::to_string(&request).unwrap()).as_bytes())
         .unwrap();
-    // The first byte starts yardd's clock: a fixed sleep from the request
-    // would race the time yardd takes to build an answer this big.
-    let mut first = [0u8; 1];
-    client.read_exact(&mut first).unwrap();
     std::thread::sleep(RESPONSE_TIMEOUT + Duration::from_secs(2));
 
     // yardd gave up on the answer: what it had written ends early.
@@ -2898,6 +2894,26 @@ fn the_socket_refuses_a_close_by_owner_or_admin_and_the_topic_stays_open() {
         None,
     ));
     assert!(world.store.topic(1).unwrap().open);
+}
+
+#[test]
+fn the_socket_refuses_a_close_by_yardd_and_the_park_stays_listed() {
+    for enforce in ["off", "warn", "on"] {
+        let world = enforcing(&format!("close-yardd-{enforce}"), enforce);
+        world.ticket("a", TicketKind::Task);
+        park(&world, TicketId(1), "job_failed");
+        let topic = world.store.parks().unwrap()[0].topic;
+        for peer in [own(), own() + 1] {
+            let error = refusal(ask_as(
+                &world,
+                &["close", &topic.to_string(), "--by", "yardd"],
+                peer,
+                None,
+            ));
+            assert!(error.contains("yardd closes its own topics"), "{error}");
+        }
+        assert_eq!(world.store.parks().unwrap().len(), 1, "{enforce}");
+    }
 }
 
 #[test]

@@ -179,6 +179,14 @@ impl Store {
             .optional()?)
     }
 
+    /// Close the ticket's open park topic, if it has one, with `text`.
+    pub(super) fn close_park(&self, ticket: TicketId, text: &str) -> Result<(), StoreError> {
+        if let Some(root) = self.open_park(ticket)? {
+            self.close_topic(root.id, YARDD, Some(text))?;
+        }
+        Ok(())
+    }
+
     /// Called by the append before it writes `name`: for a stop event, set
     /// `for` in `payload`. Returns what to do once the event is written.
     pub(super) fn before_append(
@@ -245,19 +253,24 @@ impl Store {
         match after {
             AfterAppend::Nothing => {}
             AfterAppend::Close(text) => {
-                if let Some(root) = self.open_park(row.ticket)? {
-                    self.close_topic(root.id, YARDD, Some(&text))?;
-                }
+                self.close_park(row.ticket, &text)?;
             }
             AfterAppend::Keep { root, seen } => {
                 let now = &row.payload["seen"];
-                if *now != seen && now.as_str().is_some_and(|seen| !seen.trim().is_empty()) {
+                if *now != seen
+                    && let Some(now) = now.as_str()
+                {
+                    // A `seen` that went blank is still news to the taker.
+                    let body = match now.trim() {
+                        "" => "seen: nothing now",
+                        _ => now,
+                    };
                     self.yardd_post(
                         root.ticket,
                         &root.addressee,
                         PostKind::Reply,
                         Some(root.id),
-                        now.as_str().unwrap_or_default(),
+                        body,
                     )?;
                 }
             }
@@ -633,6 +646,51 @@ mod tests {
     }
 
     #[test]
+    fn a_ticket_that_closes_while_parked_closes_its_topic() {
+        use crate::store::Held;
+
+        let (store, _) = store();
+        let lease = std::time::Duration::from_secs(60);
+        let held = |ticket| Held {
+            ticket,
+            holder: "lane-a",
+            lease,
+        };
+        // Finished by the store, as a settled round-limit park is.
+        let id = ticket(&store, "one", &[]).id;
+        park(&store, id, "round_limit", "findings left");
+        let root = store.open_park(id).unwrap().unwrap();
+        store.claim(id, "lane-a", lease).unwrap();
+        store
+            .finish_ticket(held(id), |_| {
+                Ok(("after_merge.done".to_string(), json!({})))
+            })
+            .unwrap();
+        assert!(!store.topic(root.id).unwrap().open);
+        assert!(store.parks().unwrap().is_empty());
+        // Closed outright.
+        let id = ticket(&store, "two", &[]).id;
+        park(&store, id, "ci_failed", "red");
+        store.close_ticket(id).unwrap();
+        assert!(store.parks().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_seen_that_goes_blank_is_posted_to_the_open_topic() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        park(&store, id, "job_failed", "first");
+        let root = store.open_park(id).unwrap().unwrap();
+        park(&store, id, "job_failed", "  ");
+        let replies = store.topic(root.id).unwrap().replies;
+        assert_eq!(replies.len(), 1);
+        assert!(replies[0].body.contains("seen"), "{}", replies[0].body);
+        // Blank again: unchanged, nothing new.
+        park(&store, id, "job_failed", "  ");
+        assert_eq!(store.topic(root.id).unwrap().replies.len(), 1);
+    }
+
+    #[test]
     fn the_same_reason_again_keeps_the_topic_and_a_new_reason_opens_one() {
         let (store, _) = store();
         let id = ticket(&store, "one", &[]).id;
@@ -810,13 +868,17 @@ mod tests {
                    ('r', 'asks', '', 'open', 'task', 0, 1, 'normal'),
                    ('r', 'red', '', 'open', 'task', 0, 1, 'normal'),
                    ('r', 'lifted', '', 'open', 'task', 0, 1, 'normal'),
-                   ('r', 'spent', '', 'open', 'task', 0, 1, 'normal');
+                   ('r', 'spent', '', 'open', 'task', 0, 1, 'normal'),
+                   ('r', 'acked', '', 'open', 'task', 0, 1, 'normal');
                  INSERT INTO events (ticket_id, name, payload, at) VALUES
                    (1, 'parked', '{\"step\":\"questions\",\"reason\":\"questions\",\"seen\":\"q\",\"logs\":[]}', 5),
                    (2, 'parked', '{\"step\":\"check\",\"reason\":\"ci_missing\",\"seen\":\"no run\",\"logs\":[]}', 6),
                    (3, 'parked', '{\"step\":\"check\",\"reason\":\"ci_failed\",\"seen\":\"red\",\"logs\":[]}', 7),
                    (3, 'unparked', '{\"by\":\"flywheel\"}', 8),
-                   (4, 'spend.stopped', '{\"tokens\":9}', 9);
+                   (4, 'spend.stopped', '{\"tokens\":9}', 9),
+                   (5, 'parked', '{\"step\":\"check\",\"reason\":\"ci_failed\",\"seen\":\"red 1\",\"logs\":[]}', 10),
+                   (5, 'parked', '{\"step\":\"wait_ci\",\"reason\":\"ci_failed\",\"seen\":\"red 2\",\"logs\":[\"a.log\",\"b.log\"]}', 11),
+                   (5, 'acked', '{\"by\":\"flywheel\"}', 12);
                  INSERT INTO posts (at, sender, addressee, kind, body) VALUES
                    (1, 'owner', 'surveyor', 'note', 'kept');
                  INSERT INTO commitments (role, trigger, text, state, created_at, created_by, fired_post)
@@ -839,8 +901,22 @@ mod tests {
                 (1, "questions".into(), "surveyor".into(), 5),
                 (2, "ci_missing".into(), "switchyard".into(), 6),
                 (4, "spend.stopped".into(), "flywheel".into(), 9),
+                // A later ack leaves the stop in force.
+                (5, "ci_failed".into(), "flywheel".into(), 10),
             ]
         );
+        // The topic carries what the taker needs to act: the step, `seen`,
+        // the logs, the count and the commands that end the park.
+        let body = store.open_park(TicketId(5)).unwrap().unwrap().body;
+        for line in [
+            "step: wait_ci",
+            "seen: red 2",
+            "logs: a.log, b.log",
+            "parked with ci_failed: 2 time(s)",
+            "ends with: yard unpark t-5, yard answer t-5, yard settle t-5, yard ticket close t-5",
+        ] {
+            assert!(body.contains(line), "{line}: {body}");
+        }
         assert_eq!(store.post(1).unwrap().body, "kept");
         // Rows that reference a post survive the rebuild of `posts`.
         let kept: Vec<i64> = ["commitments", "misses", "owner_writes"]
@@ -860,7 +936,7 @@ mod tests {
         store
             .append_event(TicketId(1), "unparked", &json!({"by": "surveyor"}))
             .unwrap();
-        assert_eq!(store.parks().unwrap().len(), 2);
+        assert_eq!(store.parks().unwrap().len(), 3);
     }
 
     #[test]

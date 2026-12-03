@@ -359,6 +359,9 @@ impl Store {
         if changed == 0 {
             return Err(StoreError::NoTicket(id));
         }
+        // A ticket that ends parked (a settled round-limit park merges with
+        // no `unparked`) has no park left to take.
+        self.close_park(id, "closed: the ticket closed")?;
         let unblocked = {
             let mut statement = tx.prepare(
                 "SELECT deps.ticket_id FROM deps
