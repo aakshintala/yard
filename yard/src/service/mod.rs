@@ -431,6 +431,7 @@ pub fn main() -> Result<(), ServiceError> {
             yard,
             shared: shared.clone(),
             workers,
+            silence: workers::SILENCE,
         };
         std::thread::spawn(move || workers.serve(tcp));
     }

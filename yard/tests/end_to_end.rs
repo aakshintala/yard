@@ -602,7 +602,10 @@ fn a_failed_job_parks_with_a_report_and_the_next_pass_tries_the_step_again() {
     };
     assert_eq!(report.step, Step::Check);
     assert_eq!(report.reason, ParkReason::JobFailed);
-    assert_eq!(report.seen, "the check job failed");
+    assert_eq!(
+        report.seen,
+        "the local check on c1 failed with no exit recorded"
+    );
     assert_eq!(report.logs, ["logs/job-3.log"]);
 
     // The report is the last thing in the record.
@@ -2285,6 +2288,7 @@ fn local_failure(failed: &[&str], failed_on_base: &[&str]) -> JobOutput {
     JobOutput::Check {
         failed: names(failed),
         failed_on_base: names(failed_on_base),
+        exit: "exit 101".to_string(),
     }
 }
 
@@ -2329,6 +2333,108 @@ fn a_local_failure_the_base_shares_while_base_ci_is_red_parks_with_no_repair() {
     assert_eq!(world.store.list_tickets().unwrap().len(), 1);
     assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
     assert!(!world.record(ticket).contains(&"check.failed".to_string()));
+}
+
+/// A check that failed naming `widgets::a`, which ended as `exit`.
+fn check_ended(exit: &str) -> JobOutput {
+    JobOutput::Check {
+        failed: vec!["widgets::a".to_string()],
+        failed_on_base: Vec::new(),
+        exit: exit.to_string(),
+    }
+}
+
+#[test]
+fn a_check_that_timed_out_parks_naming_the_timeout_and_starts_no_repair() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let output = check_ended("timeout");
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::Check);
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert!(report.seen.contains("timed out"), "{}", report.seen);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+    assert!(!world.record(ticket).contains(&"check.failed".to_string()));
+}
+
+#[test]
+fn a_check_that_never_ran_or_was_killed_parks_naming_its_exit_and_starts_no_repair() {
+    for exit in ["exit 127", "exit 126", "signal", "stopped", "cleanup"] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        world
+            .jobs
+            .script(JobKind::Check, JobState::Failed, check_ended(exit));
+        let Outcome::Park(report) = world.run(ticket).outcome else {
+            panic!("expected a park on {exit}");
+        };
+        assert_eq!(report.reason, ParkReason::JobFailed);
+        assert!(report.seen.ends_with(exit), "{}", report.seen);
+        assert_eq!(jobs_of(&world, JobKind::Build).len(), 1, "{exit}");
+        assert!(!world.record(ticket).contains(&"check.failed".to_string()));
+    }
+}
+
+#[test]
+fn a_failed_check_with_no_exit_recorded_parks_and_starts_no_repair() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Failed, check_ended(""));
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert!(report.seen.contains("no exit recorded"), "{}", report.seen);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+    assert!(!world.record(ticket).contains(&"check.failed".to_string()));
+}
+
+#[test]
+fn a_lost_check_runs_again_on_the_same_head_and_is_not_a_failure() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Failed, check_ended("lost"));
+    assert_eq!(world.run(ticket), done());
+    let record = world.record(ticket);
+    assert_eq!(record[2..5], ["build.done", "check.lost", "check.done"]);
+    assert!(!record.contains(&"check.failed".to_string()));
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+}
+
+#[test]
+fn a_check_lost_a_third_time_on_one_head_parks_and_an_unpark_allows_two_more() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for _ in 0..3 {
+        world
+            .jobs
+            .script(JobKind::Check, JobState::Failed, check_ended("lost"));
+    }
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::Check);
+    assert!(report.seen.contains("lost 3 times"), "{}", report.seen);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 3);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+
+    world
+        .store
+        .append_event(ticket, "unparked", &serde_json::json!({"by": "test"}))
+        .unwrap();
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Failed, check_ended("lost"));
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 5);
 }
 
 /// The specs of the jobs of `kind` started so far, oldest first.

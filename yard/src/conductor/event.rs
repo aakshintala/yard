@@ -47,6 +47,13 @@ pub enum Event {
         tests: Vec<String>,
         log: String,
     },
+    /// The check `job` on `commit` was lost: its supervisor ended with no
+    /// exit, as when the service stops. The check runs again on `commit`, up
+    /// to [`LOST_CHECKS`] times since the last `unparked`.
+    ///
+    /// [`LOST_CHECKS`]: super::position::LOST_CHECKS
+    #[serde(rename = "check.lost")]
+    CheckLost { job: JobId, commit: CommitSha },
     /// The repair job `job` made `commit`, the head from here on, not yet
     /// checked.
     #[serde(rename = "check.repaired")]
