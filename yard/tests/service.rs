@@ -1118,11 +1118,15 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
         .store
         .finish_job(done.id, JobState::Succeeded, "log", None)
         .unwrap();
-    world.store.new_job(there, a, JobKind::Check).unwrap();
+    // Running on another host: this host's runner cannot find it, and a
+    // restart here must leave it unfinished.
+    let far = world.store.new_job(there, a, JobKind::Check).unwrap();
 
     let shared = Shared::new(1);
     yard::service::reserve_unfinished(&world.store, "lane-host", &shared.slots, &*jobs).unwrap();
     assert_eq!(shared.slots.in_use(), 1);
+    let rows = world.store.jobs(a).unwrap();
+    assert_eq!(rows.iter().find(|j| j.id == far.id).unwrap().state, None);
 }
 
 #[test]
