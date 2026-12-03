@@ -917,6 +917,7 @@ impl World {
                     commit: head,
                     findings,
                     kind,
+                    causes: Vec::new(),
                 }
             }
             Step::Fix => {
@@ -1120,6 +1121,7 @@ fn any_event(rng: &mut Rng) -> Event {
             commit,
             findings: vec![finding],
             kind: rng.pick(&[ReviewKind::Code, ReviewKind::Behaviour, ReviewKind::Verify]),
+            causes: Vec::new(),
         },
         19 => Event::Fixed {
             job,
@@ -1278,6 +1280,7 @@ fn reviewed(findings: &[i64]) -> Vec<Event> {
         commit: commit.clone(),
         findings: findings.iter().copied().map(FindingId).collect(),
         kind,
+        causes: Vec::new(),
     };
     vec![
         claimed(),

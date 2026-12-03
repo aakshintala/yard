@@ -283,7 +283,7 @@ impl Listener {
                     host: host.clone(),
                     policy,
                 };
-                reserve_unfinished(&store, &host, &shared.slots, &jobs)
+                reserve_unfinished(&store, &host, &shared, &jobs)
             };
             let what = format!("reserving jobs on {host}");
             if retry_while(|| connection.alive(), RESERVE_RETRY, &what, attempt) {

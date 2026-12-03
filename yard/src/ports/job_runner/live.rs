@@ -55,7 +55,7 @@ use super::{
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
 use crate::ports::github::failed_tests;
-use crate::store::TicketKind;
+use crate::store::{Cause, Finding, TicketKind};
 use crate::types::{FindingId, TicketId, Tier};
 
 const STATUS: &str = "/status";
@@ -85,7 +85,8 @@ const STOP_WAIT: Duration = Duration::from_secs(2);
 /// first, which says whether a job that did not end is still running.
 pub const RECORD_FIELDS: [&str; 4] = [STATUS, TEXT, INPUT_TOKENS, OUTPUT_TOKENS];
 
-/// The fenced block a review job ends with: `{"findings": ["...", ...]}`.
+/// The fenced block a review job ends with:
+/// `{"findings": [{"text": "...", "cause": "implementation"}, ...]}`.
 pub const REVIEW_BLOCK: &str = "yard-review";
 /// The fenced block a verify job ends with: `{"open": [<finding id>, ...]}`,
 /// and optionally `"new": ["..."]`, `"surveyor": [<finding id>, ...]` and
@@ -1223,7 +1224,12 @@ fn fill(template: &str, spec: &JobSpec) -> String {
     let findings: String = spec
         .findings
         .iter()
-        .map(|finding| format!("- [{}] {}\n", finding.id.0, finding.body))
+        .map(|finding| {
+            let Finding {
+                id, cause, body, ..
+            } = finding;
+            format!("- [{}] ({cause}) {body}\n", id.0)
+        })
         .collect();
     let (main, files) = match &spec.conflict {
         Some(conflict) => (
@@ -1274,7 +1280,16 @@ fn status_line(line: &str) -> bool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReviewBlock {
-    findings: Vec<String>,
+    findings: Vec<ReviewItem>,
+}
+
+/// One finding of a review: a bare string, a missing cause or a cause a
+/// review may not give fails the parse.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewItem {
+    text: String,
+    cause: Cause,
 }
 
 #[derive(Deserialize)]
@@ -1333,9 +1348,20 @@ fn parse(kind: JobKind, text: &str, sent: &[FindingId]) -> Result<JobOutput, Unp
     match kind {
         JobKind::Review | JobKind::Behaviour => {
             let parsed: ReviewBlock = decode(text, REVIEW_BLOCK)?;
-            Ok(JobOutput::Review {
-                findings: parsed.findings,
-            })
+            let findings: Vec<(String, Cause)> = parsed
+                .findings
+                .into_iter()
+                .map(|item| (item.text, item.cause))
+                .collect();
+            let given = findings
+                .iter()
+                .find(|(_, cause)| !Cause::REVIEW.contains(cause));
+            match given {
+                None => Ok(JobOutput::Review { findings }),
+                Some((_, cause)) => Err(Unparsed::NoBlock(format!(
+                    "the `{REVIEW_BLOCK}` block gives a cause a review may not give: {cause}"
+                ))),
+            }
         }
         JobKind::Verify => {
             let parsed: VerifyBlock = decode(text, VERIFY_BLOCK)?;

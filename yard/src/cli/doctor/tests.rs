@@ -271,6 +271,74 @@ fn each_simple_command_names_its_program() {
 }
 
 #[test]
+fn shell_keywords_are_skipped_and_the_command_after_them_checked() {
+    assert_eq!(
+        programs("if test -f x; then cargo test; elif ! grep a b; then :; else time make; fi"),
+        ["test", "cargo", "grep", ":", "make"]
+    );
+    assert_eq!(
+        programs("for f in a b; do echo $f; done; while true; do sleep 1; done"),
+        ["echo", "true", "sleep"]
+    );
+    assert_eq!(
+        programs("case $x in a) foo;; esac; { X=1 ls; }; until false; do :; done"),
+        ["ls", "false", ":"]
+    );
+    assert_eq!(programs("X=1; then Y=2 make"), ["make"]);
+}
+
+#[test]
+fn a_quoted_keyword_is_a_command_name() {
+    assert_eq!(programs("\"if\" --help"), ["if"]);
+    assert_eq!(
+        programs("'then' x; \\do y; fo\"r\" z"),
+        ["then", "do", "for"]
+    );
+    assert_eq!(programs("\"fi\""), ["fi"]);
+}
+
+#[test]
+fn time_takes_its_flags() {
+    assert_eq!(programs("time -p cargo test"), ["cargo"]);
+    assert_eq!(
+        programs("time -p -- cargo test && time make"),
+        ["cargo", "make"]
+    );
+}
+
+#[test]
+fn a_check_with_shell_keywords_passes() {
+    let dir = temp_dir("keywords");
+    let path = install(&dir);
+    let text = fs::read_to_string(&path).unwrap().replacen(
+        "check = \"test -f widget.txt\"",
+        "check = \"if test -f widget.txt; then true; fi\"",
+        1,
+    );
+    fs::write(&path, text).unwrap();
+    let config = Config::load(&path).unwrap();
+    assert_eq!(problems(&all_checks(&config)), Vec::<&str>::new());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_delegate_this_user_cannot_execute_fails() {
+    let dir = temp_dir("noexec");
+    let path = install(&dir);
+    // Group may execute it, its owner (this user) may not.
+    let delegate = dir.join("bin/delegate");
+    fs::set_permissions(&delegate, fs::Permissions::from_mode(0o670)).unwrap();
+    if unsafe { libc::geteuid() } == 0 {
+        // Root executes anything with an execute bit: nothing to see here.
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
+    let config = Config::load(&path).unwrap();
+    assert_eq!(problems(&all_checks(&config)), ["[jobs] delegate"]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_key_path_must_be_a_private_regular_file() {
     let dir = temp_dir("keys");
     let path = install(&dir);
