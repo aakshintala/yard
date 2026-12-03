@@ -456,7 +456,7 @@ Done when:
 
 ## Amendment 2026-12-03 (2): the console is the board, with the owner on it
 
-This replaces the tabs. The console is a chat app over the board: pieces of work in a left column, threads in the middle, one open thread on the right. `console-sketch.html` beside this file is the reference for layout, type and colour; it is a static page with made-up content. Everything in the sections above holds unless a row below changes it.
+This replaces the tabs. The console is a chat app over the board: pieces of work in a left column, threads in the middle, one open thread on the right. `console-sketch.html` beside this file is the reference for layout, type and colour; it is a static page with made-up content. Each state the sections below describe is in it, reachable by a click or by a URL hash (`#thread`, `#tag`, `#answered`, `#summary-pending`, `#stream`, `#new-thread`, `#new-work`, `#new-stream`, `#finish-refused`, `#all`, `#system-paused`, `#trouble`, `#empty-needs`, and others listed at the top of the file's script). Where a picture and this text disagree, the text decides. Everything in the sections above holds unless a row below changes it.
 
 ### What it is for
 
@@ -676,6 +676,8 @@ Depends on 18, and like it is built against fixtures. Done when:
 - [ ] Direct shows one conversation per role and its composer follows the rule above.
 - [ ] A stream lists its threads with its note that they stay out of the default lists.
 - [ ] System shows the cards listed, the paused state and `lanes_held_parked`, and Pause asks for a reason.
+- [ ] Empty lists say what is true in one line ("Nothing needs you.", "No threads here yet.", "Nothing between you and <role> yet."), and an empty piece of work offers "New thread".
+- [ ] `lanes_held_parked` over zero reads "<n> tickets are waiting on someone and still holding a worker."
 - [ ] "All threads" lists every topic, finished pieces of work included, read-only until the owner writes.
 
 ### 20. Sign-in page fixes

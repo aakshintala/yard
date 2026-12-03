@@ -379,7 +379,7 @@ dialog textarea{display:block;width:100%;min-height:80px}
       <div><p><b>Yard is paused.</b> You paused it at 4:12 pm: "Upgrading the box tonight."</p><p class="q">New work waits. Work already running finishes.</p></div>
       <button class="new" data-go="#system">Resume yard</button>
     </div>
-    <p class="held if-paused">3 lanes are held while parked.</p>
+    <p class="held if-paused">3 tickets are waiting on someone and still holding a worker.</p>
     <h2>System</h2>
     <p class="lede if-running">Everything is running. Trouble shows up as a thread under Needs you; this page is for when you want to look.</p>
     <p class="lede if-paused">Paused. Trouble still shows up as a thread under Needs you.</p>
@@ -788,7 +788,7 @@ dialog textarea{display:block;width:100%;min-height:80px}
         <span class="note">A flow of like threads that never ends, such as flaky tests. Its threads stay out of your lists unless one needs you.</span></div>
       <div class="field" id="nw-keeper-field" hidden><label for="nw-keeper">Keeper <span class="note">The role that looks after its threads, and moves one out when it stops being routine.</span></label>
         <select id="nw-keeper" required><option value="">Pick a role</option><option>Surveyor</option><option>Flywheel</option><option>Switchyard</option><option>Coordinator</option><option>Design</option></select></div>
-      <p class="formline q" id="nw-line">Opening it asks for your passkey. A finished piece of work can't be reopened.</p>
+      <p class="formline q" id="nw-line">Opening it asks you to confirm. A finished piece of work can't be reopened.</p>
       <button class="send" id="nw-send">Open piece of work</button>
     </form>
   </main>
@@ -802,7 +802,7 @@ dialog textarea{display:block;width:100%;min-height:80px}
   <div id="fin-ask">
     <h3 id="fin-h">Finish Fiber cutover?</h3>
     <p>A finished piece of work can't be reopened. Its threads stay readable under All threads.</p>
-    <p class="q">Finishing asks for your passkey.</p>
+    <p class="q">Finishing asks you to confirm, and can't be undone.</p>
     <div class="acts"><button class="new" data-close>Cancel</button><button class="send" id="fin-yes">Finish it</button></div>
   </div>
   <div id="fin-no" hidden>
@@ -933,7 +933,7 @@ function nwUpdate(){
   var s=$('#nw-stream').checked;
   $('#nw-keeper-field').hidden=!s;$('#nw-keeper').disabled=!s;
   $('#nw-send').textContent=s?'Open stream':'Open piece of work';
-  $('#nw-line').textContent=s?'Opening it asks for your passkey. A stream is never finished.':'Opening it asks for your passkey. A finished piece of work can\'t be reopened.';
+  $('#nw-line').textContent=s?'Opening it asks you to confirm. A stream is never finished.':'Opening it asks you to confirm. A finished piece of work can\'t be reopened.';
 }
 $('#nw-stream').addEventListener('change',nwUpdate);
 $('#form-work').addEventListener('submit',function(e){e.preventDefault();go($('#nw-stream').checked?'#stream':'#empty-work')});
