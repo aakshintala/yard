@@ -3626,3 +3626,61 @@ fn a_ticket_is_filed_by_its_caller_and_never_by_yardd() {
         .collect();
     assert_eq!(filers, ["flywheel", "surveyor"]);
 }
+
+/// `yardd` is reserved like `owner`: under every `enforce` value, from
+/// admin, another uid and a role, `ticket new --by yardd` is refused and
+/// files nothing. yardd's own filing, in the store, still records `yardd`.
+#[test]
+fn the_socket_refuses_a_ticket_filed_by_yardd_and_yardd_still_files_its_own() {
+    let new = [
+        "ticket",
+        "new",
+        "--repo",
+        "example/widgets",
+        "--title",
+        "T",
+        "--by",
+        "yardd",
+    ];
+    for enforce in ["off", "warn", "on"] {
+        let world = enforcing(&format!("new-by-yardd-{enforce}"), enforce);
+        let flywheel = role_token(&world, "flywheel");
+        let peers = [
+            (own(), None),
+            (own() + 1, None),
+            (role_uid(), Some(flywheel.as_str())),
+        ];
+        for (peer, token) in peers {
+            let error = refusal(ask_as(&world, &new, peer, token));
+            assert!(
+                error.contains("yardd is reserved"),
+                "as {peer} under {enforce}: {error}"
+            );
+        }
+        assert!(world.store.list_tickets().unwrap().is_empty(), "{enforce}");
+    }
+    let world = World::new("new-by-yardd-internal");
+    let on = world.ticket("a", TicketKind::Task);
+    let lease = Duration::from_secs(60);
+    world.store.claim(on, "lane-a", lease).unwrap();
+    let held = yard::store::Held {
+        ticket: on,
+        holder: "lane-a",
+        lease,
+    };
+    let flake = NewTicket {
+        github_issue: None,
+        repo: "example/widgets".to_string(),
+        title: "Flake".to_string(),
+        body: String::new(),
+        kind: TicketKind::Bug,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let filed = world
+        .store
+        .file_once(held, "flake.filed", &[("t1".to_string(), flake)], &[])
+        .unwrap();
+    assert_eq!(world.store.ticket(filed[0]).unwrap().filed_by, "yardd");
+}

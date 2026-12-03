@@ -466,12 +466,13 @@ fn refuse_reserved(command: &Command) -> Result<(), CliError> {
             "yardd takes no close from yardd on the socket; yardd closes its own topics".into(),
         ));
     }
-    // A ticket yardd filed is its own failure report and gets no note: a
-    // caller cannot file one as yardd.
+    // A ticket yardd filed is its own failure report and gets no note: like
+    // `owner`, `yardd` is reserved, and no caller files one as yardd under
+    // any `enforce` value. yardd files its own in the store, not here.
     if matches!(command, Command::Ticket { command: TicketCommand::New(new) } if new.by.as_deref() == Some("yardd"))
     {
         return Err(CliError::Service(
-            "yardd takes no ticket filed by yardd on the socket; yardd files its own".into(),
+            "yardd takes no ticket filed by yardd on the socket; yardd is reserved and files its own".into(),
         ));
     }
     match claimed_name(command) {
