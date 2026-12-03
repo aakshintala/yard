@@ -342,9 +342,13 @@ pub(super) fn append(path: &Path, text: &str) -> io::Result<()> {
 }
 
 /// Write `text` to a temp file beside `path`, then rename it over `path`.
+/// The temp name is unique per call, not only per process: two threads of
+/// one process (the worker's watch and a cancel) may write one `path` at once.
 pub(super) fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut temp = path.as_os_str().to_owned();
-    temp.push(format!(".{}.tmp", std::process::id()));
+    temp.push(format!(".{}.{n}.tmp", std::process::id()));
     fs::write(&temp, text)?;
     fs::rename(&temp, path)
 }
