@@ -166,6 +166,13 @@ impl Server {
                 "{field} names a path; yardd takes content only: send the text as stdin"
             )));
         }
+        if let Command::Post { from, .. } = &request.command
+            && RESERVED_SENDERS.contains(&from.as_str())
+        {
+            return Err(CliError::Service(format!(
+                "yardd takes no post from {from} on the socket; the owner posts from the console"
+            )));
+        }
         let host = &self.config.service.host;
         match &request.command {
             Command::Token { command } => {
@@ -264,6 +271,11 @@ impl Server {
     }
 }
 
+/// Senders the socket refuses on `yard post`, from every peer, admin
+/// included: an owner answer needs the passkey, so owner posts come only
+/// from the console, and `admin` is an actor, not a name to post under.
+const RESERVED_SENDERS: [&str; 2] = ["owner", "admin"];
+
 /// The field of `command` that names a file, when one does. The socket
 /// carries content only: the client reads a file and sends its text as
 /// stdin, and yardd never opens a path a caller names, which could be any
@@ -316,7 +328,8 @@ fn command_word(command: &Command) -> String {
 
 /// The actor a command names by argument, when it names one: `--by` on
 /// `ack`, `unpark`, `answer`, `settle`, `close`, `ticket close` and
-/// `ticket tier`, `--holder` on `claim` and `run`, and `--role` on `status`.
+/// `ticket tier`, `--holder` on `claim` and `run`, `--role` on `status`,
+/// and `--from` on `post`.
 fn claimed_name(command: &Command) -> Option<&str> {
     match command {
         Command::Ack { by, .. }
@@ -328,6 +341,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
             command: TicketCommand::Close { by, .. } | TicketCommand::Tier { by, .. },
         } => Some(by),
         Command::Claim { holder, .. } => Some(holder),
+        Command::Post { from, .. } => Some(from),
         Command::Status { role, .. } => role.as_deref(),
         Command::Run { holder, .. } => holder.as_deref(),
         _ => None,
@@ -386,5 +400,21 @@ pub fn ask(socket: &Path, request: &Request) -> Result<Output, CliError> {
     match serde_json::from_str(&line)? {
         Response::Ok(output) => Ok(output),
         Response::Error(error) => Err(CliError::Service(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn a_post_names_its_sender_so_warn_logs_a_mismatch() {
+        let cli = crate::cli::Cli::try_parse_from([
+            "yard", "--config", "c", "post", "--from", "surveyor", "--to", "all", "--kind", "note",
+            "--text", "x",
+        ])
+        .unwrap();
+        assert_eq!(claimed_name(&cli.command), Some("surveyor"));
     }
 }
