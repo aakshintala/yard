@@ -134,6 +134,8 @@ pub struct Listener {
     pub yard: PathBuf,
     pub shared: Arc<Shared>,
     pub workers: Arc<Workers>,
+    /// How long a registered worker may send nothing before it is dropped.
+    pub silence: Duration,
 }
 
 impl Listener {
@@ -201,7 +203,7 @@ impl Listener {
         };
         place.registered();
         reader.get_mut().until = None;
-        if stream.set_read_timeout(Some(SILENCE)).is_err() {
+        if stream.set_read_timeout(Some(self.silence)).is_err() {
             return;
         }
         let connection = Arc::new(Connection::new(&host, writer));
@@ -364,6 +366,7 @@ mod tests {
             yard: PathBuf::from("yard"),
             shared: Arc::new(Shared::new(1)),
             workers: Arc::new(Workers::default()),
+            silence: SILENCE,
         };
         std::thread::spawn(move || listener.serve(tcp));
         (dir, addr)
@@ -459,6 +462,7 @@ mod tests {
             yard: PathBuf::from("yard"),
             shared: Arc::new(Shared::new(1)),
             workers: Arc::new(Workers::default()),
+            silence: SILENCE,
         };
         std::thread::spawn(move || listener.serve(tcp));
         let message = Message::Register {

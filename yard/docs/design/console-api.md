@@ -1,6 +1,6 @@
 # Console API
 
-Status: slices 1 to 3 and 5 below are served; the rest is a proposal, 2026-12-02. The front end in `yard/console/` reads this API, and runs today against `yard/console/fixtures/` (open `index.html?fixtures=1` from any static file server). Spec 4.7 and 4.8 say what the console is; this page says what it reads and writes, and where yardd finds each field.
+Status: slices 1 to 5 below are served; the rest is a proposal, 2026-12-02. The front end in `yard/console/` reads this API, and runs today against `yard/console/fixtures/` (open `index.html?fixtures=1` from any static file server). Spec 4.7 and 4.8 say what the console is; this page says what it reads and writes, and where yardd finds each field.
 
 ## Rules
 
@@ -154,7 +154,7 @@ Fixture: `fixtures/roles.json`.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
-| `roles[].name` | string | Role name | the three roles, `ROLES` in `store/roles.rs` |
+| `roles[].name` | string | Role name | the keys of the config's `[roles]` tables, or surveyor, flywheel and switchyard without one (`Config::role_names`) |
 | `roles[].doing` | string or null | The one line the role sets; `null` until it sets one | role_status.doing, set by `yard status --role <name> --doing <s> [--waiting <s>]...` |
 | `roles[].since` | ms or null | When it set that line; setting the same line again keeps the time | role_status.since |
 

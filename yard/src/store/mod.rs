@@ -46,7 +46,7 @@ pub use lessons::{
 pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerCredential};
 pub use posts::{NewPost, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic};
 pub use reviews::{Finding, FindingState, ReviewKind, Verdict};
-pub use roles::{ROLES, RoleStatus};
+pub use roles::RoleStatus;
 pub use runs::{Job, Run};
 pub use service::{MainChange, Spend, UnfinishedJob};
 pub use slots::Caps;
@@ -93,11 +93,6 @@ pub enum StoreError {
     ClaimLost { ticket: TicketId, holder: String },
     #[error("finding {finding} is not an open finding of ticket {ticket}")]
     NotOpen {
-        ticket: TicketId,
-        finding: crate::types::FindingId,
-    },
-    #[error("finding {finding} is not held for surveyor on ticket {ticket}")]
-    NotHeld {
         ticket: TicketId,
         finding: crate::types::FindingId,
     },

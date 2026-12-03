@@ -12,7 +12,7 @@ use crate::conductor::{Event, Facts, STOP_AT, place};
 use crate::store::{PostFilter, PostKind, QuestionBody, Store, StoreError, TicketState, Topic};
 use crate::types::{TicketId, Timestamp};
 
-const OWNER: &str = "owner";
+pub(super) const OWNER: &str = "owner";
 
 /// Closed topics to a page of `GET /api/topics`.
 pub const PAGE: usize = 20;

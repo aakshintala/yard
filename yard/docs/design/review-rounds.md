@@ -1,6 +1,6 @@
 # Design: why a review ran long, and a confirmed cause before a bug builds
 
-Status: proposal, 2026-12-03. Changes the lines of `contracts.md` and `spec.md` listed in "Contract changes". Items marked UNVERIFIED are claims nobody has checked. Choices for the owner are in "Open questions".
+Status: proposal, 2026-12-03. Changes the lines of `contracts.md` and `spec.md` listed in "Contract changes". Items marked UNVERIFIED are claims nobody has checked. What was chosen, and what was rejected, is in "Decided".
 
 ## Evidence
 
@@ -61,7 +61,7 @@ Yard has too few tickets for shares to mean much. What yard lacks is the record 
 | `older` | The defect predates the change | Verify, on each finding it lists in `preexisting` (today's `finding.filed` path) |
 | `disputed` | The reviewer is wrong; a role settled it | `yard settle` |
 
-A reviewer proposes only `implementation`, `spec_gap` or `test_gap`: the review brief already tells it to report only defects this change introduced, and it cannot know a fix round's effects. A verify may change a cause to any of `implementation`, `spec_gap`, `test_gap`, or to `older` by listing the finding in `preexisting`. Only a settle sets `disputed`, and nothing changes a cause after it.
+A reviewer proposes only `implementation`, `spec_gap` or `test_gap`: the review brief already tells it to report only defects this change introduced, and it cannot know a fix round's effects. A verify may change a cause to any of `implementation`, `spec_gap`, `test_gap`, or to `older` by listing the finding in `preexisting`. Only a settle sets `disputed`, and nothing changes a cause after it. A ruling with `--not-a-gap` sets `implementation` (section 1f).
 
 ### 1b. Identity and storage
 
@@ -135,7 +135,7 @@ The role's moves:
 | The reviewer is wrong | `yard settle <ticket> <finding> --text <why>` (needs #85) | Closes the finding as `disputed` |
 | The ticket is wrong | `yard ticket close <ticket> --reason <why>` | As today; the role files the corrected ticket |
 
-`UNDECIDED:` findings. Every finding the review would have started with `UNDECIDED:` is now a `spec_gap` finding, so the doc-line path of spec 4.5 and contracts.md Reviews is not reached by new findings. A lane's proposed doc line was a ruling no role made; the `spec_gap` park replaces it with a ruling a role records. The `surveyor` field of `verify.done`, `ParkReason::Surveyor` and the `UNDECIDED:` prefix stay readable for records from before this design, and are removed in a later ticket once no open ticket holds one. Open question 1 asks whether internal questions should keep the lane's doc-line path.
+`UNDECIDED:` findings. Every finding the review would have started with `UNDECIDED:` is now a `spec_gap` finding, so the doc-line path of spec 4.5 and contracts.md Reviews is not reached by new findings. A lane's proposed doc line was a ruling no role made; the `spec_gap` park replaces it with a ruling a role records. The `surveyor` field of `verify.done`, `ParkReason::Surveyor` and the `UNDECIDED:` prefix stay readable for records from before this design, and are removed in a later ticket once no open ticket holds one. Internal `spec_gap` findings park too (Decided, 1).
 
 The round alert at 4 and `round_limit` at 6 are unchanged. #141's `finding_stuck` is unchanged.
 
@@ -152,17 +152,17 @@ The round alert at 4 and `round_limit` at 6 are unchanged. #141's `finding_stuck
 | `findings[].text` | string | First line of the finding | findings.body |
 | `findings[].raised` | integer | Round it was raised in: 0 for the first review, `n` for the verify of round `n` | the event that carries its id first |
 | `findings[].closed` | integer or null | Round whose verify closed it, or the round in which a settle closed it | `verify.done`, `findings.settled` |
-| `round_causes[]` | `{round, cause}` | Each fix round's cause (rule below) | events and findings.cause |
+| `round_causes[]` | `{round, causes[]}`, each of `causes[]` a `{cause, share}` | Each fix round's causes and the share of the round each takes (rule below); shares are fractions that sum to 1 | events and findings.cause |
 
-New `GET /api/rounds?last=<n>` (default 50, at most 500): over the last `n` tickets merged, newest first by `merge.done`.
+New `GET /api/rounds?days=<n>` (default 7, at most 90): over the tickets whose `merge.done` is in the last `n` days. Yard is sized for a project that merges about 30 tickets a day, so 7 days is about 200 tickets.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `tickets` | integer | Tickets counted (fewer than `n` when the store has fewer) |
+| `tickets` | integer | Tickets counted |
 | `per_ticket[]` | `{rounds, tickets}` | Tickets by fix-round count, buckets `0`, `1`, `2`, `3`, `4+`, as the Evidence table |
-| `by_cause[]` | `{cause, rounds, share}` | Fix rounds by cause, and each cause's share of all fix rounds in the window, `share` in whole percent |
+| `by_cause[]` | `{cause, rounds, share}` | Fix rounds by cause, `rounds` a number with one decimal place, and each cause's share of all fix rounds in the window, `share` in whole percent |
 
-A fix round's cause: the cause, at the time the store is read, of every finding the round's fix job was sent. When they all share one cause, that cause; when they differ, `mixed`. This matches how the Evidence classified its ten tickets. The System or Activity tab shows `by_cause` as one table; layout follows console-api.md's rules.
+A fix round's causes: a round whose fix job was sent `n` findings gives 1/`n` of a round to the cause, at the time the store is read, of each. A round sent two `implementation` findings and one `test_gap` finding counts as two thirds of a round of `implementation` and one third of `test_gap`. There is no `mixed` row: the Evidence used one for its ten hand-read tickets, and at a few hundred rounds a week a catch-all row would hide what to fix. The System or Activity tab shows `by_cause` as one table; layout follows console-api.md's rules.
 
 ### 1f. What reads the cause: the roles design's misses
 
@@ -175,7 +175,7 @@ roles.md section 9's `misses` table (ticket R2) gains three columns and one kind
 | `kind` | Adds `spec_gap` to `context` and `commitment` |
 | `post_id` | Becomes nullable: NULL for a `spec_gap` miss |
 | `ticket`, `finding` | The ticket and finding, for a `spec_gap` miss; NULL otherwise |
-| `against` | Whom the miss counts against: a role name, or `questions` for the question pass |
+| `against` | Whom the miss counts against: a role name, `questions` for the question pass, or `review` for the review that named the finding |
 
 `yard unpark --ruling` on a `spec_gap` park writes, in its transaction, for each finding it names, with `by` the role ruling and `why` the ruling's decision name:
 
@@ -183,6 +183,17 @@ roles.md section 9's `misses` table (ticket R2) gains three columns and one kind
 |---|---|
 | `against` `questions` | The record holds a `questions.done` |
 | `against` `tickets.filed_by` | `tickets.filed_by` is a configured role. When it is NULL, `owner`, `yardd` or not a role, no filer row is written: surveyor, asked as the fallback, did not file the ticket, and the owner's misses are not counted |
+
+A ruling that only points at a document line that already settled the question is not a gap: the review gave the finding the wrong cause. `yard unpark <ticket> --ruling <text> --doc <path> --not-a-gap` says so:
+
+| Rule | Detail |
+|---|---|
+| Refused, writing nothing | Without `--doc`; on a park other than `spec_gap`; or when `<path>` is not a file on the repo's base branch (the new `Git::exists_on_base(repo, path)`, which fetches first), so the line was there before the ticket's change |
+| Cause | Each finding it names takes cause `implementation`, in the column and as `causes` on `unparked`, in the ruling's transaction. The finding stays open; the fix job gets the ruling, with the document, in its Amendments |
+| Misses | No row against `questions` or the filer. One row per finding with `against` `review`, `by` the role ruling and `why` the decision's name |
+| Record | `unparked` carries `not_a_gap: true` |
+
+The self-improvement run (roles.md section 4) lists the role's `--not-a-gap` rulings of the period with its misses, so a role that uses the flag to clear its own misses is seen. The `review` misses are counted per day on the System tab beside the `questions` ones.
 
 The asked role is never charged as such: it is charged only when it is also the filer. A settle (`disputed`) or a close writes none: the gap was not real, or the ticket goes away. The self-improvement run (roles.md section 4) reads the role's `spec_gap` misses with its other misses. The `questions` misses are counted per day on the console's System tab beside the question pass's hit rate, which the conductor already logs (spec 4.5).
 
@@ -262,7 +273,7 @@ The diagnosis says so with `local: false`, and `ci_job` names the CI check that 
 | `local: false`, `ci_job` named | Builds as usual. At the CI wait, once every check has completed with none failed, the check named `ci_job` must have completed with conclusion `success`. `skipped` and `neutral` count as not failed for the CI wait (contracts.md), but they prove nothing, so a read with no check named `ci_job`, or one whose conclusion is not `success`, parks with `no_ci_job` at `wait_ci`, `seen` `the fix's proof, CI job <ci_job>, did not succeed on <7-char sha> (<conclusion or "absent">)`. Otherwise `wait_ci.done` as today: the named job's `success` is the proof |
 | `local: false`, `ci_job` null | The repo has no job that runs where the bug shows. Parks with `no_ci_job` at `diagnose`, `seen` `reproduces only <where>; no CI job runs there` |
 
-`no_ci_job` is a new `ParkReason`. Who: the roles whose `parks` list holds it; switchyard, owner of the tooling, when none does. Moves, each an explicit flag, never parsed from ruling text:
+`no_ci_job` is a new `ParkReason`. Who: the roles whose `parks` list holds it; surveyor, owner of the ticket, when none does: one of the two moves, waiving the proof, is a judgement about the ticket. Moves, each an explicit flag, never parsed from ruling text:
 
 | Move | Command | Effect |
 |---|---|---|
@@ -300,7 +311,7 @@ The model reads both files, so the cap that matters is the assembled brief's. Fo
 
 No plan step separate from the ticket. A plan step adds a job and a review before every build. The evidence does not pay for it: a wrong ticket or plan was rarely the main cause of rounds, and where it mattered it showed up as a ruling, which the `spec_gap` park now asks for at round 0. The tickets that landed in 1 or 2 rounds had a quoted doc line, a named file and line and a stated cause, which the question pass and the diagnosis verdict require without a separate step.
 
-What evidence would justify one: over the last 50 merged tickets, `spec_gap` above 25% of fix rounds on `GET /api/rounds`, or a `spec_gap` park on more than 1 ticket in 5, after the question-pass checks of section 2d have run for those 50.
+What evidence would justify one: over 7 days of merged tickets, `spec_gap` above 25% of fix rounds on `GET /api/rounds`, or a `spec_gap` park on more than 1 ticket in 5, after the question-pass checks of section 2d have run for those 7 days.
 
 Also not built: no automatic model raise (section 2b), no cause on a `questions` park (a question is not a finding), no backfill of causes for findings recorded before the column.
 
@@ -319,7 +330,7 @@ Brief sizes measured from `briefs/*.md` today, at about 1.3 tokens per word. UNV
 | `spec_gap` park | Each ticket that has one | One role activation, at most about 20k tokens of brief (roles.md section 6) | The ruling |
 | `diagnose.again` | Each one a role chooses | One more diagnose job on a larger model | |
 
-For a `task` ticket with no `spec_gap`, two findings and one round, that is about 120 + 16 + 95 + 6 + 100 ≈ 340 tokens. A `spec_gap` park costs one activation and saves the fix rounds the Evidence shows a late ruling costs; the round's own cost is not measured yet (the spend brake counts tokens per ticket, not per round). UNVERIFIED: that a `spec_gap` park saves more than its activation costs. `GET /api/rounds` measures it after 50 tickets.
+For a `task` ticket with no `spec_gap`, two findings and one round, that is about 120 + 16 + 95 + 6 + 100 ≈ 340 tokens. A `spec_gap` park costs one activation and saves the fix rounds the Evidence shows a late ruling costs; the round's own cost is not measured yet (the spend brake counts tokens per ticket, not per round). UNVERIFIED: that a `spec_gap` park saves more than its activation costs. `GET /api/rounds` measures it after 7 days.
 
 ## Contract changes
 
@@ -331,7 +342,8 @@ Each line of `contracts.md` or `spec.md` this design changes, for the ticket tha
 | contracts.md Events | `verify.done` | Adds `causes` | RR2 |
 | contracts.md Events | `findings.settled` | Adds `cause` (`disputed`) | RR3 |
 | contracts.md Events | new | `sighting.filed` {`text`, `ticket`} | RR2 |
-| contracts.md Events | `unparked` | Adds `ruling` (decision name) and `findings` (ids), each absent when none (RR4); `ci_job` and `waive_proof`, absent when none (RR8) | RR4, RR8 |
+| contracts.md Events | `unparked` | Adds `ruling` (decision name) and `findings` (ids), each absent when none (RR4); `not_a_gap` and `causes`, absent when none (RR5); `ci_job` and `waive_proof`, absent when none (RR8) | RR4, RR5, RR8 |
+| contracts.md Module map, `src/ports/git/mod.rs` | new | `Git::exists_on_base(repo, path)` | RR5 |
 | contracts.md Events | `diagnose.done` | Adds `verdict`, `file`, `line`, `test`, `command`, `local`, `ci_job`, `ruled_out` | RR7 |
 | contracts.md Events | new | `diagnose.again` {`by`} | RR7 |
 | contracts.md Events, reasons | `reason` list | Adds `spec_gap`, `cause_not_found`, `no_ci_job` | RR4, RR7, RR8 |
@@ -341,25 +353,15 @@ Each line of `contracts.md` or `spec.md` this design changes, for the ticket tha
 | spec 4.4 | "does not go up a rung on failure (#2)" | Adds: "A role may run a bug's diagnosis once more one rung up (`yard diagnose again`)" | RR7 |
 | spec 4.4 step 2 | "one diagnosis job whose report the build reads" | Adds: "It ends with `CAUSE CONFIRMED` or `CAUSE NOT FOUND`; not found parks" | RR7 |
 
-## Open questions
+## Decided
 
-1. Internal `spec_gap` findings.
-   - A: every `spec_gap` finding parks for the filer, internal or user-visible. B: keep the lane's doc-line path for findings the verify judges internal, and park only user-visible ones.
-   - For A: the worst cases in Evidence were rulings that never reached the ticket text, and a lane's doc line is such a ruling; one rule, one path. Against A: a role activation, up to about 20k tokens, for a question a lane could answer in a line.
-   - For B: cheaper on internal questions. Against B: keeps two paths, the `surveyor` field and the verify's user-visible judgement, which this design otherwise retires.
-   - Recommendation: A. Measure the `spec_gap` park count on `GET /api/rounds`; switch to B if internal ones dominate.
-2. A ruling that only points at a doc line that already settled the question.
-   - A: it still counts as a miss for the question pass and the filer. B: `yard unpark --ruling ... --not-a-gap` writes no miss and records cause `implementation` for the finding.
-   - Recommendation: A. It is rare, the count stays honest in the other direction (the reviewer and the question pass both failed to find the line), and B adds a flag a role could use to clear its own misses.
-3. A fix round sent findings of several causes.
-   - A: count it as `mixed`. B: split it across the causes, 1/k each.
-   - Recommendation: A. It matches how the Evidence classified, so the two can be compared.
-4. Who takes a `no_ci_job` park by default.
-   - A: switchyard, which owns the tooling and can add the job. B: surveyor, which owns the ticket.
-   - Recommendation: A. The usual move is adding a CI job.
-5. The window for `GET /api/rounds`.
-   - A: the last 50 merged tickets by default. B: the last 7 days.
-   - Recommendation: A. Yard merges too few tickets a week for a time window to hold a useful count.
+Each choice this design left open, what was chosen and what was rejected.
+
+1. Internal `spec_gap` findings. Chosen: every `spec_gap` finding parks for the filer, internal or user-visible. Rejected: keeping the lane's doc-line path for findings the verify judges internal. It is cheaper on internal questions, but it keeps two paths, the `surveyor` field and the verify's user-visible judgement, and a lane's doc line is a ruling no role made.
+2. A ruling that only points at a document line that already settled the question. Chosen: `--not-a-gap` (section 1f): no miss against the question pass or the filer, one against the review, and the document must exist on the base branch. Rejected: counting it as a `spec_gap` miss. The filer did settle the question, and false misses would feed the self-improvement run. Rejected: the flag with no miss at all. A wrong cause would leave no trace, and misuse of the flag would not show.
+3. A fix round sent findings of several causes. Chosen: split it, 1/`n` of the round to each finding's cause (section 1e). Rejected: one `mixed` row. It compares with the Evidence's ten tickets, but when most rounds carry several findings it becomes the largest row and names nothing to fix.
+4. Who takes a `no_ci_job` park by default. Chosen: surveyor. Rejected: switchyard. Adding a CI job is tooling work, but waiving the proof is a judgement about the ticket, and a workflow edit cannot be pushed with a yard token under identities.md's recommended `workflows` option, so the tooling role could not finish that move alone.
+5. The window for `GET /api/rounds`. Chosen: the last 7 days. Rejected: the last 50 merged tickets. At about 30 merges a day that is under two days.
 
 ## Tickets
 
@@ -411,8 +413,10 @@ Depends on: RR1, RR2.
 ### RR5. `spec_gap` misses
 
 Done when:
-- [ ] The `misses` migration of roles.md R2 (or a new one after it) has `post_id` nullable, `ticket`, `finding`, `against`, and kind `spec_gap`.
+- [ ] The `misses` migration of roles.md R2 (or a new one after it) has `post_id` nullable, `ticket`, `finding`, `against` (a role, `questions` or `review`), and kind `spec_gap`.
 - [ ] `yard unpark --ruling` on a `spec_gap` park writes the miss rows per finding of section 1f, under its conditions, in its transaction; a settle or a close writes none.
+- [ ] `Git::exists_on_base(repo, path)` exists in the trait, the live adapter and the fake. `yard unpark --ruling --doc <path> --not-a-gap` follows section 1f: refused without `--doc`, on another park, or for a path not on the base branch; each named finding takes cause `implementation`; `unparked` carries `not_a_gap` and `causes`; one miss row per finding against `review` and none against `questions` or the filer. `contracts.md` lists the fields and the method.
+- [ ] Tests: `--not-a-gap` with a document on the base branch writes one `review` row per finding, no other row, and the next fix brief renders the finding as `implementation`; with a path that is only on the lane's branch it is refused, writing nothing.
 - [ ] Tests: one ruling on two findings of a ticket filed by a role, with `questions.done`, writes four rows; filed by `owner`, two (`questions` only) and none against surveyor though surveyor ruled; with no `questions.done`, no `questions` rows; a refused unpark writes none.
 
 Depends on: RR4, roles.md R2.
@@ -420,9 +424,9 @@ Depends on: RR4, roles.md R2.
 ### RR6. Rounds and causes on the console
 
 Done when:
-- [ ] `GET /api/tickets/{id}` returns `rounds`, `findings[]` and `round_causes[]` as in section 1e; `GET /api/rounds?last=<n>` returns `tickets`, `per_ticket[]` and `by_cause[]`, with `mixed` for a round of several causes.
+- [ ] `GET /api/tickets/{id}` returns `rounds`, `findings[]` and `round_causes[]` as in section 1e; `GET /api/rounds?days=<n>` returns `tickets`, `per_ticket[]` and `by_cause[]`, a round of several causes split 1/`n` per finding.
 - [ ] `docs/design/console-api.md`, the fixtures and `console/check.sh` are updated; the ticket page shows each finding's cause and round, and the System tab shows `by_cause`.
-- [ ] Tests: a store with three merged tickets of 0, 1 and 3 rounds gives the right buckets and shares; a round sent findings of two causes counts as `mixed`; `last` above 500 is refused with 400.
+- [ ] Tests: a store with three merged tickets of 0, 1 and 3 rounds gives the right buckets and shares; a round sent two `implementation` findings and one `test_gap` finding adds 0.7 and 0.3 to those rows; a ticket merged 8 days ago is left out of the default window; `days` above 90 is refused with 400.
 
 Depends on: RR2, RR3.
 
@@ -442,7 +446,7 @@ Depends on: RR4 (`--ruling`).
 ### RR8. A platform-only bug waits on the CI job that proves it
 
 Done when:
-- [ ] `ParkReason::NoCiJob` exists; `position` parks with it at `diagnose` for `local: false` and `ci_job` null, and at `wait_ci` when all checks passed and none is named `ci_job`.
+- [ ] `ParkReason::NoCiJob` exists; `position` parks with it at `diagnose` for `local: false` and `ci_job` null, and at `wait_ci` when all checks passed and none is named `ci_job`. With no role's `parks` list holding `no_ci_job`, surveyor is asked.
 - [ ] `yard unpark` takes `--ci-job <name>` and `--waive-proof` as in section 2c, with the name check; on a `no_ci_job` park exactly one is required; on any other park both are refused. `unparked` carries `ci_job` or `waive_proof`.
 - [ ] Tests on `position`: a green read without the named check parks; the named check `skipped` or `neutral` parks; `success` gives `wait_ci.done`; `waive_proof` clears it; `ci_job` sets it. CLI: a `--ruling` alone on a `no_ci_job` park is refused, writing nothing; a name with `;` is refused.
 
