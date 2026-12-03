@@ -1,5 +1,5 @@
 {
-  "source": "GET /actions/jobs/{id} of a failed Actions job, this repo",
+  "source": "gh api repos/<this repo>/actions/jobs/143852742210, trimmed",
   "status": 200,
   "body": {
     "id": 143852742210,

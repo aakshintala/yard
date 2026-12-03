@@ -1,5 +1,5 @@
 {
-  "source": "GET /actions/jobs/{id}/logs answers a redirect to the log's blob, this repo; the blob URL replaced by a path on the replay server",
+  "source": "gh api repos/<this repo>/actions/jobs/143294124188/logs answers 302 to the log's blob; the blob URL replaced by a path on the replay server",
   "status": 302,
   "location": "/blob/job-logs/143294124188",
   "body": ""

@@ -1,5 +1,5 @@
 {
-  "source": "GET /issues/{n}/comments with the agents App's resolution note, this repo; login renamed to the installation fixture's slug",
+  "source": "gh api repos/<this repo>/issues/74/comments, trimmed; the App's login replaced by the installation fixture's slug",
   "status": 200,
   "body": [
     {

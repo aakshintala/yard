@@ -1,13 +1,13 @@
 {
-  "source": "PATCH /pulls/{n} state=closed answers the closed PR; a PR closed unmerged, this repo",
+  "source": "https://docs.github.com/en/rest/pulls/pulls#update-a-pull-request (200 example, trimmed)",
   "status": 200,
   "body": {
-    "number": 48,
-    "state": "closed",
-    "merged_at": null,
+    "number": 1347,
+    "state": "open",
+    "merged_at": "2011-01-26T19:01:12Z",
     "mergeable": true,
     "head": {
-      "sha": "2c586cbb3eed8e8b4dddb0b9aa54b4da173f653e"
+      "sha": "6dcb09b5b57875f334f61aebed695e2e4193db5e"
     }
   }
 }

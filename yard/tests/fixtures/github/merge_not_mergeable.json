@@ -1,5 +1,5 @@
 {
-  "source": "https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request (405)",
+  "source": "https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request (405 when the PR cannot be merged; GitHub's message)",
   "status": 405,
   "body": {
     "message": "Pull Request is not mergeable",

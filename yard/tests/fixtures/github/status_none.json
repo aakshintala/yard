@@ -1,5 +1,5 @@
 {
-  "source": "GET /commits/{ref}/status on a commit with no statuses, this repo",
+  "source": "gh api repos/<this repo>/commits/{sha}/status on a commit with no statuses",
   "status": 200,
   "body": {
     "state": "pending",

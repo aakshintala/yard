@@ -1,10 +1,10 @@
 {
-  "source": "POST /issues/{n}/comments answers the comment; that note as GET answered it, this repo",
+  "source": "https://docs.github.com/en/rest/issues/comments#create-an-issue-comment (201 example, trimmed)",
   "status": 201,
   "body": {
-    "body": "<!-- yard:resolution t-21 -->\n\nResolved by #78.\n\nDecisions:\n- Per job kind and commit: each of review and review-behaviour (and every other kind) gets its own single retry on a commit. Say so in contracts.md, and test that a retried review followed by a refused review-behaviour retries the second job once too (role, yard D-21-1).",
+    "body": "Me too",
     "user": {
-      "login": "agents[bot]"
+      "login": "octocat"
     }
   }
 }

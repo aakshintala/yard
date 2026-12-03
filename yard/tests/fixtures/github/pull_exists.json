@@ -1,5 +1,5 @@
 {
-  "source": "https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request (422); GitHub's message when the head branch already has an open PR",
+  "source": "gh api -X POST repos/<this repo>/pulls for a branch with an open PR; owner and branch replaced",
   "status": 422,
   "body": {
     "message": "Validation Failed",

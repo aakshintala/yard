@@ -1,5 +1,5 @@
 {
-  "source": "GET /pulls/{n} of a PR the owner merged by hand, this repo",
+  "source": "gh api repos/<this repo>/pulls/78, a PR the owner merged by hand, trimmed",
   "status": 200,
   "body": {
     "number": 78,

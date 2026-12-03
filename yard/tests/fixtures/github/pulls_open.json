@@ -1,5 +1,5 @@
 {
-  "source": "GET /pulls?state=open&head=<owner>:<branch> for a branch with an open PR, this repo",
+  "source": "gh api repos/<this repo>/pulls?state=open&head=<owner>:<branch> for the branch of PR 84, trimmed",
   "status": 200,
   "body": [
     {

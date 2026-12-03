@@ -1,5 +1,5 @@
 {
-  "source": "GET /pulls?state=all&head=<owner>:<branch> for a branch whose PR was merged, this repo",
+  "source": "gh api repos/<this repo>/pulls?state=all&head=<owner>:yard/t-21, trimmed",
   "status": 200,
   "body": [
     {

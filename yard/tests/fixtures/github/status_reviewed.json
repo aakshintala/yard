@@ -1,5 +1,5 @@
 {
-  "source": "GET /commits/{ref}/status on a head the reviewer App approved, this repo",
+  "source": "gh api repos/<this repo>/commits/550c163ddf842297ef7c7acb8507c1bb90b2d9de/status, trimmed",
   "status": 200,
   "body": {
     "state": "success",

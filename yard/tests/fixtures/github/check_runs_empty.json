@@ -1,5 +1,5 @@
 {
-  "source": "GET /commits/{ref}/check-runs on a pushed commit with no CI yet, this repo",
+  "source": "gh api repos/<this repo>/commits/{sha}/check-runs just after a push, before CI started",
   "status": 200,
   "body": {
     "total_count": 0,

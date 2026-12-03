@@ -14,6 +14,9 @@ use crate::ports::github::{PrRead, PrWait};
 
 #[derive(Deserialize)]
 struct Fixture {
+    /// Where the answer came from: a docs.github.com example, or the
+    /// `gh api` read of this repo that recorded it.
+    source: String,
     status: u16,
     /// Where a redirect points.
     location: Option<String>,
@@ -139,7 +142,7 @@ fn open_pr_opens_one_when_github_lists_none() {
     );
     assert_eq!(
         r.h.github.open_pr(&open_pr_request()).unwrap(),
-        PrNumber(84)
+        PrNumber(1347)
     );
     r.done();
 }
@@ -387,7 +390,7 @@ fn merge(test: &str, answer: &str) -> Result<CommitSha, PortError> {
 fn a_merge_returns_the_squash_commit() {
     assert_eq!(
         merge("merge", "merged.json").unwrap(),
-        CommitSha("4e6ce745599f7e8098b56a649ec4560a5a5589fa".to_string())
+        CommitSha("6dcb09b5b57875f334f61aebed695e2e4193db5e".to_string())
     );
 }
 
@@ -496,6 +499,25 @@ fn every_fixture_is_replayed() {
         assert!(
             source.contains(&format!("\"{name}\"")),
             "{name} is not replayed"
+        );
+    }
+}
+
+/// Each fixture is one published or recorded answer, and says which: a
+/// GitHub docs example or the `gh api` read that returned it.
+#[test]
+fn every_fixture_names_the_answer_it_records() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/github");
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let fixture: Fixture =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(
+            fixture.source.starts_with("https://docs.github.com/")
+                || fixture.source.starts_with("gh api "),
+            "{}: {}",
+            path.display(),
+            fixture.source
         );
     }
 }

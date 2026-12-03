@@ -1,9 +1,9 @@
 {
-  "source": "PATCH /issues/{n} answers the issue; a closed issue, this repo",
+  "source": "https://docs.github.com/en/rest/issues/issues#update-an-issue (200 example, trimmed)",
   "status": 200,
   "body": {
-    "number": 74,
-    "state": "closed",
+    "number": 1347,
+    "state": "open",
     "state_reason": "completed"
   }
 }

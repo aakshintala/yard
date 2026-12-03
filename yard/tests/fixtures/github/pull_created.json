@@ -1,13 +1,13 @@
 {
-  "source": "POST /pulls answers the new PR; the open PR as GET answered it, this repo",
+  "source": "https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request (201 example, trimmed)",
   "status": 201,
   "body": {
-    "number": 84,
+    "number": 1347,
     "state": "open",
-    "merged_at": null,
-    "mergeable": null,
+    "merged_at": "2011-01-26T19:01:12Z",
+    "mergeable": true,
     "head": {
-      "sha": "6e9524e661c5eb308338d016f77f90d121d88c6d"
+      "sha": "6dcb09b5b57875f334f61aebed695e2e4193db5e"
     }
   }
 }

@@ -1,5 +1,5 @@
 {
-  "source": "GET /pulls/{n} of an open PR while GitHub computes mergeable (null), this repo",
+  "source": "gh api repos/<this repo>/pulls/84 while GitHub computed mergeable (null), trimmed",
   "status": 200,
   "body": {
     "number": 84,
