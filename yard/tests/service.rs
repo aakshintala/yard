@@ -677,15 +677,16 @@ fn a_peer_that_never_reads_its_answer_is_closed_after_the_timeout() {
         token: None,
     };
     let mut client = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    // Set now: macOS refuses the option once the peer has closed.
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
     client
         .write_all(format!("{}\n", serde_json::to_string(&request).unwrap()).as_bytes())
         .unwrap();
     std::thread::sleep(RESPONSE_TIMEOUT + Duration::from_secs(2));
 
     // yardd gave up on the answer: what it had written ends early.
-    client
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
     let mut answer = Vec::new();
     client.read_to_end(&mut answer).unwrap();
     assert!(answer.len() < body.len(), "{} bytes", answer.len());
