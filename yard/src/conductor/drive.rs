@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::claims;
-use super::event::Event;
+use super::event::{Event, Skipped};
 use super::position::{
     CheckFailed, Facts, LOST_CHECKS, MAIN_MERGES, MERGE_REPAIRS, MergeRepair, MergeResolved,
     Position, REVIEWS, failed_checks, next_step, place, stuck_seen,
@@ -20,6 +20,7 @@ use crate::ports::github::{
     BaseCi, CheckState, FailedLog, GitHub, IssueClose, OpenPr, PrRead, PrSnapshot, PrState, PrWait,
     Rerun, Reruns, ReviewStatus,
 };
+use crate::ports::job_runner::live::unusable as no_entry;
 use crate::ports::job_runner::{
     CheckEnd, CheckFailure, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
     MergeConflict,
@@ -535,6 +536,7 @@ impl Conductor<'_> {
                 brief,
                 findings,
                 authors: authors.clone(),
+                builder: None,
                 tier: self.tier(ticket.id, step)?,
                 repair: None,
                 conflict: None,
@@ -675,6 +677,7 @@ impl Conductor<'_> {
                     brief,
                     findings: Vec::new(),
                     authors: Vec::new(),
+                    builder: None,
                     tier: self.tier(ticket.id, step)?,
                     repair: None,
                     conflict: None,
@@ -979,6 +982,7 @@ impl Conductor<'_> {
                             brief,
                             findings: Vec::new(),
                             authors: authors.clone(),
+                            builder: None,
                             tier: self.tier(ticket.id, step)?,
                             repair: None,
                             conflict: None,
@@ -1506,6 +1510,7 @@ impl Conductor<'_> {
             brief,
             findings,
             authors,
+            builder: None,
             tier: self.tier(ticket.id, Step::Check)?,
             repair: Some(CheckFailure {
                 tests: failure.tests.clone(),
@@ -1599,6 +1604,7 @@ impl Conductor<'_> {
                     brief,
                     findings: Vec::new(),
                     authors,
+                    builder: None,
                     tier: self.tier(ticket.id, Step::MergeMain)?,
                     repair: None,
                     conflict: Some(MergeConflict {
@@ -1991,6 +1997,37 @@ impl Conductor<'_> {
     /// [`Store::end_job_with_next_write`]). A pass that dies first leaves it
     /// unfinished, and the next pass adopts it by key instead of starting
     /// another.
+    /// Pick the entry `job` starts on, record it on the job's row and as
+    /// `job.model_picked`. With no entry the rules allow, the job ends as not
+    /// started and the pass waits at `step`.
+    fn pick(&self, step: Step, job: &crate::store::Job, spec: &JobSpec) -> Result<(), Halt> {
+        let Some(pick) = self.jobs.pick(spec) else {
+            return Ok(());
+        };
+        let Some(model) = pick.chosen else {
+            let why = no_entry(spec.kind, spec.tier, &pick.skipped);
+            let log = format!("not started: {why}");
+            self.store
+                .end_unstarted_job(self.held(spec.ticket), &job.key, &log)?;
+            return Err(Halt::Wait(step, Wait::NoModel(why)));
+        };
+        self.store.set_job_model(job.id, &model)?;
+        let event = Event::JobModelPicked {
+            job: job.id,
+            model: model.model,
+            provider: model.provider,
+            skipped: pick
+                .skipped
+                .into_iter()
+                .map(|(model, why)| Skipped { model, why })
+                .collect(),
+        };
+        let (name, payload) = event.to_row().map_err(StoreError::Json)?;
+        self.store
+            .append_held(self.held(spec.ticket), &name, &payload)?;
+        Ok(())
+    }
+
     fn run_job(
         &self,
         step: Step,
@@ -2000,6 +2037,17 @@ impl Conductor<'_> {
         retry: bool,
     ) -> Result<(JobId, JobState, JobResult, bool), Halt> {
         let kind = spec.kind;
+        // A fix prefers the family of the ticket's build.
+        let filled;
+        let spec = match kind {
+            JobKind::Fix => {
+                let mut fix = spec.clone();
+                fix.builder = self.store.build_family(spec.ticket)?;
+                filled = fix;
+                &filled
+            }
+            _ => spec,
+        };
         let (job, left_behind) = loop {
             let (job, left_behind) = self.store.reserve_job(self.held(spec.ticket), run, kind)?;
             match on {
@@ -2027,10 +2075,7 @@ impl Conductor<'_> {
                 let handle = match started {
                     Some(handle) => handle,
                     None => {
-                        if let Some(model) = self.jobs.model(kind, spec.tier) {
-                            self.store
-                                .set_job_model(job.id, &model.model, &model.family)?;
-                        }
+                        self.pick(step, &job, spec)?;
                         self.start_or_resume(spec, &job)?
                     }
                 };

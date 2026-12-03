@@ -57,7 +57,7 @@ pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use reviews::{Cause, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
 pub use runs::{Job, Run};
-pub use service::{MainChange, Spend, UnfinishedJob};
+pub use service::{MainChange, RepoSpends, Spend, UnfinishedJob, Weighted};
 pub use slots::Caps;
 pub use tickets::{NewTicket, Ticket, TicketKind, TicketState};
 pub use tokens::{NewToken, Revoke, Token};
