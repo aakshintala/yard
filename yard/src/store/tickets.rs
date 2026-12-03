@@ -208,6 +208,8 @@ impl Store {
     pub fn close_ticket(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
         let tx = self.transaction()?;
         let unblocked = self.close(id)?;
+        // No `after_merge.done` follows, so `closed` commitments fire too.
+        self.fire_on_close(id, false)?;
         tx.commit()?;
         Ok(unblocked)
     }
@@ -226,7 +228,20 @@ impl Store {
         name: &str,
         payload: &Value,
     ) -> Result<EventRow, StoreError> {
+        self.request_close_checked(id, name, payload, || Ok(()))
+    }
+
+    /// [`Store::request_close`] after `check`, which reads inside the same
+    /// transaction; when it refuses, nothing is written.
+    pub fn request_close_checked(
+        &self,
+        id: TicketId,
+        name: &str,
+        payload: &Value,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<EventRow, StoreError> {
         let tx = self.transaction()?;
+        check().map_err(|reason| StoreError::Refused { ticket: id, reason })?;
         if self.ticket(id)?.state == TicketState::Closed {
             return Err(StoreError::Closed(id));
         }
@@ -286,8 +301,12 @@ impl Store {
     ) -> Result<Vec<TicketId>, StoreError> {
         self.while_held(held, || {
             let unblocked = self.close(held.ticket)?;
+            // The close rule fires all but the `closed` commitments, which
+            // `after_merge.done` fires; any it leaves open fire after it.
+            self.fire_on_close(held.ticket, true)?;
             let (name, payload) = event(&unblocked)?;
             self.append_event(held.ticket, &name, &payload)?;
+            self.fire_on_close(held.ticket, false)?;
             self.release_claim(held.ticket, held.holder)?;
             Ok(unblocked)
         })

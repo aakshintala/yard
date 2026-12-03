@@ -41,6 +41,31 @@ pub struct Config {
     /// Optional: the console over HTTP. Absent, `yardd` opens no TCP port.
     #[serde(default)]
     pub console: Option<Console>,
+    /// Per-role settings, by role name. A role with no table takes the
+    /// defaults.
+    #[serde(default)]
+    pub roles: BTreeMap<String, Role>,
+}
+
+/// One role's settings (`docs/design/roles.md`, section 1).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Role {
+    /// Open commitments the role may have at most.
+    #[serde(default = "default_commitments_cap")]
+    pub commitments_cap: u32,
+}
+
+impl Default for Role {
+    fn default() -> Role {
+        Role {
+            commitments_cap: default_commitments_cap(),
+        }
+    }
+}
+
+fn default_commitments_cap() -> u32 {
+    30
 }
 
 /// Who is asking: whether yardd enforces what an actor may do, and the
@@ -48,7 +73,7 @@ pub struct Config {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Identity {
-    #[serde(default, deserialize_with = "enforce_not_on_yet")]
+    #[serde(default)]
     pub enforce: Enforce,
     #[serde(default = "default_role_token_days")]
     pub role_token_days: u32,
@@ -68,8 +93,9 @@ impl Default for Identity {
 
 /// How far yardd holds an actor to what it may do. `off`: every request
 /// runs as before tokens. `warn`: the same, and a `--by` or `--holder` that
-/// differs from the actor is logged. `on`: refused at load until the rules
-/// it would enforce exist.
+/// differs from the actor, and every request the table would refuse, is
+/// logged. `on`: those are refused. `on` is a config error while yardd runs
+/// jobs or checks as its own children, which makes them admin.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Enforce {
@@ -77,18 +103,6 @@ pub enum Enforce {
     Off,
     Warn,
     On,
-}
-
-fn enforce_not_on_yet<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Enforce, D::Error> {
-    use serde::de::Error;
-    match Enforce::deserialize(deserializer)? {
-        Enforce::On => Err(D::Error::custom(
-            "enforce = \"on\" is not supported yet: use \"off\" or \"warn\"",
-        )),
-        enforce => Ok(enforce),
-    }
 }
 
 fn default_role_token_days() -> u32 {
@@ -418,6 +432,11 @@ pub enum ConfigError {
 }
 
 impl Config {
+    /// The settings of role `name`: its table, or the defaults.
+    pub fn role(&self, name: &str) -> Role {
+        self.roles.get(name).cloned().unwrap_or_default()
+    }
+
     /// Read and check the config file.
     pub fn load(path: &Path) -> Result<Config, ConfigError> {
         let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
@@ -469,6 +488,18 @@ impl Config {
             return Err(serde::de::Error::custom(format!(
                 "host {name} has a worker_token but [service] worker_listen is missing: \
                  its worker has nowhere to connect"
+            )));
+        }
+        let in_process = config
+            .hosts
+            .get(&config.service.host)
+            .is_none_or(|host| host.worker_token.is_none());
+        if config.identity.enforce == Enforce::On && in_process {
+            return Err(serde::de::Error::custom(format!(
+                "[identity] enforce = \"on\" while yardd runs jobs and checks as its own \
+                 children, which makes them admin: give host {} a worker_token, or use \
+                 \"off\" or \"warn\"",
+                config.service.host
             )));
         }
         if let Some(path) = &mut config.client.token_file {
@@ -677,8 +708,6 @@ mod tests {
         let warn = with("[identity]\nenforce = \"warn\"\nrole_token_days = 7\n").unwrap();
         assert_eq!(warn.identity.enforce, Enforce::Warn);
         assert_eq!(warn.identity.role_token_days, 7);
-        let on = with("[identity]\nenforce = \"on\"\n").unwrap_err();
-        assert!(on.to_string().contains("not supported yet"), "{on}");
         for bad in [
             "enforce = \"strict\"",
             "enforce = \"Off\"",
@@ -763,6 +792,44 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn enforce_on_is_refused_while_yardd_runs_jobs_in_process() {
+        let on = testing::text("yard.db").replacen("enforce = \"off\"", "enforce = \"on\"", 1);
+        assert!(on.contains("enforce = \"on\""));
+        let error = Config::parse(&on, Path::new("etc")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("while yardd runs jobs and checks as its own children"),
+            "{error}"
+        );
+        // The same through `load`, which is what yardd and the CLI call.
+        let dir = std::env::temp_dir().join(format!("yard-enforce-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("yard.toml");
+        std::fs::write(&path, &on).unwrap();
+        assert!(matches!(
+            Config::load(&path),
+            Err(ConfigError::Parse { .. })
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Its jobs in a worker: `on` loads.
+        let worker = on
+            .replacen(
+                "builds = 1\n",
+                "builds = 1\nworker_token = \"keys/lane.token\"\n",
+                1,
+            )
+            .replacen(
+                "[service]\n",
+                "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
+                1,
+            );
+        let config = Config::parse(&worker, Path::new("etc")).unwrap();
+        assert_eq!(config.identity.enforce, Enforce::On);
     }
 
     #[test]
