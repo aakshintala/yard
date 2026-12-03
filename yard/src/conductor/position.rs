@@ -139,6 +139,9 @@ pub struct Facts {
     /// carries the failed check's log. Its unpark spends that round's repair
     /// and drops the failure, so the check runs again on the same head.
     pub repair_unchanged: bool,
+    /// The unpark of such a park dropped the failure and no check has ended
+    /// since: a failure of that rerun parks, whatever the base shows.
+    pub rerun_unchanged: bool,
 }
 
 /// A failed local check waiting on its repair job.
@@ -249,6 +252,7 @@ impl Facts {
                 Event::TierRaised { to, .. } => facts.raised = Some(*to),
                 Event::Diagnosed { report, .. } => facts.diagnosis = Some(report.clone()),
                 Event::Built { commit, .. } => {
+                    facts.rerun_unchanged = false;
                     facts.head = Some(commit.clone());
                     facts.repaired_merge = None;
                     facts.head_job = Some(JobKind::Build);
@@ -256,6 +260,7 @@ impl Facts {
                     facts.check_failed = None;
                 }
                 Event::Checked { commit, .. } => {
+                    facts.rerun_unchanged = false;
                     facts.checked = Some(commit.clone());
                     facts.check_failed = None;
                 }
@@ -274,6 +279,7 @@ impl Facts {
                 }
                 Event::CheckLost { commit, .. } => facts.lost.push(commit.clone()),
                 Event::CheckRepaired { commit, .. } => {
+                    facts.rerun_unchanged = false;
                     facts.head = Some(commit.clone());
                     facts.repaired_merge = None;
                     facts.repaired = true;
@@ -286,6 +292,7 @@ impl Facts {
                     }
                 }
                 Event::WorktreeMoved { commit } => {
+                    facts.rerun_unchanged = false;
                     facts.head = Some(commit.clone());
                     facts.repaired_merge = None;
                     facts.head_job = None;
@@ -373,6 +380,7 @@ impl Facts {
                 // A CI failure's merge: the lane's last build or fix answers
                 // for the merged tree, with one repair of its own.
                 Event::MainMergedBeforeRerun { commit } => {
+                    facts.rerun_unchanged = false;
                     facts.head = Some(commit.clone());
                     facts.repaired_merge = None;
                     facts.head_job = Some(match facts.fixes {
@@ -434,6 +442,7 @@ impl Facts {
                         facts.fix_base = before;
                         facts.fix_report = report.clone();
                     }
+                    facts.rerun_unchanged = false;
                     facts.fix_owed = None;
                     facts.repaired_merge = None;
                     facts.head_job = Some(JobKind::Fix);
@@ -530,6 +539,7 @@ impl Facts {
                     if std::mem::take(&mut facts.repair_unchanged) {
                         facts.check_failed = None;
                         facts.repaired = true;
+                        facts.rerun_unchanged = true;
                     }
                     let brakes = [
                         ParkReason::FindingStuck,

@@ -3011,6 +3011,30 @@ fn a_check_that_fails_again_after_that_unpark_parks_with_no_repair() {
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
 }
 
+/// The rerun after that unpark fails on tests the base fails too, with base
+/// CI green: the ticket parks, as any failed rerun does, and files no host
+/// ticket.
+#[test]
+fn a_rerun_after_that_unpark_that_fails_on_the_base_too_parks_and_files_no_host_ticket() {
+    let world = World::new();
+    let ticket = unparked_after_a_repair_that_changed_nothing(&world);
+    world.github.set_base(BaseCi::Green);
+    let output = local_failure(&["widgets::holds_three"], &["widgets::holds_three"]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+
+    assert_eq!(report.step, Step::Check);
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    let record = world.record(ticket);
+    assert!(!record.contains(&"check.done".to_string()), "{record:?}");
+    assert!(!record.contains(&"host.filed".to_string()), "{record:?}");
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
+    assert_eq!(world.store.list_tickets().unwrap().len(), 1);
+}
+
 #[test]
 fn a_failed_check_on_a_head_no_job_made_parks_with_no_repair() {
     let world = World::new();

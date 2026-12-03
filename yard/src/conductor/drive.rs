@@ -1440,6 +1440,16 @@ impl Conductor<'_> {
                 logs: vec![result.log],
             }));
         }
+        // The rerun after an unpark of a repair that changed nothing parks
+        // when it fails: no second repair, and no host ticket.
+        if facts.rerun_unchanged {
+            return Err(Halt::Park(ParkReport {
+                step: Step::Check,
+                reason: ParkReason::JobFailed,
+                seen: format!("the {} job failed", JobKind::Check),
+                logs: vec![result.log],
+            }));
+        }
         let tests = match &result.output {
             JobOutput::Check {
                 failed,
