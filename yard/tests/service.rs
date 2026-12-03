@@ -756,8 +756,11 @@ fn the_spend_brake_stops_a_ticket_at_three_times_the_median() {
     }
     let costly = world.ticket("costly", TicketKind::Task);
     spent(costly, 301);
+    // Exactly three times the median is not past it: this one launches.
+    let boundary = world.ticket("boundary", TicketKind::Task);
+    spent(boundary, 300);
 
-    assert_eq!(world.tick(), []);
+    assert_eq!(world.tick(), [boundary]);
     let events = world.store.events(costly).unwrap();
     let stop = events.last().unwrap();
     assert_eq!(stop.name, "spend.stopped");
