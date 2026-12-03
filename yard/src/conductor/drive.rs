@@ -5,6 +5,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::claims;
 use super::event::Event;
 use super::position::{
     CheckFailed, Facts, LOST_CHECKS, MAIN_MERGES, MERGE_REPAIRS, MergeRepair, Position, REVIEWS,
@@ -915,18 +916,19 @@ impl Conductor<'_> {
                     }
                     false => self.git.current_head(worktree)?,
                 };
+                let unclaimed = claims::unclaimed(&read_report(&result.log), &sent);
                 Event::Fixed {
                     job,
                     commit,
                     round,
                     report: Some(result.log),
                     findings: sent,
+                    unclaimed,
                 }
             }
             Step::Verify => {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let commit = need(&facts.head, "a commit")?.clone();
-                let findings = self.store.open_findings(ticket.id)?;
                 let base = need(&facts.fix_base, "the commit before the fix")?;
                 let diff = match base == &commit {
                     true => format!(
@@ -942,6 +944,7 @@ impl Conductor<'_> {
                     Some(path) => read_report(path),
                     None => "(none recorded)".to_string(),
                 };
+                let findings = self.store.open_findings(ticket.id)?;
                 let brief = format!(
                     "{brief}\n\n## Fix diff\n\n{diff}\n\n## Fix report\n\nThe fix job's own \
                      account, for each finding fixed, refuted or proposed:\n\n{report}"
@@ -953,7 +956,7 @@ impl Conductor<'_> {
                     JobKind::Verify,
                     worktree,
                     brief,
-                    findings.clone(),
+                    claimed(findings.clone(), &report, facts),
                     Some(&commit),
                 )?;
                 let JobOutput::Verify {
@@ -1976,6 +1979,32 @@ fn with_diagnosis(brief: String, facts: &Facts) -> String {
         Some(path) => format!("{brief}\n\n## Diagnosis report\n\n{}", read_report(path)),
         None => brief,
     }
+}
+
+/// The open findings for a verify, each with the last fix's claim beside it:
+/// those it was sent and claimed no fix for first, then the rest in order.
+fn claimed(findings: Vec<Finding>, report: &str, facts: &Facts) -> Vec<Finding> {
+    let ids: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
+    let lines = claims::claims(report, &ids);
+    let (mut first, mut rest) = (Vec::new(), Vec::new());
+    for (mut finding, (_, line)) in findings.into_iter().zip(lines) {
+        let unclaimed = facts.fix_unclaimed.contains(&finding.id);
+        let sent = facts.fix_findings.is_empty() || facts.fix_findings.contains(&finding.id);
+        let claim = match line {
+            Some(line) if unclaimed => format!("unclaimed: {line}"),
+            Some(line) => line,
+            None if unclaimed => "unclaimed: the fix wrote no line for it".to_string(),
+            None if sent => "none: the fix wrote no line for it".to_string(),
+            None => "none: the fix was not sent it".to_string(),
+        };
+        finding.body = format!("{}\n  - The fix's claim: {claim}", finding.body);
+        match unclaimed {
+            true => first.push(finding),
+            false => rest.push(finding),
+        }
+    }
+    first.extend(rest);
+    first
 }
 
 /// A job's report, for a brief. Decoded lossily: a copy cut to its last

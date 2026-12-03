@@ -13,4 +13,9 @@ The ticket ends with its amendments, which override its text.
 
 {{brief}}
 
-End with one line per finding, `[<id>] fixed`, `[<id>] refuted: <evidence>` or `[<id>] proposed: <doc and line>`, then `STATUS: DONE`.
+End with one line per finding, then `STATUS: DONE`:
+
+- `F-<id>: FIXED <file>:<line> <test name>`, or `no test: <why>` in place of the test name, for a fix or a proposed doc line.
+- `F-<id>: NOT FIXED <why>` for anything else, a refutation included: give its evidence.
+
+Before you write a `FIXED` line, read the finding again and check the code at the line you name: it must show the finding closed. A finding with no line, or a `NOT FIXED` line, is shown to the verify first.
