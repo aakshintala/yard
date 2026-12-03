@@ -29,6 +29,8 @@ const FINAL_TEXT_MAX: usize = 1500;
 const TITLE_MAX: usize = 200;
 /// The ticket events a `park` subject lists.
 const EVENTS_CAP: usize = 40;
+/// The least of the newest event a cut park lead leaves room for.
+const NEWEST_FLOOR: usize = 100;
 /// The role's activations part 8 lists.
 const ACTIVATIONS_CAP: usize = 10;
 
@@ -508,7 +510,7 @@ fn subject_part(
                     "Ticket {} ({}): {}\n\nDone when:\n{done_when}\n\n{report}",
                     ticket.id,
                     ticket.repo,
-                    cut(&ticket.title, TITLE_MAX)
+                    cut(&ticket.title, TITLE_MAX.min(budget / 8))
                 )
             };
             let done_when = match done_when.is_empty() {
@@ -531,12 +533,23 @@ fn subject_part(
                 .collect();
             // The whole lead stays when the subject fits the budget. Over
             // it, the done-when list gives way, down to half the budget
-            // for the lead; the park report stays whole.
+            // for the lead and leaving the complete left-out line and a
+            // piece of the newest event; the park report stays whole.
             let mut lead = lead_with(&done_when);
             let total: usize = lines.iter().map(String::len).sum();
-            if lead.len() + 1 + total + block.len() + heading(title).len() + 1 > budget {
+            let before = block.len() + heading(title).len() + 1;
+            if lead.len() + 1 + total + before > budget {
                 let others = lead_with("").len();
-                let room = (budget / 2).saturating_sub(others);
+                let newest = lines.last().map_or(0, |line| line.len().min(NEWEST_FLOOR));
+                let line = format!(
+                    "{} events left out; `yard events {}`\n\n",
+                    lines.len(),
+                    ticket.id
+                );
+                let reserve = line.len() + newest;
+                let room = (budget / 2)
+                    .min(budget.saturating_sub(before + reserve))
+                    .saturating_sub(others);
                 lead = lead_with(&cut(&done_when, room.max(1)));
             }
             lead.push('\n');
@@ -593,7 +606,17 @@ fn subject_part(
         // keeps at most half of the room when others follow it, and the
         // newest ones take what is left, the newest cut when it alone does
         // not fit.
-        let first = cut_entry(&entries[0], if entries.len() > 1 { room / 2 } else { room });
+        // The room is what the lead leaves; the left-out line for the
+        // entries between is reserved before the first entry takes its half.
+        let reserved = line(entries.len().saturating_sub(2)).len();
+        let first = cut_entry(
+            &entries[0],
+            if entries.len() > 1 {
+                room.saturating_sub(reserved) / 2
+            } else {
+                room
+            },
+        );
         let mut used = first.len();
         let mut newest: Vec<String> = Vec::new();
         for entry in entries[1..].iter().rev() {
@@ -1993,6 +2016,48 @@ mod tests {
         let subject = part(&built, "Subject");
         assert!(subject.contains("\"reason\":\"questions\""), "{subject}");
         assert!(subject.contains("claim.done"), "{subject}");
+    }
+
+    #[test]
+    fn a_park_at_the_smallest_budget_keeps_its_newest_event_and_a_whole_left_out_line() {
+        let (store, _) = store();
+        let new = NewTicket {
+            body: format!("Body.\n\nDone when:\n- [ ] {}\n", "d".repeat(2_000)),
+            ..crate::store::testing::new_ticket(&"T".repeat(200), &[])
+        };
+        let t1 = store.new_ticket(&new).unwrap().id;
+        for n in 0..40 {
+            store
+                .append_event(t1, "note.event", &json!({"n": n, "pad": "p".repeat(300)}))
+                .unwrap();
+        }
+        let park = store
+            .append_event(t1, "parked", &json!({"reason": "q".repeat(2_000)}))
+            .unwrap();
+        let role = Role {
+            subject_max_bytes: crate::config::MIN_PART_BYTES,
+            ..Role::default()
+        };
+        let built = brief_with(&store, &role, &format!("park:{}", park.seq));
+        let subject = part(&built, "Subject");
+        assert!(subject.len() <= crate::config::MIN_PART_BYTES, "{subject}");
+        // The newest event is shown, and the footer counts exactly the
+        // events not shown, ending whole.
+        assert!(subject.contains(&format!("- E-{} ", park.seq)), "{subject}");
+        let shown = subject
+            .lines()
+            .filter(|line| line.starts_with("- E-"))
+            .count();
+        let line = subject
+            .lines()
+            .find(|line| line.contains("events left out"))
+            .unwrap_or_else(|| panic!("{subject}"));
+        let events = store.events(t1).unwrap().len().min(EVENTS_CAP);
+        assert_eq!(
+            line,
+            format!("{} events left out; `yard events {t1}`", events - shown),
+            "{subject}"
+        );
     }
 
     #[test]
