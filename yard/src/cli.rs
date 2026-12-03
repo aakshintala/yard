@@ -111,6 +111,13 @@ pub enum Command {
         /// Default: the caller.
         #[arg(long)]
         by: Option<String>,
+        /// Guidance for the lane: recorded as a `role` decision the briefs
+        /// and the PR body carry. At most 2,000 characters.
+        #[arg(long, conflicts_with = "note_file")]
+        note: Option<String>,
+        /// A file holding the note, or `-` for stdin.
+        #[arg(long)]
+        note_file: Option<PathBuf>,
     },
     /// Answer the questions a ticket parked on: record the answer as a
     /// decision its briefs carry, and let it run again.
@@ -633,11 +640,14 @@ fn request(command: &Command) -> Result<Request, CliError> {
             command: TicketCommand::New(new),
         } => Some(&mut new.body_file),
         Command::Answer { text_file, .. } | Command::Post { text_file, .. } => Some(text_file),
+        Command::Unpark { note_file, .. } => Some(note_file),
         _ => None,
     };
+    // Only a file given becomes stdin: an unpark with no note reads none.
     if let Some(file) = file
-        && let Some(path) = file.replace(PathBuf::from("-"))
+        && let Some(path) = file.take()
     {
+        *file = Some(PathBuf::from("-"));
         stdin = match path.as_os_str() == "-" {
             true => {
                 let mut body = String::new();
@@ -948,13 +958,37 @@ pub fn execute_store_guarded(
             *timeout,
             &mut || false,
         ),
-        Command::Unpark { ticket, by } => {
+        Command::Unpark {
+            ticket,
+            by,
+            note,
+            note_file,
+        } => {
             let by = named(by)?;
             let payload = json!({ "by": by });
             let name = crate::dispatcher::UNPARKED;
-            let row = store.append_event_checked(*ticket, name, &payload, guard)?;
-            let text = event_line(&row);
-            Output::new(row, text)
+            let note = match (note, note_file.as_deref()) {
+                (Some(note), _) => note.clone(),
+                (None, Some(path)) => read_text(path, stdin)?,
+                (None, None) => {
+                    let row = store.append_event_checked(*ticket, name, &payload, guard)?;
+                    let text = event_line(&row);
+                    return Output::new(row, text);
+                }
+            };
+            let note = note.trim();
+            if note.is_empty() {
+                return Err(CliError::Service("the note is blank".to_string()));
+            }
+            if note.chars().count() > NOTE_MAX {
+                return Err(CliError::Service(format!(
+                    "the note is over {NOTE_MAX} characters"
+                )));
+            }
+            let unparked = (name.to_string(), payload);
+            let decision = store.record_answer(*ticket, by, note, |_| guard(), &[unparked])?;
+            let text = format!("{} recorded; {ticket} may run again", decision.name());
+            Output::new(decision, text)
         }
         Command::Events { ticket } => {
             let events = store.events(*ticket)?;
@@ -1053,6 +1087,9 @@ pub fn execute_store_guarded(
         }
     }
 }
+
+/// The longest note `yard unpark --note` takes, in characters.
+const NOTE_MAX: usize = 2_000;
 
 /// The name a record carries as `by`. yardd and `--direct` set it with
 /// [`set_by`] before a command runs, so none here is a caller that did not.
@@ -1844,6 +1881,155 @@ mod tests {
         store.append_event(id, &name, &payload).unwrap();
         answer().unwrap();
         assert_eq!(world.value(&["events", "t-1"])[3]["name"], "unparked");
+    }
+
+    /// A ticket whose `kind` job failed, parked `job_failed`.
+    fn parked_on_failed(name: &str, kind: JobKind) -> World {
+        let world = World::new(name);
+        world.new_ticket("Work", &[]);
+        world.jobs.script(kind, JobState::Failed, JobOutput::None);
+        let park = drive(&world);
+        assert_eq!(park.code, EXIT_PARK, "{}", park.text);
+        assert_eq!(park.value["report"]["reason"], "job_failed");
+        world
+    }
+
+    const NOTE: &str = "Keep that commit and go on.";
+
+    /// `unpark --note` records one `role` decision and one `unparked`; the
+    /// next build brief and the PR it opens carry the note.
+    #[test]
+    fn an_unpark_note_reaches_the_build_brief_and_the_pr_body() {
+        use crate::store::DecisionKind;
+
+        let world = parked_on_failed("unpark-note", JobKind::Build);
+        let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
+        let output = world.yard(&unpark).unwrap();
+        assert_eq!(output.text, "D-1-1 recorded; t-1 may run again");
+
+        let decisions = world.store.decisions(TicketId(1)).unwrap();
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].kind, DecisionKind::Role);
+        assert_eq!(decisions[0].text, NOTE);
+        assert_eq!(decisions[0].decided_by.as_deref(), Some("flywheel"));
+        let record = world.store.events(TicketId(1)).unwrap();
+        let unparks = record.iter().filter(|e| e.name == "unparked").count();
+        assert_eq!(unparks, 1);
+        assert_eq!(record.last().unwrap().name, "unparked");
+
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        let builds: Vec<_> = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Build)
+            .collect();
+        assert_eq!(builds.len(), 2);
+        assert!(!builds[0].brief.contains(NOTE));
+        assert!(
+            builds[1].brief.contains(&format!("- D-1-1: {NOTE}")),
+            "{}",
+            builds[1].brief
+        );
+        let body = &world.github.opened()[0].body;
+        assert!(
+            body.contains(&format!("## Decisions\n\n- D-1-1 (flywheel): {NOTE}")),
+            "{body}"
+        );
+    }
+
+    /// A note given after the PR opened reaches its body at the next push.
+    #[test]
+    fn an_unpark_note_reaches_an_open_pr_body_at_the_next_push() {
+        use crate::types::PrNumber;
+
+        let world = parked_on_failed("unpark-note-open", JobKind::Review);
+        assert_eq!(world.github.opened().len(), 1);
+        assert!(!world.github.opened()[0].body.contains(NOTE));
+        assert!(world.github.bodies().is_empty());
+        let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
+        world.yard(&unpark).unwrap();
+
+        // The review finds one thing; its fix is pushed.
+        let review = JobOutput::Review {
+            findings: vec!["off by one".to_string()],
+        };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        let bodies = world.github.bodies();
+        assert!(!bodies.is_empty());
+        assert!(bodies.iter().all(|(pr, _)| *pr == PrNumber(1)));
+        assert!(
+            bodies[0]
+                .1
+                .contains(&format!("## Decisions\n\n- D-1-1 (flywheel): {NOTE}")),
+            "{}",
+            bodies[0].1
+        );
+    }
+
+    /// The client sends a note file as stdin, and an unpark with no note
+    /// file as it is: yardd reads no stdin for it.
+    #[test]
+    fn a_note_file_goes_to_yardd_as_stdin_and_no_file_as_none() {
+        let dir = temp_dir("unpark-note-request");
+        let path = dir.join("note.md");
+        std::fs::write(&path, NOTE).unwrap();
+        let parse = |args: &[&str]| {
+            let args = ["yard", "--config", "unused.toml"].iter().chain(args);
+            Cli::try_parse_from(args).unwrap().command
+        };
+        let bare = request(&parse(&["unpark", "t-1"])).unwrap();
+        assert!(matches!(
+            bare.command,
+            Command::Unpark {
+                note_file: None,
+                ..
+            }
+        ));
+        assert_eq!(bare.stdin, "");
+        let file = path.to_str().unwrap();
+        let sent = request(&parse(&["unpark", "t-1", "--note-file", file])).unwrap();
+        let Command::Unpark { note_file, .. } = &sent.command else {
+            panic!("an unpark");
+        };
+        assert_eq!(note_file.as_deref(), Some(Path::new("-")));
+        assert_eq!(sent.stdin, NOTE);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An empty note or one over 2,000 characters writes nothing.
+    #[test]
+    fn an_empty_or_over_long_unpark_note_writes_nothing() {
+        let world = parked_on_failed("unpark-note-refused", JobKind::Build);
+        let before = world.store.events(TicketId(1)).unwrap().len();
+        let long = "x".repeat(2_001);
+        for note in ["", "  \n", long.as_str()] {
+            let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", note];
+            assert!(world.yard(&unpark).is_err(), "{note:?}");
+        }
+        let error = world
+            .yard_with_stdin(
+                &["unpark", "t-1", "--by", "flywheel", "--note-file", "-"],
+                "",
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("blank"), "{error}");
+        assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
+        assert!(world.store.decisions(TicketId(1)).unwrap().is_empty());
+
+        // 2,000 characters is taken, from a file as from the flag.
+        let at_limit = "y".repeat(2_000);
+        let unpark = ["unpark", "t-1", "--by", "flywheel", "--note-file", "-"];
+        world.yard_with_stdin(&unpark, &at_limit).unwrap();
+        assert_eq!(
+            world.store.decisions(TicketId(1)).unwrap()[0].text,
+            at_limit
+        );
     }
 
     /// `yard run` starts every model job kind from the config file, and each
