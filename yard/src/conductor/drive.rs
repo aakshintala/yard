@@ -537,11 +537,19 @@ impl Conductor<'_> {
                     }
                     MergeMain::UpToDate => {
                         // A pass that died after the merge commit and before
-                        // its event left the worktree ahead of the record:
-                        // the merge is recorded now and the pass goes on.
+                        // its event, or a role that resolved a conflict by
+                        // hand, left the worktree ahead of the record: a
+                        // merge of main is recorded now and the pass goes on.
+                        // Any other new head is a commit by hand, which the
+                        // reviews must see.
                         let head = self.git.current_head(worktree)?;
-                        if facts.head.as_ref() != Some(&head) {
-                            self.append(ticket.id, &Event::MainMerged { commit: head })?;
+                        let recorded = need(&facts.head, "a commit")?;
+                        if recorded != &head {
+                            let event = match self.git.is_main_merge(worktree, &head, recorded)? {
+                                true => Event::MainMerged { commit: head },
+                                false => Event::WorktreeMoved { commit: head },
+                            };
+                            self.append(ticket.id, &event)?;
                             return Ok(());
                         }
                         // GitHub's view of main is ahead of the fetch, or its

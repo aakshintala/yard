@@ -2558,7 +2558,7 @@ fn a_merge_of_main_made_by_a_pass_that_died_is_recorded_once_and_shipped() {
     let before = world.record(ticket).len();
     // The pass merged main as m1 and died before its event: git now says
     // there is nothing to merge.
-    world.git.set_head(sha("m1"));
+    world.git.merge_main_by_hand(sha("m1"));
 
     world.run(ticket);
     assert_eq!(
@@ -2625,7 +2625,7 @@ fn a_resolution_in_the_worktree_after_the_cap_parked_is_adopted() {
     // A lane agent merges main by hand as r1 and does not push: GitHub still
     // shows m2 conflicting, and git has nothing left to merge.
     world.git.set_merge_main(MergeMain::UpToDate);
-    world.git.set_head(sha("r1"));
+    world.git.merge_main_by_hand(sha("r1"));
 
     world.run(ticket);
     assert_eq!(
@@ -2744,7 +2744,7 @@ fn a_conflict_merging_main_at_the_merge_step_parks_and_a_resolution_in_the_workt
     // A lane resolves the conflict in the worktree as r1 and unparks: the
     // conductor adopts r1 as the merge of main and ships it.
     world.git.set_merge_main(MergeMain::UpToDate);
-    world.git.set_head(sha("r1"));
+    world.git.merge_main_by_hand(sha("r1"));
     let by = serde_json::json!({ "by": "lane" });
     world.store.append_event(ticket, "unparked", &by).unwrap();
     let report = world.run(ticket);
@@ -3351,4 +3351,50 @@ fn each_job_kind_gets_its_own_retry_on_a_commit() {
     let kinds: Vec<_> = retries.iter().map(|retry| &retry["kind"]).collect();
     assert_eq!(kinds, ["review", "review-behaviour"]);
     assert_eq!(retries[0]["commit"], retries[1]["commit"]);
+}
+
+#[test]
+fn a_commit_by_hand_found_at_the_merge_step_is_checked_and_reviewed_before_merge() {
+    let world = World::new();
+    let conflict = MergeMain::Conflict {
+        paths: vec!["src/widget.rs".to_string()],
+    };
+    let (ticket, report) = conflicting_at_merge(&world, conflict);
+    assert!(matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+
+    // Someone commits x9 in the worktree, no merge of main, and unparks:
+    // git has nothing to merge and the head is not the record's.
+    world.git.set_merge_main(MergeMain::UpToDate);
+    world.git.set_head(sha("x9"));
+    let by = serde_json::json!({ "by": "lane" });
+    world.store.append_event(ticket, "unparked", &by).unwrap();
+    world.run(ticket);
+    let record = world.record(ticket);
+    assert_eq!(
+        record[record.len() - 3..],
+        ["worktree.moved", "check.done", "push.done"]
+    );
+    assert!(!record.contains(&"wait_ci.merged_main".to_string()));
+
+    let green = FakeGitHub::snapshot(&sha("x9"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+    assert_eq!(world.run(ticket), done());
+
+    // Both reviews ran again on x9 before the merge approved it.
+    let kinds = world.job_kinds();
+    let count = |kind| kinds.iter().filter(|seen| **seen == kind).count();
+    assert_eq!(count(JobKind::Review), 2);
+    assert_eq!(count(JobKind::Behaviour), 2);
+    let record = world.record(ticket);
+    let moved = record.iter().position(|name| name == "worktree.moved");
+    let merged = record.iter().position(|name| name == "merge.done");
+    let reviews = record
+        .iter()
+        .enumerate()
+        .filter(|(at, name)| *name == "review.done" && Some(*at) > moved && Some(*at) < merged);
+    assert_eq!(reviews.count(), 2);
+    assert_eq!(
+        world.github.statuses(),
+        [(sha("x9"), ReviewStatus::Approved)]
+    );
 }
