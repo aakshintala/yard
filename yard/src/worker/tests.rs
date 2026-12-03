@@ -526,8 +526,11 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
         ) -> Result<crate::conductor::Report, crate::conductor::ConductorError> {
             unreachable!("admission refuses")
         }
-        fn main_green(&self, _: &str) -> Result<bool, crate::conductor::ConductorError> {
-            Ok(true)
+        fn main_ci(
+            &self,
+            _: &str,
+        ) -> Result<crate::ports::github::BaseCi, crate::conductor::ConductorError> {
+            Ok(crate::ports::github::BaseCi::Green)
         }
         fn adopt(
             &self,

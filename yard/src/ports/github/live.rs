@@ -24,8 +24,8 @@ use serde_json::{Value, json};
 use ureq::http::{Request, Response};
 
 use super::{
-    Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, Rerun, ReviewStatus,
-    RunAttempt,
+    BaseCi, Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, Rerun,
+    ReviewStatus, RunAttempt,
 };
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
@@ -1186,10 +1186,18 @@ impl GitHub for LiveGitHub {
         })
     }
 
-    fn base_ci_green(&self, repo: &str) -> Result<bool, PortError> {
+    fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
         let checks = self.checks(repo, &self.config.base_branch)?;
-        let passed = checks.iter().all(|check| check.state == CheckState::Passed);
-        Ok(!checks.is_empty() && passed)
+        let states = || checks.iter().map(|check| check.state);
+        Ok(
+            if checks.is_empty() || states().any(|s| s == CheckState::Pending) {
+                BaseCi::Pending
+            } else if states().any(|s| s == CheckState::Failed) {
+                BaseCi::Red
+            } else {
+                BaseCi::Green
+            },
+        )
     }
 
     fn set_ticket(&self, ticket: Option<TicketId>) {

@@ -20,6 +20,16 @@ pub struct OpenPr {
     pub body: String,
 }
 
+/// CI on the head of a repo's base branch. `Pending` while a check is
+/// queued or running, or none has been reported: the commit has no verdict
+/// yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BaseCi {
+    Green,
+    Red,
+    Pending,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckState {
     Pending,
@@ -234,9 +244,10 @@ pub trait GitHub {
     /// attempt's failed jobs' logs; empty when no log names one.
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError>;
 
-    /// Whether every check on the head of the base branch passed. False when
-    /// any failed or is still running, or there are none.
-    fn base_ci_green(&self, repo: &str) -> Result<bool, PortError>;
+    /// CI on the head of the base branch: green when every check passed, red
+    /// when all have finished and one failed, pending while any is still
+    /// running or there are none.
+    fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError>;
 
     /// Name the ticket the next calls are made for, so the call log can count
     /// calls per ticket. `None` clears it. Only [`ForTicket`] calls this; an
@@ -332,8 +343,8 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.rerun_failed(repo, commit))
     }
 
-    fn base_ci_green(&self, repo: &str) -> Result<bool, PortError> {
-        self.scoped(|github| github.base_ci_green(repo))
+    fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
+        self.scoped(|github| github.base_ci(repo))
     }
 }
 

@@ -16,7 +16,7 @@ use crate::dispatcher::UNPARKED;
 use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Worktree};
 use crate::ports::github::{
-    CheckState, GitHub, IssueClose, OpenPr, PrRead, PrState, PrWait, Rerun, ReviewStatus,
+    BaseCi, CheckState, GitHub, IssueClose, OpenPr, PrRead, PrState, PrWait, Rerun, ReviewStatus,
 };
 use crate::ports::job_runner::{
     CheckEnd, CheckFailure, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
@@ -1429,7 +1429,7 @@ impl Conductor<'_> {
                 ..
             } if !failed.is_empty() && failed.iter().all(|test| failed_on_base.contains(test)) => {
                 let github = self.github.for_ticket(ticket.id);
-                github.base_ci_green(&ticket.repo)?.then_some(failed)
+                (github.base_ci(&ticket.repo)? == BaseCi::Green).then_some(failed)
             }
             _ => None,
         };

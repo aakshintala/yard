@@ -293,16 +293,16 @@ fn base_ci_is_green_with_a_passed_check_and_the_review_status() {
     let checks = checks_on("main", "check_runs_passed.json", "status_reviewed.json");
     let script: Vec<(&str, &str)> = checks.iter().map(|(l, n)| (l.as_str(), *n)).collect();
     let r = replay("base-green", &script);
-    assert!(r.h.github.base_ci_green(REPO).unwrap());
+    assert_eq!(r.h.github.base_ci(REPO).unwrap(), BaseCi::Green);
     r.done();
 }
 
 #[test]
-fn base_ci_is_not_green_while_github_lists_no_checks() {
+fn base_ci_is_pending_while_github_lists_no_checks() {
     let checks = checks_on("main", "check_runs_empty.json", "status_none.json");
     let script: Vec<(&str, &str)> = checks.iter().map(|(l, n)| (l.as_str(), *n)).collect();
     let r = replay("base-empty", &script);
-    assert!(!r.h.github.base_ci_green(REPO).unwrap());
+    assert_eq!(r.h.github.base_ci(REPO).unwrap(), BaseCi::Pending);
     r.done();
 }
 

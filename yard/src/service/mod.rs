@@ -35,7 +35,7 @@ use crate::ports::PortError;
 use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::git::Git;
 use crate::ports::git::remote::RemoteGit;
-use crate::ports::github::GitHub;
+use crate::ports::github::{BaseCi, GitHub};
 use crate::ports::job_runner::JobRunner;
 use crate::ports::job_runner::live::LiveJobRunner;
 use crate::ports::job_runner::remote::{RemoteJobRunner, Workers};
@@ -122,8 +122,8 @@ pub trait Lanes: Send + Sync {
     /// [`run_pass`].
     fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError>;
 
-    /// Whether CI is green on the head of the repo's base branch.
-    fn main_green(&self, repo: &str) -> Result<bool, ConductorError>;
+    /// CI on the head of the repo's base branch.
+    fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError>;
 
     /// Stop the ticket's unfinished jobs on this host through [`stop_jobs`],
     /// after yardd stopped the ticket. Lanes that start no job of their own
@@ -338,9 +338,9 @@ impl Lanes for LiveLanes {
         stop_jobs(&store, host, &shared.slots, &*jobs, ticket)
     }
 
-    fn main_green(&self, repo: &str) -> Result<bool, ConductorError> {
+    fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {
         let live = live_ports(&self.config, &self.yard, Some(repo))?;
-        Ok(live.github.base_ci_green(repo)?)
+        Ok(live.github.base_ci(repo)?)
     }
 
     fn adopt(

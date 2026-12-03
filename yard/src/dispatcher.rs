@@ -35,6 +35,7 @@ use crate::conductor::{
 };
 use crate::config::Config;
 use crate::ports::clock::Clock;
+use crate::ports::github::BaseCi;
 use crate::service::{Lanes, Shared, State, holder};
 use crate::store::{Caps, EventRow, Spend, Store, StoreError, Ticket, TicketKind, TicketState};
 use crate::types::{TicketId, Timestamp};
@@ -134,12 +135,14 @@ impl Dispatcher {
     }
 
     /// Mark each repo whose main is red, and record each change between red
-    /// and green in the store; a repo whose CI cannot be read keeps what it
-    /// had.
+    /// and green in the store. A repo whose CI is pending or cannot be read
+    /// keeps what it had.
     fn read_main(&self) {
         for repo in self.config.repos.keys() {
-            let red = match self.lanes.main_green(repo) {
-                Ok(green) => !green,
+            let red = match self.lanes.main_ci(repo) {
+                Ok(BaseCi::Red) => true,
+                Ok(BaseCi::Green) => false,
+                Ok(BaseCi::Pending) => continue,
                 Err(error) => {
                     eprintln!("yardd: reading main of {repo}: {error}");
                     continue;
@@ -719,8 +722,8 @@ mod tests {
             }))
         }
 
-        fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
-            Ok(true)
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
         }
 
         fn adopt(
@@ -829,8 +832,8 @@ mod tests {
             Err(self.0(id))
         }
 
-        fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
-            Ok(true)
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
         }
 
         fn adopt(
@@ -903,8 +906,8 @@ mod tests {
             result
         }
 
-        fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
-            Ok(true)
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
         }
 
         fn adopt(
@@ -988,8 +991,8 @@ mod tests {
             Failing.pass(id, &Shared::new(1))
         }
 
-        fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
-            Ok(true)
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
         }
 
         fn adopt(
@@ -1133,9 +1136,9 @@ mod tests {
         assert_eq!(reasons(&store, id), ["pass_failed"]);
     }
 
-    /// Main reads as `green` says; no pass is ever launched.
+    /// Main reads as `ci` says; no pass is ever launched.
     struct Main {
-        green: std::sync::atomic::AtomicBool,
+        ci: Mutex<BaseCi>,
     }
 
     impl Lanes for Main {
@@ -1143,8 +1146,8 @@ mod tests {
             unreachable!("no ticket to launch")
         }
 
-        fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
-            Ok(self.green.load(std::sync::atomic::Ordering::SeqCst))
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(*self.ci.lock().unwrap())
         }
 
         fn adopt(
@@ -1157,23 +1160,35 @@ mod tests {
         }
     }
 
+    /// A dispatcher over `config` whose main reads as `main` says, and the
+    /// state it marks red.
+    fn on_main(
+        config: &Config,
+        clock: &Arc<dyn Clock>,
+        main: &Arc<Main>,
+    ) -> (Dispatcher, Arc<Shared>) {
+        let shared = Arc::new(Shared::new(1));
+        let dispatcher =
+            Dispatcher::new(config.clone(), clock.clone(), main.clone(), shared.clone());
+        (dispatcher.unwrap(), shared)
+    }
+
+    /// Every change of a main in `store`: whether red, and when.
+    fn changes(store: &Store) -> Vec<(bool, i64)> {
+        let all = store.main_changes_since(Timestamp(0)).unwrap();
+        all.iter().map(|change| (change.red, change.at.0)).collect()
+    }
+
     #[test]
     fn a_red_main_is_recorded_once_and_its_record_survives_a_restart() {
-        use std::sync::atomic::Ordering::SeqCst;
         let config = config("red-main");
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
         let main = Arc::new(Main {
-            green: false.into(),
+            ci: Mutex::new(BaseCi::Red),
         });
-        let start = || {
-            let shared = Arc::new(Shared::new(1));
-            let dispatcher =
-                Dispatcher::new(config.clone(), clock.clone(), main.clone(), shared.clone());
-            (dispatcher.unwrap(), shared)
-        };
-        let (mut dispatcher, shared) = start();
+        let (mut dispatcher, shared) = on_main(&config, &clock, &main);
         dispatcher.tick().unwrap();
         fake.advance(Duration::from_secs(1));
         dispatcher.tick().unwrap();
@@ -1181,22 +1196,58 @@ mod tests {
         drop(dispatcher);
 
         // A restart forgets the red state in memory, not the record.
-        let (mut dispatcher, shared) = start();
+        let (mut dispatcher, shared) = on_main(&config, &clock, &main);
         assert!(shared.lock().red.is_empty());
         let store = Store::open(&config.database, clock.clone()).unwrap();
-        let changes = |store: &Store| -> Vec<(bool, i64)> {
-            let all = store.main_changes_since(Timestamp(0)).unwrap();
-            all.iter().map(|change| (change.red, change.at.0)).collect()
-        };
         assert_eq!(changes(&store), [(true, 1_000)]);
         fake.advance(Duration::from_secs(1));
         dispatcher.tick().unwrap();
         assert_eq!(changes(&store), [(true, 1_000)], "red read again");
-        main.green.store(true, SeqCst);
+        *main.ci.lock().unwrap() = BaseCi::Green;
         fake.advance(Duration::from_secs(1));
         dispatcher.tick().unwrap();
         assert!(shared.lock().red.is_empty());
         assert_eq!(changes(&store), [(true, 1_000), (false, 4_000)]);
+    }
+
+    #[test]
+    fn a_pending_main_keeps_the_state_it_had_and_records_nothing() {
+        let config = config("pending-main");
+        let repo = config.repos.keys().next().unwrap().clone();
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let main = Arc::new(Main {
+            ci: Mutex::new(BaseCi::Pending),
+        });
+        let set = |ci| *main.ci.lock().unwrap() = ci;
+        let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let red = || shared.lock().red.contains(&repo);
+
+        // Green on first sight.
+        dispatcher.tick().unwrap();
+        assert!(!red());
+        assert_eq!(changes(&store), []);
+
+        // A finished failure turns it red; pending after it stays red.
+        set(BaseCi::Red);
+        fake.advance(Duration::from_secs(1));
+        dispatcher.tick().unwrap();
+        set(BaseCi::Pending);
+        fake.advance(Duration::from_secs(1));
+        dispatcher.tick().unwrap();
+        assert!(red());
+        assert_eq!(changes(&store), [(true, 2_000)]);
+
+        // An all-passed commit turns it green; pending after it stays green.
+        set(BaseCi::Green);
+        fake.advance(Duration::from_secs(1));
+        dispatcher.tick().unwrap();
+        set(BaseCi::Pending);
+        fake.advance(Duration::from_secs(1));
+        dispatcher.tick().unwrap();
+        assert!(!red());
+        assert_eq!(changes(&store), [(true, 2_000), (false, 4_000)]);
     }
 
     /// Every pass panics; main is green.
@@ -1207,8 +1258,8 @@ mod tests {
             panic!("a pass that panics");
         }
 
-        fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
-            Ok(true)
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
         }
 
         fn adopt(
@@ -1387,12 +1438,12 @@ mod tests {
             unreachable!("no ticket to launch")
         }
 
-        fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
             match self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
                 0 => panic!("main's first read panics"),
                 1 => {
                     self.second.lock().unwrap().send(()).unwrap();
-                    Ok(true)
+                    Ok(BaseCi::Green)
                 }
                 _ => loop {
                     std::thread::park();
