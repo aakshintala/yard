@@ -132,16 +132,23 @@ fn jobs_path(config: &Config) -> OsString {
 }
 
 /// The program each simple command in a shell line starts: the first word
-/// after any `&&`, `||`, `;` or `|` outside quotes, past `NAME=value`
-/// assignments, with its quotes removed.
+/// after any `&&`, `||`, `;` or `|` outside quotes and not escaped with a
+/// backslash, past `NAME=value` assignments, with its quoting removed.
 fn programs(line: &str) -> Vec<String> {
     let mut programs = Vec::new();
     let mut words: Vec<String> = Vec::new();
     let mut word: Option<String> = None;
     let mut quote = None;
+    let mut escaped = false;
     // A final `;` ends the last command.
     for c in line.chars().chain([';']) {
+        if escaped {
+            escaped = false;
+            word.get_or_insert_default().push(c);
+            continue;
+        }
         match (quote, c) {
+            (None | Some('"'), '\\') => escaped = true,
             (Some(open), c) if c == open => quote = None,
             (Some(_), c) => word.get_or_insert_default().push(c),
             (None, '\'' | '"') => {

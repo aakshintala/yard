@@ -261,6 +261,9 @@ fn each_simple_command_names_its_program() {
     );
     // Punctuation and spaces inside quotes split nothing.
     assert_eq!(programs("printf '%s|%s' a b"), ["printf"]);
+    // Nor do escaped ones.
+    assert_eq!(programs("printf foo\\; yard-no-such-program"), ["printf"]);
+    assert_eq!(programs("echo \"a\\\" | b\" && true"), ["echo", "true"]);
     assert_eq!(
         programs("FLAGS='-a -b' \"my tool\" x && echo \"a; b\""),
         ["my tool", "echo"]
