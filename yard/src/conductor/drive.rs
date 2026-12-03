@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::event::Event;
-use super::position::{CheckFailed, Facts, Position, REVIEWS, next_step, place};
+use super::position::{CheckFailed, Facts, Position, REVIEWS, failed_checks, next_step, place};
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::touches_deep;
 use crate::dispatcher::UNPARKED;
@@ -567,6 +567,17 @@ impl Conductor<'_> {
                     }
                     MergeMain::UpToDate => {}
                 }
+                // Main is in the branch: a check no rerun can help parks now.
+                if let Some(PrRead::Ready(snapshot)) = pr
+                    && let (Some(seen), _, _) = failed_checks(facts, &snapshot.checks)
+                {
+                    return Err(Halt::Park(ParkReport {
+                        step: Step::WaitCi,
+                        reason: ParkReason::CiFailed,
+                        seen,
+                        logs: Vec::new(),
+                    }));
+                }
                 let commit = need(&facts.pushed, "a pushed commit")?.clone();
                 let github = self.github.for_ticket(ticket.id);
                 match github.rerun_failed(&ticket.repo, &commit)? {
@@ -858,10 +869,12 @@ impl Conductor<'_> {
     }
 
     /// Whether the worktree's head is a commit other than `head`, the one the
-    /// record gives, made while CI was failing or waiting. A merge commit is
-    /// the merge of main a pass made and died before recording: it is
-    /// recorded as [`Event::MainMergedBeforeRerun`]. Any other commit is
-    /// someone's by hand: `worktree.moved`, checked with no repair.
+    /// record gives, made while CI was failing or waiting. A merge of main
+    /// into `head` (or a fast-forward from it into main) is the merge a pass
+    /// made and died before recording: it is recorded as
+    /// [`Event::MainMergedBeforeRerun`]. Any other commit, a merge of another
+    /// branch included, is someone's by hand: `worktree.moved`, checked with
+    /// no repair.
     fn unrecorded_head(
         &self,
         ticket: TicketId,
@@ -872,7 +885,7 @@ impl Conductor<'_> {
         if &commit == head {
             return Ok(false);
         }
-        let event = match self.git.is_merge(worktree, &commit)? {
+        let event = match self.git.merged_main(worktree, head, &commit)? {
             true => Event::MainMergedBeforeRerun { commit },
             false => Event::WorktreeMoved { commit },
         };

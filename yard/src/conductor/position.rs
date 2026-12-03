@@ -461,14 +461,14 @@ fn merge_main(step: Step, facts: &Facts) -> Position {
 }
 
 /// Conflicting with main: merge main, up to [`MAIN_MERGES`] times, then park.
-/// Green: record it. Failed: the rerun step first merges main when it moved,
-/// and reruns the failed jobs once per pushed commit only when it had not;
-/// they park when they fail again. Otherwise wait.
+/// Green: record it. Failed: the rerun step first merges main when it moved;
+/// only when it had not does it rerun the failed jobs, once per pushed
+/// commit, or park when they failed again. Otherwise wait.
 ///
 /// GitHub can go on showing a rerun run's failed first attempt for a while,
-/// so a failure parks after a rerun only when its attempt is at least the one
-/// asked for. A failed check that is not an Actions job cannot be rerun and
-/// parks at once.
+/// so a failure goes to the rerun step after a rerun only when its attempt is
+/// at least the one asked for. A failed check that is not an Actions job
+/// cannot be rerun: the rerun step parks on it once main is in the branch.
 fn judge_ci(facts: &Facts, pr: Option<&PrRead>) -> Position {
     let wait = |on| Position::Wait {
         step: Step::WaitCi,
@@ -481,7 +481,28 @@ fn judge_ci(facts: &Facts, pr: Option<&PrRead>) -> Position {
     if snapshot.conflicting {
         return merge_main(Step::WaitCi, facts);
     }
-    let checks = &snapshot.checks;
+    let (cannot, fresh, stale) = failed_checks(facts, &snapshot.checks);
+    let pending = snapshot
+        .checks
+        .iter()
+        .any(|check| check.state == CheckState::Pending);
+    if cannot.is_some() || fresh {
+        Position::Run(Step::RerunCi)
+    } else if stale {
+        wait(Wait::Rerun)
+    } else if pending {
+        wait(Wait::ChecksPending)
+    } else {
+        Position::Run(Step::WaitCi)
+    }
+}
+
+/// The failed checks on the pushed head, sorted by what a rerun can do: the
+/// `seen` of a `ci_failed` park when some cannot be rerun (not an Actions job,
+/// or failed again on the attempt a rerun asked for), whether any has not
+/// been rerun, and whether any is a rerun's old attempt still showing. The
+/// rerun step merges main before it parks or reruns on this.
+pub(super) fn failed_checks(facts: &Facts, checks: &[Check]) -> (Option<String>, bool, bool) {
     let rerun: &[RunAttempt] = match &facts.rerun {
         Some(commit) if facts.pushed.as_ref() == Some(commit) => &facts.rerun_runs,
         _ => &[],
@@ -505,33 +526,17 @@ fn judge_ci(facts: &Facts, pr: Option<&PrRead>) -> Position {
             None => fresh = true,
         }
     }
-    let pending = checks
-        .iter()
-        .any(|check| check.state == CheckState::Pending);
-    if !cannot.is_empty() {
-        park(
-            Step::WaitCi,
-            ParkReason::CiFailed,
-            format!(
-                "failed checks that are not GitHub Actions jobs and cannot be rerun: {}",
-                cannot.join(", ")
-            ),
-        )
+    let seen = if !cannot.is_empty() {
+        Some(format!(
+            "failed checks that are not GitHub Actions jobs and cannot be rerun: {}",
+            cannot.join(", ")
+        ))
     } else if !again.is_empty() {
-        park(
-            Step::WaitCi,
-            ParkReason::CiFailed,
-            format!("failed checks after a rerun: {}", again.join(", ")),
-        )
-    } else if fresh {
-        Position::Run(Step::RerunCi)
-    } else if stale {
-        wait(Wait::Rerun)
-    } else if pending {
-        wait(Wait::ChecksPending)
+        Some(format!("failed checks after a rerun: {}", again.join(", ")))
     } else {
-        Position::Run(Step::WaitCi)
-    }
+        None
+    };
+    (seen, fresh, stale)
 }
 
 /// The reviews every PR gets before its first fix.
@@ -907,15 +912,20 @@ mod tests {
         assert_eq!(at(&events, Some(&pr)), Position::Run(Step::RerunCi));
         events.push(rerun("c1", 1));
         let pr = pr_read_at("c1", PrState::Open, &checks, 2);
+        // The rerun step merges main first, and parks on this when main is in.
+        assert_eq!(at(&events, Some(&pr)), Position::Run(Step::RerunCi));
         assert_eq!(
-            at(&events, Some(&pr)),
-            Position::Park(ParkReport {
-                step: Step::WaitCi,
-                reason: ParkReason::CiFailed,
-                seen: "failed checks after a rerun: check-1".to_string(),
-                logs: Vec::new(),
-            })
+            seen_by_rerun_step(&events, &pr),
+            Some("failed checks after a rerun: check-1".to_string())
         );
+    }
+
+    /// The park `seen` the rerun step reads off `pr` once main is in the branch.
+    fn seen_by_rerun_step(events: &[Event], pr: &PrRead) -> Option<String> {
+        let PrRead::Ready(snapshot) = pr else {
+            unreachable!()
+        };
+        failed_checks(&Facts::fold(events), &snapshot.checks).0
     }
 
     /// GitHub accepted a rerun of Actions run `run` on `commit`, to attempt 2.
@@ -945,36 +955,36 @@ mod tests {
         }
 
         let failed_again = pr_read_at("c1", PrState::Open, &checks, 2);
-        match at(&events, Some(&failed_again)) {
-            Position::Park(report) => {
-                assert_eq!(report.reason, ParkReason::CiFailed);
-                assert_eq!(report.seen, "failed checks after a rerun: check-1");
-            }
-            other => panic!("expected a park, got {other:?}"),
-        }
+        assert_eq!(
+            at(&events, Some(&failed_again)),
+            Position::Run(Step::RerunCi)
+        );
+        assert_eq!(
+            seen_by_rerun_step(&events, &failed_again),
+            Some("failed checks after a rerun: check-1".to_string())
+        );
 
         let green = pr_read_at("c1", PrState::Open, &[CheckState::Passed; 2], 2);
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::WaitCi));
     }
 
     #[test]
-    fn a_failed_check_that_is_not_an_actions_job_parks_with_nothing_rerun() {
+    fn a_failed_check_that_is_not_an_actions_job_goes_to_the_rerun_step_to_park() {
         let events = waiting_for_ci();
         let PrRead::Ready(mut snapshot) = pr_read("c1", PrState::Open, &[CheckState::Failed])
         else {
             unreachable!()
         };
         snapshot.checks[0].run = None;
-        match at(&events, Some(&PrRead::Ready(snapshot))) {
-            Position::Park(report) => {
-                assert_eq!(report.reason, ParkReason::CiFailed);
-                assert_eq!(
-                    report.seen,
-                    "failed checks that are not GitHub Actions jobs and cannot be rerun: check-0"
-                );
-            }
-            other => panic!("expected a park, got {other:?}"),
-        }
+        let pr = PrRead::Ready(snapshot);
+        assert_eq!(at(&events, Some(&pr)), Position::Run(Step::RerunCi));
+        assert_eq!(
+            seen_by_rerun_step(&events, &pr),
+            Some(
+                "failed checks that are not GitHub Actions jobs and cannot be rerun: check-0"
+                    .to_string()
+            )
+        );
     }
 
     #[test]

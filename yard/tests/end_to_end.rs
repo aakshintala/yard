@@ -1833,6 +1833,66 @@ fn a_ci_failure_after_main_moved_pushes_a_merged_tree_that_passes_and_asks_no_re
 }
 
 #[test]
+fn a_failed_check_that_is_not_an_actions_job_merges_main_that_moved_before_parking() {
+    let world = World::new();
+    let ticket = ci_failed_after_main_moved(&world);
+    let mut failed = FakeGitHub::snapshot(&sha("c1"), CheckState::Failed);
+    failed.checks[0].run = None;
+    world.github.set_pr(PrNumber(1), failed).unwrap();
+
+    let report = world.run(ticket);
+
+    assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    assert_eq!(
+        from_ci_merge(&world.record(ticket), 3),
+        [
+            "wait_ci.merged_main_before_rerun",
+            "check.done",
+            "push.done"
+        ]
+    );
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("m1")]);
+
+    // With main in the branch, the same failure on the merge parks.
+    let mut failed = FakeGitHub::snapshot(&sha("m1"), CheckState::Failed);
+    failed.checks[0].run = None;
+    world.github.set_pr(PrNumber(1), failed).unwrap();
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::CiFailed);
+    assert_eq!(
+        report.seen,
+        "failed checks that are not GitHub Actions jobs and cannot be rerun: ci"
+    );
+    assert!(world.github.reruns().is_empty());
+}
+
+#[test]
+fn a_failure_after_a_rerun_merges_main_that_moved_meanwhile_instead_of_parking() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    rerun_then(&world, ticket, 1, "c1", CheckState::Failed);
+    let snapshot = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+
+    let report = world.run(ticket);
+
+    assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    assert_eq!(
+        from_ci_merge(&world.record(ticket), 3),
+        [
+            "wait_ci.merged_main_before_rerun",
+            "check.done",
+            "push.done"
+        ]
+    );
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("m1")]);
+    assert_eq!(world.github.reruns(), [sha("c1")]);
+}
+
+#[test]
 fn a_commit_by_hand_while_ci_is_failed_is_moved_not_taken_for_the_merge_and_gets_no_repair() {
     let world = World::new();
     let output = local_failure(&[], &[]);
