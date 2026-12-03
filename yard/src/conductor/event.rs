@@ -247,6 +247,16 @@ pub enum Event {
         #[serde(default)]
         commit: Option<CommitSha>,
     },
+    /// The entry the job `job` starts on, and each entry of its list passed
+    /// over before it with why (`docs/design/models.md`, section 3).
+    #[serde(rename = "job.model_picked")]
+    JobModelPicked {
+        job: JobId,
+        model: String,
+        provider: String,
+        #[serde(default)]
+        skipped: Vec<Skipped>,
+    },
     /// `yard job stop` stopped the job `job`, which had not ended: when it
     /// ends, failed or not, the conductor parks with `job_failed` and no retry or
     /// check repair. Appended by `by`, not the conductor.
@@ -276,6 +286,13 @@ pub enum Event {
     #[doc(hidden)]
     #[serde(other)]
     Unknown,
+}
+
+/// An entry a pick passed over, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Skipped {
+    pub model: String,
+    pub why: String,
 }
 
 impl Event {
