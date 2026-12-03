@@ -31,12 +31,14 @@ The CLI talks to yardd over the socket. `yard --direct` opens the database itsel
 
 ## Upgrade
 
-1. Build the new binaries, then stop the service and install them:
+1. Build the new binaries, then stop the service and install them and the unit file, which may have changed:
 
    ```sh
    cargo build --release
    sudo systemctl stop yardd
    sudo install -m 755 target/release/yard target/release/yardd /usr/local/bin/
+   sudo install -m 644 deploy/yardd.service /etc/systemd/system/
+   sudo systemctl daemon-reload
    ```
 
 2. Start it: `sudo systemctl start yardd`.

@@ -246,7 +246,21 @@ impl Store {
         backup_dir: &Path,
     ) -> Result<Store, StoreError> {
         let conn = Store::connect(path)?;
+        if copy_name(&conn, MIGRATIONS)?.is_none() {
+            return Store::prepare(conn, clock);
+        }
+        // Two openers can both see the migration pending. One lock covers the
+        // check, the copy and the migration, so the second finds it applied
+        // and leaves the first's copy alone.
+        let error = |source| StoreError::PreMigrationBackup {
+            path: backup_dir.to_path_buf(),
+            source,
+        };
+        std::fs::create_dir_all(backup_dir).map_err(error)?;
+        let lock = std::fs::File::create(backup_dir.join("yard-upgrade.lock")).map_err(error)?;
+        lock.lock().map_err(error)?;
         back_up_before_migrating(&conn, MIGRATIONS, backup_dir)?;
+        // The lock is released when `lock` drops, after the migration.
         Store::prepare(conn, clock)
     }
 
@@ -261,6 +275,7 @@ impl Store {
 
     fn connect(path: &Path) -> Result<Connection, StoreError> {
         let conn = Connection::open(path)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
         if mode != "wal" {
             return Err(StoreError::NotWal(mode));
@@ -405,16 +420,9 @@ impl Store {
     }
 }
 
-/// Write `dir/yard-before-<last applied>.db` when opening would change the
-/// stored schema: a migration in `migrations` is not recorded, or the store is
-/// still counted in `user_version`. Does nothing for a fresh store or one
-/// that is up to date. The file for a state that was copied before is
-/// replaced, since the data has moved on.
-fn back_up_before_migrating(
-    conn: &Connection,
-    migrations: &[(&str, &str)],
-    dir: &Path,
-) -> Result<(), StoreError> {
+/// The name of the last applied migration (`user_version_<n>` before
+/// adoption) when opening would change the stored schema, else `None`.
+fn copy_name(conn: &Connection, migrations: &[(&str, &str)]) -> Result<Option<String>, StoreError> {
     let tracked: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'migrations')",
         [],
@@ -430,13 +438,27 @@ fn back_up_before_migrating(
             .any(|(name, _)| !recorded.iter().any(|done| done == name));
         match recorded.last() {
             Some(last) if pending => last.clone(),
-            _ => return Ok(()),
+            _ => return Ok(None),
         }
     } else {
         match conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? {
-            0 => return Ok(()),
+            0 => return Ok(None),
             counted => format!("user_version_{counted}"),
         }
+    };
+    Ok(Some(last))
+}
+
+/// Write `dir/yard-before-<name from [`copy_name`]>.db` when there is one. The
+/// file for a state that was copied before is replaced, since the data has
+/// moved on.
+fn back_up_before_migrating(
+    conn: &Connection,
+    migrations: &[(&str, &str)],
+    dir: &Path,
+) -> Result<(), StoreError> {
+    let Some(last) = copy_name(conn, migrations)? else {
+        return Ok(());
     };
     let error = |source| StoreError::PreMigrationBackup {
         path: dir.to_path_buf(),
@@ -680,6 +702,7 @@ mod tests {
             .map(|entries| {
                 entries
                     .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                    .filter(|name| name.ends_with(".db"))
                     .collect()
             })
             .unwrap_or_default();
@@ -745,6 +768,46 @@ mod tests {
         assert_eq!(version, 13);
         drop(copy);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn openers_that_race_to_upgrade_leave_a_copy_from_before_the_upgrade() {
+        for round in 0..20 {
+            let dir =
+                std::env::temp_dir().join(format!("yard-race-{}-{round}", std::process::id()));
+            let path = store_from_before(&dir);
+            // A real store is in WAL mode already; switching modes is a
+            // separate race that the fixture would otherwise hit.
+            drop(Store::connect(&path).unwrap());
+            let backup_dir = dir.join("backups");
+            let start = Arc::new(std::sync::Barrier::new(6));
+            let openers: Vec<_> = (0..6)
+                .map(|_| {
+                    let (path, backup_dir, start) =
+                        (path.clone(), backup_dir.clone(), start.clone());
+                    std::thread::spawn(move || {
+                        start.wait();
+                        drop(
+                            Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir)
+                                .unwrap(),
+                        );
+                    })
+                })
+                .collect();
+            for opener in openers {
+                opener.join().unwrap();
+            }
+            let copy = Connection::open(backup_dir.join("yard-before-user_version_13.db")).unwrap();
+            let version: i64 = copy
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(
+                version, 13,
+                "round {round}: the copy was taken after the upgrade"
+            );
+            drop(copy);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]

@@ -26,3 +26,18 @@ fn an_oom_kill_of_one_job_does_not_stop_yardd() {
         "yardd.service sets no OOMPolicy=continue"
     );
 }
+
+/// An upgrade that only replaces the binaries leaves the installed unit as it
+/// was, without the settings the new unit ships.
+#[test]
+fn the_upgrade_steps_install_the_unit_and_reload_systemd() {
+    let text =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/INSTALL.md"))
+            .unwrap();
+    let upgrade = text
+        .split("\n## ")
+        .find(|section| section.starts_with("Upgrade"))
+        .expect("INSTALL.md has an Upgrade section");
+    assert!(upgrade.contains("deploy/yardd.service /etc/systemd/system/"));
+    assert!(upgrade.contains("systemctl daemon-reload"));
+}
