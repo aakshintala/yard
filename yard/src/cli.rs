@@ -22,8 +22,8 @@ use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
 use crate::ports::job_runner::{JobKind, JobRunner};
 use crate::service::server::{self, Request};
 use crate::store::{
-    EventRow, NewPost, NewTicket, Post, PostFilter, PostKind, Store, StoreError, Ticket,
-    TicketKind, Topic,
+    EventRow, NewPost, NewTicket, Post, PostFilter, PostKind, QuestionBody, Store, StoreError,
+    Ticket, TicketKind, Topic,
 };
 use crate::types::{BadTicketId, FindingId, IssueNumber, TicketId, Tier, Timestamp};
 
@@ -688,6 +688,15 @@ pub fn execute_store(
                 (None, Some(path)) => read_text(path, stdin)?,
                 (None, None) => return Err(CliError::Usage("give --text or --text-file".into())),
             };
+            if *kind == PostKind::Question {
+                QuestionBody::parse(&body).map_err(|error| {
+                    CliError::Usage(format!(
+                        "a question's body is a JSON object with topic, keep_list, title, \
+                         context, options (key, label, recommended, for, against) and \
+                         recommendation: {error}"
+                    ))
+                })?;
+            }
             let post = store.new_post(&NewPost {
                 sender: from.clone(),
                 addressee: to.clone(),
