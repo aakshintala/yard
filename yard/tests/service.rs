@@ -584,6 +584,47 @@ fn the_spend_brake_stops_a_ticket_at_three_times_the_median() {
 }
 
 #[test]
+fn the_spend_brake_compares_a_ticket_with_its_own_repos_median() {
+    let world = World::new("brake-repo");
+    let spent = |id: TicketId, tokens: u64| {
+        let run = world.store.start_run(id, "lane-host").unwrap();
+        let job = world.store.new_job(run, id, JobKind::Build).unwrap();
+        world
+            .store
+            .finish_job(job.id, JobState::Succeeded, "log", Some(tokens))
+            .unwrap();
+        world.store.end_run(run, "done").unwrap();
+    };
+    for title in ["m1", "m2", "m3"] {
+        let merged = world.ticket(title, TicketKind::Task);
+        spent(merged, 100);
+        let merge = json!({"pr": 1, "commit": "m"});
+        world
+            .store
+            .append_event(merged, "merge.done", &merge)
+            .unwrap();
+    }
+    let new = NewTicket {
+        github_issue: None,
+        repo: "example/large".to_string(),
+        title: "large".to_string(),
+        body: String::new(),
+        kind: TicketKind::Task,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let large = world.store.new_ticket(&new).unwrap().id;
+    spent(large, 1_000);
+
+    // The other repo has no merged tickets, so it has no median to pass.
+    let mut medians = yard::dispatcher::Medians::new();
+    assert!(!yard::dispatcher::brake(&world.store, large, &mut medians).unwrap());
+    let events = world.store.events(large).unwrap();
+    assert!(events.iter().all(|event| event.name != "spend.stopped"));
+}
+
+#[test]
 fn backups_are_made_on_schedule_and_the_oldest_are_deleted() {
     let mut world = World::with("backup", |text| {
         text.replacen("backup_keep = 24", "backup_keep = 2", 1)
@@ -774,6 +815,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
         authors: Vec::new(),
         tier: Tier::Normal,
         repair: None,
+        conflict: None,
     };
     jobs.start(&build.key, &spec).unwrap();
     world.store.new_job(here, a, JobKind::Review).unwrap();

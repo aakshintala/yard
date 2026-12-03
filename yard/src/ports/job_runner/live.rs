@@ -49,7 +49,8 @@ use serde_json::Value;
 
 use super::supervise::{self, LOCKED, STOPPED};
 use super::{
-    CheckFailure, JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState,
+    CheckEnd, CheckFailure, JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec,
+    JobState,
 };
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
@@ -800,7 +801,11 @@ impl LiveJobRunner {
             .job_timeout
             .map(|limit| u64::try_from(limit.as_millis()).unwrap_or(u64::MAX));
         self.cross_family(spec.kind, spec.tier, &spec.authors)?;
-        let template = self.config.briefs.join(format!("{}.md", spec.kind));
+        let name = match &spec.conflict {
+            Some(_) => MERGE_BRIEF.to_string(),
+            None => format!("{}.md", spec.kind),
+        };
+        let template = self.config.briefs.join(name);
         let template = fs::read_to_string(&template).map_err(io_failed(&template))?;
         let mut spec = spec.clone();
         if let Some(failure) = &spec.repair {
@@ -934,8 +939,9 @@ impl LiveJobRunner {
     }
 
     /// Wait for a check. A check that fails and names failing tests runs them
-    /// again on the base when the repo sets `check_tests`, unless it was
-    /// stopped or lost: its result says which fail there too. A check that
+    /// again on the base when the repo sets `check_tests`, unless it ended
+    /// some other way than a failed run (see [`CheckEnd`]): its result says
+    /// which fail there too. A check that
     /// names no test, a build error for one, or that has no `check_tests`
     /// fails at once with no base run. Such a check also stops any base run
     /// left from before, so none keeps running or holds a checkout.
@@ -949,7 +955,7 @@ impl LiveJobRunner {
         }
         let failed = self.check_failed(key)?;
         let no_base = self.config.check_tests.is_none();
-        if failed.is_empty() || no_base || matches!(ended.trim(), "stopped" | "lost") {
+        if failed.is_empty() || no_base || CheckEnd::of(&ended) != CheckEnd::Failed {
             self.stop_base(key)?;
             return Ok(Some(JobState::Failed));
         }
@@ -1161,6 +1167,10 @@ fn check_state(ended: &str) -> JobState {
 /// The section a repair job's brief gets after the ticket, in the briefs dir.
 pub const REPAIR_BRIEF: &str = "check-repair.md";
 
+/// The brief of a fix job sent a merge of main that conflicts, in the briefs
+/// dir, in place of the fix brief.
+pub const MERGE_BRIEF: &str = "merge.md";
+
 /// How many lines from the end of the check's output a repair brief quotes.
 const REPAIR_LINES: usize = 200;
 
@@ -1205,8 +1215,21 @@ fn fill(template: &str, spec: &JobSpec) -> String {
         .iter()
         .map(|finding| format!("- [{}] {}\n", finding.id.0, finding.body))
         .collect();
+    let (main, files) = match &spec.conflict {
+        Some(conflict) => (
+            conflict.main.0.clone(),
+            conflict
+                .files
+                .iter()
+                .map(|file| format!("- `{file}`\n"))
+                .collect(),
+        ),
+        None => (String::new(), String::new()),
+    };
     template
         .replace("{{ticket}}", &spec.ticket.to_string())
+        .replace("{{main}}", &main)
+        .replace("{{files}}", &files)
         .replace("{{findings}}", &findings)
         .replace("{{brief}}", &spec.brief)
 }
@@ -1463,6 +1486,10 @@ impl JobRunner for LiveJobRunner {
                 output: JobOutput::Check {
                     failed,
                     failed_on_base,
+                    exit: read(&dir.join("exit"))?
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string(),
                 },
             });
         }

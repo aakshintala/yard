@@ -274,8 +274,14 @@ impl Server {
                     )));
                 }
                 let store = Store::open(&self.config.database, self.clock.clone())?;
-                admit(&store, &self.config, &self.shared, *ticket, &mut None)?
-                    .map_err(|reason| CliError::Service(format!("{ticket} not run: {reason}")))?;
+                admit(
+                    &store,
+                    &self.config,
+                    &self.shared,
+                    *ticket,
+                    &mut Default::default(),
+                )?
+                .map_err(|reason| CliError::Service(format!("{ticket} not run: {reason}")))?;
                 drop(store);
                 let report = pass(
                     &*self.lanes,

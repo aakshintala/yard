@@ -62,6 +62,10 @@ pub struct PrSnapshot {
     /// GitHub reports the PR as conflicting with its base. False while
     /// GitHub is still working that out.
     pub conflicting: bool,
+    /// GitHub reports the PR's branch as behind its base (`mergeable_state`
+    /// `behind`). Under a ruleset that wants branches up to date, such a PR
+    /// cannot merge until main is merged into it.
+    pub behind: bool,
 }
 
 /// Why a PR read cannot be trusted yet.
@@ -173,6 +177,10 @@ pub trait GitHub {
         status: ReviewStatus,
     ) -> Result<(), PortError>;
 
+    /// Set the PR's body to `body`. Idempotent: the same body twice leaves the
+    /// PR as once.
+    fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError>;
+
     /// Merge the PR if its head is still `head`. Returns the merge commit.
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError>;
 
@@ -266,6 +274,10 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.post_status(repo, commit, status))
     }
 
+    fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
+        self.scoped(|github| github.set_pr_body(repo, pr, body))
+    }
+
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
         self.scoped(|github| github.merge(repo, pr, head))
     }
@@ -338,6 +350,7 @@ mod tests {
             state: PrState::Open,
             checks,
             conflicting: false,
+            behind: false,
         }
     }
 
