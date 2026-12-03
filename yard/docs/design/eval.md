@@ -23,7 +23,7 @@ Rejected: replaying tickets the old tools already merged. The old side would be 
 
 Why a pair of mirrors for each ticket, and not one mirror per arm or one in all: a mirror's base moves when a ticket merges into it. With one in all, the arm that merges second builds on the first arm's change. With one per arm, the two arms' bases differ from the first merge on, by two different implementations, so later pairs would not start from the same code. Rejected: one mirror per arm with a base branch per pair. It needs each system to take a base branch per ticket; the old tools name the base branch as a constant in many places, and a mirror per pair needs only the repo setting of E1.
 
-Why mirrors and not forks: an account cannot fork its own repo, and a pull request opened from a fork defaults its base to the parent, so a lane could open a PR against the real repo. A mirror is a new repo that receives `git push --mirror` of the pinned commit and has no parent.
+Why mirrors and not forks: an account cannot fork its own repo, and a pull request opened from a fork defaults its base to the parent, so a lane could open a PR against the real repo. A mirror is a new repo that receives one push of the pinned commit, as its base branch and has no parent.
 
 ## 3. The mirrors
 
@@ -236,6 +236,6 @@ Blocked on E1 to E4 and on section 11. Done when:
 
 Done when:
 
-- [ ] The report of section 9 is merged under `docs/`, with both judges' scores, and names which of the three results holds.
+- [ ] The report of section 9 is merged under `docs/`, with both judges' scores, and names which of the four results holds.
 - [ ] move.md is amended as section 10 gives.
 - [ ] Every mirror is archived.
