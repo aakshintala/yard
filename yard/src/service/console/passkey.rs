@@ -118,7 +118,7 @@ impl Console {
     }
 
     fn store(&self) -> Result<Store, StoreError> {
-        Store::open(&self.config.database, self.clock.clone())
+        Store::open_configured(&self.config, self.clock.clone())
     }
 
     /// Let a write through only with the owner's assertion over exactly this

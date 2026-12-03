@@ -208,7 +208,7 @@ pub struct LiveLanes {
 
 impl Lanes for LiveLanes {
     fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
-        let store = Store::open(&self.config.database, Arc::new(SystemClock))?;
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config, &self.yard, Some(&repo))?;
         let host = &self.config.service.host;
@@ -393,7 +393,7 @@ pub fn main() -> Result<(), ServiceError> {
     let yard = std::env::current_exe().map_err(ServiceError::Exe)?;
     let shared = Arc::new(Shared::new(configured_build_cap(&config)?));
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let store = Store::open(&config.database, clock.clone())?;
+    let store = Store::open_configured(&config, clock.clone())?;
     // A host whose jobs run in a worker is reserved once its worker first
     // registers; until then nothing launches there. Startup never waits on it.
     let host = &config.service.host;

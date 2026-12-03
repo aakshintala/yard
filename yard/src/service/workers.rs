@@ -288,7 +288,7 @@ impl Listener {
         let (shared, workers, host) = (self.shared.clone(), self.workers.clone(), host.to_string());
         std::thread::spawn(move || {
             let attempt = || -> Result<(), ServiceError> {
-                let store = Store::open(&config.database, Arc::new(SystemClock))?;
+                let store = Store::open_configured(&config, Arc::new(SystemClock))?;
                 let policy = live_ports(&config, &yard, None)?.jobs;
                 let jobs = RemoteJobRunner {
                     workers: workers.clone(),
