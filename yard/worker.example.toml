@@ -19,8 +19,7 @@ delegate = "delegate"
 state = "worker-jobs"
 # The root of the per-lane temp dirs the check runs with.
 check_tmp = "tmp"
-# The clones and worktrees roots. Until git runs in the worker they must
-# equal yard.toml's clones and worktrees: yardd refuses a worker whose roots
-# differ.
+# The roots of this host's clones (<clones>/owner/name, each with an origin
+# remote) and lane worktrees. yardd's git calls for this host run here.
 clones = "clones"
 worktrees = "worktrees"
