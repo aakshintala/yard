@@ -21,6 +21,8 @@ pub trait Facts {
     fn last_park(&self, ticket: TicketId) -> Result<Option<ParkReason>, StoreError>;
     /// Whether the ticket's record shows its PR merged.
     fn merged(&self, ticket: TicketId) -> Result<bool, StoreError>;
+    /// The ticket's repo, `owner/name`.
+    fn repo(&self, ticket: TicketId) -> Result<String, StoreError>;
 }
 
 impl Facts for Store {
@@ -40,6 +42,10 @@ impl Facts for Store {
     fn merged(&self, ticket: TicketId) -> Result<bool, StoreError> {
         let merged = |row| matches!(Event::from_row(row), Ok(Event::Merged { .. }));
         Ok(self.events(ticket)?.iter().any(merged))
+    }
+
+    fn repo(&self, ticket: TicketId) -> Result<String, StoreError> {
+        Ok(self.ticket(ticket)?.repo)
     }
 }
 
@@ -282,6 +288,22 @@ pub fn authorize(
             (TokenCommand::Rotate, _) | (_, Admin) => Ok(()),
             _ => Err(Refusal("only admin manages tokens".to_string())),
         },
+        // Which repos is decided here; that the repo is one the config
+        // names, when the token is made.
+        Command::GhToken { repo } => match who {
+            Admin | Worker(_) => Ok(()),
+            Lane(own) => check(
+                facts.repo(own).map(|own| own == *repo),
+                "get a GitHub token for a repo other than its ticket's",
+            ),
+            ReviewWorker => refuse(
+                "get a GitHub token yet: yardd does not record what it sent the review worker",
+            ),
+            _ => refuse("get a GitHub token"),
+        },
+        Command::Credential { .. } => Err(Refusal(
+            "credential is git's helper and runs in the client; ask for gh-token".to_string(),
+        )),
         // Enrolling and revoking the owner's passkeys (section 4).
         Command::Owner { .. } => match who {
             Admin => Ok(()),
@@ -289,6 +311,25 @@ pub fn authorize(
                 "only admin manages the owner's passkeys".to_string(),
             )),
         },
+    }
+}
+
+/// The permissions of the GitHub token `yard gh-token` makes for `actor`
+/// (section 5): a lane's reads its repo's contents; admin and a lane-host
+/// worker get the conductor's set. Never `workflows`, `administration` or
+/// `statuses` write. `None` for an actor that gets none.
+pub fn gh_token_permissions(actor: &Actor) -> Option<serde_json::Value> {
+    match who(actor)? {
+        Who::Lane(_) => Some(serde_json::json!({ "contents": "read" })),
+        Who::Admin | Who::Worker(_) => Some(serde_json::json!({
+            "contents": "write",
+            "pull_requests": "write",
+            "issues": "write",
+            "actions": "write",
+            "checks": "read",
+            "statuses": "read",
+        })),
+        _ => None,
     }
 }
 
@@ -314,6 +355,8 @@ pub fn always_applied(command: &Command) -> bool {
                 owner_said: Some(_),
                 ..
             }
+            | Command::GhToken { .. }
+            | Command::Credential { .. }
     )
 }
 
@@ -352,6 +395,9 @@ mod tests {
         }
         fn merged(&self, _: TicketId) -> Result<bool, StoreError> {
             self.get(self.merged)
+        }
+        fn repo(&self, _: TicketId) -> Result<String, StoreError> {
+            self.get("o/r".to_string())
         }
     }
 
@@ -585,6 +631,34 @@ mod tests {
             ],
             &facts,
             "-y-------",
+        );
+    }
+
+    #[test]
+    fn a_github_token_is_for_admin_workers_and_a_lane_on_its_own_repo() {
+        let facts = holding();
+        //                                                      oasfslwru
+        row(&["gh-token", "--repo", "o/r"], &facts, "-y---yy--");
+        row(&["gh-token", "--repo", "o/other"], &facts, "-y----y--");
+        row(&["credential", "get"], &facts, "---------");
+        assert!(always_applied(&command(&["gh-token", "--repo", "o/r"])));
+        let lane = Actor::Identity("lane:t-1".to_string());
+        let worker = Actor::Identity("worker:mac".to_string());
+        let review = Actor::Identity("worker:review".to_string());
+        assert_eq!(
+            gh_token_permissions(&lane),
+            Some(serde_json::json!({ "contents": "read" }))
+        );
+        let conductor = gh_token_permissions(&worker).unwrap();
+        assert_eq!(gh_token_permissions(&Actor::Admin).unwrap(), conductor);
+        assert_eq!(conductor["contents"], "write");
+        assert_eq!(conductor["statuses"], "read");
+        assert!(conductor.get("workflows").is_none());
+        assert!(conductor.get("administration").is_none());
+        assert_eq!(gh_token_permissions(&review), None);
+        assert_eq!(
+            gh_token_permissions(&Actor::Identity("surveyor".to_string())),
+            None
         );
     }
 
