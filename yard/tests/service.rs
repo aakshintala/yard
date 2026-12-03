@@ -1075,6 +1075,10 @@ fn a_peer_that_never_reads_its_answer_is_closed_after_the_timeout() {
     client
         .write_all(format!("{}\n", serde_json::to_string(&request).unwrap()).as_bytes())
         .unwrap();
+    // The first byte starts yardd's clock: a fixed sleep from the request
+    // would race the time yardd takes to build an answer this big.
+    let mut first = [0u8; 1];
+    client.read_exact(&mut first).unwrap();
     std::thread::sleep(RESPONSE_TIMEOUT + Duration::from_secs(2));
 
     // yardd gave up on the answer: what it had written ends early.
