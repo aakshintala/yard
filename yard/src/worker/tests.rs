@@ -1478,6 +1478,13 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
             replies.write_all(reply.line().as_bytes()).unwrap();
         }
     });
+    // A worker sends its `capacity` first; a connection without one launches
+    // nothing.
+    connection.receive(Message::Capacity {
+        lanes: None,
+        builds: None,
+        repos: Vec::new(),
+    });
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection));
     let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT).live();
@@ -1674,6 +1681,210 @@ fn a_ticket_whose_worker_drops_at_its_build_waits_and_does_not_park() {
         refused.as_ref().unwrap_err().contains("not connected"),
         "{refused:?}"
     );
+}
+
+/// A worker for lane-host as a test drives it: registered through yardd's
+/// listener at `addr`, it answers `find` with nothing and `launch` with a
+/// start, and counts the launches. It sends `capacity` only when told.
+struct ScriptedWorker {
+    stream: TcpStream,
+    launches: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl ScriptedWorker {
+    fn register(dir: &Path, addr: &str) -> ScriptedWorker {
+        let (stream, answer) = register(dir, addr);
+        assert!(matches!(answer, Message::Registered { .. }), "{answer:?}");
+        let launches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (counted, mut replies) = (launches.clone(), stream.try_clone().unwrap());
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        // `register` read `registered` through a reader of its own; yardd
+        // sends nothing more before the test's first call.
+        std::thread::spawn(move || {
+            while let Ok(Some(message)) = read(&mut reader) {
+                let reply = match message {
+                    Message::Find { id, .. } => Message::Reply {
+                        id,
+                        ok: serde_json::Value::Null,
+                    },
+                    Message::Launch { id, key, .. } => {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        Message::Started {
+                            id,
+                            handle: key.clone(),
+                            key,
+                        }
+                    }
+                    _ => continue,
+                };
+                let _ = replies.write_all(reply.line().as_bytes());
+            }
+        });
+        ScriptedWorker { stream, launches }
+    }
+
+    fn capacity(&mut self, builds: Option<u32>) {
+        let capacity = Message::Capacity {
+            lanes: None,
+            builds,
+            repos: Vec::new(),
+        };
+        self.stream.write_all(capacity.line().as_bytes()).unwrap();
+    }
+
+    fn launches(&self) -> usize {
+        self.launches.load(Ordering::SeqCst)
+    }
+}
+
+/// A runner that connects lane-host's worker, by `connect`, as the first
+/// start begins: after the start took its build slot, before it launches.
+struct ConnectAtStart<'a> {
+    jobs: &'a RemoteJobRunner,
+    connect: std::cell::RefCell<Option<Box<dyn FnOnce() + 'a>>>,
+}
+
+impl JobRunner for ConnectAtStart<'_> {
+    fn start(
+        &self,
+        key: &str,
+        spec: &crate::ports::job_runner::JobSpec,
+    ) -> Result<JobHandle, PortError> {
+        if let Some(connect) = self.connect.borrow_mut().take() {
+            connect();
+        }
+        self.jobs.start(key, spec)
+    }
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.jobs.find(key)
+    }
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.jobs.stop(key)
+    }
+    fn wait(&self, job: &JobHandle) -> Result<crate::ports::job_runner::JobState, PortError> {
+        self.jobs.wait(job)
+    }
+    fn result(&self, job: &JobHandle) -> Result<crate::ports::job_runner::JobResult, PortError> {
+        self.jobs.result(job)
+    }
+}
+
+/// lane-host's worker, whose ceiling is `builds = 0`, connects for the
+/// first time, or reconnects, while a pass is between jobs: the pass took
+/// its build slot on the caps of the moment before, which allow one. No
+/// build launches before the worker's `capacity` arrives, nor after.
+#[test]
+fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
+    use crate::service::gate::Gated;
+
+    for reconnect in [false, true] {
+        let dir = temp_dir(&format!("connect-at-start-{reconnect}"));
+        let shared = Arc::new(Shared::new(1));
+        let (config, addr) = listen(&dir, shared.clone());
+        let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+        let ticket = store
+            .new_ticket(&NewTicket {
+                github_issue: None,
+                repo: "example/widgets".to_string(),
+                title: "Add the widget".to_string(),
+                body: String::new(),
+                kind: TicketKind::Task,
+                internal: false,
+                blocked_by: Vec::new(),
+                tier: Tier::Normal,
+            })
+            .unwrap()
+            .id;
+        let lease = Duration::from_secs(3600);
+        store.claim(ticket, "run@h", lease).unwrap();
+        let earlier = reconnect.then(|| {
+            // The earlier connection had no builds ceiling.
+            let mut worker = ScriptedWorker::register(&dir, &addr);
+            worker.capacity(None);
+            wait_until("the earlier capacity", || {
+                shared
+                    .workers
+                    .get("lane-host")
+                    .is_some_and(|c| c.capacity().is_some())
+            });
+            worker
+        });
+        let worker: std::cell::RefCell<Option<ScriptedWorker>> = Default::default();
+        let remote = RemoteJobRunner {
+            workers: shared.workers.clone(),
+            host: "lane-host".to_string(),
+            policy: LiveJobRunner::new(worker_config(&dir, &addr, RIGHT).live()),
+        };
+        let jobs = ConnectAtStart {
+            jobs: &remote,
+            connect: std::cell::RefCell::new(Some(Box::new(|| {
+                if let Some(earlier) = earlier {
+                    let gone = shared.workers.get("lane-host").unwrap();
+                    earlier.stream.shutdown(std::net::Shutdown::Both).unwrap();
+                    wait_until("the earlier connection to drop", || !gone.alive());
+                    wait_until("lane-host to be down", || {
+                        shared.workers.get("lane-host").is_none()
+                    });
+                }
+                let next = ScriptedWorker::register(&dir, &addr);
+                wait_until("the connection", || {
+                    shared.workers.get("lane-host").is_some()
+                });
+                *worker.borrow_mut() = Some(next);
+            }))),
+        };
+        let slots = shared.slots("lane-host");
+        let apply_caps =
+            || crate::dispatcher::apply_caps(&store, &config, &shared, "lane-host").map(drop);
+        let gate = Gated {
+            jobs: &jobs,
+            slots: &slots,
+            apply_caps: &apply_caps,
+            store: &store,
+            holder: "run@h",
+            lease,
+            queue: Duration::from_millis(1),
+            retry: Duration::from_secs(60),
+        };
+        let spec = crate::ports::job_runner::JobSpec {
+            ticket,
+            ticket_kind: TicketKind::Task,
+            kind: JobKind::Check,
+            worktree: dir.join("lane"),
+            brief: String::new(),
+            findings: Vec::new(),
+            authors: Vec::new(),
+            builder: None,
+            tier: Tier::Normal,
+            repair: None,
+            conflict: None,
+            merge_review: None,
+        };
+        let case = format!("reconnect: {reconnect}");
+        let before = gate.start("t-1-check-1000-1", &spec);
+        assert!(
+            matches!(&before, Err(PortError::HostDown { .. })),
+            "{case}: {before:?}"
+        );
+        let mut worker = worker.borrow_mut().take().unwrap();
+        assert_eq!(worker.launches(), 0, "{case}");
+        assert_eq!(slots.in_use(), 0, "{case}");
+
+        worker.capacity(Some(0));
+        wait_until("the capacity", || {
+            shared
+                .workers
+                .get("lane-host")
+                .is_some_and(|c| c.capacity().is_some())
+        });
+        let after = gate.start("t-1-check-1000-2", &spec);
+        assert!(
+            matches!(&after, Err(PortError::RateLimited { .. })),
+            "{case}: {after:?}"
+        );
+        assert_eq!(worker.launches(), 0, "{case}");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 #[test]

@@ -315,6 +315,23 @@ impl RemoteJobRunner {
                 host: self.host.clone(),
             })
     }
+
+    /// The connection to launch a job on. Until yardd has read this
+    /// connection's first `capacity`, the host's own ceiling is unknown: a
+    /// build slot taken on the caps of a moment before (the host down, or
+    /// an earlier connection) may be over it. So the host launches nothing
+    /// and fails as a down host does, and the pass waits and asks again on
+    /// the caps the `capacity` sets. A worker sends `capacity` as its first
+    /// line after `registered`, so the wait is short.
+    fn ready(&self) -> Result<Arc<Connection>, PortError> {
+        let connection = self.connection()?;
+        match connection.capacity() {
+            Some(_) => Ok(connection),
+            None => Err(PortError::HostDown {
+                host: self.host.clone(),
+            }),
+        }
+    }
 }
 
 impl JobRunner for RemoteJobRunner {
@@ -323,7 +340,7 @@ impl JobRunner for RemoteJobRunner {
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
-        let connection = self.connection()?;
+        let connection = self.ready()?;
         if let Some(handle) = self.find(key)? {
             return Ok(handle);
         }
@@ -349,7 +366,7 @@ impl JobRunner for RemoteJobRunner {
         spec: &JobSpec,
         prompt: &str,
     ) -> Result<JobHandle, PortError> {
-        let connection = self.connection()?;
+        let connection = self.ready()?;
         if let Some(handle) = self.find(key)? {
             return Ok(handle);
         }

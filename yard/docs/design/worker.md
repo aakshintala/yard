@@ -117,7 +117,7 @@ A ticket's host is recorded before anything touches its disk: the Claim step app
 Both caps already exist per host: `[hosts.<name>] lanes` and `builds` in the config, and the `slots` table that flywheel sets. What changes is that the dispatcher reads them for every host instead of only `[service] host`.
 
 - Effective cap for a host = the lower of flywheel's cap (`slots`, else config) and the worker's `capacity`. The host's ceiling lets whoever runs it lower the load without touching `yardd`.
-- A connected worker that has not yet sent its first `capacity` has zero lanes and zero builds: nothing starts or builds on the configured limits, which its ceiling may be below.
+- A connected worker that has not yet sent its first `capacity` has zero lanes and zero builds: nothing starts or builds on the configured limits, which its ceiling may be below. Until yardd has read that `capacity`, a launch on the connection fails as on a down host and the pass waits, so a build slot taken on the caps of a moment before (the host down, or an earlier connection) starts nothing over the new ceiling.
 - A ticket placed on a host no longer in `[hosts]` is listed as unplaced whether it holds a claim, is blocked, or is a candidate. A close needs no free lane: it ends a ticket's work, and a ceiling at zero must not keep it from stopping its job.
 - `Shared.slots` becomes one `BuildSlots` per host; `Gated` takes the pass's host's.
 - Each tick, the dispatcher runs held tickets on their own host as today, then places each ready ticket on the connected host that serves its repo (`capacity.repos`) and has the most free lanes, ties in config order. The sweep rule and red-main rule stay as they are.
