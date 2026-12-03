@@ -124,13 +124,20 @@ Build, then:
 ```sh
 sudo systemctl stop yardd
 sudo install -m 755 target/release/yard target/release/yardd /usr/local/bin/
+sudo install -d -m 755 /usr/local/share/yard/briefs
 sudo install -m 644 briefs/*.md /usr/local/share/yard/briefs/
+sudo install -m 644 deploy/yardd.service /etc/systemd/system/
+sudo systemctl daemon-reload
 sudo systemctl start yardd
 ```
 
-A stop kills running passes; the next start reruns them.
+A stop kills running passes; the next start reruns them. Install the unit file too: a new build may ship unit settings, such as `OOMPolicy=continue`, that an installed copy lacks.
+
+When the new build has a migration the old one does not know, `yardd` first writes a copy of the database to `[service] backup_dir`, named `yard-before-<last applied migration>.db` (`yard-before-user_version_<n>.db` for a store from before migrations were named), then migrates. If the copy cannot be written, `yardd` does not start and the database is untouched. A migrated database is refused by the old binary, so to go back to the old build, restore this copy (below) as well as installing the old binaries. `backup_keep` does not prune these copies; delete them by hand once the upgrade has proved itself. The `yard` CLI makes the same copy if it is the first to open the database after an upgrade, so start `yardd` before any lane user runs `yard`.
 
 ## Restore
+
+To put the database back to a backup: the `yard-before-*.db` copy from an upgrade, or one of the hourly `yard-<unix time>.db` files.
 
 ```sh
 sudo systemctl stop yardd
@@ -138,6 +145,8 @@ sudo -u yard cp <[service] backup_dir>/<backup> /var/lib/yard/yard.db
 sudo rm -f /var/lib/yard/yard.db-wal /var/lib/yard/yard.db-shm
 sudo systemctl start yardd
 ```
+
+Use the `database` path from `yard.toml` in place of `/var/lib/yard/yard.db`. Remove the `-wal` and `-shm` files: they belong to the database that was replaced, and SQLite would apply them to the restored one. Whatever the service recorded after the backup is lost. To go back to an older build, install its binaries before the start.
 
 ## Uninstall
 

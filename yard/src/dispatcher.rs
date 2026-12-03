@@ -85,7 +85,7 @@ impl Dispatcher {
         lanes: Arc<dyn Lanes>,
         shared: Arc<Shared>,
     ) -> Result<Dispatcher, StoreError> {
-        let store = Store::open(&config.database, clock.clone())?;
+        let store = Store::open_configured(&config, clock.clone())?;
         Ok(Dispatcher {
             config,
             store,
@@ -594,7 +594,7 @@ fn stored_errors(
     clock: &Arc<dyn Clock>,
     id: TicketId,
 ) -> Result<(i64, u32), StoreError> {
-    let store = Store::open(&config.database, clock.clone())?;
+    let store = Store::open_configured(config, clock.clone())?;
     let since = store
         .events(id)?
         .into_iter()
@@ -613,7 +613,7 @@ fn park_failed(
     id: TicketId,
     error: &str,
 ) -> Result<(), StoreError> {
-    let store = Store::open(&config.database, clock.clone())?;
+    let store = Store::open_configured(config, clock.clone())?;
     let ticket = store.ticket(id)?;
     // An unreadable event is no reason not to park: it may be the error.
     let events: Vec<Event> = store
