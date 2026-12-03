@@ -154,19 +154,27 @@ impl Store {
             .optional()?)
     }
 
-    /// Record that token `id` was just used, from `from`. When `id` replaces
-    /// a token that is still unrevoked, revoke that one in the same
+    /// Record that token `id` was just used, from `from`, if it is still
+    /// live: `false`, and nothing recorded, when it is not. When `id`
+    /// replaces a token that is still unrevoked, revoke that one in the same
     /// transaction, with a `token.revoke` audit row by `id`'s identity: a
     /// rotate completes on the new token's first use.
-    pub fn token_used(&self, id: i64, from: &str) -> Result<(), StoreError> {
+    pub fn token_used(&self, id: i64, from: &str) -> Result<bool, StoreError> {
         let tx = self.transaction()?;
         let now = self.now();
-        let identity: String = tx.query_row(
-            "UPDATE tokens SET last_used_at = ?2, last_used_from = ?3 WHERE id = ?1
-             RETURNING identity",
-            params![id, now.0, from],
-            |row| row.get(0),
-        )?;
+        let Some(identity) = tx
+            .query_row(
+                "UPDATE tokens SET last_used_at = ?2, last_used_from = ?3
+                 WHERE id = ?1 AND revoked_at IS NULL
+                   AND (expires_at IS NULL OR expires_at > ?2)
+                 RETURNING identity",
+                params![id, now.0, from],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        else {
+            return Ok(false);
+        };
         let replaced = tx
             .query_row(
                 &format!(
@@ -183,7 +191,7 @@ impl Store {
             audit(&tx, &identity, "token.revoke", &subject(&old), now)?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     /// Every live token, oldest first.
@@ -393,14 +401,14 @@ mod tests {
             store.live_tokens().unwrap().iter().map(|t| t.id).collect()
         };
         assert_eq!(ids(&store), [old.id, lost.id]);
-        store.token_used(old.id, "socket:1").unwrap();
+        assert!(store.token_used(old.id, "socket:1").unwrap());
         let rotated = store
             .rotate_token(old.id, &new("worker:mac", "h3"), "worker:mac")
             .unwrap()
             .unwrap();
         assert_eq!(rotated.replaces, Some(old.id));
         assert_eq!(ids(&store), [old.id, rotated.id]);
-        store.token_used(rotated.id, "socket:1").unwrap();
+        assert!(store.token_used(rotated.id, "socket:1").unwrap());
         assert_eq!(ids(&store), [rotated.id]);
         let old = store.token_by_hash("h1").unwrap().unwrap();
         assert_eq!(old.revoked_by.as_deref(), Some("worker:mac"));
@@ -425,6 +433,31 @@ mod tests {
                 "token.rotate",
                 "token.revoke"
             ]
+        );
+    }
+
+    #[test]
+    fn a_replacement_revoked_after_its_lookup_is_not_used_and_keeps_the_old_token() {
+        let (store, _) = store();
+        let old = store
+            .issue_token(&new("worker:mac", "h1"), "admin")
+            .unwrap();
+        let first = store
+            .rotate_token(old.id, &new("worker:mac", "h2"), "worker:mac")
+            .unwrap()
+            .unwrap();
+        // A request looked `first` up as live; a rotate with `old` then
+        // revokes it before the request records its use.
+        store
+            .rotate_token(old.id, &new("worker:mac", "h3"), "worker:mac")
+            .unwrap()
+            .unwrap();
+        assert!(!store.token_used(first.id, "socket:1").unwrap());
+        let old = store.token_by_hash("h1").unwrap().unwrap();
+        assert!(old.live(store.now()));
+        assert_eq!(
+            store.token_by_hash("h2").unwrap().unwrap().last_used_at,
+            None
         );
     }
 
