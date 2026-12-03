@@ -16,7 +16,7 @@ use yard::ports::git::fake::{FakeGit, FakeRepair};
 use yard::ports::git::{Git, MergeMain, Worktree};
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::github::{
-    CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, PrWait, Rerun, ReviewStatus,
+    Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, PrWait, Rerun, ReviewStatus,
 };
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
@@ -80,6 +80,7 @@ impl World {
                 passes: self.passes.clone(),
                 deep_paths: Vec::new(),
                 ci_start: CI_START,
+                required_checks: Vec::new(),
             },
         }
     }
@@ -468,6 +469,32 @@ fn a_pr_with_a_check_never_parks_however_old_the_push() {
             on: Wait::ChecksPending,
         }
     );
+}
+
+#[test]
+fn a_required_check_github_has_not_created_yet_is_pending_until_it_passes() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Passed);
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.required_checks = vec!["ci".to_string(), "late".to_string()];
+
+    // `ci` passed and `late` is not listed yet: CI is not green.
+    let pending = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::ChecksPending,
+    };
+    assert_eq!(conductor.run(ticket).unwrap().outcome, pending);
+    assert!(!world.record(ticket).contains(&"wait_ci.done".to_string()));
+
+    let mut snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+    snapshot.checks.push(Check {
+        name: "late".to_string(),
+        state: CheckState::Passed,
+        run: None,
+    });
+    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    assert_eq!(conductor.run(ticket).unwrap(), done());
 }
 
 #[test]
@@ -1276,6 +1303,37 @@ fn a_behind_read_after_a_refusal_neither_parks_on_a_stale_read_nor_on_the_confli
             assert_eq!(conductor.run(ticket).unwrap(), done());
         }
     }
+}
+
+/// #171: a behind read after a refusal judges the checks before it merges
+/// main: a failed check is rerun, never merged over when main is in already.
+#[test]
+fn a_behind_read_after_a_refusal_with_a_failed_check_reruns_and_does_not_merge() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let github = Limited {
+        inner: &world.github,
+        on_open: Cell::new(false),
+        on_read: Cell::new(false),
+        refusals: Cell::new(1),
+        after_read: &|| {},
+    };
+    let conductor = Conductor {
+        github: &github,
+        ..world.conductor("lane-a")
+    };
+    conductor.run(ticket).unwrap();
+    let mut read = world.github.fetch_pr(REPO, PrNumber(1)).unwrap();
+    read.behind = true;
+    read.checks[0].state = CheckState::Failed;
+    let head = read.head.clone();
+    world.github.set_pr(PrNumber(1), read).unwrap();
+    world.git.set_merge_main(MergeMain::UpToDate);
+
+    let report = conductor.run(ticket).unwrap();
+    assert_ne!(report, done());
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+    assert_eq!(world.github.reruns(), [head]);
 }
 
 const ISSUE: IssueNumber = IssueNumber(9);
@@ -2886,6 +2944,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
     // A verify started on both findings by a pass that then died.
     let run = world.store.start_run(ticket, "test-host").unwrap();
     let job = world.store.new_job(run, ticket, JobKind::Verify).unwrap();
+    world.store.set_job_commit(job.id, &sha("c2")).unwrap();
     let stale = JobOutput::Verify {
         open: vec![a],
         new: Vec::new(),
@@ -3790,6 +3849,7 @@ fn run_with_deep_paths(world: &World, ticket: TicketId, deep_paths: &[&str]) -> 
             passes: world.passes.clone(),
             deep_paths: deep_paths.iter().map(|path| path.to_string()).collect(),
             ci_start: CI_START,
+            required_checks: Vec::new(),
         },
     };
     conductor.run(ticket).unwrap()
@@ -4522,4 +4582,358 @@ fn a_build_job_that_ended_with_no_done_event_is_taken_and_not_run_again() {
     let built = events.iter().find(|e| e.name == "build.done").unwrap();
     assert_eq!(built.payload["job"], left.id.0);
     assert_eq!(built.payload["commit"], "B");
+}
+
+/// A ticket waiting on CI at the pushed c1, whose PR then shows `head`, a
+/// commit the record never pushed and not an ancestor of c1: the next pass
+/// parks it `head_moved`. The worktree is clean.
+fn parked_head_moved(world: &World, head: &CommitSha) -> TicketId {
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
+    let shows = FakeGitHub::snapshot(head, CheckState::Passed);
+    world.github.set_pr(PrNumber(1), shows).unwrap();
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::HeadMoved);
+    world.git.leave_unchanged();
+    ticket
+}
+
+fn adopt(world: &World, ticket: TicketId) -> Result<Vec<String>, ConductorError> {
+    let rows = yard::conductor::adopt(
+        &world.store,
+        &world.git,
+        &world.github,
+        ticket,
+        "flywheel",
+        "repaired the lane by hand",
+    )?;
+    Ok(rows.into_iter().map(|row| row.name).collect())
+}
+
+/// The adoption is refused, saying `why`, and the record is as it was.
+fn adoption_refused(world: &World, ticket: TicketId, why: &str) {
+    let before = world.record(ticket);
+    match adopt(world, ticket) {
+        Err(ConductorError::Store(StoreError::Refused { reason, .. })) => {
+            assert!(reason.contains(why), "{reason}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert_eq!(world.record(ticket), before);
+}
+
+#[test]
+fn an_adopted_hand_push_is_checked_waits_on_ci_is_reviewed_and_merges() {
+    let world = World::new();
+    // A role commits c2 on top of the pushed c1 in the lane's worktree and
+    // pushes it.
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    let by_hand = world.git.commit(&worktree, "repair by hand").unwrap();
+    assert_eq!(by_hand, sha("c2"));
+    let pending = FakeGitHub::snapshot(&by_hand, CheckState::Pending);
+    world.github.set_pr(PrNumber(1), pending).unwrap();
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::HeadMoved);
+    // Every unpark parks again.
+    world
+        .store
+        .append_event(ticket, "unparked", &serde_json::json!({"by": "flywheel"}))
+        .unwrap();
+    assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
+
+    world.git.leave_unchanged_for(2);
+    assert_eq!(adopt(&world, ticket).unwrap(), ["head.adopted", "unparked"]);
+    let adopted = world.store.events(ticket).unwrap();
+    let adopted = &adopted[adopted.len() - 2].payload;
+    assert_eq!(adopted["from"], "c1");
+    assert_eq!(adopted["commit"], "c2");
+    assert_eq!(adopted["by"], "flywheel");
+    assert_eq!(adopted["note"], "repaired the lane by hand");
+
+    // The local check runs on c2, then the ticket waits on CI there.
+    let waiting = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::ChecksPending,
+    };
+    assert_eq!(world.run(ticket).outcome, waiting);
+    let record = world.record(ticket);
+    let after = record
+        .iter()
+        .rposition(|name| name == "head.adopted")
+        .unwrap();
+    assert_eq!(record[after + 2..], ["check.done"]);
+
+    let green = FakeGitHub::snapshot(&by_hand, CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+    assert_eq!(world.run(ticket), done());
+    let record = world.record(ticket);
+    let tail: Vec<&str> = record[after + 3..].iter().map(String::as_str).collect();
+    assert_eq!(
+        tail[..4],
+        ["wait_ci.done", "review.done", "review.done", "merge.done"]
+    );
+    // Yard pushed nothing over the hand push; the reviews' status is on c2.
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+    assert!(
+        world
+            .github
+            .statuses()
+            .iter()
+            .any(|(commit, _)| *commit == by_hand)
+    );
+}
+
+#[test]
+fn an_adoption_is_refused_when_the_worktree_head_is_not_the_pr_head() {
+    let world = World::new();
+    let outside = world.git.commit_from_outside();
+    let ticket = parked_head_moved(&world, &outside);
+    // The worktree is still at c1; GitHub shows the outside c2.
+    adoption_refused(&world, ticket, "is not the pull request's head");
+}
+
+#[test]
+fn an_adoption_is_refused_when_the_worktree_is_dirty() {
+    let world = World::new();
+    // The head c2 is the PR's and descends from c1; only the tree is dirty:
+    // `changed` answers true.
+    let (ticket, _) = hand_pushed(&world, CheckState::Pending);
+    adoption_refused(&world, ticket, "uncommitted changes");
+}
+
+#[test]
+fn an_adoption_is_refused_when_the_head_does_not_descend_from_the_pushed_commit() {
+    let world = World::new();
+    let elsewhere = sha("x1");
+    let ticket = parked_head_moved(&world, &elsewhere);
+    world.git.set_head(elsewhere);
+    adoption_refused(
+        &world,
+        ticket,
+        "does not descend from the last pushed commit c1",
+    );
+}
+
+#[test]
+fn an_adoption_is_refused_unless_the_last_record_is_a_head_moved_park() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
+    world.git.leave_unchanged();
+    adoption_refused(&world, ticket, "is not a head_moved park");
+
+    // A head_moved park followed by an unpark is not one either.
+    let world = World::new();
+    let outside = world.git.commit_from_outside();
+    let ticket = parked_head_moved(&world, &outside);
+    world.git.set_head(outside);
+    world
+        .store
+        .append_event(ticket, "unparked", &serde_json::json!({"by": "flywheel"}))
+        .unwrap();
+    adoption_refused(&world, ticket, "is not a head_moved park");
+}
+
+/// A ticket waiting on CI at c1 whose lane a role repaired by hand: c2 sits on
+/// the PR (checks `state`) and in the worktree, and the ticket is parked
+/// `head_moved`.
+fn hand_pushed(world: &World, state: CheckState) -> (TicketId, CommitSha) {
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    let by_hand = world.git.commit(&worktree, "repair by hand").unwrap();
+    let shows = FakeGitHub::snapshot(&by_hand, state);
+    world.github.set_pr(PrNumber(1), shows).unwrap();
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::HeadMoved);
+    (ticket, by_hand)
+}
+
+#[test]
+fn a_review_left_behind_on_the_old_head_is_not_recorded_on_an_adopted_head() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
+    // A review of c1 was started, and yardd died before it recorded one.
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let left = world.store.new_job(run, ticket, JobKind::Review).unwrap();
+    world.store.set_job_commit(left.id, &sha("c1")).unwrap();
+    // A role then repairs the lane by hand, and the ticket is adopted on c2.
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    let by_hand = world.git.commit(&worktree, "repair by hand").unwrap();
+    let pending = FakeGitHub::snapshot(&by_hand, CheckState::Pending);
+    world.github.set_pr(PrNumber(1), pending).unwrap();
+    assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
+    world.git.leave_unchanged_for(2);
+    adopt(&world, ticket).unwrap();
+    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
+    let green = FakeGitHub::snapshot(&by_hand, CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+    assert_eq!(world.run(ticket), done());
+
+    let events = world.store.events(ticket).unwrap();
+    let reviews: Vec<_> = events.iter().filter(|e| e.name == "review.done").collect();
+    assert_eq!(reviews.len(), 2);
+    for review in reviews {
+        assert_ne!(review.payload["job"], left.id.0);
+        assert_eq!(review.payload["commit"], by_hand.0);
+    }
+    assert!(
+        world
+            .store
+            .unfinished_job(ticket, JobKind::Review)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn an_adoption_is_refused_when_the_worktree_changes_while_it_is_checked() {
+    let world = World::new();
+    let (ticket, _) = hand_pushed(&world, CheckState::Pending);
+    // Clean at the first read, edited by the time the events are appended.
+    world.git.leave_unchanged_for(1);
+    adoption_refused(&world, ticket, "uncommitted changes");
+}
+
+#[test]
+fn an_adoption_is_refused_when_the_head_moves_while_the_ancestry_is_fetched() {
+    let world = World::new();
+    let (ticket, _) = hand_pushed(&world, CheckState::Pending);
+    world.git.leave_unchanged_for(2);
+    // A commit lands while the recheck inside the transaction fetches.
+    world.git.move_head_on_ancestor(2, sha("c9"));
+    adoption_refused(&world, ticket, "moved from c2 to c9");
+}
+
+#[test]
+fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_findings() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    one_finding(&world);
+    // The fix c2 is pushed; CI has not been read on it yet.
+    let outcome = world.run(ticket).outcome;
+    assert!(matches!(outcome, Outcome::Wait { .. }), "{outcome:?}");
+    // A verify of the fix on c2 finished, closing every finding, and yardd
+    // died before recording it.
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let left = world.store.new_job(run, ticket, JobKind::Verify).unwrap();
+    world.store.set_job_commit(left.id, &sha("c2")).unwrap();
+    let spec = JobSpec {
+        ticket,
+        kind: JobKind::Verify,
+        worktree: world.worktree(ticket).path,
+        brief: "Add the widget".to_string(),
+        findings: world.store.open_findings(ticket).unwrap(),
+        authors: Vec::new(),
+        tier: Tier::Normal,
+        repair: None,
+        conflict: None,
+    };
+    let handle = world.jobs.start(&left.key, &spec).unwrap();
+    world.store.set_job_handle(left.id, &handle.0).unwrap();
+    // A role repairs the lane by hand on c3, and the ticket is adopted there.
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    let by_hand = world.git.commit(&worktree, "repair by hand").unwrap();
+    assert_eq!(by_hand, sha("c3"));
+    let pending = FakeGitHub::snapshot(&by_hand, CheckState::Pending);
+    world.github.set_pr(PrNumber(1), pending).unwrap();
+    assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
+    world.git.leave_unchanged_for(2);
+    adopt(&world, ticket).unwrap();
+    // The review of c3 finds a new blocking defect.
+    let blocking = "src/widget.rs:4: the hand repair drops the fifth item";
+    let review = JobOutput::Review {
+        findings: vec![blocking.to_string()],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    let green = FakeGitHub::snapshot(&by_hand, CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
+
+    // The new finding went to a fix, not to the verify left on c2.
+    let fixes = jobs_of(&world, JobKind::Fix);
+    let last_fix = fixes.last().unwrap();
+    assert!(
+        last_fix.findings.iter().any(|f| f.body == blocking),
+        "{last_fix:?}"
+    );
+    assert!(
+        world
+            .store
+            .open_findings(ticket)
+            .unwrap()
+            .iter()
+            .any(|f| f.body == blocking)
+    );
+
+    // The fix c4 passes CI; a fresh verify on c4 runs, and the one left on c2
+    // was discarded and recorded nothing.
+    let fixed = FakeGitHub::snapshot(&sha("c4"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), fixed).unwrap();
+    assert_eq!(world.run(ticket), done());
+    assert!(world.jobs.stopped().contains(&left.key));
+    let events = world.store.events(ticket).unwrap();
+    let verifies: Vec<_> = events.iter().filter(|e| e.name == "verify.done").collect();
+    assert_eq!(verifies.len(), 1);
+    assert_ne!(verifies[0].payload["job"], left.id.0);
+    assert_eq!(verifies[0].payload["commit"], "c4");
+}
+
+#[test]
+fn a_commit_made_just_after_an_adoption_is_moved_checked_and_reviewed_before_the_merge() {
+    let world = World::new();
+    let (ticket, by_hand) = hand_pushed(&world, CheckState::Pending);
+    world.git.leave_unchanged_for(2);
+    adopt(&world, ticket).unwrap();
+    // A role commits c3 between adopt's last read of the worktree and its
+    // append: nothing serializes yard with an editor.
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    let late = world.git.commit(&worktree, "late edit").unwrap();
+    assert_ne!(late, by_hand);
+    // Not pushed: GitHub still shows the adopted c2.
+    let green = FakeGitHub::snapshot(&by_hand, CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
+    // Yard pushed c3 itself; GitHub catches up.
+    assert_eq!(world.git.pushed().last(), Some(&late));
+    let caught_up = FakeGitHub::snapshot(&late, CheckState::Passed);
+    world.github.set_pr(PrNumber(1), caught_up).unwrap();
+    let passes = (0..6).take_while(|_| world.run(ticket) != done()).count();
+    assert!(passes < 6, "{:?}", world.record(ticket));
+
+    let events = world.store.events(ticket).unwrap();
+    let adopted = events
+        .iter()
+        .rposition(|e| e.name == "head.adopted")
+        .unwrap();
+    let after: Vec<_> = events[adopted..].iter().collect();
+    let moved = after
+        .iter()
+        .position(|e| e.name == "worktree.moved")
+        .unwrap();
+    assert_eq!(after[moved].payload["commit"], late.0);
+    let checked = after.iter().position(|e| e.name == "check.done").unwrap();
+    assert!(moved < checked);
+    assert_eq!(after[checked].payload["commit"], late.0);
+    for review in after.iter().filter(|e| e.name == "review.done") {
+        assert_eq!(review.payload["commit"], late.0);
+    }
+    let merged = after.iter().position(|e| e.name == "merge.done").unwrap();
+    assert!(checked < merged);
 }

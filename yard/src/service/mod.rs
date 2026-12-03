@@ -34,11 +34,12 @@ use crate::dispatcher::Dispatcher;
 use crate::ports::PortError;
 use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::git::Git;
+use crate::ports::git::remote::RemoteGit;
 use crate::ports::github::GitHub;
 use crate::ports::job_runner::JobRunner;
 use crate::ports::job_runner::remote::{RemoteJobRunner, Workers};
-use crate::store::{Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::store::{EventRow, Store, StoreError};
+use crate::types::TicketId;
 
 use gate::{BuildSlots, Gated};
 use hold::HoldMerges;
@@ -53,6 +54,9 @@ pub fn holder(host: &str) -> String {
 /// What the dispatcher, the server and the passes share in memory.
 pub struct Shared {
     state: Mutex<State>,
+    /// Held across one admission's store reads, so admissions do not race
+    /// each other while `state` stays free for everyone else.
+    admission: Mutex<()>,
     pub slots: BuildSlots,
     /// `yard wait` requests being answered now.
     pub waits: AtomicUsize,
@@ -68,9 +72,11 @@ pub struct State {
     pub red: BTreeSet<String>,
     /// Tickets with a pass running in this process.
     pub running: BTreeSet<TicketId>,
-    /// When a ticket whose last pass ended in a wait or an error may run again.
+    /// When a ticket whose last pass ended in a wait or an error may run
+    /// again, on the clock's monotonic reading: a wall clock step neither
+    /// delays nor hastens it.
     #[serde(skip)]
-    pub not_before: HashMap<TicketId, Timestamp>,
+    pub not_before: HashMap<TicketId, Duration>,
     /// How many passes in a row over a ticket ended in an error, counted
     /// since the ticket's latest `unparked`, by its event seq.
     #[serde(skip)]
@@ -86,6 +92,7 @@ impl Shared {
     pub fn new(build_cap: u32) -> Shared {
         Shared {
             state: Mutex::new(State::default()),
+            admission: Mutex::new(()),
             slots: BuildSlots::new(build_cap),
             waits: AtomicUsize::new(0),
         }
@@ -93,6 +100,13 @@ impl Shared {
 
     pub fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The lock one admission holds from its first check to its insert.
+    pub fn admission(&self) -> MutexGuard<'_, ()> {
+        self.admission
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -105,6 +119,15 @@ pub trait Lanes: Send + Sync {
 
     /// Whether CI is green on the head of the repo's base branch.
     fn main_green(&self, repo: &str) -> Result<bool, ConductorError>;
+
+    /// `yard adopt`: [`crate::conductor::adopt`] with this host's git and
+    /// GitHub for the ticket's repo.
+    fn adopt(
+        &self,
+        ticket: TicketId,
+        by: &str,
+        note: &str,
+    ) -> Result<Vec<EventRow>, ConductorError>;
 }
 
 /// The ports one pass runs with.
@@ -140,9 +163,17 @@ pub fn run_pass(
         retry: Duration::from_secs(config.service.wait_secs),
     };
     let repo = ports.store.ticket(ticket)?.repo;
-    let (deep_paths, ci_start) = match config.repos.get(&repo) {
-        Some(repo) => (repo.deep_paths.clone(), repo.ci_start()),
-        None => (Vec::new(), crate::config::Repo::default_ci_start()),
+    let (deep_paths, ci_start, required_checks) = match config.repos.get(&repo) {
+        Some(repo) => (
+            repo.deep_paths.clone(),
+            repo.ci_start(),
+            repo.required_checks.clone(),
+        ),
+        None => (
+            Vec::new(),
+            crate::config::Repo::default_ci_start(),
+            Vec::new(),
+        ),
     };
     let conductor = Conductor {
         store: ports.store,
@@ -156,6 +187,7 @@ pub fn run_pass(
             passes: config.jobs.state.join("passes"),
             deep_paths,
             ci_start,
+            required_checks,
         },
     };
     conductor.run(ticket)
@@ -217,24 +249,29 @@ impl Lanes for LiveLanes {
             .hosts
             .get(host)
             .is_some_and(|host| host.worker_token.is_some());
-        let (git, github) = (live.git, live.github);
-        let remote_jobs;
-        let jobs: &dyn JobRunner = match remote {
+        let github = live.github;
+        let (remote_jobs, remote_git);
+        let (jobs, git): (&dyn JobRunner, &dyn Git) = match remote {
             true => {
+                remote_git = RemoteGit {
+                    workers: self.workers.clone(),
+                    host: host.clone(),
+                    main: live.git.main.clone(),
+                };
                 remote_jobs = RemoteJobRunner {
                     workers: self.workers.clone(),
                     host: host.clone(),
                     policy: live.jobs,
                 };
-                &remote_jobs
+                (&remote_jobs, &remote_git)
             }
-            false => &live.jobs,
+            false => (&live.jobs, &live.git),
         };
         let ports = Ports {
             store: &store,
             github: &github,
             jobs,
-            git: &git,
+            git,
         };
         run_pass(ports, &self.config, shared, ticket)
     }
@@ -242,6 +279,18 @@ impl Lanes for LiveLanes {
     fn main_green(&self, repo: &str) -> Result<bool, ConductorError> {
         let live = live_ports(&self.config, &self.yard, Some(repo))?;
         Ok(live.github.base_ci_green(repo)?)
+    }
+
+    fn adopt(
+        &self,
+        ticket: TicketId,
+        by: &str,
+        note: &str,
+    ) -> Result<Vec<EventRow>, ConductorError> {
+        let store = Store::open(&self.config.database, Arc::new(SystemClock))?;
+        let repo = store.ticket(ticket)?.repo;
+        let live = live_ports(&self.config, &self.yard, Some(&repo))?;
+        crate::conductor::adopt(&store, &live.git, &live.github, ticket, by, note)
     }
 }
 

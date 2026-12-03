@@ -112,6 +112,21 @@ pub enum Command {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Adopt a head pushed by hand to a ticket parked `head_moved`: the
+    /// worktree must be clean and its head the PR's head on GitHub,
+    /// descending from the last pushed commit. The ticket runs again, with
+    /// the check, the CI wait and the first review on that head.
+    Adopt {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The role adopting the head. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+        /// Why the head was pushed by hand.
+        #[arg(long)]
+        note: String,
+    },
     /// Answer the questions a ticket parked on: record the answer as a
     /// decision its briefs carry, and let it run again.
     Answer {
@@ -661,7 +676,9 @@ fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let config = Config::load(&cli.config)?;
     let store = Store::open(&config.database, Arc::new(SystemClock))?;
     let repo = match &cli.command {
-        Command::Run { ticket, .. } => Some(store.ticket(*ticket)?.repo),
+        Command::Run { ticket, .. } | Command::Adopt { ticket, .. } => {
+            Some(store.ticket(*ticket)?.repo)
+        }
         _ => None,
     };
     let live = live_ports(&config, yard, repo.as_deref())?;
@@ -708,6 +725,7 @@ pub fn live_ports(
         check_tests: None,
         deep_paths: Vec::new(),
         ci_start_minutes: crate::config::DEFAULT_CI_START_MINUTES,
+        required_checks: Vec::new(),
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
@@ -786,6 +804,11 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
             host,
             holder,
         } => run_pass(*ticket, host.as_deref(), holder.as_deref(), env),
+        Command::Adopt { ticket, by, note } => {
+            let by = named(by)?;
+            let rows = conductor::adopt(env.store, env.git, env.github, *ticket, by, note)?;
+            adopted(&rows)
+        }
         command => execute_store(command, env.store, env.config, stdin),
     }
 }
@@ -843,6 +866,7 @@ pub fn execute_store_guarded(
             Output::new(claim, text)
         }
         Command::Run { .. } => Err(CliError::NeedsService("run")),
+        Command::Adopt { .. } => Err(CliError::NeedsService("adopt")),
         Command::Pause => Err(CliError::NeedsService("pause")),
         Command::Resume => Err(CliError::NeedsService("resume")),
         Command::Status {
@@ -1058,15 +1082,21 @@ pub fn execute_store_guarded(
     }
 }
 
+/// What `yard adopt` prints: the rows it appended.
+pub(crate) fn adopted(rows: &[EventRow]) -> Result<Output, CliError> {
+    let text = rows.iter().map(event_line).collect::<Vec<_>>().join("\n");
+    Output::new(rows, text)
+}
+
 /// The name a record carries as `by`. yardd and `--direct` set it with
 /// [`set_by`] before a command runs, so none here is a caller that did not.
-fn named(by: &Option<String>) -> Result<&str, CliError> {
+pub(crate) fn named(by: &Option<String>) -> Result<&str, CliError> {
     by.as_deref()
         .ok_or_else(|| CliError::Usage("give --by".to_string()))
 }
 
 /// The `by` of a command whose record carries one: `ack`, `unpark`,
-/// `answer`, `settle`, `ticket close`, `ticket tier`, `miss` and
+/// `adopt`, `answer`, `settle`, `ticket close`, `ticket tier`, `miss` and
 /// `session record`.
 pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
     match command {
@@ -1076,6 +1106,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         }
         | Command::Ack { by, .. }
         | Command::Unpark { by, .. }
+        | Command::Adopt { by, .. }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
         | Command::Ticket {
@@ -1405,9 +1436,17 @@ fn run_pass(
     if !hosts.contains_key(host) {
         return Err(CliError::UnknownHost(host.to_string()));
     }
-    let (deep_paths, ci_start) = match env.config.repos.get(&repo) {
-        Some(repo) => (repo.deep_paths.clone(), repo.ci_start()),
-        None => (Vec::new(), crate::config::Repo::default_ci_start()),
+    let (deep_paths, ci_start, required_checks) = match env.config.repos.get(&repo) {
+        Some(repo) => (
+            repo.deep_paths.clone(),
+            repo.ci_start(),
+            repo.required_checks.clone(),
+        ),
+        None => (
+            Vec::new(),
+            crate::config::Repo::default_ci_start(),
+            Vec::new(),
+        ),
     };
     let conductor = Conductor {
         store: env.store,
@@ -1421,6 +1460,7 @@ fn run_pass(
             passes: env.config.jobs.state.join("passes"),
             deep_paths,
             ci_start,
+            required_checks,
         },
     };
     outcome(&conductor.run(ticket)?)

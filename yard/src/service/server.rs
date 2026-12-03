@@ -24,7 +24,7 @@ use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
     CliError, Command, CommitmentCommand, LessonCommand, Output, Pace, SessionCommand,
-    TicketCommand, execute_store_guarded, outcome, set_by, wait_output,
+    TicketCommand, adopted, execute_store_guarded, named, outcome, set_by, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -42,6 +42,9 @@ pub const MAX_CONNECTIONS: usize = 128;
 
 /// How long a client has to send its whole request.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a peer has to read the whole answer once it is ready, so one
+/// that never reads frees its connection.
+pub const RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Request {
@@ -129,9 +132,9 @@ impl Server {
             },
             Err(error) => Response::Error(format!("reading the request: {error}")),
         };
-        let mut stream = stream;
-        let _ = serde_json::to_writer(&mut stream, &response);
-        let _ = stream.write_all(b"\n");
+        let mut answer = serde_json::to_vec(&response).unwrap_or_default();
+        answer.push(b'\n');
+        let _ = write_by(&stream, &answer, Instant::now() + RESPONSE_TIMEOUT);
     }
 
     /// Run one command, as a peer on yardd's own uid, and say how it went.
@@ -292,6 +295,9 @@ impl Server {
                 )?;
                 outcome(&report)
             }
+            Command::Adopt { ticket, by, note } => {
+                adopted(&self.lanes.adopt(*ticket, named(by)?, note)?)
+            }
             Command::Pause => {
                 self.shared.lock().paused = true;
                 self.status()
@@ -412,6 +418,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Events { .. }
         | Command::Ack { .. }
         | Command::Unpark { .. }
+        | Command::Adopt { .. }
         | Command::Pause
         | Command::Resume
         | Command::Status { .. }
@@ -437,7 +444,7 @@ fn command_word(command: &Command) -> String {
 }
 
 /// The actor a command names by argument, when it names one: `--by` on
-/// `ack`, `unpark`, `answer`, `settle`, `close`, `ticket close` and
+/// `ack`, `unpark`, `adopt`, `answer`, `settle`, `close`, `ticket close` and
 /// `ticket tier`, `--from` on `post`, `--role` on `status`,
 /// `commitment add` and `lesson add`, and `--by` on `miss` and
 /// `session record`. A `--holder` is not the caller's name: the table
@@ -446,6 +453,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
     match command {
         Command::Ack { by, .. }
         | Command::Unpark { by, .. }
+        | Command::Adopt { by, .. }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
         | Command::Ticket {
@@ -510,6 +518,25 @@ impl Drop for Waiting<'_> {
 /// Whether the client of a connection has hung up. A client sends its one
 /// request and nothing after it, so a read that finds nothing yet means it is
 /// still there and end of file means it has gone.
+/// Write all of `bytes` by `until`, each write waiting only for the time
+/// left, so a peer that reads slowly or not at all cannot hold the thread.
+fn write_by(stream: &UnixStream, mut bytes: &[u8], until: Instant) -> std::io::Result<()> {
+    while !bytes.is_empty() {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        stream.set_write_timeout(Some(left))?;
+        match (&mut &*stream).write(bytes) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(written) => bytes = &bytes[written..],
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 fn peer_closed(stream: &UnixStream) -> bool {
     if stream.set_nonblocking(true).is_err() {
         return true;

@@ -68,6 +68,23 @@ pub struct PrSnapshot {
     pub behind: bool,
 }
 
+impl PrSnapshot {
+    /// Count each of `required` that GitHub lists no check for as pending.
+    /// GitHub creates a check only when its job is queued, so a read can show
+    /// some of a head's checks all green before a later one exists.
+    pub fn expect(&mut self, required: &[String]) {
+        for name in required {
+            if !self.checks.iter().any(|check| &check.name == name) {
+                self.checks.push(Check {
+                    name: name.clone(),
+                    state: CheckState::Pending,
+                    run: None,
+                });
+            }
+        }
+    }
+}
+
 /// Why a PR read cannot be trusted yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PrWait {

@@ -35,6 +35,10 @@ deep_paths = ["yard/src/conductor", "yard/src/store", "yard/src/service", "yard/
 # no check started on it before its ticket parks as `ci_missing`. The window
 # restarts at each unpark. Default 15.
 ci_start_minutes = 15
+# Optional: the checks every head gets, by check run name or status context,
+# such as those the base branch's ruleset requires. CI is green only once
+# each has passed: one GitHub has not created yet is pending. Default none.
+required_checks = ["ci"]
 
 # One table per host lanes run on.
 [hosts.lane-host]

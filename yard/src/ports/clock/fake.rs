@@ -5,20 +5,40 @@ use super::Clock;
 use crate::types::Timestamp;
 
 /// A clock that moves only when a test moves it.
-pub struct FakeClock(AtomicI64);
+pub struct FakeClock {
+    wall: AtomicI64,
+    /// Milliseconds since the clock was made, for [`Clock::monotonic`].
+    elapsed: AtomicI64,
+}
 
 impl FakeClock {
     pub fn new(start: Timestamp) -> FakeClock {
-        FakeClock(AtomicI64::new(start.0))
+        FakeClock {
+            wall: AtomicI64::new(start.0),
+            elapsed: AtomicI64::new(0),
+        }
     }
 
+    /// Time passes: the wall and monotonic clocks both move.
     pub fn advance(&self, duration: Duration) {
-        self.0.store(self.now().plus(duration).0, Ordering::Relaxed);
+        let ms = i64::try_from(duration.as_millis()).unwrap_or(i64::MAX);
+        self.wall.fetch_add(ms, Ordering::Relaxed);
+        self.elapsed.fetch_add(ms, Ordering::Relaxed);
+    }
+
+    /// The wall clock is set to `to`, as by hand or an NTP step; no time
+    /// passes.
+    pub fn step(&self, to: Timestamp) {
+        self.wall.store(to.0, Ordering::Relaxed);
     }
 }
 
 impl Clock for FakeClock {
     fn now(&self) -> Timestamp {
-        Timestamp(self.0.load(Ordering::Relaxed))
+        Timestamp(self.wall.load(Ordering::Relaxed))
+    }
+
+    fn monotonic(&self) -> Duration {
+        Duration::from_millis(self.elapsed.load(Ordering::Relaxed).unsigned_abs())
     }
 }
