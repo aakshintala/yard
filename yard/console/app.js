@@ -714,7 +714,7 @@ document.addEventListener("click", async e => {
       <label class="lab" for="unpark-note">Note (optional)</label>
       <textarea id="unpark-note" placeholder="What the next run should know"></textarea><div id="unpark-confirm"></div>`,
       async () => {
-        const note = $("#unpark-note").value.trim(), body = note ? { note } : {};
+        const note = $("#unpark-note").value.trim(), body = note ? { note, topic: t.id } : { topic: t.id };
         if (confirm) body.confirm = true;
         const sent = await send(`tickets/${encodeURIComponent(t.ticket)}/unpark`, body, `${t.ticket} may run again`, true, true);
         if (sent && sent.confirm) {
@@ -736,7 +736,7 @@ document.addEventListener("click", async e => {
     openSheet(`<h3 id="sheet-title">Move the park on ${esc(t.ticket)}</h3><p class="meta">${esc(t.title)}</p><p>The park and its topic go to the role you pick, with your reason.</p>
       ${picker(roles.map(n => [n, ""]))}
       <label class="lab" for="park-why">Why</label><textarea id="park-why" placeholder="What the role should decide"></textarea>`,
-      to => send(`tickets/${encodeURIComponent(t.ticket)}/park-move`, { to, why: $("#park-why").value.trim() }, `Park moved to ${to}`, true),
+      to => send(`tickets/${encodeURIComponent(t.ticket)}/park-move`, { to, why: $("#park-why").value.trim(), topic: t.id }, `Park moved to ${to}`, true),
       "Move it", false,
       () => { const ta = $("#park-why"); if (ta.value.trim()) return true; ta.focus(); toast("Say why first"); return false; });
     return;

@@ -2655,6 +2655,46 @@ mod tests {
         );
     }
 
+    /// An owner's note (the console's unpark) is listed in the PR's
+    /// Decisions as `owner`, and refreshes an open PR's body at the push.
+    #[test]
+    fn an_owner_note_reaches_an_open_pr_body_as_owner() {
+        use crate::store::DecisionKind;
+
+        let world = parked_on_failed("owner-note-open", JobKind::Review);
+        let owner = Some("owner");
+        let store = &world.store;
+        store
+            .record_decision(TicketId(1), DecisionKind::Owner, NOTE, None, owner, None)
+            .unwrap();
+        store.unpark(TicketId(1), "owner", || Ok(())).unwrap();
+        let review = JobOutput::Review {
+            findings: vec![("off by one".to_string(), Cause::Implementation)],
+        };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        let bodies = world.github.bodies();
+        assert!(!bodies.is_empty(), "an owner note alone refreshes the body");
+        assert!(
+            bodies[0]
+                .1
+                .contains(&format!("## Decisions\n\n- D-1-1 (owner): {NOTE}")),
+            "{}",
+            bodies[0].1
+        );
+        let builds: Vec<_> = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Review)
+            .collect();
+        let brief = &builds.last().unwrap().brief;
+        assert!(brief.contains(&format!("- D-1-1 (owner): {NOTE}")), "{brief}");
+    }
+
     /// A body that fails to set pushes nothing: a push with no `push.done`
     /// would show the PR read a head the record lacks and park the lane.
     #[test]

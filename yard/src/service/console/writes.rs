@@ -163,6 +163,10 @@ struct Unpark {
     /// Unpark though a ticket it is blocked on is open.
     #[serde(default)]
     confirm: bool,
+    /// The park topic the owner's sheet showed. Refused with 409 when it is
+    /// no longer the ticket's open one.
+    #[serde(default)]
+    topic: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -171,6 +175,22 @@ struct ParkMove {
     to: String,
     #[serde(default)]
     why: String,
+    /// The park topic the owner's sheet showed, as for [`Unpark`].
+    #[serde(default)]
+    topic: Option<i64>,
+}
+
+/// Refuse with 409 when the owner pressed on `topic` and it is not the
+/// ticket's open park topic: another actor moved or ended that park since.
+fn current_park(store: &Store, ticket: TicketId, topic: Option<i64>) -> Result<(), Refusal> {
+    let Some(topic) = topic else { return Ok(()) };
+    match store.open_park(ticket)? {
+        Some(park) if park.id == topic => Ok(()),
+        _ => Err(Refusal::new(
+            409,
+            format!("the park on {ticket} changed since topic {topic} was shown"),
+        )),
+    }
 }
 
 fn ticket_id(id: &str) -> Result<TicketId, Refusal> {
@@ -280,12 +300,17 @@ pub fn run(
             Ok((reply, Some(post.id)))
         }
         Target::Unpark(id) => {
-            let Unpark { note, confirm } = parse(body)?;
+            let Unpark {
+                note,
+                confirm,
+                topic,
+            } = parse(body)?;
             let ticket = ticket_id(id)?;
             store.ticket(ticket)?;
             if !store.parked(ticket)? {
                 return Err(Refusal::new(409, format!("{ticket} is not parked")));
             }
+            current_park(store, ticket, topic)?;
             let blockers = store.open_blockers(ticket)?;
             if !blockers.is_empty() && !confirm {
                 let reasons = blockers
@@ -327,7 +352,7 @@ pub fn run(
             Ok((json!({ "ok": true, "text": text }), None))
         }
         Target::ParkMove(id) => {
-            let ParkMove { to, why } = parse(body)?;
+            let ParkMove { to, why, topic } = parse(body)?;
             let ticket = ticket_id(id)?;
             store.ticket(ticket)?;
             if why.trim().is_empty() {
@@ -336,6 +361,7 @@ pub fn run(
             if !roles.contains(&to.as_str()) {
                 return Err(Refusal::new(404, format!("no role is named {to}")));
             }
+            current_park(store, ticket, topic)?;
             store
                 .move_park(ticket, &to, OWNER, why.trim(), || Ok(()))
                 .map_err(not_parked)?;

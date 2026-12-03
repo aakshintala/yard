@@ -218,3 +218,32 @@ fn an_unpark_while_a_blocker_is_open_asks_to_confirm_and_consumes_its_challenge(
     assert_eq!(status, "200", "{value}");
     assert_eq!(names(&world, id).last().unwrap(), "unparked");
 }
+
+#[test]
+fn a_press_on_a_park_topic_that_is_no_longer_open_is_409_and_writes_nothing() {
+    let (world, phone) = enrolled("p-stale-topic");
+    let id = parked(&world, &[]);
+    let shown = world.store.open_park(id).unwrap().unwrap();
+    // Another actor moves the park: a new topic opens, the shown one closes.
+    world
+        .store
+        .move_park(id, "flywheel", "surveyor", "yours now", || Ok(()))
+        .unwrap();
+    let current = world.store.open_park(id).unwrap().unwrap();
+    assert_ne!(current.id, shown.id);
+    let before = names(&world, id);
+    let unpark = format!("/api/tickets/{id}/unpark");
+    let body = format!(r#"{{"topic": {}}}"#, shown.id);
+    let (status, value) = signed(&world, &phone, &unpark, &body);
+    assert_eq!(status, "409", "{value}");
+    let path = format!("/api/tickets/{id}/park-move");
+    let body = format!(r#"{{"to": "surveyor", "why": "mine", "topic": {}}}"#, shown.id);
+    let (status, value) = signed(&world, &phone, &path, &body);
+    assert_eq!(status, "409", "{value}");
+    assert_eq!(names(&world, id), before, "nothing written");
+    assert_eq!(world.store.open_park(id).unwrap().unwrap().id, current.id);
+    // The current topic is accepted.
+    let body = format!(r#"{{"topic": {}}}"#, current.id);
+    let (status, value) = signed(&world, &phone, &unpark, &body);
+    assert_eq!(status, "200", "{value}");
+}
