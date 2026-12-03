@@ -65,6 +65,9 @@ pub struct Shared {
     pub waits: AtomicUsize,
     /// The workers' connections, so admission can see a host's is down.
     pub workers: Arc<Workers>,
+    /// The GitHub tokens, kept across passes and main reads, and the values
+    /// `yard gh-token` hands out, so redaction sees them.
+    pub tokens: TokenCache,
 }
 
 /// The service's state. It is not stored: a restart resumes launching and
@@ -119,6 +122,7 @@ impl Shared {
             slots: BuildSlots::new(build_cap),
             waits: AtomicUsize::new(0),
             workers: Arc::new(Workers::default()),
+            tokens: TokenCache::default(),
         }
     }
 
@@ -677,7 +681,7 @@ pub fn main() -> Result<(), ServiceError> {
         config: config.clone(),
         yard: yard.clone(),
         workers: workers.clone(),
-        tokens: TokenCache::default(),
+        tokens: shared.tokens.clone(),
     });
     let listener = bind(&config.service.socket)?;
     if let Some(addr) = config.service.worker_listen {

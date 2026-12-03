@@ -283,7 +283,9 @@ impl Server {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
                 owner_command(command, caller, &store)
             }
-            Command::GhToken { repo } => gh_token(&self.config, &caller.actor, repo),
+            Command::GhToken { repo } => {
+                gh_token(&self.config, &caller.actor, repo, &self.shared.tokens)
+            }
             Command::Run {
                 ticket,
                 host: asked,
@@ -390,8 +392,13 @@ impl Server {
 /// `github_calls` row with the actor, the repo and how it ended, refused or
 /// not. A token whose row cannot be written is withheld. The text is the
 /// bare token; the value is `{token, expires_at}`.
-pub fn gh_token(config: &Config, actor: &actor::Actor, repo: &str) -> Result<Output, CliError> {
-    let result = issue_gh_token(config, actor, repo);
+pub fn gh_token(
+    config: &Config,
+    actor: &actor::Actor,
+    repo: &str,
+    tokens: &TokenCache,
+) -> Result<Output, CliError> {
+    let result = issue_gh_token(config, actor, repo, tokens);
     let outcome = match &result {
         Ok(_) => "granted",
         Err((outcome, _)) => outcome,
@@ -433,6 +440,7 @@ fn issue_gh_token(
     config: &Config,
     actor: &actor::Actor,
     repo: &str,
+    tokens: &TokenCache,
 ) -> Result<GhToken, (&'static str, CliError)> {
     let name = actor.name();
     let Some(served) = config.repos.get(repo) else {
@@ -444,7 +452,7 @@ fn issue_gh_token(
         ("refused", error)
     })?;
     let github_error = |error: CliError| ("github_error", error);
-    let github = crate::cli::live_github(config, &served.base_branch, &TokenCache::default())
+    let github = crate::cli::live_github(config, &served.base_branch, tokens)
         .map_err(|error| github_error(error.into()))?
         .with_actor(name);
     github
@@ -792,9 +800,17 @@ mod tests {
         let config = Config::parse(&text, &dir).unwrap();
         let lane = actor::Actor::Identity("lane:t-1".to_string());
 
-        let output = gh_token(&config, &lane, "example/widgets").unwrap();
+        let tokens = TokenCache::default();
+        let output = gh_token(&config, &lane, "example/widgets", &tokens).unwrap();
 
         assert_eq!(output.text, "ghs_1");
+        // The conductor's adapter shares the cache, so its redactor sees the
+        // issued token and no job can put it in a PR body.
+        let conductor = crate::cli::live_github(&config, "main", &tokens).unwrap();
+        assert_eq!(
+            crate::ports::github::GitHub::held_tokens(&conductor),
+            ["ghs_1"]
+        );
         assert_eq!(
             output.value,
             json!({ "token": "ghs_1", "expires_at": "2026-12-01T13:00:00Z" })
@@ -825,8 +841,8 @@ mod tests {
         let surveyor = actor::Actor::Identity("surveyor".to_string());
         let lane = actor::Actor::Identity("lane:t-1".to_string());
 
-        assert!(gh_token(&config, &surveyor, "example/widgets").is_err());
-        assert!(gh_token(&config, &lane, "example/unknown").is_err());
+        assert!(gh_token(&config, &surveyor, "example/widgets", &TokenCache::default()).is_err());
+        assert!(gh_token(&config, &lane, "example/unknown", &TokenCache::default()).is_err());
 
         let store =
             Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
