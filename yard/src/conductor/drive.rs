@@ -12,7 +12,7 @@ use super::position::{
     Position, REVIEWS, failed_checks, next_step, place, stuck_seen,
 };
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
-use crate::config::{EnvironmentHint, environment_hints, touches_deep};
+use crate::config::{EnvironmentHint, touches_deep};
 use crate::dispatcher::UNPARKED;
 use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Resolution, Worktree};
@@ -388,7 +388,7 @@ impl Conductor<'_> {
         &self,
         report: &mut ParkReport,
     ) -> Result<(String, serde_json::Value), StoreError> {
-        *report = with_hints(&self.config.environment_hints, report.clone());
+        *report = report.clone().with_hints(&self.config.environment_hints);
         row(&Event::Parked(report.clone()))
     }
 
@@ -2501,30 +2501,6 @@ fn preexisting_ticket(from: &Ticket, finding: &Finding) -> NewTicket {
     filed(from, format!("Pre-existing: {first}"), body)
 }
 
-/// A park with the hints matching its `seen` added to it, one line each, in
-/// config order. The text matched is `seen` without the hints already added
-/// at its end, so a hint's own words never match a pattern, and each hint is
-/// added once: a park that already carries its hints is left as it is.
-fn with_hints(hints: &[EnvironmentHint], mut report: ParkReport) -> ParkReport {
-    let mut text = report.seen.as_str();
-    while let Some(rest) = hints
-        .iter()
-        .find_map(|hint| text.strip_suffix(hint.hint.as_str())?.strip_suffix('\n'))
-    {
-        text = rest;
-    }
-    let mut seen = text.to_string();
-    let mut added: Vec<&str> = Vec::new();
-    for hint in environment_hints(hints, text) {
-        if !added.contains(&hint) {
-            added.push(hint);
-            seen = format!("{seen}\n{hint}");
-        }
-    }
-    report.seen = seen;
-    report
-}
-
 fn unusable(step: Step, kind: JobKind, result: JobResult) -> Halt {
     Halt::Park(ParkReport {
         step,
@@ -2588,7 +2564,7 @@ mod tests {
     }
 
     #[test]
-    fn an_environment_park_gets_the_matching_hints_in_config_order_once() {
+    fn a_park_gets_the_matching_hints_in_config_order_once() {
         let hint = |pattern: &str, hint: &str| EnvironmentHint {
             pattern: pattern.to_string(),
             hint: hint.to_string(),
@@ -2597,34 +2573,43 @@ mod tests {
             hint("from_session", "run it with FIBER_NO_SESSION=1"),
             hint("FROM_SESSION", "not matched: the pattern is case-sensitive"),
             hint("disk", "free space under /tmp"),
+            hint("disk", "free space under /tmp"),
         ];
-        let park = |reason, seen: &str| ParkReport {
+        let park = |seen: &str| ParkReport {
             step: Step::Build,
-            reason,
+            reason: ParkReason::JobFailed,
             seen: seen.to_string(),
             logs: Vec::new(),
         };
         let seen = "the test refuses from_session on a full disk";
-
-        let hinted = with_hints(&hints, park(ParkReason::Environment, seen));
         assert_eq!(
-            hinted.seen,
+            park(seen).with_hints(&hints).seen,
             format!("{seen}\nrun it with FIBER_NO_SESSION=1\nfree space under /tmp")
         );
-        // The park read back from the record is not hinted twice.
-        assert_eq!(with_hints(&hints, hinted.clone()), hinted);
         // A park whose text matches no pattern is left as it is.
-        let other = park(ParkReason::JobFailed, "the check failed");
-        assert_eq!(with_hints(&hints, other.clone()), other);
-        // A hint's own words are not matched: the second pattern is only in
-        // the first hint, which the park already carries.
+        let other = park("the check failed");
+        assert_eq!(other.clone().with_hints(&hints), other);
+        // Only the text as recorded is matched, not a hint's words: the
+        // second pattern is only in the first hint.
         let chained = [
             hint("from_session", "the disk is fine"),
             hint("disk", "not matched: only in another hint"),
         ];
-        let once = with_hints(&chained, park(ParkReason::JobFailed, "from_session"));
-        assert_eq!(once.seen, "from_session\nthe disk is fine");
-        assert_eq!(with_hints(&chained, once.clone()), once);
+        assert_eq!(
+            park("from_session").with_hints(&chained).seen,
+            "from_session\nthe disk is fine"
+        );
+        // A last line of the original text that equals a hint stays: it is
+        // not taken for a hint already added, and the pattern in it matches.
+        let log = "build refused\nfrom_session";
+        let same = [hint("from_session", "from_session")];
+        assert_eq!(
+            park(log).with_hints(&same).seen,
+            "build refused\nfrom_session\nfrom_session"
+        );
+        let unmatched = [hint("no such text", "free disk space")];
+        let log = "the log ends\nfree disk space";
+        assert_eq!(park(log).with_hints(&unmatched).seen, log);
     }
 
     /// A process spawned while a pass holds its lock has a copy of the lock

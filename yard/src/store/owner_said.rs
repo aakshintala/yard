@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::{
     Decision, DecisionKind, EventRow, NewPost, Post, PostKind, Store, StoreError, YARDD, parsed,
 };
-use crate::conductor::{Event, ParkReason};
+use crate::conductor::{Event, ParkReason, ParkReport, Step};
 use crate::types::{TicketId, Timestamp};
 
 /// The event a retraction appends to its ticket's record.
@@ -512,13 +512,15 @@ impl Store {
                 &json!({ "by": by, "decision": name }),
             )?;
             if unparked && !merged && !stopped && open {
-                let park = json!({
-                    "step": "questions",
-                    "reason": ParkReason::Questions,
-                    "seen": format!("the owner retracted {name}, which unparked it"),
-                    "logs": [],
-                });
-                self.append_event(ticket, "parked", &park)?;
+                let report = ParkReport {
+                    step: Step::Questions,
+                    reason: ParkReason::Questions,
+                    seen: format!("the owner retracted {name}, which unparked it"),
+                    logs: Vec::new(),
+                };
+                let repo = self.ticket(ticket)?.repo;
+                let (event, park) = Event::Parked(self.hinted(&repo, report)).to_row()?;
+                self.append_event(ticket, &event, &park)?;
                 reparked = Some(ticket);
             }
         }
@@ -757,6 +759,46 @@ mod tests {
             .record_decision(id, DecisionKind::Role, "x", None, None, None)
             .unwrap();
         assert!(store.retract_decision(&role.name(), "owner").is_err());
+    }
+
+    /// The park a retraction writes is built like every park: the repo's
+    /// hints whose pattern is in its text are added.
+    #[test]
+    fn a_retraction_park_gets_the_hints_its_text_matches() {
+        let (store, _clock) = store();
+        let mut config = crate::config::Config::parse(
+            &crate::config::testing::text("yard.db"),
+            std::path::Path::new(""),
+        )
+        .unwrap();
+        config
+            .repos
+            .get_mut("example/widgets")
+            .unwrap()
+            .environment_hints = vec![crate::config::EnvironmentHint {
+            pattern: "retracted".to_string(),
+            hint: "ask the owner what changed".to_string(),
+        }];
+        let store = store.with_environment_hints(&config);
+        let id = ticket(&store, "one", &[]).id;
+        let park = json!({"step": "questions", "reason": "questions", "seen": "q", "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+        let decision = store
+            .record_owner_answer(
+                &said(Some(id), None, store.now()),
+                |_| Ok(vec![]),
+                |_| vec![("unparked".to_string(), json!({ "by": "surveyor" }))],
+            )
+            .unwrap();
+        store.retract_decision(&decision.name(), "owner").unwrap();
+        let last = super::super::last_record(&store.events(id).unwrap())
+            .cloned()
+            .unwrap();
+        let seen = last.payload["seen"].as_str().unwrap();
+        assert!(
+            seen.ends_with("which unparked it\nask the owner what changed"),
+            "{seen}"
+        );
     }
 
     /// A record that did not unpark its ticket, or whose ticket merged,

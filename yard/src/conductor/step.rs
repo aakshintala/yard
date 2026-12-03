@@ -122,9 +122,6 @@ pub enum ParkReason {
     /// A finding the last two verifies in a row left open: a third fix on the
     /// same brief will not close it, so a role decides.
     FindingStuck,
-    /// The host or a tool stopped a job, not the change. The repo's
-    /// `environment_hints` that match `seen` are added to it.
-    Environment,
 }
 
 /// The short report the conductor writes when it stops a ticket: the step,
@@ -135,6 +132,25 @@ pub struct ParkReport {
     pub reason: ParkReason,
     pub seen: String,
     pub logs: Vec<String>,
+}
+
+impl ParkReport {
+    /// The park with the hints whose pattern is in its `seen` added to
+    /// `seen`, one line each, in config order, each hint once. The text
+    /// matched is `seen` as given, before any hint: call this once, on a
+    /// park just built, whatever its reason.
+    pub fn with_hints(mut self, hints: &[crate::config::EnvironmentHint]) -> ParkReport {
+        let mut added: Vec<&str> = Vec::new();
+        for hint in crate::config::environment_hints(hints, &self.seen) {
+            if !added.contains(&hint) {
+                added.push(hint);
+            }
+        }
+        for hint in added {
+            self.seen = format!("{}\n{hint}", self.seen);
+        }
+        self
+    }
 }
 
 /// What running a step, or a whole pass of the conductor, comes to.
