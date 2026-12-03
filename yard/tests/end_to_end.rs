@@ -697,12 +697,12 @@ fn rounds_alert_from_round_4_and_round_6_waits_for_an_acknowledgement() {
     world
         .jobs
         .script(JobKind::Review, JobState::Succeeded, review);
-    // Five verifies in a row leave the finding open.
+    // Five verifies in a row leave a finding open: each closes the last and
+    // adds a new one, as a finding left open twice parks `finding_stuck`.
     for _ in 0..5 {
-        let open = vec![FindingId(1)];
         let still_open = JobOutput::Verify {
-            open,
-            new: Vec::new(),
+            open: Vec::new(),
+            new: vec!["The widget drops its fifth item.".to_string()],
             surveyor: Vec::new(),
             preexisting: Vec::new(),
         };
@@ -763,10 +763,12 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     one_finding(&world);
+    // Each verify closes the open finding and adds one, so none is left open
+    // twice.
     for _ in 0..5 {
         let still_open = JobOutput::Verify {
-            open: vec![FindingId(1)],
-            new: Vec::new(),
+            open: Vec::new(),
+            new: vec!["Still off by one.".to_string()],
             surveyor: Vec::new(),
             preexisting: Vec::new(),
         };
@@ -781,17 +783,24 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
     let settle = || {
         // Only the read that precedes the park: five verifies ran, the
         // finding is still open.
-        if verifies() < 5 || world.store.open_findings(ticket).unwrap().is_empty() {
+        let open: Vec<FindingId> = world
+            .store
+            .open_findings(ticket)
+            .unwrap()
+            .iter()
+            .map(|finding| finding.id)
+            .collect();
+        if verifies() < 5 || open.is_empty() {
             return;
         }
         let settled = Event::FindingsSettled {
-            findings: vec![FindingId(1)],
+            findings: open.clone(),
             by: "flywheel".to_string(),
         };
         let (name, payload) = settled.to_row().unwrap();
         world
             .store
-            .settle_findings(ticket, &[FindingId(1)], &name, &payload)
+            .settle_findings(ticket, &open, &name, &payload)
             .unwrap();
     };
     let github = Limited {

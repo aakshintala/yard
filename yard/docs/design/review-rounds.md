@@ -45,7 +45,7 @@ Yard has too few tickets for shares to mean much. What yard lacks is the record 
 | Ticket | What it adds | How this design fits |
 |---|---|---|
 | #140 | The fix job ends with one line per finding, `F-<id>: FIXED <file>:<line> <test>` or `F-<id>: NOT FIXED <why>`; `fix.done` records `unclaimed` | The verify reads those claims beside each finding's cause. A `FIXED` line with `no test:` on a `test_gap` finding is the verify's cue to keep it open. Nothing here changes #140's lines |
-| #141 | A finding two verifies in a row leave open parks with `finding_stuck` | Its `seen` lists each finding's cause after its id. The role's moves there gain one: a stuck finding whose cause the role judges `spec_gap` is answered as in section 1d. #141's counting by finding id is the identity rule of section 1b |
+| #141 | A finding two verifies in a row leave open parks with `finding_stuck` | Its `seen` lists each finding's cause after its id. The role's moves there gain one: a stuck finding whose cause the role judges `spec_gap` is answered as in section 1d. #141's counting by finding id is the identity rule of section 1b. When a round limit holds at the same time, the park is `finding_stuck` and its `seen` says the limit is reached too. |
 | #85 | A role can settle any open finding | A settle sets `disputed` (section 1c). Before #85 lands, only findings held for surveyor can be settled, so only they can become `disputed` |
 
 ## 1. A cause on each finding
