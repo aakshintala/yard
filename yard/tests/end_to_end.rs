@@ -1014,6 +1014,10 @@ impl GitHub for Limited<'_> {
         self.inner.post_status(repo, commit, status)
     }
 
+    fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
+        self.inner.set_pr_body(repo, pr, body)
+    }
+
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
         self.inner.merge(repo, pr, head)
     }
@@ -2638,6 +2642,23 @@ fn a_conflict_merging_main_at_the_ci_wait_is_repaired_by_a_fix_job_and_the_ticke
         serde_json::json!(["src/widget.rs"])
     );
     assert_eq!(world.git.pushed(), [sha("c1"), sha("c2")]);
+
+    // The PR body says which review rule applies to the repaired head.
+    let bodies = world.github.bodies();
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    assert_eq!(bodies[0].0, PrNumber(1));
+    assert!(
+        bodies[0].1.starts_with("It should hold three items."),
+        "{}",
+        bodies[0].1
+    );
+    assert!(bodies[0].1.contains("src/widget.rs"), "{}", bodies[0].1);
+    assert!(
+        bodies[0].1.contains("reviews run again on c2")
+            || bodies[0].1.contains("verify run again on c2"),
+        "{}",
+        bodies[0].1
+    );
 
     let green = FakeGitHub::snapshot(&sha("c2"), CheckState::Passed);
     world.github.set_pr(PrNumber(1), green).unwrap();

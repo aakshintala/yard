@@ -1066,6 +1066,22 @@ impl Conductor<'_> {
                     markers.join(", ")
                 ))
             } else {
+                // The PR opened with the ticket's body: say which review rule
+                // applies to the repaired head. Idempotent, so a pass that dies
+                // before the event repeats it.
+                if let Some(pr) = facts.pr {
+                    let note = format!(
+                        "{}\n\n---\n\nThe merge of main {main} conflicted in {} and a fix job \
+                         repaired it as {commit}. A model wrote that merge and no review has \
+                         read it, so the code review, the behaviour review and any verify run \
+                         again on {commit}. (A clean merge of main keeps earlier reviews.)",
+                        ticket.body,
+                        pending.files.join(", ")
+                    );
+                    self.github
+                        .for_ticket(ticket.id)
+                        .set_pr_body(&ticket.repo, pr, &note)?;
+                }
                 let event = Event::MergeRepaired {
                     job,
                     commit,

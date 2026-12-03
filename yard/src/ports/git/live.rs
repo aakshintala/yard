@@ -87,6 +87,22 @@ impl LiveGit {
             .collect())
     }
 
+    /// How many `=======` lines `path` has in `tree`; 0 when it has no such
+    /// file there.
+    fn separators(&self, worktree: &Worktree, tree: &str, path: &str) -> Result<usize, PortError> {
+        let spec = format!("{tree}:{path}");
+        let shown = self.run(&worktree.path, &["show", spec.as_str()])?;
+        // A path the tree lacks is a file the parent did not have.
+        if !shown.success {
+            return Ok(0);
+        }
+        Ok(shown
+            .stdout
+            .lines()
+            .filter(|line| line.strip_suffix('\r').unwrap_or(line) == "=======")
+            .count())
+    }
+
     /// Run `git -C dir args`, returning trimmed stdout or an error carrying stderr.
     fn git<S: AsRef<OsStr>>(&self, dir: &Path, args: &[S]) -> Result<String, PortError> {
         let output = self.run(dir, args)?;
@@ -525,21 +541,24 @@ impl Git for LiveGit {
         }
         let mut found = self.grep_files(worktree, "HEAD", "^(<<<<<<<|>>>>>>>) ", paths)?;
         // A `=======` line alone is no proof: a file may hold one by its own
-        // content. It is a leftover separator when the file at the merge has
-        // one and neither parent's does.
-        let separator = "^=======\r?$";
+        // content, as a Markdown heading does. It is a leftover separator when
+        // the file at the merge has more of them than either parent does: a
+        // line both parents share is common context, kept once.
         let head = self.head(&worktree.path)?;
-        let mut leftover = self.grep_files(worktree, "HEAD", separator, paths)?;
-        for parent in self.parents(worktree, &head)? {
-            let held = self.grep_files(worktree, &parent.0, separator, paths)?;
-            leftover.retain(|path| !held.contains(path));
+        let parents = self.parents(worktree, &head)?;
+        for path in paths {
+            if found.contains(path) {
+                continue;
+            }
+            let merged = self.separators(worktree, "HEAD", path)?;
+            let mut held = 0;
+            for parent in &parents {
+                held = held.max(self.separators(worktree, &parent.0, path)?);
+            }
+            if merged > held {
+                found.push(path.clone());
+            }
         }
-        found.extend(
-            leftover
-                .into_iter()
-                .filter(|path| !found.contains(path))
-                .collect::<Vec<_>>(),
-        );
         Ok(found)
     }
 
@@ -1107,6 +1126,15 @@ mod tests {
             "Title\n=======\nmine\ntheirs\n",
         );
         assert!(markers.is_empty(), "{markers:?}");
+        // A parent that holds a separator of its own does not hide a leftover
+        // one.
+        let (_, markers) = merged_with(
+            "notes.md",
+            "Title\n=======\nmine\n",
+            "Title\n=======\ntheirs\n",
+            "Title\n=======\nmine\n=======\ntheirs\n",
+        );
+        assert_eq!(markers, ["notes.md"]);
     }
 
     #[test]
