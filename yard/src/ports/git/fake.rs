@@ -23,8 +23,32 @@ pub struct FakeGit {
     removed: RefCell<Vec<Worktree>>,
     fail_remove: Cell<bool>,
     deleted: RefCell<Vec<String>>,
-    unchanged: Cell<bool>,
+    unchanged: Cell<u32>,
     changed_paths: RefCell<Vec<String>>,
+    /// Calls to `is_ancestor` left before the head moves, and where to.
+    moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
+    /// A conflicted merge left in progress: the head, main and the paths.
+    merging: RefCell<Option<(CommitSha, CommitSha, Vec<String>)>>,
+    /// What a job leaves in a worktree with a merge in progress.
+    repair: Cell<FakeRepair>,
+    /// The parents of each merge commit, first parent first.
+    merges: RefCell<HashMap<CommitSha, Vec<CommitSha>>>,
+    /// The paths whose content at the head holds conflict markers.
+    markers: RefCell<Vec<String>>,
+}
+
+/// What the job sent a conflicted merge leaves in the worktree, seen at the
+/// first `changed` after the conflict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FakeRepair {
+    /// A merge commit of the head and main, every marker resolved.
+    #[default]
+    Merged,
+    /// A merge commit of the head and main, the conflicted paths still
+    /// holding markers.
+    Markers,
+    /// The merge still in progress, nothing committed.
+    NoCommit,
 }
 
 impl FakeGit {
@@ -39,8 +63,13 @@ impl FakeGit {
             removed: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
             deleted: RefCell::new(Vec::new()),
-            unchanged: Cell::new(false),
+            unchanged: Cell::new(0),
             changed_paths: RefCell::new(Vec::new()),
+            moves_on_ancestor: RefCell::new(None),
+            merging: RefCell::new(None),
+            repair: Cell::new(FakeRepair::Merged),
+            merges: RefCell::new(HashMap::new()),
+            markers: RefCell::new(Vec::new()),
         }
     }
 
@@ -52,7 +81,13 @@ impl FakeGit {
     /// Make the next `changed` say the worktree has nothing to commit, as
     /// after a fix job that refuted every finding.
     pub fn leave_unchanged(&self) {
-        self.unchanged.set(true);
+        self.unchanged.set(1);
+    }
+
+    /// Make the next `times` calls to `changed` say the worktree has nothing
+    /// to commit; the call after them says it has.
+    pub fn leave_unchanged_for(&self, times: u32) {
+        self.unchanged.set(times);
     }
 
     /// What `changed_paths` returns from now on: the files the branch changes
@@ -62,15 +97,33 @@ impl FakeGit {
     }
 
     /// What `merge_main` returns from now on. The default is `UpToDate`. A
-    /// `Merged` commit becomes the branch head.
+    /// `Merged` commit becomes the branch head; once it is, merging again is
+    /// `UpToDate`.
     pub fn set_merge_main(&self, result: MergeMain) {
         *self.merge_main.borrow_mut() = result;
+    }
+
+    /// What the job sent a conflicted merge leaves in the worktree. The
+    /// default is [`FakeRepair::Merged`].
+    pub fn set_repair(&self, repair: FakeRepair) {
+        self.repair.set(repair);
+    }
+
+    /// Whether a conflicted merge is in progress in the worktree.
+    pub fn merging(&self) -> bool {
+        self.merging.borrow().is_some()
     }
 
     /// Move the branch head with no record of it, as a pass that died after
     /// a commit and before its event leaves it.
     pub fn set_head(&self, head: CommitSha) {
         *self.head.borrow_mut() = Some(head);
+    }
+
+    /// Move the branch head to `head` while the `call`th `is_ancestor` from
+    /// now (1 is the next) runs, as a commit made during its fetch would.
+    pub fn move_head_on_ancestor(&self, call: u32, head: CommitSha) {
+        *self.moves_on_ancestor.borrow_mut() = Some((call, head));
     }
 
     /// Merge main onto the branch head as `commit` with no record of it, as
@@ -139,7 +192,29 @@ impl Git for FakeGit {
     }
 
     fn changed(&self, _worktree: &Worktree) -> Result<bool, PortError> {
-        Ok(!self.unchanged.replace(false))
+        let merging = self.merging.borrow().clone();
+        if let Some((head, main, paths)) = merging {
+            let repair = self.repair.get();
+            if repair == FakeRepair::NoCommit {
+                return Ok(true);
+            }
+            let merge = self.new_commit();
+            self.parents
+                .borrow_mut()
+                .insert(merge.clone(), head.clone());
+            self.merges
+                .borrow_mut()
+                .insert(merge.clone(), vec![head, main]);
+            *self.head.borrow_mut() = Some(merge);
+            *self.merging.borrow_mut() = None;
+            if repair == FakeRepair::Markers {
+                *self.markers.borrow_mut() = paths;
+            }
+            return Ok(false);
+        }
+        let left = self.unchanged.get();
+        self.unchanged.set(left.saturating_sub(1));
+        Ok(left == 0)
     }
 
     fn commit(&self, _worktree: &Worktree, _message: &str) -> Result<CommitSha, PortError> {
@@ -166,12 +241,67 @@ impl Git for FakeGit {
         Ok(head)
     }
 
+    /// A `Merged` commit already at the head is `UpToDate`: main is in it.
     fn merge_main(&self, _worktree: &Worktree) -> Result<MergeMain, PortError> {
         let result = self.merge_main.borrow().clone();
-        if let MergeMain::Merged(commit) = &result {
-            *self.head.borrow_mut() = Some(commit.clone());
+        match &result {
+            MergeMain::Merged(commit) => {
+                if self.head.borrow().as_ref() == Some(commit) {
+                    return Ok(MergeMain::UpToDate);
+                }
+                let onto = self.branch_head();
+                self.main_merges.borrow_mut().insert(commit.clone(), onto);
+                *self.head.borrow_mut() = Some(commit.clone());
+            }
+            MergeMain::Conflict { main, paths } => {
+                let head = self.branch_head();
+                *self.merging.borrow_mut() = Some((head, main.clone(), paths.clone()));
+            }
+            MergeMain::UpToDate => {}
         }
         Ok(result)
+    }
+
+    fn abort_merge(&self, _worktree: &Worktree) -> Result<(), PortError> {
+        *self.merging.borrow_mut() = None;
+        Ok(())
+    }
+
+    fn reset(&self, _worktree: &Worktree, to: &CommitSha) -> Result<(), PortError> {
+        *self.merging.borrow_mut() = None;
+        self.markers.borrow_mut().clear();
+        *self.head.borrow_mut() = Some(to.clone());
+        Ok(())
+    }
+
+    fn parents(
+        &self,
+        _worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Vec<CommitSha>, PortError> {
+        if let Some(parents) = self.merges.borrow().get(commit) {
+            return Ok(parents.clone());
+        }
+        Ok(self
+            .parents
+            .borrow()
+            .get(commit)
+            .cloned()
+            .into_iter()
+            .collect())
+    }
+
+    fn conflict_markers(
+        &self,
+        _worktree: &Worktree,
+        paths: &[String],
+    ) -> Result<Vec<String>, PortError> {
+        let markers = self.markers.borrow();
+        Ok(paths
+            .iter()
+            .filter(|p| markers.contains(p))
+            .cloned()
+            .collect())
     }
 
     fn is_main_merge(
@@ -189,6 +319,14 @@ impl Git for FakeGit {
         ancestor: &CommitSha,
         descendant: &CommitSha,
     ) -> Result<bool, PortError> {
+        let mut moves = self.moves_on_ancestor.borrow_mut();
+        if let Some((call, head)) = moves.take() {
+            match call {
+                1 => self.set_head(head),
+                _ => *moves = Some((call - 1, head)),
+            }
+        }
+        drop(moves);
         let parents = self.parents.borrow();
         let mut at = Some(descendant);
         while let Some(commit) = at {

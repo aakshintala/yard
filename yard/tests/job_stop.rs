@@ -1,0 +1,341 @@
+//! `yard job stop` (#181): a job stopped while its pass waits on it parks the
+//! ticket with `job_failed`, with no retry and no check repair.
+
+use std::cell::{Cell, RefCell};
+use std::sync::Arc;
+use std::time::Duration;
+
+use yard::cli::stop_jobs;
+use yard::conductor::{Conductor, Config, Event, Outcome, ParkReason};
+use yard::ports::PortError;
+use yard::ports::clock::fake::FakeClock;
+use yard::ports::git::fake::FakeGit;
+use yard::ports::github::fake::FakeGitHub;
+use yard::ports::job_runner::fake::FakeJobRunner;
+use yard::ports::job_runner::{
+    JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
+};
+use yard::store::{NewTicket, Store, TicketKind};
+use yard::types::{TicketId, Tier, Timestamp};
+
+const LEASE: Duration = Duration::from_secs(600);
+
+/// The fake runner, except that the first wait on a job of `kind` finds it
+/// still running and calls `during`, as `yard job stop` would arrive then.
+struct Stopped<'a> {
+    inner: FakeJobRunner,
+    kind: JobKind,
+    job: RefCell<Option<JobHandle>>,
+    waited: Cell<bool>,
+    during: &'a dyn Fn(&FakeJobRunner),
+}
+
+impl JobRunner for Stopped<'_> {
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        let handle = self.inner.start(key, spec)?;
+        if spec.kind == self.kind {
+            *self.job.borrow_mut() = Some(handle.clone());
+        }
+        Ok(handle)
+    }
+
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.inner.find(key)
+    }
+
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.inner.stop(key)
+    }
+
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        self.inner.wait(job)
+    }
+
+    fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
+        if self.job.borrow().as_ref() == Some(job) && !self.waited.replace(true) {
+            (self.during)(&self.inner);
+            return Ok(None);
+        }
+        self.inner.wait_for(job, timeout)
+    }
+
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        self.inner.result(job)
+    }
+}
+
+struct World {
+    passes: std::path::PathBuf,
+    store: Store,
+    github: FakeGitHub,
+    git: FakeGit,
+}
+
+impl World {
+    fn new(name: &str) -> World {
+        let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+        let passes = std::env::temp_dir().join(format!("yard-stop-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&passes);
+        World {
+            passes,
+            store: Store::in_memory(clock).unwrap(),
+            github: FakeGitHub::new(),
+            git: FakeGit::new(),
+        }
+    }
+
+    fn ticket(&self) -> TicketId {
+        let new = NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Add the widget".to_string(),
+            body: "It should hold three items.".to_string(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        };
+        self.store.new_ticket(&new).unwrap().id
+    }
+
+    /// One pass in which the first job of `kind`, scripted to end in
+    /// `state`, is stopped by `yard job stop` while the pass waits on it.
+    fn run_stopping(
+        &self,
+        ticket: TicketId,
+        kind: JobKind,
+        state: JobState,
+        output: JobOutput,
+    ) -> Outcome {
+        let during = |inner: &FakeJobRunner| {
+            let by = Some("admin".to_string());
+            stop_jobs(&self.store, ticket, &by, &|key| Ok(inner.stop(key)?)).unwrap();
+        };
+        let jobs = Stopped {
+            inner: FakeJobRunner::new(),
+            kind,
+            job: RefCell::new(None),
+            waited: Cell::new(false),
+            during: &during,
+        };
+        jobs.inner.script(kind, state, output);
+        let outcome = self.run(ticket, &jobs);
+        assert_eq!(jobs.inner.stopped().len(), 1);
+        outcome
+    }
+
+    fn run(&self, ticket: TicketId, jobs: &dyn JobRunner) -> Outcome {
+        let conductor = Conductor {
+            store: &self.store,
+            github: &self.github,
+            jobs,
+            git: &self.git,
+            config: Config {
+                holder: "lane-a".to_string(),
+                host: "test-host".to_string(),
+                lease: LEASE,
+                passes: self.passes.clone(),
+                deep_paths: Vec::new(),
+                ci_start: Duration::from_secs(15 * 60),
+                required_checks: Vec::new(),
+            },
+        };
+        conductor.run(ticket).unwrap().outcome
+    }
+
+    fn events(&self, ticket: TicketId) -> Vec<Event> {
+        let rows = self.store.events(ticket).unwrap();
+        rows.iter()
+            .map(|row| Event::from_row(row).unwrap())
+            .collect()
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.passes);
+    }
+}
+
+fn the_park(world: &World, ticket: TicketId) -> yard::conductor::ParkReport {
+    match world.events(ticket).last() {
+        Some(Event::Parked(report)) => report.clone(),
+        other => panic!("the last record is not a park: {other:?}"),
+    }
+}
+
+#[test]
+fn a_stopped_build_parks_with_job_failed_naming_who_stopped_it() {
+    let world = World::new("build");
+    let ticket = world.ticket();
+
+    let outcome = world.run_stopping(ticket, JobKind::Build, JobState::Failed, JobOutput::None);
+
+    assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+    let park = the_park(&world, ticket);
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert_eq!(park.seen, "the build job was stopped by admin");
+    let stopped = world
+        .events(ticket)
+        .into_iter()
+        .any(|event| matches!(event, Event::JobStopped { by, .. } if by == "admin"));
+    assert!(stopped);
+    // The job ended with the park, so no unfinished job is left behind.
+    assert!(world.store.unfinished_jobs(ticket).unwrap().is_empty());
+}
+
+/// Without the stop, a check that fails naming a test sends the build back
+/// to repair it. A stopped check parks instead.
+#[test]
+fn a_stopped_check_parks_and_starts_no_repair() {
+    let world = World::new("check");
+    let ticket = world.ticket();
+    let output = JobOutput::Check {
+        failed: vec!["widget::holds_three".to_string()],
+        failed_on_base: Vec::new(),
+        exit: "exit 101".to_string(),
+    };
+
+    let outcome = world.run_stopping(ticket, JobKind::Check, JobState::Failed, output);
+
+    assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+    let park = the_park(&world, ticket);
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert_eq!(park.seen, "the check job was stopped by admin");
+    let repaired = world
+        .events(ticket)
+        .into_iter()
+        .any(|event| matches!(event, Event::CheckFailed { .. }));
+    assert!(!repaired);
+}
+
+/// Review finding: a job that ended well after `yard job stop` chose it,
+/// before the stop reached it, still parks: the stop was accepted.
+#[test]
+fn a_stopped_job_that_ended_well_still_parks() {
+    let world = World::new("succeeded");
+    let ticket = world.ticket();
+
+    let outcome = world.run_stopping(ticket, JobKind::Build, JobState::Succeeded, JobOutput::None);
+
+    assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+    let park = the_park(&world, ticket);
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert_eq!(park.seen, "the build job was stopped by admin");
+    let built = world
+        .events(ticket)
+        .into_iter()
+        .any(|event| matches!(event, Event::Built { .. }));
+    assert!(!built);
+}
+
+/// A fake `delegate`: job 1, the question pass, is done with no questions;
+/// every later job never ends until cancelled, and its `run` backdates the
+/// job dir's lock, so the job is past its timeout as soon as it starts.
+const FAKE_DELEGATE: &str = r#"#!/bin/sh
+bin=$(dirname "$0")
+case "$1" in
+run)
+    n=$(cat "$bin/count" 2>/dev/null || echo 0)
+    n=$((n + 1))
+    echo "$n" > "$bin/count"
+    while [ $# -gt 0 ]; do
+        if [ "$1" = --prompt-file ]; then prompt=$2; fi
+        shift
+    done
+    if [ "$n" -gt 1 ]; then touch -t 200001010000 "$(dirname "$prompt")/lock"; fi
+    echo "job-$n"
+    ;;
+watch)
+    if [ "$2" = job-1 ]; then cat "$bin/questions.json"; exit 0; fi
+    if [ -f "$bin/$2.cancelled" ]; then echo '{"status":"CANCELLED"}'; exit 0; fi
+    echo '{"status":"RUNNING"}'
+    exit 1
+    ;;
+status)
+    if [ "$2" = job-1 ]; then echo "$2: DONE"
+    elif [ -f "$bin/$2.cancelled" ]; then echo "$2: CANCELLED"
+    else echo "$2: RUNNING"; fi
+    ;;
+cancel) : > "$bin/$2.cancelled" ;;
+*) exit 2 ;;
+esac
+"#;
+
+/// #181, the ticket's test: a build whose `delegate` job never ends parks
+/// with `job_failed` once past `job_timeout_secs`, through the live runner.
+#[test]
+fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
+    use std::collections::HashMap;
+    use std::os::unix::fs::PermissionsExt;
+    use yard::ports::job_runner::live::{LiveConfig, LiveJobRunner, Model};
+
+    let world = World::new("timeout");
+    let root = world.passes.with_extension("root");
+    let _ = std::fs::remove_dir_all(&root);
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let delegate = bin.join("delegate");
+    std::fs::write(&delegate, FAKE_DELEGATE).unwrap();
+    std::fs::set_permissions(&delegate, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let text = "```yard-questions\n{\"questions\": []}\n```\n\nSTATUS: DONE";
+    let record = serde_json::json!({
+        "status": "DONE",
+        "result": {"status": "DONE", "text": text,
+                   "usage": {"inputTokens": 1, "outputTokens": 1}},
+    });
+    std::fs::write(bin.join("questions.json"), record.to_string()).unwrap();
+    let model = Model {
+        model: "example/builder".to_string(),
+        effort: None,
+        family: "example".to_string(),
+    };
+    let mut models = HashMap::new();
+    for tier in Tier::ALL {
+        for kind in [JobKind::Questions, JobKind::Diagnose, JobKind::Build] {
+            models.insert((kind, tier), model.clone());
+        }
+    }
+    let jobs = LiveJobRunner::new(LiveConfig {
+        yard: env!("CARGO_BIN_EXE_yard").into(),
+        delegate,
+        path: None,
+        state: root.join("state"),
+        briefs: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
+        models,
+        check: "true".to_string(),
+        check_tests: None,
+        base_branch: "main".to_string(),
+        clones: root.join("clones"),
+        worktrees: root.join("worktrees"),
+        check_tmp: root.join("tmp"),
+        check_env: Vec::new(),
+        check_timeout: Duration::from_secs(60),
+        job_timeout: Some(Duration::from_secs(60)),
+    });
+    let ticket = world.ticket();
+
+    let outcome = world.run(ticket, &jobs);
+
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+    let park = the_park(&world, ticket);
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert_eq!(park.seen, "the build job failed");
+}
+
+#[test]
+fn a_ticket_with_no_job_running_has_nothing_to_stop() {
+    let world = World::new("none");
+    let ticket = world.ticket();
+    let by = Some("admin".to_string());
+
+    let refused = stop_jobs(&world.store, ticket, &by, &|_| Ok(()));
+
+    let Err(error) = refused else {
+        panic!("a stop with no job running succeeded");
+    };
+    let error = error.to_string();
+    assert!(error.contains("has no job running"), "{error}");
+    assert!(world.events(ticket).is_empty());
+}

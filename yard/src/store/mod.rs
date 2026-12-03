@@ -7,8 +7,10 @@ mod claims;
 mod commitments;
 mod decisions;
 mod events;
+mod experiment;
 mod filings;
 mod github_calls;
+mod lessons;
 mod owner;
 mod posts;
 mod reviews;
@@ -36,11 +38,15 @@ pub use claims::{Claim, Held};
 pub use commitments::{Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD};
 pub use decisions::{Decision, DecisionKind};
 pub use events::EventRow;
+pub use experiment::{Miss, MissKind, SessionDay};
 pub use github_calls::GithubCall;
+pub use lessons::{
+    Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject, SubjectKind, render_always,
+};
 pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerCredential};
 pub use posts::{NewPost, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic};
 pub use reviews::{Finding, FindingState, ReviewKind, Verdict};
-pub use roles::{ROLES, RoleStatus};
+pub use roles::RoleStatus;
 pub use runs::{Job, Run};
 pub use service::{MainChange, Spend, UnfinishedJob};
 pub use slots::Caps;
@@ -87,11 +93,6 @@ pub enum StoreError {
     ClaimLost { ticket: TicketId, holder: String },
     #[error("finding {finding} is not an open finding of ticket {ticket}")]
     NotOpen {
-        ticket: TicketId,
-        finding: crate::types::FindingId,
-    },
-    #[error("finding {finding} is not held for surveyor on ticket {ticket}")]
-    NotHeld {
         ticket: TicketId,
         finding: crate::types::FindingId,
     },
@@ -151,6 +152,57 @@ pub enum StoreError {
         "commitment C-{id} is {state}: only an open or fired one can be marked done or dropped"
     )]
     CommitmentNotLive { id: i64, state: String },
+    #[error("\"{0}\" is not a scope; the forms are: {forms}", forms = lessons::SCOPE_FORMS)]
+    BadScope(String),
+    #[error("name at least one scope with --scope")]
+    NoScope,
+    #[error("the scope always cannot be combined with another scope")]
+    AlwaysWithOthers,
+    #[error("\"{0}\" is not evidence: name a post P-<id>, an event E-<seq> or a miss M-<id>")]
+    BadEvidence(String),
+    #[error("evidence {0} does not exist")]
+    NoEvidence(String),
+    #[error("a command lesson holds its command in a code span: `like this`")]
+    NoCodeSpan,
+    #[error("the text is blank")]
+    BlankLessonText,
+    #[error("the text is {0} bytes; at most {max} are allowed", max = commitments::TEXT_MAX_BYTES)]
+    LessonTextTooLong(usize),
+    #[error("a lesson is one paragraph on one line: the text has a line break")]
+    LessonTextLines,
+    #[error("lesson L-{0} does not exist")]
+    NoLesson(i64),
+    #[error("lesson L-{0} is retired: only a live lesson can be replaced, rescoped or retired")]
+    LessonNotLive(i64),
+    #[error("lesson L-{id} is {owner}'s, not {role}'s")]
+    NotOwnLesson {
+        id: i64,
+        role: String,
+        owner: String,
+    },
+    #[error(
+        "lessons_always_max_bytes is {max}: the always lessons are {size} bytes now and would be \
+         {with} bytes with this one; retire or narrow one first"
+    )]
+    AlwaysBudget {
+        max: usize,
+        size: usize,
+        with: usize,
+    },
+    #[error(
+        "\"{0}\" is not a subject: write topic:<id>, post:<id>, park:<seq>, due:<id> or improve"
+    )]
+    BadSubject(String),
+    #[error("event E-{0} is not a parked event")]
+    NoParkEvent(i64),
+    #[error("\"{0}\" is not a kind of miss: context or commitment")]
+    BadMissKind(String),
+    #[error("say why, with --why")]
+    BlankWhy,
+    #[error("\"{0}\" is not a day: write YYYY-MM-DD")]
+    BadDay(String),
+    #[error("a count cannot be negative")]
+    NegativeCount,
     #[error("{0} is not a role: the roles are surveyor, flywheel and switchyard")]
     UnknownRole(String),
     #[error("say what the role is doing: --doing is blank")]
@@ -208,6 +260,11 @@ impl Store {
     /// transaction with its record. A recorded name not in `migrations` is
     /// refused.
     fn migrate_with(&self, migrations: &[(&str, &str)]) -> Result<(), StoreError> {
+        // Most opens find nothing to do: see that without the write lock,
+        // which every open would otherwise queue for once per migration.
+        if self.migrated(migrations)? {
+            return Ok(());
+        }
         self.adopt(migrations)?;
         for (name, sql) in migrations {
             let tx = self.transaction()?;
@@ -230,6 +287,27 @@ impl Store {
             tx.commit()?;
         }
         Ok(())
+    }
+
+    /// Whether every one of `migrations` is recorded and no other is, read
+    /// in one deferred transaction, which takes no write lock.
+    fn migrated(&self, migrations: &[(&str, &str)]) -> Result<bool, StoreError> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'migrations')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(false);
+        }
+        let recorded: i64 =
+            tx.query_row("SELECT COUNT(*) FROM migrations", [], |row| row.get(0))?;
+        // Equal counts with none unknown means each known name is recorded.
+        Ok(
+            usize::try_from(recorded).is_ok_and(|count| count == migrations.len())
+                && refuse_unknown(&tx, migrations).is_ok(),
+        )
     }
 
     /// Create the `migrations` table when it is missing, recording as applied
@@ -382,6 +460,27 @@ mod tests {
         let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
         assert_eq!(store.list_tickets().unwrap().len(), 1);
         drop(store);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
+    fn opening_a_migrated_store_takes_no_write_lock() {
+        let path = std::env::temp_dir().join(format!("yard-store-busy-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        drop(Store::open(&path, Arc::new(SystemClock)).unwrap());
+        // Another connection holds the write lock for the whole open.
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+        let begun = std::time::Instant::now();
+        let opened = Store::open(&path, Arc::new(SystemClock));
+        assert!(opened.is_ok(), "{:?}", opened.err());
+        assert!(begun.elapsed() < Duration::from_secs(1));
+
+        writer.execute_batch("ROLLBACK").unwrap();
+        drop((opened, writer));
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
         }

@@ -512,6 +512,7 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
                 check("deploy", CheckState::Pending),
             ],
             conflicting: false,
+            behind: false,
         }
     );
     let merged = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
@@ -914,6 +915,54 @@ fn a_wait_past_the_cap_is_returned_with_the_time_github_gave_and_not_slept() {
     assert_eq!(stub.sent().len(), 3);
 }
 
+/// #172: a 5xx answer is GitHub down, not a failed call: the adapter returns
+/// a wait the conductor ends its pass on, and does not retry it itself.
+#[test]
+fn a_5xx_answer_is_a_wait_and_not_a_failure() {
+    let get = "GET /repos/example/widgets/pulls/7";
+    let merge = "PUT /repos/example/widgets/pulls/7/merge";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(get, 502, r#"{"message": "Server Error"}"#),
+        reply(get, 503, "<html>unavailable</html>"),
+        reply(merge, 500, r#"{"message": "Server Error"}"#),
+    ]);
+    let h = harness(&stub, "outage");
+    let head = CommitSha("c1".to_string());
+
+    for error in [
+        h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err(),
+        h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err(),
+        h.github.merge(REPO, PrNumber(7), &head).unwrap_err(),
+    ] {
+        match error {
+            PortError::RateLimited { wait, message, .. } => {
+                assert_eq!(wait, OUTAGE_WAIT);
+                assert!(message.contains("GitHub answered 5"), "{message}");
+            }
+            other => panic!("expected a wait, got {other}"),
+        }
+    }
+    assert!(h.slept.borrow().is_empty());
+    assert_eq!(stub.sent().len(), 5);
+}
+
+/// #172: a connection GitHub never answers is a wait too.
+#[test]
+fn a_refused_connection_is_a_wait_and_not_a_failure() {
+    let mut stub = Stub::start(Vec::new());
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    stub.url = format!("http://{}", closed.local_addr().unwrap());
+    drop(closed);
+    let h = harness(&stub, "refused");
+
+    match h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err() {
+        PortError::RateLimited { wait, .. } => assert_eq!(wait, OUTAGE_WAIT),
+        other => panic!("expected a wait, got {other}"),
+    }
+}
+
 #[test]
 fn calls_are_logged_with_the_ticket_they_were_made_for() {
     let status = "POST /repos/example/widgets/statuses/c1";
@@ -1154,6 +1203,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_calls() {
             passes: std::env::temp_dir().join(format!("yard-gh-passes-{}", std::process::id())),
             deep_paths: Vec::new(),
             ci_start: Duration::from_secs(15 * 60),
+            required_checks: Vec::new(),
         },
     };
 
@@ -1345,7 +1395,7 @@ fn a_run_that_timed_out_was_cancelled_or_failed_to_start_is_rerun() {
 
 #[test]
 fn a_rerun_github_refuses_or_no_run_to_rerun_is_refused() {
-    for status in [403, 422] {
+    for status in [403, 404, 422] {
         let stub = Stub::start(vec![
             installation(),
             token(1),
@@ -1362,9 +1412,7 @@ fn a_rerun_github_refuses_or_no_run_to_rerun_is_refused() {
         };
         assert_eq!(
             reason,
-            format!(
-                "GitHub refused to rerun CI run 1: {status}: This workflow run cannot be rerun"
-            )
+            format!("{status}: This workflow run cannot be rerun")
         );
     }
     let stub = Stub::start(vec![installation(), token(1), runs_on_c1(1, &[])]);

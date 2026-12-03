@@ -23,24 +23,36 @@ impl Drop for World {
 }
 
 fn world(name: &str, timeout: Duration) -> World {
-    world_at(name, timeout, None, false)
+    world_at(name, timeout, None, false, "")
+}
+
+/// A world whose config ends with `more`, such as `[roles.<name>]` tables.
+fn world_config(name: &str, more: &str) -> World {
+    world_at(name, Duration::from_secs(5), None, false, more)
 }
 
 /// A world whose config has `[console] origin`.
 fn world_with(name: &str, timeout: Duration, origin: Option<&str>) -> World {
-    world_at(name, timeout, origin, false)
+    world_at(name, timeout, origin, false, "")
 }
 
 /// A world whose console is a WebAuthn relying party on `localhost`.
 fn world_with_passkeys(name: &str) -> World {
-    world_at(name, Duration::from_secs(5), None, true)
+    world_at(name, Duration::from_secs(5), None, true, "")
 }
 
-fn world_at(name: &str, timeout: Duration, origin: Option<&str>, passkeys: bool) -> World {
+fn world_at(
+    name: &str,
+    timeout: Duration,
+    origin: Option<&str>,
+    passkeys: bool,
+    more: &str,
+) -> World {
     let dir = std::env::temp_dir().join(format!("yard-console-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let mut config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let text = crate::config::testing::text("yard.db") + more;
+    let mut config = Config::parse(&text, &dir).unwrap();
     config.console = origin.map(|origin| crate::config::Console {
         listen: "127.0.0.1:7878".parse().unwrap(),
         origin: Some(origin.to_string()),
@@ -142,6 +154,29 @@ fn the_page_and_its_files_are_served_with_their_types() {
     );
     assert_eq!(body(&head), "");
     assert_eq!(status(&get(world.addr, "/fixtures/system.json")), "404");
+}
+
+#[test]
+fn every_answer_denies_framing_and_the_referrer() {
+    let world = world("frames", Duration::from_secs(5));
+    for path in ["/", "/app.js", "/api/system", "/nope"] {
+        let answer = get(world.addr, path);
+        let csp = header(&answer, "content-security-policy").unwrap();
+        for directive in [
+            "frame-ancestors 'none'",
+            "form-action 'none'",
+            "base-uri 'none'",
+            "object-src 'none'",
+        ] {
+            assert!(csp.contains(directive), "{path}: {csp}");
+        }
+        assert_eq!(header(&answer, "x-frame-options"), Some("DENY"), "{path}");
+        assert_eq!(
+            header(&answer, "referrer-policy"),
+            Some("no-referrer"),
+            "{path}"
+        );
+    }
 }
 
 /// Whether `ours` has the same field names as `fixture`, at every depth
@@ -508,3 +543,4 @@ mod passkey;
 mod roles;
 mod tickets;
 mod topics;
+mod writes;

@@ -35,6 +35,10 @@ fn main() -> ExitCode {
             }
         };
     }
+    // The install check, run as the user yardd runs as.
+    if args.first().is_some_and(|arg| arg == "doctor") {
+        return ExitCode::from(yard::cli::doctor::cli(std::env::args_os().skip(1)));
+    }
     let cli = Cli::parse();
     match run(&cli) {
         Ok(output) => {

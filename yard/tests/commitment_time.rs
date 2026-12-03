@@ -23,6 +23,15 @@ impl Lanes for NoPasses {
     fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
         Ok(BaseCi::Green)
     }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+    ) -> Result<Vec<yard::store::EventRow>, ConductorError> {
+        unreachable!("no ticket to adopt")
+    }
 }
 
 #[test]

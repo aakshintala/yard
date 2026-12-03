@@ -42,9 +42,10 @@ pub struct Config {
     #[serde(default)]
     pub console: Option<Console>,
     /// Per-role settings, by role name. A role with no table takes the
-    /// defaults.
+    /// defaults. Absent, the roles are [`DEFAULT_ROLES`]; present, its keys
+    /// are the roles, even when there are none.
     #[serde(default)]
-    pub roles: BTreeMap<String, Role>,
+    pub roles: Option<BTreeMap<String, Role>>,
 }
 
 /// One role's settings (`docs/design/roles.md`, section 1).
@@ -54,14 +55,27 @@ pub struct Role {
     /// Open commitments the role may have at most.
     #[serde(default = "default_commitments_cap")]
     pub commitments_cap: u32,
+    /// Budget for the rendered `always` lessons: adding one past it is
+    /// refused.
+    #[serde(default = "default_lessons_max_bytes")]
+    pub lessons_always_max_bytes: usize,
+    /// Budget for the rendered matched lessons: the rest are left out.
+    #[serde(default = "default_lessons_max_bytes")]
+    pub lessons_matched_max_bytes: usize,
 }
 
 impl Default for Role {
     fn default() -> Role {
         Role {
             commitments_cap: default_commitments_cap(),
+            lessons_always_max_bytes: default_lessons_max_bytes(),
+            lessons_matched_max_bytes: default_lessons_max_bytes(),
         }
     }
+}
+
+fn default_lessons_max_bytes() -> usize {
+    8000
 }
 
 fn default_commitments_cap() -> u32 {
@@ -286,10 +300,32 @@ pub struct Repo {
         deserialize_with = "at_least_one_minute"
     )]
     pub ci_start_minutes: u32,
+    /// The checks every head gets, by check run name or status context. CI is
+    /// green only once each has passed: one GitHub has not created yet is
+    /// pending.
+    #[serde(default)]
+    pub required_checks: Vec<String>,
 }
 
 /// The default `ci_start_minutes`, and the window for a repo not in the config.
 pub const DEFAULT_CI_START_MINUTES: u32 = 15;
+
+/// How long a model job may run when `[jobs]` names no `job_timeout_secs`:
+/// four hours.
+pub const DEFAULT_JOB_TIMEOUT_SECS: u64 = 4 * 3600;
+
+fn default_job_timeout_secs() -> u64 {
+    DEFAULT_JOB_TIMEOUT_SECS
+}
+
+/// A timeout of zero would fail every model job as soon as it starts.
+fn at_least_one_second<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    use serde::de::Error;
+    match u64::deserialize(deserializer)? {
+        0 => Err(D::Error::custom("job_timeout_secs must be at least 1")),
+        secs => Ok(secs),
+    }
+}
 
 fn default_ci_start_minutes() -> u32 {
     DEFAULT_CI_START_MINUTES
@@ -377,10 +413,21 @@ pub struct Jobs {
     pub check_tmp: PathBuf,
     /// How long a check may run before it is killed and fails.
     pub check_timeout_secs: u64,
+    /// How long a model job may run before it is cancelled and fails. At
+    /// least 1.
+    #[serde(
+        default = "default_job_timeout_secs",
+        deserialize_with = "at_least_one_second"
+    )]
+    pub job_timeout_secs: u64,
     /// Environment names the check inherits besides `PATH`, `HOME`, `USER`,
     /// `LANG`, `CARGO_HOME` and `RUSTUP_HOME`.
     #[serde(default)]
     pub check_env: Vec<String>,
+    /// The `PATH` `delegate` and the check run with, and a bare `delegate`
+    /// is looked up on. Absent, yardd's own.
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 /// The model each kind of model job runs on. The check is not a model job.
@@ -444,10 +491,28 @@ pub enum ConfigError {
     },
 }
 
+/// Names that are not roles: the owner, yardd's own uid and every
+/// addressee. A role name also lands in URL paths and identity names, so
+/// it is held to a plain charset.
+const RESERVED_NAMES: [&str; 3] = ["owner", "admin", "all"];
+
+/// The role names of a config with no `[roles]` table.
+pub const DEFAULT_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
+
 impl Config {
+    /// The roles: the keys of `[roles]`, or [`DEFAULT_ROLES`] without it.
+    /// The names `yard status --role` takes and the console lists.
+    pub fn role_names(&self) -> Vec<&str> {
+        match &self.roles {
+            None => DEFAULT_ROLES.to_vec(),
+            Some(roles) => roles.keys().map(String::as_str).collect(),
+        }
+    }
+
     /// The settings of role `name`: its table, or the defaults.
     pub fn role(&self, name: &str) -> Role {
-        self.roles.get(name).cloned().unwrap_or_default()
+        let table = self.roles.as_ref().and_then(|roles| roles.get(name));
+        table.cloned().unwrap_or_default()
     }
 
     /// Read and check the config file.
@@ -492,6 +557,24 @@ impl Config {
                 resolve(token);
             }
         }
+        if let Some(name) = config
+            .roles
+            .iter()
+            .flatten()
+            .map(|(name, _)| name)
+            .find(|name| {
+                name.is_empty()
+                    || RESERVED_NAMES.contains(&name.as_str())
+                    || !name.bytes().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'
+                    })
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "[roles.{name:?}]: a role name is lowercase letters, digits, - and _, \
+                 and not owner, admin or all"
+            )));
+        }
         if config.service.worker_listen.is_none()
             && let Some((name, _)) = config
                 .hosts
@@ -532,6 +615,10 @@ impl Config {
     pub fn check_timeout(&self) -> Duration {
         Duration::from_secs(self.jobs.check_timeout_secs)
     }
+
+    pub fn job_timeout(&self) -> Duration {
+        Duration::from_secs(self.jobs.job_timeout_secs)
+    }
 }
 
 #[cfg(test)]
@@ -561,6 +648,7 @@ mod tests {
         assert_eq!(repo.base_branch, "main");
         assert_eq!(repo.check, "cargo test");
         assert_eq!(repo.check_tests.as_deref(), Some("cargo test -- --exact"));
+        assert_eq!(repo.required_checks, ["ci"]);
         assert_eq!(config.clones, PathBuf::from("etc/clones"));
         assert_eq!(config.worktrees, PathBuf::from("etc/worktrees"));
         assert_eq!(
@@ -583,6 +671,7 @@ mod tests {
         assert_eq!(jobs.briefs, PathBuf::from("etc/briefs"));
         assert_eq!(jobs.check_tmp, PathBuf::from("etc/tmp"));
         assert_eq!(config.check_timeout(), Duration::from_secs(1_800));
+        assert_eq!(config.job_timeout(), Duration::from_secs(14_400));
         assert!(jobs.check_env.is_empty());
         assert_eq!(config.models.diagnose.effort.as_deref(), Some("high"));
         assert_eq!(config.models.review.normal.model, "model-b");
@@ -648,6 +737,31 @@ mod tests {
     }
 
     #[test]
+    fn job_timeout_secs_is_read_defaults_to_four_hours_and_rejects_zero() {
+        let text = testing::text("yard.db");
+        let line = "job_timeout_secs = 14400\n";
+        let set = text.replacen(line, "job_timeout_secs = 60\n", 1);
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(config.job_timeout(), Duration::from_secs(60));
+
+        let unset = text.replacen(line, "", 1);
+        let config = Config::parse(&unset, Path::new("")).unwrap();
+        assert_eq!(
+            config.job_timeout(),
+            Duration::from_secs(DEFAULT_JOB_TIMEOUT_SECS)
+        );
+
+        let zero = text.replacen(line, "job_timeout_secs = 0\n", 1);
+        let error = Config::parse(&zero, Path::new("")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("job_timeout_secs must be at least 1"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn a_deep_path_prefix_matches_whole_components_only() {
         let repo = Repo {
             base_branch: "main".to_string(),
@@ -655,6 +769,7 @@ mod tests {
             check_tests: None,
             deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
             ci_start_minutes: 15,
+            required_checks: Vec::new(),
         };
         let touches = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
@@ -697,6 +812,69 @@ mod tests {
             let error = Config::parse(&text, Path::new("")).unwrap_err();
             assert!(error.to_string().contains("unknown field"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_role_table_sets_its_caps_and_budgets_and_refuses_unknown_keys() {
+        let full = testing::text("yard.db");
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert_eq!(config.role("flywheel"), Role::default());
+        assert_eq!(Role::default().lessons_always_max_bytes, 8000);
+        assert_eq!(Role::default().lessons_matched_max_bytes, 8000);
+        let table = "\n[roles.flywheel]\ncommitments_cap = 5\n\
+                     lessons_always_max_bytes = 100\nlessons_matched_max_bytes = 200\n";
+        let config = Config::parse(&(full.clone() + table), Path::new("")).unwrap();
+        let role = config.role("flywheel");
+        assert_eq!(
+            (
+                role.commitments_cap,
+                role.lessons_always_max_bytes,
+                role.lessons_matched_max_bytes
+            ),
+            (5, 100, 200)
+        );
+        assert_eq!(config.role("surveyor"), Role::default());
+        let unknown = full + "\n[roles.flywheel]\nlessons_max_bytes = 1\n";
+        let error = Config::parse(&unknown, Path::new("")).unwrap_err();
+        assert!(error.to_string().contains("unknown field"), "{error}");
+    }
+
+    #[test]
+    fn the_roles_are_the_tables_keys_and_the_defaults_only_with_no_table() {
+        let full = testing::text("yard.db");
+        let names = |more: &str| {
+            let config = Config::parse(&(full.clone() + more), Path::new("")).unwrap();
+            config.role_names().join(" ")
+        };
+        assert_eq!(names(""), "surveyor flywheel switchyard");
+        assert_eq!(names("\n[roles]\n"), "");
+        assert_eq!(
+            names("\n[roles.design]\n\n[roles.coordinator]\n"),
+            "coordinator design"
+        );
+    }
+
+    #[test]
+    fn a_role_name_outside_the_plain_charset_or_reserved_is_refused() {
+        let full = testing::text("yard.db");
+        for name in [
+            "\"design team\"",
+            "\"worker:mac\"",
+            "\"\"",
+            "Design",
+            "owner",
+            "admin",
+            "all",
+        ] {
+            let text = format!("{full}\n[roles.{name}]\n");
+            let error = Config::parse(&text, Path::new("")).unwrap_err();
+            assert!(
+                error.to_string().contains("a role name is"),
+                "{name}: {error}"
+            );
+        }
+        let text = format!("{full}\n[roles.code-review_2]\n");
+        assert!(Config::parse(&text, Path::new("")).is_ok());
     }
 
     #[test]

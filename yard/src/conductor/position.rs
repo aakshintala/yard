@@ -34,6 +34,9 @@ pub struct Facts {
     pub repaired: bool,
     /// The local check failed on the head and a repair job is due.
     pub check_failed: Option<CheckFailed>,
+    /// The commits a check was lost on since the last `unparked`, one entry
+    /// per loss.
+    pub lost: Vec<CommitSha>,
     /// The commit last pushed.
     pub pushed: Option<CommitSha>,
     /// Every commit the record shows pushed, oldest first.
@@ -58,6 +61,8 @@ pub struct Facts {
     pub fix_base: Option<CommitSha>,
     /// Where the last fix job's report is.
     pub fix_report: Option<String>,
+    /// The findings the last fix was sent, when its record names them.
+    pub fix_findings: Vec<FindingId>,
     /// The findings surveyor settled. Settlement is final: a verify that
     /// names one, before or after, does not open it again.
     pub settled: Vec<FindingId>,
@@ -67,6 +72,19 @@ pub struct Facts {
     /// How many times main was merged into the branch, at the CI wait or the
     /// merge step.
     pub main_merges: u32,
+    /// How many times GitHub refused the merge since the last
+    /// `merge_refused` park.
+    pub merge_refusals: u32,
+    /// The pushed commit and GitHub's message of the last refusal.
+    pub refused: Option<(CommitSha, String)>,
+    /// A merge of main that conflicted and was sent to a fix job, not yet
+    /// repaired or parked: the next pass waits on or judges that job.
+    pub merge_repair: Option<MergeRepair>,
+    /// How many conflicting merges of main were sent to a fix job: at most
+    /// [`MERGE_REPAIRS`] per ticket.
+    pub merge_repairs: u32,
+    /// The head is a merge of main a fix job finished: the repair named.
+    pub repaired_merge: Option<MergeRepair>,
     pub acknowledged: bool,
     pub merged: bool,
     /// The merge commit, when the conductor merged.
@@ -90,6 +108,11 @@ pub struct Facts {
     /// The model jobs started once more because they never reached a model:
     /// each kind, the head it ran on, and the rule that matched.
     pub retried: Vec<(JobKind, Option<CommitSha>, String)>,
+    /// The jobs `yard job stop` stopped, and who stopped each.
+    pub stopped: Vec<(JobId, String)>,
+    /// Who stopped a job last, when no park or unpark has followed: the
+    /// ticket parks next, whatever its job's end recorded meanwhile.
+    pub stop_pending: Option<String>,
 }
 
 /// A failed local check waiting on its repair job.
@@ -102,6 +125,25 @@ pub struct CheckFailed {
     pub tests: Vec<String>,
     pub log: String,
 }
+
+/// How many lost checks on one head are run again before the next loss
+/// parks.
+pub const LOST_CHECKS: usize = 2;
+
+/// A conflicting merge of main sent to a fix job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeRepair {
+    /// The main commit merged.
+    pub main: CommitSha,
+    /// The files that conflicted.
+    pub files: Vec<String>,
+    /// The fix job, once it finished the merge.
+    pub job: Option<JobId>,
+}
+
+/// How many conflicting merges of main per ticket go to a fix job before a
+/// conflict parks.
+pub const MERGE_REPAIRS: u32 = 1;
 
 /// How many equal events in a row park a ticket with `no_progress`.
 pub const NO_PROGRESS: u32 = 3;
@@ -117,8 +159,11 @@ impl Facts {
         let mut facts = Facts::default();
         for event in events {
             match event {
-                Event::Parked(_) => {}
-                Event::Unparked { .. } => facts.repeated = None,
+                Event::Parked(_) => facts.stop_pending = None,
+                Event::Unparked { .. } => {
+                    facts.repeated = None;
+                    facts.stop_pending = None;
+                }
                 _ => match &mut facts.repeated {
                     Some((last, count)) if last == event => *count += 1,
                     _ => facts.repeated = Some((event.clone(), 1)),
@@ -135,6 +180,7 @@ impl Facts {
                 Event::Diagnosed { report, .. } => facts.diagnosis = Some(report.clone()),
                 Event::Built { commit, .. } => {
                     facts.head = Some(commit.clone());
+                    facts.repaired_merge = None;
                     facts.head_job = Some(JobKind::Build);
                     facts.repaired = false;
                     facts.check_failed = None;
@@ -156,13 +202,16 @@ impl Facts {
                         log: log.clone(),
                     });
                 }
+                Event::CheckLost { commit, .. } => facts.lost.push(commit.clone()),
                 Event::CheckRepaired { commit, .. } => {
                     facts.head = Some(commit.clone());
+                    facts.repaired_merge = None;
                     facts.repaired = true;
                     facts.check_failed = None;
                 }
                 Event::WorktreeMoved { commit } => {
                     facts.head = Some(commit.clone());
+                    facts.repaired_merge = None;
                     facts.head_job = None;
                     facts.check_failed = None;
                     facts.checked = None;
@@ -177,13 +226,69 @@ impl Facts {
                     facts.pushed = Some(commit.clone());
                     facts.pushed_all.push(commit.clone());
                 }
+                // A head pushed by hand: pushed, not checked, made by no job,
+                // and not reviewed, so the first review runs on it again. A
+                // fix that waited on its verify waits no more: the reviews of
+                // the adopted head replace it, and their findings go to a
+                // fresh fix and its own verify.
+                Event::HeadAdopted { commit, .. } => {
+                    facts.fix_unverified = false;
+                    facts.head = Some(commit.clone());
+                    facts.head_job = None;
+                    facts.check_failed = None;
+                    facts.checked = None;
+                    facts.ci_passed = None;
+                    facts.pushed = Some(commit.clone());
+                    facts.pushed_all.push(commit.clone());
+                    facts.reviewed.clear();
+                }
                 Event::PrOpened { pr } => facts.pr = Some(*pr),
                 Event::CiPassed { commit } => facts.ci_passed = Some(commit.clone()),
                 Event::MainMerged { commit } => {
                     facts.head = Some(commit.clone());
+                    facts.repaired_merge = None;
                     facts.head_job = None;
                     facts.check_failed = None;
                     facts.main_merges += 1;
+                }
+                Event::MergeRepairStarted { main, files } => {
+                    facts.merge_repairs += 1;
+                    facts.merge_repair = Some(MergeRepair {
+                        main: main.clone(),
+                        files: files.clone(),
+                        job: None,
+                    });
+                }
+                // A model wrote this merge and no review has read it: the
+                // reviews run again on it.
+                Event::MergeRepaired {
+                    job,
+                    commit,
+                    main,
+                    files,
+                } => {
+                    facts.head = Some(commit.clone());
+                    facts.head_job = None;
+                    facts.check_failed = None;
+                    facts.merge_repair = None;
+                    facts.repaired_merge = Some(MergeRepair {
+                        main: main.clone(),
+                        files: files.clone(),
+                        job: Some(*job),
+                    });
+                    facts.reviewed.clear();
+                }
+                // A CI failure's merge: the lane's last build or fix answers
+                // for the merged tree, with one repair of its own.
+                Event::MainMergedBeforeRerun { commit } => {
+                    facts.head = Some(commit.clone());
+                    facts.repaired_merge = None;
+                    facts.head_job = Some(match facts.fixes {
+                        0 => JobKind::Build,
+                        _ => JobKind::Fix,
+                    });
+                    facts.repaired = false;
+                    facts.check_failed = None;
                 }
                 Event::RerunRequested {
                     commit,
@@ -192,6 +297,11 @@ impl Facts {
                 } => {
                     // A later rerun on the same commit adds the runs that
                     // failed after the first was asked for.
+                    // A rerun at the merge step undoes the green: the CI
+                    // wait runs again, and files the flakes when it passes.
+                    if facts.ci_passed.as_ref() == Some(commit) {
+                        facts.ci_passed = None;
+                    }
                     if facts.rerun.as_ref() != Some(commit) {
                         facts.rerun = Some(commit.clone());
                         facts.rerun_tests.clear();
@@ -211,7 +321,14 @@ impl Facts {
                     facts.reviewed.push(*kind);
                     facts.open_findings.extend(findings.iter().copied());
                 }
-                Event::Fixed { commit, report, .. } => {
+                Event::Fixed {
+                    commit,
+                    report,
+                    findings,
+                    ..
+                } => {
+                    facts.fix_findings = findings.clone();
+                    facts.repaired_merge = None;
                     facts.fix_base = facts.head.replace(commit.clone());
                     facts.head_job = Some(JobKind::Fix);
                     facts.repaired = false;
@@ -237,6 +354,12 @@ impl Facts {
                     facts.open_findings.retain(|id| !findings.contains(id));
                     facts.surveyor.retain(|id| !findings.contains(id));
                 }
+                Event::MergeRefused {
+                    commit, message, ..
+                } => {
+                    facts.merge_refusals += 1;
+                    facts.refused = Some((commit.clone(), message.clone()));
+                }
                 Event::Merged { commit, .. } => {
                     facts.merged = true;
                     facts.merge_commit = Some(commit.clone());
@@ -254,18 +377,27 @@ impl Facts {
                 Event::JobRetried {
                     kind, commit, rule, ..
                 } => facts.retried.push((*kind, commit.clone(), rule.clone())),
+                Event::JobStopped { job, by } => {
+                    facts.stopped.push((*job, by.clone()));
+                    facts.stop_pending = Some(by.clone());
+                }
                 // A conflict park hands the branch to a role or lane agent:
                 // what happens after it is not the mechanical merges the cap
                 // counts, so the count starts again.
+                // A repair that parked is over; the per-ticket count stays.
                 Event::Parked(report) if report.reason == ParkReason::MergeConflict => {
                     facts.main_merges = 0;
+                    facts.merge_repair = None;
                 }
+                Event::Parked(report) if report.reason == ParkReason::MergeRefused => {
+                    facts.merge_refusals = 0;
+                }
+                Event::Unparked { .. } => facts.lost.clear(),
                 Event::FlakeSeen { .. }
                 | Event::FlakeFiled { .. }
                 | Event::HostFiled { .. }
                 | Event::FindingFiled { .. }
                 | Event::Parked(_)
-                | Event::Unparked { .. }
                 | Event::Other { .. }
                 | Event::Unknown => {}
             }
@@ -319,8 +451,18 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
         )
     } else if facts.merged || state == Some(PrState::Merged) || facts.close_reason.is_some() {
         Position::Run(Step::AfterMerge)
+    } else if let Some(by) = &facts.stop_pending {
+        park(
+            next_step(kind, facts),
+            ParkReason::JobFailed,
+            format!("a job was stopped by {by}"),
+        )
     } else if let Some(PrRead::Moved { seen, pushed }) = pr {
         head_moved(next_step(kind, facts), seen, pushed)
+    } else if facts.merge_repair.is_some() {
+        // The merge is in progress in the worktree: wait on or judge its job,
+        // whatever the PR shows.
+        Position::Run(Step::MergeMain)
     } else {
         match next_step(kind, facts) {
             step if state == Some(PrState::Closed) => park(
@@ -333,9 +475,34 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
             // head. Merge may not: it acts on the PR, so it needs to see it.
             // A PR that began to conflict after CI passed merges main as at
             // the CI wait: the reviews and verifies on the head still count.
+            // A refused merge is read again: a branch GitHub reports behind
+            // its base merges main once per refused head, as a strict ruleset
+            // wants; anything else is tried again, up to the cap.
+            Step::Merge if facts.merge_refusals >= MERGE_REFUSALS => park(
+                Step::Merge,
+                ParkReason::MergeRefused,
+                format!(
+                    "GitHub refused the merge {} times; last: {}",
+                    facts.merge_refusals,
+                    facts.refused.as_ref().map_or("", |(_, message)| message)
+                ),
+            ),
             Step::Merge => match trusted(Step::Merge, pr) {
                 Ok(snapshot) if snapshot.conflicting => merge_main(Step::Merge, facts),
-                Ok(_) => Position::Run(Step::Merge),
+                // Checks can go red, or be created, after `wait_ci.done`:
+                // the merge judges them again as the CI wait does, before a
+                // branch behind main merges it, since a stale `behind` goes
+                // on to merge.
+                Ok(snapshot) => match judge_checks(Step::Merge, facts, snapshot) {
+                    Position::Run(Step::Merge)
+                        if snapshot.behind
+                            && facts.refused.as_ref().map(|(commit, _)| commit)
+                                == facts.pushed.as_ref() =>
+                    {
+                        Position::Run(Step::MergeMain)
+                    }
+                    position => position,
+                },
                 Err(wait) => wait,
             },
             Step::Questions if facts.questions_asked => park(
@@ -406,10 +573,12 @@ pub(super) fn next_step(kind: TicketKind, facts: &Facts) -> Step {
         Step::WaitCi
     } else if !REVIEWS.iter().all(|kind| facts.reviewed.contains(kind)) {
         Step::Review
+    } else if facts.fix_unverified {
+        // A fix is verified before anything merges, even when a role settled
+        // the last open finding while the fix ran.
+        Step::Verify
     } else if facts.open_findings.is_empty() {
         Step::Merge
-    } else if facts.fix_unverified {
-        Step::Verify
     } else {
         Step::Fix
     }
@@ -427,47 +596,76 @@ fn trusted(step: Step, pr: Option<&PrRead>) -> Result<&PrSnapshot, Position> {
     Err(Position::Wait { step, on })
 }
 
+/// How many refusals of the merge by GitHub park the ticket with
+/// `merge_refused`. A pass that is refused waits; the next reads the PR again.
+pub const MERGE_REFUSALS: u32 = 5;
+
 /// How many times the CI wait and the merge step together merge main into a
 /// conflicting branch before a conflicting read parks the ticket.
 pub const MAIN_MERGES: u32 = 2;
 
-/// The PR conflicts with main at `step`: merge main, up to [`MAIN_MERGES`]
-/// times per ticket, then park.
+/// The PR conflicts with main at `step`: merge main. A clean merge counts
+/// toward [`MAIN_MERGES`] and a conflicting one toward [`MERGE_REPAIRS`], and
+/// neither cap blocks the other, so the merge runs while either has room; the
+/// step parks a merge whose cap is spent. With both spent, park.
 fn merge_main(step: Step, facts: &Facts) -> Position {
-    if facts.main_merges < MAIN_MERGES {
+    if facts.main_merges < MAIN_MERGES || facts.merge_repairs < MERGE_REPAIRS {
         return Position::Run(Step::MergeMain);
     }
     park(
         step,
         ParkReason::MergeConflict,
         format!(
-            "the pull request conflicts with main after {} merges of main",
+            "the pull request conflicts with main after {} merges of main; a repair of a \
+             conflicting merge was tried",
             facts.main_merges
         ),
     )
 }
 
 /// Conflicting with main: merge main, up to [`MAIN_MERGES`] times, then park.
-/// Green: record it. Failed: rerun the failed jobs once per pushed commit,
-/// and park when they fail again. Otherwise wait.
+/// Green: record it. Failed: the rerun step first merges main when it moved;
+/// only when it had not does it rerun the failed jobs, once per pushed
+/// commit, or park when they failed again. Otherwise wait.
 ///
 /// GitHub can go on showing a rerun run's failed first attempt for a while,
-/// so a failure parks after a rerun only when its attempt is at least the one
-/// asked for. A failed check that is not an Actions job cannot be rerun and
-/// parks at once.
+/// so a failure goes to the rerun step after a rerun only when its attempt is
+/// at least the one asked for. A failed check that is not an Actions job
+/// cannot be rerun: the rerun step parks on it once main is in the branch.
 fn judge_ci(facts: &Facts, pr: Option<&PrRead>) -> Position {
-    let wait = |on| Position::Wait {
-        step: Step::WaitCi,
-        on,
-    };
-    let snapshot = match trusted(Step::WaitCi, pr) {
-        Ok(snapshot) => snapshot,
-        Err(wait) => return wait,
-    };
-    if snapshot.conflicting {
-        return merge_main(Step::WaitCi, facts);
+    match trusted(Step::WaitCi, pr) {
+        Ok(snapshot) if snapshot.conflicting => merge_main(Step::WaitCi, facts),
+        Ok(snapshot) => judge_checks(Step::WaitCi, facts, snapshot),
+        Err(wait) => wait,
     }
-    let checks = &snapshot.checks;
+}
+
+/// The checks of a read at `step`: a failure goes to the rerun step, a rerun's
+/// old attempt or a pending check waits, and all green runs `step`.
+fn judge_checks(step: Step, facts: &Facts, snapshot: &PrSnapshot) -> Position {
+    let wait = |on| Position::Wait { step, on };
+    let (cannot, fresh, stale) = failed_checks(facts, &snapshot.checks);
+    let pending = snapshot
+        .checks
+        .iter()
+        .any(|check| check.state == CheckState::Pending);
+    if cannot.is_some() || fresh {
+        Position::Run(Step::RerunCi)
+    } else if stale {
+        wait(Wait::Rerun)
+    } else if pending {
+        wait(Wait::ChecksPending)
+    } else {
+        Position::Run(step)
+    }
+}
+
+/// The failed checks on the pushed head, sorted by what a rerun can do: the
+/// `seen` of a `ci_failed` park when some cannot be rerun (not an Actions job,
+/// or failed again on the attempt a rerun asked for), whether any has not
+/// been rerun, and whether any is a rerun's old attempt still showing. The
+/// rerun step merges main before it parks or reruns on this.
+pub(super) fn failed_checks(facts: &Facts, checks: &[Check]) -> (Option<String>, bool, bool) {
     let rerun: &[RunAttempt] = match &facts.rerun {
         Some(commit) if facts.pushed.as_ref() == Some(commit) => &facts.rerun_runs,
         _ => &[],
@@ -491,33 +689,17 @@ fn judge_ci(facts: &Facts, pr: Option<&PrRead>) -> Position {
             None => fresh = true,
         }
     }
-    let pending = checks
-        .iter()
-        .any(|check| check.state == CheckState::Pending);
-    if !cannot.is_empty() {
-        park(
-            Step::WaitCi,
-            ParkReason::CiFailed,
-            format!(
-                "failed checks that are not GitHub Actions jobs and cannot be rerun: {}",
-                cannot.join(", ")
-            ),
-        )
+    let seen = if !cannot.is_empty() {
+        Some(format!(
+            "failed checks that are not GitHub Actions jobs and cannot be rerun: {}",
+            cannot.join(", ")
+        ))
     } else if !again.is_empty() {
-        park(
-            Step::WaitCi,
-            ParkReason::CiFailed,
-            format!("failed checks after a rerun: {}", again.join(", ")),
-        )
-    } else if fresh {
-        Position::Run(Step::RerunCi)
-    } else if stale {
-        wait(Wait::Rerun)
-    } else if pending {
-        wait(Wait::ChecksPending)
+        Some(format!("failed checks after a rerun: {}", again.join(", ")))
     } else {
-        Position::Run(Step::WaitCi)
-    }
+        None
+    };
+    (seen, fresh, stale)
 }
 
 /// The reviews every PR gets before its first fix.
@@ -633,6 +815,7 @@ mod tests {
             commit: sha(&commit),
             round: number,
             report: None,
+            findings: Vec::new(),
         }];
         events.extend(shipped(&commit));
         events.push(Event::Verified {
@@ -663,6 +846,7 @@ mod tests {
             state,
             checks: checks.collect(),
             conflicting: false,
+            behind: false,
         })
     }
 
@@ -718,6 +902,24 @@ mod tests {
     }
 
     #[test]
+    fn an_adopted_head_waits_on_ci_again_even_when_ci_passed_on_it_before() {
+        let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
+        let mut events = up_to_review(&[]);
+        events.push(Event::HeadAdopted {
+            from: sha("c1"),
+            commit: sha("c1"),
+            by: "flywheel".to_string(),
+            note: "back on c1".to_string(),
+        });
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Check));
+        events.push(Event::Checked {
+            job: JobId(9),
+            commit: sha("c1"),
+        });
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::WaitCi));
+    }
+
+    #[test]
     fn a_bug_is_diagnosed_before_it_is_built() {
         let mut events = vec![claimed(), asked(&[])];
         let bug = |events: &[Event]| position(TicketKind::Bug, events, None).position;
@@ -739,6 +941,7 @@ mod tests {
             commit: sha("c2"),
             report: None,
             round: 1,
+            findings: Vec::new(),
         });
         assert_eq!(at(&events, None), Position::Run(Step::Check));
         events.extend(shipped("c2"));
@@ -752,6 +955,24 @@ mod tests {
         });
         let green = pr_read("c2", PrState::Open, &[CheckState::Passed]);
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
+    }
+
+    #[test]
+    fn a_fix_is_verified_even_when_its_last_open_finding_was_settled() {
+        let mut events = up_to_review(&[1]);
+        events.push(Event::Fixed {
+            job: JobId(4),
+            commit: sha("c2"),
+            report: None,
+            round: 1,
+            findings: Vec::new(),
+        });
+        events.extend(shipped("c2"));
+        events.push(Event::FindingsSettled {
+            findings: vec![FindingId(1)],
+            by: "flywheel".to_string(),
+        });
+        assert_eq!(at(&events, None), Position::Run(Step::Verify));
     }
 
     #[test]
@@ -778,6 +999,37 @@ mod tests {
         let mut events = events;
         events.pop();
         assert_eq!(at(&events, None), Position::Run(Step::Review));
+    }
+
+    #[test]
+    fn merge_judges_the_checks_again_a_failure_reruns_and_a_pending_check_waits() {
+        let mut events = up_to_review(&[]);
+        let failed = pr_read("c1", PrState::Open, &[CheckState::Failed]);
+        assert_eq!(at(&events, Some(&failed)), Position::Run(Step::RerunCi));
+
+        let pending = pr_read(
+            "c1",
+            PrState::Open,
+            &[CheckState::Passed, CheckState::Pending],
+        );
+        let waits = Position::Wait {
+            step: Step::Merge,
+            on: Wait::ChecksPending,
+        };
+        assert_eq!(at(&events, Some(&pending)), waits);
+
+        // A rerun at the merge step sends the ticket back to the CI wait,
+        // which records the green and files the flakes before the merge.
+        events.push(rerun("c1", 0));
+        let old_attempt = Position::Wait {
+            step: Step::WaitCi,
+            on: Wait::Rerun,
+        };
+        assert_eq!(at(&events, Some(&failed)), old_attempt);
+        let green = pr_read_at("c1", PrState::Open, &[CheckState::Passed], 2);
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::WaitCi));
+        events.push(Event::CiPassed { commit: sha("c1") });
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
     }
 
     #[test]
@@ -840,6 +1092,7 @@ mod tests {
             commit: sha("f5"),
             report: None,
             round: 5,
+            findings: Vec::new(),
         });
         let derived = position(TicketKind::Task, &events, None);
         assert_eq!(derived.position, Position::Run(Step::Check));
@@ -890,15 +1143,20 @@ mod tests {
         assert_eq!(at(&events, Some(&pr)), Position::Run(Step::RerunCi));
         events.push(rerun("c1", 1));
         let pr = pr_read_at("c1", PrState::Open, &checks, 2);
+        // The rerun step merges main first, and parks on this when main is in.
+        assert_eq!(at(&events, Some(&pr)), Position::Run(Step::RerunCi));
         assert_eq!(
-            at(&events, Some(&pr)),
-            Position::Park(ParkReport {
-                step: Step::WaitCi,
-                reason: ParkReason::CiFailed,
-                seen: "failed checks after a rerun: check-1".to_string(),
-                logs: Vec::new(),
-            })
+            seen_by_rerun_step(&events, &pr),
+            Some("failed checks after a rerun: check-1".to_string())
         );
+    }
+
+    /// The park `seen` the rerun step reads off `pr` once main is in the branch.
+    fn seen_by_rerun_step(events: &[Event], pr: &PrRead) -> Option<String> {
+        let PrRead::Ready(snapshot) = pr else {
+            unreachable!()
+        };
+        failed_checks(&Facts::fold(events), &snapshot.checks).0
     }
 
     /// GitHub accepted a rerun of Actions run `run` on `commit`, to attempt 2.
@@ -928,36 +1186,59 @@ mod tests {
         }
 
         let failed_again = pr_read_at("c1", PrState::Open, &checks, 2);
-        match at(&events, Some(&failed_again)) {
-            Position::Park(report) => {
-                assert_eq!(report.reason, ParkReason::CiFailed);
-                assert_eq!(report.seen, "failed checks after a rerun: check-1");
-            }
-            other => panic!("expected a park, got {other:?}"),
-        }
+        assert_eq!(
+            at(&events, Some(&failed_again)),
+            Position::Run(Step::RerunCi)
+        );
+        assert_eq!(
+            seen_by_rerun_step(&events, &failed_again),
+            Some("failed checks after a rerun: check-1".to_string())
+        );
 
         let green = pr_read_at("c1", PrState::Open, &[CheckState::Passed; 2], 2);
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::WaitCi));
     }
 
     #[test]
-    fn a_failed_check_that_is_not_an_actions_job_parks_with_nothing_rerun() {
+    fn a_failed_check_that_is_not_an_actions_job_goes_to_the_rerun_step_to_park() {
         let events = waiting_for_ci();
         let PrRead::Ready(mut snapshot) = pr_read("c1", PrState::Open, &[CheckState::Failed])
         else {
             unreachable!()
         };
         snapshot.checks[0].run = None;
-        match at(&events, Some(&PrRead::Ready(snapshot))) {
-            Position::Park(report) => {
-                assert_eq!(report.reason, ParkReason::CiFailed);
-                assert_eq!(
-                    report.seen,
-                    "failed checks that are not GitHub Actions jobs and cannot be rerun: check-0"
-                );
-            }
-            other => panic!("expected a park, got {other:?}"),
-        }
+        let pr = PrRead::Ready(snapshot);
+        assert_eq!(at(&events, Some(&pr)), Position::Run(Step::RerunCi));
+        assert_eq!(
+            seen_by_rerun_step(&events, &pr),
+            Some(
+                "failed checks that are not GitHub Actions jobs and cannot be rerun: check-0"
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn a_merge_before_a_rerun_keeps_the_lane_s_job_with_a_repair_of_its_own() {
+        let built = Event::Built {
+            job: JobId(1),
+            commit: sha("c1"),
+        };
+        let repaired = Event::CheckRepaired {
+            job: JobId(2),
+            commit: sha("c2"),
+        };
+        let mut events = vec![claimed(), built, repaired];
+        assert!(Facts::fold(&events).repaired);
+        events.push(Event::MainMergedBeforeRerun { commit: sha("m1") });
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.head, Some(sha("m1")));
+        assert_eq!(facts.head_job, Some(JobKind::Build));
+        assert!(!facts.repaired);
+        assert_eq!(facts.main_merges, 0);
+        // A merge for a conflicting read keeps the present rule: no job.
+        events.push(Event::MainMerged { commit: sha("m2") });
+        assert_eq!(Facts::fold(&events).head_job, None);
     }
 
     #[test]
@@ -981,12 +1262,90 @@ mod tests {
         assert_eq!(facts.rerun_runs.len(), 2);
     }
 
+    fn refused(commit: &str, count: u32) -> Event {
+        Event::MergeRefused {
+            commit: sha(commit),
+            message: "Base branch was modified".to_string(),
+            count,
+        }
+    }
+
+    /// #172: a refused merge is tried again, past the no-progress rule, and
+    /// parks with a reason of its own at the cap; the park resets the count.
+    #[test]
+    fn a_refused_merge_is_tried_again_up_to_the_cap_then_parks() {
+        let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
+        let mut events = up_to_review(&[]);
+        for count in 1..MERGE_REFUSALS {
+            events.push(refused("c1", count));
+            assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
+        }
+        events.push(refused("c1", MERGE_REFUSALS));
+        let parked = match at(&events, Some(&green)) {
+            Position::Park(report) => report,
+            other => panic!("expected a park, got {other:?}"),
+        };
+        assert_eq!(parked.step, Step::Merge);
+        assert_eq!(parked.reason, ParkReason::MergeRefused);
+        assert!(
+            parked.seen.contains("Base branch was modified"),
+            "{}",
+            parked.seen
+        );
+
+        events.push(Event::Parked(parked));
+        events.push(Event::Unparked {
+            by: "flywheel".to_string(),
+        });
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
+    }
+
+    /// #172: under a strict ruleset GitHub refuses a branch behind main while
+    /// `mergeable` stays true; after a refusal on the pushed head, a read
+    /// that says behind merges main. Behind with no refusal merges as before.
+    #[test]
+    fn a_branch_behind_main_merges_main_only_after_a_refusal_on_its_head() {
+        let behind = match pr_read("c1", PrState::Open, &[CheckState::Passed]) {
+            PrRead::Ready(snapshot) => PrRead::Ready(PrSnapshot {
+                behind: true,
+                ..snapshot
+            }),
+            other => other,
+        };
+        let mut events = up_to_review(&[]);
+        assert_eq!(at(&events, Some(&behind)), Position::Run(Step::Merge));
+        events.push(refused("c0", 1));
+        assert_eq!(at(&events, Some(&behind)), Position::Run(Step::Merge));
+        events.push(refused("c1", 2));
+        assert_eq!(at(&events, Some(&behind)), Position::Run(Step::MergeMain));
+        let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
+
+        // Behind after a refusal, the checks are judged first.
+        let behind_with = |state| match pr_read("c1", PrState::Open, &[state]) {
+            PrRead::Ready(snapshot) => PrRead::Ready(PrSnapshot {
+                behind: true,
+                ..snapshot
+            }),
+            other => other,
+        };
+        let failed = behind_with(CheckState::Failed);
+        assert_eq!(at(&events, Some(&failed)), Position::Run(Step::RerunCi));
+        let pending = behind_with(CheckState::Pending);
+        let waits = Position::Wait {
+            step: Step::Merge,
+            on: Wait::ChecksPending,
+        };
+        assert_eq!(at(&events, Some(&pending)), waits);
+    }
+
     fn conflicting() -> PrRead {
         PrRead::Ready(PrSnapshot {
             head: sha("c1"),
             state: PrState::Open,
             checks: Vec::new(),
             conflicting: true,
+            behind: false,
         })
     }
 
@@ -1007,8 +1366,18 @@ mod tests {
             Position::Run(Step::MergeMain)
         );
 
+        // Past the cap on clean merges the merge still runs while the
+        // ticket's one repair is unspent: the step parks a clean merge.
         events.push(Event::MainMerged { commit: sha("m2") });
         events.extend(shipped("m2").into_iter().take(2));
+        assert_eq!(
+            at(&events, Some(&conflicting())),
+            Position::Run(Step::MergeMain)
+        );
+
+        // With the repair spent as well, a conflicting read parks.
+        events.extend(repaired_merge("r1"));
+        events.extend(shipped("r1").into_iter().take(2));
         match at(&events, Some(&conflicting())) {
             Position::Park(report) => {
                 assert_eq!(report.step, Step::WaitCi);
@@ -1016,6 +1385,68 @@ mod tests {
             }
             other => panic!("expected a park, got {other:?}"),
         }
+    }
+
+    /// A conflicting merge of main sent to a fix job that finished it as `commit`.
+    fn repaired_merge(commit: &str) -> Vec<Event> {
+        let files = vec!["src/lib.rs".to_string()];
+        vec![
+            Event::MergeRepairStarted {
+                main: sha("main1"),
+                files: files.clone(),
+            },
+            Event::MergeRepaired {
+                job: JobId(8),
+                commit: sha(commit),
+                main: sha("main1"),
+                files,
+            },
+        ]
+    }
+
+    #[test]
+    fn a_merge_repair_runs_whatever_the_pr_shows_and_its_merge_is_reviewed_again() {
+        let mut events = up_to_review(&[]);
+        let [started, repaired] = <[Event; 2]>::try_from(repaired_merge("r1")).unwrap();
+        events.push(started);
+        for pr in [
+            None,
+            Some(pr_read("c1", PrState::Open, &[CheckState::Passed])),
+        ] {
+            assert_eq!(at(&events, pr.as_ref()), Position::Run(Step::MergeMain));
+        }
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.merge_repairs, 1);
+
+        events.push(repaired);
+        assert_eq!(at(&events, None), Position::Run(Step::Check));
+        events.extend(shipped("r1"));
+        assert_eq!(at(&events, None), Position::Run(Step::Review));
+        // Not a clean merge: the cap on those is untouched.
+        assert_eq!(Facts::fold(&events).main_merges, 0);
+    }
+
+    #[test]
+    fn a_park_after_a_repair_ends_it_and_the_ticket_keeps_its_one() {
+        let mut events = waiting_for_ci();
+        events.push(Event::MergeRepairStarted {
+            main: sha("main1"),
+            files: vec!["src/lib.rs".to_string()],
+        });
+        events.push(Event::Parked(ParkReport {
+            step: Step::WaitCi,
+            reason: ParkReason::MergeConflict,
+            seen: "a repair was tried".to_string(),
+            logs: Vec::new(),
+        }));
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.merge_repair, None);
+        assert_eq!(facts.merge_repairs, 1);
+        // A conflicting read merges main again: a clean merge has room.
+        assert_eq!(
+            at(&events, Some(&conflicting())),
+            Position::Run(Step::MergeMain)
+        );
     }
 
     /// A PR at `head` with its checks green that GitHub now says conflicts.
@@ -1042,10 +1473,17 @@ mod tests {
         let green = pr_read("m1", PrState::Open, &[CheckState::Passed]);
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
 
-        // The cap is shared with the CI wait: the third conflict parks.
+        // The cap is shared with the CI wait: with the repair spent too, the
+        // third conflict parks.
         events.push(Event::MainMerged { commit: sha("m2") });
         events.extend(shipped("m2"));
-        match at(&events, Some(&conflicting_green("m2"))) {
+        events.extend(repaired_merge("r1"));
+        events.extend(shipped("r1"));
+        events.extend([
+            review(ReviewKind::Code, &[]),
+            review(ReviewKind::Behaviour, &[]),
+        ]);
+        match at(&events, Some(&conflicting_green("r1"))) {
             Position::Park(report) => {
                 assert_eq!(report.step, Step::Merge);
                 assert_eq!(report.reason, ParkReason::MergeConflict);
@@ -1131,6 +1569,7 @@ mod tests {
             commit: sha("c2"),
             report: None,
             round: 1,
+            findings: Vec::new(),
         });
         events.extend(shipped("c2"));
         assert_eq!(Facts::fold(&events).fix_base, Some(sha("c1")));
@@ -1176,6 +1615,7 @@ mod tests {
             commit: sha("c2"),
             report: None,
             round: 1,
+            findings: Vec::new(),
         });
         events.extend(shipped("c2"));
         events.push(Event::FindingsSettled {
@@ -1256,12 +1696,40 @@ mod tests {
             commit: sha("f1"),
             report: None,
             round: 1,
+            findings: Vec::new(),
         });
         events.push(Event::WorktreeMoved { commit: sha("x9") });
         events.extend(shipped("x9"));
         let facts = Facts::fold(&events);
         assert_eq!(facts.fix_base, Some(sha("c1")));
         assert_eq!(at(&events, None), Position::Run(Step::Verify));
+    }
+
+    /// Review finding (#181): a stop that lands after the conductor read the
+    /// record, while its job's end is being written, still parks: the next
+    /// position parks on it until a park or an unpark follows.
+    #[test]
+    fn a_stop_followed_by_no_park_parks_until_a_park_or_an_unpark() {
+        let mut events = checked_c1();
+        events.push(Event::JobStopped {
+            job: JobId(7),
+            by: "admin".to_string(),
+        });
+        events.push(Event::Pushed { commit: sha("c1") });
+        let Position::Park(report) = at(&events, None) else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.reason, ParkReason::JobFailed);
+        assert_eq!(report.seen, "a job was stopped by admin");
+
+        let mut parked = events.clone();
+        parked.push(Event::Parked(report));
+        assert_eq!(at(&parked, None), Position::Run(Step::OpenPr));
+
+        events.push(Event::Unparked {
+            by: "admin".to_string(),
+        });
+        assert_eq!(at(&events, None), Position::Run(Step::OpenPr));
     }
 
     #[test]
