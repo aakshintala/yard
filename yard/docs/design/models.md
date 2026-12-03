@@ -42,7 +42,7 @@ normal = [
 | Key on an entry | Meaning |
 |---|---|
 | `model`, `effort`, `family` | As today |
-| `provider` | The subscription the model draws on: the name the quota reading uses. Required once `[quota]` is configured or any list has more than one entry |
+| `provider` | The subscription the model draws on: the name the quota reading uses. Required once `[quota]` is configured or any list has more than one entry. An entry with none gets the provider `model:<model>`, so a limit it hits is still marked, against that model alone, and later jobs on it wait rather than fail in turn |
 | `quota_key` | Optional. A limit inside the provider that applies to this model alone, when the provider has one |
 
 The order is the preference: the first entry is the model wanted when quota is no object. A role's `model` (roles.md section 1) takes the same list form.
@@ -64,7 +64,7 @@ Two sources:
 
 | Source | How |
 |---|---|
-| A feed | `[quota] feed = "<url>"`: a local HTTP endpoint that returns, per provider, a status and its limits with percent left and reset time. The feed may take many seconds to answer, since it refreshes first, so `yardd` reads it in the background every `[quota] refresh_secs` (default 60, timeout 30) while any ticket is open, and a pick uses the last reading; no job waits on the feed. Hosts that log in to the same subscriptions show the same numbers, so `yardd` reads the one feed on its own host and does not add readings up. The status is the feed's own: it knows the pace, so 40 percent left on the last day of a week is healthy and 40 percent left on the first is not |
+| A feed | `[quota] feed = "<url>"`: a local HTTP endpoint that returns, per provider, a status and its limits with percent left and reset time. The feed may take many seconds to answer, since it refreshes first, so `yardd` reads it in the background every `[quota] refresh_secs` (default 60, timeout 30) while any ticket is open, tickets waiting on quota included, and a pick uses the last reading; no job waits on the feed. So quota that comes back is seen within a minute, with no job needed to ask. Hosts that log in to the same subscriptions show the same numbers, so `yardd` reads the one feed on its own host and does not add readings up. The status is the feed's own: it knows the pace, so 40 percent left on the last day of a week is healthy and 40 percent left on the first is not |
 | A job | A job that fails with a provider's limit message sets that provider to `depleted` until, in order: the reset time the message gives; else the feed's reset time for that provider's tightest limit; else `[quota] backoff_minutes` (default 30) from now. The messages are config, `[quota.providers.<name>] limit_patterns`, regular expressions matched against the failed job's output, with an optional capture group named `reset` holding an epoch time. They are config and not code because harnesses change their wording and most of these messages have never been seen in a real run |
 
 Rules for a reading:
@@ -90,7 +90,9 @@ When a job is about to start, `yardd` walks the step's list in order and takes t
 
 The pick is recorded on the job's row (`model`, `family`, `provider`, as today plus `provider`) and as `job.model_picked` with the entries passed over and why. A pick that is not the first entry is a fallback, and section 5 counts them.
 
-A job that fails on a limit is started again on the next entry that passes, recorded as `job.retried` with `rule` `quota`. It does not use up the one retry a job that never reached a model gets, and it is bounded by the list's length.
+A job that fails on a limit is started again by a fresh pick over the whole list: the first entry that passes and that this job has not yet tried, wherever it sits, since an `unknown` entry ranked behind the one that just failed may be earlier in the list. It is recorded as `job.retried` with `rule` `quota`, and is bounded by the list's length.
+
+The retry that exists stays as it is: a job that failed without reaching a model for another reason, such as a hub that refused the prompt, is started once more on the same model (contracts.md). The two are counted apart, so a quota move does not use up that retry and that retry does not move the job along the list.
 
 Not changed: a job that fails for any other reason parks `job_failed`, with no step up the list (#2). Quota moves a job along the list; failure does not. Rejected: one rung up after a failed job. The evidence behind #2 was that a stronger model seldom fixes what stopped a weaker one, and it hides the cause from the role that takes the park.
 
@@ -103,7 +105,7 @@ Rejected: picking by price across the whole list each time. The list's order alr
 | Case | What happens |
 |---|---|
 | No entry passes, for a ticket in flight | The pass ends as a wait on `quota:<step>` (parks.md section 1). No park, no `pass_failed` count, no lane held past the wait |
-| No entry passes for `build`, for a ticket not yet launched | The dispatcher does not launch it. Lanes stay free |
+| No entry passes for a ready ticket's first step | The dispatcher does not launch it, and lanes stay free. No pass runs, so the dispatcher itself opens `quota:<step>` when it skips the first such ticket, counts the ready tickets it skips for that reason, and closes the condition on the tick where none is skipped and no ticket in flight waits on it |
 | The alert | One `alert` to flywheel when a `quota:<step>` condition has been open `[waits] alert_after_minutes`, naming the providers, their status and reset times, and how many tickets wait. A clearing `note` when it ends |
 | A review with no family left | The same wait. Its alert says which families the ticket's author jobs used, since the cure may be a list entry, not time |
 
@@ -158,8 +160,9 @@ Depends on: M1; parks.md P2.
 Done when:
 - [ ] A job whose output matches one of its provider's `limit_patterns` sets the provider `depleted` until the captured reset or `backoff_minutes`; a pattern that does not compile fails config load; readings are stored and survive a restart.
 - [ ] That job is started on the next passing entry as `job.retried` with `rule` `quota`, outside the one-retry count.
-- [ ] With no passing entry the pass waits on `quota:<step>`, an unlaunched ticket is not launched, and the alert and clearing note follow section 4.
-- [ ] Tests on the fake runner and clock: a limit failure moves the next job to the second entry; with one entry, twenty tickets give one alert and no park, and run again after the backoff.
+- [ ] With no passing entry the pass waits on `quota:<step>`; a ready ticket is not launched and the dispatcher opens and keeps the same condition; the alert and clearing note follow section 4.
+- [ ] An entry with no `provider` is marked under `model:<model>`; a failure that never reached a model for another reason keeps its one retry on the same model.
+- [ ] Tests on the fake runner and clock: a limit failure moves the next job to the second entry; with a list of an unknown entry then a healthy one, a limit on the healthy one retries on the unknown one; twenty ready tickets and no passing build entry give one alert with no pass run; a single-table config with no `provider` that hits a limit waits and does not fail a second job; a hub refusal is retried once on the same model; with one entry, twenty tickets give one alert and no park, and run again after the backoff.
 
 ### M3. Readings from a feed
 
