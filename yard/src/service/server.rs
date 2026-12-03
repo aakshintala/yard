@@ -24,7 +24,7 @@ use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
     CliError, Command, CommitmentCommand, LessonCommand, Output, Pace, SessionCommand,
-    TicketCommand, execute_store_guarded, outcome, set_by, wait_output,
+    TicketCommand, adopted, execute_store_guarded, named, outcome, set_by, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -296,6 +296,9 @@ impl Server {
                 )?;
                 outcome(&report)
             }
+            Command::Adopt { ticket, by, note } => {
+                adopted(&self.lanes.adopt(*ticket, named(by)?, note)?)
+            }
             Command::Pause => {
                 self.shared.lock().paused = true;
                 self.status()
@@ -416,6 +419,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Events { .. }
         | Command::Ack { .. }
         | Command::Unpark { .. }
+        | Command::Adopt { .. }
         | Command::Pause
         | Command::Resume
         | Command::Status { .. }
@@ -441,7 +445,7 @@ fn command_word(command: &Command) -> String {
 }
 
 /// The actor a command names by argument, when it names one: `--by` on
-/// `ack`, `unpark`, `answer`, `settle`, `close`, `ticket close` and
+/// `ack`, `unpark`, `adopt`, `answer`, `settle`, `close`, `ticket close` and
 /// `ticket tier`, `--from` on `post`, `--role` on `status`,
 /// `commitment add` and `lesson add`, and `--by` on `miss` and
 /// `session record`. A `--holder` is not the caller's name: the table
@@ -450,6 +454,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
     match command {
         Command::Ack { by, .. }
         | Command::Unpark { by, .. }
+        | Command::Adopt { by, .. }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
         | Command::Ticket {

@@ -239,8 +239,6 @@ impl Listener {
             host,
             token,
             version,
-            clones,
-            worktrees,
             ..
         } = message
         else {
@@ -261,18 +259,6 @@ impl Listener {
         if version != VERSION {
             return Err(Refusal::proven(format!(
                 "worker version {version} is not yardd's {VERSION}"
-            )));
-        }
-        // Until git runs in the worker, both sides must mean the same disk.
-        let (want_clones, want_worktrees) = (&self.config.clones, &self.config.worktrees);
-        if clones != want_clones || worktrees != want_worktrees {
-            return Err(Refusal::proven(format!(
-                "the worker's clones {} and worktrees {} must equal yard.toml's clones {} \
-                 and worktrees {} until git runs in the worker",
-                clones.display(),
-                worktrees.display(),
-                want_clones.display(),
-                want_worktrees.display()
             )));
         }
         Ok(host.clone())

@@ -85,26 +85,41 @@ impl Connection {
 
     /// Send the call `make` builds with a fresh id and wait for its reply.
     pub fn call(&self, make: impl FnOnce(u64) -> Message) -> Result<Message, PortError> {
+        self.call_for(PORT, make)
+    }
+
+    /// [`Connection::call`] for `port`: its errors name that port.
+    pub fn call_for(
+        &self,
+        port: &'static str,
+        make: impl FnOnce(u64) -> Message,
+    ) -> Result<Message, PortError> {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (sent, received) = mpsc::channel();
         self.lock_pending().insert(id, sent);
         if !self.alive() {
             self.lock_pending().remove(&id);
-            return Err(self.gone());
+            return Err(self.gone(port));
         }
         if let Err(error) = self.send(&make(id)) {
             self.lock_pending().remove(&id);
-            return Err(error);
+            return Err(match error {
+                PortError::Failed { message, .. } => PortError::Failed { port, message },
+                other => other,
+            });
         }
         match received.recv() {
-            Ok(Message::Error { error, .. }) => Err(error.into_port(PORT)),
+            Ok(Message::Error { error, .. }) => Err(error.into_port(port)),
             Ok(reply) => Ok(reply),
-            Err(_) => Err(self.gone()),
+            Err(_) => Err(self.gone(port)),
         }
     }
 
-    fn gone(&self) -> PortError {
-        failed(format!("the worker for {} is not connected", self.host))
+    fn gone(&self, port: &'static str) -> PortError {
+        PortError::Failed {
+            port,
+            message: format!("the worker for {} is not connected", self.host),
+        }
     }
 
     /// Take in a line the worker sent.

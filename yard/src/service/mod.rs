@@ -34,11 +34,12 @@ use crate::dispatcher::{self, Dispatcher};
 use crate::ports::PortError;
 use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::git::Git;
+use crate::ports::git::remote::RemoteGit;
 use crate::ports::github::GitHub;
 use crate::ports::job_runner::JobRunner;
 use crate::ports::job_runner::live::LiveJobRunner;
 use crate::ports::job_runner::remote::{RemoteJobRunner, Workers};
-use crate::store::{Store, StoreError};
+use crate::store::{EventRow, Store, StoreError};
 use crate::types::TicketId;
 
 use gate::{BuildSlots, Gated};
@@ -130,6 +131,15 @@ pub trait Lanes: Send + Sync {
     fn stop_jobs(&self, _ticket: TicketId, _shared: &Shared) -> Result<(), ServiceError> {
         Ok(())
     }
+
+    /// `yard adopt`: [`crate::conductor::adopt`] with this host's git and
+    /// GitHub for the ticket's repo.
+    fn adopt(
+        &self,
+        ticket: TicketId,
+        by: &str,
+        note: &str,
+    ) -> Result<Vec<EventRow>, ConductorError>;
 }
 
 /// The ports one pass runs with.
@@ -165,9 +175,17 @@ pub fn run_pass(
         retry: Duration::from_secs(config.service.wait_secs),
     };
     let repo = ports.store.ticket(ticket)?.repo;
-    let (deep_paths, ci_start) = match config.repos.get(&repo) {
-        Some(repo) => (repo.deep_paths.clone(), repo.ci_start()),
-        None => (Vec::new(), crate::config::Repo::default_ci_start()),
+    let (deep_paths, ci_start, required_checks) = match config.repos.get(&repo) {
+        Some(repo) => (
+            repo.deep_paths.clone(),
+            repo.ci_start(),
+            repo.required_checks.clone(),
+        ),
+        None => (
+            Vec::new(),
+            crate::config::Repo::default_ci_start(),
+            Vec::new(),
+        ),
     };
     let conductor = Conductor {
         store: ports.store,
@@ -181,6 +199,7 @@ pub fn run_pass(
             passes: config.jobs.state.join("passes"),
             deep_paths,
             ci_start,
+            required_checks,
         },
     };
     conductor.run(ticket)
@@ -284,13 +303,35 @@ impl Lanes for LiveLanes {
         let store = Store::open(&self.config.database, Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config, &self.yard, Some(&repo))?;
-        let (git, github) = (live.git, live.github);
-        let jobs = self.jobs(live.jobs);
+        let host = &self.config.service.host;
+        let remote = self
+            .config
+            .hosts
+            .get(host)
+            .is_some_and(|host| host.worker_token.is_some());
+        let github = live.github;
+        let (remote_jobs, remote_git);
+        let (jobs, git): (&dyn JobRunner, &dyn Git) = match remote {
+            true => {
+                remote_git = RemoteGit {
+                    workers: self.workers.clone(),
+                    host: host.clone(),
+                    main: live.git.main.clone(),
+                };
+                remote_jobs = RemoteJobRunner {
+                    workers: self.workers.clone(),
+                    host: host.clone(),
+                    policy: live.jobs,
+                };
+                (&remote_jobs, &remote_git)
+            }
+            false => (&live.jobs, &live.git),
+        };
         let ports = Ports {
             store: &store,
             github: &github,
-            jobs: &*jobs,
-            git: &git,
+            jobs,
+            git,
         };
         run_pass(ports, &self.config, shared, ticket)
     }
@@ -306,6 +347,18 @@ impl Lanes for LiveLanes {
     fn main_green(&self, repo: &str) -> Result<bool, ConductorError> {
         let live = live_ports(&self.config, &self.yard, Some(repo))?;
         Ok(live.github.base_ci_green(repo)?)
+    }
+
+    fn adopt(
+        &self,
+        ticket: TicketId,
+        by: &str,
+        note: &str,
+    ) -> Result<Vec<EventRow>, ConductorError> {
+        let store = Store::open(&self.config.database, Arc::new(SystemClock))?;
+        let repo = store.ticket(ticket)?.repo;
+        let live = live_ports(&self.config, &self.yard, Some(&repo))?;
+        crate::conductor::adopt(&store, &live.git, &live.github, ticket, by, note)
     }
 }
 

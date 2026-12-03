@@ -125,6 +125,7 @@ impl World {
                 passes: self.passes.clone(),
                 deep_paths: Vec::new(),
                 ci_start: Duration::from_secs(15 * 60),
+                required_checks: Vec::new(),
             },
         };
         conductor.run(ticket).map(|report| report.outcome)
