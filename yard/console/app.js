@@ -314,9 +314,9 @@ const SCREENS = {
       <p class="note" style="margin:10px 4px">Each role sets its own line. Roles wake on events: a note from you, a park, a new ticket, a question answered.</p>`;
   },
   activity(d) {
-    const chips = [["all", "All"], ["merges", "Merges"], ["parks", "Parks"], ["decisions", "Decisions"], ["posts", "Posts"]];
-    const want = { merges: a => a.kind === "merge", parks: a => a.kind === "park", decisions: a => a.kind === "decision", posts: a => a.source !== "yardd" }[state.afilter] || (() => true);
-    const label = { merge: ["merge", "green"], park: ["park", "amber"], ci: ["CI", "plain"], button: ["button", "plain"], decision: ["decision", "green"], alert: ["alert", "red"], report: ["report", "plain"] };
+    const chips = [["all", "All"], ["alerts", "Alerts"], ["merges", "Merges"], ["parks", "Parks"], ["main", "Main"], ["decisions", "Decisions"], ["posts", "Posts"]];
+    const want = { alerts: a => a.kind === "alert", merges: a => a.kind === "merge", parks: a => a.kind === "park", main: a => a.kind === "main", decisions: a => a.kind === "decision", posts: a => a.source !== "yardd" }[state.afilter] || (() => true);
+    const label = { merge: ["merge", "green"], park: ["park", "amber"], main: ["main", "plain"], ci: ["CI", "plain"], button: ["button", "plain"], decision: ["decision", "green"], alert: ["alert", "red"], report: ["report", "plain"] };
     const list = d.items.filter(want);
     return `<div class="seg" role="group" aria-label="Filter">${chips.map(([k, l]) =>
       `<button type="button" data-filter="${k}" aria-pressed="${state.afilter === k}">${l}</button>`).join("")}</div>
@@ -334,24 +334,25 @@ const SCREENS = {
     const slots = (n, busy) => `<div class="slots" aria-hidden="true">${Array.from({ length: n }, (_, i) => `<i class="${i < busy ? "busy" : ""}"></i>`).join("")}</div>`;
     const on = d.launching.on;
     const mainTag = { green: "green", red: "red", running: "amber" };
-    return `<h2 class="sec">Hosts and lanes</h2><div class="list">${d.hosts.map(h => `
+    /* Each section is a card in a grid from 900px, where System spans both panes; under 900px they stack as before. */
+    return `<div class="system"><section><h2 class="sec">Hosts and lanes</h2><div class="list">${d.hosts.map(h => `
       <div class="row"><div class="l1"><span class="title">${esc(h.name)}</span><span class="meta">${h.lanes_busy} of ${h.lanes} lanes busy · ${h.builds_busy} of ${h.builds} build slots busy</span></div>
       <div class="meta" style="margin-top:6px">Lanes</div>${slots(h.lanes, h.lanes_busy)}
-      <div class="meta" style="margin-top:6px">Build slots</div>${slots(h.builds, h.builds_busy)}</div>`).join("")}</div>
-      <h2 class="sec">Launching and main</h2><div class="list">
+      <div class="meta" style="margin-top:6px">Build slots</div>${slots(h.builds, h.builds_busy)}</div>`).join("")}</div></section>
+      <section><h2 class="sec">Launching and main</h2><div class="list">
         <div class="row"><div class="l1"><span class="title">Launching</span>${on ? '<span class="tag green">on</span>' : `<span class="tag amber">paused${d.launching.paused_by === "owner" ? " by you" : ""}</span>`}</div></div>
         ${d.mains.map(m => `<div class="row"><div class="l1"><span class="title">Main: ${esc(m.repo)}</span><span class="tag ${mainTag[m.state] || "plain"}">${esc(m.state)}</span></div>${m.note ? `<div class="meta">${esc(m.note)}</div>` : ""}</div>`).join("")}
-      </div>
-      <h2 class="sec">Quota left</h2><div class="list">${d.quota.length ? d.quota.map(q => `
+      </div></section>
+      <section><h2 class="sec">Quota left</h2><div class="list">${d.quota.length ? d.quota.map(q => `
         <div class="row"><div class="l1"><span class="title">${esc(q.name)}</span><span>${Number(q.left)}% left</span></div>
         <div class="meter ${q.left < 35 ? "low" : ""}" role="img" aria-label="${esc(q.name)}: ${Number(q.left)} percent left"><span style="width:${Math.max(0, Math.min(100, Number(q.left)))}%"></span></div>
-        <div class="meta">${esc(q.reset)}</div></div>`).join("") : `<div class="row meta">Not known.</div>`}</div>
-      <h2 class="sec">Store</h2><div class="list"><div class="row"><div class="l1"><span class="title">Last backup</span><span>${d.backup.last_at ? `${hm(d.backup.last_at)} to ${esc(d.backup.target)}` : "none yet"}</span></div>
-        <div class="meta">${d.backup.nightly_at ? `Nightly push ${hm(d.backup.nightly_at)}, ${d.backup.nightly_ok ? "done" : "failed"}` : "No nightly push yet"}</div></div></div>
-      <h2 class="sec">Actions</h2>
+        <div class="meta">${esc(q.reset)}</div></div>`).join("") : `<div class="row meta">Not known.</div>`}</div></section>
+      <section><h2 class="sec">Store</h2><div class="list"><div class="row"><div class="l1"><span class="title">Last backup</span><span>${d.backup.last_at ? `${hm(d.backup.last_at)} to ${esc(d.backup.target)}` : "none yet"}</span></div>
+        <div class="meta">${d.backup.nightly_at ? `Nightly push ${hm(d.backup.nightly_at)}, ${d.backup.nightly_ok ? "done" : "failed"}` : "No nightly push yet"}</div></div></div></section>
+      <section><h2 class="sec">Actions</h2>
       ${[["pause", "Pause launching"], ["resume", "Resume launching"], ["restart-role", "Restart a role"], ["restart-workers", "Restart yardd's workers"], ["stop-lane", "Stop a lane"]].map(([k, l]) =>
         `<button type="button" class="btn ${k === "stop-lane" || k === "restart-workers" ? "danger" : ""}" data-action="${k}" ${(k === "pause" && !on) || (k === "resume" && on) ? "disabled" : ""}>${l}</button>`).join("")}
-      <p class="note" style="margin:10px 4px">SSH to the box stays the fallback when yardd is down.</p>`;
+      <p class="note" style="margin:10px 4px">SSH to the box stays the fallback when yardd is down.</p></section></div>`;
   }
 };
 
@@ -559,6 +560,23 @@ function archiveView(v) {
   return `${topicList(v.topics.concat(older), "No closed topics yet.")}${olderButton(v.next_before)}`;
 }
 
+/* "Reviewed by GPT-6.1 Terra (thorough): 3 findings, 2 fixed, 1 open. Round 2." */
+function reviewSentence(r) {
+  if (!r) return "Not reviewed yet.";
+  const n = r.findings_open + r.findings_closed;
+  const who = r.reviewers.length ? ` by ${r.reviewers.join(" and ")}` : "";
+  const found = n ? `${n} finding${n === 1 ? "" : "s"}, ${r.findings_closed} fixed, ${r.findings_open} open` : "no findings";
+  return `Reviewed${who} (${r.tier_words}): ${found}. Round ${r.round}.`;
+}
+const day = ms => new Date(ms).toLocaleDateString([], { day: "numeric", month: "short" });
+function decisionRow(d) {
+  const by = d.kind === "owner" ? "You" : d.decided_by || d.kind;
+  const line = [by, d.ratified_by ? `ratified by ${d.ratified_by}` : d.kind === "team" ? "not yet ratified" : "", day(d.at)].filter(Boolean).join(", ");
+  return `<div class="row decision${d.replaced_by ? " replaced" : ""}"><div class="dtext">${esc(d.text)}</div>
+    <div class="meta">${esc(line)}${d.replaced_by ? ` · replaced by ${esc(d.replaced_by)}` : ""}</div><div class="id small">${esc(d.id)}</div></div>`;
+}
+/* The ticket page, in the order the owner reads it: what it is and where it is, what it is for, what done means,
+   how review went, what was decided, the topics, then the steps (closed unless parked). */
 function ticketView(t, [openTs, closedTs]) {
   let h = `<div class="l1"><span class="id">${esc(t.id)}</span><span class="tag plain">${esc(t.repo)}</span>${t.host ? `<span class="meta">on the ${esc(t.host)}</span>` : ""}</div>
     <div class="qtitle">${esc(t.title)}</div><div class="pos ${TONE[t.tone] || ""}">${esc(t.position)}</div>`;
@@ -566,18 +584,22 @@ function ticketView(t, [openTs, closedTs]) {
   if (t.park) h += `<div class="card" style="border-color:var(--red)"><h3>Parked</h3><dl class="kv">
       <dt>Reason</dt><dd>${esc(t.park.reason)}</dd><dt>Seen</dt><dd>${esc(t.park.seen)}</dd><dt>Who has it</dt><dd>${esc(t.park.who || "not known")}</dd></dl>
       ${t.question != null ? `<button class="btn primary" type="button" data-open="topic" data-id="${esc(t.question)}">Answer the question</button>` : ""}</div>`;
-  if (t.done_when.length) h += `<div class="card"><h3>Done when</h3><ul>${t.done_when.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>`;
-  if (t.steps.length) h += `<div class="card"><h3>Steps</h3><ol class="tl">${t.steps.map(s => `<li class="${s.state === "done" ? "" : esc(s.state)}"><span class="t">${hm(s.at)}</span><span class="dot" aria-hidden="true"></span><span class="what">${esc(s.text)}${s.state === "now" ? ' <span class="sr">(current)</span>' : ""}</span></li>`).join("")}</ol></div>`;
+  const para = x => x.split(/\n{2,}/).map(p => `<p>${esc(p)}</p>`).join("");
+  if (t.problem != null) h += `<div class="card" data-part="problem"><h3>Problem</h3>${para(t.problem)}</div>`;
+  if (t.after != null) h += `<div class="card" data-part="after"><h3>After this</h3>${para(t.after)}</div>`;
+  if (t.problem == null && t.after == null) h += `<div class="card" data-part="intro"><h3>What it is for</h3>${t.intro ? para(t.intro) : `<p class="meta">This ticket does not say what it is for.</p>`}</div>`;
+  if (t.done_when.length) h += `<div class="card" data-part="done-when"><h3>Done when</h3><ul>${t.done_when.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>`;
+  h += `<div class="card" data-part="review"><h3>Review</h3><p>${esc(reviewSentence(t.review))}</p></div>`;
+  const live = t.decisions.filter(d => !d.replaced_by), replaced = t.decisions.filter(d => d.replaced_by);
+  h += `<div class="card" data-part="decisions"><h3>Decisions</h3>${live.length ? `<div class="list">${live.map(decisionRow).join("")}</div>` : `<p class="meta">None recorded.</p>`}
+    ${replaced.length ? `<details class="replaced"><summary>Show replaced (${replaced.length})</summary><div class="list">${replaced.map(decisionRow).join("")}</div></details>` : ""}</div>`;
+  if (!openTs || !closedTs) h += failed(detailSources()[1]);
+  else if (openTs.topics.length + closedTs.topics.length + older.length) h += `<h2 class="sec" data-part="topics">Topics, open first</h2>${topicList(openTs.topics.concat(closedTs.topics, older), "None.")}${olderButton(closedTs.next_before)}`;
+  if (t.steps.length) h += `<details class="card" data-part="steps"${t.group === "parked" ? " open" : ""}><summary><h3>Steps</h3></summary><ol class="tl">${t.steps.map(s => `<li class="${s.state === "done" ? "" : esc(s.state)}"><span class="t">${hm(s.at)}</span><span class="dot" aria-hidden="true"></span><span class="what">${esc(s.text)}${s.state === "now" ? ' <span class="sr">(current)</span>' : ""}</span></li>`).join("")}</ol></details>`;
   const links = [];
   if (httpsOnly(t.pr_url)) links.push(`<a href="${esc(t.pr_url)}" target="_blank" rel="noopener noreferrer" data-ext="PR #${esc(t.pr)}">PR #${esc(t.pr)}</a>`);
   if (httpsOnly(t.issue_url)) links.push(`<a href="${esc(t.issue_url)}" target="_blank" rel="noopener noreferrer" data-ext="issue #${esc(t.issue)}">Issue #${esc(t.issue)}</a>`);
   if (links.length) h += `<div class="card"><h3>Links</h3><div class="linkrow">${links.join("")}</div></div>`;
-  if (t.review) h += `<div class="card"><h3>Review</h3><p>${esc(t.review)}</p></div>`;
-  const who = d => d.kind === "owner" ? "owner answer" : `${esc(d.decided_by || d.kind)} decided${d.ratified_by ? `, ${esc(d.ratified_by)} ratified` : d.kind === "team" ? ", not yet ratified" : ""}`;
-  h += `<div class="card"><h3>Decisions</h3>${t.decisions.length
-    ? t.decisions.map(d => `<p><span class="id">${esc(d.id)}</span> ${esc(d.text)}<br><span class="meta">${who(d)}</span></p>`).join("")
-    : `<p class="meta">None recorded.</p>`}</div>`;
-  h += `<h2 class="sec">Topics, open first</h2>${openTs && closedTs ? topicList(openTs.topics.concat(closedTs.topics, older), "None.") + olderButton(closedTs.next_before) : failed(detailSources()[1])}`;
   if (t.group === "flight" || t.group === "parked") h += `<button type="button" class="btn danger" data-action="stop-lane" data-lane="${esc(t.id)}">Stop this lane</button>`;
   return h;
 }

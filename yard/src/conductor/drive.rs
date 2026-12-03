@@ -307,8 +307,35 @@ impl Conductor<'_> {
             {
                 continue;
             }
+            if let Outcome::Park(report) = &outcome {
+                self.alert_red_check(ticket, report, &facts)?;
+            }
             return Ok(Report { outcome, alerts });
         }
+    }
+
+    /// A CI park with a PR open leaves a red check on the PR's head that no
+    /// rerun can clear: merging past it is the owner's call. One alert per
+    /// head sha (`docs/design/console-api.md`, the amendment's Activity row).
+    fn alert_red_check(
+        &self,
+        ticket: &Ticket,
+        report: &ParkReport,
+        facts: &Facts,
+    ) -> Result<(), ConductorError> {
+        if report.reason != ParkReason::CiFailed {
+            return Ok(());
+        }
+        let (Some(pr), Some(head)) = (facts.pr, &facts.pushed) else {
+            return Ok(());
+        };
+        let key = format!("head {}", head.0);
+        let body = format!(
+            "{} PR #{} can merge only past a red check ({key}): {}",
+            ticket.id, pr.0, report.seen
+        );
+        self.store.alert_owner_once(Some(ticket.id), &key, &body)?;
+        Ok(())
     }
 
     /// The `seen` of a `finding_stuck` park: each stuck finding's id and the

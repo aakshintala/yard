@@ -2040,6 +2040,23 @@ fn rerun_then(world: &World, ticket: TicketId, pr: i64, commit: &str, after: Che
     world.github.set_pr(PrNumber(pr), snapshot).unwrap();
 }
 
+/// yardd's alerts to the owner, oldest first.
+fn owner_alerts(world: &World) -> Vec<String> {
+    world
+        .store
+        .read_posts(&yard::store::PostFilter {
+            addressee: "owner",
+            after: 0,
+            kind: Some(yard::store::PostKind::Alert),
+            open_questions: false,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|post| post.sender == "yardd")
+        .map(|post| post.body)
+        .collect()
+}
+
 #[test]
 fn a_failed_check_is_rerun_once_and_a_second_failure_parks_with_its_name() {
     let world = World::new();
@@ -2065,6 +2082,15 @@ fn a_failed_check_is_rerun_once_and_a_second_failure_parks_with_its_name() {
         assert_eq!(report.seen, "failed checks after a rerun: ci");
     }
     assert_eq!(world.github.reruns(), [sha("c1")]);
+    // One alert to the owner for the head, however often it parks there.
+    assert_eq!(
+        owner_alerts(&world),
+        [format!(
+            "{ticket} PR #1 can merge only past a red check (head {}): \
+             failed checks after a rerun: ci",
+            sha("c1").0
+        )]
+    );
     let reruns = world.record(ticket);
     // Main was in the branch already, so the rerun came with no merge.
     assert!(!reruns.contains(&"wait_ci.merged_main_before_rerun".to_string()));
@@ -2105,6 +2131,8 @@ fn a_rerun_not_yet_possible_waits_and_one_refused_parks_and_neither_is_recorded(
     );
     // Not retried: the park is the pass's end, and only one rerun was asked.
     assert!(world.github.reruns().is_empty());
+    // A refused rerun leaves the red check for the owner too.
+    assert_eq!(owner_alerts(&world).len(), 1);
     assert!(
         !world
             .record(ticket)

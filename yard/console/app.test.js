@@ -698,6 +698,81 @@ test("on a phone the list and tab bar under an open detail are inert", async () 
   assert.equal(page.el("nav.tabs").inert, false);
 });
 
+const fixtureJSON = name => JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures", name), "utf8"));
+/* The data-part markers of a ticket page, in the order they appear. */
+const parts = html => [...html.matchAll(/data-part="([a-z-]+)"/g)].map(m => m[1]);
+
+test("a ticket page leads with its problem and outcome and ends with its steps, closed unless parked", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  page.run(`state.detail = { kind: "t", id: "t-44" }`);
+  const topic = closedTopics(1, { ticket: "t-44" });
+  const view = (t, open, closed) => page.run(`ticketView(${JSON.stringify(t)}, [${JSON.stringify(open)}, ${JSON.stringify(closed)}])`);
+  const t44 = fixtureJSON("tickets/t-44.json");
+  const html = view(t44, { topics: [] }, { topics: topic, next_before: null });
+  assert.deepEqual(parts(html), ["problem", "after", "done-when", "review", "decisions", "topics", "steps"]);
+  assert.match(html, /<details class="card" data-part="steps"><summary>/);   // in flight: closed
+  assert.ok(html.indexOf("review round 2") < html.indexOf('data-part="problem"'), "position before Problem");
+  const parked = view(fixtureJSON("tickets/t-49.json"), { topics: [] }, { topics: [], next_before: null });
+  assert.deepEqual(parts(parked), ["intro", "review", "decisions", "steps"]);
+  assert.match(parked, /data-part="steps" open>/);
+  assert.ok(parked.indexOf("Parked</h3>") < parked.indexOf('data-part="intro"'), "the park before what it is for");
+});
+
+test("a ticket with no topic shows no Topics section", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  page.run(`state.detail = { kind: "t", id: "t-41" }`);
+  const html = page.run(`ticketView(${JSON.stringify(fixtureJSON("tickets/t-41.json"))}, [{ topics: [] }, { topics: [], next_before: null }])`);
+  assert.doesNotMatch(html, /Topics/);
+});
+
+test("a ticket without Problem or After this shows its intro, or says it does not say what it is for", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  page.run(`state.detail = { kind: "t", id: "t-56" }`);
+  const view = t => page.run(`ticketView(${JSON.stringify(t)}, [{ topics: [] }, { topics: [], next_before: null }])`);
+  const t56 = fixtureJSON("tickets/t-56.json");
+  assert.match(view(t56), /Pane titles drift after a rename/);
+  assert.match(view({ ...t56, intro: null }), /This ticket does not say what it is for/);
+});
+
+test("the review reads as a sentence, and a ticket not reviewed says so", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const r = { tier: "deep", tier_words: "thorough", reviewers: ["GPT-6.1 Terra"], round: 2, findings_open: 1, findings_closed: 2 };
+  assert.equal(page.run(`reviewSentence(${JSON.stringify(r)})`), "Reviewed by GPT-6.1 Terra (thorough): 3 findings, 2 fixed, 1 open. Round 2.");
+  assert.equal(page.run("reviewSentence(null)"), "Not reviewed yet.");
+});
+
+test("a decision row puts its text first, then who and when; a replaced one waits behind Show replaced", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  page.run(`state.detail = { kind: "t", id: "t-44" }`);
+  const html = page.run(`ticketView(${JSON.stringify(fixtureJSON("tickets/t-44.json"))}, [{ topics: [] }, { topics: [], next_before: null }])`);
+  const [live, hidden] = html.split('<details class="replaced">');
+  assert.match(live, /<div class="dtext">Replay sends events oldest first, one batch per 500 events\.<\/div>\s*<div class="meta">flywheel, ratified by switchyard, /);
+  assert.match(live, /D-44-3/);
+  assert.doesNotMatch(live, /one batch per 200 events/);
+  assert.match(hidden, /<summary>Show replaced \(1\)<\/summary>[\s\S]*one batch per 200 events[\s\S]*replaced by D-44-3/);
+});
+
+test("System is a set of cards, and Activity filters by alert and main with no CI chip", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const sys = page.run(`SCREENS.system(${JSON.stringify(fixtureJSON("system.json"))})`);
+  assert.match(sys, /^<div class="system"><section>/);
+  assert.equal((sys.match(/<section>/g) || []).length, 5);
+  const act = fixtureJSON("activity.json");
+  assert.ok(!act.items.some(a => a.kind === "ci"));
+  const html = page.run(`SCREENS.activity(${JSON.stringify(act)})`);
+  assert.match(html, /data-filter="alerts"/);
+  assert.match(html, /data-filter="main"/);
+  assert.doesNotMatch(html, /data-filter="ci"/);
+  page.run(`state.afilter = "main"`);
+  const main = page.run(`SCREENS.activity(${JSON.stringify(act)})`);
+  assert.match(main, /Main on yard red/);
+  assert.doesNotMatch(main, /merged, PR/);
+});
+
 (async () => {
   let failed = 0;
   for (const [name, fn] of cases) {

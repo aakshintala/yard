@@ -35,6 +35,8 @@ pub struct Decision {
     pub ratified_by: Option<String>,
     /// When it was ratified.
     pub ratified_at: Option<Timestamp>,
+    /// When it was recorded.
+    pub at: Timestamp,
 }
 
 impl Decision {
@@ -177,13 +179,14 @@ impl Store {
             decided_by: decided_by.map(str::to_string),
             ratified_by: ratified_by.map(str::to_string),
             ratified_at,
+            at: now,
         })
     }
 
     /// A ticket's decisions, in the order they were made.
     pub fn decisions(&self, ticket: TicketId) -> Result<Vec<Decision>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT n, kind, text, doc, decided_by, ratified_by, ratified_at FROM decisions
+            "SELECT n, kind, text, doc, decided_by, ratified_by, ratified_at, at FROM decisions
              WHERE ticket_id = ?1 ORDER BY n",
         )?;
         let rows = statement.query_map([ticket.0], |row| {
@@ -196,6 +199,7 @@ impl Store {
                 decided_by: row.get(4)?,
                 ratified_by: row.get(5)?,
                 ratified_at: row.get::<_, Option<i64>>(6)?.map(Timestamp),
+                at: Timestamp(row.get(7)?),
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

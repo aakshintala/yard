@@ -17,8 +17,8 @@ use crate::types::{TicketId, Timestamp};
 /// The owner's name on the board.
 const OWNER: &str = "owner";
 
-/// `GET /api/activity`.
-pub fn list(store: &Store) -> Result<Value, StoreError> {
+/// `GET /api/activity`. Pushes and CI results are left out unless `all`.
+pub fn list(store: &Store, all: bool) -> Result<Value, StoreError> {
     let today = start_of_day(store.now());
     let mut tickets = BTreeMap::new();
     let mut items: Vec<(Timestamp, Value)> = Vec::new();
@@ -26,7 +26,7 @@ pub fn list(store: &Store) -> Result<Value, StoreError> {
         let kind = match row.name.as_str() {
             "merge.done" => "merge",
             "parked" | UNPARKED | SPEND_STOPPED => "park",
-            "push.done" | "wait_ci.done" | "wait_ci.rerun" => "ci",
+            "push.done" | "wait_ci.done" | "wait_ci.rerun" if all => "ci",
             _ => continue,
         };
         let ticket = ticket(store, &mut tickets, row.ticket)?;
@@ -40,7 +40,7 @@ pub fn list(store: &Store) -> Result<Value, StoreError> {
             true => format!("Main on {repo} red; launches and merges held"),
             false => format!("Main on {repo} green again"),
         };
-        items.push((change.at, yardd(change.at, "ci", None, &text)));
+        items.push((change.at, yardd(change.at, "main", None, &text)));
     }
     for post in store.posts_since(today)? {
         if post.sender == OWNER {

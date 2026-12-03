@@ -1,22 +1,26 @@
 {
-  "id": "t-52",
-  "repo": "yard",
-  "title": "Back up the store with VACUUM INTO every hour",
-  "group": "flight",
-  "position": "fixing 2 review findings",
-  "tone": "normal",
-  "host": "box",
-  "pr": 51,
-  "issue": null,
-  "review": null,
-  "note": null,
-  "pr_url": "https://github.com/example/yard/pull/51",
-  "issue_url": null,
+  "after": null,
+  "decisions": [],
   "done_when": [
     "An hourly copy lands on the second disk",
     "A torn copy is impossible: the copy uses VACUUM INTO",
     "The last backup time shows in the console"
   ],
+  "group": "flight",
+  "host": "box",
+  "id": "t-52",
+  "intro": null,
+  "issue": null,
+  "issue_url": null,
+  "note": null,
+  "park": null,
+  "position": "fixing 2 review findings",
+  "pr": 51,
+  "pr_url": "https://github.com/example/yard/pull/51",
+  "problem": null,
+  "question": null,
+  "repo": "yard",
+  "review": null,
   "steps": [
     {
       "at": 1796209800000,
@@ -69,7 +73,6 @@
       "state": "todo"
     }
   ],
-  "park": null,
-  "question": null,
-  "decisions": []
+  "title": "Back up the store with VACUUM INTO every hour",
+  "tone": "normal"
 }

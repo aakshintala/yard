@@ -160,12 +160,13 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
 
     // The tickets, numbered as the fixtures'.
     let done = ticket_n(&world, 39, "example/yard", "Base-commit check", body, None);
+    let parts = "## Problem\n\nThe notice stays up.\n\n## After this\n\nThe notice fades.\n\n";
     let flight = ticket_n(
         &world,
         41,
         "example/fiber",
         "Fade the notice",
-        body,
+        &format!("{parts}{}", body.trim_start_matches("Why.\n\n")),
         Some(5277),
     );
     let parked = ticket_n(&world, 49, "example/fiber", "Renamed panes", "", Some(5290));
@@ -351,8 +352,13 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
             "kind": "team",
             "decided_by": "surveyor",
             "ratified_by": "flywheel",
+            "at": 1_796_216_280_000_i64,
+            "replaced_by": null,
         }])
     );
+    assert_eq!(one["problem"], "The notice stays up.");
+    assert_eq!(one["after"], "The notice fades.");
+    assert_eq!(one["review"], Value::Null);
 
     let one = json_of(&world, &format!("/api/tickets/{parked}"));
     rebuilt("tickets/t-49.json", &one);
@@ -368,10 +374,26 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     assert_eq!(one["park"]["seen"], "no doc settles it");
     assert_eq!(one["question"], question);
     assert_eq!(one["done_when"], json!([]));
+    assert_eq!(
+        (&one["problem"], &one["after"]),
+        (&Value::Null, &Value::Null)
+    );
 
     let one = json_of(&world, &format!("/api/tickets/{done}"));
     rebuilt("tickets/t-39.json", &one);
-    assert_eq!(one["review"], "normal review, codex");
+    assert_eq!(
+        one["review"],
+        json!({
+            "tier": "standard",
+            "tier_words": "standard",
+            "reviewers": ["a-model"],
+            "round": 1,
+            "findings_open": 0,
+            "findings_closed": 0,
+        })
+    );
+    assert_eq!(one["problem"], Value::Null);
+    assert_eq!(one["intro"], "Why.");
     assert_eq!(one["issue"], Value::Null);
     assert_eq!(
         one["steps"].as_array().unwrap().last().unwrap()["text"],

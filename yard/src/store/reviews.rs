@@ -160,6 +160,18 @@ impl Store {
         Ok(findings)
     }
 
+    /// How many of the ticket's findings are open and how many are not,
+    /// across every round.
+    pub fn finding_counts(&self, ticket: TicketId) -> Result<(i64, i64), StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(SUM(state = ?2), 0), COALESCE(SUM(state != ?2), 0)
+             FROM findings JOIN reviews ON reviews.id = findings.review_id
+             WHERE reviews.ticket_id = ?1",
+            params![ticket.0, text(&FindingState::Open)?],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+
     /// The findings named by `ids` that belong to the ticket, open or closed,
     /// oldest first.
     pub fn findings_named(

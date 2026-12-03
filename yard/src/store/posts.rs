@@ -244,6 +244,35 @@ pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
 }
 
 impl Store {
+    /// Write `body` as an alert from `yardd` to `owner` unless an earlier
+    /// one's body holds `key`, so a condition alerts once across restarts.
+    /// Returns whether it wrote.
+    pub fn alert_owner_once(
+        &self,
+        ticket: Option<TicketId>,
+        key: &str,
+        body: &str,
+    ) -> Result<bool, StoreError> {
+        let sent: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = 'yardd'
+             AND addressee = 'owner' AND kind = 'alert' AND instr(body, ?1) > 0)",
+            [key],
+            |row| row.get(0),
+        )?;
+        if sent {
+            return Ok(false);
+        }
+        self.new_post(&NewPost {
+            sender: "yardd".to_string(),
+            addressee: Some("owner".to_string()),
+            kind: PostKind::Alert,
+            ticket,
+            reply_to: None,
+            body: body.to_string(),
+        })?;
+        Ok(true)
+    }
+
     /// Write a post and return it with its id. Fails, writing nothing, on a
     /// bad name, a blank body, an unknown ticket or post, and a reply or
     /// answer the topic rules refuse: one that names no post in a topic (for

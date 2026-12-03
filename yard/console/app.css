@@ -101,6 +101,11 @@ nav.tabs svg { width: 22px; height: 22px; stroke: currentColor; fill: none; stro
 }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-top: 10px; }
 .card h3 { margin: 0 0 6px; font-size: 15px; }
+details.card > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; }
+details.card > summary h3 { display: inline; margin: 0; }
+.row.decision .dtext { white-space: pre-wrap; }
+.id.small { font-size: 11px; margin-top: 2px; }
+details.replaced > summary { cursor: pointer; color: var(--muted); margin-top: 8px; min-height: 44px; display: flex; align-items: center; }
 .card p { margin: 6px 0; }
 .qtitle { font-size: 18px; font-weight: 650; margin: 4px 0 2px; line-height: 1.3; }
 .opt { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-top: 10px; background: var(--surface); }
@@ -232,6 +237,13 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; margin-top: 10p
   #detail header.top { padding-left: 24px; }
   /* a readable measure: prose near 72 characters */
   #detail .screen { max-width: calc(72ch + 48px); padding: 8px 24px 24px; }
+
+  /* A tab with no list (System) spans the list and detail panes, its sections a grid of cards. */
+  body:has(#main .system):has(#detail[hidden]) .app { grid-column: 2 / 4; border-right: 0; }
+  body:has(#main .system) #detail[hidden] { display: none; }
+  .system { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; padding: 0 16px 16px; align-items: start; }
+  .system > section { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 0 0 8px; }
+  .system > section > .sec { margin-top: 12px; }
 
   dialog.sheet { max-width: 520px; margin: auto; border-radius: 14px; }
   .toast { bottom: 24px; }

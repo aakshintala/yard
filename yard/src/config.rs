@@ -522,6 +522,25 @@ pub struct Models {
 }
 
 impl Models {
+    /// The `display` of the first entry for `model` on any step's list.
+    pub fn display(&self, model: &str) -> Option<&str> {
+        let steps = [
+            &self.diagnose,
+            &self.build,
+            &self.review,
+            &self.behaviour,
+            &self.questions,
+            &self.fix,
+            &self.verify,
+        ];
+        steps
+            .iter()
+            .flat_map(|step| [&step.0.small, &step.0.normal, &step.0.deep])
+            .flatten()
+            .find(|entry| entry.model == model)
+            .and_then(|entry| entry.display.as_deref())
+    }
+
     /// The steps whose families wrote the change, and those that must run on
     /// another family.
     fn authors(&self) -> [&Step; 2] {
@@ -649,6 +668,9 @@ pub struct Model {
     /// cheapest, for the spend brake. At least 1.
     #[serde(default = "default_weight", deserialize_with = "at_least_one_weight")]
     pub weight: u32,
+    /// The model's name as a reader should see it. Used by the console only.
+    #[serde(default)]
+    pub display: Option<String>,
 }
 
 impl Model {
@@ -1664,5 +1686,20 @@ mod tests {
                 .to_string()
                 .starts_with("config no-such-dir/yard.toml: ")
         );
+    }
+
+    #[test]
+    fn a_models_entry_may_name_its_display() {
+        let body = "[models]\ndiagnose = { model = \"a\", family = \"family-a\", display = \"Model A\" }\n\
+                    build = { model = \"a\", family = \"family-a\" }\n\
+                    review = { model = \"b\", family = \"family-b\" }\n\
+                    behaviour = { model = \"b\", family = \"family-b\" }\n\
+                    questions = { model = \"a\", family = \"family-a\" }\n\
+                    fix = { model = \"a\", family = \"family-a\" }\n\
+                    verify = { model = \"b\", family = \"family-b\" }\n";
+        let config = Config::parse(&with_models(body), Path::new("/")).unwrap();
+        assert_eq!(config.models.display("a"), Some("Model A"));
+        assert_eq!(config.models.display("b"), None);
+        assert_eq!(config.models.display("c"), None);
     }
 }
