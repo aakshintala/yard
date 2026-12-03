@@ -23,6 +23,9 @@ pub struct Token {
     pub revoked_by: Option<String>,
     pub last_used_at: Option<Timestamp>,
     pub last_used_from: Option<String>,
+    /// The token this one replaces: set by a rotate, and live until this one
+    /// is first used.
+    pub replaces: Option<i64>,
 }
 
 impl Token {
@@ -54,7 +57,7 @@ pub enum Revoke<'a> {
 }
 
 const COLUMNS: &str = "id, identity, scope, bind_uid, ticket_id, claim_gen, created_at, \
-     expires_at, revoked_at, revoked_by, last_used_at, last_used_from";
+     expires_at, revoked_at, revoked_by, last_used_at, last_used_from, replaces";
 
 fn token_from(row: &Row<'_>) -> rusqlite::Result<Token> {
     let scope: String = row.get(2)?;
@@ -77,6 +80,7 @@ fn token_from(row: &Row<'_>) -> rusqlite::Result<Token> {
         revoked_by: row.get(9)?,
         last_used_at: time(10)?,
         last_used_from: row.get(11)?,
+        replaces: row.get(12)?,
     })
 }
 
@@ -99,11 +103,16 @@ fn subject(token: &Token) -> String {
 }
 
 impl Store {
-    fn insert_token(&self, conn: &Connection, new: &NewToken) -> Result<Token, StoreError> {
+    fn insert_token(
+        &self,
+        conn: &Connection,
+        new: &NewToken,
+        replaces: Option<i64>,
+    ) -> Result<Token, StoreError> {
         let id: i64 = conn.query_row(
             "INSERT INTO tokens (identity, hash, scope, bind_uid, ticket_id, claim_gen,
-                                 created_at, expires_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id",
+                                 created_at, expires_at, replaces)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) RETURNING id",
             params![
                 new.identity,
                 new.hash,
@@ -113,6 +122,7 @@ impl Store {
                 new.claim_gen,
                 self.now().0,
                 new.expires_at.map(|at| at.0),
+                replaces,
             ],
             |row| row.get(0),
         )?;
@@ -126,7 +136,7 @@ impl Store {
     /// Insert a token and its `token.issue` audit row, in one transaction.
     pub fn issue_token(&self, new: &NewToken, actor: &str) -> Result<Token, StoreError> {
         let tx = self.transaction()?;
-        let token = self.insert_token(&tx, new)?;
+        let token = self.insert_token(&tx, new, None)?;
         audit(&tx, actor, "token.issue", &subject(&token), self.now())?;
         tx.commit()?;
         Ok(token)
@@ -144,12 +154,35 @@ impl Store {
             .optional()?)
     }
 
-    /// Record that token `id` was just used, from `from`.
+    /// Record that token `id` was just used, from `from`. When `id` replaces
+    /// a token that is still unrevoked, revoke that one in the same
+    /// transaction, with a `token.revoke` audit row by `id`'s identity: a
+    /// rotate completes on the new token's first use.
     pub fn token_used(&self, id: i64, from: &str) -> Result<(), StoreError> {
-        self.conn.execute(
-            "UPDATE tokens SET last_used_at = ?2, last_used_from = ?3 WHERE id = ?1",
-            params![id, self.now().0, from],
+        let tx = self.transaction()?;
+        let now = self.now();
+        let identity: String = tx.query_row(
+            "UPDATE tokens SET last_used_at = ?2, last_used_from = ?3 WHERE id = ?1
+             RETURNING identity",
+            params![id, now.0, from],
+            |row| row.get(0),
         )?;
+        let replaced = tx
+            .query_row(
+                &format!(
+                    "UPDATE tokens SET revoked_at = ?2, revoked_by = ?3
+                     WHERE id = (SELECT replaces FROM tokens WHERE id = ?1)
+                       AND revoked_at IS NULL
+                     RETURNING {COLUMNS}"
+                ),
+                params![id, now.0, identity],
+                token_from,
+            )
+            .optional()?;
+        if let Some(old) = replaced {
+            audit(&tx, &identity, "token.revoke", &subject(&old), now)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -206,10 +239,11 @@ impl Store {
         Ok(revoked)
     }
 
-    /// Revoke token `old` and insert `new` in its place, in one transaction,
-    /// with a `token.rotate` audit row. The revoke is conditional on `old`
-    /// being unrevoked, and `new` goes in only when it changed a row: of two
-    /// rotates of one token, one gets `Some` and the other `None`.
+    /// Insert `new` as the replacement for token `old`, in one transaction,
+    /// with a `token.rotate` audit row. `old` stays live until `new` is first
+    /// used ([`Store::token_used`]), so a lost reply loses nothing. An earlier
+    /// replacement of `old` that was never used is revoked here: at most one
+    /// unused replacement is live. `None` when `old` is already revoked.
     pub fn rotate_token(
         &self,
         old: i64,
@@ -218,15 +252,27 @@ impl Store {
     ) -> Result<Option<Token>, StoreError> {
         let tx = self.transaction()?;
         let now = self.now();
-        let changed = tx.execute(
-            "UPDATE tokens SET revoked_at = ?2, revoked_by = ?3
-             WHERE id = ?1 AND revoked_at IS NULL",
-            params![old, now.0, actor],
+        let unrevoked: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM tokens WHERE id = ?1 AND revoked_at IS NULL)",
+            [old],
+            |row| row.get(0),
         )?;
-        if changed != 1 {
+        if !unrevoked {
             return Ok(None);
         }
-        let token = self.insert_token(&tx, new)?;
+        let mut statement = tx.prepare(&format!(
+            "UPDATE tokens SET revoked_at = ?2, revoked_by = ?3
+             WHERE replaces = ?1 AND revoked_at IS NULL AND last_used_at IS NULL
+             RETURNING {COLUMNS}"
+        ))?;
+        let unused: Vec<Token> = statement
+            .query_map(params![old, now.0, actor], token_from)?
+            .collect::<Result<_, _>>()?;
+        drop(statement);
+        for token in &unused {
+            audit(&tx, actor, "token.revoke", &subject(token), now)?;
+        }
+        let token = self.insert_token(&tx, new, Some(old))?;
         let what = format!("token {old} to {}", subject(&token));
         audit(&tx, actor, "token.rotate", &what, now)?;
         tx.commit()?;
@@ -331,6 +377,55 @@ mod tests {
         let rows = store.audit_rows().unwrap();
         assert_eq!(rows.last().unwrap().1, "token.list");
         assert_eq!(rows.last().unwrap().0, "admin");
+    }
+
+    #[test]
+    fn a_rotate_revokes_the_old_token_on_the_new_tokens_first_use() {
+        let (store, _) = store();
+        let old = store
+            .issue_token(&new("worker:mac", "h1"), "admin")
+            .unwrap();
+        let lost = store
+            .rotate_token(old.id, &new("worker:mac", "h2"), "worker:mac")
+            .unwrap()
+            .unwrap();
+        let ids = |store: &Store| -> Vec<i64> {
+            store.live_tokens().unwrap().iter().map(|t| t.id).collect()
+        };
+        assert_eq!(ids(&store), [old.id, lost.id]);
+        store.token_used(old.id, "socket:1").unwrap();
+        let rotated = store
+            .rotate_token(old.id, &new("worker:mac", "h3"), "worker:mac")
+            .unwrap()
+            .unwrap();
+        assert_eq!(rotated.replaces, Some(old.id));
+        assert_eq!(ids(&store), [old.id, rotated.id]);
+        store.token_used(rotated.id, "socket:1").unwrap();
+        assert_eq!(ids(&store), [rotated.id]);
+        let old = store.token_by_hash("h1").unwrap().unwrap();
+        assert_eq!(old.revoked_by.as_deref(), Some("worker:mac"));
+        assert!(
+            store
+                .rotate_token(old.id, &new("worker:mac", "h4"), "worker:mac")
+                .unwrap()
+                .is_none()
+        );
+        let actions: Vec<String> = store
+            .audit_rows()
+            .unwrap()
+            .into_iter()
+            .map(|(_, action, _)| action)
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                "token.issue",
+                "token.rotate",
+                "token.revoke",
+                "token.rotate",
+                "token.revoke"
+            ]
+        );
     }
 
     #[test]
