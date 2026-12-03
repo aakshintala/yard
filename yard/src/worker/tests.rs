@@ -264,9 +264,26 @@ fn a_worker_silent_past_the_limit_is_dropped_so_its_host_can_register_again() {
     let silence = Duration::from_millis(300);
     let (_, addr) = listen_with(&dir, Arc::new(Shared::new(1)), silence);
     // The first connection registers, then goes quiet without closing.
-    let (_silent, first) = register(&dir, &addr);
+    let (silent, first) = register(&dir, &addr);
     assert!(matches!(first, Message::Registered { .. }), "{first:?}");
-    wait_until("the silent worker to be dropped", || {
+    // yardd closes the socket when it drops the worker: block until that
+    // event, with a deadline so a missing drop fails the test, not hangs it.
+    silent
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let mut closed = BufReader::new(silent.try_clone().unwrap());
+    let end = read(&mut closed);
+    let dropped = match &end {
+        Ok(None) => true,
+        Ok(Some(_)) => false,
+        Err(e) => !matches!(
+            e.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ),
+    };
+    assert!(dropped, "yardd did not drop the silent worker: {end:?}");
+    // The map entry goes a moment after the close.
+    wait_until("the silent worker's host to be free", || {
         let (_second, reply) = register(&dir, &addr);
         match reply {
             Message::Registered { .. } => true,
