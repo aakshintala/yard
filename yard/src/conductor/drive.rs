@@ -587,13 +587,21 @@ impl Conductor<'_> {
                 Event::Pushed { commit }
             }
             Step::OpenPr => {
-                let pr = self.github.for_ticket(ticket.id).open_pr(&OpenPr {
+                let github = self.github.for_ticket(ticket.id);
+                let body = self.pr_body(ticket, None)?;
+                let pr = github.open_pr(&OpenPr {
                     repo: ticket.repo.clone(),
                     branch: need(&facts.worktree, "a worktree")?.branch.clone(),
                     head: need(&facts.pushed, "a pushed commit")?.clone(),
                     title: ticket.title.clone(),
-                    body: self.pr_body(ticket, None)?,
+                    body: body.clone(),
                 })?;
+                // `open_pr` returns a PR already open for the branch as it is:
+                // one opened before `pr.opened` was recorded, or by hand. Its
+                // body lacks the role decisions, so set it. Idempotent.
+                if self.has_role_decisions(ticket.id)? {
+                    github.set_pr_body(&ticket.repo, pr, &body)?;
+                }
                 Event::PrOpened { pr }
             }
             // The position is "run wait-CI" only once the PR read shows every

@@ -976,14 +976,15 @@ pub fn execute_store_guarded(
                     return Output::new(row, text);
                 }
             };
-            let note = note.trim();
-            if note.is_empty() {
-                return Err(CliError::Service("the note is blank".to_string()));
-            }
+            // The limit is on the text as given, whitespace included.
             if note.chars().count() > NOTE_MAX {
                 return Err(CliError::Service(format!(
                     "the note is over {NOTE_MAX} characters"
                 )));
+            }
+            let note = note.trim();
+            if note.is_empty() {
+                return Err(CliError::Service("the note is blank".to_string()));
             }
             let unparked = (name.to_string(), payload);
             let decision = store.record_answer(*ticket, by, note, |_| guard(), &[unparked])?;
@@ -1972,6 +1973,37 @@ mod tests {
         );
     }
 
+    /// A PR already open for the branch, with no `pr.opened` recorded, gets
+    /// the role decisions in its body when the PR step finds it.
+    #[test]
+    fn an_unpark_note_reaches_a_pr_opened_outside_the_record() {
+        use crate::ports::github::{GitHub, OpenPr};
+        use crate::types::CommitSha;
+
+        let world = parked_on_failed("unpark-note-existing", JobKind::Build);
+        let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
+        world.yard(&unpark).unwrap();
+        let existing = OpenPr {
+            repo: "example/widgets".to_string(),
+            branch: "yard/t-1".to_string(),
+            head: CommitSha("c0".to_string()),
+            title: "Work".to_string(),
+            body: "someone's body".to_string(),
+        };
+        world.github.open_pr(&existing).unwrap();
+
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        assert_eq!(world.github.opened().len(), 1);
+        let bodies = world.github.bodies();
+        assert!(
+            bodies[0]
+                .1
+                .contains(&format!("## Decisions\n\n- D-1-1 (flywheel): {NOTE}")),
+            "{bodies:?}"
+        );
+    }
+
     /// The client sends a note file as stdin, and an unpark with no note
     /// file as it is: yardd reads no stdin for it.
     #[test]
@@ -2008,7 +2040,9 @@ mod tests {
         let world = parked_on_failed("unpark-note-refused", JobKind::Build);
         let before = world.store.events(TicketId(1)).unwrap().len();
         let long = "x".repeat(2_001);
-        for note in ["", "  \n", long.as_str()] {
+        let padded = format!("{} ", "x".repeat(2_000));
+        let leading = format!("{}x", " ".repeat(2_000));
+        for note in ["", "  \n", long.as_str(), padded.as_str(), leading.as_str()] {
             let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", note];
             assert!(world.yard(&unpark).is_err(), "{note:?}");
         }
@@ -2019,6 +2053,13 @@ mod tests {
             )
             .unwrap_err();
         assert!(error.to_string().contains("blank"), "{error}");
+        let error = world
+            .yard_with_stdin(
+                &["unpark", "t-1", "--by", "flywheel", "--note-file", "-"],
+                &padded,
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("over"), "{error}");
         assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
         assert!(world.store.decisions(TicketId(1)).unwrap().is_empty());
 

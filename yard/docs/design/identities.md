@@ -38,6 +38,7 @@ Rejected: one token per host shared by its lanes (a lane could then post as any 
 | `run` | | yes | | yes | | own | held | |
 | `ack` | | yes | yes | yes | yes | | | |
 | `unpark` | yes | yes | yes | yes | yes | own, park reason in {`job_failed`, `merge_conflict`, `ci_failed`, `head_moved`, `pass_failed`} | | |
+| `unpark --note` (role decision) | | yes | yes | yes | yes | | | |
 | `answer` (role decision) | | yes | yes | yes | yes | | | |
 | `settle` | | yes | yes | | | | | |
 | Owner answer (decision kind `owner`) | yes, with passkey | | | | | | | |

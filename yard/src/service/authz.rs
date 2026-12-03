@@ -162,6 +162,15 @@ pub fn authorize(actor: &Actor, command: &Command, facts: &dyn Facts) -> Result<
             _ if role => Ok(()),
             _ => refuse("acknowledge a round alert"),
         },
+        // A note is a role decision, which every later brief carries: only
+        // what may `answer` may record one, so a lane's unpark takes none.
+        Command::Unpark {
+            note, note_file, ..
+        } if note.is_some() || note_file.is_some() => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("record a note with an unpark: only a role or admin may"),
+        },
         Command::Unpark { ticket, .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
@@ -503,6 +512,18 @@ mod tests {
         let facts = holding();
         row(&["run", "t-2"], &facts, "-y-y--y--");
         row(&["unpark", "t-2"], &facts, "yyyyy----");
+    }
+
+    #[test]
+    fn only_a_role_or_admin_unparks_with_a_note() {
+        let facts = Fixed {
+            park: Some(ParkReason::JobFailed),
+            holder: Some("run@mac"),
+            ..Fixed::default()
+        };
+        row(&["unpark", "t-1"], &facts, "yyyyyy---");
+        row(&["unpark", "t-1", "--note", "go on"], &facts, "-yyyy----");
+        row(&["unpark", "t-1", "--note-file", "-"], &facts, "-yyyy----");
     }
 
     #[test]
