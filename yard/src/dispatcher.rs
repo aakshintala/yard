@@ -117,18 +117,24 @@ impl Dispatcher {
         Ok(launched?)
     }
 
-    /// Mark each repo whose main is red; a repo whose CI cannot be read
-    /// keeps what it had.
+    /// Mark each repo whose main is red, and record each change between red
+    /// and green in the store; a repo whose CI cannot be read keeps what it
+    /// had.
     fn read_main(&self) {
         for repo in self.config.repos.keys() {
-            match self.lanes.main_green(repo) {
-                Ok(true) => {
-                    self.shared.lock().red.remove(repo);
+            let red = match self.lanes.main_green(repo) {
+                Ok(green) => !green,
+                Err(error) => {
+                    eprintln!("yardd: reading main of {repo}: {error}");
+                    continue;
                 }
-                Ok(false) => {
-                    self.shared.lock().red.insert(repo.clone());
-                }
-                Err(error) => eprintln!("yardd: reading main of {repo}: {error}"),
+            };
+            match red {
+                true => self.shared.lock().red.insert(repo.clone()),
+                false => self.shared.lock().red.remove(repo),
+            };
+            if let Err(error) = self.store.record_main(repo, red) {
+                eprintln!("yardd: recording main of {repo}: {error}");
             }
         }
     }
@@ -572,6 +578,63 @@ mod tests {
         assert!(pass(&Failing, &shared, &clock, &config, id).is_err());
         assert_eq!(store.events(id).unwrap().last().unwrap().name, "parked");
         assert!(!shared.lock().errors.contains_key(&id));
+    }
+
+    /// Main reads as `green` says; no pass is ever launched.
+    struct Main {
+        green: std::sync::atomic::AtomicBool,
+    }
+
+    impl Lanes for Main {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            unreachable!("no ticket to launch")
+        }
+
+        fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
+            Ok(self.green.load(std::sync::atomic::Ordering::SeqCst))
+        }
+    }
+
+    #[test]
+    fn a_red_main_is_recorded_once_and_its_record_survives_a_restart() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let config = config("red-main");
+        let repo = config.repos.keys().next().unwrap().clone();
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let main = Arc::new(Main {
+            green: false.into(),
+        });
+        let start = || {
+            let shared = Arc::new(Shared::new(1));
+            let dispatcher =
+                Dispatcher::new(config.clone(), clock.clone(), main.clone(), shared.clone());
+            (dispatcher.unwrap(), shared)
+        };
+        let (mut dispatcher, shared) = start();
+        dispatcher.tick().unwrap();
+        fake.advance(Duration::from_secs(1));
+        dispatcher.tick().unwrap();
+        assert!(shared.lock().red.contains(&repo));
+        drop(dispatcher);
+
+        // A restart forgets the red state in memory, not the record.
+        let (mut dispatcher, shared) = start();
+        assert!(shared.lock().red.is_empty());
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let changes = |store: &Store| -> Vec<(bool, i64)> {
+            let all = store.main_changes_since(Timestamp(0)).unwrap();
+            all.iter().map(|change| (change.red, change.at.0)).collect()
+        };
+        assert_eq!(changes(&store), [(true, 1_000)]);
+        fake.advance(Duration::from_secs(1));
+        dispatcher.tick().unwrap();
+        assert_eq!(changes(&store), [(true, 1_000)], "red read again");
+        main.green.store(true, SeqCst);
+        fake.advance(Duration::from_secs(1));
+        dispatcher.tick().unwrap();
+        assert!(shared.lock().red.is_empty());
+        assert_eq!(changes(&store), [(true, 1_000), (false, 4_000)]);
     }
 
     fn spend(tokens: i64, wall_ms: i64) -> Spend {

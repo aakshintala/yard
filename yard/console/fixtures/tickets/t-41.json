@@ -1,7 +1,7 @@
 {
   "decisions": [
     {
-      "decided_by": null,
+      "decided_by": "surveyor",
       "id": "D-41-1",
       "kind": "team",
       "ratified_by": "flywheel",
