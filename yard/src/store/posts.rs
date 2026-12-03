@@ -23,6 +23,8 @@ pub enum PostKind {
     Note,
     Reply,
     Closed,
+    /// A commitment fired: written by `yardd` only.
+    Due,
 }
 
 impl PostKind {
@@ -38,6 +40,7 @@ impl PostKind {
             PostKind::Note => "note",
             PostKind::Reply => "reply",
             PostKind::Closed => "closed",
+            PostKind::Due => "due",
         }
     }
 
@@ -208,7 +211,7 @@ fn check_name(name: &str) -> Result<(), StoreError> {
 }
 
 /// A name that may send: well formed and not `all`.
-fn check_sender(name: &str) -> Result<(), StoreError> {
+pub(super) fn check_sender(name: &str) -> Result<(), StoreError> {
     check_name(name)?;
     match name {
         "all" => Err(StoreError::ReservedSender),
@@ -255,6 +258,7 @@ impl Store {
         }
         let (addressee, topic) = match (new.kind, new.reply_to) {
             (PostKind::Closed, _) => return Err(StoreError::CloseByPost),
+            (PostKind::Due, _) => return Err(StoreError::DueByPost),
             (PostKind::Answer, None) => return Err(StoreError::AnswerWithoutQuestion),
             (PostKind::Reply, None) => return Err(StoreError::ReplyWithoutPost),
             (PostKind::Answer | PostKind::Reply, Some(id)) => {
@@ -433,7 +437,7 @@ impl Store {
     }
 
     /// Insert `post`, ignoring its id, and return it with the id given.
-    fn insert_post(&self, post: Post) -> Result<Post, StoreError> {
+    pub(super) fn insert_post(&self, post: Post) -> Result<Post, StoreError> {
         let id: i64 = self.conn.query_row(
             "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id",
@@ -1195,6 +1199,7 @@ mod tests {
         let store = Store {
             conn,
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
+            ending: Default::default(),
         };
         let upto = super::super::MIGRATIONS
             .iter()
