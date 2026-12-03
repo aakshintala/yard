@@ -252,7 +252,13 @@ fn always(store: &Store, name: &str, role: &Role) -> Result<Part, BriefError> {
     // Whole lessons in render order to the budget.
     let head = heading("Lessons, always");
     let mut kept: Vec<Lesson> = Vec::new();
+    // When the whole set fits there is no footer to reserve room for.
+    let complete = head.len() + render_always(&sorted).len() < role.lessons_always_max_bytes;
     for (index, lesson) in sorted.iter().enumerate() {
+        if complete {
+            kept = sorted.clone();
+            break;
+        }
         let mut next = kept.clone();
         next.push(lesson.clone());
         let rest = sorted.len() - index - 1;
@@ -458,24 +464,25 @@ fn subject_part(
                 .lines()
                 .filter(|line| line.trim_start().starts_with("- ["))
                 .collect();
-            let mut lead = format!(
-                "Ticket {} ({}): {}\n\nDone when:\n{}\n\nPark E-{}, {}:\n{}\n\n",
-                ticket.id,
-                ticket.repo,
-                ticket.title,
-                match done_when.is_empty() {
-                    true => "(none listed)".to_string(),
-                    false => done_when.join("\n"),
-                },
+            let report = format!(
+                "Park E-{}, {}:\n{}\n\n",
                 event.seq,
                 when(event.at),
                 cut(&event.payload.to_string(), entry_max)
             );
-            lead = cut(&lead, budget / 2);
-            lead.push('\n');
+            let lead_with = |done_when: &str| {
+                format!(
+                    "Ticket {} ({}): {}\n\nDone when:\n{done_when}\n\n{report}",
+                    ticket.id, ticket.repo, ticket.title
+                )
+            };
+            let done_when = match done_when.is_empty() {
+                true => "(none listed)".to_string(),
+                false => done_when.join("\n"),
+            };
             let events = store.events(ticket.id)?;
             let last = &events[events.len().saturating_sub(EVENTS_CAP)..];
-            let lines = last
+            let lines: Vec<String> = last
                 .iter()
                 .map(|event| {
                     format!(
@@ -487,6 +494,17 @@ fn subject_part(
                     )
                 })
                 .collect();
+            // The whole lead stays when the subject fits the budget. Over
+            // it, the done-when list gives way, down to half the budget
+            // for the lead; the park report stays whole.
+            let mut lead = lead_with(&done_when);
+            let total: usize = lines.iter().map(String::len).sum();
+            if lead.len() + 1 + total + block.len() + heading(title).len() + 1 > budget {
+                let others = lead_with("").len();
+                let room = (budget / 2).saturating_sub(others);
+                lead = lead_with(&cut(&done_when, room.max(1)));
+            }
+            lead.push('\n');
             (
                 lead,
                 lines,
@@ -1382,5 +1400,98 @@ mod tests {
         store.append_event(t1, "unparked", &json!({})).unwrap();
         let text = store.factory_lines(None).unwrap().join("\n");
         assert!(!text.contains("parked t-1"), "{text}");
+    }
+
+    #[test]
+    fn always_lessons_that_fit_whole_are_not_cut_for_a_footer() {
+        let (store, _) = store();
+        lesson(&store, &["always"], &"a".repeat(400));
+        lesson(&store, &["always"], &"b".repeat(40));
+        lesson(&store, &["always"], "c");
+        let role = Role {
+            lessons_always_max_bytes: 512,
+            ..Role::default()
+        };
+        let built = brief_with(&store, &role, "post:1");
+        let text = part(&built, "Lessons, always");
+        assert!(text.len() <= 512, "{}", text.len());
+        assert!(
+            text.contains(&"b".repeat(40)) && text.contains("L-3: c"),
+            "{text}"
+        );
+        assert!(!text.contains("left out"), "{text}");
+    }
+
+    #[test]
+    fn a_park_report_survives_a_long_done_when_list_that_fits_the_budget() {
+        let (store, _) = store();
+        let done: String = (0..40)
+            .map(|n| format!("- [ ] done-when item {n} {}\n", "w".repeat(150)))
+            .collect();
+        let new = NewTicket {
+            body: format!("Body.\n\nDone when:\n{done}"),
+            ..crate::store::testing::new_ticket("Long list", &[])
+        };
+        let t1 = store.new_ticket(&new).unwrap().id;
+        let park = store
+            .append_event(t1, "parked", &json!({"reason": "questions"}))
+            .unwrap();
+        let built = brief(&store, &format!("park:{}", park.seq));
+        let subject = part(&built, "Subject");
+        assert!(subject.len() <= 28_000);
+        assert!(subject.contains("done-when item 39"), "whole list kept");
+        assert!(subject.contains("\"reason\":\"questions\""), "{subject}");
+        // Over the budget the list gives way, never the report.
+        let role = Role {
+            subject_max_bytes: 4_000,
+            ..Role::default()
+        };
+        let built = brief_with(&store, &role, &format!("park:{}", park.seq));
+        let subject = part(&built, "Subject");
+        assert!(subject.len() <= 4_000);
+        assert!(subject.contains("\"reason\":\"questions\""), "{subject}");
+        assert!(!subject.contains("done-when item 39"));
+    }
+
+    #[test]
+    fn the_factory_names_a_running_tickets_step_and_host_and_the_builds_in_use() {
+        let (store, _) = store();
+        let t1 = ticket(&store, "building", &[]).id;
+        store
+            .set_caps(
+                "mac",
+                crate::store::Caps {
+                    lanes: 2,
+                    builds: 2,
+                },
+            )
+            .unwrap();
+        store
+            .claim(t1, "run@mac", Duration::from_secs(3600))
+            .unwrap();
+        store.append_event(t1, "claim.done", &json!({})).unwrap();
+        let run = store.start_run(t1, "mac").unwrap();
+        store
+            .new_job(run, t1, crate::ports::job_runner::JobKind::Build)
+            .unwrap();
+        // A later event of another name does not change the step.
+        store
+            .append_event(t1, "tier.set", &json!({"tier": "high"}))
+            .unwrap();
+        let text = store.factory_lines(None).unwrap().join("\n");
+        assert!(text.contains("running t-1: build job on mac"), "{text}");
+        assert!(text.contains("1 builds in use"), "{text}");
+        store
+            .append_event(
+                t1,
+                "parked",
+                &json!({"reason": "questions", "for": "flywheel"}),
+            )
+            .unwrap();
+        let text = store.factory_lines(None).unwrap().join("\n");
+        assert!(
+            text.contains("parked t-1: questions, taker flywheel"),
+            "{text}"
+        );
     }
 }

@@ -66,6 +66,39 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// What a running ticket is doing and where: the kind of its unfinished
+    /// job, else whether a pass is between jobs; and the host of its latest
+    /// run, else the host in its claim holder's name.
+    fn current_step(&self, ticket: TicketId, holder: &str) -> Result<(String, String), StoreError> {
+        use rusqlite::OptionalExtension;
+        let job: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT jobs.kind FROM jobs JOIN runs ON runs.id = jobs.run_id
+                 WHERE runs.ticket_id = ?1 AND jobs.state IS NULL ORDER BY jobs.id DESC LIMIT 1",
+                [ticket.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let run: Option<(String, Option<i64>)> = self
+            .conn
+            .query_row(
+                "SELECT host, ended_at FROM runs WHERE ticket_id = ?1 ORDER BY id DESC LIMIT 1",
+                [ticket.0],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let step = match (&job, &run) {
+            (Some(kind), _) => format!("{kind} job"),
+            (None, Some((_, None))) => "between jobs".to_string(),
+            _ => "waiting for its next pass".to_string(),
+        };
+        let host = run
+            .map(|(host, _)| host)
+            .unwrap_or_else(|| holder.strip_prefix("run@").unwrap_or(holder).to_string());
+        Ok((step, host))
+    }
+
     /// The factory now, one line each, in the order of section 3, part 8:
     /// tickets running, parked tickets, each repo's main, each host's caps
     /// and lanes in use, and the blocker edges on `ticket`.
@@ -87,12 +120,9 @@ impl Store {
             }
         }
         for (id, holder) in &taking {
-            let step = self
-                .events(TicketId(*id))?
-                .pop()
-                .map_or_else(|| "-".to_string(), |event| event.name);
+            let (step, host) = self.current_step(TicketId(*id), holder)?;
             lines.push(format!(
-                "running t-{id}: last event {step}, held by {holder}"
+                "running t-{id}: {step} on {host}, held by {holder}"
             ));
         }
         let mut open = self
@@ -119,7 +149,13 @@ impl Store {
                 .and_then(|reason| reason.as_str())
                 .unwrap_or(&stop.name);
             let minutes = (now - stop.at.0).max(0) / 60_000;
-            lines.push(format!("parked t-{id}: {reason}, {minutes} min"));
+            let taker = stop
+                .payload
+                .get("for")
+                .and_then(|taker| taker.as_str())
+                .map(|taker| format!(", taker {taker}"))
+                .unwrap_or_default();
+            lines.push(format!("parked t-{id}: {reason}{taker}, {minutes} min"));
         }
         let mut mains = self.conn.prepare(
             "SELECT repo, state FROM main_states m
@@ -142,8 +178,13 @@ impl Store {
                 .iter()
                 .filter(|(_, holder)| *holder == format!("run@{host}"))
                 .count();
+            let building = self
+                .unfinished_jobs_on(&host)?
+                .iter()
+                .filter(|job| crate::service::gate::takes_a_slot(job.kind))
+                .count();
             lines.push(format!(
-                "host {host}: lane cap {lanes}, build cap {builds}, {used} lanes in use"
+                "host {host}: lane cap {lanes}, build cap {builds}, {used} lanes in use, {building} builds in use"
             ));
         }
         if let Some(ticket) = ticket {

@@ -1108,22 +1108,8 @@ impl Conductor<'_> {
     /// decisions and amendments, which override the ticket text.
     fn brief(&self, ticket: &Ticket) -> Result<String, StoreError> {
         let mut brief = format!("{}\n\n{}", ticket.title, ticket.body);
-        let decisions = self.store.decisions(ticket.id)?;
-        let settled: Vec<_> = decisions.iter().filter(|d| d.settled()).collect();
         brief.push_str("\n\n## Amendments\n\n");
-        if settled.is_empty() {
-            brief.push_str("None.\n");
-        }
-        for decision in settled {
-            let doc = decision.doc.as_deref().map(|doc| format!(" ({doc})"));
-            let line = format!(
-                "- {}: {}{}\n",
-                decision.name(),
-                decision.text,
-                doc.unwrap_or_default()
-            );
-            brief.push_str(&line);
-        }
+        brief.push_str(&amendments(self.store, ticket.id)?);
         Ok(brief)
     }
 
@@ -2178,6 +2164,34 @@ fn ci_missing_report(
     })
 }
 
+/// The ticket's settled decisions and its live `ticket` decision posts,
+/// one line each, or "None.": a post a later decision replaced is left out,
+/// so a lane never reads both the ruling and its correction.
+fn amendments(store: &Store, ticket: TicketId) -> Result<String, StoreError> {
+    let mut text = String::new();
+    for decision in store.decisions(ticket)?.iter().filter(|d| d.settled()) {
+        let doc = decision.doc.as_deref().map(|doc| format!(" ({doc})"));
+        text.push_str(&format!(
+            "- {}: {}{}\n",
+            decision.name(),
+            decision.text,
+            doc.unwrap_or_default()
+        ));
+    }
+    for post in store.ticket_decision_posts(ticket)?.iter().rev() {
+        text.push_str(&format!(
+            "- P-{} by {}: {}\n",
+            post.id,
+            post.sender,
+            post.body.trim()
+        ));
+    }
+    if text.is_empty() {
+        text.push_str("None.\n");
+    }
+    Ok(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2224,5 +2238,35 @@ mod tests {
         assert!(lock_pass(&dir, id).unwrap().is_some());
         drop(copy);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_lanes_amendments_carry_ticket_decision_posts_and_not_a_replaced_one() {
+        use crate::store::testing::{store, ticket};
+        use crate::store::{NewPost, NewReach, PostKind};
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let post = |body: &str| NewPost {
+            sender: "surveyor".to_string(),
+            addressee: Some("flywheel".to_string()),
+            kind: PostKind::Decision,
+            ticket: Some(id),
+            reply_to: None,
+            body: body.to_string(),
+        };
+        assert_eq!(amendments(&store, id).unwrap(), "None.\n");
+        let first = store.new_post(&post("Use the old crate.")).unwrap();
+        store
+            .new_post_reaching(
+                &post("Use the new crate."),
+                Some(&NewReach {
+                    replaces: Some(first.id),
+                    ..NewReach::default()
+                }),
+            )
+            .unwrap();
+        let text = amendments(&store, id).unwrap();
+        assert!(text.contains("Use the new crate."), "{text}");
+        assert!(!text.contains("old crate"), "{text}");
     }
 }
