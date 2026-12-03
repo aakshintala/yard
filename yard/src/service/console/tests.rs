@@ -311,3 +311,4 @@ fn a_refusal_before_the_path_is_known_is_not_cached_and_keeps_head_bodiless() {
 }
 
 mod tickets;
+mod topics;

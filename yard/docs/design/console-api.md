@@ -1,6 +1,6 @@
 # Console API
 
-Status: slices 1 and 2 below are served; the rest is a proposal, 2026-12-02. The front end in `yard/console/` reads this API, and runs today against `yard/console/fixtures/` (open `index.html?fixtures=1` from any static file server). Spec 4.7 and 4.8 say what the console is; this page says what it reads and writes, and where yardd finds each field.
+Status: slices 1 to 3 below are served; the rest is a proposal, 2026-12-02. The front end in `yard/console/` reads this API, and runs today against `yard/console/fixtures/` (open `index.html?fixtures=1` from any static file server). Spec 4.7 and 4.8 say what the console is; this page says what it reads and writes, and where yardd finds each field.
 
 ## Rules
 
@@ -52,12 +52,12 @@ Open topics in which the owner owes the next post, then alerts. Fixture: `fixtur
 | `topics[].closed_by` | string or null | Who closed it | that post's sender |
 | `alerts[].at` | ms | When it was raised | posts.at, or the note's last post |
 | `alerts[].kind` | `alert` or `note` | An alert post, or the owner's note a role has owed a reply to for over an hour | posts.kind; `note`: the topic's owes and last post |
-| `alerts[].state` | `open`, `info`, `clear` | Whether it still needs attention | not stored yet: an alert post has no state. Until it is, every alert post of today is `open` |
+| `alerts[].state` | `open`, `info`, `clear` | Whether it still needs attention | not stored yet: an alert post has no state. Until it is, every alert post of the last 24 hours is `open` |
 | `alerts[].text` | string | One line | posts.body; for `note`, written by yardd |
 | `alerts[].ticket` | string or null | Ticket the alert names; the row opens it | posts.ticket |
 | `alerts[].topic` | integer or null | For `note`: the note's topic; the row opens it | posts.id of the note |
 
-`topics` holds every open topic whose `owes` is `owner`: a question to the owner, or the owner's note a role has replied to. Its rows are topic summaries, the shape `GET /api/topics` lists. Topics come oldest first by `last_at`, so the one that has waited longest on the owner is on top. A topic stays here until the owner replies, answers or closes it, however long the asker has been doing other things. Alerts are alert posts addressed to `owner` or `all` from today, plus yardd's own: round 4 or later on a ticket (from the events, as `position` counts rounds) and notes a role has owed a reply to for over an hour.
+`topics` holds every open topic whose `owes` is `owner`: a question to the owner, or the owner's note a role has replied to. Its rows are topic summaries, the shape `GET /api/topics` lists. Topics come oldest first by `last_at`, so the one that has waited longest on the owner is on top. A topic stays here until the owner replies, answers or closes it, however long the asker has been doing other things. Alerts are alert posts addressed to `owner` or `all` from the last 24 hours, plus yardd's own: a ticket whose next round is round 4 or later (the round `position` says is starting, so a ticket stopped before its round shows too) and notes a role has owed a reply to for over an hour.
 
 The question body. Issue #50 stores a post body as text. The console needs the parts of a question's root, so a question's body is a JSON object with the fields `topic`, `keep_list`, `title`, `context`, `options` and `recommendation` (see `GET /api/topics/{id}`, `question`), checked by `yard post --kind question` (slice 3 below). Replies, answers, closes and notes are plain text. Rejected: parsing headings out of free text, which breaks on the first role that writes them differently.
 
@@ -280,7 +280,7 @@ Done when:
 Done when:
 - [ ] `yard post --kind question` fails, writing nothing, unless the body is a JSON object with `topic` (string), `keep_list` (bool), `title` (string), `context` (string[]), `options` (objects with `key`, `label`, `recommended`, `for`, `against`) and `recommendation` (string). Every other kind keeps a plain-text body.
 - [ ] `GET /api/needs-you` returns `topics[]` with `id`, `kind`, `at`, `last_at`, `from`, `to`, `ticket`, `label`, `keep_list`, `title`, `state`, `owes`, `replies`, `last`, `closed_at`, `closed_by`: every open topic the owner takes part in whose `owes` is `owner`, oldest first by `last_at`. A test shows a question leave the list when the owner replies and come back when the role replies.
-- [ ] `GET /api/needs-you` returns `alerts[]` with `at`, `kind`, `state`, `text`, `ticket`, `topic`: today's alert posts to `owner` or `all`, ticket rounds of 4 or more, and note topics the role has owed a reply to for over an hour.
+- [ ] `GET /api/needs-you` returns `alerts[]` with `at`, `kind`, `state`, `text`, `ticket`, `topic`: alert posts to `owner` or `all` from the last 24 hours, tickets whose next round is 4 or more, and note topics the role has owed a reply to for over an hour.
 - [ ] `GET /api/topics/{id}` returns the summary fields plus `live_session` (`false`), `question` (`context`, `options[]` with `key`, `label`, `recommended`, `for`, `against`, and `recommendation`; `null` for a note) and `posts[]` (`id`, `at`, `sender`, `kind`, `text`), for any post id in the topic; 404 for a post in no topic or a topic without the owner.
 - [ ] `GET /api/topics` takes `state`, `role`, `ticket` and `before`, and returns `topics[]` and `next_before`: open oldest first, unpaged; closed newest first by the closing post, 20 to a page. A test pages through 45 closed topics.
 - [ ] `needs-you.json`, `topics.json` and one fixture under `topics/` for each kind are rebuilt from a store seeded in a test, as slice 2 does for tickets.
