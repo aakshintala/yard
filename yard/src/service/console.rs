@@ -181,6 +181,7 @@ impl Console {
                     Answer::error(500, true)
                 }
             },
+            "/api/activity" => self.read("/api/activity", |store| activity::list(store).map(Some)),
             "/api/tickets" => self.read("/api/tickets", |store| tickets::list(store).map(Some)),
             "/api/roles" => self.read("/api/roles", |store| roles::list(store).map(Some)),
             "/api/needs-you" => {
@@ -403,6 +404,7 @@ fn write(
     stream.flush()
 }
 
+mod activity;
 mod roles;
 mod tickets;
 mod topics;

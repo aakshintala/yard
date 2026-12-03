@@ -499,6 +499,15 @@ impl Store {
         )?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
+
+    /// Every post from `since` on, whoever it is for, oldest first.
+    pub fn posts_since(&self, since: Timestamp) -> Result<Vec<Post>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM posts WHERE at >= ?1 ORDER BY id"
+        ))?;
+        let rows = statement.query_map([since.0], row_post)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
 }
 
 #[cfg(test)]

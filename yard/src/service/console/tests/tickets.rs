@@ -264,6 +264,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
             DecisionKind::Team,
             "The timer restarts.",
             None,
+            Some("surveyor"),
             Some("flywheel"),
         )
         .unwrap();
@@ -344,7 +345,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
             "id": format!("D-{}-1", flight.0),
             "text": "The timer restarts.",
             "kind": "team",
-            "decided_by": null,
+            "decided_by": "surveyor",
             "ratified_by": "flywheel",
         }])
     );
