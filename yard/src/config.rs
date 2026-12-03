@@ -299,6 +299,11 @@ pub struct Repo {
         deserialize_with = "at_least_one_minute"
     )]
     pub ci_start_minutes: u32,
+    /// The checks every head gets, by check run name or status context. CI is
+    /// green only once each has passed: one GitHub has not created yet is
+    /// pending.
+    #[serde(default)]
+    pub required_checks: Vec<String>,
 }
 
 /// The default `ci_start_minutes`, and the window for a repo not in the config.
@@ -574,6 +579,7 @@ mod tests {
         assert_eq!(repo.base_branch, "main");
         assert_eq!(repo.check, "cargo test");
         assert_eq!(repo.check_tests.as_deref(), Some("cargo test -- --exact"));
+        assert_eq!(repo.required_checks, ["ci"]);
         assert_eq!(config.clones, PathBuf::from("etc/clones"));
         assert_eq!(config.worktrees, PathBuf::from("etc/worktrees"));
         assert_eq!(
@@ -668,6 +674,7 @@ mod tests {
             check_tests: None,
             deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
             ci_start_minutes: 15,
+            required_checks: Vec::new(),
         };
         let touches = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();

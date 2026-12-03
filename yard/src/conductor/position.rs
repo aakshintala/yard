@@ -205,6 +205,11 @@ impl Facts {
                 } => {
                     // A later rerun on the same commit adds the runs that
                     // failed after the first was asked for.
+                    // A rerun at the merge step undoes the green: the CI
+                    // wait runs again, and files the flakes when it passes.
+                    if facts.ci_passed.as_ref() == Some(commit) {
+                        facts.ci_passed = None;
+                    }
                     if facts.rerun.as_ref() != Some(commit) {
                         facts.rerun = Some(commit.clone());
                         facts.rerun_tests.clear();
@@ -352,9 +357,11 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
             // head. Merge may not: it acts on the PR, so it needs to see it.
             // A PR that began to conflict after CI passed merges main as at
             // the CI wait: the reviews and verifies on the head still count.
+            // Checks can go red, or be created, after `wait_ci.done`: the
+            // merge judges them again as the CI wait does.
             Step::Merge => match trusted(Step::Merge, pr) {
                 Ok(snapshot) if snapshot.conflicting => merge_main(Step::Merge, facts),
-                Ok(_) => Position::Run(Step::Merge),
+                Ok(snapshot) => judge_checks(Step::Merge, facts, snapshot),
                 Err(wait) => wait,
             },
             Step::Questions if facts.questions_asked => park(
@@ -476,17 +483,17 @@ fn merge_main(step: Step, facts: &Facts) -> Position {
 /// at least the one asked for. A failed check that is not an Actions job
 /// cannot be rerun: the rerun step parks on it once main is in the branch.
 fn judge_ci(facts: &Facts, pr: Option<&PrRead>) -> Position {
-    let wait = |on| Position::Wait {
-        step: Step::WaitCi,
-        on,
-    };
-    let snapshot = match trusted(Step::WaitCi, pr) {
-        Ok(snapshot) => snapshot,
-        Err(wait) => return wait,
-    };
-    if snapshot.conflicting {
-        return merge_main(Step::WaitCi, facts);
+    match trusted(Step::WaitCi, pr) {
+        Ok(snapshot) if snapshot.conflicting => merge_main(Step::WaitCi, facts),
+        Ok(snapshot) => judge_checks(Step::WaitCi, facts, snapshot),
+        Err(wait) => wait,
     }
+}
+
+/// The checks of a read at `step`: a failure goes to the rerun step, a rerun's
+/// old attempt or a pending check waits, and all green runs `step`.
+fn judge_checks(step: Step, facts: &Facts, snapshot: &PrSnapshot) -> Position {
+    let wait = |on| Position::Wait { step, on };
     let (cannot, fresh, stale) = failed_checks(facts, &snapshot.checks);
     let pending = snapshot
         .checks
@@ -499,7 +506,7 @@ fn judge_ci(facts: &Facts, pr: Option<&PrRead>) -> Position {
     } else if pending {
         wait(Wait::ChecksPending)
     } else {
-        Position::Run(Step::WaitCi)
+        Position::Run(step)
     }
 }
 
@@ -805,6 +812,37 @@ mod tests {
         let mut events = events;
         events.pop();
         assert_eq!(at(&events, None), Position::Run(Step::Review));
+    }
+
+    #[test]
+    fn merge_judges_the_checks_again_a_failure_reruns_and_a_pending_check_waits() {
+        let mut events = up_to_review(&[]);
+        let failed = pr_read("c1", PrState::Open, &[CheckState::Failed]);
+        assert_eq!(at(&events, Some(&failed)), Position::Run(Step::RerunCi));
+
+        let pending = pr_read(
+            "c1",
+            PrState::Open,
+            &[CheckState::Passed, CheckState::Pending],
+        );
+        let waits = Position::Wait {
+            step: Step::Merge,
+            on: Wait::ChecksPending,
+        };
+        assert_eq!(at(&events, Some(&pending)), waits);
+
+        // A rerun at the merge step sends the ticket back to the CI wait,
+        // which records the green and files the flakes before the merge.
+        events.push(rerun("c1", 0));
+        let old_attempt = Position::Wait {
+            step: Step::WaitCi,
+            on: Wait::Rerun,
+        };
+        assert_eq!(at(&events, Some(&failed)), old_attempt);
+        let green = pr_read_at("c1", PrState::Open, &[CheckState::Passed], 2);
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::WaitCi));
+        events.push(Event::CiPassed { commit: sha("c1") });
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
     }
 
     #[test]

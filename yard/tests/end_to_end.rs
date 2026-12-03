@@ -16,7 +16,7 @@ use yard::ports::git::fake::FakeGit;
 use yard::ports::git::{Git, MergeMain, Worktree};
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::github::{
-    CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, PrWait, Rerun, ReviewStatus,
+    Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, PrWait, Rerun, ReviewStatus,
 };
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
@@ -80,6 +80,7 @@ impl World {
                 passes: self.passes.clone(),
                 deep_paths: Vec::new(),
                 ci_start: CI_START,
+                required_checks: Vec::new(),
             },
         }
     }
@@ -468,6 +469,32 @@ fn a_pr_with_a_check_never_parks_however_old_the_push() {
             on: Wait::ChecksPending,
         }
     );
+}
+
+#[test]
+fn a_required_check_github_has_not_created_yet_is_pending_until_it_passes() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Passed);
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.required_checks = vec!["ci".to_string(), "late".to_string()];
+
+    // `ci` passed and `late` is not listed yet: CI is not green.
+    let pending = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::ChecksPending,
+    };
+    assert_eq!(conductor.run(ticket).unwrap().outcome, pending);
+    assert!(!world.record(ticket).contains(&"wait_ci.done".to_string()));
+
+    let mut snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+    snapshot.checks.push(Check {
+        name: "late".to_string(),
+        state: CheckState::Passed,
+        run: None,
+    });
+    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    assert_eq!(conductor.run(ticket).unwrap(), done());
 }
 
 #[test]
@@ -3128,6 +3155,7 @@ fn run_with_deep_paths(world: &World, ticket: TicketId, deep_paths: &[&str]) -> 
             passes: world.passes.clone(),
             deep_paths: deep_paths.iter().map(|path| path.to_string()).collect(),
             ci_start: CI_START,
+            required_checks: Vec::new(),
         },
     };
     conductor.run(ticket).unwrap()
