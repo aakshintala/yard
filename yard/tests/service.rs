@@ -276,6 +276,71 @@ fn parked_tickets_take_no_lane_and_an_unparked_one_waits_for_one() {
     );
 }
 
+/// Unparked tickets that wait for a lane do not count as taking one, so
+/// they do not block each other.
+#[test]
+fn unparked_tickets_waiting_for_a_lane_do_not_block_one_another() {
+    let mut world = World::new("unparked-queue");
+    world.pending_ci();
+    let [a, b, c, d] = ["a", "b", "c", "d"].map(|title| world.ticket(title, TicketKind::Task));
+
+    assert_eq!(world.tick(), [a, b]);
+    park(&world, a, "job_failed");
+    park(&world, b, "job_failed");
+    assert_eq!(world.tick(), [c, d]);
+    world.ask(&["unpark", "t-1", "--by", "flywheel"]);
+    world.ask(&["unpark", "t-2", "--by", "flywheel"]);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [c, d]);
+
+    // One lane frees: one of the two waiting tickets takes it, not neither.
+    park(&world, c, "job_failed");
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [a, d]);
+}
+
+/// A record written after an unpark does not let the ticket past the lane
+/// cap.
+#[test]
+fn an_unparked_ticket_still_waits_for_a_lane_after_a_later_record() {
+    let mut world = World::new("unparked-tier");
+    world.pending_ci();
+    let [a, b, c] = ["a", "b", "c"].map(|title| world.ticket(title, TicketKind::Task));
+
+    assert_eq!(world.tick(), [a, b]);
+    park(&world, a, "job_failed");
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [b, c]);
+    world.ask(&["unpark", "t-1", "--by", "flywheel"]);
+    world.ask(&["ticket", "tier", "t-1", "deep", "--by", "surveyor"]);
+    assert_eq!(world.last_event(a), "tier.set");
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [b, c]);
+}
+
+/// A parked ticket does not keep its repo to a sweep, nor a parked sweep to
+/// itself.
+#[test]
+fn a_parked_ticket_does_not_conflict_with_a_sweep() {
+    let mut world = World::new("parked-sweep");
+    world.pending_ci();
+    let sweep = world.ticket("sweep", TicketKind::Sweep);
+    let task = world.ticket("task", TicketKind::Task);
+    assert_eq!(world.tick(), [sweep]);
+    park(&world, sweep, "job_failed");
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [task]);
+
+    let mut world = World::new("parked-task");
+    world.pending_ci();
+    let task = world.ticket("task", TicketKind::Task);
+    let sweep = world.ticket("sweep", TicketKind::Sweep);
+    assert_eq!(world.tick(), [task]);
+    park(&world, task, "job_failed");
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [sweep]);
+}
+
 /// #181: `yard job stop` records who stopped each running job of the
 /// ticket, then stops it through the host's runner.
 #[test]
