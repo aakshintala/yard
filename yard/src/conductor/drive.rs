@@ -310,13 +310,8 @@ impl Conductor<'_> {
                     Err(Halt::Error(error)) => return Err(error),
                 },
             };
-            // The owner's alert is written before the park, once per head: a
-            // pass that stops between the two writes finds the same park next
-            // time and the alert already there, so neither is lost.
-            if let Outcome::Park(report) = &outcome {
-                self.alert_red_check(ticket, report, &facts, pr.as_ref())?;
-            }
             // When a settle landed since the record was read, place again.
+            // The owner's alert goes in with the park, in one transaction.
             if let Outcome::Park(report) = &outcome
                 && !self.append_park(ticket, report, &facts, pr.as_ref())?
             {
@@ -331,21 +326,22 @@ impl Conductor<'_> {
     /// park means the conductor has no rerun left (refused or used). One
     /// alert per head sha (`docs/design/console-api.md`, the Activity row). A
     /// failed check that is not required is not that: when the repo names its
-    /// required checks, only those count.
-    fn alert_red_check(
+    /// required checks, only those count. Returns the alert's key and body,
+    /// or `None` when the park needs no alert.
+    fn red_check_alert(
         &self,
         ticket: &Ticket,
         report: &ParkReport,
         facts: &Facts,
         pr: Option<&PrRead>,
-    ) -> Result<(), ConductorError> {
+    ) -> Option<(String, String)> {
         if report.reason != ParkReason::CiFailed {
-            return Ok(());
+            return None;
         }
         let (Some(number), Some(head), Some(PrRead::Ready(snapshot))) =
             (facts.pr, &facts.pushed, pr)
         else {
-            return Ok(());
+            return None;
         };
         let required = &self.config.required_checks;
         let red = snapshot.head == *head
@@ -354,15 +350,14 @@ impl Conductor<'_> {
                     && (required.is_empty() || required.contains(&check.name))
             });
         if !red {
-            return Ok(());
+            return None;
         }
         let key = format!("head {}", head.0);
         let body = format!(
             "{} PR #{} can merge only past a red check ({key}): {}",
             ticket.id, number.0, report.seen
         );
-        self.store.alert_owner_once(Some(ticket.id), &key, &body)?;
-        Ok(())
+        Some((key, body))
     }
 
     /// Keep the conditions the owner hears of (`docs/design/parks.md`,
@@ -476,7 +471,10 @@ impl Conductor<'_> {
     /// open findings, which a role settles without the claim: the record is
     /// read again inside the write transaction, and the park is written only
     /// when it is still what the record places. Returns whether it was
-    /// written; when not, the caller places the ticket again.
+    /// written; when not, the caller places the ticket again. The owner's
+    /// red-check alert, when the park needs one, is written in the same
+    /// transaction: a pass that stops mid-write leaves neither, and the next
+    /// pass writes both.
     fn append_park(
         &self,
         ticket: &Ticket,
@@ -491,6 +489,7 @@ impl Conductor<'_> {
             report.reason,
             ParkReason::RoundLimit | ParkReason::Surveyor | ParkReason::FindingStuck
         );
+        let alert = self.red_check_alert(ticket, report, facts, pr);
         let mut written = true;
         let mut failure = None;
         self.store.append_held_if(self.held(ticket.id), |rows| {
@@ -522,6 +521,9 @@ impl Conductor<'_> {
                     written = false;
                     return Ok(None);
                 }
+            }
+            if let Some((key, body)) = &alert {
+                self.store.alert_owner_once(Some(ticket.id), key, body)?;
             }
             Ok(Some((name, payload)))
         })?;

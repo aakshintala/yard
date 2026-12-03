@@ -705,18 +705,28 @@ const parts = html => parseHtml(html).kids.filter(n => n.attrs["data-part"]).map
 test("a ticket page leads with its problem and outcome and ends with its steps, closed unless parked", async () => {
   const page = boot({ fixtures: true, fetch: down });
   await tick();
-  page.run(`state.detail = { kind: "t", id: "t-44" }`);
-  const topic = closedTopics(1, { ticket: "t-44" });
-  const view = (t, open, closed) => page.run(`ticketView(${JSON.stringify(t)}, [${JSON.stringify(open)}, ${JSON.stringify(closed)}])`);
+  /* Through renderDetail, the path the app takes: what the test reads is what was mounted in the detail pane. */
+  const view = (t, open, closed) => {
+    const id = JSON.stringify(t.id);
+    page.el("#detail .screen").innerHTML = "";
+    page.run(`state.detail = { kind: "t", id: ${id} };
+      data["tickets/" + ${id}] = ${JSON.stringify(t)};
+      data["topics?state=open&ticket=" + ${id}] = ${JSON.stringify(open)};
+      data["topics?state=closed&ticket=" + ${id}] = ${JSON.stringify(closed)};
+      renderDetail(true)`);
+    return page.el("#detail .screen").innerHTML;
+  };
+  const before = (html, ...marks) => marks.slice(1).forEach((m, i) => assert.ok(html.indexOf(marks[i]) >= 0 && html.indexOf(marks[i]) < html.indexOf(m), `${marks[i]} before ${m}`));
   const t44 = fixtureJSON("tickets/t-44.json");
-  const html = view(t44, { topics: [] }, { topics: topic, next_before: null });
+  const html = view(t44, { topics: [] }, { topics: closedTopics(1, { ticket: "t-44" }), next_before: null });
   assert.deepEqual(parts(html), ["problem", "after", "done-when", "review", "decisions", "topics", "steps"]);
   assert.match(html, /<details class="card" data-part="steps"><summary>/);   // in flight: closed
-  assert.ok(html.indexOf("review round 2") < html.indexOf('data-part="problem"'), "position before Problem");
-  const parked = view(fixtureJSON("tickets/t-49.json"), { topics: [] }, { topics: [], next_before: null });
+  before(html, `class="qtitle">${page.run(`esc(${JSON.stringify(t44.title)})`)}<`, `class="pos`, 'data-part="problem"');   // title, then position, then Problem
+  const t49 = fixtureJSON("tickets/t-49.json");
+  const parked = view(t49, { topics: [] }, { topics: [], next_before: null });
   assert.deepEqual(parts(parked), ["intro", "review", "decisions", "steps"]);
   assert.match(parked, /data-part="steps" open>/);
-  assert.ok(parked.indexOf("Parked</h3>") < parked.indexOf('data-part="intro"'), "the park before what it is for");
+  before(parked, `class="qtitle">${page.run(`esc(${JSON.stringify(t49.title)})`)}<`, `class="pos`, "Parked</h3>", 'data-part="intro"');   // the park before what it is for
 });
 
 /* A small parser for the page's own markup: the tree of tags with their attributes, so a test reads the order and nesting the browser would build. */

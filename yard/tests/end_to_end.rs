@@ -2307,6 +2307,53 @@ fn a_rerun_not_yet_possible_waits_and_one_refused_parks_and_neither_is_recorded(
     );
 }
 
+/// The `ci_failed` park and the owner's alert are one write: a pass that
+/// stops between them leaves neither, and the pass after a restart writes
+/// both, the alert once.
+#[test]
+fn a_pass_that_stops_writing_a_ci_failed_park_leaves_no_alert_and_the_next_writes_one() {
+    let dir = passes_dir("crash");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("yard.db");
+    let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+    let world = World {
+        passes: dir,
+        store: Store::open(&path, clock.clone()).unwrap(),
+        clock,
+        github: FakeGitHub::new(),
+        jobs: FakeJobRunner::new(),
+        git: FakeGit::new(),
+    };
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Failed);
+    world
+        .github
+        .answer_next_rerun(Rerun::Refused("403: no rerun here".to_string()));
+    // The process stops as the park is written.
+    let other = rusqlite::Connection::open(&path).unwrap();
+    other
+        .execute_batch(
+            "CREATE TRIGGER stop BEFORE INSERT ON events WHEN NEW.name = 'parked'
+             BEGIN SELECT RAISE(ABORT, 'stopped'); END;",
+        )
+        .unwrap();
+    let error = world.conductor("lane-a").run(ticket).unwrap_err();
+    assert!(error.to_string().contains("stopped"), "{error}");
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+    assert_eq!(owner_alerts(&world), Vec::<String>::new());
+
+    // Restarted, the pass parks again and the owner hears of it once.
+    other.execute_batch("DROP TRIGGER stop;").unwrap();
+    world
+        .github
+        .answer_next_rerun(Rerun::Refused("403: no rerun here".to_string()));
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::CiFailed);
+    assert_eq!(owner_alerts(&world).len(), 1, "{:?}", owner_alerts(&world));
+}
+
 /// An unpark with a ruling on a `ci_failed` park sends a fix, not a rerun:
 /// its brief carries the failed job's log and the ruling, and it gets no
 /// finding.
