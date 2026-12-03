@@ -161,6 +161,8 @@ Table `commitments`:
 | `fire_at` | Ms, for `at:` triggers; NULL otherwise |
 | `text` | What to do, at most 400 bytes |
 | `state` | `open`, `fired`, `done`, `dropped` |
+| `repeat` | 1 when added with `--repeat`, else 0. A repeating commitment stays `open` through its fires |
+| `fires` | How many times it has fired |
 | `created_at`, `created_by` | Ms; the actor |
 | `activation` | Activation that added it, or NULL |
 | `fired_at`, `fired_post` | Ms; the `due` post |
@@ -170,7 +172,7 @@ Commands:
 
 | Command | Effect |
 |---|---|
-| `yard commitment add --role <r> --when <trigger> --then <text>` | Adds an open commitment. Refused at `commitments_cap` |
+| `yard commitment add --role <r> --when <trigger> --then <text> [--repeat]` | Adds an open commitment. Refused at `commitments_cap`. With `--repeat` it fires on every match and is stored with `repeat` 1, under the limits above |
 | `yard commitment list [--role <r>] [--state open\|fired\|all]` | Lists them, oldest first |
 | `yard commitment done <id> [--text <s>]` | Marks it done |
 | `yard commitment drop <id> --why <s>` | Marks it dropped |
@@ -316,7 +318,7 @@ Rejected: retrieving lessons by similarity to the subject. It needs an embedding
 |---|---|
 | `lessons[]`: `id`, `kind`, `scope[]`, `text`, `evidence`, `created_at`, `last_applied_at`, `replaces` | Live lessons |
 | `lessons_changed_7d` | Lessons added, rescoped or retired in 7 days |
-| `commitments[]`: `id`, `trigger`, `text`, `state`, `fired_at` | Open and fired commitments |
+| `commitments[]`: `id`, `trigger`, `text`, `state`, `fired_at`, `repeat`, `fires`, `tokens` | Open and fired commitments. `tokens` is the sum, over the activations its fires started, of `tokens_in`, `cache_read`, `cache_write` and `tokens_out`. The sheet shows a repeating one with its fire count and tokens |
 | `repo_decisions[]`: `id`, `repo`, `doc`, `doc_ticket`, `state` (`pending` or `lapsed`), `text`, `at` | The role's live `repo` decisions (section 2b), whose document change has not merged, oldest first. The sheet marks a `lapsed` one |
 | `activations[]` | Section 6 |
 
@@ -414,7 +416,7 @@ Table `activations`:
 | `id` | Row id; shown as `A-<id>` |
 | `role` | The role |
 | `subject_kind`, `subject_id`, `ticket` | Section 3 |
-| `resumes` | Activation this one resumed, or NULL |
+| `resumes` | The earlier activation on the same subject that ended `waiting` and that this one follows, or NULL. Set whether the harness session was resumed or, over `resume_max_tokens` or with a job that cannot be resumed, a fresh one was started; `resumed` (0 or 1) says which |
 | `state` | `queued`, `running`, `ended` |
 | `end_reason` | As above |
 | `key`, `handle` | The job runner's key (`activation:<role>:<id>`) and handle |
@@ -560,6 +562,7 @@ A long session's usage, for the comparison of section 9, is kept in table `sessi
 | `days[].activations` | Count |
 | `days[].tokens_in`, `cache_read`, `cache_write`, `tokens_out` | Sums |
 | `days[].wall_ms` | Sum |
+| `days[].misses_by_role`, `days[].misses_by_others` | Misses (section 9) marked that day against the role's posts, by the role itself and by anyone else |
 | `days[].session` | The `session_days` row for that day, same fields plus `turns`, or `null` |
 | `rows[]` | Each activation: `id`, `subject`, `ticket`, `end_reason`, `resumed` (bool), `started_at`, the five usage fields, `stable_hash` (first 8 hex) |
 
@@ -762,7 +765,8 @@ Done when:
 - [ ] `yard commitment add --repeat` takes the triggers of section 2a, `every:<n>h|d` included, and is refused for a role with no `max_tokens_per_day`, for `every:` under one hour, and past 10 repeating commitments per role, each error naming the limit.
 - [ ] A repeating commitment fires on every match, writes a `due` post each time and stays `open` until `drop`; `post:due` is refused as its trigger and a `due` post matches no commitment; an activation started by a fire ends `settled` unless it timed out or failed; `every:` fires on the dispatcher's tick and survives a restart of `yardd` without a double fire.
 - [ ] The role sheet and `GET /api/roles/{name}` list repeating commitments with fire count and tokens of the activations they started.
-- [ ] `yard miss` accepts the role's own token on its own posts; the System tab and `yard activation cost` report misses in two parts by `by`.
+- [ ] `yard miss` accepts the role's own token on its own posts; `GET /api/roles/{name}/activations` returns `misses_by_role` and `misses_by_others` per day, and the System tab and `yard activation cost` show both columns.
+- [ ] `commitments` has `repeat` and `fires`; `GET /api/roles/{name}` returns `repeat`, `fires` and `tokens` for each commitment and the role sheet shows them.
 - [ ] Tests on the fake clock: an `every:1h` commitment fires three times in three hours and once after a restart that spans a tick; the eleventh `add --repeat` is refused; a role with no budget is refused.
 
 Depends on: R3, R5.
