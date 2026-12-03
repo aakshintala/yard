@@ -9,7 +9,7 @@ const src = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
 
 /* A page whose elements are made on first use, one per selector. */
 function boot({ fixtures, fetch, get, hash = "", wide = false }) {
-  const els = {}, listeners = {}, winListeners = {}, store = new Map();
+  const els = {}, listeners = {}, winListeners = {}, store = new Map(), timeouts = [];   // timeouts: each AbortSignal.timeout asked for, to fire by hand
   let isWide = wide;
   const el = sel => els[sel] || (els[sel] = {
     sel, innerHTML: "", textContent: "", value: "", hidden: false, open: false, disabled: false, dataset: {}, style: {},
@@ -24,7 +24,7 @@ function boot({ fixtures, fetch, get, hash = "", wide = false }) {
     document, URLSearchParams, JSON, Promise, Date, setTimeout, clearTimeout, console,
     location: { search: fixtures ? "?fixtures=1" : "", hash, href: "https://yard.example/" },
     window: { addEventListener: (n, f) => { winListeners[n] = f; }, scrollTo() {}, matchMedia: () => ({ matches: isWide }) },
-    setInterval() {}, fetch, URL, btoa, AbortSignal: { timeout: ms => AbortSignal.timeout(Math.min(ms, 50)) },
+    setInterval() {}, fetch, URL, btoa, AbortSignal: { timeout: ms => { const c = new AbortController(); timeouts.push({ ms, abort: () => c.abort(new Error("timed out")) }); return c.signal; } },
     /* A browser with a passkey: `get` stands in for the device's prompt. */
     PublicKeyCredential: { parseRequestOptionsFromJSON: o => o },
     navigator: { credentials: { get: get || (async () => ({ toJSON: () => ({ id: "cred" }) })) } },
@@ -36,7 +36,7 @@ function boot({ fixtures, fetch, get, hash = "", wide = false }) {
   const key = (k, mods = {}) => { const e = { key: k, prevented: false, preventDefault() { this.prevented = true; }, ...mods }; listeners.keydown(e); return e; };
   const go = h => { ctx.location.hash = h; winListeners.hashchange(); };
   const resize = w => { isWide = w; winListeners.resize(); };
-  return { el, run, click, key, go, ctx, resize, input: target => listeners.input({ target }), document, store };
+  return { el, run, click, key, go, ctx, resize, timeouts, input: target => listeners.input({ target }), document, store };
 }
 const tick = () => new Promise(r => setTimeout(r, 0));
 const down = async () => ({ ok: false, status: 404, text: async () => "", json: async () => ({}) });
@@ -385,11 +385,69 @@ test("a topic that closes after Show older does not drop another closed topic", 
 });
 
 test("a fetch that never completes becomes an error in the footer", async () => {
-  const never = (url, opt) => new Promise((_, rej) => opt.signal.addEventListener("abort", () => rej(new Error("timed out"))));
+  const never = (url, opt) => new Promise((_, rej) => opt.signal.addEventListener("abort", () => rej(opt.signal.reason)));
   const page = boot({ fixtures: false, fetch: never });
-  await new Promise(r => setTimeout(r, 120));
+  await tick();
+  assert.ok(page.timeouts.length > 0 && page.timeouts.every(t => t.ms === 8000));
+  page.timeouts.forEach(t => t.abort());
+  await tick(); await tick();
   assert.equal(page.run('errors["needs-you"]'), "timed out");
   assert.match(page.el("#foot").textContent, /Could not reach yardd/);
+});
+
+/* An archive of 25 closed topics served by a fake yardd; `hold` can stall the page below a cursor. */
+function archive(hold) {
+  const st = { closed: closedTopics(25, { ticket: null }), fail: false };
+  const fetch = async url => {
+    if (!/^api\/topics\?state=closed/.test(url)) return fixtureFetch({})(url);
+    const before = new URLSearchParams(url.split("?")[1]).get("before");
+    if (before && hold) await hold(before);
+    if (before && st.fail) return { ok: false, status: 500, text: async () => "" };
+    const all = st.closed.slice().sort((a, b) => b.closed_post - a.closed_post).filter(t => !before || t.closed_post < Number(before));
+    const pg = all.slice(0, 20);
+    return { ok: true, status: 200, text: async () => JSON.stringify({ topics: pg, next_before: all.length > 20 ? pg[19].closed_post : null }) };
+  };
+  return { st, fetch };
+}
+const shownClosed = page => page.run('data["topics?state=closed"].topics.concat(older).map(t => t.id)');
+
+test("a failed fetch while rebuilding the older pages shows in the footer and is retried", async () => {
+  const { st, fetch } = archive();
+  const page = boot({ fixtures: false, hash: "#needs/archive/closed", fetch });
+  await tick(); await tick();
+  await page.click({ dataset: { older: String(page.run('data["topics?state=closed"].next_before')) } });
+  st.closed = [...st.closed, ...closedTopics(1, { id: 5000, closed_post: 9500 })];
+  st.fail = true;
+  await page.run("refresh()");
+  assert.match(page.el("#foot").textContent, /Could not reach yardd/);
+  assert.equal(new Set(shownClosed(page)).size, 25);
+  st.fail = false;
+  await page.run("refresh()");
+  assert.doesNotMatch(page.el("#foot").textContent, /Could not reach/);
+  assert.equal(new Set(shownClosed(page)).size, 26);
+});
+
+test("Show older that lands while the older pages are rebuilt is not lost", async () => {
+  let release;
+  const gate = new Promise(r => { release = r; });
+  let held = 0;
+  const { st, fetch } = archive(async () => { if (++held === 2) await gate; });   // 1: the first Show older; 2: the rebuild
+  const page = boot({ fixtures: false, hash: "#needs/archive/closed", fetch });
+  await tick(); await tick();
+  st.closed = closedTopics(125, { ticket: null }).map((t, i) => ({ ...t, closed_post: 9000 - i }));   // closed_post must be unique
+  await page.run("refresh()");
+  const show = () => page.click({ dataset: { older: String(page.run("older.next === undefined ? data['topics?state=closed'].next_before : older.next")) } });
+  await show();
+  st.closed = [...st.closed, ...closedTopics(1, { id: 5000, closed_post: 9500 })];
+  const refreshing = page.run("refresh()");   // its rebuild stalls on the gate
+  while (held < 2) await tick();
+  await show(); await show();   // two more pages land during the rebuild
+  release();
+  await refreshing;
+  await page.run("refresh()");
+  const want = st.closed.slice().sort((a, b) => b.closed_post - a.closed_post).slice(0, 81).map(t => t.id);   // the new topic, 20 + 3 pages of 20
+  const got = new Set(shownClosed(page));
+  assert.deepEqual(want.filter(id => !got.has(id)), []);
 });
 
 (async () => {

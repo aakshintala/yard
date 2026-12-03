@@ -368,12 +368,13 @@ async function closedPage(before) {
   const text = await r.text();
   return JSON.parse(FIXTURES ? fixtureTopics(name, text) : text);
 }
+const olderMark = () => `${older.length}|${older.start}|${older.next}`;   // changes when loadOlder or syncOlder changes the list
 /* The next page of closed topics: true when it was added, else toasts why not. */
 async function loadOlder(before) {
-  const d = state.detail;
+  const d = state.detail, was = olderMark();
   try {
     const j = await closedPage(before);
-    if (state.detail !== d) return false;   // the owner moved on while it loaded
+    if (state.detail !== d || olderMark() !== was) return false;   // the owner moved on, or a sync rebuilt the list, while it loaded
     if (!older.length) older.start = before;
     older.push(...j.topics); older.next = j.next_before;
     return true;
@@ -384,12 +385,13 @@ async function loadOlder(before) {
 async function syncOlder() {
   const d = state.detail, first = d && (d.kind === "t" || d.kind === "archive") ? data[closedQuery()] : null;
   if (!first || !older.length || String(first.next_before) === String(older.start)) return false;
+  const was = olderMark();
   try {
     const held = older.next, got = [];
     let before = first.next_before, next = before;
     while (before != null) {
       const j = await closedPage(before);
-      if (state.detail !== d) return false;
+      if (state.detail !== d || olderMark() !== was) return false;   // a "Show older" landed meanwhile: the next poll starts again
       got.push(...j.topics); next = before = j.next_before;
       if (held != null && before != null && Number(before) <= Number(held)) break;   // reached the oldest page held
     }
@@ -397,7 +399,10 @@ async function syncOlder() {
     older.length = 0; older.push(...got.filter(t => !onFirst.has(t.id)));
     older.next = next; older.start = first.next_before;
     return true;
-  } catch (e) { return false; }   // keep the list as it is; the next poll tries again
+  } catch (e) {   // keep the list as it is; the footer says so, and the next poll tries again
+    errors[closedQuery()] = e.message;
+    return false;
+  }
 }
 function detailLabel() {
   const d = state.detail, t = data[`topics/${d.id}`];
