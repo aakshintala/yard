@@ -62,6 +62,9 @@ pub trait Git {
     fn current_head(&self, worktree: &Worktree) -> Result<CommitSha, PortError>;
 
     /// Push the branch and return the commit that was pushed. Never forces.
+    /// A branch made by [`Git::worktree_on`] is pushed only while its remote
+    /// branch is there: one deleted since fails with
+    /// [`PortError::BranchMissing`], and is not made again.
     fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError>;
 
     /// Merge main into the branch.

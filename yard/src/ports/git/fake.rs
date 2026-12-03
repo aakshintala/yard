@@ -44,6 +44,9 @@ pub struct FakeGit {
     vanishing: RefCell<Vec<String>>,
     /// The remote branch each `worktree_on` started from, oldest first.
     started_on: RefCell<Vec<String>>,
+    /// Each worktree branch `worktree_on` made, with the remote branch it
+    /// pushes to.
+    tracking: RefCell<HashMap<String, String>>,
 }
 
 /// What the job sent a conflicted merge leaves in the worktree, seen at the
@@ -83,6 +86,7 @@ impl FakeGit {
             missing: RefCell::new(Vec::new()),
             vanishing: RefCell::new(Vec::new()),
             started_on: RefCell::new(Vec::new()),
+            tracking: RefCell::new(HashMap::new()),
         }
     }
 
@@ -92,7 +96,8 @@ impl FakeGit {
     }
 
     /// Delete the remote branch `branch` as `worktree_on` first finds it: the
-    /// worktree is made, and the next `worktree_on` finds no branch.
+    /// worktree is made, and the next `worktree_on` finds no branch and a
+    /// push to it fails with [`PortError::BranchMissing`].
     pub fn remove_remote_branch_after_claim(&self, branch: &str) {
         self.vanishing.borrow_mut().push(branch.to_string());
     }
@@ -260,12 +265,16 @@ impl Git for FakeGit {
             return Ok(None);
         }
         self.started_on.borrow_mut().push(branch.to_string());
+        let worktree = located(ticket);
+        self.tracking
+            .borrow_mut()
+            .insert(worktree.branch.clone(), branch.to_string());
         let mut vanishing = self.vanishing.borrow_mut();
         if let Some(at) = vanishing.iter().position(|name| name == branch) {
             vanishing.remove(at);
             self.missing.borrow_mut().push(branch.to_string());
         }
-        Ok(Some(located(ticket)))
+        Ok(Some(worktree))
     }
 
     fn changed_paths(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {
@@ -300,7 +309,15 @@ impl Git for FakeGit {
         })
     }
 
-    fn push(&self, _worktree: &Worktree) -> Result<CommitSha, PortError> {
+    fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
+        if let Some(branch) = self.tracking.borrow().get(&worktree.branch)
+            && self.missing.borrow().contains(branch)
+        {
+            return Err(PortError::BranchMissing {
+                port: "git",
+                message: format!("the branch `{branch}` is not on the remote"),
+            });
+        }
         let head = self.head.borrow().clone().ok_or(PortError::Failed {
             port: "git",
             message: "nothing to push: the branch has no commit".to_string(),

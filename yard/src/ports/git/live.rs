@@ -241,12 +241,53 @@ impl LiveGit {
     }
 
     /// Push exactly `commit` to the branch, so a moving `HEAD` cannot change what is sent.
+    ///
+    /// A branch that tracks a remote one (see [`Git::worktree_on`]) is pushed
+    /// only over the commit the clone last saw there, `origin/<branch>`, and
+    /// only as a fast-forward of it. Git checks that lease on the remote as
+    /// it updates the ref, so a branch deleted there since is never made
+    /// again: the push fails with [`PortError::BranchMissing`].
     fn push_commit(&self, worktree: &Worktree, commit: &CommitSha) -> Result<(), PortError> {
         let _clone = self.lock_clone_of(worktree)?;
-        let target = self.upstream(&worktree.path, &worktree.branch)?;
-        let refspec = format!("{}:refs/heads/{target}", commit.0);
-        self.git(&worktree.path, &["push", "--quiet", REMOTE, &refspec])?;
-        Ok(())
+        let path = &worktree.path;
+        let Some(target) = self.tracked(path, &worktree.branch)? else {
+            let refspec = format!("{}:refs/heads/{}", commit.0, worktree.branch);
+            self.git(path, &["push", "--quiet", REMOTE, &refspec])?;
+            return Ok(());
+        };
+        let gone = || PortError::BranchMissing {
+            port: "git",
+            message: format!("the branch `{target}` is not on the remote"),
+        };
+        let seen = format!("refs/remotes/{REMOTE}/{target}");
+        if !self.exists(path, &seen)? {
+            return Err(gone());
+        }
+        let seen = self.git(path, &["rev-parse", &seen])?;
+        // The lease would let a push that is not a fast-forward through.
+        if !self.contains(path, &seen, &commit.0)? {
+            return Err(failed(format!(
+                "pushing {} to {target} is not a fast-forward of {seen}",
+                commit.0
+            )));
+        }
+        let heads = format!("refs/heads/{target}");
+        let lease = format!("--force-with-lease={heads}:{seen}");
+        let refspec = format!("{}:{heads}", commit.0);
+        let args = ["push", "--quiet", &lease, REMOTE, &refspec];
+        let push = self.run(path, &args)?;
+        if push.success {
+            return Ok(());
+        }
+        // The lease failed or the push did: say which, for a branch gone
+        // from the remote parks the ticket.
+        if self
+            .git(path, &["ls-remote", "--heads", REMOTE, &heads])?
+            .is_empty()
+        {
+            return Err(gone());
+        }
+        Err(push.failure(&args))
     }
 
     fn head(&self, dir: &Path) -> Result<CommitSha, PortError> {
@@ -269,16 +310,25 @@ impl LiveGit {
     /// The remote branch the local branch `local` pushes to: the one it
     /// tracks (see [`Git::worktree_on`]), else its own name.
     fn upstream(&self, dir: &Path, local: &str) -> Result<String, PortError> {
+        Ok(self
+            .tracked(dir, local)?
+            .unwrap_or_else(|| local.to_string()))
+    }
+
+    /// The remote branch the local branch `local` tracks, if any.
+    fn tracked(&self, dir: &Path, local: &str) -> Result<Option<String>, PortError> {
         let key = format!("branch.{local}.merge");
         let read = self.run(dir, &["config", "--get", &key])?;
         if !read.success {
-            return Ok(local.to_string());
+            return Ok(None);
         }
         let merge = read.stdout.trim();
-        Ok(merge
-            .strip_prefix("refs/heads/")
-            .unwrap_or(merge)
-            .to_string())
+        Ok(Some(
+            merge
+                .strip_prefix("refs/heads/")
+                .unwrap_or(merge)
+                .to_string(),
+        ))
     }
 
     /// Whether `reference` names a commit in the repo at `dir`.
@@ -1030,6 +1080,40 @@ mod tests {
                 .exists(&sandbox.root.join("remote.git"), "fix/thing")
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn a_remote_branch_deleted_after_the_claim_fails_the_push_and_is_not_recreated() {
+        let sandbox = Sandbox::new();
+        let other = sandbox.checkout("other");
+        sandbox.run(&other, &["checkout", "--quiet", "-b", "fix/thing"]);
+        sandbox.write(&other, "old", "work\n");
+        sandbox.run(&other, &["add", "old"]);
+        sandbox.run(&other, &["commit", "--quiet", "-m", "old work"]);
+        sandbox.run(&other, &["push", "--quiet", "origin", "fix/thing"]);
+        let worktree = sandbox
+            .git
+            .worktree_on(REPO, TICKET, "fix/thing")
+            .unwrap()
+            .unwrap();
+
+        // Someone deletes the branch between the claim and the first push.
+        sandbox.run(
+            &other,
+            &["push", "--quiet", "origin", "--delete", "fix/thing"],
+        );
+        sandbox.write(&worktree.path, "new", "more\n");
+        sandbox.git.commit(&worktree, "t-7: more").unwrap();
+
+        let error = sandbox.git.push(&worktree).unwrap_err();
+        assert!(
+            matches!(&error, PortError::BranchMissing { message, .. } if message.contains("fix/thing")),
+            "{error:?}"
+        );
+        let remote = sandbox.root.join("remote.git");
+        for branch in ["fix/thing", "yard/t-7"] {
+            assert!(!sandbox.git.exists(&remote, branch).unwrap(), "{branch}");
+        }
     }
 
     #[test]

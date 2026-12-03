@@ -5715,8 +5715,8 @@ fn a_ticket_on_a_branch_with_an_open_pr_is_built_checked_reviewed_and_merged_thr
 
     // The worktree came from the branch, and the record holds the check,
     // both reviews and the merge, on the one PR.
-    // Asked at the claim and again before the push.
-    assert_eq!(world.git.started_on(), [branch, branch]);
+    // Asked once, at the claim: the push itself guards the branch.
+    assert_eq!(world.git.started_on(), [branch]);
     let record = world.record(ticket);
     for step in ["build.done", "check.done", "review.done", "merge.done"] {
         assert!(record.contains(&step.to_string()), "{step}: {record:?}");
@@ -5785,7 +5785,7 @@ fn a_ticket_whose_branch_is_gone_from_the_remote_parks_and_never_starts_afresh()
 }
 
 #[test]
-fn a_branch_deleted_after_the_claim_parks_before_the_push_and_is_not_recreated() {
+fn a_branch_deleted_after_the_claim_parks_at_the_push_and_is_not_recreated() {
     let world = World::new();
     world
         .git

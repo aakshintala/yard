@@ -33,7 +33,7 @@ pub enum JobDirState {
 /// How a call failed, as `PortError` names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallError {
-    /// `failed`, `head_moved`, `rate_limited`, `not_mergeable` or `claim_lost`.
+    /// `failed`, `head_moved`, `rate_limited`, `not_mergeable`, `claim_lost` or `branch_missing`.
     pub kind: String,
     /// The error's message without its port, which the receiving side adds.
     pub message: String,
@@ -52,6 +52,7 @@ impl CallError {
             }
             PortError::Failed { message, .. } => ("failed", message.clone(), None),
             PortError::ClaimLost { message, .. } => ("claim_lost", message.clone(), None),
+            PortError::BranchMissing { message, .. } => ("branch_missing", message.clone(), None),
             PortError::NotImplemented { .. } => ("failed", error.to_string(), None),
         };
         CallError {
@@ -67,6 +68,7 @@ impl CallError {
             "head_moved" => PortError::HeadMoved { port, message },
             "not_mergeable" => PortError::NotMergeable { port, message },
             "claim_lost" => PortError::ClaimLost { port, message },
+            "branch_missing" => PortError::BranchMissing { port, message },
             "rate_limited" => PortError::RateLimited {
                 port,
                 wait: std::time::Duration::from_secs(self.wait_secs.unwrap_or(0)),
@@ -543,6 +545,10 @@ mod tests {
             PortError::RateLimited {
                 port,
                 wait: std::time::Duration::from_secs(30),
+                message: message.clone(),
+            },
+            PortError::BranchMissing {
+                port,
                 message: message.clone(),
             },
         ];

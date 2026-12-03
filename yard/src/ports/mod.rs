@@ -29,6 +29,10 @@ pub enum PortError {
     /// close request drops it, or another holder took it.
     #[error("{port}: {message}")]
     ClaimLost { port: &'static str, message: String },
+    /// A push was refused because the remote branch it must update is gone
+    /// from the remote: it is never made again.
+    #[error("{port}: {message}")]
+    BranchMissing { port: &'static str, message: String },
     #[error("{port}: rate limited, try again in {}s: {message}", wait.as_secs())]
     RateLimited {
         port: &'static str,

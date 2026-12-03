@@ -697,17 +697,14 @@ impl Conductor<'_> {
                         .for_ticket(ticket.id)
                         .set_pr_body(&ticket.repo, pr, &body)?;
                 }
-                // The branch was on the remote when the worktree was made; a
-                // push would make it again if it was deleted since.
-                if let Some(branch) = &ticket.branch
-                    && self
-                        .git
-                        .worktree_on(&ticket.repo, ticket.id, branch)?
-                        .is_none()
-                {
-                    return Err(branch_missing(step, branch));
-                }
-                let commit = self.git.push(worktree)?;
+                // The branch was on the remote when the worktree was made. The
+                // push itself refuses to make it again if it was deleted since.
+                let commit = match (self.git.push(worktree), &ticket.branch) {
+                    (Err(PortError::BranchMissing { .. }), Some(branch)) => {
+                        return Err(branch_missing(step, branch));
+                    }
+                    (pushed, _) => pushed?,
+                };
                 Event::Pushed { commit }
             }
             Step::OpenPr => {
