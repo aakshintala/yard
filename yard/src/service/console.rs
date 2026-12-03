@@ -6,9 +6,10 @@
 //! One thread per connection, at most [`MAX_CONNECTIONS`]; a connection over
 //! the cap is closed unanswered. One request per connection, answered with
 //! `Connection: close`. `GET` and `HEAD` read. Every other method under
-//! `/api/` is a write and runs only past [`Console::guard`], which wants the
-//! owner's passkey assertion over that request ([`passkey`]); `POST` to a
-//! topic write then writes, through [`Console::write`].
+//! `/api/` is a write and runs only past [`Console::admit`], which wants the
+//! owner's session and, for a signed write, a passkey assertion over that
+//! request ([`passkey`]); `POST` to a topic write then writes, through
+//! [`Console::write`].
 //!
 //! A request must name the console in `Host`: the listen address,
 //! `localhost` on its port, or the host of `[console] origin`; anything else
@@ -76,6 +77,23 @@ struct Answer {
     body: Vec<u8>,
     /// The methods a 405 names in `Allow`.
     allow: Option<&'static str>,
+    /// A `Set-Cookie` value.
+    cookie: Option<String>,
+}
+
+/// A request read whole, as the routes see it.
+struct Request<'a> {
+    method: &'a str,
+    /// The path: the target without its query.
+    path: &'a str,
+    /// The request target, query included.
+    target: &'a str,
+    content_type: Option<&'a str>,
+    /// The `X-Yard-Assertion` header: the passkey assertion of a write.
+    assertion: Option<&'a str>,
+    /// The value of the session cookie.
+    session: Option<&'a str>,
+    body: &'a [u8],
 }
 
 impl Answer {
@@ -85,6 +103,7 @@ impl Answer {
             content_type,
             body: body.into(),
             allow: None,
+            cookie: None,
         }
     }
 
@@ -127,6 +146,8 @@ enum Incoming {
         content_type: Option<String>,
         /// The `X-Yard-Assertion` header: the passkey assertion of a write.
         assertion: Option<String>,
+        /// The value of the session cookie.
+        session: Option<String>,
         /// The body's bytes that came with the head.
         start: Vec<u8>,
         /// The body's bytes still to read.
@@ -182,13 +203,14 @@ impl Console {
 
     fn connection(&self, stream: &TcpStream, names: &Names) {
         let mut request = Timed::new(stream, self.timeout);
-        let (method, target, content_type, assertion, mut body, rest, host, origin) =
+        let (method, target, content_type, assertion, session, mut body, rest, host, origin) =
             match read_request(&mut request) {
                 Incoming::Request {
                     method,
                     target,
                     content_type,
                     assertion,
+                    session,
                     start,
                     rest,
                     host,
@@ -198,6 +220,7 @@ impl Console {
                     target,
                     content_type,
                     assertion,
+                    session,
                     start,
                     rest,
                     host,
@@ -242,34 +265,35 @@ impl Console {
         {
             Answer::error(403, api)
         } else {
-            self.route(
-                &method,
+            self.route(&Request {
+                method: &method,
                 path,
-                &target,
-                content_type.as_deref(),
-                assertion.as_deref(),
-                &body,
-            )
+                target: &target,
+                content_type: content_type.as_deref(),
+                assertion: assertion.as_deref(),
+                session: session.as_deref(),
+                body: &body,
+            })
         };
         let mut out = Timed::new(stream, self.timeout);
         let _ = write(&mut out, &answer, method == "HEAD", api);
     }
 
-    fn route(
-        &self,
-        method: &str,
-        path: &str,
-        target: &str,
-        content_type: Option<&str>,
-        assertion: Option<&str>,
-        body: &[u8],
-    ) -> Answer {
+    fn route(&self, request: &Request<'_>) -> Answer {
+        let Request {
+            method,
+            path,
+            target,
+            content_type,
+            body,
+            ..
+        } = *request;
         let api = path.starts_with("/api/");
         let read = method == "GET" || method == "HEAD";
         // Every write passes here before anything else about it is looked
-        // at: its target, its route, its content type.
+        // at, but its tier: its target, its route, its content type.
         let by = match api && !read {
-            true => match self.guard(method, target, body, assertion) {
+            true => match self.admit(request) {
                 Ok(by) => Some(by),
                 Err(refusal) => return refusal.answer(),
             },
@@ -279,18 +303,25 @@ impl Console {
             return Answer::error(400, api);
         }
         if let Some(route) = path.strip_prefix("/auth/") {
-            return self.auth(method, route, content_type, body);
+            return self.auth(route, request);
         }
         #[cfg(test)]
         if let Some(by) = &by
             && path == TEST_WRITE
         {
-            return Answer::json(200, &json!({ "ok": true, "by": by.label }));
+            let reply = json!({ "ok": true, "by": by.label, "signed": by.signed() });
+            let done = Store::open(&self.config.database, self.clock.clone())
+                .map_err(writes::Refusal::from)
+                .and_then(|store| by.run(&store, || Ok((reply, None))));
+            return match done {
+                Ok(value) => Answer::json(200, &value),
+                Err(refusal) => refusal.answer(),
+            };
         }
         if let Some(write) = writes::Target::of(path) {
-            // `by` is there only for a write past the guard.
+            // `by` is there only for a write past the tiers.
             return match (&by, method) {
-                (Some(_), "POST") => self.write(&write, content_type, body),
+                (Some(by), "POST") => self.write(&write, by, content_type, body),
                 _ => {
                     let mut answer = Answer::error(405, true);
                     answer.allow = Some("POST");
@@ -358,8 +389,14 @@ impl Console {
     }
 
     /// Answer a topic write: every topic write comes through here, and
-    /// only past [`Console::guard`].
-    fn write(&self, target: &writes::Target, content_type: Option<&str>, body: &[u8]) -> Answer {
+    /// only past [`Console::admit`].
+    fn write(
+        &self,
+        target: &writes::Target,
+        by: &passkey::Admitted,
+        content_type: Option<&str>,
+        body: &[u8],
+    ) -> Answer {
         let json = content_type
             .and_then(|value| value.split(';').next())
             .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"));
@@ -370,14 +407,14 @@ impl Console {
             )),
             true => Store::open_configured(&self.config, self.clock.clone())
                 .map_err(writes::Refusal::from)
-                .and_then(|store| writes::run(&store, &self.config.role_names(), target, body)),
+                .and_then(|store| {
+                    let roles = self.config.role_names();
+                    by.run(&store, || writes::run(&store, &roles, target, body))
+                }),
         };
         match done {
             Ok(value) => Answer::json(200, &value),
-            Err(refusal) => Answer::json(
-                refusal.status,
-                &json!({ "ok": false, "error": refusal.error }),
-            ),
+            Err(refusal) => refusal.answer(),
         }
     }
 
@@ -571,6 +608,7 @@ fn read_request(stream: &mut impl Read) -> Incoming {
     let mut body = 0usize;
     let mut content_type = None;
     let mut assertion = None;
+    let mut session = None;
     let (mut host, mut origin) = (None, None);
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
@@ -586,6 +624,12 @@ fn read_request(stream: &mut impl Read) -> Incoming {
             content_type = Some(value.to_string());
         } else if name.eq_ignore_ascii_case(passkey::ASSERTION_HEADER) {
             assertion = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case("cookie") {
+            let named = value.split(';').find_map(|pair| {
+                let (key, value) = pair.split_once('=')?;
+                (key.trim() == passkey::SESSION_COOKIE).then(|| value.trim().to_string())
+            });
+            session = session.or(named);
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
             // The app sends a length, so no chunked reader.
             return refuse(400, &head);
@@ -610,6 +654,7 @@ fn read_request(stream: &mut impl Read) -> Incoming {
         target: target.to_string(),
         content_type,
         assertion,
+        session,
         start,
         rest: body.saturating_sub(already),
         host,
@@ -647,6 +692,9 @@ fn write(
     }
     if let Some(allow) = answer.allow {
         out += &format!("Allow: {allow}\r\n");
+    }
+    if let Some(cookie) = &answer.cookie {
+        out += &format!("Set-Cookie: {cookie}\r\n");
     }
     out += "\r\n";
     stream.write_all(out.as_bytes())?;

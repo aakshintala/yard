@@ -43,7 +43,7 @@ pub use github_calls::GithubCall;
 pub use lessons::{
     Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject, SubjectKind, render_always,
 };
-pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerCredential};
+pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerAnswer, OwnerCredential, Session};
 pub use posts::{NewPost, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic};
 pub use reviews::{Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
@@ -412,6 +412,28 @@ impl Store {
             &self.conn,
             TransactionBehavior::Immediate,
         )?)
+    }
+
+    /// A transaction, or `None` inside the caller's, which then commits or
+    /// rolls back the work with its own: a signed console write runs the
+    /// write in the transaction that consumes its challenge.
+    fn join(&self) -> Result<Option<Transaction<'_>>, StoreError> {
+        match self.conn.is_autocommit() {
+            true => Ok(Some(self.transaction()?)),
+            false => Ok(None),
+        }
+    }
+
+    /// Run `f` in one transaction: committed when it returns `Ok`, rolled
+    /// back otherwise. Store calls `f` makes join it.
+    pub fn atomically<T, E: From<StoreError>>(
+        &self,
+        f: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let tx = self.transaction()?;
+        let value = f()?;
+        tx.commit().map_err(StoreError::from)?;
+        Ok(value)
     }
 
     /// The store's clock: the one time source a pass reads, so tests control it.

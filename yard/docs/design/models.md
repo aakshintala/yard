@@ -39,11 +39,31 @@ normal = [
 ]
 ```
 
+A step by tier. Today only the three review steps choose a model by the ticket's tier (`small`, `normal`, `deep`); a build or a fix runs on one model whatever the work. Any step may now be written either way:
+
+```toml
+[models.build]
+small  = [{ model = "<small-model>",  family = "a", provider = "p1" }]
+normal = [{ model = "<medium-model>", family = "a", provider = "p1" }, { model = "<model-b>", family = "b", provider = "p2" }]
+deep   = [{ model = "<large-model>",  family = "a", provider = "p1" }]
+```
+
+| Rule | Detail |
+|---|---|
+| Form | A step's value is a list (one list for every tier, as above and as today) or a table with all three of `small`, `normal` and `deep`, each a list. A table missing a tier fails config load |
+| Which tier | The ticket's tier when the job starts. A ticket is `normal` until a role sets its tier (`yard ticket tier`) or the conductor raises it to `deep` for a diff under a deep path, so a build can run at `normal` and its fixes at `deep` |
+| Inside the tier | The list is walked by the rules of section 3, quota included. Quota never moves a job to another tier's list: with no entry of its tier able to run, the ticket waits (section 4) |
+| The default config | `build` and `fix` by tier, a small, a medium and a large model of one family; `questions`, `diagnose`, `merge` and `check-repair` stay single lists |
+| Reviews | The rule that a review list holds a family outside the author's is checked against the build and fix lists of every tier |
+
+Rejected: letting quota fall through to a cheaper tier. A deep ticket built on the small model fails review rounds that cost more than the wait. Rejected: a job choosing its own model by reading the ticket. The tier is already the record of how hard the work is, set by a role or by the diff.
+
 | Key on an entry | Meaning |
 |---|---|
 | `model`, `effort`, `family` | As today |
 | `provider` | The subscription the model draws on: the name the quota reading uses. Optional in every config. Two entries that draw on one subscription should name it, or each learns the limit separately. An entry with none gets the provider `model:<model>`, so a limit it hits is still marked, against that model alone, and later jobs on it wait rather than fail in turn |
 | `quota_key` | Optional. A limit inside the provider that applies to this model alone, when the provider has one |
+| `weight` | Optional, default 1. What a token on this entry costs against a token on the list's cheapest, for the spend brake (section 3) |
 
 An entry is a model at an effort, so one model at two efforts is two entries, written `<model>:<effort>` wherever an entry is named. Two entries on one provider run out together, so quota never moves a job from one to the other; the second is there for a role to choose (section 3).
 
@@ -101,13 +121,21 @@ A job that fails for any other reason parks `job_failed`, as today. Quota moves 
 | Item | Rule |
 |---|---|
 | The command | `yard unpark <ticket> --model <model>[:<effort>]`, on a `job_failed`, `finding_stuck`, `round_limit` or `no_progress` park |
-| Who | A role that holds the `models` grant (identities.md, `may`). The default config gives it to flywheel alone |
-| What it may name | An entry on the list of the step the ticket parked at, by model and, when the list holds the model at more than one effort, by effort too. Raising the effort on the same model is the common move. A model or effort not on that list is refused, naming the list, so what can run is still what config says |
+| Who | A role that holds the `models` grant (identities.md, `may`). The default config gives it to the roles that run tickets: flywheel, and switchyard, which runs the tickets that maintain the tools |
+| What it may name | An entry on the list of the step the ticket parked at, by model and, when the list holds the model at more than one effort, by effort too. Raising the effort on the same model is the common move. Where the step is written by tier, an entry of any of its tiers may be named, which is how a role moves one ticket up from the medium model to the large one. A model or effort on none of the step's lists is refused, naming the list, so what can run is still what config says |
 | What still applies | The family rules and the quota rules of this section. A named entry that fails them is refused, saying which rule |
 | How long it lasts | For that step on that ticket until it merges or closes: later fix jobs do not drift back. A later `--model` replaces it |
 | The record | `unparked` gains `model`; the job's `job.model_picked` carries `chosen_by` with the role |
 
 Rejected: one rung up by itself after a failed job. The evidence behind #2 was that a stronger model seldom fixes what stopped a weaker one, and the automatic step hides the cause from the role that takes the park. With the move as a command, the role reads why the job failed first, and section 5 counts how often its choice merged.
+
+The spend brake and a list. The brake stops a ticket that has used more than three times the upper median of the tokens its repo's merged tickets used (spec section 4.4, contracts.md). The multiple does not change here; only what is counted does. With one model per step a token meant one thing. With a list it does not: a ticket moved to a stronger entry uses fewer, dearer tokens, and one moved to a cheaper entry trips the brake on tokens that cost little. So the brake counts weighted tokens: each job's tokens times its entry's `weight`, on both sides of the comparison. `spend.stopped` carries `weighted_tokens` and `median_weighted_tokens` beside the raw counts. With every weight at 1, which is every config that sets none, nothing changes.
+
+Jobs that report no tokens. Some harnesses report no count, and on one busy day about half the job records had none. The brake would see zero for them and never fire. So a job with no count is counted at the upper median of the jobs of its step in that repo that did report, times its entry's weight, on both sides of the comparison. `spend.stopped` carries `estimated_jobs`, how many of the ticket's jobs were counted that way. A step none of whose jobs ever reported counts as zero, and `yard status` shows `jobs_without_tokens` per step so that is seen.
+
+Rejected: wall minutes or a job count as the fallback measure. Wall time is not spend (contracts.md), and the round limit already stops a ticket on job count.
+
+The brake is a backstop. What stops a ticket day to day is the round limit and the quota wait.
 
 Rejected: an allowance per PR, such as one review on a reserved model. It is a second budget to keep and explain; `min_left` on the provider does the same job with one number.
 
@@ -150,7 +178,7 @@ Checked: the lane hosts each serve a quota feed locally and log in to the same s
 | Where | Change |
 |---|---|
 | contracts.md Config | `[models]` entries are lists; `provider`, `quota_key`; `[quota]` `feed`, `refresh_secs`, `max_age_minutes`, `backoff_minutes`, `limit_patterns`; `[quota.providers.<name>] min_left`, `limit_patterns` |
-| contracts.md Events | New `job.model_picked` (`job`, `model`, `provider`, `skipped[]` of `model` and `why`); `job.retried` `rule` gains `quota`; `unparked` gains `model` |
+| contracts.md Events | New `job.model_picked` (`job`, `model`, `provider`, `skipped[]` of `model` and `why`); `job.retried` `rule` gains `quota`; `unparked` gains `model`; `spend.stopped` gains `weighted_tokens`, `median_weighted_tokens`, `estimated_jobs` |
 | identities.md, `may` | New grant `models` |
 | contracts.md Conductor | A job failed on a limit is started on the next entry; no entry is a wait, not a park |
 | parks.md section 1 | Wait condition `quota:<step>`, alert to flywheel |
@@ -164,9 +192,12 @@ Each is filed by the coordinator.
 ### M1. A list of models per step
 
 Done when:
+- [ ] Any `[models]` step loads as a list or as a table of the three tiers; a job takes the list of the ticket's tier at its start; a table missing a tier fails config load; the default config tiers `build` and `fix`.
+- [ ] Tests: a `small` ticket builds on the small list and a `deep` one on the deep list; a ticket raised to `deep` after its build runs its fix on the deep list; with every entry of the ticket's tier depleted the ticket waits and no other tier's entry is used.
 - [ ] Every `[models]` key and a role's `model` take a list or a single table; `provider` and `quota_key` load; a review list with no family outside the author lists fails config load.
 - [ ] A job takes the first entry the family rules allow, and a fix prefers the build's family; `job.model_picked` is appended and the job's row records `provider`.
-- [ ] Tests: a single-table config behaves as today; a review skips an entry of the build's family and takes the next; a fix takes the build's family when it is second on the list.
+- [ ] An entry's `weight` loads, and the spend brake compares weighted tokens; jobs recorded before this ticket count at weight 1.
+- [ ] Tests: a ticket whose jobs ran on an entry of weight 3 is stopped at a third of the raw tokens; with no weights the brake stops where it did; a ticket whose jobs report no tokens is stopped on the estimate, and `spend.stopped` gives `estimated_jobs`. A single-table config behaves as today; a review skips an entry of the build's family and takes the next; a fix takes the build's family when it is second on the list.
 
 ### M2. Readings from jobs, and the quota wait
 
@@ -201,7 +232,7 @@ Done when:
 Depends on: M1; identities.md ticket for `may` grants.
 
 Done when:
-- [ ] `yard unpark <ticket> --model <model>` follows section 3's table: the `models` grant, an entry on the parked step's list, the family and quota rules, each refusal naming its rule and writing nothing.
+- [ ] `yard unpark <ticket> --model <model>` follows section 3's table: the `models` grant, an entry on any tier's list of the parked step, the family and quota rules, each refusal naming its rule and writing nothing.
 - [ ] The choice holds for that step on that ticket until merge or close, and `job.model_picked` carries `chosen_by`.
 - [ ] `GET /api/system` returns `model_moves`.
 - [ ] Tests: a role without the grant is refused; a model off the list is refused; with one model listed at two efforts, `--model <model>:<effort>` picks the second and the bare model name is refused as ambiguous; after `--model`, the next two fix jobs both run on it; a review is refused an entry of the build's family.

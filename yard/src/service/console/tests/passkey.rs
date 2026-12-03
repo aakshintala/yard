@@ -1,7 +1,8 @@
-//! The owner's passkey through a socket: enrolment with a code, and the
-//! guard on every write, against [`TEST_WRITE`], a write route only the
-//! tests have. The authenticator is a throwaway P-256 key made per test;
-//! the topic write tests enrol and sign with it too.
+//! The owner's passkey through a socket: enrolment with a code, sign-in to a
+//! session, and the two tiers of writes, against [`TEST_WRITE`], a signed
+//! write route only the tests have, and the topic writes. The authenticator
+//! is a throwaway P-256 key made per test; the topic write tests enrol, sign
+//! in and sign with it too.
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -24,6 +25,8 @@ pub(super) struct Authenticator {
     id: Vec<u8>,
     counter: u32,
     flags: u8,
+    /// The session cookie this device signed in with.
+    pub(super) session: String,
 }
 
 impl Authenticator {
@@ -37,6 +40,7 @@ impl Authenticator {
             id: vec![id; 16],
             counter: 0,
             flags: USER_PRESENT | USER_VERIFIED,
+            session: String::new(),
         }
     }
 
@@ -125,18 +129,23 @@ fn origin(addr: SocketAddr) -> String {
     format!("http://localhost:{}", addr.port())
 }
 
-/// Send `body` as JSON with `method`, with the assertion header when given.
+/// Send `body` as JSON with `method`, with the session cookie and the
+/// assertion header when given.
 pub(super) fn request(
     addr: SocketAddr,
+    session: Option<&str>,
     method: &str,
     path: &str,
     body: &str,
     assertion: Option<&str>,
 ) -> String {
     let assertion = assertion.map_or(String::new(), |a| format!("X-Yard-Assertion: {a}\r\n"));
+    let cookie = session.map_or(String::new(), |s| {
+        format!("Cookie: other=1; yard_session={s}\r\n")
+    });
     let text = format!(
         "{method} {path} HTTP/1.1\r\nOrigin: {}\r\nContent-Type: application/json\r\n{assertion}\
-         Content-Length: {}\r\n\r\n{body}",
+         {cookie}Content-Length: {}\r\n\r\n{body}",
         origin(addr),
         body.len()
     );
@@ -144,7 +153,7 @@ pub(super) fn request(
 }
 
 fn post(addr: SocketAddr, path: &str, body: &Value) -> String {
-    request(addr, "POST", path, &body.to_string(), None)
+    request(addr, None, "POST", path, &body.to_string(), None)
 }
 
 fn json_body(answer: &str) -> Value {
@@ -171,34 +180,74 @@ fn enrol(addr: SocketAddr, authenticator: &Authenticator, code: &str) -> String 
     post(addr, "/auth/enrol", &body)
 }
 
-/// A world whose owner has the passkey `phone` on the returned authenticator.
+/// A sign-in assertion from `authenticator`, as `/auth/login` takes it.
+fn login_assertion(addr: SocketAddr, authenticator: &Authenticator) -> Value {
+    let options = post(addr, "/auth/login/options", &json!({}));
+    assert_eq!(status(&options), "200", "{options}");
+    let assertion = authenticator.get(&json_body(&options), &origin(addr));
+    serde_json::from_slice(&STANDARD.decode(assertion).unwrap()).unwrap()
+}
+
+/// Sign in with `credential`: the answer, and the session cookie it set.
+fn login(addr: SocketAddr, credential: &Value) -> (String, Option<String>) {
+    let answer = post(addr, "/auth/login", &json!({ "credential": credential }));
+    let session = header(&answer, "set-cookie").and_then(|cookie| {
+        let value = cookie.strip_prefix("yard_session=")?.split(';').next()?;
+        Some(value.to_string()).filter(|value| !value.is_empty())
+    });
+    (answer, session)
+}
+
+/// Sign `authenticator` in; its session is then its cookie.
+pub(super) fn sign_in(addr: SocketAddr, authenticator: &mut Authenticator) {
+    let (answer, session) = login(addr, &login_assertion(addr, authenticator));
+    assert_eq!(status(&answer), "200", "{answer}");
+    authenticator.session = session.unwrap();
+}
+
+/// A world whose owner has the passkey `phone` on the returned
+/// authenticator, signed in.
 pub(super) fn enrolled(name: &str) -> (World, Authenticator) {
     let world = world_with_passkeys(name);
-    let phone = Authenticator::new(7);
+    let mut phone = Authenticator::new(7);
     code(&world, "abcde-12345", "phone");
     let answer = enrol(world.addr, &phone, "abcde-12345");
     assert_eq!(status(&answer), "200", "{answer}");
+    sign_in(world.addr, &mut phone);
     (world, phone)
 }
 
-/// Ask for a challenge for one write and sign it.
+/// Ask for a challenge for one write, in `authenticator`'s session, and sign it.
 pub(super) fn sign(
     addr: SocketAddr,
     authenticator: &Authenticator,
     path: &str,
     body: &str,
 ) -> String {
-    let asked = json!({"method": "POST", "path": path, "body": body});
-    let options = post(addr, "/auth/challenge", &asked);
-    assert_eq!(status(&options), "200", "{options}");
-    authenticator.get(&json_body(&options), &origin(addr))
+    let options = ask(addr, &authenticator.session, path, body);
+    authenticator.get(&options, &origin(addr))
 }
 
-fn refused(answer: &str, why: &str) {
+/// The request options of a challenge for one write, issued to `session`.
+fn ask(addr: SocketAddr, session: &str, path: &str, body: &str) -> Value {
+    let asked = json!({"method": "POST", "path": path, "body": body}).to_string();
+    let options = request(addr, Some(session), "POST", "/auth/challenge", &asked, None);
+    assert_eq!(status(&options), "200", "{options}");
+    json_body(&options)
+}
+
+/// A 401 whose code is `code` and whose reason holds `why`.
+fn refused_with(answer: &str, code: &str, why: &str) {
     assert_eq!(status(answer), "401", "{answer}");
     let error = json_body(answer);
     assert_eq!(error["ok"], false);
-    assert!(error["error"].as_str().unwrap().contains(why), "{error}");
+    assert_eq!(error["error"], code, "{error}");
+    assert!(error["detail"].as_str().unwrap().contains(why), "{error}");
+}
+
+/// A signed write refused for its assertion.
+fn refused(answer: &str, why: &str) {
+    refused_with(answer, "assertion_required", why);
 }
 
 #[test]
@@ -225,7 +274,11 @@ fn the_owner_enrols_a_passkey_with_a_code_and_its_public_key_is_stored() {
 fn a_code_enrols_once_and_not_when_wrong_or_expired() {
     let (world, _phone) = enrolled("codes");
     let mac = Authenticator::new(8);
-    let dead = |answer: &str| refused(answer, "not valid, or it has expired");
+    let dead = |answer: &str| {
+        assert_eq!(status(answer), "401", "{answer}");
+        let error = json_body(answer)["error"].as_str().unwrap().to_string();
+        assert!(error.contains("not valid, or it has expired"), "{error}");
+    };
     dead(&enrol(world.addr, &mac, "abcde-12345"));
     dead(&enrol(world.addr, &mac, "never-issued"));
 
@@ -293,21 +346,124 @@ fn a_code_used_twice_at_once_enrols_one_credential() {
 }
 
 #[test]
-fn a_write_runs_only_with_an_assertion_over_that_write() {
+fn sign_in_sets_a_strict_cookie_for_session_days_and_stores_only_its_hash() {
+    let (world, mut phone) = enrolled("login");
+    let credential = login_assertion(world.addr, &phone);
+    let (answer, session) = login(world.addr, &credential);
+    assert_eq!(status(&answer), "200", "{answer}");
+    let cookie = header(&answer, "set-cookie").unwrap();
+    for part in [
+        "Path=/",
+        "Max-Age=604800",
+        "HttpOnly",
+        "Secure",
+        "SameSite=Strict",
+    ] {
+        assert!(cookie.contains(part), "{cookie}");
+    }
+    let session = session.unwrap();
+    assert_eq!(URL_SAFE_NO_PAD.decode(&session).unwrap().len(), 32);
+    let hash = crate::service::owner::sha256_hex(session.as_bytes());
+    assert_eq!(world.store.session(&hash).unwrap().unwrap().label, "phone");
+    assert!(world.store.session(&session).unwrap().is_none());
+
+    // The sign-in assertion is used up.
+    let (replayed, none) = login(world.addr, &credential);
+    assert_eq!(status(&replayed), "401", "{replayed}");
+    assert!(none.is_none());
+    // A sign-in assertion is no write's, and a write's signs no one in.
+    phone.counter += 1;
+    let write = STANDARD
+        .decode(sign(world.addr, &phone, TEST_WRITE, "{}"))
+        .unwrap();
+    let write: Value = serde_json::from_slice(&write).unwrap();
+    let (answer, none) = login(world.addr, &write);
+    assert_eq!(status(&answer), "401", "{answer}");
+    assert!(none.is_none());
+    phone.counter += 1;
+    let login = login_assertion(world.addr, &phone);
+    let login = STANDARD.encode(login.to_string());
+    let s = Some(session.as_str());
+    refused(
+        &request(world.addr, s, "POST", TEST_WRITE, "{}", Some(&login)),
+        "for another request",
+    );
+}
+
+#[test]
+fn logout_ends_the_session_and_clears_the_cookie() {
+    let (world, phone) = enrolled("logout");
+    let s = Some(phone.session.as_str());
+    let reply = r#"{"text": "hi"}"#;
+    let answer = request(world.addr, s, "POST", "/auth/logout", "{}", None);
+    assert_eq!(status(&answer), "200", "{answer}");
+    let cookie = header(&answer, "set-cookie").unwrap();
+    assert!(cookie.starts_with("yard_session=;"), "{cookie}");
+    assert!(cookie.contains("Max-Age=0"), "{cookie}");
+    refused_with(
+        &request(world.addr, s, "POST", "/api/topics/1/reply", reply, None),
+        "sign_in",
+        "sign in",
+    );
+}
+
+#[test]
+fn a_session_past_session_days_is_refused() {
+    let (world, phone) = enrolled("session-days");
+    let s = Some(phone.session.as_str());
+    let body = r#"{"text": "hi"}"#;
+    // Within the 7 days the session reaches the write, which finds no post.
+    world.clock.advance(Duration::from_secs(7 * 86_400 - 1));
+    let answer = request(world.addr, s, "POST", "/api/topics/999/reply", body, None);
+    assert_eq!(status(&answer), "404", "{answer}");
+    world.clock.advance(Duration::from_secs(1));
+    refused_with(
+        &request(world.addr, s, "POST", "/api/topics/999/reply", body, None),
+        "sign_in",
+        "sign in",
+    );
+}
+
+#[test]
+fn a_write_with_no_session_is_refused_with_sign_in() {
+    let (world, phone) = enrolled("no-session");
+    let assertion = sign(world.addr, &phone, TEST_WRITE, "{}");
+    for session in [None, Some("forged"), Some("")] {
+        for path in [TEST_WRITE, "/api/topics/1/reply"] {
+            refused_with(
+                &request(world.addr, session, "POST", path, "{}", Some(&assertion)),
+                "sign_in",
+                "sign in",
+            );
+        }
+        let asked = json!({"method": "POST", "path": TEST_WRITE, "body": "{}"}).to_string();
+        let answer = request(world.addr, session, "POST", "/auth/challenge", &asked, None);
+        refused_with(&answer, "sign_in", "sign in");
+    }
+    // The assertion was not used up by any of those.
+    let s = Some(phone.session.as_str());
+    let answer = request(world.addr, s, "POST", TEST_WRITE, "{}", Some(&assertion));
+    assert_eq!(status(&answer), "200", "{answer}");
+}
+
+#[test]
+fn a_signed_write_runs_only_with_an_assertion_over_that_write() {
     let (world, phone) = enrolled("write");
+    let s = Some(phone.session.as_str());
     let body = r#"{"text": "héllo"}"#;
 
     refused(
-        &request(world.addr, "POST", TEST_WRITE, body, None),
+        &request(world.addr, s, "POST", TEST_WRITE, body, None),
         "needs your passkey",
     );
     refused(
-        &request(world.addr, "POST", TEST_WRITE, body, Some("not base64!")),
+        &request(world.addr, s, "POST", TEST_WRITE, body, Some("not base64!")),
         "could not be read",
     );
     refused(
         &request(
             world.addr,
+            s,
             "POST",
             TEST_WRITE,
             body,
@@ -317,53 +473,77 @@ fn a_write_runs_only_with_an_assertion_over_that_write() {
     );
 
     let assertion = sign(world.addr, &phone, TEST_WRITE, body);
-    let answer = request(world.addr, "POST", TEST_WRITE, body, Some(&assertion));
+    let answer = request(world.addr, s, "POST", TEST_WRITE, body, Some(&assertion));
     assert_eq!(status(&answer), "200", "{answer}");
-    assert_eq!(json_body(&answer), json!({"ok": true, "by": "phone"}));
+    assert_eq!(
+        json_body(&answer),
+        json!({"ok": true, "by": "phone", "signed": true})
+    );
     let used = world.store.owner_credentials().unwrap().remove(0);
     assert_eq!(used.last_used_at, Some(world.store.now()));
 
     // Replayed: the challenge was consumed.
     refused(
-        &request(world.addr, "POST", TEST_WRITE, body, Some(&assertion)),
+        &request(world.addr, s, "POST", TEST_WRITE, body, Some(&assertion)),
         "expired or was used",
     );
 }
 
 #[test]
+fn an_assertion_from_another_session_is_refused() {
+    let (world, mut phone) = enrolled("other-session");
+    let first = phone.session.clone();
+    sign_in(world.addr, &mut phone);
+    let assertion = sign(world.addr, &phone, TEST_WRITE, "{}");
+    let answer = request(
+        world.addr,
+        Some(&first),
+        "POST",
+        TEST_WRITE,
+        "{}",
+        Some(&assertion),
+    );
+    refused(&answer, "another session");
+    let s = Some(phone.session.as_str());
+    let answer = request(world.addr, s, "POST", TEST_WRITE, "{}", Some(&assertion));
+    assert_eq!(status(&answer), "200", "{answer}");
+}
+
+#[test]
 fn an_assertion_for_another_request_or_an_expired_one_is_refused() {
     let (world, phone) = enrolled("mismatch");
+    let s = Some(phone.session.as_str());
     let body = r#"{"option": "A"}"#;
     let other = "is for another request";
 
     let assertion = sign(world.addr, &phone, TEST_WRITE, body);
     let changed = r#"{"option": "B"}"#;
     refused(
-        &request(world.addr, "POST", TEST_WRITE, changed, Some(&assertion)),
+        &request(world.addr, s, "POST", TEST_WRITE, changed, Some(&assertion)),
         other,
     );
     let elsewhere = "/api/actions/pause";
     refused(
-        &request(world.addr, "POST", elsewhere, body, Some(&assertion)),
+        &request(world.addr, s, "POST", elsewhere, body, Some(&assertion)),
         other,
     );
     let query = format!("{TEST_WRITE}?x=1");
     refused(
-        &request(world.addr, "POST", &query, body, Some(&assertion)),
+        &request(world.addr, s, "POST", &query, body, Some(&assertion)),
         other,
     );
     refused(
-        &request(world.addr, "PUT", TEST_WRITE, body, Some(&assertion)),
+        &request(world.addr, s, "PUT", TEST_WRITE, body, Some(&assertion)),
         other,
     );
     // None of those used the challenge up.
-    let answer = request(world.addr, "POST", TEST_WRITE, body, Some(&assertion));
+    let answer = request(world.addr, s, "POST", TEST_WRITE, body, Some(&assertion));
     assert_eq!(status(&answer), "200", "{answer}");
 
     let late = sign(world.addr, &phone, TEST_WRITE, body);
     world.clock.advance(CHALLENGE_LIFE);
     refused(
-        &request(world.addr, "POST", TEST_WRITE, body, Some(&late)),
+        &request(world.addr, s, "POST", TEST_WRITE, body, Some(&late)),
         "expired or was used",
     );
 }
@@ -371,13 +551,20 @@ fn an_assertion_for_another_request_or_an_expired_one_is_refused() {
 #[test]
 fn an_assertion_that_does_not_verify_is_refused() {
     let (world, mut phone) = enrolled("verify");
+    let session = phone.session.clone();
     let body = "{}";
     let wrong = "did not verify";
-    let ask = || {
-        let asked = json!({"method": "POST", "path": TEST_WRITE, "body": body});
-        json_body(&post(world.addr, "/auth/challenge", &asked))
+    let ask = || ask(world.addr, &session, TEST_WRITE, body);
+    let write = |assertion: &str| {
+        request(
+            world.addr,
+            Some(&session),
+            "POST",
+            TEST_WRITE,
+            body,
+            Some(assertion),
+        )
     };
-    let write = |assertion: &str| request(world.addr, "POST", TEST_WRITE, body, Some(assertion));
 
     // Another key under the phone's credential id.
     let thief = Authenticator::new(7);
@@ -404,13 +591,20 @@ fn an_assertion_that_does_not_verify_is_refused() {
 #[test]
 fn assertions_over_challenges_issued_together_are_not_accepted_out_of_counter_order() {
     let (world, mut phone) = enrolled("counter-order");
+    let session = phone.session.clone();
     // Both challenges are issued while the stored counter is 0.
-    let ask = || {
-        let asked = json!({"method": "POST", "path": TEST_WRITE, "body": "{}"});
-        json_body(&post(world.addr, "/auth/challenge", &asked))
-    };
+    let ask = || ask(world.addr, &session, TEST_WRITE, "{}");
     let (first, second) = (ask(), ask());
-    let write = |assertion: &str| request(world.addr, "POST", TEST_WRITE, "{}", Some(assertion));
+    let write = |assertion: &str| {
+        request(
+            world.addr,
+            Some(&session),
+            "POST",
+            TEST_WRITE,
+            "{}",
+            Some(assertion),
+        )
+    };
     phone.counter = 6;
     let answer = write(&phone.get(&first, &origin(world.addr)));
     assert_eq!(status(&answer), "200", "{answer}");
@@ -431,19 +625,19 @@ fn assertions_over_challenges_issued_together_are_not_accepted_out_of_counter_or
 #[test]
 fn concurrent_assertions_never_leave_the_stored_counter_behind_an_accepted_one() {
     let (world, mut phone) = enrolled("counter-race");
-    let asked = json!({"method": "POST", "path": TEST_WRITE, "body": "{}"});
+    let session = phone.session.clone();
     let assertions: Vec<String> = (1..=6)
         .map(|counter| {
             phone.counter = counter;
-            let options = json_body(&post(world.addr, "/auth/challenge", &asked));
+            let options = ask(world.addr, &session, TEST_WRITE, "{}");
             phone.get(&options, &origin(world.addr))
         })
         .collect();
-    let addr = world.addr;
+    let (addr, s) = (world.addr, Some(session.as_str()));
     let answers: Vec<String> = std::thread::scope(|scope| {
         let threads: Vec<_> = assertions
             .iter()
-            .map(|a| scope.spawn(move || request(addr, "POST", TEST_WRITE, "{}", Some(a))))
+            .map(|a| scope.spawn(move || request(addr, s, "POST", TEST_WRITE, "{}", Some(a))))
             .collect();
         threads.into_iter().map(|t| t.join().unwrap()).collect()
     });
@@ -460,9 +654,12 @@ fn two_submissions_of_one_assertion_at_once_run_the_write_once() {
     let (world, phone) = enrolled("race-write");
     let assertion = sign(world.addr, &phone, TEST_WRITE, "{}");
     let (addr, assertion) = (world.addr, assertion.as_str());
+    let s = Some(phone.session.as_str());
     let answers: Vec<String> = std::thread::scope(|scope| {
         let threads: Vec<_> = (0..4)
-            .map(|_| scope.spawn(move || request(addr, "POST", TEST_WRITE, "{}", Some(assertion))))
+            .map(|_| {
+                scope.spawn(move || request(addr, s, "POST", TEST_WRITE, "{}", Some(assertion)))
+            })
             .collect();
         threads.into_iter().map(|t| t.join().unwrap()).collect()
     });
@@ -474,23 +671,41 @@ fn two_submissions_of_one_assertion_at_once_run_the_write_once() {
 }
 
 #[test]
-fn a_revoked_passkey_writes_nothing_and_no_passkey_gets_no_challenge() {
+fn a_revoked_passkey_signs_nothing_and_its_sessions_end() {
     let (world, phone) = enrolled("revoke");
-    let assertion = sign(world.addr, &phone, TEST_WRITE, "{}");
+    let mut mac = Authenticator::new(8);
+    code(&world, "mac-code", "mac");
+    assert_eq!(status(&enrol(world.addr, &mac, "mac-code")), "200");
+    sign_in(world.addr, &mut mac);
+    // The phone signs over a challenge issued to the mac's session.
+    let options = ask(world.addr, &mac.session, TEST_WRITE, "{}");
+    let assertion = phone.get(&options, &origin(world.addr));
     let id = world.store.owner_credentials().unwrap()[0].id;
     assert!(world.store.revoke_owner_credential(id, "admin").unwrap());
+    let s = Some(mac.session.as_str());
     refused(
-        &request(world.addr, "POST", TEST_WRITE, "{}", Some(&assertion)),
+        &request(world.addr, s, "POST", TEST_WRITE, "{}", Some(&assertion)),
         "revoked",
     );
-    let asked = json!({"method": "POST", "path": TEST_WRITE, "body": "{}"});
-    let answer = post(world.addr, "/auth/challenge", &asked);
+    // The phone's own session ended with it.
+    let p = Some(phone.session.as_str());
+    let reply = r#"{"text": "hi"}"#;
+    refused_with(
+        &request(world.addr, p, "POST", "/api/topics/1/reply", reply, None),
+        "sign_in",
+        "sign in",
+    );
+    // With no passkey left, sign-in has nothing to ask for.
+    let id = world.store.owner_credentials().unwrap()[0].id;
+    assert!(world.store.revoke_owner_credential(id, "admin").unwrap());
+    let answer = post(world.addr, "/auth/login/options", &json!({}));
     assert_eq!(status(&answer), "409", "{answer}");
 }
 
 #[test]
-fn every_method_but_get_and_head_under_api_needs_an_assertion() {
+fn every_method_but_get_and_head_under_api_needs_a_session() {
     let (world, phone) = enrolled("methods");
+    let s = Some(phone.session.as_str());
     for method in ["POST", "PUT", "PATCH", "DELETE", "OPTIONS", "post"] {
         for path in [
             TEST_WRITE,
@@ -498,21 +713,21 @@ fn every_method_but_get_and_head_under_api_needs_an_assertion() {
             "/api/topics/1/reply",
             "/api/nothing",
         ] {
-            let answer = request(world.addr, method, path, "{}", None);
-            assert_eq!(status(&answer), "401", "{method} {path}: {answer}");
+            let answer = request(world.addr, None, method, path, "{}", None);
+            refused_with(&answer, "sign_in", "sign in");
             assert_eq!(header(&answer, "cache-control"), Some("no-store"));
         }
     }
     // Nothing about the target is looked at first: `..` is 400 only once
     // the assertion is good.
     let dots = "/api/actions/pause?note=..";
-    assert_eq!(
-        status(&request(world.addr, "POST", dots, "{}", None)),
-        "401"
+    refused(
+        &request(world.addr, s, "POST", dots, "{}", None),
+        "needs your passkey",
     );
     let signed = sign(world.addr, &phone, dots, "{}");
     assert_eq!(
-        status(&request(world.addr, "POST", dots, "{}", Some(&signed))),
+        status(&request(world.addr, s, "POST", dots, "{}", Some(&signed))),
         "400"
     );
     // Reads need none, and neither does anything outside /api/.
@@ -521,20 +736,25 @@ fn every_method_but_get_and_head_under_api_needs_an_assertion() {
         status(&send(world.addr, b"HEAD /api/tickets HTTP/1.1\r\n\r\n")),
         "200"
     );
-    assert_eq!(status(&request(world.addr, "POST", "/", "{}", None)), "405");
-    // Past the guard, a path with no write route is still not one.
+    assert_eq!(
+        status(&request(world.addr, None, "POST", "/", "{}", None)),
+        "405"
+    );
+    // Past the tiers, a path with no write route is still not one.
     let assertion = sign(world.addr, &phone, "/api/system", "{}");
-    let answer = request(world.addr, "POST", "/api/system", "{}", Some(&assertion));
+    let answer = request(world.addr, s, "POST", "/api/system", "{}", Some(&assertion));
     assert_eq!(status(&answer), "405", "{answer}");
 }
 
 #[test]
 fn the_auth_routes_take_json_posts_only_and_cap_waiting_challenges() {
-    let (world, _phone) = enrolled("auth");
+    let (world, phone) = enrolled("auth");
+    let s = Some(phone.session.as_str());
     let asked = json!({"method": "POST", "path": TEST_WRITE, "body": "{}"}).to_string();
     let get_it = get(world.addr, "/auth/challenge");
     assert_eq!(status(&get_it), "405");
     assert_eq!(header(&get_it, "allow"), Some("POST"));
+    assert_eq!(status(&get(world.addr, "/auth/login")), "405");
     assert_eq!(status(&get(world.addr, "/auth/nothing")), "404");
     let form = format!(
         "POST /auth/challenge HTTP/1.1\r\nOrigin: {}\r\nContent-Type: text/plain\r\n\
@@ -543,64 +763,107 @@ fn the_auth_routes_take_json_posts_only_and_cap_waiting_challenges() {
         asked.len()
     );
     assert_eq!(status(&send(world.addr, form.as_bytes())), "415");
-    assert_eq!(
-        status(&request(
-            world.addr,
-            "POST",
-            "/auth/challenge",
-            "nonsense",
-            None
-        )),
-        "400"
-    );
-    let partial = json!({"method": "POST", "path": TEST_WRITE});
-    assert_eq!(
-        status(&post(world.addr, "/auth/challenge", &partial)),
-        "400"
-    );
+    let challenge = |body: &str| request(world.addr, s, "POST", "/auth/challenge", body, None);
+    assert_eq!(status(&challenge("nonsense")), "400");
+    let partial = json!({"method": "POST", "path": TEST_WRITE}).to_string();
+    assert_eq!(status(&challenge(&partial)), "400");
     assert_eq!(
         status(&post(world.addr, "/auth/enrol", &json!({"code": "x"}))),
         "400"
     );
+    assert_eq!(
+        status(&post(world.addr, "/auth/login", &json!({"credential": 1}))),
+        "400"
+    );
 
-    for _ in 0..crate::store::MAX_CHALLENGES {
-        let answer = request(world.addr, "POST", "/auth/challenge", &asked, None);
+    // Sign-in and write challenges count against one cap.
+    for n in 0..crate::store::MAX_CHALLENGES {
+        let answer = match n % 2 {
+            0 => challenge(&asked),
+            _ => post(world.addr, "/auth/login/options", &json!({})),
+        };
         assert_eq!(status(&answer), "200");
         assert_eq!(header(&answer, "cache-control"), Some("no-store"));
     }
-    assert_eq!(
-        status(&request(
-            world.addr,
-            "POST",
-            "/auth/challenge",
-            &asked,
-            None
-        )),
-        "503"
-    );
+    assert_eq!(status(&challenge(&asked)), "503");
+    let login = post(world.addr, "/auth/login/options", &json!({}));
+    assert_eq!(status(&login), "503");
     world.clock.advance(CHALLENGE_LIFE);
-    assert_eq!(
-        status(&request(
-            world.addr,
-            "POST",
-            "/auth/challenge",
-            &asked,
-            None
-        )),
-        "200"
-    );
+    assert_eq!(status(&challenge(&asked)), "200");
 }
 
 #[test]
 fn a_console_with_no_relying_party_takes_no_writes_and_enrols_nothing() {
     let world = world("no-rp", Duration::from_secs(5));
-    refused(
-        &request(world.addr, "POST", TEST_WRITE, "{}", None),
+    refused_with(
+        &request(world.addr, None, "POST", TEST_WRITE, "{}", None),
+        "sign_in",
         "no passkey set up",
     );
     code(&world, "code", "phone");
     let answer = post(world.addr, "/auth/enrol/options", &json!({"code": "code"}));
     assert_eq!(status(&answer), "404", "{answer}");
+    let answer = post(world.addr, "/auth/login/options", &json!({}));
+    assert_eq!(status(&answer), "404", "{answer}");
+}
+
+/// The console of `world`, to call [`Console::admit`] and
+/// [`Admitted::run`](super::super::passkey::Admitted::run) apart.
+fn console(world: &World) -> Console {
+    Console {
+        config: world.config.clone(),
+        clock: world.clock.clone(),
+        shared: world.shared.clone(),
+        timeout: Duration::from_secs(5),
+    }
+}
+
+#[test]
+fn a_session_that_ends_after_admission_writes_nothing() {
+    let (world, phone) = enrolled("ended-mid-write");
+    let console = console(&world);
+    let hash = crate::service::owner::sha256_hex(phone.session.as_bytes());
+    let signed_body = "{}";
+    let signed = sign(world.addr, &phone, TEST_WRITE, signed_body);
+    for (path, assertion) in [("/api/topics/1/reply", None), (TEST_WRITE, Some(&signed))] {
+        let admitted = console
+            .admit(&super::super::Request {
+                method: "POST",
+                path,
+                target: path,
+                content_type: Some("application/json"),
+                assertion: assertion.map(String::as_str),
+                session: Some(&phone.session),
+                body: signed_body.as_bytes(),
+            })
+            .unwrap();
+        // The owner logs out, or the passkey is revoked, before the write runs.
+        world.store.end_session(&hash).unwrap();
+        let ran = std::cell::Cell::new(false);
+        let refusal = admitted
+            .run(&world.store, || {
+                ran.set(true);
+                Ok((json!({}), None))
+            })
+            .unwrap_err();
+        assert_eq!((refusal.status, refusal.error.as_str()), (401, "sign_in"));
+        assert!(!ran.get(), "{path}");
+        // Back in, for the next case.
+        let expires = Timestamp(world.store.now().0 + 60_000);
+        let id = world.store.owner_credentials().unwrap()[0].id;
+        world.store.new_session(&hash, id, expires).unwrap();
+    }
+    // The signed one's challenge was not used up.
+    let s = Some(phone.session.as_str());
+    let answer = request(
+        world.addr,
+        s,
+        "POST",
+        TEST_WRITE,
+        signed_body,
+        Some(&signed),
+    );
+    assert_eq!(status(&answer), "200", "{answer}");
 }
 
 #[test]
@@ -609,6 +872,7 @@ fn the_relying_party_needs_a_secure_origin_that_matches_its_id() {
         listen: "127.0.0.1:1".parse().unwrap(),
         rp_id: rp_id.map(str::to_string),
         origin: origin.map(str::to_string),
+        session_days: 7,
     };
     assert!(relying_party(&console(None, None)).unwrap().is_none());
     let no_passkeys = console(None, Some("https://box.example.ts.net"));
@@ -647,4 +911,10 @@ fn the_relying_party_needs_a_secure_origin_that_matches_its_id() {
         let error = relying_party(&console(rp_id, origin)).err().unwrap();
         assert!(error.contains(why), "{error}");
     }
+    let never = crate::config::Console {
+        session_days: 0,
+        ..console(Some("localhost"), Some("http://localhost:7878"))
+    };
+    let error = relying_party(&never).err().unwrap();
+    assert!(error.contains("session_days"), "{error}");
 }

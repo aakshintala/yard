@@ -43,6 +43,27 @@ pub enum Consumed {
 pub struct Challenge {
     pub action_hash: String,
     pub state: String,
+    /// The session it was issued to; `None` for a sign-in.
+    pub session_hash: Option<String>,
+}
+
+/// A live console session: the passkey that signed in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Session {
+    pub credential: i64,
+    pub label: String,
+}
+
+/// An owner answer and how the console made it: `passkey` is the label of
+/// the passkey behind it, `None` for one written before sessions; `signed`
+/// is whether a fresh assertion signed it. Only a signed answer approves a
+/// keep-list item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OwnerAnswer {
+    #[serde(flatten)]
+    pub post: super::Post,
+    pub passkey: Option<String>,
+    pub signed: bool,
 }
 
 impl Store {
@@ -195,13 +216,15 @@ impl Store {
         Ok(credentials)
     }
 
-    /// Revoke passkey `id`, with its audit row. False when it is not live.
+    /// Revoke passkey `id` and end its sessions, with its audit row. False
+    /// when it is not live.
     pub fn revoke_owner_credential(&self, id: i64, actor: &str) -> Result<bool, StoreError> {
         let tx = self.transaction()?;
         let changed = tx.execute(
             "UPDATE owner_credentials SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL",
             params![id, self.now().0],
         )?;
+        tx.execute("DELETE FROM console_sessions WHERE credential = ?1", [id])?;
         if changed == 1 {
             self.audit_owner(&tx, actor, "owner.revoke", &format!("passkey {id}"))?;
         }
@@ -209,12 +232,14 @@ impl Store {
         Ok(changed == 1)
     }
 
-    /// Store a challenge, after dropping the expired ones. False, storing
-    /// nothing, when [`MAX_CHALLENGES`] already wait.
+    /// Store a challenge for `session_hash`'s session (`None` for a
+    /// sign-in), after dropping the expired ones. False, storing nothing,
+    /// when [`MAX_CHALLENGES`] already wait.
     pub fn new_challenge(
         &self,
         challenge: &str,
         action_hash: &str,
+        session_hash: Option<&str>,
         state: &str,
         expires_at: Timestamp,
     ) -> Result<bool, StoreError> {
@@ -231,9 +256,10 @@ impl Store {
             return Ok(false);
         }
         tx.execute(
-            "INSERT INTO webauthn_challenges (challenge, action_hash, state, expires_at)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![challenge, action_hash, state, expires_at.0],
+            "INSERT INTO webauthn_challenges
+                 (challenge, action_hash, session_hash, state, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![challenge, action_hash, session_hash, state, expires_at.0],
         )?;
         tx.commit()?;
         Ok(true)
@@ -244,25 +270,28 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT action_hash, state FROM webauthn_challenges
+                "SELECT action_hash, state, session_hash FROM webauthn_challenges
                  WHERE challenge = ?1 AND expires_at > ?2",
                 params![challenge, self.now().0],
                 |row| {
                     Ok(Challenge {
                         action_hash: row.get(0)?,
                         state: row.get(1)?,
+                        session_hash: row.get(2)?,
                     })
                 },
             )
             .optional()?)
     }
 
-    /// Consume a challenge and record the use of passkey `credential`, whose
-    /// serialized form is now `passkey` and whose assertion carried the
-    /// signature counter `sign_count`, in one transaction. [`Consumed::Done`]
-    /// for the one call whose delete removed the row while the passkey is
-    /// live and its counter went up; a second submission of the same
-    /// assertion changes nothing.
+    /// Consume a challenge issued for `action_hash` to `session_hash`'s
+    /// session, and record the use of passkey `credential`, whose serialized
+    /// form is now `passkey` and whose assertion carried the signature
+    /// counter `sign_count`, in one transaction: the caller's when it has
+    /// one, so the action runs in it. [`Consumed::Done`] for the one call
+    /// whose delete returned the row while the passkey is live and its
+    /// counter went up; a second submission of the same assertion changes
+    /// nothing. On anything but `Done` the caller must roll back.
     ///
     /// The counter is checked here, against the stored one and under the
     /// write lock, so assertions over challenges issued together cannot be
@@ -271,20 +300,28 @@ impl Store {
     pub fn consume_challenge(
         &self,
         challenge: &str,
+        action_hash: &str,
+        session_hash: Option<&str>,
         credential: i64,
         passkey: &str,
         sign_count: u32,
     ) -> Result<Consumed, StoreError> {
-        let tx = self.transaction()?;
+        let tx = self.join()?;
         let now = self.now();
-        let deleted = tx.execute(
-            "DELETE FROM webauthn_challenges WHERE challenge = ?1 AND expires_at > ?2",
-            params![challenge, now.0],
-        )?;
-        if deleted != 1 {
+        let deleted: Option<String> = self
+            .conn
+            .query_row(
+                "DELETE FROM webauthn_challenges
+                 WHERE challenge = ?1 AND expires_at > ?2 AND session_hash IS ?3
+                 RETURNING action_hash",
+                params![challenge, now.0, session_hash],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if deleted.as_deref() != Some(action_hash) {
             return Ok(Consumed::Gone);
         }
-        let used = tx.execute(
+        let used = self.conn.execute(
             "UPDATE owner_credentials SET passkey = ?2, last_used_at = ?3, sign_count = ?4
              WHERE id = ?1 AND revoked_at IS NULL
                AND (?4 > sign_count OR (?4 = 0 AND sign_count = 0))",
@@ -293,8 +330,98 @@ impl Store {
         if used != 1 {
             return Ok(Consumed::Refused);
         }
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(Consumed::Done)
+    }
+
+    /// Start a session for passkey `credential`, keyed by the cookie's
+    /// hash, in the caller's transaction when it has one.
+    pub fn new_session(
+        &self,
+        hash: &str,
+        credential: i64,
+        expires_at: Timestamp,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM console_sessions WHERE expires_at <= ?1",
+            [self.now().0],
+        )?;
+        self.conn.execute(
+            "INSERT INTO console_sessions (hash, credential, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![hash, credential, self.now().0, expires_at.0],
+        )?;
+        Ok(())
+    }
+
+    /// The live session a cookie's hash names: not expired, and its passkey
+    /// not revoked.
+    pub fn session(&self, hash: &str) -> Result<Option<Session>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT c.id, c.label FROM console_sessions s
+                 JOIN owner_credentials c ON c.id = s.credential
+                 WHERE s.hash = ?1 AND s.expires_at > ?2 AND c.revoked_at IS NULL",
+                params![hash, self.now().0],
+                |row| {
+                    Ok(Session {
+                        credential: row.get(0)?,
+                        label: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// End the session a cookie's hash names, if any.
+    pub fn end_session(&self, hash: &str) -> Result<(), StoreError> {
+        self.conn
+            .execute("DELETE FROM console_sessions WHERE hash = ?1", [hash])?;
+        Ok(())
+    }
+
+    /// Record that the console wrote `post` for the owner, under passkey
+    /// `label`, signed or on the session alone.
+    pub fn record_owner_write(
+        &self,
+        post: i64,
+        label: &str,
+        signed: bool,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO owner_writes (post, passkey, signed) VALUES (?1, ?2, ?3)",
+            params![post, label, signed],
+        )?;
+        Ok(())
+    }
+
+    /// The owner's answers to `addressee`'s questions, oldest first, each
+    /// with how the console made it.
+    pub fn owner_answers(&self, addressee: &str) -> Result<Vec<OwnerAnswer>, StoreError> {
+        let columns = super::posts::COLUMNS
+            .split(", ")
+            .map(|column| format!("p.{column}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {columns}, w.passkey, w.signed FROM posts p
+             LEFT JOIN owner_writes w ON w.post = p.id
+             WHERE p.sender = 'owner' AND p.kind = 'answer' AND p.addressee = ?1
+             ORDER BY p.id"
+        ))?;
+        let answers = statement
+            .query_map([addressee], |row| {
+                Ok(OwnerAnswer {
+                    post: super::posts::row_post(row)?,
+                    passkey: row.get(9)?,
+                    signed: row.get::<_, Option<bool>>(10)?.unwrap_or(false),
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(answers)
     }
 }
 
@@ -351,7 +478,7 @@ mod tests {
         let credential = enrolled(&store);
         assert!(
             store
-                .new_challenge("c", "hash", "s", Timestamp(3_000))
+                .new_challenge("c", "hash", None, "s", Timestamp(3_000))
                 .unwrap()
         );
         assert_eq!(
@@ -360,13 +487,13 @@ mod tests {
         );
         assert_eq!(
             store
-                .consume_challenge("c", credential.id, "{\"n\":1}", 0)
+                .consume_challenge("c", "hash", None, credential.id, "{\"n\":1}", 0)
                 .unwrap(),
             Consumed::Done
         );
         assert_eq!(
             store
-                .consume_challenge("c", credential.id, "{}", 0)
+                .consume_challenge("c", "hash", None, credential.id, "{}", 0)
                 .unwrap(),
             Consumed::Gone
         );
@@ -376,14 +503,14 @@ mod tests {
 
         assert!(
             store
-                .new_challenge("d", "hash", "s", Timestamp(3_000))
+                .new_challenge("d", "hash", None, "s", Timestamp(3_000))
                 .unwrap()
         );
         clock.advance(Duration::from_secs(2));
         assert_eq!(store.challenge("d").unwrap(), None);
         assert_eq!(
             store
-                .consume_challenge("d", credential.id, "{}", 0)
+                .consume_challenge("d", "hash", None, credential.id, "{}", 0)
                 .unwrap(),
             Consumed::Gone
         );
@@ -395,7 +522,7 @@ mod tests {
         let credential = enrolled(&store);
         assert!(
             store
-                .new_challenge("c", "hash", "s", Timestamp(9_000))
+                .new_challenge("c", "hash", None, "s", Timestamp(9_000))
                 .unwrap()
         );
         assert!(
@@ -410,7 +537,7 @@ mod tests {
         );
         assert_eq!(
             store
-                .consume_challenge("c", credential.id, "{}", 0)
+                .consume_challenge("c", "hash", None, credential.id, "{}", 0)
                 .unwrap(),
             Consumed::Refused
         );
@@ -425,13 +552,13 @@ mod tests {
         for name in ["a", "b", "c", "d"] {
             assert!(
                 store
-                    .new_challenge(name, "h", "s", Timestamp(9_000))
+                    .new_challenge(name, "h", None, "s", Timestamp(9_000))
                     .unwrap()
             );
         }
         let consume = |challenge: &str, passkey: &str, count: u32| {
             store
-                .consume_challenge(challenge, credential.id, passkey, count)
+                .consume_challenge(challenge, "h", None, credential.id, passkey, count)
                 .unwrap()
         };
         // No counter kept: 0 passes while the stored one is 0.
@@ -482,25 +609,101 @@ mod tests {
     }
 
     #[test]
+    fn a_session_lives_until_it_expires_its_passkey_is_revoked_or_it_ends() {
+        let (store, clock) = store();
+        let credential = enrolled(&store);
+        let live = |hash: &str| store.session(hash).unwrap();
+        store
+            .new_session("s1", credential.id, Timestamp(store.now().0 + 1_000))
+            .unwrap();
+        store
+            .new_session("s2", credential.id, Timestamp(store.now().0 + 9_000))
+            .unwrap();
+        assert_eq!(live("s1").unwrap().label, "phone");
+        assert_eq!(live("other"), None);
+        clock.advance(Duration::from_secs(1));
+        assert_eq!(live("s1"), None);
+        assert!(live("s2").is_some());
+        store.end_session("s2").unwrap();
+        assert_eq!(live("s2"), None);
+        store
+            .new_session("s3", credential.id, Timestamp(store.now().0 + 9_000))
+            .unwrap();
+        assert!(
+            store
+                .revoke_owner_credential(credential.id, "admin")
+                .unwrap()
+        );
+        assert_eq!(live("s3"), None);
+    }
+
+    #[test]
+    fn a_challenge_is_consumed_only_for_its_action_and_session() {
+        let (store, _clock) = store();
+        let credential = enrolled(&store);
+        let consume = |action: &str, session: Option<&str>| {
+            store
+                .consume_challenge("c", action, session, credential.id, "{}", 0)
+                .unwrap()
+        };
+        assert!(
+            store
+                .new_challenge("c", "hash", Some("s"), "st", Timestamp(9_000))
+                .unwrap()
+        );
+        assert_eq!(consume("other", Some("s")), Consumed::Gone);
+        assert_eq!(consume("hash", Some("t")), Consumed::Gone);
+        assert_eq!(consume("hash", None), Consumed::Gone);
+        assert_eq!(consume("hash", Some("s")), Consumed::Done);
+    }
+
+    #[test]
+    fn a_challenge_consumed_in_a_write_that_fails_is_left_for_a_retry() {
+        let (store, _clock) = store();
+        let credential = enrolled(&store);
+        assert!(
+            store
+                .new_challenge("c", "hash", None, "st", Timestamp(9_000))
+                .unwrap()
+        );
+        let write = |fail: bool| {
+            store.atomically(|| {
+                let consumed =
+                    store.consume_challenge("c", "hash", None, credential.id, "{}", 0)?;
+                assert_eq!(consumed, Consumed::Done);
+                match fail {
+                    true => Err(StoreError::BlankPost),
+                    false => Ok(()),
+                }
+            })
+        };
+        assert!(write(true).is_err());
+        assert!(store.challenge("c").unwrap().is_some());
+        assert_eq!(store.owner_credentials().unwrap()[0].last_used_at, None);
+        write(false).unwrap();
+        assert_eq!(store.challenge("c").unwrap(), None);
+    }
+
+    #[test]
     fn challenges_are_capped_and_expired_ones_make_room() {
         let (store, clock) = store();
         for n in 0..MAX_CHALLENGES {
             let name = format!("c{n}");
             assert!(
                 store
-                    .new_challenge(&name, "h", "s", Timestamp(2_000))
+                    .new_challenge(&name, "h", None, "s", Timestamp(2_000))
                     .unwrap()
             );
         }
         assert!(
             !store
-                .new_challenge("over", "h", "s", Timestamp(2_000))
+                .new_challenge("over", "h", None, "s", Timestamp(2_000))
                 .unwrap()
         );
         clock.advance(Duration::from_secs(1));
         assert!(
             store
-                .new_challenge("over", "h", "s", Timestamp(9_000))
+                .new_challenge("over", "h", None, "s", Timestamp(9_000))
                 .unwrap()
         );
     }

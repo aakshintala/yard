@@ -216,12 +216,18 @@ pub enum Command {
         /// root's first line.
         #[arg(long, conflicts_with_all = ["after", "kind", "open_questions"])]
         open_topics: bool,
+        /// The owner's answers to the name's questions, oldest first: each in
+        /// the `read` format, then `signed` or `unsigned` and the label of
+        /// the passkey behind it, or `-`. Only a signed answer approves a
+        /// keep-list item.
+        #[arg(long, conflicts_with_all = ["after", "kind", "open_questions", "open_topics"])]
+        decisions: bool,
         /// One post by id, unfiltered.
-        #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics"])]
+        #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "decisions"])]
         id: Option<i64>,
         /// The topic this post is in: a line with its root, state and who
         /// owes the next post, then the root and every reply in order.
-        #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "id"])]
+        #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "decisions", "id"])]
         topic: Option<i64>,
     },
     /// Close the topic a post is in, appending a post of kind `closed`.
@@ -949,6 +955,7 @@ pub fn execute_store_guarded(
             kind,
             open_questions,
             open_topics,
+            decisions,
             id,
             topic,
         } => match (id, topic, for_name) {
@@ -961,6 +968,19 @@ pub fn execute_store_guarded(
                 let topic = store.topic(*id)?;
                 let text = topic_lines(&topic);
                 Output::new(topic, text)
+            }
+            (None, None, Some(name)) if *decisions => {
+                let answers = store.owner_answers(name)?;
+                let text = answers
+                    .iter()
+                    .map(|answer| {
+                        let signed = if answer.signed { "signed" } else { "unsigned" };
+                        let passkey = answer.passkey.as_deref().unwrap_or("-");
+                        format!("{}\t{signed}\t{passkey}", post_line(&answer.post))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Output::new(answers, text)
             }
             (None, None, Some(name)) if *open_topics => {
                 let topics = store.open_topics(name)?;
@@ -3375,5 +3395,49 @@ esac
         let body = world.yard(&["read", "--id", "1"]).unwrap();
         assert!(body.raw);
         assert_eq!(body.text, "hello\n");
+    }
+
+    #[test]
+    fn read_decisions_prints_whether_each_owner_answer_was_signed() {
+        let world = World::new("board-decisions");
+        let store = &world.store;
+        let post = |sender: &str, kind, reply_to, body: &str| {
+            let addressee = (kind == PostKind::Question).then(|| "owner".to_string());
+            store
+                .new_post(&NewPost {
+                    sender: sender.to_string(),
+                    addressee,
+                    kind,
+                    ticket: None,
+                    reply_to,
+                    body: body.to_string(),
+                })
+                .unwrap()
+                .id
+        };
+        let mut answers = Vec::new();
+        for (label, signed) in [(Some("phone"), true), (Some("mac"), false), (None, false)] {
+            let question = post("switchyard", PostKind::Question, None, "May I?");
+            let answer = post("owner", PostKind::Answer, Some(question), "A. Yes");
+            if let Some(label) = label {
+                store.record_owner_write(answer, label, signed).unwrap();
+            }
+            answers.push(answer);
+        }
+        let out = world
+            .yard(&["read", "--for", "switchyard", "--decisions"])
+            .unwrap();
+        let lines: Vec<&str> = out.text.lines().collect();
+        assert_eq!(lines.len(), 3, "{}", out.text);
+        for ((line, id), end) in lines.iter().zip(&answers).zip([
+            "\tA. Yes\tsigned\tphone",
+            "\tA. Yes\tunsigned\tmac",
+            "\tA. Yes\tunsigned\t-",
+        ]) {
+            assert!(line.starts_with(&format!("{id}\t")), "{line}");
+            assert!(line.ends_with(end), "{line}");
+        }
+        let none = world.yard(&["read", "--for", "flywheel", "--decisions"]);
+        assert_eq!(none.unwrap().text, "");
     }
 }
