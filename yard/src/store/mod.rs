@@ -35,7 +35,7 @@ pub use decisions::{Decision, DecisionKind};
 pub use events::EventRow;
 pub use github_calls::GithubCall;
 pub use owner::{Challenge, MAX_CHALLENGES, OwnerCredential};
-pub use posts::{NewPost, Post, PostFilter, PostKind, Topic};
+pub use posts::{NewPost, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic};
 pub use reviews::{Finding, FindingState, ReviewKind, Verdict};
 pub use runs::{Job, Run};
 pub use service::{Spend, UnfinishedJob};

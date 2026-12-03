@@ -182,13 +182,34 @@ impl Console {
                 }
             },
             "/api/tickets" => self.read("/api/tickets", |store| tickets::list(store).map(Some)),
-            _ => match path.strip_prefix("/api/tickets/") {
-                Some(id) => match id.parse::<TicketId>() {
-                    Ok(id) => self.read("/api/tickets/{id}", |store| tickets::one(store, id)),
-                    Err(_) => Answer::error(404, true),
-                },
-                None => Answer::error(404, api),
-            },
+            "/api/needs-you" => {
+                self.read("/api/needs-you", |store| topics::needs_you(store).map(Some))
+            }
+            "/api/topics" => {
+                let query = target.split('#').next().unwrap_or("");
+                let query = query.split_once('?').map_or("", |(_, query)| query);
+                match topics::Query::parse(query) {
+                    Some(query) => {
+                        self.read("/api/topics", |store| topics::list(store, &query).map(Some))
+                    }
+                    None => Answer::error(400, true),
+                }
+            }
+            _ => {
+                if let Some(id) = path.strip_prefix("/api/tickets/") {
+                    match id.parse::<TicketId>() {
+                        Ok(id) => self.read("/api/tickets/{id}", |store| tickets::one(store, id)),
+                        Err(_) => Answer::error(404, true),
+                    }
+                } else if let Some(id) = path.strip_prefix("/api/topics/") {
+                    match id.parse::<i64>() {
+                        Ok(id) => self.read("/api/topics/{id}", |store| topics::one(store, id)),
+                        Err(_) => Answer::error(404, true),
+                    }
+                } else {
+                    Answer::error(404, api)
+                }
+            }
         }
     }
 
@@ -380,6 +401,7 @@ fn write(
 }
 
 mod tickets;
+mod topics;
 
 #[cfg(test)]
 mod tests;
