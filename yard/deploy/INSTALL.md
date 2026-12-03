@@ -128,7 +128,13 @@ sudo install -d -m 755 /usr/local/share/yard/briefs
 sudo install -m 644 briefs/*.md /usr/local/share/yard/briefs/
 sudo install -m 644 deploy/yardd.service /etc/systemd/system/
 sudo systemctl daemon-reload
+```
+
+If your config still has the old example's relative `briefs = "briefs"`, yardd will not start, because that path is read against `/etc/yard`, where no briefs are. Before the start, set `briefs` to the absolute path: edit `/etc/yard/yard.toml` by hand, and in the `[jobs]` table set `briefs = "/usr/local/share/yard/briefs"`. Then start the service and check it:
+
+```sh
 sudo systemctl start yardd
+sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor
 ```
 
 A stop kills running passes; the next start reruns them. Install the unit file too: a new build may ship unit settings, such as `OOMPolicy=continue`, that an installed copy lacks.
