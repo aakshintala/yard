@@ -174,6 +174,10 @@ pub struct Order {
     /// the job dir, before it is cancelled and fails. `None`: no limit.
     #[serde(default)]
     pub job_timeout_ms: Option<u64>,
+    /// The key of an ended model job on this host whose `delegate` session
+    /// this job resumes with `prompt`, instead of starting a new session.
+    #[serde(default)]
+    pub resume: Option<String>,
 }
 
 /// The repo's check settings a check job runs with.
@@ -367,13 +371,27 @@ impl LiveJobRunner {
         if let Some(limit) = order.job_timeout_ms {
             command.arg("--job-timeout-ms").arg(limit.to_string());
         }
-        command
-            .arg("--")
-            .arg(&self.config.delegate)
-            .args(["run", "--model", model, "--cwd"])
-            .arg(&order.worktree)
-            .arg("--prompt-file")
-            .arg(&prompt);
+        match &order.resume {
+            // `delegate resume` takes no `--cwd`: the session keeps its own,
+            // and the supervisor runs where the job's worktree is.
+            Some(from) => {
+                let id = self.resumable_id(from)?;
+                command
+                    .arg("--cwd")
+                    .arg(&order.worktree)
+                    .arg("--")
+                    .arg(&self.config.delegate)
+                    .args(["resume", &id, "--model", model]);
+            }
+            None => {
+                command
+                    .arg("--")
+                    .arg(&self.config.delegate)
+                    .args(["run", "--model", model, "--cwd"])
+                    .arg(&order.worktree);
+            }
+        }
+        command.arg("--prompt-file").arg(&prompt);
         if let Some(path) = &self.config.path {
             command.env("PATH", path);
         }
@@ -554,6 +572,17 @@ impl LiveJobRunner {
         let stdout = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
         let id = stdout.lines().next().unwrap_or("").trim();
         Ok((!id.is_empty()).then(|| id.to_string()))
+    }
+
+    /// The `delegate` id of the ended model job `key`, when its session can
+    /// be resumed: it was a model job and `delegate run` printed an id.
+    fn resumable_id(&self, key: &str) -> Result<String, PortError> {
+        check_key(key)?;
+        let id = match self.kind(key)? {
+            JobKind::Check => None,
+            _ => self.delegate_id(key)?,
+        };
+        id.ok_or_else(|| failed(format!("job {key} has no delegate session to resume")))
     }
 
     /// The ids of the findings the job `key` was sent.
@@ -796,6 +825,7 @@ impl LiveJobRunner {
             model: None,
             check: None,
             job_timeout_ms: None,
+            resume: None,
         };
         if spec.kind == JobKind::Check {
             order.check = Some(self.check_order());
@@ -839,6 +869,12 @@ impl LiveJobRunner {
         }
         let dir = self.dir(key);
         if !dir.exists() {
+            // Checked before the job dir exists: a resume that cannot start
+            // leaves no inputs behind, so the fresh start under this key is
+            // not bound to the resume's order.
+            if let Some(from) = &order.resume {
+                self.resumable_id(from)?;
+            }
             self.write_order(key, order)?;
         }
         // The inputs on disk decide, whoever wrote them: the order a job dir
@@ -1404,12 +1440,13 @@ fn answers_with_block(kind: JobKind) -> bool {
 }
 
 /// Why a job of `kind` that ended with `record` failed only in delivering
-/// its block: it says `DONE` or `DONE_WITH_CONCERNS` and its token count is
-/// well formed, but its final text is missing, holds no block, or holds one
+/// its block: it says `DONE` (not `DONE_WITH_CONCERNS`, which parks at once)
+/// and its token count is well formed, but its final text is missing, holds no block, or holds one
 /// that does not parse. `None` for anything else.
 fn no_block(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> Option<String> {
     let record = record?;
-    if !answers_with_block(kind) || !done(record) || tokens(record).is_err() {
+    let done_clean = record.pointer(STATUS).and_then(Value::as_str) == Some("DONE");
+    if !answers_with_block(kind) || !done_clean || tokens(record).is_err() {
         return None;
     }
     match text(record) {
@@ -1492,6 +1529,30 @@ impl JobRunner for LiveJobRunner {
 
     /// A job exists once its supervisor, or a stop, has taken the job dir's
     /// lock.
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        self.resumable_id(&job.0).is_ok()
+    }
+
+    /// A new job under `key` that runs `delegate resume` on `from`'s session
+    /// with `prompt`. It is a job of `spec`'s kind in every other way: its
+    /// model, findings and timeout come from `spec`.
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        check_key(key)?;
+        if let Some(started) = self.find(key)? {
+            return Ok(started);
+        }
+        let mut order = self.prepare(spec)?;
+        order.prompt = Some(prompt.to_string());
+        order.resume = Some(from.0.clone());
+        self.launch(key, &order)
+    }
+
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
         check_key(key)?;
         let found = self.dir(key).join("lock").exists();

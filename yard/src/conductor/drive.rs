@@ -1845,20 +1845,23 @@ impl Conductor<'_> {
                 true => self.no_block_retried(spec)?,
                 false => None,
             };
-            let seen = match (&result.output, no_block, retried.first()) {
-                (JobOutput::NoBlock { error }, Some(first), _) => {
-                    let text = std::fs::read_to_string(&first).unwrap_or_default();
-                    let tail = tail(&text, NO_BLOCK_SEEN);
-                    logs.push(first);
-                    format!(
-                        "the {kind} job failed its parse twice, retried once ({NO_BLOCK}): \
-                         {error}. The first job's last message, its last {NO_BLOCK_SEEN} \
-                         bytes:\n\n{tail}"
-                    )
-                }
-                (_, Some(_), _) => format!(
+            let first_tail = no_block.map(|first| {
+                let text = std::fs::read_to_string(&first).unwrap_or_default();
+                let tail = tail(&text, NO_BLOCK_SEEN).to_string();
+                logs.push(first);
+                tail
+            });
+            let seen = match (&result.output, first_tail, retried.first()) {
+                (JobOutput::NoBlock { error }, Some(tail), _) => format!(
+                    "the {kind} job failed its parse twice, retried once ({NO_BLOCK}): \
+                     {error}. The first job's last message, its last {NO_BLOCK_SEEN} \
+                     bytes:\n\n{tail}"
+                ),
+                (_, Some(tail), _) => format!(
                     "the {kind} job failed, retried once after its first run's output failed \
-                     its parse ({NO_BLOCK})"
+                     its parse ({NO_BLOCK}), and the retry failed for another reason (its log \
+                     is attached). The first job's last message, its last {NO_BLOCK_SEEN} \
+                     bytes:\n\n{tail}"
                 ),
                 (_, None, Some(rule)) => format!(
                     "the {kind} job failed, retried once after its first run never reached a \

@@ -5671,12 +5671,15 @@ const NO_BLOCK_TEXT: &str = "I read the diff and the findings are below.\nSTATUS
 
 /// The next `kind` job ends done with a last message that holds no block.
 fn no_block(world: &World, kind: JobKind) {
+    no_block_saying(world, kind, NO_BLOCK_TEXT);
+}
+
+/// [`no_block`] with its own last message.
+fn no_block_saying(world: &World, kind: JobKind, text: &str) {
     let output = JobOutput::NoBlock {
         error: "the last message does not end with one `yard-review` block".to_string(),
     };
-    world
-        .jobs
-        .script_text(kind, JobState::Failed, output, NO_BLOCK_TEXT);
+    world.jobs.script_text(kind, JobState::Failed, output, text);
 }
 
 /// The findings of each `review.done` of `kind`, oldest first.
@@ -5728,8 +5731,9 @@ fn a_review_with_no_block_runs_once_more_and_its_retry_s_findings_are_recorded()
 fn two_reviews_with_no_block_park_once_with_the_first_job_s_last_message() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    no_block(&world, JobKind::Review);
-    no_block(&world, JobKind::Review);
+    let (first, second) = ("FIRST-MESSAGE-AAA\n", "SECOND-MESSAGE-BBB\n");
+    no_block_saying(&world, JobKind::Review, first);
+    no_block_saying(&world, JobKind::Review, second);
 
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
@@ -5739,11 +5743,52 @@ fn two_reviews_with_no_block_park_once_with_the_first_job_s_last_message() {
     assert!(report.seen.contains("retried once"), "{}", report.seen);
     assert!(report.seen.contains("no_block"), "{}", report.seen);
     assert!(report.seen.contains("yard-review"), "{}", report.seen);
-    assert!(report.seen.contains(NO_BLOCK_TEXT), "{}", report.seen);
+    assert!(report.seen.contains(first), "{}", report.seen);
+    assert!(!report.seen.contains(second), "{}", report.seen);
     assert_eq!(count(&world, JobKind::Review), 2);
     assert_eq!(retries(&world, ticket).len(), 1);
     let parks = world.record(ticket);
     assert_eq!(parks.iter().filter(|name| *name == "parked").count(), 1);
+}
+
+#[test]
+fn a_no_block_retry_that_fails_otherwise_parks_with_the_first_job_s_last_message_and_log() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    no_block_saying(&world, JobKind::Review, "FIRST-MESSAGE-AAA\n");
+    world.jobs.script_text(
+        JobKind::Review,
+        JobState::Failed,
+        JobOutput::None,
+        "SECOND-BLOCKED-BBB\n",
+    );
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert!(report.seen.contains("no_block"), "{}", report.seen);
+    assert!(report.seen.contains("FIRST-MESSAGE-AAA"), "{}", report.seen);
+    assert!(
+        !report.seen.contains("SECOND-BLOCKED-BBB"),
+        "{}",
+        report.seen
+    );
+    let texts: Vec<_> = report
+        .logs
+        .iter()
+        .map(|log| std::fs::read_to_string(log).unwrap_or_default())
+        .collect();
+    assert!(
+        texts.iter().any(|text| text.contains("FIRST-MESSAGE-AAA")),
+        "{:?}",
+        report.logs
+    );
+    assert!(
+        texts.iter().any(|text| text.contains("SECOND-BLOCKED-BBB")),
+        "{:?}",
+        report.logs
+    );
 }
 
 #[test]
