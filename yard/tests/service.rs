@@ -105,13 +105,17 @@ impl World {
     }
 
     fn with(name: &str, edit: impl FnOnce(String) -> String) -> World {
-        let dir = std::env::temp_dir().join(format!("yard-svc-{}-{name}", std::process::id()));
+        // A fixed short root, not `temp_dir()`: a long `TMPDIR` pushes the
+        // socket path past the 104-byte `sockaddr_un` limit on macOS.
+        let dir = PathBuf::from("/tmp").join(format!("yard-svc-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let example = include_str!("../yard.example.toml");
         let config_path = dir.join("yard.toml");
         std::fs::write(&config_path, edit(example.to_string())).unwrap();
         let config = Config::load(&config_path).unwrap();
+        let socket = config.service.socket.as_os_str().len();
+        assert!(socket < 104, "socket path is {socket} bytes, over the sockaddr_un limit");
         let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
         let store = Store::open(&config.database, clock.clone()).unwrap();
         let lanes = Arc::new(FakeLanes {
