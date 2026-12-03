@@ -1737,6 +1737,7 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::MergeRefused(message) => format!("GitHub refused the merge: {message}"),
         Wait::ChecksPending => "checks are still running".to_string(),
         Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
+        Wait::HostDown(host) => format!("the worker for {host} is not connected"),
         Wait::PassRunning => "another pass over the ticket is running on this host".to_string(),
         Wait::Rerun => "CI was asked to rerun the failed jobs".to_string(),
         Wait::FailedRunNotDone => "a failed run still has jobs running".to_string(),
@@ -2861,12 +2862,15 @@ mod tests {
         world.config.roles = Config::parse(&text, Path::new("")).unwrap().roles;
         let set = world.yard(&["status", "--role", "coordinator", "--doing", "x"]);
         assert_eq!(set.unwrap().text, "coordinator: x");
-        let refused = world.yard(&["status", "--role", "surveyor", "--doing", "x"]);
+        // A built-in stays a role when the table leaves it out.
+        let built_in = world.yard(&["status", "--role", "surveyor", "--doing", "x"]);
+        assert_eq!(built_in.unwrap().text, "surveyor: x");
+        let refused = world.yard(&["status", "--role", "nobody", "--doing", "x"]);
         assert!(
             refused
                 .unwrap_err()
                 .to_string()
-                .contains("surveyor is not a role")
+                .contains("nobody is not a role")
         );
     }
 

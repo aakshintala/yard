@@ -36,7 +36,9 @@ impl RemoteGit {
         let connection = self
             .workers
             .get(&self.host)
-            .ok_or_else(|| failed(format!("the worker for {} is not connected", self.host)))?;
+            .ok_or_else(|| PortError::HostDown {
+                host: self.host.clone(),
+            })?;
         let base_branch = self.main.clone();
         let reply = connection.call_for(PORT, |id| Message::Git {
             id,
