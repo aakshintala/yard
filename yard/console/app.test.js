@@ -178,6 +178,48 @@ test("reply, close, answer and note post to yardd on the session; a keep-list an
   assert.deepEqual(asked, ["/api/questions/2/answer"]);
 });
 
+test("a park topic the owner owes offers unpark and move; each is a signed write behind a sheet", async () => {
+  const park = `{ id: 7, kind: "park", state: "open", from: "yardd", to: "owner", owes: "owner", title: "t-5 parked", ticket: "t-5", label: "yard",
+    keep_list: false, question: null, replies: 0, posts: [] }`;
+  const shown = page => page.run(`topicView(${park})`);
+  const sent = [];
+  let blocked = true;
+  const page = boot({ fixtures: false, get: async () => ({ toJSON: () => ({ id: "cred" }) }), fetch: async (url, opt) => {
+    if (!opt || opt.method !== "POST") return down();
+    if (/auth\/challenge$/.test(String(url))) return { ok: true, status: 200, json: async () => ({ publicKey: { challenge: "c" } }) };
+    const body = JSON.parse(opt.body);
+    sent.push([String(url).replace("https://yard.example/", ""), body, !!opt.headers["X-Yard-Assertion"]]);
+    if (/unpark$/.test(String(url)) && blocked && !body.confirm)
+      return { ok: false, status: 409, json: async () => ({ ok: false, error: "confirm", detail: ["t-5 is blocked on t-4, which is open"] }) };
+    return { ok: true, status: 200, json: async () => ({ ok: true, text: "done" }) };
+  } });
+  await tick();
+  assert.match(shown(page), /data-unpark="7"/);
+  assert.match(shown(page), /data-parkmove="7"/);
+  assert.doesNotMatch(page.run(`topicView(Object.assign(${park}, { owes: "flywheel" }))`), /data-unpark/);
+  page.run(`data["topics/7"] = ${park}; data.roles = { roles: [{ name: "surveyor" }, { name: "flywheel" }] }`);
+  await page.click({ dataset: { unpark: "7" }, disabled: false });
+  assert.match(page.el("#sheet-body").innerHTML, /Passkey required/);
+  page.el("#unpark-note").value = "go on";
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  assert.match(page.el("#unpark-confirm").innerHTML, /blocked on t-4/);
+  assert.equal(page.el('#sheet [data-sheet="ok"]').textContent, "Unpark anyway");
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  await page.click({ dataset: { parkmove: "7" }, disabled: false });
+  assert.match(page.el("#sheet-body").innerHTML, /value="surveyor"/);
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /value="owner"/);
+  page.el('input[name="pick"]:checked').value = "surveyor";
+  page.el("#park-why").value = "";
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });   // no why: not sent
+  page.el("#park-why").value = "yours to rule";
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  assert.deepEqual(sent, [
+    ["api/tickets/t-5/unpark", { note: "go on" }, true],
+    ["api/tickets/t-5/unpark", { note: "go on", confirm: true }, true],
+    ["api/tickets/t-5/park-move", { to: "surveyor", why: "yours to rule" }, true],
+  ]);
+});
+
 test("a write refused with sign_in signs in with the passkey and is sent once more", async () => {
   const calls = [];
   let session = false;

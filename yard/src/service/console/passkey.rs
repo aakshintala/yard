@@ -168,19 +168,27 @@ impl Admitted {
         store: &Store,
         write: impl FnOnce() -> Result<(Value, Option<i64>), Refusal>,
     ) -> Result<Value, Refusal> {
-        store.atomically(|| {
-            if store.session(&self.session_hash)?.is_none() {
-                return Err(sign_in("sign in with your passkey"));
-            }
-            if let Some(signature) = &self.signature {
-                signature.consume(store, assertion_required)?;
-            }
-            let (value, post) = write()?;
-            if let Some(post) = post {
-                store.record_owner_write(post, &self.label, self.signed())?;
-            }
-            Ok(value)
-        })
+        // A refusal that commits (a 409 `confirm`) keeps the challenge
+        // consumed and writes nothing else.
+        store
+            .atomically(|| {
+                if store.session(&self.session_hash)?.is_none() {
+                    return Err(sign_in("sign in with your passkey"));
+                }
+                if let Some(signature) = &self.signature {
+                    signature.consume(store, assertion_required)?;
+                }
+                let (value, post) = match write() {
+                    Ok(done) => done,
+                    Err(refusal) if refusal.commits() => return Ok(Err(refusal)),
+                    Err(refusal) => return Err(refusal),
+                };
+                if let Some(post) = post {
+                    store.record_owner_write(post, &self.label, self.signed())?;
+                }
+                Ok(Ok(value))
+            })
+            .and_then(|done| done)
     }
 }
 
@@ -218,6 +226,7 @@ impl Console {
     fn signed_tier(store: &Store, path: &str) -> Result<bool, StoreError> {
         let id = match Target::of(path) {
             Some(Target::Reply(_) | Target::Close(_) | Target::Note(_)) => return Ok(false),
+            Some(Target::Unpark(_) | Target::ParkMove(_)) => return Ok(true),
             Some(Target::Answer(id)) => id,
             None => return Ok(true),
         };

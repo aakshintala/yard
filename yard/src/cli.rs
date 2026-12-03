@@ -1215,7 +1215,14 @@ pub fn execute_store_guarded(
                 crate::store::round_limit_acknowledgement(rows, by)
                     .map_err(|error| error.to_string())
             };
-            let decision = store.record_answer(*ticket, by, note, before, unparked)?;
+            let decision = store.record_answer(
+                *ticket,
+                crate::store::DecisionKind::Role,
+                by,
+                note,
+                before,
+                unparked,
+            )?;
             let text = format!("{} recorded; {ticket} may run again", decision.name());
             Output::new(decision, text)
         }
@@ -1262,6 +1269,7 @@ pub fn execute_store_guarded(
             let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
             let decision = store.record_answer(
                 *ticket,
+                crate::store::DecisionKind::Role,
                 by,
                 answer.trim(),
                 |rows| parked_on_questions(rows).map(|()| Vec::new()),
@@ -1336,7 +1344,7 @@ pub fn execute_store_guarded(
 }
 
 /// The longest note `yard unpark --note` takes, in characters.
-const NOTE_MAX: usize = 2_000;
+pub(crate) const NOTE_MAX: usize = 2_000;
 
 /// What `yard adopt` prints: the rows it appended.
 pub(crate) fn adopted(rows: &[EventRow]) -> Result<Output, CliError> {

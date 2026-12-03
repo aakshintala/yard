@@ -129,6 +129,8 @@ async function send(path, body, done, signed) {
       const r = await fetch(url, { method: "POST", headers, body: text });
       const j = await r.json().catch(() => ({}));
       if (needsSignIn(r, j) && !tried) { await signIn(); continue; }
+      // 409 confirm: the sheet lists the reasons and asks again; the retry takes a new challenge.
+      if (r.status === 409 && j.error === "confirm") return { confirm: [].concat(j.detail || []) };
       if (!r.ok || !j.ok) { toast(`Not sent: ${why(j, r)}`); return false; }
       toast(j.text || done);
       refresh();
@@ -548,6 +550,12 @@ function topicView(t) {
       ${q.options.map(o => `<button type="button" class="btn ${o.recommended ? "primary" : ""}" data-answer="${esc(t.id)}" data-key="${esc(o.key)}">${esc(o.key)}. ${esc(o.label)}</button>`).join("")}
       <p class="note">An option answers and closes the question.</p>`;
   }
+  if (t.kind === "park" && t.ticket && [].concat(t.owes || []).includes("owner")) {
+    h += `<h2 class="sec">End or move the park</h2>
+      <button type="button" class="btn primary" data-unpark="${esc(t.id)}">Unpark ${esc(t.ticket)}</button>
+      <button type="button" class="btn" data-parkmove="${esc(t.id)}">Move the park</button>
+      <p class="note">Unpark lets the ticket run again. Move hands the park to a role, with your reason.</p>`;
+  }
   h += `<label class="lab" for="reply-text">Reply to ${esc(asker)}</label>
     <textarea id="reply-text" data-draft="${esc(t.id)}" placeholder="Type, dictate or paste">${esc(draft.get(t.id))}</textarea>
     <button type="button" class="btn primary" data-reply="${esc(t.id)}">Send reply</button>
@@ -681,6 +689,41 @@ document.addEventListener("click", async e => {
         if (sent) { draft.set(d.close, ""); $("#sheet").close(); navigate(state.tab, null); }
         return sent;
       }, "Close it", true);
+    return;
+  }
+  if (d.unpark) {
+    const t = data[`topics/${d.unpark}`];
+    if (!t || t.state !== "open") { toast("Already closed"); return; }
+    let confirm = false;
+    openSheet(`<h3 id="sheet-title">Unpark ${esc(t.ticket)}</h3><p class="meta">${esc(t.title)}</p><p>The ticket runs again from where it parked.</p>
+      <label class="lab" for="unpark-note">Note (optional)</label>
+      <textarea id="unpark-note" placeholder="What the next run should know"></textarea><div id="unpark-confirm"></div>`,
+      async () => {
+        const note = $("#unpark-note").value.trim(), body = note ? { note } : {};
+        if (confirm) body.confirm = true;
+        const sent = await send(`tickets/${encodeURIComponent(t.ticket)}/unpark`, body, `${t.ticket} may run again`, true);
+        if (sent && sent.confirm) {
+          confirm = true;
+          $("#unpark-confirm").innerHTML = `<p><strong>Unpark anyway?</strong></p><ul>${sent.confirm.map(x => `<li>${esc(x)}</li>`).join("")}</ul>`;
+          $('#sheet [data-sheet="ok"]').textContent = "Unpark anyway";
+          return false;
+        }
+        return sent;
+      }, "Unpark");
+    return;
+  }
+  if (d.parkmove) {
+    const t = data[`topics/${d.parkmove}`];
+    if (!t || t.state !== "open") { toast("Already closed"); return; }
+    if (!data.roles) await load("roles");
+    if (!data.roles) { toast("Could not load roles"); return; }
+    const roles = data.roles.roles.map(r => r.name).filter(n => n !== "owner" && n !== t.to);
+    openSheet(`<h3 id="sheet-title">Move the park on ${esc(t.ticket)}</h3><p class="meta">${esc(t.title)}</p><p>The park and its topic go to the role you pick, with your reason.</p>
+      ${picker(roles.map(n => [n, ""]))}
+      <label class="lab" for="park-why">Why</label><textarea id="park-why" placeholder="What the role should decide"></textarea>`,
+      to => send(`tickets/${encodeURIComponent(t.ticket)}/park-move`, { to, why: $("#park-why").value.trim() }, `Park moved to ${to}`, true),
+      "Move it", false,
+      () => { const ta = $("#park-why"); if (ta.value.trim()) return true; ta.focus(); toast("Say why first"); return false; });
     return;
   }
   if (d.note) {
