@@ -68,9 +68,10 @@ pub struct State {
     /// When a ticket whose last pass ended in a wait or an error may run again.
     #[serde(skip)]
     pub not_before: HashMap<TicketId, Timestamp>,
-    /// How many passes in a row over a ticket ended in an error.
+    /// How many passes in a row over a ticket ended in an error, counted
+    /// since the time of the ticket's latest `unparked`.
     #[serde(skip)]
-    pub errors: HashMap<TicketId, u32>,
+    pub errors: HashMap<TicketId, (Timestamp, u32)>,
     /// Hosts whose jobs run in a worker that has not registered since yardd
     /// started: their unfinished jobs are not yet reserved, so no pass
     /// launches there.

@@ -111,13 +111,13 @@ impl Store {
         Ok(runs)
     }
 
-    /// How many of the ticket's latest runs started after `since` ended in
-    /// `error`, counting back to the latest run with another outcome. A run
+    /// How many of the ticket's latest runs started at or after `since` ended
+    /// in `error`, counting back to the latest run with another outcome. A run
     /// with no outcome yet neither counts nor breaks the count.
     pub fn errors_in_a_row(&self, ticket: TicketId, since: Timestamp) -> Result<u32, StoreError> {
         let count = self.conn.query_row(
             "SELECT COUNT(*) FROM runs
-             WHERE ticket_id = ?1 AND started_at > ?2 AND outcome = 'error'
+             WHERE ticket_id = ?1 AND started_at >= ?2 AND outcome = 'error'
                AND id > (SELECT COALESCE(MAX(id), 0) FROM runs
                          WHERE ticket_id = ?1 AND outcome <> 'error')",
             params![ticket.0, since.0],
@@ -451,7 +451,8 @@ mod tests {
         ended(Some("error"));
         assert_eq!(store.errors_in_a_row(id, since).unwrap(), 2);
 
-        let later = store.now();
+        // The next run starts in the same millisecond as `later`: it counts.
+        let later = Timestamp(store.now().0 + 1);
         ended(Some("error"));
         assert_eq!(store.errors_in_a_row(id, later).unwrap(), 1);
 
