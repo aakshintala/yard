@@ -118,6 +118,10 @@ pub struct State {
     /// Tickets logged as unplaced in this run of yardd: each is logged once.
     #[serde(skip)]
     pub unplaced_logged: BTreeSet<TicketId>,
+    /// The `NoModel` wait each ticket's last pass ended in, so it is told to
+    /// the operator once, not on every pass.
+    #[serde(skip)]
+    pub no_model: HashMap<TicketId, String>,
 }
 
 impl Shared {
