@@ -15,8 +15,8 @@ use yard::config::Config;
 use yard::dispatcher::Dispatcher;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
-use yard::ports::github::CheckState;
 use yard::ports::github::fake::FakeGitHub;
+use yard::ports::github::{BaseCi, CheckState};
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{JobKind, JobOutput, JobRunner, JobSpec, JobState};
 use yard::service::server::{Request, Response, Server};
@@ -58,8 +58,11 @@ impl Lanes for FakeLanes {
         run_pass(ports, &self.config, shared, ticket)
     }
 
-    fn main_green(&self, _repo: &str) -> Result<bool, ConductorError> {
-        Ok(self.green.load(Ordering::SeqCst))
+    fn main_ci(&self, _repo: &str) -> Result<BaseCi, ConductorError> {
+        match self.green.load(Ordering::SeqCst) {
+            true => Ok(BaseCi::Green),
+            false => Ok(BaseCi::Red),
+        }
     }
 }
 

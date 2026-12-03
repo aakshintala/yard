@@ -7,6 +7,7 @@ use yard::conductor::{ConductorError, Report};
 use yard::config::Config;
 use yard::dispatcher::Dispatcher;
 use yard::ports::clock::fake::FakeClock;
+use yard::ports::github::BaseCi;
 use yard::service::{Lanes, Shared};
 use yard::store::{CommitmentState, PostFilter, PostKind, Store};
 use yard::types::{TicketId, Timestamp};
@@ -19,8 +20,8 @@ impl Lanes for NoPasses {
         unreachable!("no ticket to run")
     }
 
-    fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
-        Ok(true)
+    fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+        Ok(BaseCi::Green)
     }
 }
 

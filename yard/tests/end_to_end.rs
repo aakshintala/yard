@@ -16,7 +16,8 @@ use yard::ports::git::fake::FakeGit;
 use yard::ports::git::{Git, MergeMain, Worktree};
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::github::{
-    CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, PrWait, Rerun, ReviewStatus,
+    BaseCi, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, PrWait, Rerun,
+    ReviewStatus,
 };
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
@@ -1049,8 +1050,8 @@ impl GitHub for Limited<'_> {
         self.inner.rerun_failed(repo, commit)
     }
 
-    fn base_ci_green(&self, repo: &str) -> Result<bool, PortError> {
-        self.inner.base_ci_green(repo)
+    fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
+        self.inner.base_ci(repo)
     }
 }
 
@@ -1816,7 +1817,7 @@ fn a_local_failure_the_base_shares_while_base_ci_is_green_files_one_host_ticket_
 #[test]
 fn a_local_failure_the_base_shares_while_base_ci_is_red_parks_with_no_repair() {
     let world = World::new();
-    world.github.set_base_green(false);
+    world.github.set_base(BaseCi::Red);
     let ticket = world.ticket(TicketKind::Task, &[]);
     let output = local_failure(&["widgets::tmpdir"], &["widgets::tmpdir"]);
     world.jobs.script(JobKind::Check, JobState::Failed, output);

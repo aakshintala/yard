@@ -33,7 +33,7 @@ use crate::dispatcher::Dispatcher;
 use crate::ports::PortError;
 use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::git::Git;
-use crate::ports::github::GitHub;
+use crate::ports::github::{BaseCi, GitHub};
 use crate::ports::job_runner::JobRunner;
 use crate::ports::job_runner::remote::{RemoteJobRunner, Workers};
 use crate::store::{Store, StoreError};
@@ -102,8 +102,8 @@ pub trait Lanes: Send + Sync {
     /// [`run_pass`].
     fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError>;
 
-    /// Whether CI is green on the head of the repo's base branch.
-    fn main_green(&self, repo: &str) -> Result<bool, ConductorError>;
+    /// CI on the head of the repo's base branch.
+    fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError>;
 }
 
 /// The ports one pass runs with.
@@ -238,9 +238,9 @@ impl Lanes for LiveLanes {
         run_pass(ports, &self.config, shared, ticket)
     }
 
-    fn main_green(&self, repo: &str) -> Result<bool, ConductorError> {
+    fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {
         let live = live_ports(&self.config, &self.yard, Some(repo))?;
-        Ok(live.github.base_ci_green(repo)?)
+        Ok(live.github.base_ci(repo)?)
     }
 }
 

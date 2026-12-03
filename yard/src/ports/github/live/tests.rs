@@ -1439,7 +1439,7 @@ fn a_failed_actions_check_carries_its_run_and_attempt() {
 }
 
 #[test]
-fn base_ci_is_green_only_when_every_check_on_the_base_branch_passed() {
+fn base_ci_is_red_only_once_every_check_on_the_base_branch_finished() {
     let base = |runs: String, statuses_json: String| {
         vec![
             reply(
@@ -1464,10 +1464,23 @@ fn base_ci_is_green_only_when_every_check_on_the_base_branch_passed() {
         statuses(&[("lint", "pending")]),
     ));
     script.extend(base(check_runs(&[]), statuses(&[])));
+    script.extend(base(
+        check_runs(&[
+            ("test", "completed", r#""failure""#),
+            ("lint", "in_progress", "null"),
+        ]),
+        statuses(&[]),
+    ));
+    script.extend(base(
+        check_runs(&[
+            ("test", "completed", r#""failure""#),
+            ("lint", "completed", r#""success""#),
+        ]),
+        statuses(&[]),
+    ));
     let stub = Stub::start(script);
     let h = harness(&stub, "base");
-    let answers: Vec<bool> = (0..3)
-        .map(|_| h.github.base_ci_green(REPO).unwrap())
-        .collect();
-    assert_eq!(answers, [true, false, false]);
+    let answers: Vec<BaseCi> = (0..5).map(|_| h.github.base_ci(REPO).unwrap()).collect();
+    use BaseCi::{Green, Pending, Red};
+    assert_eq!(answers, [Green, Pending, Pending, Pending, Red]);
 }
