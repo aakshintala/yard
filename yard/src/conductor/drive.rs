@@ -79,6 +79,8 @@ pub enum ConductorError {
         path: PathBuf,
         source: std::io::Error,
     },
+    #[error("the pass panicked: {0}")]
+    Panicked(String),
 }
 
 /// Why a step did not finish: a park or a wait is an outcome, an error is not.

@@ -212,6 +212,19 @@ fn passes_launch_up_to_the_lane_cap_and_waits_run_again_later() {
 }
 
 #[test]
+fn a_wall_clock_step_back_does_not_delay_a_waiting_ticket() {
+    let mut world = World::new("step-back");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    assert_eq!(world.tick(), [a]);
+
+    // The wall clock steps back a day; then the wait passes.
+    world.clock.step(Timestamp(1_000_000 - 86_400_000));
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [a]);
+}
+
+#[test]
 fn a_ticket_done_in_one_pass_is_closed_and_not_launched_again() {
     let mut world = World::new("done");
     let a = world.ticket("a", TicketKind::Task);
@@ -582,6 +595,87 @@ fn backups_are_made_on_schedule_and_the_oldest_are_deleted() {
     let dir = &world.config().service.backup_dir;
     let copy = Store::open(&dir.join("yard-8260000.db"), world.clock.clone()).unwrap();
     assert_eq!(copy.list_tickets().unwrap().len(), 1);
+}
+
+#[test]
+fn a_backup_written_after_the_wall_clock_steps_back_is_kept() {
+    let mut world = World::with("backup-step", |text| {
+        text.replacen("backup_keep = 24", "backup_keep = 2", 1)
+    });
+    let dir = world.config().service.backup_dir.clone();
+    let backups = || {
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    world.tick();
+    world.clock.advance(Duration::from_secs(3_600));
+    world.tick();
+    assert_eq!(backups(), ["yard-1000000.db", "yard-4600000.db"]);
+
+    // The wall clock steps back a day; an hour later the next backup is due.
+    world.clock.step(Timestamp(4_600_000 - 86_400_000));
+    world.clock.advance(Duration::from_secs(3_600));
+    world.tick();
+    assert_eq!(backups(), ["yard--78200000.db", "yard-4600000.db"]);
+}
+
+#[test]
+fn the_unit_leaves_job_supervisors_running_when_yardd_stops() {
+    let unit = include_str!("../deploy/yardd.service");
+    let modes: Vec<&str> = unit
+        .lines()
+        .filter(|line| line.starts_with("KillMode="))
+        .collect();
+    assert_eq!(modes, ["KillMode=process"]);
+}
+
+/// A server on the world's socket, on its own thread.
+fn serve(world: &World) -> std::path::PathBuf {
+    let socket = world.config().service.socket.clone();
+    let listener = yard::service::bind(&socket).unwrap();
+    let server = world.server();
+    std::thread::spawn(move || server.serve(listener));
+    socket
+}
+
+#[test]
+fn a_peer_that_sends_no_request_is_closed_after_the_timeout() {
+    use std::io::Read;
+    let world = World::new("idle-peer");
+    let socket = serve(&world);
+    let mut idle = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    idle.set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+
+    let begun = std::time::Instant::now();
+    let mut answer = String::new();
+    idle.read_to_string(&mut answer).unwrap();
+    assert!(begun.elapsed() < Duration::from_secs(6));
+    assert!(answer.contains("timed out"), "{answer}");
+}
+
+#[test]
+fn a_connection_over_the_cap_is_refused_at_once() {
+    use std::io::BufRead;
+    use yard::service::server::MAX_CONNECTIONS;
+    let world = World::new("conn-cap");
+    let socket = serve(&world);
+    let idle: Vec<_> = (0..MAX_CONNECTIONS)
+        .map(|_| std::os::unix::net::UnixStream::connect(&socket).unwrap())
+        .collect();
+
+    let over = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    over.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut answer = String::new();
+    std::io::BufReader::new(&over)
+        .read_line(&mut answer)
+        .unwrap();
+    assert!(answer.contains("connections open"), "{answer}");
+    drop(idle);
 }
 
 /// A question's body: the JSON object `yard post --kind question` takes.

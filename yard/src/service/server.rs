@@ -6,6 +6,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -53,6 +54,12 @@ pub enum Response {
     Error(String),
 }
 
+/// Connections open at once; one more is refused, so peers that never send
+/// a line cannot use up the service's threads.
+pub const MAX_CONNECTIONS: usize = 64;
+/// How long a peer has to send its request line, in all.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
 pub struct Server {
     pub config: Config,
     pub clock: Arc<dyn Clock>,
@@ -61,24 +68,52 @@ pub struct Server {
 }
 
 impl Server {
-    /// Answer connections until the listener fails, one thread each: a
-    /// `yard run` can hold its connection for a whole pass.
+    /// Answer connections until the listener fails, one thread each, at
+    /// most [`MAX_CONNECTIONS`]: a `yard run` can hold its connection for a
+    /// whole pass. A connection over the cap is told so and closed.
     pub fn serve(self, listener: UnixListener) {
         let server = Arc::new(self);
+        let open = Arc::new(AtomicUsize::new(0));
         for stream in listener.incoming() {
-            match stream {
-                Ok(stream) => {
-                    let server = server.clone();
-                    std::thread::spawn(move || server.connection(stream));
+            let mut stream = match stream {
+                Ok(stream) => stream,
+                Err(error) => {
+                    eprintln!("yardd: accept: {error}");
+                    continue;
                 }
-                Err(error) => eprintln!("yardd: accept: {error}"),
+            };
+            if open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+                open.fetch_sub(1, Ordering::SeqCst);
+                let busy = Response::Error(format!(
+                    "yardd has {MAX_CONNECTIONS} connections open: try again"
+                ));
+                let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
+                let _ = serde_json::to_writer(&mut stream, &busy);
+                let _ = stream.write_all(b"\n");
+                continue;
+            }
+            let (server, ours) = (server.clone(), open.clone());
+            let spawned = std::thread::Builder::new().spawn(move || {
+                server.connection(stream);
+                ours.fetch_sub(1, Ordering::SeqCst);
+            });
+            if let Err(error) = spawned {
+                open.fetch_sub(1, Ordering::SeqCst);
+                eprintln!("yardd: connection: {error}");
             }
         }
     }
 
     fn connection(&self, stream: UnixStream) {
         let mut line = String::new();
-        let response = match BufReader::new(&stream).read_line(&mut line) {
+        let deadline = Deadline {
+            stream: &stream,
+            until: Instant::now() + REQUEST_TIMEOUT,
+        };
+        let read = BufReader::new(deadline).read_line(&mut line);
+        // A `yard wait` or `yard run` is long only once its request is in.
+        let _ = stream.set_read_timeout(None);
+        let response = match read {
             Ok(_) => match (
                 serde_json::from_str::<Request>(&line),
                 actor::peer_uid(&stream),
@@ -466,6 +501,30 @@ impl Drop for Waiting<'_> {
 /// Whether the client of a connection has hung up. A client sends its one
 /// request and nothing after it, so a read that finds nothing yet means it is
 /// still there and end of file means it has gone.
+/// A stream whose reads fail with `TimedOut` once `until` passes, so a peer
+/// that spaces its bytes cannot outlast it.
+struct Deadline<'a> {
+    stream: &'a UnixStream,
+    until: Instant,
+}
+
+impl Read for Deadline<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        // A Unix socket's read timeout surfaces as `WouldBlock`.
+        (&mut &*self.stream)
+            .read(buf)
+            .map_err(|error| match error.kind() {
+                ErrorKind::WouldBlock => ErrorKind::TimedOut.into(),
+                _ => error,
+            })
+    }
+}
+
 fn peer_closed(stream: &UnixStream) -> bool {
     if stream.set_nonblocking(true).is_err() {
         return true;
