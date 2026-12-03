@@ -844,6 +844,25 @@ fn a_pass_failed_park_stops_the_ticket_s_running_build_and_frees_its_slot() {
 }
 
 #[test]
+fn a_stop_that_fails_after_a_park_is_tried_again_on_the_next_tick() {
+    let mut world = World::new("park-stop-retry");
+    let a = world.ticket("a", TicketKind::Task);
+    let key = world.running_build(a);
+    world.lanes.jobs.lock().unwrap().fail_next_stop();
+    world.lanes.errors.store(MAX_ERRORS, Ordering::SeqCst);
+    for _ in 0..MAX_ERRORS {
+        assert_eq!(world.tick(), [a]);
+        world.clock.advance(WAIT);
+    }
+    assert_eq!(world.last_event(a), "parked");
+    assert_eq!(world.shared.slots.in_use(), 1);
+
+    assert_eq!(world.tick(), []);
+    world.assert_stopped(a, &key);
+    assert!(world.shared.lock().unstopped.is_empty());
+}
+
+#[test]
 fn the_spend_brake_at_launch_stops_the_ticket_s_running_build_and_frees_its_slot() {
     let mut world = World::new("brake-frees");
     let spent = |id: TicketId, tokens: u64| {

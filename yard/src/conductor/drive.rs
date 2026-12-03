@@ -81,6 +81,19 @@ pub enum ConductorError {
     },
 }
 
+impl ConductorError {
+    /// The pass lost its claim on the ticket: a close request drops it, or
+    /// another holder took it. Reported by the store, or by the build gate
+    /// before a queued start.
+    pub fn claim_lost(&self) -> bool {
+        matches!(
+            self,
+            ConductorError::Store(StoreError::ClaimLost { .. })
+                | ConductorError::Port(PortError::ClaimLost { .. })
+        )
+    }
+}
+
 /// Why a step did not finish: a park or a wait is an outcome, an error is not.
 enum Halt {
     Park(ParkReport),
@@ -170,6 +183,8 @@ impl Conductor<'_> {
         self.store.forget_job_end();
         let outcome = match &result {
             Ok(report) => report.outcome.name(),
+            // Not this pass failing: the run counts toward no error streak.
+            Err(error) if error.claim_lost() => "claim_lost",
             Err(_) => "error",
         };
         self.store.end_run(run, outcome)?;

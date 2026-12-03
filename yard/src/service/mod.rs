@@ -80,6 +80,10 @@ pub struct State {
     /// launches there.
     #[serde(skip)]
     pub awaiting: BTreeSet<String>,
+    /// Tickets yardd stopped whose jobs it could not stop: tried again each
+    /// tick while the ticket stays stopped.
+    #[serde(skip)]
+    pub unstopped: BTreeSet<TicketId>,
 }
 
 impl Shared {

@@ -33,7 +33,6 @@ use crate::conductor::{
     place,
 };
 use crate::config::Config;
-use crate::ports::PortError;
 use crate::ports::clock::Clock;
 use crate::service::{Lanes, Shared, holder};
 use crate::store::{Caps, EventRow, Spend, Store, StoreError, Ticket, TicketKind, TicketState};
@@ -126,6 +125,7 @@ impl Dispatcher {
             eprintln!("yardd: firing timed commitments: {error}");
         }
         self.read_main();
+        self.stop_again();
         let launched = self.launch(now);
         backup?;
         Ok(launched?)
@@ -149,6 +149,31 @@ impl Dispatcher {
             };
             if let Err(error) = self.store.record_main(repo, red) {
                 eprintln!("yardd: recording main of {repo}: {error}");
+            }
+        }
+    }
+
+    /// Try again to stop the jobs of each ticket whose stop failed, while it
+    /// stays stopped and no pass over it runs. A release lets a pass take the
+    /// jobs over, so the ticket is dropped from the list then.
+    fn stop_again(&self) {
+        let unstopped = self.shared.lock().unstopped.clone();
+        for id in unstopped {
+            let still = self
+                .store
+                .events(id)
+                .map(|events| stopped(&events).is_some());
+            let mut state = self.shared.lock();
+            match still {
+                Ok(true) if state.running.insert(id) => {
+                    drop(state);
+                    stop_jobs(&*self.lanes, &self.shared, id);
+                }
+                Ok(true) => {}
+                Ok(false) => {
+                    state.unstopped.remove(&id);
+                }
+                Err(error) => eprintln!("yardd: reading {id}'s record: {error}"),
             }
         }
     }
@@ -345,10 +370,7 @@ pub fn admit(
         // pass a release lets in starts beside the stop.
         state.running.insert(id);
         drop(state);
-        if let Err(error) = lanes.stop_jobs(id, shared) {
-            eprintln!("yardd: stopping {id}'s jobs after the spend brake: {error}");
-        }
-        shared.lock().running.remove(&id);
+        stop_jobs(lanes, shared, id);
         return Ok(Err(format!("the spend brake stopped {id}")));
     }
     state.running.insert(id);
@@ -469,11 +491,8 @@ pub fn pass(
             state.errors.remove(&id);
             drop(state);
             // No pass waits on the ticket's jobs now: stop them so their
-            // build slots free. It still counts as running meanwhile.
-            if let Err(error) = lanes.stop_jobs(id, shared) {
-                eprintln!("yardd: stopping {id}'s jobs after its park: {error}");
-            }
-            shared.lock().running.remove(&id);
+            // build slots free.
+            stop_jobs(lanes, shared, id);
         }
         Err(park) => {
             state.running.remove(&id);
@@ -484,16 +503,28 @@ pub fn pass(
     result
 }
 
+/// Stop the jobs of a ticket yardd has just stopped, which counts as running
+/// until this returns, so no pass a release lets in starts beside the stop.
+/// A stop that fails leaves the ticket in `unstopped`, for the next tick to
+/// try again.
+fn stop_jobs(lanes: &dyn Lanes, shared: &Shared, id: TicketId) {
+    let stopped = lanes.stop_jobs(id, shared);
+    let mut state = shared.lock();
+    match stopped {
+        Ok(()) => state.unstopped.remove(&id),
+        Err(error) => {
+            eprintln!("yardd: stopping {id}'s jobs: {error}");
+            state.unstopped.insert(id)
+        }
+    };
+    state.running.remove(&id);
+}
+
 /// Errors that neither count toward [`MAX_ERRORS`] nor reset the count:
 /// another pass over the ticket is running, or the pass lost its claim, as a
 /// close request makes it.
 fn uncounted(error: &ConductorError) -> bool {
-    matches!(
-        error,
-        ConductorError::PassRunning(_)
-            | ConductorError::Store(StoreError::ClaimLost { .. })
-            | ConductorError::Port(PortError::ClaimLost { .. })
-    )
+    matches!(error, ConductorError::PassRunning(_)) || error.claim_lost()
 }
 
 /// Undoes a pass's admission when the pass unwinds from a panic: on a
@@ -634,6 +665,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+    use crate::ports::PortError;
     use crate::store::testing::{new_ticket, ticket};
 
     /// Every pass ends in an error before reaching the conductor.
