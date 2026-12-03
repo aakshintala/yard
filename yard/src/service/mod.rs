@@ -104,6 +104,10 @@ pub struct State {
     /// The Apps whose key yardd found at startup: `agents`, `reviewer`.
     /// `yard doctor` reads them from the status.
     pub keys: Vec<String>,
+    /// The `NoModel` wait each ticket's last pass ended in, so it is told to
+    /// the operator once, not on every pass.
+    #[serde(skip)]
+    pub no_model: HashMap<TicketId, String>,
 }
 
 impl Shared {

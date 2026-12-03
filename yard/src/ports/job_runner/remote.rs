@@ -17,9 +17,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
 use super::live::{LiveJobRunner, check_key};
-use super::{JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState};
+use super::{JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick};
 use crate::ports::PortError;
-use crate::types::Tier;
 use crate::worker::key_kind;
 use crate::worker::protocol::{Ended, FILES, Fetched, JobFile, Message};
 
@@ -264,8 +263,8 @@ impl RemoteJobRunner {
 }
 
 impl JobRunner for RemoteJobRunner {
-    fn model(&self, kind: JobKind, tier: Tier) -> Option<JobModel> {
-        JobRunner::model(&self.policy, kind, tier)
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        JobRunner::pick(&self.policy, spec)
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {

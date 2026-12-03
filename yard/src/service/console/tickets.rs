@@ -508,7 +508,7 @@ fn step_text(event: &Event) -> Option<String> {
         Event::TierRaised { to, .. } => format!("Review tier raised to {to}"),
         Event::Parked(report) => format!("Parked: {}", park_reason(report.reason)),
         Event::RoundsAcknowledged { by } => format!("Rounds acknowledged by {by}"),
-        Event::Unparked { by } => match by.is_empty() {
+        Event::Unparked { by, .. } => match by.is_empty() {
             true => "Unparked".to_string(),
             false => format!("Unparked by {by}"),
         },
@@ -525,6 +525,7 @@ fn step_text(event: &Event) -> Option<String> {
         | Event::IssueClosed { .. }
         | Event::WorktreeRemoved { .. }
         | Event::BranchDeleted { .. }
+        | Event::JobModelPicked { .. }
         | Event::Unknown => return None,
     })
 }
