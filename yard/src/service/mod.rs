@@ -626,6 +626,67 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// An install that kept the old example's `briefs = "briefs"` reads it
+    /// against `/etc/yard`, where no briefs are. The upgrade steps rewrite it
+    /// to the installed briefs, and yardd then starts (#183).
+    #[test]
+    fn the_upgrade_points_an_old_relative_briefs_path_at_the_installed_briefs() {
+        let installed = "/usr/local/share/yard/briefs";
+        let install_md = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/INSTALL.md"),
+        )
+        .unwrap();
+        let upgrade = install_md
+            .split("\n## ")
+            .find(|section| section.starts_with("Upgrade"))
+            .expect("INSTALL.md has an Upgrade section");
+        let line = upgrade
+            .lines()
+            .find(|line| line.contains("sed -i") && line.contains("/etc/yard/yard.toml"))
+            .expect("Upgrade rewrites the briefs path in /etc/yard/yard.toml");
+        let script = line.split('\'').nth(1).expect("a quoted sed script");
+
+        // `dir` stands in for /etc/yard; the old value fails the start check.
+        let dir = temp_dir("upgrade");
+        let old = crate::config::testing::text("yard.db");
+        assert!(old.contains("\nbriefs = \"briefs\"\n"));
+        let config = Config::parse(&old, &dir).unwrap();
+        assert!(check_install(&config).is_err());
+
+        // The upgrade's own sed script, run as written.
+        let sed = |text: &str| {
+            use std::io::Write;
+            let mut sed = std::process::Command::new("sed")
+                .args(["-e", script])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            sed.stdin
+                .take()
+                .unwrap()
+                .write_all(text.as_bytes())
+                .unwrap();
+            let output = sed.wait_with_output().unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let upgraded = sed(&old);
+        let config = Config::parse(&upgraded, &dir).unwrap();
+        assert_eq!(config.jobs.briefs, PathBuf::from(installed));
+
+        // With the briefs installed there (the crate's briefs stand in),
+        // yardd starts.
+        let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let text = upgraded.replacen(&format!("{installed:?}"), &format!("{briefs:?}"), 1);
+        let config = Config::parse(&text, &dir).unwrap();
+        check_install(&config).unwrap();
+
+        // A config already pointing elsewhere is left as it is.
+        assert_eq!(sed(&text), text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_socket_appearing_after_the_check_is_not_replaced() {
         let dir = temp_dir("race");
