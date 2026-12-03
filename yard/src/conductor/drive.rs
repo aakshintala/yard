@@ -17,8 +17,8 @@ use crate::dispatcher::UNPARKED;
 use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Resolution, Worktree};
 use crate::ports::github::{
-    BaseCi, CheckState, GitHub, IssueClose, OpenPr, PrRead, PrSnapshot, PrState, PrWait, Rerun,
-    Reruns, ReviewStatus,
+    BaseCi, CheckState, FailedLog, GitHub, IssueClose, OpenPr, PrRead, PrSnapshot, PrState, PrWait,
+    Rerun, Reruns, ReviewStatus,
 };
 use crate::ports::job_runner::{
     CheckEnd, CheckFailure, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
@@ -1016,6 +1016,18 @@ impl Conductor<'_> {
                 // Findings held for surveyor wait on it, not on a fix.
                 let mut findings = self.store.open_findings(ticket.id)?;
                 findings.retain(|finding| !facts.surveyor.contains(&finding.id));
+                // A ruling on a `ci_failed` park: the fix is for CI, with the
+                // ruling in the amendments, and is sent no finding.
+                let brief = match facts.fix_owed {
+                    Some(ParkReason::CiFailed) => {
+                        findings.clear();
+                        let commit = need(&facts.pushed, "a pushed commit")?;
+                        let github = self.github.for_ticket(ticket.id);
+                        let logs = github.failed_logs(&ticket.repo, commit)?;
+                        format!("{brief}\n\n{}", ci_failure(commit, &logs))
+                    }
+                    _ => brief,
+                };
                 let round = facts.fixes + 1;
                 let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
                 let (job, result) = job(JobKind::Fix, worktree, brief, findings)?;
@@ -2233,6 +2245,31 @@ fn never_reached_model(state: JobState, text: &str) -> Option<&'static str> {
 const NOTHING_BUILT_LINES: usize = 20;
 
 /// The last `count` lines of `text`, in order.
+/// The brief section of a fix sent for CI: what failed on `commit`, with
+/// the last [`CI_LOG_LINES`] lines of each failed job's log.
+fn ci_failure(commit: &CommitSha, logs: &[FailedLog]) -> String {
+    let mut text = format!(
+        "## CI failed\n\nCI failed on {commit} and a role ruled on it: the amendments hold \
+         the ruling. Make the change it names so CI passes, without weakening or deleting a \
+         test the ticket asked for. Leave your changes uncommitted: yard commits them. There are \
+         no findings for this fix; end with `STATUS: DONE`.\n"
+    );
+    if logs.is_empty() {
+        text.push_str("\nGitHub gave no failed job's log.\n");
+    }
+    for FailedLog { job, log } in logs {
+        let tail = match log.is_empty() {
+            true => "(GitHub no longer has this log)".to_string(),
+            false => last_lines(log, CI_LOG_LINES),
+        };
+        text.push_str(&format!("\n### {job}\n\n```text\n{tail}\n```\n"));
+    }
+    text
+}
+
+/// How many lines of each failed CI job's log a CI fix's brief carries.
+const CI_LOG_LINES: usize = 200;
+
 fn last_lines(text: &str, count: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(count)..].join("\n")
