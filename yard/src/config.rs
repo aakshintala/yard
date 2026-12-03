@@ -54,14 +54,27 @@ pub struct Role {
     /// Open commitments the role may have at most.
     #[serde(default = "default_commitments_cap")]
     pub commitments_cap: u32,
+    /// Budget for the rendered `always` lessons: adding one past it is
+    /// refused.
+    #[serde(default = "default_lessons_max_bytes")]
+    pub lessons_always_max_bytes: usize,
+    /// Budget for the rendered matched lessons: the rest are left out.
+    #[serde(default = "default_lessons_max_bytes")]
+    pub lessons_matched_max_bytes: usize,
 }
 
 impl Default for Role {
     fn default() -> Role {
         Role {
             commitments_cap: default_commitments_cap(),
+            lessons_always_max_bytes: default_lessons_max_bytes(),
+            lessons_matched_max_bytes: default_lessons_max_bytes(),
         }
     }
+}
+
+fn default_lessons_max_bytes() -> usize {
+    8000
 }
 
 fn default_commitments_cap() -> u32 {
@@ -626,6 +639,31 @@ mod tests {
             let error = Config::parse(&text, Path::new("")).unwrap_err();
             assert!(error.to_string().contains("unknown field"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_role_table_sets_its_caps_and_budgets_and_refuses_unknown_keys() {
+        let full = testing::text("yard.db");
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert_eq!(config.role("flywheel"), Role::default());
+        assert_eq!(Role::default().lessons_always_max_bytes, 8000);
+        assert_eq!(Role::default().lessons_matched_max_bytes, 8000);
+        let table = "\n[roles.flywheel]\ncommitments_cap = 5\n\
+                     lessons_always_max_bytes = 100\nlessons_matched_max_bytes = 200\n";
+        let config = Config::parse(&(full.clone() + table), Path::new("")).unwrap();
+        let role = config.role("flywheel");
+        assert_eq!(
+            (
+                role.commitments_cap,
+                role.lessons_always_max_bytes,
+                role.lessons_matched_max_bytes
+            ),
+            (5, 100, 200)
+        );
+        assert_eq!(config.role("surveyor"), Role::default());
+        let unknown = full + "\n[roles.flywheel]\nlessons_max_bytes = 1\n";
+        let error = Config::parse(&unknown, Path::new("")).unwrap_err();
+        assert!(error.to_string().contains("unknown field"), "{error}");
     }
 
     #[test]

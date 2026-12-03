@@ -6,8 +6,8 @@
 use serde_json::{Value, json};
 
 use super::tickets::start_of_day;
-use crate::store::{Post, PostKind, ROLES, RoleStatus, Store, StoreError};
-use crate::types::TicketId;
+use crate::store::{CommitmentState, Post, PostKind, ROLES, RoleStatus, Store, StoreError};
+use crate::types::{TicketId, Timestamp};
 
 /// The kinds a role sheet lists.
 const SHEET_KINDS: [PostKind; 3] = [PostKind::Decision, PostKind::Alert, PostKind::Report];
@@ -46,8 +46,55 @@ pub fn one(store: &Store, name: &str) -> Result<Option<Value>, StoreError> {
         let waiting = status.map(|status| status.waiting).unwrap_or_default();
         map.insert("waiting".to_string(), json!(waiting));
         map.insert("posts".to_string(), json!(posts));
+        map.insert("lessons".to_string(), lessons(store, name)?);
+        let week = Timestamp(store.now().0 - WEEK_MS);
+        let changed = store.lessons_changed_since(name, week)?;
+        map.insert("lessons_changed_7d".to_string(), json!(changed));
+        map.insert("commitments".to_string(), commitments(store, name)?);
     }
     Ok(Some(value))
+}
+
+const WEEK_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+/// The role's live lessons, by id.
+fn lessons(store: &Store, name: &str) -> Result<Value, StoreError> {
+    let lessons: Vec<Value> = store
+        .live_lessons(name)?
+        .iter()
+        .map(|lesson| {
+            json!({
+                "id": lesson.name(),
+                "kind": lesson.kind,
+                "scope": lesson.scopes,
+                "text": lesson.text,
+                "evidence": lesson.evidence,
+                "created_at": lesson.created_at.0,
+                "last_applied_at": lesson.last_applied_at.map(|at| at.0),
+                "replaces": lesson.replaces.map(|id| format!("L-{id}")),
+            })
+        })
+        .collect();
+    Ok(json!(lessons))
+}
+
+/// The role's open and fired commitments, oldest first.
+fn commitments(store: &Store, name: &str) -> Result<Value, StoreError> {
+    let live = [CommitmentState::Open, CommitmentState::Fired];
+    let commitments: Vec<Value> = store
+        .commitments(Some(name), &live)?
+        .iter()
+        .map(|commitment| {
+            json!({
+                "id": commitment.name(),
+                "trigger": commitment.trigger,
+                "text": commitment.text,
+                "state": commitment.state,
+                "fired_at": commitment.fired_at.map(|at| at.0),
+            })
+        })
+        .collect();
+    Ok(json!(commitments))
 }
 
 /// A post as a role sheet and activity show it.

@@ -14,8 +14,8 @@ use super::actor::{self, Caller, Presented};
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    CliError, Command, CommitmentCommand, Output, Pace, TicketCommand, execute_store, outcome,
-    wait_output,
+    CliError, Command, CommitmentCommand, LessonCommand, Output, Pace, SessionCommand,
+    TicketCommand, execute_store, outcome, wait_output,
 };
 use crate::config::{Config, Enforce};
 use crate::dispatcher::{admit, pass};
@@ -303,7 +303,10 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Close { .. }
         | Command::Wait { .. }
         | Command::Token { .. }
-        | Command::Commitment { .. } => None,
+        | Command::Commitment { .. }
+        | Command::Lesson { .. }
+        | Command::Miss { .. }
+        | Command::Session { .. } => None,
     }
 }
 
@@ -318,8 +321,9 @@ fn command_word(command: &Command) -> String {
 
 /// The actor a command names by argument, when it names one: `--by` on
 /// `ack`, `unpark`, `answer`, `settle`, `close`, `ticket close` and
-/// `ticket tier`, `--holder` on `claim` and `run`, and `--role` on
-/// `status` and `commitment add`.
+/// `ticket tier`, `--holder` on `claim` and `run`, `--role` on `status`,
+/// `commitment add` and `lesson add`, and `--by` on `miss` and
+/// `session record`.
 fn claimed_name(command: &Command) -> Option<&str> {
     match command {
         Command::Ack { by, .. }
@@ -335,7 +339,14 @@ fn claimed_name(command: &Command) -> Option<&str> {
         Command::Run { holder, .. } => holder.as_deref(),
         Command::Commitment {
             command: CommitmentCommand::Add { role, .. },
+        }
+        | Command::Lesson {
+            command: LessonCommand::Add { role, .. },
         } => Some(role),
+        Command::Miss { by, .. }
+        | Command::Session {
+            command: SessionCommand::Record { by, .. },
+        } => Some(by),
         _ => None,
     }
 }

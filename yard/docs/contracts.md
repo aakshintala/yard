@@ -15,6 +15,7 @@ What the stage 1 modules promise each other. `spec.md` says why; this page says 
 | `src/store/decisions.rs` | Decisions on a ticket (`D-<ticket>-<n>`), owner answer or team decision | What the resolution note states |
 | `src/store/posts.rs` | The board: posts, topics, reads and waits | `yard post`, `yard read`, `yard wait`, `yard close` |
 | `src/store/commitments.rs` | Commitments (`C-<n>`): add, list, done, drop; firing in the store call that appends the matching event, and on ticket close | `yard commitment`, triggers (`docs/design/roles.md`) |
+| `src/store/lessons.rs`, `experiment.rs` | Lessons (`L-<n>`) with their scopes, the lessons matching a subject and the cut; misses (`M-<n>`) and session days | `yard lesson`, `yard miss`, `yard session` (`docs/design/roles.md`) |
 | `src/store/tokens.rs` | Tokens (hash only, never the token), revoke, the conditional rotate, the append-only `audit` record | Token storage |
 | `src/conductor/step.rs` | `Step`, `Outcome`, `Wait`, `ParkReason`, `ParkReport` | A new park reason or wait. Additions only |
 | `src/conductor/event.rs` | `Event`: the names and payloads below | A new event. Additions only; update this page |

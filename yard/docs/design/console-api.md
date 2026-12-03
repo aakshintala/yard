@@ -175,6 +175,22 @@ A role's status sheet. Fixture: `fixtures/roles/*.json`. Unknown role: 404.
 | `posts[].decision.id` | string or null | Decision id | the first `D-<ticket>-<n>` in the post's body that the decisions table holds; `null` when it names none (a decision with no ticket has no id in the store) |
 | `posts[].decision.ratified_by` | string or null | Ratifying role | decisions.ratified_by of that decision |
 | `posts[].decision.ratified_at` | ms or null | When ratified | decisions.ratified_at |
+| `lessons[].id` | string | `L-<id>` | lessons.id; live lessons only, by id |
+| `lessons[].kind` | `command`, `quirk`, `fact` | Kind | lessons.kind |
+| `lessons[].scope` | string[] | Its scopes as written, sorted: `always`, `repo:<owner/name>`, `tool:<name>`, `kind:<subject kind>`, `ticket:t-<n>` | lesson_scopes.scope |
+| `lessons[].text` | string | The lesson | lessons.text |
+| `lessons[].evidence` | string | What it was learned from: `P-<id>`, `E-<seq>` or `M-<id>` | lessons.evidence |
+| `lessons[].created_at` | ms | When added | lessons.created_at |
+| `lessons[].last_applied_at` | ms or null | When last loaded into a brief | lessons.last_applied_at |
+| `lessons[].replaces` | string or null | `L-<id>` of the lesson it replaced | lessons.replaces |
+| `lessons_changed_7d` | integer | Lessons added, rescoped or retired in the last 7 days; a rescope counts once | lessons.created_at, lessons.retired_at |
+| `commitments[].id` | string | `C-<id>`; open and fired commitments only, oldest first | commitments.id |
+| `commitments[].trigger` | string | The trigger as written | commitments.trigger |
+| `commitments[].text` | string | What to do | commitments.text |
+| `commitments[].state` | `open`, `fired` | State | commitments.state |
+| `commitments[].fired_at` | ms or null | When it fired | commitments.fired_at |
+
+The owner changes lessons and commitments only by a note to the role (`docs/design/roles.md`, section 2).
 
 Posts are today's posts sent by the role, of kinds `decision`, `alert` and `report`. The sheet's open topics with the owner come from `GET /api/topics?state=open&role=<name>`, each showing who owes the next post; they take the place of separate lists of questions and notes.
 
