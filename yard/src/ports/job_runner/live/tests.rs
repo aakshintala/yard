@@ -952,6 +952,46 @@ fn the_check_does_not_inherit_the_runners_environment() {
     }
 }
 
+/// A check runs with a cleared environment, yet git in the lane's worktree
+/// still reaches `yard credential` with the client config.
+#[test]
+fn a_check_reaches_the_credential_helper_with_its_config() {
+    let setup = Setup::new("check-credential");
+    let lane = setup.repo();
+    let config = setup.root.join("yard.toml");
+    let mut git = LiveGit::new(setup.root.join("clones"), setup.root.join("worktrees"));
+    git.credential_config = Some(config.clone());
+    crate::ports::git::Git::worktree(&git, "example/widgets", TicketId(3)).unwrap();
+    // A `yard` that answers only when given a config, as the real one does.
+    let yard = setup.bin("yard");
+    fs::write(
+        &yard,
+        "#!/bin/sh\ncat >/dev/null\n[ \"$1\" = --config ] || { echo 'no config' >&2; exit 2; }\n\
+         echo \"config=$2\" >&2\nprintf 'username=x-access-token\\npassword=tok\\n'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&yard, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut live = setup.config();
+    live.check = "printf 'protocol=https\\nhost=github.com\\npath=example/widgets.git\\n\\n' \
+                  | GIT_TERMINAL_PROMPT=0 git credential fill"
+        .to_string();
+    let runner = LiveJobRunner::new(live);
+    let spec = JobSpec {
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start("t-3-check-1-1", &spec).unwrap();
+    let state = runner.wait(&job).unwrap();
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    assert_eq!(state, JobState::Succeeded, "{log}");
+    assert!(log.contains("password=tok"), "{log}");
+    assert!(
+        log.contains(&format!("config={}", config.display())),
+        "{log}"
+    );
+}
+
 /// `delegate watch` exits 1 on a timeout, and that alone does not mean the
 /// job runs: its state decides.
 #[test]

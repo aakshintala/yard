@@ -56,8 +56,9 @@ impl<'a> Redactor<'a> {
     /// keys, `YARD_TOKEN`, the configured hosts and the console's origin.
     /// `issued` says whether a word is a token yardd issued.
     pub fn from_config(config: &Config, issued: Box<dyn Fn(&str) -> bool + 'a>) -> Redactor<'a> {
-        let mut files: Vec<&PathBuf> = vec![&config.github.agents.key_path];
-        files.push(&config.github.reviewer.key_path);
+        let mut files: Vec<&PathBuf> = Vec::new();
+        files.extend(config.github.agents.key_path.as_ref());
+        files.extend(config.github.reviewer.key_path.as_ref());
         files.extend(config.client.token_file.as_ref());
         files.extend(
             config
