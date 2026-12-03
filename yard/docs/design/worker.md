@@ -177,7 +177,13 @@ WantedBy=multi-user.target
 - Every job is a child of the runner, so it lands in `yard-lanes.slice`: lanes get 80% of memory at most and half the CPU weight of `yardd` and the roles, which stay in `system.slice`. Today checks run inside `yardd`'s unit; slice 1 moves them out.
 - `yardd.service` is unchanged. `After=yardd.service` only orders the box's worker; a worker starts fine before `yardd` and retries.
 - The percentages are a starting point for flywheel to tune; they are not the owner's call.
-- Still UNVERIFIED (spec 4.9): that harness logins for `yard-lane` work from a unit with no login, and whether Fiber refuses a prompt from a process systemd started (fiber#4483). Slice 5 tests both.
+- Harness logins. Each harness on the box keeps its login in a file under the user's home, not a keyring, so a unit that sets `HOME` can read it with no login session. Still UNVERIFIED as `yard-lane`: nobody has run a harness as that user, and no Claude login exists on the box today. Slice 5 tests each harness the config names.
+- A harness that needs a user session. One harness runs a per-user hub as a systemd user service, which needs the user's service manager, and a system unit with `User=yard-lane` has none. The owner's steps therefore turn on lingering for `yard-lane` (`loginctl enable-linger yard-lane`), and the runner unit sets `XDG_RUNTIME_DIR=/run/user/<uid>`. Rejected: a second system unit for the hub. It would put one harness's layout into yard's units. Slice 5's test starts a job of that harness from the runner after a boot with nobody logged in.
+- The uid split is the only containment. The harnesses' own sandboxes cannot start on the box (unprivileged user namespaces are restricted), and a new user does not change that. Nothing in this design counts on a harness sandbox.
+- A test that must not descend from a model session runs as the conductor's check, never inside a job's own session: a check the runner starts has no harness for a parent. A repo with such tests says so in its briefs (fiber#5398 is the case).
+- `gh` and jobs. A job gets a git credential for fetch only through `yard askpass`, and no `GH_TOKEN`. The conductor opens the PR, writes its body and posts the verdict; a job reads its ticket from its brief. Briefs do not tell a job to run `gh`, and a job that does is refused by GitHub, not by yard.
+
+Moving an existing host to `yard-lane`: the runner starts from fresh clones under its own roots. Worktrees and build directories made under another account are not handed over; tickets in flight there finish or are relaunched, and the old trees are removed by the role that owns the host once nothing runs in them. Build caches under the old account's home do not carry over, so the first builds are cold; with a build directory per slot (repos.md section 3) that is `builds` cold builds, not one per lane.
 
 macOS: no unit. The Mac worker is started by hand as the owner's account and takes only tickets marked for it (identities.md section 3). The Mac is a lane host, not the factory, so requirement 2 of spec 4.9 (restart at boot with no login) is met by the box alone.
 - Rejected: a LaunchDaemon with `UserName` set to a lane user: it starts at boot with no login, but the harnesses' Keychain logins may not be readable outside a login session, and it needs a second macOS user.
@@ -265,7 +271,7 @@ Done when:
 - `yard runner` exists and the worker forwards `launch`, `find`, `cancel`, `git`, `fetch` and `result` to it over `/run/yard/runner.sock`; the worker starts no job, check or git command itself. A test runs a job that tries to read the worker's token file and `/proc/<worker pid>/environ` and is refused by the kernel; another restarts the worker mid-job and `find` returns the running job's handle from the runner.
 - `deploy/yard-lanes.slice`, `deploy/yard-worker.service` and `deploy/yard-runner.service` exist as in section 7; `deploy/INSTALL.md` adds the `yard-worker` and `yard-lane` users, `/etc/yard/worker.toml`, the token file (owner step) and `systemctl enable --now yard-runner yard-worker`. `yard-worker.service` has `Requires=` and `After=yard-runner.service`, so starting the worker starts the runner.
 - On the box, after a reboot with nobody logged in, both units are active, `yard status` shows the box's worker connected and a ticket runs to `check.done` with its jobs in `yard-lanes.slice` (`systemctl status yard-lanes.slice` lists them).
-- The two UNVERIFIED items in spec 4.9 about boot and fiber#4483 are tested and the spec line updated with the result.
+- The two UNVERIFIED items in spec 4.9 about boot and fiber#4483 are tested and the spec line updated with the result: after a boot with nobody logged in, one job of each configured harness runs from the runner unit, the one that needs a user session included.
 
 ### W7. The Mac as a second lane host
 
@@ -279,4 +285,4 @@ Done when:
 
 ## Owner's steps
 
-Not decisions, but only the owner can do them: make each worker's token file (`openssl rand -hex 32` into a file readable only by `yard` on the box and by the lane user on its host); allow the Mac to reach the box's `worker_listen` port in the tailnet's access rules; log the lane user in to each harness on each lane host.
+Not decisions, but only the owner can do them: turn on lingering for `yard-lane` (`loginctl enable-linger yard-lane`); make each worker's token file (`openssl rand -hex 32` into a file readable only by `yard` on the box and by the lane user on its host); allow the Mac to reach the box's `worker_listen` port in the tailnet's access rules; log the lane user in to each harness on each lane host.
