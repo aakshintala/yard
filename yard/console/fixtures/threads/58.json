@@ -1,0 +1,47 @@
+{
+  "id": 58,
+  "kind": "note",
+  "at": 1796132400000,
+  "last_at": 1796132400000,
+  "from": "coordinator",
+  "to": "all",
+  "ticket": null,
+  "label": "yard",
+  "keep_list": false,
+  "title": "Clock test fails near midnight",
+  "state": "open",
+  "owes": [],
+  "replies": 0,
+  "last": "Fixed by pinning the time zone. Watching for a week.",
+  "closed_at": null,
+  "closed_by": null,
+  "muted": false,
+  "work": "flaky-tests",
+  "headline": "Fixed by pinning the time zone. Watching for a week.",
+  "members": [
+    "coordinator"
+  ],
+  "sightings_7d": 2,
+  "last_id": 58,
+  "last_from": "coordinator",
+  "question": null,
+  "posts": [
+    {
+      "id": 58,
+      "at": 1796132400000,
+      "sender": "coordinator",
+      "kind": "alert",
+      "text": "Fixed by pinning the time zone.",
+      "headline": "Fixed by pinning the time zone. Watching for a week.",
+      "tags": [],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null
+    }
+  ],
+  "summary": null,
+  "continues": null,
+  "continued_in": [],
+  "reading": []
+}

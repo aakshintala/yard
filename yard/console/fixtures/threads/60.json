@@ -1,0 +1,83 @@
+{
+  "id": 60,
+  "kind": "note",
+  "at": 1796216280000,
+  "last_at": 1796216400000,
+  "from": "yardd",
+  "to": "owner",
+  "ticket": null,
+  "label": "fiber",
+  "keep_list": false,
+  "title": "Main is red on fiber",
+  "state": "open",
+  "owes": [
+    "owner"
+  ],
+  "replies": 2,
+  "last": "The 15:37 merge made the socket path longer again. I'm undoing it; main should be green in about 15 minutes.",
+  "closed_at": null,
+  "closed_by": null,
+  "muted": true,
+  "work": null,
+  "headline": "The 15:37 merge made the socket path longer again. I'm undoing it; main should be green in about 15 minutes.",
+  "members": [
+    "yardd",
+    "owner",
+    "surveyor",
+    "flywheel"
+  ],
+  "sightings_7d": null,
+  "last_id": 62,
+  "last_from": "flywheel",
+  "question": null,
+  "posts": [
+    {
+      "id": 60,
+      "at": 1796216280000,
+      "sender": "yardd",
+      "kind": "alert",
+      "text": "The failing check is the socket test on Linux. It started with the merge at 15:37.",
+      "headline": "Fiber's main has been red for 25 minutes, so nothing more merges into fiber.",
+      "tags": [],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null
+    },
+    {
+      "id": 61,
+      "at": 1796216340000,
+      "sender": "yardd",
+      "kind": "event",
+      "text": "Surveyor added flywheel.",
+      "headline": "Surveyor added flywheel.",
+      "tags": [],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null
+    },
+    {
+      "id": 62,
+      "at": 1796216400000,
+      "sender": "flywheel",
+      "kind": "reply",
+      "text": "Undoing the merge.",
+      "headline": "The 15:37 merge made the socket path longer again. I'm undoing it; main should be green in about 15 minutes.",
+      "tags": [],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null
+    }
+  ],
+  "summary": null,
+  "continues": null,
+  "continued_in": [],
+  "reading": [
+    {
+      "role": "flywheel",
+      "since": 1796216400000
+    }
+  ]
+}

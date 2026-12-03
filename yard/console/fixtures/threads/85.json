@@ -1,0 +1,53 @@
+{
+  "id": 85,
+  "kind": "note",
+  "at": 1796215200000,
+  "last_at": 1796215200000,
+  "from": "owner",
+  "to": "design",
+  "ticket": null,
+  "label": "identities",
+  "keep_list": false,
+  "title": "Sign-in page, second pass",
+  "state": "open",
+  "owes": [
+    "design"
+  ],
+  "replies": 0,
+  "last": "The page on localhost still talks about passkeys that can't work there.",
+  "closed_at": null,
+  "closed_by": null,
+  "muted": false,
+  "work": "identities",
+  "headline": null,
+  "members": [
+    "owner",
+    "design"
+  ],
+  "sightings_7d": null,
+  "last_id": 85,
+  "last_from": "owner",
+  "question": null,
+  "posts": [
+    {
+      "id": 85,
+      "at": 1796215200000,
+      "sender": "owner",
+      "kind": "note",
+      "text": "The page on localhost still talks about passkeys that can't work there.",
+      "headline": null,
+      "tags": [],
+      "cc": [],
+      "reply_to": 80,
+      "question": null,
+      "answered": null
+    }
+  ],
+  "summary": null,
+  "continues": {
+    "id": 80,
+    "title": "Sign-in page wording"
+  },
+  "continued_in": [],
+  "reading": []
+}

@@ -1,0 +1,79 @@
+{
+  "id": 80,
+  "kind": "note",
+  "at": 1795976400000,
+  "last_at": 1795977600000,
+  "from": "owner",
+  "to": "surveyor",
+  "ticket": null,
+  "label": "identities",
+  "keep_list": false,
+  "title": "Sign-in page wording",
+  "state": "closed",
+  "owes": [],
+  "replies": 2,
+  "last": "",
+  "closed_at": 1795977600000,
+  "closed_by": "owner",
+  "muted": false,
+  "work": "identities",
+  "headline": null,
+  "members": [
+    "owner",
+    "design"
+  ],
+  "sightings_7d": null,
+  "last_id": 82,
+  "last_from": "owner",
+  "question": null,
+  "posts": [
+    {
+      "id": 80,
+      "at": 1795976400000,
+      "sender": "owner",
+      "kind": "note",
+      "text": "The sign-in page reads like a legal notice.",
+      "headline": null,
+      "tags": [],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null
+    },
+    {
+      "id": 81,
+      "at": 1795977000000,
+      "sender": "design",
+      "kind": "reply",
+      "text": "Rewritten.",
+      "headline": "Rewritten in plain words: one line on what a passkey is.",
+      "tags": [],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null
+    },
+    {
+      "id": 82,
+      "at": 1795977600000,
+      "sender": "owner",
+      "kind": "closed",
+      "text": "",
+      "headline": null,
+      "tags": [],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null
+    }
+  ],
+  "summary": null,
+  "continues": null,
+  "continued_in": [
+    {
+      "id": 85,
+      "title": "Sign-in page, second pass"
+    }
+  ],
+  "reading": []
+}

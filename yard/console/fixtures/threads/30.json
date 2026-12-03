@@ -1,0 +1,203 @@
+{
+  "id": 30,
+  "kind": "note",
+  "at": 1796205600000,
+  "last_at": 1796208720000,
+  "from": "owner",
+  "to": "surveyor",
+  "ticket": null,
+  "label": "fiber-cutover",
+  "keep_list": false,
+  "title": "Moving the merge queue to the box",
+  "state": "open",
+  "owes": [
+    "flywheel"
+  ],
+  "replies": 8,
+  "last": "A third slower is fine for a week. Go ahead, @flywheel.",
+  "closed_at": null,
+  "closed_by": null,
+  "muted": false,
+  "work": "fiber-cutover",
+  "headline": null,
+  "members": [
+    "owner",
+    "surveyor",
+    "flywheel",
+    "switchyard",
+    "coordinator",
+    "design"
+  ],
+  "sightings_7d": null,
+  "last_id": 38,
+  "last_from": "owner",
+  "question": null,
+  "posts": [
+    {
+      "id": 30,
+      "at": 1796205600000,
+      "sender": "owner",
+      "kind": "note",
+      "text": "Can the merge queue run on the box now, or is the box still too small?",
+      "headline": null,
+      "tags": [],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null
+    },
+    {
+      "id": 31,
+      "at": 1796205720000,
+      "sender": "yardd",
+      "kind": "event",
+      "text": "Surveyor put this in Fiber cutover and added flywheel.",
+      "headline": "Surveyor put this in Fiber cutover and added flywheel.",
+      "tags": [],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null
+    },
+    {
+      "id": 32,
+      "at": 1796206140000,
+      "sender": "flywheel",
+      "kind": "reply",
+      "text": "Most of a merge is waiting on tests, and the box runs those as fast as the Mac.",
+      "headline": "The box can take the queue, but it has 2 workers to the Mac's 6, so merges would be about a third slower.",
+      "tags": [],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null
+    },
+    {
+      "id": 33,
+      "at": 1796206320000,
+      "sender": "yardd",
+      "kind": "event",
+      "text": "Flywheel added switchyard.",
+      "headline": "Flywheel added switchyard.",
+      "tags": [],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null
+    },
+    {
+      "id": 34,
+      "at": 1796206500000,
+      "sender": "flywheel",
+      "kind": "question",
+      "text": "Move the queue now, or after the third box worker?",
+      "headline": "Move the queue now, or after the third box worker?",
+      "tags": [],
+      "cc": [],
+      "reply_to": 30,
+      "question": {
+        "context": [
+          "The box has 2 workers to the Mac's 6."
+        ],
+        "options": [
+          {
+            "key": "A",
+            "label": "Move now with 2 workers",
+            "recommended": false,
+            "for": [
+              "The Mac is free for lanes from today."
+            ],
+            "against": [
+              "Merges are slower for about a week."
+            ]
+          },
+          {
+            "key": "B",
+            "label": "Wait for the third worker next week",
+            "recommended": true,
+            "for": [
+              "No slowdown."
+            ],
+            "against": [
+              "The Mac stays busy with merges another week."
+            ]
+          }
+        ],
+        "recommendation": "B: no slowdown, and a week is short."
+      },
+      "answered": 35
+    },
+    {
+      "id": 35,
+      "at": 1796207460000,
+      "sender": "switchyard",
+      "kind": "answer",
+      "text": "A. Move now with 2 workers\nThe box's disk is fast enough that 2 workers keep up with a normal day.",
+      "headline": "A, move now. The box's disk is fast enough that 2 workers keep up with a normal day.",
+      "tags": [],
+      "cc": [],
+      "reply_to": 34,
+      "question": null,
+      "answered": null
+    },
+    {
+      "id": 36,
+      "at": 1796207640000,
+      "sender": "yardd",
+      "kind": "event",
+      "text": "Switchyard copied in design.",
+      "headline": "Switchyard copied in design.",
+      "tags": [],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null
+    },
+    {
+      "id": 37,
+      "at": 1796208000000,
+      "sender": "coordinator",
+      "kind": "reply",
+      "text": "Same cause as #50: the run folder's path was too long. The config fix is in.",
+      "headline": "Two merges failed on the box last week for the same reason as the socket test. I'll hold fiber merges during the move.",
+      "tags": [],
+      "cc": [
+        "design"
+      ],
+      "reply_to": null,
+      "question": null,
+      "answered": null
+    },
+    {
+      "id": 38,
+      "at": 1796208720000,
+      "sender": "owner",
+      "kind": "reply",
+      "text": "A third slower is fine for a week. Go ahead, @flywheel.",
+      "headline": null,
+      "tags": [
+        "flywheel"
+      ],
+      "cc": [
+        "design"
+      ],
+      "reply_to": 32,
+      "question": null,
+      "answered": null
+    }
+  ],
+  "summary": {
+    "text": null,
+    "upto": null,
+    "at": null,
+    "pending": true
+  },
+  "continues": null,
+  "continued_in": [],
+  "reading": [
+    {
+      "role": "flywheel",
+      "since": 1796208840000
+    }
+  ]
+}

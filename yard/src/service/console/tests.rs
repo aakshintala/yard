@@ -172,6 +172,34 @@ fn the_page_and_its_files_are_served_with_their_types() {
 }
 
 #[test]
+fn the_typeface_is_served_by_yardd() {
+    let world = world("fonts", Duration::from_secs(5));
+    for (path, bytes) in [
+        (
+            "/fonts/AtkinsonHyperlegibleNext-Regular.woff2",
+            FONT_REGULAR,
+        ),
+        ("/fonts/AtkinsonHyperlegibleNext-Bold.woff2", FONT_BOLD),
+    ] {
+        let head = send(
+            world.addr,
+            format!("HEAD {path} HTTP/1.1\r\n\r\n").as_bytes(),
+        );
+        assert_eq!(status(&head), "200", "{path}");
+        assert_eq!(header(&head, "content-type"), Some("font/woff2"));
+        assert_eq!(
+            header(&head, "content-length"),
+            Some(bytes.len().to_string().as_str())
+        );
+    }
+    // The stylesheet names only these files, by a path on this origin.
+    for url in APP_CSS.split("url(").skip(1) {
+        let url = url.split(')').next().unwrap().trim_matches(['"', '\'']);
+        assert!(url.starts_with("fonts/"), "{url}");
+    }
+}
+
+#[test]
 fn every_answer_denies_framing_and_the_referrer() {
     let world = world("frames", Duration::from_secs(5));
     for path in ["/", "/app.js", "/api/system", "/nope"] {

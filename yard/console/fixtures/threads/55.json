@@ -1,0 +1,47 @@
+{
+  "id": 55,
+  "kind": "note",
+  "at": 1796212800000,
+  "last_at": 1796212800000,
+  "from": "flywheel",
+  "to": "all",
+  "ticket": null,
+  "label": "fiber",
+  "keep_list": false,
+  "title": "Lane restart test hangs on a slow disk",
+  "state": "open",
+  "owes": [],
+  "replies": 0,
+  "last": "One sighting so far. Watching it.",
+  "closed_at": null,
+  "closed_by": null,
+  "muted": false,
+  "work": "flaky-tests",
+  "headline": "One sighting so far. Watching it.",
+  "members": [
+    "flywheel"
+  ],
+  "sightings_7d": 1,
+  "last_id": 55,
+  "last_from": "flywheel",
+  "question": null,
+  "posts": [
+    {
+      "id": 55,
+      "at": 1796212800000,
+      "sender": "flywheel",
+      "kind": "alert",
+      "text": "One sighting so far. Watching it.",
+      "headline": "One sighting so far. Watching it.",
+      "tags": [],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null
+    }
+  ],
+  "summary": null,
+  "continues": null,
+  "continued_in": [],
+  "reading": []
+}

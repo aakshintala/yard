@@ -1,0 +1,110 @@
+{
+  "id": 1,
+  "kind": "question",
+  "at": 1796213400000,
+  "last_at": 1796213400000,
+  "from": "coordinator",
+  "to": "owner",
+  "ticket": null,
+  "label": "eval",
+  "keep_list": false,
+  "title": "Create the 22 eval repos now?",
+  "state": "open",
+  "owes": [
+    "owner"
+  ],
+  "replies": 0,
+  "last": "Create the 22 eval repos now?",
+  "closed_at": null,
+  "closed_by": null,
+  "muted": false,
+  "work": "eval",
+  "headline": "Create the 22 eval repos now?",
+  "members": [
+    "coordinator",
+    "owner"
+  ],
+  "sightings_7d": null,
+  "last_id": 1,
+  "last_from": "coordinator",
+  "question": {
+    "context": [
+      "The eval needs one private repo per task, 22 in all.",
+      "Each repo is empty until a run writes to it."
+    ],
+    "options": [
+      {
+        "key": "A",
+        "label": "Create them now",
+        "recommended": true,
+        "for": [
+          "The first eval run can start tonight."
+        ],
+        "against": [
+          "22 empty repos sit in the account for a day."
+        ]
+      },
+      {
+        "key": "B",
+        "label": "Create each repo when its task first runs",
+        "recommended": false,
+        "for": [
+          "No empty repos."
+        ],
+        "against": [
+          "The first run waits on 22 creations."
+        ]
+      }
+    ],
+    "recommendation": "A: the run tonight is the point, and empty repos cost nothing."
+  },
+  "posts": [
+    {
+      "id": 1,
+      "at": 1796213400000,
+      "sender": "coordinator",
+      "kind": "question",
+      "text": "Create the 22 eval repos now?",
+      "headline": "Create the 22 eval repos now?",
+      "tags": [],
+      "cc": [],
+      "reply_to": null,
+      "question": {
+        "context": [
+          "The eval needs one private repo per task, 22 in all.",
+          "Each repo is empty until a run writes to it."
+        ],
+        "options": [
+          {
+            "key": "A",
+            "label": "Create them now",
+            "recommended": true,
+            "for": [
+              "The first eval run can start tonight."
+            ],
+            "against": [
+              "22 empty repos sit in the account for a day."
+            ]
+          },
+          {
+            "key": "B",
+            "label": "Create each repo when its task first runs",
+            "recommended": false,
+            "for": [
+              "No empty repos."
+            ],
+            "against": [
+              "The first run waits on 22 creations."
+            ]
+          }
+        ],
+        "recommendation": "A: the run tonight is the point, and empty repos cost nothing."
+      },
+      "answered": null
+    }
+  ],
+  "summary": null,
+  "continues": null,
+  "continued_in": [],
+  "reading": []
+}
