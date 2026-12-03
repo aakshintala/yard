@@ -68,8 +68,8 @@ impl Store {
 
     /// What a running ticket is doing and where: its step as the position
     /// fold places it, with the kind of its unfinished job if it has one;
-    /// and the host of its latest run, else the host in its claim holder's
-    /// name.
+    /// and the host in its claim holder's name, else the host of its latest
+    /// run.
     fn current_step(&self, ticket: TicketId, holder: &str) -> Result<(String, String), StoreError> {
         use crate::conductor::{Event, Facts, Position, Step, place};
         use rusqlite::OptionalExtension;
@@ -95,20 +95,24 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
-        let host: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT host FROM runs WHERE ticket_id = ?1 ORDER BY id DESC LIMIT 1",
-                [ticket.0],
-                |row| row.get(0),
-            )
-            .optional()?;
         let step = match job {
             Some(job) => format!("step {step}, {job} job running"),
             None => format!("step {step}"),
         };
-        let host =
-            host.unwrap_or_else(|| holder.strip_prefix("run@").unwrap_or(holder).to_string());
+        // The claim holder is where the ticket is now: a run row of an
+        // earlier host is stale until the new run's row is created.
+        let host = match holder.strip_prefix("run@") {
+            Some(host) => host.to_string(),
+            None => self
+                .conn
+                .query_row(
+                    "SELECT host FROM runs WHERE ticket_id = ?1 ORDER BY id DESC LIMIT 1",
+                    [ticket.0],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .unwrap_or_else(|| holder.to_string()),
+        };
         Ok((step, host))
     }
 

@@ -729,6 +729,7 @@ fn repo_entry(decision: &RepoDecision) -> String {
 fn decisions(store: &Store, role: &Role, about: &About) -> Result<Part, BriefError> {
     let name = "Decisions";
     let budget = role.decisions_max_bytes;
+    let head = heading(name);
     let line = |text: &str| format!("{}\n", cut(text, DECISION_ENTRY_MAX - 1));
     // Each ticket whose decisions qualify, with how many: the subject first,
     // then each joined ticket in the joined group's order.
@@ -762,25 +763,57 @@ fn decisions(store: &Store, role: &Role, about: &About) -> Result<Part, BriefErr
     let repo_arg = about.repo.clone().unwrap_or_default();
     // One line per ticket with any left out, each with its own count, then
     // the repo line: what is left out when `shown` are the entries kept.
-    let left_out = |shown: &[(Option<TicketId>, String)]| {
-        let count = |of: Option<TicketId>| shown.iter().filter(|(id, _)| *id == of).count();
+    let count = |shown: &[(Option<TicketId>, String)], of: Option<TicketId>| {
+        shown.iter().filter(|(id, _)| *id == of).count()
+    };
+    let ticket_lines = |shown: &[(Option<TicketId>, String)]| {
         let mut text = String::new();
         for &(ticket, total) in &tickets {
-            let n = total - count(Some(ticket));
+            let n = total - count(shown, Some(ticket));
             if n > 0 {
                 text +=
                     &format!("{n} decisions left out; `yard read --decisions --ticket {ticket}`\n");
             }
         }
-        let n = repo_total - count(None);
+        text
+    };
+    // The per-ticket lines grow with the joined tickets. When they would
+    // not fit the budget with nothing kept, one line stands for them all:
+    // the subject's reader returns the joined group too.
+    let repo_line = |n: usize| {
+        format!("{n} repo decisions left out; `yard read --decisions --repo {repo_arg}`\n")
+    };
+    let collapse = !tickets.is_empty() && {
+        let repo = if repo_total > 0 {
+            repo_line(repo_total).len()
+        } else {
+            0
+        };
+        head.len() + 1 + ticket_lines(&[]).len() + repo > budget
+    };
+    let left_out = |shown: &[(Option<TicketId>, String)]| {
+        let mut text = String::new();
+        if collapse {
+            let n: usize = tickets
+                .iter()
+                .map(|&(ticket, total)| total - count(shown, Some(ticket)))
+                .sum();
+            if n > 0 {
+                let subject = tickets[0].0;
+                text += &format!(
+                    "{n} decisions left out across {subject} and the tickets joined to it; \
+                     `yard read --decisions --ticket {subject}`\n"
+                );
+            }
+        } else {
+            text += &ticket_lines(shown);
+        }
+        let n = repo_total - count(shown, None);
         if n > 0 {
-            text += &format!(
-                "{n} repo decisions left out; `yard read --decisions --repo {repo_arg}`\n"
-            );
+            text += &repo_line(n);
         }
         text
     };
-    let head = heading(name);
     let mut kept = 0;
     let mut used = head.len() + 1;
     for (index, (_, entry)) in entries.iter().enumerate() {
@@ -1170,6 +1203,41 @@ mod tests {
         let shown = decisions.lines().filter(|l| l.starts_with("- ")).count();
         let total: usize = ticket_left_out(decisions).iter().map(|(n, _)| n).sum();
         assert_eq!(total, SAME_TICKET_CAP + 1 + JOINED_CAP + 2 - shown);
+    }
+
+    #[test]
+    fn many_joined_tickets_collapse_the_footer_into_one_line_that_fits() {
+        let (store, clock) = store();
+        let t1 = ticket(&store, "subject", &[]).id;
+        for n in 0..20 {
+            let joined = ticket(&store, "joined", &[t1]).id;
+            clock.advance(Duration::from_secs(1));
+            decide(&store, Some(joined), &format!("J {n}"), NewReach::default());
+        }
+        let subject = write(&store, PostKind::Note, Some(t1), "What now?");
+        let subject = format!("topic:{}", subject.id);
+        for min in [crate::config::MIN_PART_BYTES, 700] {
+            let role = Role {
+                decisions_max_bytes: min,
+                ..Role::default()
+            };
+            let built = brief_with(&store, &role, &subject);
+            let decisions = part(&built, "Decisions");
+            assert!(decisions.len() <= min, "{}", decisions.len());
+            let shown = decisions.lines().filter(|l| l.starts_with("- ")).count();
+            let last = decisions.trim_end().lines().last().unwrap();
+            assert_eq!(
+                last,
+                format!(
+                    "{} decisions left out across {t1} and the tickets joined to it; \
+                     `yard read --decisions --ticket {t1}`",
+                    20 - shown
+                ),
+                "{decisions}"
+            );
+            assert!(decisions.ends_with("`\n\n"), "{decisions}");
+            assert!(ticket_left_out(decisions).is_empty(), "{decisions}");
+        }
     }
 
     /// The per-ticket "decisions left out" lines of part 7, in order: each
@@ -1650,6 +1718,25 @@ mod tests {
         let text = store.factory_lines(None).unwrap().join("\n");
         assert!(!text.contains("running"), "{text}");
         assert!(text.contains("parked t-1: questions, 0 min"), "{text}");
+    }
+
+    #[test]
+    fn a_ticket_claimed_on_a_new_host_runs_there_before_its_run_row_exists() {
+        let (store, _) = store();
+        let t1 = ticket(&store, "moving", &[]).id;
+        store
+            .claim(t1, "run@mac", Duration::from_secs(3600))
+            .unwrap();
+        store.start_run(t1, "mac").unwrap();
+        store.release_claim(t1, "run@mac").unwrap();
+        store
+            .claim(t1, "run@box", Duration::from_secs(3600))
+            .unwrap();
+        let text = store.factory_lines(None).unwrap().join("\n");
+        assert!(
+            text.contains("running t-1: step") && text.contains(" on box, held by run@box"),
+            "{text}"
+        );
     }
 
     #[test]

@@ -4,7 +4,7 @@
 use super::actor::Actor;
 use crate::cli::{Command, CommitmentCommand, LessonCommand, TicketCommand, TokenCommand};
 use crate::conductor::{Event, ParkReason};
-use crate::store::{Store, StoreError};
+use crate::store::{PostKind, Store, StoreError};
 use crate::types::TicketId;
 
 /// Why a request is refused.
@@ -201,6 +201,17 @@ pub fn authorize(actor: &Actor, command: &Command, facts: &dyn Facts) -> Result<
         Command::Pause | Command::Resume => match who {
             Owner | Admin | Flywheel => Ok(()),
             _ => refuse("pause or resume launching"),
+        },
+        // A decision post reaches every later brief, a lane's Amendments
+        // included, and may replace another: only what may `answer` may
+        // post one, as for a note on an unpark.
+        Command::Post {
+            kind: PostKind::Decision,
+            ..
+        } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("post a decision: only a role, the owner or admin may"),
         },
         Command::Post { .. }
         | Command::Read { .. }
@@ -421,6 +432,13 @@ mod tests {
             ],
             &facts,
             "yyyyyy---",
+        );
+        row(
+            &[
+                "post", "--from", "x", "--to", "all", "--kind", "decision", "--text", "T",
+            ],
+            &facts,
+            "yyyyy----",
         );
         row(&["read", "--for", "x"], &facts, "yyyyyy---");
         row(&["wait", "--for", "x", "--after", "0"], &facts, "yyyyyy---");
