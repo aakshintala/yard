@@ -625,9 +625,12 @@ fn a_park_after_a_failed_check_names_a_file_on_yardds_side_with_the_checks_outpu
         .iter()
         .map(|log| PathBuf::from(log.as_str().unwrap()))
         .collect();
-    let check = logs
-        .iter()
-        .find(|log| log.to_string_lossy().contains("-check-"));
+    // Match the job key, not the whole path: run under a yard check, the
+    // temp dir is itself named for a check job.
+    let check = logs.iter().find(|log| {
+        log.strip_prefix(&lane.config.jobs.state)
+            .is_ok_and(|key| key.to_string_lossy().contains("-check-"))
+    });
     let check = check.unwrap_or_else(|| panic!("{logs:?}"));
     assert!(check.starts_with(&lane.config.jobs.state), "{check:?}");
     assert_eq!(check.file_name().unwrap(), "stdout");

@@ -5,6 +5,7 @@ Status: slices 1 to 3 and 5 below are served; the rest is a proposal, 2026-12-02
 ## Rules
 
 - `yardd` serves the console's static files and this API on the tailnet, under one origin: `/` for the files, `/api/` for the endpoints.
+- `yardd` answers only a request whose `Host` names the console: the listen address, `localhost` on its port, or the host of `[console] origin`. Anything else gets 421, so a page on another name that rebinds its DNS to the console's address reads nothing; to the browser such a request is same-origin, so CORS and the content-type rule below do not stop it. A write also needs `Origin` to be one of those origins, or it gets 403. A client has 5 seconds to send its whole request and 5 more to read the answer, so slow clients cannot hold the 16 connections (#115).
 - Every response is one JSON object. Every field in the tables below is always present; an empty value is `null` or `[]`, never a missing key. `yard/console/check.sh` holds the fixtures to this.
 - Times are Unix milliseconds, as in the store (`Timestamp`). The app shows them as `HH:MM` in the phone's time zone.
 - A ticket id is the string `t-<tickets.id>`. A topic id is the post id of its root, a question or a note (an integer); the app shows a question's as `Q-<id>` and a note's as `N-<id>`. A decision id is `D-<ticket number>-<n>` from the `decisions` table.
@@ -245,7 +246,7 @@ Status codes for the topic writes:
 |---|---|
 | 200 | Written |
 | 400 | The body is not the JSON above; `text` is empty or only spaces (reply, note); `option` is not one of the question's keys |
-| 403 | The owner may not write this: not a party to the topic, or closing a topic for `all` someone else opened |
+| 403 | The owner may not write this: not a party to the topic, or closing a topic for `all` someone else opened; or `Origin` is not the console's |
 | 404 | No such post or topic; for an answer, `{id}` is not in a question's topic; no such role |
 | 409 | The topic is closed. Nothing is written |
 | 413 | The body is over the size limit |
