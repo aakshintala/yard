@@ -1624,6 +1624,7 @@ fn the_owned_park_check_fails_on_a_fold_that_resets_the_count_at_the_park() {
     // The unpark does.
     events.push(Event::Unparked {
         by: "flywheel".to_string(),
+        ruling: None,
     });
     assert!(holds(
         &AN_OWNED_PARK_HOLDS,
