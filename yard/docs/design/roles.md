@@ -377,7 +377,7 @@ Rejected: resuming a long session's whole context. The measured 116k to 167k tok
 | `answer` | It answers a question addressed to it |
 | `report` | A commitment's text asks for one, or it is a self-improvement run |
 
-It does not post status that restates what the console shows: ticket states, parks, merges, CI results, which lanes run. The preamble says so, and `note` posts from activations with no `reply_to` are counted per day (section 9).
+It does not post status that restates what the console shows: ticket states, parks, merges, CI results, which lanes run. It does not acknowledge: when a reply needs nothing said back, it writes nothing, and when it must say something that needs no answer ("done", "read, no objection") it posts with `--quiet`, which starts no one (console-api.md ticket 21). A reply to another role that is not quiet starts that role, so each one must ask for something. The preamble says so, and `note` posts from activations with no `reply_to` are counted per day (section 9).
 
 ### How an activation ends
 

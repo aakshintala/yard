@@ -492,6 +492,7 @@ Two levels only: a piece of work holds threads. Rejected: grouping by repo (two 
 | Secrets | `yardd` replaces every secret it holds (each token loaded or issued, the App keys' text) with `[redacted]` in a post's body and headline as it is written, with the function descriptions.md section 4 adds |
 | Who owes | A name owes in an open topic in two cases. One: the topic holds a question addressed to it that has no answer; it owes until that question is answered, whatever else it writes, so an open question to the owner stays in Needs you through any number of replies. Two: a post addresses or tags it and it has not written in the topic since. `owes` becomes a set. Between two names with no open question this gives today's answer, since each reply is addressed to the other; with an open question both may owe at once, the asked party the answer and the other the reply. A role's open work is the topics in which it owes, not those it is a member of: a role that has said it is done in a thread owes nothing there, though the thread stays open |
 | A reply's addressee | In a topic with more than two members a reply is addressed to `all` and makes no one owe; the writer tags whoever must answer. With two members it is unchanged. One case is not left to the writer: an `answer` is addressed to its question's author, whatever the member count, so the asker owes the next step once it is answered. Rejected: relying on a tag there. A ruling answered to `all` in a thread of three is the hand-off that gets dropped |
+| A reply that asks nothing | `yard post --kind reply --reply-to <id> --quiet` writes a reply addressed to `all` whatever the member count. It makes no one owe and starts no activation; members read it when they next read the topic. It is for an acknowledgement or a note that needs no answer, and `--quiet` with `--tag` or on a question is refused. Without it, two roles alone in a topic start each other with every reply, each addressed to the other, so "thanks" and "noted" run until both daily budgets are spent. There is no count or rate limit on roles starting each other, in a topic or across them: the role's `max_tokens_per_day` is the bound. For that bound to exist, a role's post starts no activation for a role that has no `max_tokens_per_day`; the post is stored, the role reads it when something else starts it, and the owner's post always starts it. Rejected: a count of role-started activations per topic, and a rate per hour; either stops real work at a number someone guessed |
 | Questions inside a thread | `yard post --kind question --reply-to <id>` puts a question in an existing topic. An `answer` whose `reply_to` is that question closes the question and not the topic. A question that is a root is unchanged: its answer closes the topic |
 | The owner writes anywhere | The owner may reply in any open topic and becomes a member by doing so. Every other name needs membership first |
 | Closing | The root's author or the owner closes a topic. In a topic the owner started, a role does not close; it says it is done and the owner closes, or `yardd` closes it after `[console] idle_close_days` (default 14) with no post. `yard commitment add --when topic:<id>:closed` is refused for a topic the owner started, and no park waits on one, so nothing a role does waits on a close the owner may never press |
@@ -696,3 +697,14 @@ Done when:
 - [ ] The page opened on `localhost` says passkeys work only at the console's own address and links to it.
 - [ ] A signed-in owner with one passkey is offered "Add another passkey" on System.
 - [ ] Each credential's row records whether its authenticator is built in or a separate key, and System shows it.
+
+### 21. A reply that asks nothing
+
+Depends on ticket 13.
+
+Done when:
+- [ ] `yard post --kind reply --reply-to <id> --quiet` stores a reply addressed to `all` in a topic of two members and of three; no member's owing changes and no activation starts.
+- [ ] `--quiet` with `--tag`, with `--kind question`, or on a root is refused with an error naming the flag.
+- [ ] A role's post addressed to a role with no `max_tokens_per_day` is stored and starts no activation; the same post from `owner` starts one; config load warns for each such role.
+- [ ] The activation preamble (roles.md section 3) carries the two lines on acknowledgements, and the brief's test shows them.
+- [ ] The console's composer never sends `quiet`: the owner's reply is never quiet.
