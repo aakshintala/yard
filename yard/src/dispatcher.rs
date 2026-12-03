@@ -22,7 +22,7 @@
 //! `pass_failed`.
 
 use std::any::Any;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -682,6 +682,74 @@ pub fn admit(
     Ok(Ok(host))
 }
 
+/// `host`'s live claims and the passes running on it (each on the host
+/// `admit` let it in on, else `[service] host`), read together under the
+/// state lock, for the console and `yard status`. A pass takes its
+/// running mark before its claim and gives up its claim before its mark, so
+/// with the lock held no ticket can finish and the next start between the two
+/// reads. Read apart, a snapshot could hold the finished one's claim and the
+/// next one's mark, and report two lanes where the cap was never passed. The
+/// read is one indexed query on a WAL database, which no writer holds up.
+/// `admit` does not use it: it keeps the lock off the store (see there), and
+/// a torn snapshot there at worst refuses a ticket until the next tick.
+pub fn held_and_running(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    host: &str,
+) -> Result<(Vec<TicketId>, BTreeSet<TicketId>), StoreError> {
+    let state = shared.lock();
+    let held = store.held_by(&holder(host))?;
+    let running = state
+        .running
+        .iter()
+        .filter(|id| state.on_host.get(id).unwrap_or(&config.service.host) == host)
+        .copied()
+        .collect();
+    Ok((held, running))
+}
+
+/// A host's tickets as the lane cap counts them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LaneUse {
+    /// The tickets that take a lane: running ones, and held ones neither
+    /// parked nor unparked and waiting for a run.
+    pub taking: Vec<TicketId>,
+    /// The held tickets that take no lane: parked, or unparked with no run
+    /// started since.
+    pub held_parked: Vec<TicketId>,
+}
+
+/// How the lane cap counts `held` (the host's live claims) and `running`
+/// (the passes running on it), less
+/// `exclude`, the ticket `admit` is judging. Only a ticket that takes a lane
+/// counts against the cap and shares its repo with a sweep: a parked ticket
+/// gave its lane up, and an unparked one has not taken one again. The
+/// console and `yard status` count lanes here; `admit` and placement count
+/// them with [`in_flight`], which judges each ticket the same way.
+pub fn lanes_in_use(
+    store: &Store,
+    held: &[TicketId],
+    running: &BTreeSet<TicketId>,
+    exclude: Option<TicketId>,
+) -> Result<LaneUse, StoreError> {
+    let mut lanes = LaneUse::default();
+    for other in held.iter().chain(running) {
+        if Some(*other) == exclude
+            || lanes.taking.contains(other)
+            || lanes.held_parked.contains(other)
+        {
+            continue;
+        }
+        if running.contains(other) || standing(store, *other)? == Standing::Taking {
+            lanes.taking.push(*other);
+        } else {
+            lanes.held_parked.push(*other);
+        }
+    }
+    Ok(lanes)
+}
+
 /// How a held ticket stands with the lane cap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Standing {
@@ -1148,6 +1216,49 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         Config::parse(&crate::config::testing::text("yard.db"), Path::new(&dir)).unwrap()
+    }
+
+    /// With a cap of one, ticket A finishing and ticket B starting never
+    /// shows two lanes in use: the claims and the running set are read
+    /// together.
+    #[test]
+    fn lanes_in_use_never_counts_a_finished_ticket_and_the_one_that_replaced_it() {
+        let config = config("lanes-handover");
+        let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+            1_000_000,
+        )));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let tickets = [ticket(&store, "a", &[]).id, ticket(&store, "b", &[]).id];
+        let host = holder(&config.service.host);
+        let shared = Arc::new(Shared::new(1));
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let handover = {
+            let (shared, done, host) = (shared.clone(), done.clone(), host.clone());
+            let (database, clock) = (config.database.clone(), clock.clone());
+            std::thread::spawn(move || {
+                let store = Store::open(&database, clock).unwrap();
+                let lease = Duration::from_secs(60);
+                for round in 0..2000 {
+                    let this = tickets[round % 2];
+                    // A pass is marked running, then claims; it releases its
+                    // claim, then loses the mark.
+                    shared.lock().running.insert(this);
+                    store.claim(this, &host, lease).unwrap();
+                    store.release_claim(this, &host).unwrap();
+                    shared.lock().running.remove(&this);
+                }
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+            })
+        };
+        let mut most = 0;
+        while !done.load(std::sync::atomic::Ordering::SeqCst) {
+            let (held, running) =
+                held_and_running(&store, &config, &shared, &config.service.host).unwrap();
+            let lanes = lanes_in_use(&store, &held, &running, None).unwrap();
+            most = most.max(lanes.taking.len());
+        }
+        handover.join().unwrap();
+        assert!(most <= 1, "{most} lanes in use at once, with a cap of one");
     }
 
     /// Run passes that error until the error count reaches [`MAX_ERRORS`].

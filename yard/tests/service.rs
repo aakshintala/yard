@@ -344,6 +344,14 @@ fn status_lists_parks_with_taker_and_a_park_move_changes_the_taker() {
     world.clock.advance(Duration::from_secs(60 * 60));
 
     let status = world.ask(&["status"]);
+    // Parked tickets take no lane.
+    assert_eq!(status.value["lanes"]["in_use"], 0);
+    let cap = &status.value["lanes"]["cap"];
+    assert!(
+        status.text.contains(&format!("\nlanes: 0 of {cap}\n")),
+        "{}",
+        status.text
+    );
     let since = |id: TicketId| world.store.events(id).unwrap().last().unwrap().at;
     assert_eq!(
         status.value["parks"],
@@ -773,6 +781,23 @@ fn pause_stops_launching_until_resume() {
 
     world.ask(&["resume"]);
     assert_eq!(world.tick(), [a]);
+}
+
+#[test]
+fn pause_holds_its_reason_until_resume() {
+    let world = World::new("pause-reason");
+    let paused = world.ask(&["pause", "--reason", "box upgrade"]);
+    assert_eq!(paused.value["pause_reason"], "box upgrade");
+    assert!(
+        paused.text.starts_with("launching: paused: box upgrade"),
+        "{}",
+        paused.text
+    );
+    let resumed = world.ask(&["resume"]);
+    assert_eq!(resumed.value["pause_reason"], serde_json::Value::Null);
+    let long = "x".repeat(201);
+    let refused = ask_as(&world, &["pause", "--reason", &long], own(), None);
+    assert!(matches!(refused, Response::Error(_)));
 }
 
 #[test]

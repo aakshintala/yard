@@ -72,12 +72,36 @@ pub struct Shared {
     pub waits: AtomicUsize,
 }
 
+/// The longest reason a pause may carry, in bytes.
+pub const PAUSE_REASON_MAX: usize = 200;
+
+/// A pause's reason as it is held: `None` for none or a blank one; refused
+/// when it is more than one line or over [`PAUSE_REASON_MAX`] bytes.
+pub fn pause_reason(reason: Option<&str>) -> Result<Option<String>, String> {
+    let Some(reason) = reason.map(str::trim).filter(|reason| !reason.is_empty()) else {
+        return Ok(None);
+    };
+    if reason.contains(['\n', '\r']) {
+        return Err("a pause's reason is one line".into());
+    }
+    if reason.len() > PAUSE_REASON_MAX {
+        return Err(format!(
+            "a pause's reason is at most {PAUSE_REASON_MAX} bytes; this one is {}",
+            reason.len()
+        ));
+    }
+    Ok(Some(reason.to_string()))
+}
+
 /// The service's state. It is not stored: a restart resumes launching and
 /// rereads main's CI.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct State {
     /// Launching is paused: no pass starts until it is resumed.
     pub paused: bool,
+    /// Why, when the pause was given a reason: one line, at most
+    /// [`PAUSE_REASON_MAX`] bytes. Cleared by a resume.
+    pub pause_reason: Option<String>,
     /// Repos whose main is red: nothing new launches there and merges wait.
     pub red: BTreeSet<String>,
     /// Tickets with a pass running in this process.
