@@ -1,7 +1,7 @@
 //! The dispatcher: the part of `yardd` that launches conductor passes.
 //!
-//! Each tick it makes a backup when one is due, reads main's CI for every
-//! repo, then, unless launching is paused, launches a pass on its own thread
+//! Each tick it makes a backup when one is due, fires the commitments whose
+//! time has come, reads main's CI for every repo, then, unless launching is paused, launches a pass on its own thread
 //! for each ticket that may run:
 //!
 //! - A ticket this host holds the claim on (in flight, last pass ended in a
@@ -111,6 +111,9 @@ impl Dispatcher {
         self.passes.retain(|pass| !pass.is_finished());
         let now = self.clock.now();
         let backup = self.backup(now);
+        if let Err(error) = self.store.fire_due() {
+            eprintln!("yardd: firing timed commitments: {error}");
+        }
         self.read_main();
         let launched = self.launch(now);
         backup?;
