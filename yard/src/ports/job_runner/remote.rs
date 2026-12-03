@@ -333,7 +333,8 @@ impl JobRunner for RemoteJobRunner {
 
 /// Copy the worker's job file `file` to `dir`, through a temp file renamed
 /// into place. A file over [`KEEP`] keeps its last `KEEP` bytes, after a line
-/// saying so.
+/// saying so. A file that ends before the size `finished` gave fails the
+/// copy, so a short report is never taken for the whole one.
 fn copy(connection: &Connection, key: &str, file: &JobFile, dir: &Path) -> Result<(), PortError> {
     let to = dir.join(&file.name);
     let parent = to.parent().unwrap_or(dir);
@@ -354,11 +355,11 @@ fn copy(connection: &Connection, key: &str, file: &JobFile, dir: &Path) -> Resul
         out.write_all(note.as_bytes()).map_err(|e| io(&temp, e))?;
     }
     while offset < file.bytes {
-        let (key, name) = (key.to_string(), file.name.clone());
+        let (asked, name) = (key.to_string(), file.name.clone());
         let max = CHUNK.min(file.bytes - offset);
         let reply = connection.call(|id| Message::Fetch {
             id,
-            key,
+            key: asked,
             file: name,
             offset,
             max,
@@ -373,8 +374,11 @@ fn copy(connection: &Connection, key: &str, file: &JobFile, dir: &Path) -> Resul
             .map_err(|e| failed(format!("a fetch reply: {e}")))?;
         out.write_all(&data).map_err(|e| io(&temp, e))?;
         offset += data.len() as u64;
-        if fetched.eof || data.is_empty() {
-            break;
+        if offset < file.bytes && (fetched.eof || data.is_empty()) {
+            return Err(failed(format!(
+                "fetch {key} {}: the file ended at {offset} of {} bytes",
+                file.name, file.bytes
+            )));
         }
     }
     drop(out);

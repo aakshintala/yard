@@ -696,25 +696,19 @@ fn a_result_error_from_the_worker_ends_the_wait_and_a_running_job_does_not() {
     assert!(error.to_string().contains("has not ended"), "{error}");
 }
 
-#[test]
-fn a_result_copies_the_job_files_to_yardd_keeping_the_last_64_mib_of_a_larger_one() {
-    use crate::ports::job_runner::remote::{Connection, KEEP};
+/// A `RemoteJobRunner` whose worker serves a check that ended with `files`,
+/// each advertised `short` bytes longer than it is, and the dir it copies
+/// into.
+fn runner_with_files(
+    name: &str,
+    files: Vec<(String, Vec<u8>)>,
+    short: u64,
+) -> (RemoteJobRunner, PathBuf) {
+    use crate::ports::job_runner::remote::Connection;
     use crate::ports::job_runner::{JobOutput, JobState};
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
     use protocol::{Ended, Fetched, JobFile};
-
-    // The worker's files: `stdout` is 10 bytes over the cap and ends with a
-    // marker; `base/stdout` is small.
-    let mut big = vec![b'x'; KEEP as usize + 10];
-    big[..10].copy_from_slice(b"DROPPED-01");
-    let tail = b"LAST-LINE\n";
-    let at = big.len() - tail.len();
-    big[at..].copy_from_slice(tail);
-    let files: Vec<(String, Vec<u8>)> = vec![
-        ("stdout".to_string(), big),
-        ("base/stdout".to_string(), b"base said no\n".to_vec()),
-    ];
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -746,7 +740,7 @@ fn a_result_copies_the_job_files_to_yardd_keeping_the_last_64_mib_of_a_larger_on
                             .iter()
                             .map(|(name, data)| JobFile {
                                 name: name.clone(),
-                                bytes: data.len() as u64,
+                                bytes: data.len() as u64 + short,
                             })
                             .collect(),
                     };
@@ -777,7 +771,7 @@ fn a_result_copies_the_job_files_to_yardd_keeping_the_last_64_mib_of_a_larger_on
     });
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection));
-    let dir = temp_dir("copy");
+    let dir = temp_dir(name);
     let mut config = worker_config(&dir, "127.0.0.1:1", "right");
     config.state = dir.join("yardd-jobs");
     let runner = RemoteJobRunner {
@@ -785,7 +779,26 @@ fn a_result_copies_the_job_files_to_yardd_keeping_the_last_64_mib_of_a_larger_on
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(config.live()),
     };
+    (runner, dir)
+}
 
+#[test]
+fn a_result_copies_the_job_files_to_yardd_keeping_the_last_64_mib_of_a_larger_one() {
+    use crate::ports::job_runner::remote::KEEP;
+
+    // The worker's files: `stdout` is 10 bytes over the cap and ends with a
+    // marker; `base/stdout` is small.
+    let mut big = vec![b'x'; KEEP as usize + 10];
+    big[..10].copy_from_slice(b"DROPPED-01");
+    let tail = b"LAST-LINE\n";
+    let at = big.len() - tail.len();
+    big[at..].copy_from_slice(tail);
+    let files: Vec<(String, Vec<u8>)> = vec![
+        ("stdout".to_string(), big),
+        ("base/stdout".to_string(), b"base said no\n".to_vec()),
+    ];
+
+    let (runner, dir) = runner_with_files("copy", files, 0);
     let key = "t-1-check-1000-1";
     let result = runner.result(&JobHandle(key.to_string())).unwrap();
     let copy = dir.join("yardd-jobs").join(key);
@@ -799,5 +812,16 @@ fn a_result_copies_the_job_files_to_yardd_keeping_the_last_64_mib_of_a_larger_on
     assert!(!kept.windows(10).any(|w| w == b"DROPPED-01"));
     let base = fs::read_to_string(copy.join("base/stdout")).unwrap();
     assert_eq!(base, "base said no\n");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_job_file_that_ends_before_its_advertised_size_fails_the_copy() {
+    let files = vec![("text".to_string(), b"half a rep".to_vec())];
+    let (runner, dir) = runner_with_files("short", files, 5);
+    let key = "t-1-check-1000-1";
+    let error = runner.result(&JobHandle(key.to_string())).unwrap_err();
+    assert!(error.to_string().contains("ended at 10 of 15"), "{error}");
+    assert!(!dir.join("yardd-jobs").join(key).join("text").exists());
     let _ = fs::remove_dir_all(&dir);
 }

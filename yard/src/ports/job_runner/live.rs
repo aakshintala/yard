@@ -1388,8 +1388,14 @@ impl JobRunner for LiveJobRunner {
         let watched = self.ended(&id)?;
         let record = watched.record.as_ref();
         let kept = record.and_then(text).unwrap_or(&watched.raw);
+        // Through a temp file renamed into place: a concurrent `result` or a
+        // worker's `fetch` never sees `text` cut short.
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        let temp = dir.join(format!(".text.{}.{n}.tmp", std::process::id()));
+        fs::write(&temp, kept).map_err(io_failed(&temp))?;
         let log = dir.join("text");
-        fs::write(&log, kept).map_err(io_failed(&log))?;
+        fs::rename(&temp, &log).map_err(io_failed(&log))?;
         let sent = self.sent_for(kind, key)?;
         let output = match record_state(kind, record, &sent) {
             JobState::Succeeded => record
