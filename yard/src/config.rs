@@ -163,25 +163,32 @@ pub fn canonical_origin(text: &str) -> Option<(String, String)> {
     };
     let (name, port) = match authority.strip_prefix('[') {
         Some(rest) => {
+            // A browser writes an IPv6 address in its shortest form.
             let (ip, after) = rest.split_once(']')?;
-            ip.parse::<std::net::Ipv6Addr>().ok()?;
-            (&authority[..ip.len() + 2], after)
+            let ip: std::net::Ipv6Addr = ip.parse().ok()?;
+            (format!("[{ip}]"), after)
         }
         None => {
             let at = authority.find(':').unwrap_or(authority.len());
             let name = &authority[..at];
-            let ok = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.';
-            if name.is_empty() || !name.chars().all(ok) {
+            // Dot-separated labels of letters, digits and inner hyphens.
+            let label = |label: &str| {
+                (1..=63).contains(&label.len())
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            };
+            if !name.split('.').all(label) {
                 return None;
             }
-            (name, &authority[at..])
+            (name.to_string(), &authority[at..])
         }
     };
     let host = match port {
-        "" => name.to_string(),
+        "" => name,
         _ => match port.strip_prefix(':')?.parse::<u16>().ok()? {
             0 => return None,
-            port if port == default => name.to_string(),
+            port if port == default => name,
             port => format!("{name}:{port}"),
         },
     };
@@ -734,6 +741,7 @@ mod tests {
             ("https://box:80", "https://box:80", "box:80"),
             ("http://box:8080", "http://box:8080", "box:8080"),
             ("http://[::1]:7878", "http://[::1]:7878", "[::1]:7878"),
+            ("https://[0:0:0:0:0:0:0:1]:443", "https://[::1]", "[::1]"),
         ] {
             let want = Some((origin.to_string(), host.to_string()));
             assert_eq!(canonical_origin(text), want, "{text}");
@@ -784,6 +792,11 @@ mod tests {
             "https://u@box",
             "https://[nothost]",
             "https://box:1:2",
+            "https://..",
+            "https://box..example",
+            "https://-box",
+            "https://box-.example",
+            "https://box.",
         ] {
             let bad = format!("{on}origin = \"{bad}\"\n");
             let error = Config::parse(&bad, Path::new("")).unwrap_err();

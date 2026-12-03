@@ -431,24 +431,26 @@ fn a_write_needs_the_consoles_own_origin() {
 
 #[test]
 fn a_client_that_sends_slowly_is_dropped_at_its_deadline() {
-    let world = world("slow", Duration::from_secs(2));
+    let world = world("slow", Duration::from_secs(3));
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let slow: Vec<_> = (0..MAX_CONNECTIONS)
         .map(|_| {
             let mut stream = TcpStream::connect(world.addr).unwrap();
             let stop = stop.clone();
             std::thread::spawn(move || {
-                // One byte of a head that never ends, every eighth of a
-                // timeout, so a per-read timeout never fires even when this
-                // thread is scheduled late.
+                // One byte of a head that never ends, every thirtieth of a
+                // timeout: a per-read timeout fires only if this thread
+                // stalls for the whole 3 s.
                 while !stop.load(Ordering::SeqCst) && stream.write_all(b"x").is_ok() {
-                    std::thread::sleep(Duration::from_millis(250));
+                    std::thread::sleep(Duration::from_millis(100));
                 }
             })
         })
         .collect();
     // Every slot is held once a probe is closed unanswered; one under the
-    // cap is held open instead, and its read times out.
+    // cap is held open instead, and its read times out. The accept loop
+    // takes connections in order, so every slow client was counted before
+    // any probe, and a probe never takes a slow client's slot.
     let full = Instant::now();
     loop {
         let mut probe = TcpStream::connect(world.addr).unwrap();
