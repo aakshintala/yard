@@ -602,7 +602,7 @@ fn a_failed_job_parks_with_a_report_and_the_next_pass_tries_the_step_again() {
 }
 
 #[test]
-fn a_bug_is_diagnosed_first_and_the_build_is_told_where_the_report_is() {
+fn a_bug_is_diagnosed_first_and_the_build_is_given_the_report() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Bug, &[]);
 
@@ -625,10 +625,13 @@ fn a_bug_is_diagnosed_first_and_the_build_is_told_where_the_report_is() {
             .brief
             .starts_with("Add the widget\n\nIt should hold three items.")
     );
+    // The fake's report is no file, so the brief says it cannot be read.
     assert!(
         started[1]
             .brief
-            .ends_with("Diagnosis report: logs/job-2.log")
+            .contains("## Diagnosis report\n\n(the report at logs/job-2.log cannot be read"),
+        "{}",
+        started[1].brief
     );
 }
 

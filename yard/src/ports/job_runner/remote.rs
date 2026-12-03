@@ -4,21 +4,31 @@
 //! ([`LiveJobRunner::prepare`]); the worker launches the resulting order.
 
 use std::collections::HashMap;
+use std::fs;
 use std::io::Write;
 use std::net::TcpStream;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::live::LiveJobRunner;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+
+use super::live::{LiveJobRunner, check_key};
 use super::{JobHandle, JobKind, JobModel, JobResult, JobRunner, JobSpec, JobState};
 use crate::ports::PortError;
 use crate::types::Tier;
 use crate::worker::key_kind;
-use crate::worker::protocol::{Ended, Message};
+use crate::worker::protocol::{Ended, FILES, Fetched, JobFile, Message};
 
 const PORT: &str = "job_runner";
+
+/// The most of a job file `yardd` keeps: the last 64 MiB.
+pub const KEEP: u64 = 64 << 20;
+/// The bytes one `fetch` asks for.
+const CHUNK: u64 = 1 << 20;
 
 fn failed(message: String) -> PortError {
     PortError::Failed {
@@ -286,10 +296,91 @@ impl JobRunner for RemoteJobRunner {
             .map(|ended| ended.state))
     }
 
-    /// The log is the worker's path to the job's log file.
+    /// Copies the job's files from the worker into this side's job dir,
+    /// `<jobs.state>/<key>/`, and returns the copy of its log.
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
-        let ended = self.connection()?.ended(&job.0)?;
-        let ended = ended.ok_or_else(|| failed(format!("job {} has not ended", job.0)))?;
-        Ok(ended.result)
+        let key = job.0.as_str();
+        check_key(key)?;
+        let connection = self.connection()?;
+        let ended = connection.ended(key)?;
+        let ended = ended.ok_or_else(|| failed(format!("job {key} has not ended")))?;
+        let named = |name: &str| FILES.contains(&name);
+        if let Some(bad) = ended
+            .files
+            .iter()
+            .map(|f| f.name.as_str())
+            .find(|n| !named(n))
+        {
+            return Err(failed(format!("job {key}: {bad:?} is not a job file")));
+        }
+        if !named(&ended.log) {
+            return Err(failed(format!(
+                "job {key}: {:?} is not a job file",
+                ended.log
+            )));
+        }
+        let dir = self.policy.state().join(key);
+        for file in &ended.files {
+            copy(&connection, key, file, &dir)?;
+        }
+        Ok(JobResult {
+            log: dir.join(&ended.log).display().to_string(),
+            tokens: ended.tokens,
+            output: ended.output,
+        })
     }
+}
+
+/// Copy the worker's job file `file` to `dir`, through a temp file renamed
+/// into place. A file over [`KEEP`] keeps its last `KEEP` bytes, after a line
+/// saying so. A file that ends before the size `finished` gave fails the
+/// copy, so a short report is never taken for the whole one.
+fn copy(connection: &Connection, key: &str, file: &JobFile, dir: &Path) -> Result<(), PortError> {
+    let to = dir.join(&file.name);
+    let parent = to.parent().unwrap_or(dir);
+    let io = |path: &Path, e: std::io::Error| failed(format!("{}: {e}", path.display()));
+    fs::create_dir_all(parent).map_err(|e| io(parent, e))?;
+    let temp = parent.join(format!(
+        ".{}.{}.tmp",
+        to.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
+        std::process::id()
+    ));
+    let mut out = fs::File::create(&temp).map_err(|e| io(&temp, e))?;
+    let mut offset = file.bytes.saturating_sub(KEEP);
+    if offset > 0 {
+        let note = format!(
+            "yard: {} is {} bytes; the first {offset} are dropped and the last {KEEP} follow\n",
+            file.name, file.bytes
+        );
+        out.write_all(note.as_bytes()).map_err(|e| io(&temp, e))?;
+    }
+    while offset < file.bytes {
+        let (asked, name) = (key.to_string(), file.name.clone());
+        let max = CHUNK.min(file.bytes - offset);
+        let reply = connection.call(|id| Message::Fetch {
+            id,
+            key: asked,
+            file: name,
+            offset,
+            max,
+        })?;
+        let Message::Reply { ok, .. } = reply else {
+            return Err(failed(format!("unexpected reply to fetch: {reply:?}")));
+        };
+        let fetched: Fetched =
+            serde_json::from_value(ok).map_err(|e| failed(format!("a fetch reply: {e}")))?;
+        let data = STANDARD
+            .decode(&fetched.data)
+            .map_err(|e| failed(format!("a fetch reply: {e}")))?;
+        out.write_all(&data).map_err(|e| io(&temp, e))?;
+        offset += data.len() as u64;
+        if offset < file.bytes && (fetched.eof || data.is_empty()) {
+            return Err(failed(format!(
+                "fetch {key} {}: the file ended at {offset} of {} bytes",
+                file.name, file.bytes
+            )));
+        }
+    }
+    drop(out);
+    fs::rename(&temp, &to).map_err(|e| io(&to, e))
 }
