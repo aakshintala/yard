@@ -35,7 +35,7 @@ Why mirrors and not forks: an account cannot fork its own repo, and a pull reque
 | Required checks | The script copies the product repo's base-branch ruleset to each mirror: rulesets do not come with a push. The one script of the old tools that names the ruleset by id reads the mirror's id from config; the rest read required checks by branch |
 | Yard's Apps | The agents App and the reviewer App are installed on the `yard` arm's mirrors only |
 | Issues | Each mirror gets one issue, its pair's ticket, from the frozen text of section 4. It is the first thing created there, so it is number 1 in both mirrors of the pair. Nothing else is created on a mirror before its ticket runs: an issue or a PR takes a number that a reset of the git history does not give back |
-| Clones | Each arm works from its own clone of each of its mirrors, under its own worktree root and run directory. No eval worktree is cut from a clone of the real repo |
+| Clones | Each arm works from its own clone of each of its mirrors, under its own worktree root. The `old` arm has one run directory per mirror, since its tools assume one repo per run directory. No eval worktree is cut from a clone of the real repo |
 | Branch names | Every eval branch starts `eval-<pair>-`. Every mirror's ticket is issue 1, so without the pair a branch name would repeat across mirrors in one worktree root, and without the prefix it could carry the name of an old branch of the real repo |
 | After | The mirrors are archived when the report is written. Nothing is carried back to the real repo by the eval; a ticket's fix lands there later through whichever system is in use |
 
@@ -77,7 +77,8 @@ Role work is part of what is compared: the old tools spend a large share of thei
 | Part | Rule |
 |---|---|
 | `old` arm | A scheduler session and one orchestrator session per ticket, started for the eval. The live sessions that run the real repo take no part |
-| What the eval's scheduler gets | Its own run directory, its own role name for reports, its own copy of the scheduler's scripts, which take each ticket's mirror from E1's setting, and the scheduler's standing rules: its authority lines, its round cap, its job models as section 5 pins them, and its recipes for steering, parking and launching. Not the live scheduler's history of the real repo, which would give the `old` arm context the `yard` arm lacks |
+| One scheduler, one view | The `old` arm's scheduler is one session for all ten mirrors, as one session schedules every lane of the real repo today. So that ten repos do not charge it work it does not do today, a wrapper (E1) gives it one combined lane list and one combined inbox across the ten run directories |
+| What the eval's scheduler gets | Its own run directories, its own role name for reports, its own copy of the scheduler's scripts, and the scheduler's standing rules: its authority lines, its round cap, its job models as section 5 pins them, and its recipes for steering, parking and launching. Not the live scheduler's history of the real repo, which would give the `old` arm context the `yard` arm lacks |
 | `yard` arm | Roles as roles.md activations, from the charter drafts of move.md section 9. The eval is where those drafts are first tested |
 | Rulings | One ruling role serves both arms and never sees a diff from either. It rules from the question's text, which reaches it through the eval's script with the arm, branch and session names removed (E3): the wording of a system's questions would otherwise tell it which arm is asking |
 | Replay | Every ruling goes into one log, keyed by its question. When an arm asks what is materially a question already in the log, it gets the logged answer word for word. A new question is answered fresh and marked so. The first of two like questions to be logged is the fresh one; the second is a replay even if it was asked before the answer was written |
@@ -191,8 +192,9 @@ Identities enforcement, the box install and parks P2 to P5 are not needed: the e
 
 In the old tools' repo, not yard's. Done when:
 
-- [ ] Every place that names the product repo reads one setting instead, with the product repo as its default. The setting is read per ticket, so one scheduler session serves tickets on different mirrors; the brief templates take the repo's name and checkout path as values.
+- [ ] Every place that names the product repo reads one setting instead, with the product repo as its default, so each run directory works against its own mirror; the brief templates take the repo's name and checkout path as values.
 - [ ] A ticket started with the setting pointing at a scratch repo opens its PR, reads its rulings and merges there, and makes no call to the product repo.
+- [ ] A wrapper runs the lane check once per run directory, each with its own repo setting, and prints one list with the pair on every line. It gives one combined inbox whose entries are named by pair and ticket: every mirror's ticket is issue 1, so a name by ticket alone collides. The lane check and the shared library are otherwise unchanged.
 - [ ] The guard that limits which repos a lane's GitHub calls may reach is not changed by this ticket. Adding a repo to it widens a permission and is done apart, by the owner.
 
 ### E2. The mirrors
