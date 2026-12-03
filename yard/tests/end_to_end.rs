@@ -973,6 +973,8 @@ struct Limited<'a> {
     inner: &'a FakeGitHub,
     on_open: Cell<bool>,
     on_read: Cell<bool>,
+    /// Merges GitHub refuses with a 405 before it lets one through.
+    refusals: Cell<u32>,
 }
 
 const LIMIT_WAIT: Duration = Duration::from_secs(300);
@@ -1013,6 +1015,13 @@ impl GitHub for Limited<'_> {
     }
 
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
+        if self.refusals.get() > 0 {
+            self.refusals.set(self.refusals.get() - 1);
+            return Err(PortError::NotMergeable {
+                port: "github",
+                message: "Base branch was modified".to_string(),
+            });
+        }
         self.inner.merge(repo, pr, head)
     }
 
@@ -1054,6 +1063,41 @@ impl GitHub for Limited<'_> {
     }
 }
 
+/// #172: GitHub's 405 on a merge ends the pass as a wait at the merge step,
+/// not an error `yardd` counts toward `pass_failed`; the next pass merges.
+#[test]
+fn a_refused_merge_ends_the_pass_as_a_wait_and_the_next_pass_merges() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let github = Limited {
+        inner: &world.github,
+        on_open: Cell::new(false),
+        on_read: Cell::new(false),
+        refusals: Cell::new(1),
+    };
+    let conductor = Conductor {
+        github: &github,
+        ..world.conductor("lane-a")
+    };
+
+    let report = conductor.run(ticket).unwrap();
+
+    let on = Wait::MergeRefused("Base branch was modified".to_string());
+    assert_eq!(
+        report.outcome,
+        Outcome::Wait {
+            step: Step::Merge,
+            on
+        }
+    );
+    assert_eq!(world.record(ticket).last().unwrap(), "merge.refused");
+    assert_eq!(
+        world.store.runs(ticket).unwrap()[0].outcome.as_deref(),
+        Some("wait")
+    );
+    assert_eq!(conductor.run(ticket).unwrap(), done());
+}
+
 /// A pass whose GitHub call is rate limited ends as a wait at the step the
 /// call blocked, appends nothing for it, and the next pass goes on.
 #[test]
@@ -1069,6 +1113,7 @@ fn a_rate_limited_call_ends_the_pass_as_a_wait_and_the_next_pass_goes_on() {
             inner: &world.github,
             on_open: Cell::new(on_open),
             on_read: Cell::new(!on_open),
+            refusals: Cell::new(0),
         };
         let conductor = Conductor {
             github: &github,

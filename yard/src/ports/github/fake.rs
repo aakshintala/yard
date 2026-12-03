@@ -72,6 +72,7 @@ impl FakeGitHub {
                 run: Some(RunAttempt { run: 1, attempt }),
             }],
             conflicting: false,
+            behind: false,
         }
     }
 

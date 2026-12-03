@@ -1447,6 +1447,7 @@ fn waiting_on(wait: &Wait) -> String {
         }
         Wait::Pr(PrWait::NoChecks) => "the PR has no checks yet".to_string(),
         Wait::PrNotRead => "the PR was not read".to_string(),
+        Wait::MergeRefused(message) => format!("GitHub refused the merge: {message}"),
         Wait::ChecksPending => "checks are still running".to_string(),
         Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
         Wait::PassRunning => "another pass over the ticket is running on this host".to_string(),
@@ -2352,7 +2353,7 @@ esac
                 reply("", 200, "[]")
             }
             "POST /repos/example/widgets/pulls" => reply("", 201, pull),
-            other => reply("", 599, &format!("unexpected `{other}`")),
+            other => reply("", 404, &format!("unexpected `{other}`")),
         }
     }
 
