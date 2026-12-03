@@ -450,6 +450,38 @@ mod tests {
     }
 
     #[test]
+    fn a_store_from_before_sign_count_gets_it_from_each_stored_passkey() {
+        let added = "202612030053_owner_sign_count";
+        let before: Vec<(&str, &str)> = crate::store::MIGRATIONS
+            .iter()
+            .copied()
+            .filter(|(name, _)| *name != added)
+            .collect();
+        assert_eq!(before.len() + 1, crate::store::MIGRATIONS.len());
+        let (store, _clock) = store();
+        let old = Store {
+            conn: rusqlite::Connection::open_in_memory().unwrap(),
+            clock: store.clock.clone(),
+            ending: Default::default(),
+        };
+        old.migrate_with(&before).unwrap();
+        old.conn
+            .execute_batch(
+                "INSERT INTO owner_credentials (credential_id, passkey, label, created_at)
+                 VALUES ('a', '{\"cred\":{\"counter\":9}}', 'phone', 1), ('b', '{}', 'mac', 1);",
+            )
+            .unwrap();
+        old.migrate().unwrap();
+        let counts: Vec<u32> = old
+            .owner_credentials()
+            .unwrap()
+            .iter()
+            .map(|credential| credential.sign_count)
+            .collect();
+        assert_eq!(counts, [9, 0]);
+    }
+
+    #[test]
     fn challenges_are_capped_and_expired_ones_make_room() {
         let (store, clock) = store();
         for n in 0..MAX_CHALLENGES {
