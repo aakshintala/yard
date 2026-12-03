@@ -47,7 +47,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::supervise::{self, LOCKED, STOPPED};
+use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
     CheckEnd, CheckFailure, JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec,
     JobState,
@@ -198,10 +198,6 @@ impl LiveConfig {
 
 /// The name of the order file in a job dir.
 pub const ORDER: &str = "order.json";
-
-/// The file a model job's dir holds once it ran past its timeout: the note
-/// its log ends with.
-const TIMED_OUT: &str = "timeout";
 
 pub struct LiveJobRunner {
     config: LiveConfig,
@@ -361,6 +357,9 @@ impl LiveJobRunner {
             .ok_or_else(|| failed(format!("the order for a {kind} job names no model")))?;
         let prompt = dir.join("prompt.md");
         let mut command = supervise::command(&self.config.yard, dir);
+        if let Some(limit) = order.job_timeout_ms {
+            command.arg("--job-timeout-ms").arg(limit.to_string());
+        }
         command
             .arg("--")
             .arg(&self.config.delegate)
@@ -925,10 +924,7 @@ impl LiveJobRunner {
         let marker = dir.join(TIMED_OUT);
         if !marker.exists() {
             let limit = self.job_timeout_ms(key)?.unwrap_or(0);
-            let note = format!(
-                "yard: the job ran past its timeout of {} s and was cancelled\n",
-                limit / 1000
-            );
+            let note = supervise::timeout_note(Duration::from_millis(limit));
             let _ = supervise::append(&dir.join("stderr"), &format!("\n{note}"));
             supervise::write_atomic(&marker, &note).map_err(io_failed(&marker))?;
         }
@@ -1437,26 +1433,30 @@ impl JobRunner for LiveJobRunner {
         if kind == JobKind::Check {
             return self.wait_check(key, timeout);
         }
-        // A job past its deadline fails, whether it still runs or ended
-        // while nobody watched: the deadline is read again after the watch,
-        // which may return a little after it.
-        let left = self.time_left(key)?;
-        if self.dir(key).join(TIMED_OUT).exists() || left == Some(Duration::ZERO) {
+        // The supervisor holds the job to its limit. A job it marked timed
+        // out fails; so does one still running past the limit, for a
+        // supervisor that died. One that ended within it keeps its end,
+        // however late it is seen.
+        if self.dir(key).join(TIMED_OUT).exists() {
             return self.time_out(key).map(Some);
         }
         let begun = Instant::now();
+        let left = self.time_left(key)?;
         let timeout = left.map_or(timeout, |left| timeout.min(left));
         let ended = match self.model_id(key, timeout)? {
             None => None,
             Some(Err(state)) => return Ok(Some(state)),
             Some(Ok(id)) => self.watch(&id, timeout.saturating_sub(begun.elapsed()))?,
         };
-        if self.time_left(key)? == Some(Duration::ZERO) {
+        let Some(watched) = ended else {
+            return match self.time_left(key)? {
+                Some(Duration::ZERO) => self.time_out(key).map(Some),
+                _ => Ok(None),
+            };
+        };
+        if self.dir(key).join(TIMED_OUT).exists() {
             return self.time_out(key).map(Some);
         }
-        let Some(watched) = ended else {
-            return Ok(None);
-        };
         let sent = self.sent_for(kind, key)?;
         Ok(Some(record_state(kind, watched.record.as_ref(), &sent)))
     }

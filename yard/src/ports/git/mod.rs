@@ -2,6 +2,7 @@
 
 pub mod fake;
 pub mod live;
+pub mod remote;
 
 use std::path::PathBuf;
 
@@ -18,7 +19,8 @@ pub struct Worktree {
 }
 
 /// What merging main into the branch did. Branches are never rebased.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MergeMain {
     UpToDate,
     Merged(CommitSha),

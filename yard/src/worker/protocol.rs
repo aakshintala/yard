@@ -6,8 +6,10 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::ports::PortError;
+use crate::ports::git::Worktree;
 use crate::ports::job_runner::live::Order;
 use crate::ports::job_runner::{JobKind, JobOutput, JobState};
+use crate::types::{CommitSha, TicketId};
 
 /// The version both sides must run: a skewed worker is refused.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -33,20 +35,28 @@ pub enum JobDirState {
 pub struct CallError {
     /// `failed`, `head_moved`, `rate_limited` or `not_mergeable`.
     pub kind: String,
+    /// The error's message without its port, which the receiving side adds.
     pub message: String,
+    /// How long a `rate_limited` caller should wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_secs: Option<u64>,
 }
 
 impl CallError {
     pub fn from_port(error: &PortError) -> CallError {
-        let kind = match error {
-            PortError::HeadMoved { .. } => "head_moved",
-            PortError::NotMergeable { .. } => "not_mergeable",
-            PortError::RateLimited { .. } => "rate_limited",
-            _ => "failed",
+        let (kind, message, wait_secs) = match error {
+            PortError::HeadMoved { message, .. } => ("head_moved", message.clone(), None),
+            PortError::NotMergeable { message, .. } => ("not_mergeable", message.clone(), None),
+            PortError::RateLimited { message, wait, .. } => {
+                ("rate_limited", message.clone(), Some(wait.as_secs()))
+            }
+            PortError::Failed { message, .. } => ("failed", message.clone(), None),
+            PortError::NotImplemented { .. } => ("failed", error.to_string(), None),
         };
         CallError {
             kind: kind.to_string(),
-            message: error.to_string(),
+            message,
+            wait_secs,
         }
     }
 
@@ -55,8 +65,104 @@ impl CallError {
         match self.kind.as_str() {
             "head_moved" => PortError::HeadMoved { port, message },
             "not_mergeable" => PortError::NotMergeable { port, message },
+            "rate_limited" => PortError::RateLimited {
+                port,
+                wait: std::time::Duration::from_secs(self.wait_secs.unwrap_or(0)),
+                message,
+            },
             _ => PortError::Failed { port, message },
         }
+    }
+}
+
+/// One `Git` port call: `op` is the method's name, `args` its arguments.
+/// The worker replies with the method's return value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", content = "args", rename_all = "snake_case")]
+pub enum GitCall {
+    Worktree {
+        repo: String,
+    },
+    Changed {
+        worktree: Worktree,
+    },
+    Commit {
+        worktree: Worktree,
+        message: String,
+    },
+    CurrentHead {
+        worktree: Worktree,
+    },
+    Push {
+        worktree: Worktree,
+    },
+    MergeMain {
+        worktree: Worktree,
+    },
+    AbortMerge {
+        worktree: Worktree,
+    },
+    Reset {
+        worktree: Worktree,
+        to: CommitSha,
+    },
+    Parents {
+        worktree: Worktree,
+        commit: CommitSha,
+    },
+    ConflictMarkers {
+        worktree: Worktree,
+        paths: Vec<String>,
+    },
+    IsMainMerge {
+        worktree: Worktree,
+        commit: CommitSha,
+        onto: CommitSha,
+    },
+    ChangedPaths {
+        worktree: Worktree,
+    },
+    IsAncestor {
+        worktree: Worktree,
+        ancestor: CommitSha,
+        descendant: CommitSha,
+    },
+    RemoveWorktree {
+        repo: String,
+    },
+    DeleteBranch {
+        repo: String,
+    },
+}
+
+impl GitCall {
+    /// The worktree the call works in, for the calls that take one.
+    pub fn worktree(&self) -> Option<&Worktree> {
+        match self {
+            GitCall::Changed { worktree }
+            | GitCall::Commit { worktree, .. }
+            | GitCall::CurrentHead { worktree }
+            | GitCall::Push { worktree }
+            | GitCall::MergeMain { worktree }
+            | GitCall::AbortMerge { worktree }
+            | GitCall::Reset { worktree, .. }
+            | GitCall::Parents { worktree, .. }
+            | GitCall::ConflictMarkers { worktree, .. }
+            | GitCall::IsMainMerge { worktree, .. }
+            | GitCall::ChangedPaths { worktree }
+            | GitCall::IsAncestor { worktree, .. } => Some(worktree),
+            GitCall::Worktree { .. }
+            | GitCall::RemoveWorktree { .. }
+            | GitCall::DeleteBranch { .. } => None,
+        }
+    }
+
+    /// Whether the call is one of the two a closed ticket still takes.
+    pub fn cleanup(&self) -> bool {
+        matches!(
+            self,
+            GitCall::RemoveWorktree { .. } | GitCall::DeleteBranch { .. }
+        )
     }
 }
 
@@ -105,8 +211,7 @@ pub enum Message {
         host: String,
         token: String,
         version: String,
-        /// The worker's roots. Until git runs in the worker they must be
-        /// `yard.toml`'s.
+        /// The worker's roots, which may differ from `yard.toml`'s.
         clones: PathBuf,
         worktrees: PathBuf,
         jobs: Vec<JobEntry>,
@@ -156,6 +261,15 @@ pub enum Message {
         id: u64,
         key: String,
         kind: JobKind,
+    },
+    /// yardd: one `Git` port call for `ticket`, under its lock, with
+    /// `base_branch` as the repo's main.
+    Git {
+        id: u64,
+        ticket: TicketId,
+        base_branch: String,
+        #[serde(flatten)]
+        call: GitCall,
     },
     /// Worker: the reply to any call but `launch` that went well. `find`
     /// gets a handle or null, `result` an [`Ended`] or null while the job
@@ -356,5 +470,71 @@ mod tests {
     #[test]
     fn heartbeat_ack_round_trips() {
         round_trip(Message::HeartbeatAck { seq: 7 }, "heartbeat_ack");
+    }
+
+    #[test]
+    fn git_round_trips_with_op_and_args() {
+        let worktree = Worktree {
+            path: PathBuf::from("/w/example/widgets/t-1"),
+            branch: "yard/t-1".to_string(),
+        };
+        let message = Message::Git {
+            id: 8,
+            ticket: TicketId(1),
+            base_branch: "main".to_string(),
+            call: GitCall::IsAncestor {
+                worktree,
+                ancestor: CommitSha("a".to_string()),
+                descendant: CommitSha("b".to_string()),
+            },
+        };
+        let value = serde_json::to_value(&message).unwrap();
+        assert_eq!(value["op"], "is_ancestor", "{value}");
+        assert_eq!(value["ticket"], "t-1", "{value}");
+        assert_eq!(value["args"]["ancestor"], "a", "{value}");
+        round_trip(message, "git");
+        let call = GitCall::RemoveWorktree {
+            repo: "example/widgets".to_string(),
+        };
+        let message = Message::Git {
+            id: 9,
+            ticket: TicketId(1),
+            base_branch: "main".to_string(),
+            call,
+        };
+        round_trip(message, "git");
+    }
+
+    #[test]
+    fn every_port_error_kind_survives_the_trip() {
+        let port = "git";
+        let message = "the head is c".to_string();
+        let errors = [
+            PortError::Failed {
+                port,
+                message: message.clone(),
+            },
+            PortError::HeadMoved {
+                port,
+                message: message.clone(),
+            },
+            PortError::NotMergeable {
+                port,
+                message: message.clone(),
+            },
+            PortError::RateLimited {
+                port,
+                wait: std::time::Duration::from_secs(30),
+                message: message.clone(),
+            },
+        ];
+        for error in errors {
+            let call = CallError::from_port(&error);
+            let line = Message::Error { id: 1, error: call }.line();
+            let Message::Error { error: back, .. } = serde_json::from_str(&line).unwrap() else {
+                panic!("{line}");
+            };
+            assert_eq!(back.into_port(port), error, "{line}");
+        }
     }
 }

@@ -22,6 +22,15 @@ impl Lanes for NoPasses {
     fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
         Ok(true)
     }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+    ) -> Result<Vec<yard::store::EventRow>, ConductorError> {
+        unreachable!("no ticket to adopt")
+    }
 }
 
 #[test]

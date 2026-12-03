@@ -2213,10 +2213,10 @@ fn a_model_job_past_its_timeout_is_cancelled_and_fails() {
     assert!(log.contains("ran past its timeout of 60 s"), "{log}");
 }
 
-/// Review finding: a job that ended well, but past its limit and with
-/// nobody waiting, fails as well. The timeout is the job's, not the waiter's.
+/// Verify finding: a job that ended well within its limit keeps its end,
+/// however late a waiter first sees it, as after a restart.
 #[test]
-fn a_model_job_that_ended_past_its_timeout_unwatched_fails() {
+fn a_model_job_that_ended_within_its_limit_keeps_its_end_however_late_it_is_seen() {
     let setup = Setup::new("job-timeout-ended");
     setup.record("DONE", "Done.");
     let mut config = setup.config();
@@ -2225,8 +2225,42 @@ fn a_model_job_that_ended_past_its_timeout_unwatched_fails() {
     let key = "t-3-build-1-1";
     let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
     wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    // The supervisor saw the job end within its limit and has gone.
+    let lock = fs::read_to_string(setup.root.join(format!("state/{key}/lock"))).unwrap();
+    let pid = lock.split_whitespace().next().unwrap().to_string();
+    let until = Instant::now() + MINUTE;
+    while running(&pid) {
+        assert!(Instant::now() < until, "the supervisor did not end");
+        thread::sleep(Duration::from_millis(20));
+    }
     started_ago(&setup, key, 2 * MINUTE);
 
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert!(!setup.bin("job-1.cancelled").exists());
+}
+
+/// Review finding: the supervisor holds the job to its limit with no waiter
+/// at all, as while the conductor is down.
+#[test]
+fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
+    let setup = Setup::new("job-timeout-unwatched");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("job-1.running"), "").unwrap();
+    let mut config = setup.config();
+    config.job_timeout = Some(MINUTE);
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    assert!(!setup.root.join(format!("state/{key}/timeout")).exists());
+
+    started_ago(&setup, key, 2 * MINUTE);
+
+    wait_for_file(&setup.bin("job-1.cancelled"));
+    assert!(setup.root.join(format!("state/{key}/timeout")).exists());
     assert_eq!(
         runner.wait_for(&job, MINUTE).unwrap(),
         Some(JobState::Failed)
