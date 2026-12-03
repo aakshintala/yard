@@ -62,9 +62,6 @@ pub struct Role {
     /// Config load fails when the charter is larger.
     #[serde(default = "default_charter_max_bytes")]
     pub charter_max_bytes: usize,
-    /// Passed to `delegate` for the role's activations.
-    #[serde(default)]
-    pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
     /// Open commitments the role may have at most.
@@ -116,7 +113,6 @@ impl Default for Role {
         Role {
             charter: None,
             charter_max_bytes: default_charter_max_bytes(),
-            model: None,
             effort: None,
             commitments_cap: default_commitments_cap(),
             lessons_always_max_bytes: default_part_max_bytes(),

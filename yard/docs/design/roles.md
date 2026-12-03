@@ -91,7 +91,8 @@ One table per moved role. A role with no `[roles.<name>]` table, or with `activa
 | `activations` | `true` | `yardd` starts activations for this role |
 | `charter` | required | Path of the charter file, relative to `yard.toml` |
 | `charter_max_bytes` | `12000` | Config load fails when the charter, with the 14 bytes of its heading and blank lines, is larger |
-| `model`, `effort` | required | Passed to `delegate`; the model picks the harness |
+| `model` | required | The models the role runs on: a `[models]` step, one table, a list, or a table of tiers (models.md section 1). The entry picked is passed to `delegate` as `<model>:<effort>`; the model picks the harness |
+| `effort` | required | Passed to `delegate` |
 | `lessons_always_max_bytes` | `8000` | Budget for the rendered `always` lessons, the brief's part 3. Adding an `always` lesson past it is refused |
 | `lessons_matched_max_bytes` | `8000` | Budget for the rendered matched lessons, part 5 |
 | `commitments_cap` | `30` | Open commitments at most |

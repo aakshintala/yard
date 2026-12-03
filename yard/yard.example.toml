@@ -209,7 +209,9 @@ worker_token_days = 30
 # commitments_cap = 30
 # The charter file, relative to this file; a role needs one for a brief.
 # charter = "roles/coordinator.md"
-# model = "claude-opus-5-5"
+# The models the role runs on, a [models] step: one table, a list, or a
+# table of small, normal and deep (docs/design/models.md, section 1).
+# model = { model = "claude-opus-5-5", effort = "medium", family = "anthropic" }
 # effort = "medium"
 # Brief budgets in bytes, part by part (docs/design/roles.md, section 6).
 # With the 6,000 of briefs/activation.md and the 1,000 of the ask, they must
