@@ -229,7 +229,10 @@ impl Dispatcher {
             if let Some(on) = placed(&self.store.events(ticket.id)?)
                 .filter(|on| !self.config.hosts.contains_key(*on))
             {
-                unplaced.insert(ticket.id, (ticket.repo.clone(), not_in_hosts(ticket.id, on)));
+                unplaced.insert(
+                    ticket.id,
+                    (ticket.repo.clone(), not_in_hosts(ticket.id, on)),
+                );
             }
         }
         let now = self.clock.monotonic();
