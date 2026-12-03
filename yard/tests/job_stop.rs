@@ -357,3 +357,31 @@ fn a_ticket_with_no_job_running_has_nothing_to_stop() {
     assert!(error.contains("has no job running"), "{error}");
     assert!(world.events(ticket).is_empty());
 }
+
+/// A job that fails to stop does not leave the ticket's other jobs running:
+/// each had its stop recorded, so each is stopped.
+#[test]
+fn a_job_that_fails_to_stop_does_not_keep_the_others_from_being_stopped() {
+    let world = World::new("partial");
+    let ticket = world.ticket();
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let first = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let second = world.store.new_job(run, ticket, JobKind::Review).unwrap();
+    let by = Some("admin".to_string());
+    let stopped = RefCell::new(Vec::new());
+
+    let result = stop_jobs(&world.store, ticket, &by, &|key| {
+        stopped.borrow_mut().push(key.to_string());
+        if key == first.key {
+            return Err(PortError::Failed {
+                port: "job runner",
+                message: "no".to_string(),
+            }
+            .into());
+        }
+        Ok(())
+    });
+
+    assert!(result.is_err());
+    assert_eq!(*stopped.borrow(), vec![first.key, second.key]);
+}

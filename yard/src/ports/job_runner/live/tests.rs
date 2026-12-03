@@ -252,17 +252,175 @@ fn yard_binary() -> PathBuf {
     yard
 }
 
-/// Wait for `path` to appear, failing the test after a deadline.
+/// A watch on a directory, taken before the caller looks, so an entry made
+/// after it is never missed. `wait` blocks in the kernel, with no sleeping.
+struct DirWatch {
+    dir: PathBuf,
+    queue: std::os::fd::OwnedFd,
+    #[cfg(not(target_os = "linux"))]
+    _dir: fs::File,
+}
+
+#[cfg(target_os = "linux")]
+impl DirWatch {
+    fn new(dir: &Path) -> DirWatch {
+        use std::ffi::CString;
+        use std::os::fd::{FromRawFd, OwnedFd};
+        use std::os::unix::ffi::OsStrExt;
+
+        // SAFETY: inotify_init1 takes a flag and returns a new fd we own.
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: `fd` is new and owned by nothing else.
+        let queue = unsafe { OwnedFd::from_raw_fd(fd) };
+        let path = CString::new(dir.as_os_str().as_bytes()).unwrap();
+        let mask = libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE;
+        // SAFETY: `fd` is an inotify fd and `path` a valid C string.
+        let watch = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), mask) };
+        assert!(watch >= 0, "{}", std::io::Error::last_os_error());
+        DirWatch {
+            dir: dir.to_path_buf(),
+            queue,
+        }
+    }
+
+    /// `true` once something happened in the directory since the watch was
+    /// taken, `false` at the timeout.
+    fn wait(&self, timeout: Duration) -> bool {
+        use std::os::fd::AsRawFd;
+
+        let mut poll = libc::pollfd {
+            fd: self.queue.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let millis = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
+        // SAFETY: `poll` is one valid pollfd.
+        let ready = unsafe { libc::poll(&mut poll, 1, millis) };
+        if ready > 0 {
+            // Drain the queue so the next wait sees only newer events.
+            let mut buffer = [0u8; 4096];
+            // SAFETY: the buffer is valid for its length; the fd is ours.
+            let drained = unsafe { libc::read(poll.fd, buffer.as_mut_ptr().cast(), buffer.len()) };
+            assert!(drained > 0, "{}", std::io::Error::last_os_error());
+        }
+        ready > 0
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl DirWatch {
+    fn new(dir: &Path) -> DirWatch {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+        // SAFETY: kqueue takes no arguments and returns a new fd we own.
+        let fd = unsafe { libc::kqueue() };
+        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: `fd` is new and owned by nothing else.
+        let queue = unsafe { OwnedFd::from_raw_fd(fd) };
+        let handle = fs::File::open(dir).unwrap();
+        // SAFETY: kevent is plain data, valid zeroed.
+        let mut change: libc::kevent = unsafe { std::mem::zeroed() };
+        change.ident = handle.as_raw_fd() as libc::uintptr_t;
+        change.filter = libc::EVFILT_VNODE;
+        change.flags = libc::EV_ADD | libc::EV_CLEAR;
+        change.fflags = libc::NOTE_WRITE;
+        let none = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: one valid change, no event wanted; the queue is ours.
+        let ready = unsafe { libc::kevent(fd, &change, 1, std::ptr::null_mut(), 0, &none) };
+        assert!(ready >= 0, "{}", std::io::Error::last_os_error());
+        DirWatch {
+            dir: dir.to_path_buf(),
+            queue,
+            _dir: handle,
+        }
+    }
+
+    /// `true` once something happened in the directory since the watch was
+    /// taken, `false` at the timeout.
+    fn wait(&self, timeout: Duration) -> bool {
+        use std::os::fd::AsRawFd;
+
+        let limit = libc::timespec {
+            tv_sec: libc::time_t::try_from(timeout.as_secs()).unwrap_or(libc::time_t::MAX),
+            tv_nsec: libc::c_long::from(timeout.subsec_nanos() as i32),
+        };
+        // SAFETY: kevent is plain data, valid zeroed.
+        let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+        // SAFETY: room for one event, valid; the queue is ours.
+        let ready = unsafe {
+            libc::kevent(
+                self.queue.as_raw_fd(),
+                std::ptr::null(),
+                0,
+                &mut event,
+                1,
+                &limit,
+            )
+        };
+        assert!(ready >= 0, "{}", std::io::Error::last_os_error());
+        ready > 0
+    }
+}
+
+/// The closest directory that exists above `path`.
+fn nearest_dir(path: &Path) -> PathBuf {
+    path.ancestors()
+        .skip(1)
+        .find(|dir| dir.is_dir())
+        .unwrap_or(Path::new("/"))
+        .to_path_buf()
+}
+
+/// Wait for `path` to appear, failing the test after a deadline. It blocks
+/// on a watch of the nearest directory above it, taken before each look.
 fn wait_for_file(path: &Path) {
     let deadline = Instant::now() + Duration::from_secs(20);
-    while !path.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "{} never appeared",
-            path.display()
-        );
-        thread::sleep(Duration::from_millis(5));
+    loop {
+        let watch = DirWatch::new(&nearest_dir(path));
+        if path.exists() {
+            return;
+        }
+        // A directory made since the watch was taken needs a watch of its own.
+        if nearest_dir(path) != watch.dir {
+            continue;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "{} never appeared", path.display());
+        watch.wait(left);
     }
+}
+
+/// An entry made after the watch is taken wakes it; with none, it times out.
+#[test]
+fn a_dir_watch_wakes_for_an_entry_made_after_it_was_taken() {
+    let setup = Setup::new("dir-watch");
+    let watch = DirWatch::new(&setup.root);
+    assert!(!watch.wait(Duration::from_millis(20)));
+
+    fs::write(setup.root.join("made"), "").unwrap();
+
+    assert!(watch.wait(MINUTE));
+}
+
+/// A file in a directory that does not exist yet is waited for too.
+#[test]
+fn wait_for_file_finds_a_file_in_a_directory_made_later() {
+    let setup = Setup::new("wait-nested");
+    let path = setup.root.join("later/deeper/file");
+    let made = path.clone();
+    let (ready, go) = mpsc::channel::<()>();
+    let maker = thread::spawn(move || {
+        go.recv().unwrap();
+        fs::create_dir_all(made.parent().unwrap()).unwrap();
+        fs::write(&made, "").unwrap();
+    });
+    ready.send(()).unwrap();
+    wait_for_file(&path);
+    maker.join().unwrap();
 }
 
 const MINUTE: Duration = Duration::from_secs(60);
