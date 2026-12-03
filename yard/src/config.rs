@@ -129,6 +129,76 @@ pub struct Console {
     /// The address it listens on. Loopback only until the console has sign-in.
     #[serde(deserialize_with = "loopback")]
     pub listen: std::net::SocketAddr,
+    /// Optional: the origin a proxy serves the console under, such as
+    /// `https://box.example.ts.net`. Its host is accepted in `Host`, and it
+    /// in `Origin`, beside the listen address and `localhost`.
+    #[serde(default, deserialize_with = "origin")]
+    pub origin: Option<String>,
+    /// The WebAuthn relying party id of the owner's passkeys: the host of
+    /// `origin`, or a parent domain of it. It needs `origin`, which must
+    /// then be `https`, or `http` on `localhost`; `yardd` checks both at
+    /// start. Absent, the console takes no writes.
+    #[serde(default)]
+    pub rp_id: Option<String>,
+}
+
+/// An origin is a scheme, `http` or `https`, and a host with an optional
+/// port: no path, query or user.
+fn origin<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    use serde::de::Error;
+    let text = String::deserialize(deserializer)?;
+    match canonical_origin(&text) {
+        Some(_) => Ok(Some(text)),
+        None => Err(D::Error::custom(format!(
+            "console origin {text:?} is not a scheme and host such as https://box.example.ts.net"
+        ))),
+    }
+}
+
+/// An origin as a browser writes it, and its `host[:port]` as a browser
+/// sends it in `Host`: lower case, without the scheme's default port. `None`
+/// when `text` is not `http` or `https`, a host name or bracketed IPv6
+/// address, and an optional port from 1 to 65535.
+pub fn canonical_origin(text: &str) -> Option<(String, String)> {
+    let text = text.to_ascii_lowercase();
+    let (scheme, authority) = text.split_once("://")?;
+    let default = match scheme {
+        "http" => 80,
+        "https" => 443,
+        _ => return None,
+    };
+    let (name, port) = match authority.strip_prefix('[') {
+        Some(rest) => {
+            // A browser writes an IPv6 address in its shortest form.
+            let (ip, after) = rest.split_once(']')?;
+            let ip: std::net::Ipv6Addr = ip.parse().ok()?;
+            (format!("[{ip}]"), after)
+        }
+        None => {
+            let at = authority.find(':').unwrap_or(authority.len());
+            let name = &authority[..at];
+            // Dot-separated labels of letters, digits and inner hyphens.
+            let label = |label: &str| {
+                (1..=63).contains(&label.len())
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            };
+            if !name.split('.').all(label) {
+                return None;
+            }
+            (name.to_string(), &authority[at..])
+        }
+    };
+    let host = match port {
+        "" => name,
+        _ => match port.strip_prefix(':')?.parse::<u16>().ok()? {
+            0 => return None,
+            port if port == default => name,
+            port => format!("{name}:{port}"),
+        },
+    };
+    Some((format!("{scheme}://{host}"), host))
 }
 
 /// The console has no sign-in yet, so it must not be reachable off the host.
@@ -666,6 +736,25 @@ mod tests {
     }
 
     #[test]
+    fn an_origin_is_written_as_a_browser_writes_it() {
+        for (text, origin, host) in [
+            (
+                "https://Box.example:443",
+                "https://box.example",
+                "box.example",
+            ),
+            ("http://box:80", "http://box", "box"),
+            ("https://box:80", "https://box:80", "box:80"),
+            ("http://box:8080", "http://box:8080", "box:8080"),
+            ("http://[::1]:7878", "http://[::1]:7878", "[::1]:7878"),
+            ("https://[0:0:0:0:0:0:0:1]:443", "https://[::1]", "[::1]"),
+        ] {
+            let want = Some((origin.to_string(), host.to_string()));
+            assert_eq!(canonical_origin(text), want, "{text}");
+        }
+    }
+
+    #[test]
     fn the_console_is_off_unless_listen_is_set_and_listens_on_loopback_only() {
         let text = testing::text("yard.db");
         assert_eq!(Config::parse(&text, Path::new("")).unwrap().console, None);
@@ -686,6 +775,42 @@ mod tests {
         }
         let junk = format!("{text}\n[console]\nlisten = \"localhost\"\n");
         assert!(Config::parse(&junk, Path::new("")).is_err());
+
+        let origin = format!("{on}origin = \"https://Box.example.ts.net\"\n");
+        let console = Config::parse(&origin, Path::new(""))
+            .unwrap()
+            .console
+            .unwrap();
+        assert_eq!(
+            console.origin.as_deref(),
+            Some("https://Box.example.ts.net")
+        );
+        for bad in [
+            "box.example",
+            "https://",
+            "https://box/x",
+            "ftp://box",
+            "https://:443",
+            "https://box:abc",
+            "https://box:99999",
+            "https://box:0",
+            "https://box:",
+            "https://u@box",
+            "https://[nothost]",
+            "https://box:1:2",
+            "https://..",
+            "https://box..example",
+            "https://-box",
+            "https://box-.example",
+            "https://box.",
+        ] {
+            let bad = format!("{on}origin = \"{bad}\"\n");
+            let error = Config::parse(&bad, Path::new("")).unwrap_err();
+            assert!(
+                error.to_string().contains("is not a scheme and host"),
+                "{error}"
+            );
+        }
     }
 
     #[test]

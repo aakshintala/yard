@@ -12,6 +12,7 @@ use serde_json::json;
 
 use super::actor::{self, Caller, Presented};
 use super::authz::{self, Facts};
+use super::owner::owner_command;
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
@@ -109,6 +110,7 @@ impl Server {
     /// tells the command to stop once nothing reads its answer.
     fn respond(&self, request: &Request, peer: u32, gone: &mut dyn FnMut() -> bool) -> Response {
         let result = self.caller(request, peer).and_then(|caller| {
+            refuse_reserved(&request.command)?;
             self.admit(&request.command, &caller)?;
             // The record names the actor, never a name the caller typed.
             let mut request = request.clone();
@@ -209,6 +211,10 @@ impl Server {
             Command::Token { command } => {
                 let store = Store::open(&self.config.database, self.clock.clone())?;
                 token_command(command, caller, &store, &self.config.identity)
+            }
+            Command::Owner { command } => {
+                let store = Store::open(&self.config.database, self.clock.clone())?;
+                owner_command(command, caller, &store)
             }
             Command::Run {
                 ticket,
@@ -315,6 +321,25 @@ impl Server {
     }
 }
 
+/// Refuse a command that names `owner` as the actor it writes as, from
+/// every peer, admin included, under every `enforce` value: an owner write
+/// needs the passkey, so it comes only from the console. `post --from` and
+/// `close --by` refuse `admin` too: `admin` is an actor, not a name to write
+/// on the board under. Elsewhere admin may still name itself. Runs on the
+/// request as sent, before yardd fills an absent `--by` with the actor.
+fn refuse_reserved(command: &Command) -> Result<(), CliError> {
+    let board = matches!(command, Command::Post { .. } | Command::Close { .. });
+    match claimed_name(command) {
+        Some(name) if name == "owner" || (board && name == "admin") => {
+            Err(CliError::Service(format!(
+                "yardd takes no {} from {name} on the socket; the owner writes from the console",
+                command_word(command)
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The field of `command` that names a file, when one does. The socket
 /// carries content only: the client reads a file and sends its text as
 /// stdin, and yardd never opens a path a caller names, which could be any
@@ -354,6 +379,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Close { .. }
         | Command::Wait { .. }
         | Command::Token { .. }
+        | Command::Owner { .. }
         | Command::Commitment { .. } => None,
     }
 }
@@ -467,5 +493,21 @@ pub fn ask(socket: &Path, request: &Request) -> Result<Output, CliError> {
     match serde_json::from_str(&line)? {
         Response::Ok(output) => Ok(output),
         Response::Error(error) => Err(CliError::Service(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn a_post_names_its_sender_so_warn_logs_a_mismatch() {
+        let cli = crate::cli::Cli::try_parse_from([
+            "yard", "--config", "c", "post", "--from", "surveyor", "--to", "all", "--kind", "note",
+            "--text", "x",
+        ])
+        .unwrap();
+        assert_eq!(claimed_name(&cli.command), Some("surveyor"));
     }
 }

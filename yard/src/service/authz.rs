@@ -208,6 +208,13 @@ pub fn authorize(actor: &Actor, command: &Command, facts: &dyn Facts) -> Result<
             (TokenCommand::Rotate, _) | (_, Admin) => Ok(()),
             _ => Err(Refusal("only admin manages tokens".to_string())),
         },
+        // Enrolling and revoking the owner's passkeys (section 4).
+        Command::Owner { .. } => match who {
+            Admin => Ok(()),
+            _ => Err(Refusal(
+                "only admin manages the owner's passkeys".to_string(),
+            )),
+        },
     }
 }
 
@@ -223,7 +230,7 @@ pub fn claim_holder(actor: &Actor) -> Option<String> {
 /// Whether the design added `command`: its row holds under every `enforce`
 /// value. Every other command had a `warn` period.
 pub fn always_applied(command: &Command) -> bool {
-    matches!(command, Command::Token { .. })
+    matches!(command, Command::Token { .. } | Command::Owner { .. })
 }
 
 #[cfg(test)]

@@ -18,6 +18,8 @@ pub struct FakeGit {
     parents: RefCell<HashMap<CommitSha, CommitSha>>,
     pushed: RefCell<Vec<CommitSha>>,
     merge_main: RefCell<MergeMain>,
+    /// Each merge of main, with the commit it merged onto.
+    main_merges: RefCell<HashMap<CommitSha, CommitSha>>,
     removed: RefCell<Vec<Worktree>>,
     fail_remove: Cell<bool>,
     deleted: RefCell<Vec<String>>,
@@ -33,6 +35,7 @@ impl FakeGit {
             parents: RefCell::new(HashMap::new()),
             pushed: RefCell::new(Vec::new()),
             merge_main: RefCell::new(MergeMain::UpToDate),
+            main_merges: RefCell::new(HashMap::new()),
             removed: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
             deleted: RefCell::new(Vec::new()),
@@ -74,6 +77,18 @@ impl FakeGit {
     /// a commit and before its event leaves it.
     pub fn set_head(&self, head: CommitSha) {
         *self.head.borrow_mut() = Some(head);
+    }
+
+    /// Merge main onto the branch head as `commit` with no record of it, as
+    /// a pass that died after the merge commit, or a role resolving a
+    /// conflict by hand, leaves it.
+    pub fn merge_main_by_hand(&self, commit: CommitSha) {
+        let onto = self.branch_head();
+        self.parents
+            .borrow_mut()
+            .insert(commit.clone(), onto.clone());
+        self.main_merges.borrow_mut().insert(commit.clone(), onto);
+        self.set_head(commit);
     }
 
     /// Every worktree removed so far, oldest first.
@@ -165,6 +180,15 @@ impl Git for FakeGit {
             *self.head.borrow_mut() = Some(commit.clone());
         }
         Ok(result)
+    }
+
+    fn is_main_merge(
+        &self,
+        _worktree: &Worktree,
+        commit: &CommitSha,
+        onto: &CommitSha,
+    ) -> Result<bool, PortError> {
+        Ok(self.main_merges.borrow().get(commit) == Some(onto))
     }
 
     fn is_ancestor(

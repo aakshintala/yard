@@ -253,6 +253,51 @@ fn a_parked_ticket_is_not_relaunched_until_it_is_unparked() {
     assert_eq!(world.last_event(a), "after_merge.done");
 }
 
+/// A record after the park that is not `unparked` or `close.requested`
+/// leaves it parked; a close request releases it.
+#[test]
+fn only_an_unpark_or_a_close_request_releases_a_park() {
+    let mut world = World::new("park-release");
+    let a = world.ticket("a", TicketKind::Task);
+    {
+        let jobs = world.lanes.jobs.lock().unwrap();
+        jobs.script(JobKind::Check, JobState::Failed, JobOutput::None);
+    }
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.last_event(a), "parked");
+
+    world.ask(&["ticket", "tier", "t-1", "deep", "--by", "surveyor"]);
+    assert_eq!(world.last_event(a), "tier.set");
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), []);
+
+    world.ask(&[
+        "ticket", "close", "t-1", "--note", "dup", "--by", "surveyor",
+    ]);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.last_event(a), "after_merge.done");
+}
+
+/// A close requested on a ticket with an open blocker is launched: it is in
+/// neither the held list nor the ready list.
+#[test]
+fn a_close_requested_on_a_blocked_ticket_is_launched() {
+    let mut world = World::new("close-blocked");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    let b = world.ticket("b", TicketKind::Task);
+    world.store.block(b, a).unwrap();
+    world.ask(&[
+        "ticket", "close", "t-2", "--note", "dup", "--by", "surveyor",
+    ]);
+
+    assert_eq!(world.tick(), [a, b]);
+    assert_eq!(world.last_event(b), "after_merge.done");
+    world.clock.advance(WAIT);
+    assert!(!world.tick().contains(&b));
+}
+
 /// A pass that errors runs again after the wait; the third error in a row
 /// parks the ticket with `pass_failed`. A pass that does not error resets
 /// the count.
@@ -403,8 +448,10 @@ fn settle_closes_findings_held_for_surveyor_with_a_ruling() {
     );
     assert_eq!(world.last_event(a), "findings.settled");
     assert!(world.store.decisions(a).unwrap()[0].settled());
-    // The last record is no longer the park: the ticket runs on.
+    // A settle does not release the park: only an unpark does.
     world.clock.advance(WAIT);
+    assert_eq!(world.tick(), []);
+    world.ask(&["unpark", "t-1", "--by", "surveyor"]);
     world.tick();
     assert_eq!(world.last_event(a), "after_merge.done");
 }
@@ -1858,6 +1905,195 @@ fn a_question_whose_body_is_not_the_question_object_is_refused_and_nothing_writt
     // Every other kind keeps a plain-text body.
     assert_eq!(post("note", "Tier?").unwrap().text, "1");
     assert_eq!(post("question", &question("Tier?")).unwrap().text, "2");
+}
+
+#[test]
+fn the_socket_refuses_a_post_from_owner_or_admin_and_writes_nothing() {
+    let world = World::new("post-owner");
+    let asked = ask_as(
+        &world,
+        &[
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "owner",
+            "--kind",
+            "question",
+            "--text",
+            &question("Approve?"),
+        ],
+        own() + 1,
+        None,
+    );
+    assert!(matches!(asked, Response::Ok(_)), "{asked:?}");
+    for (from, peer) in [
+        ("owner", own() + 1),
+        ("owner", own()),
+        ("admin", own() + 1),
+        ("admin", own()),
+    ] {
+        let refused = refusal(ask_as(
+            &world,
+            &[
+                "post",
+                "--from",
+                from,
+                "--kind",
+                "answer",
+                "--reply-to",
+                "1",
+                "--text",
+                "A: approve",
+            ],
+            peer,
+            None,
+        ));
+        assert!(refused.contains("console"), "{from} as {peer}: {refused}");
+    }
+    let posts = world.store.posts_since(Timestamp(0)).unwrap();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    let open = world
+        .store
+        .read_posts(&yard::store::PostFilter {
+            addressee: "owner",
+            after: 0,
+            kind: None,
+            open_questions: true,
+        })
+        .unwrap();
+    assert_eq!(open.len(), 1, "the question is still open: {open:?}");
+}
+
+/// What a write as owner could leave: ticket t-1's events, the board's
+/// posts, owner's role status and every commitment.
+fn written(world: &World) -> (usize, usize, bool, usize) {
+    use yard::store::CommitmentState::{Done, Dropped, Fired, Open};
+    let all = [Open, Fired, Done, Dropped];
+    (
+        world.store.events(TicketId(1)).unwrap().len(),
+        world.store.posts_since(Timestamp(0)).unwrap().len(),
+        world.store.role_status("owner").unwrap().is_some(),
+        world.store.commitments(None, &all).unwrap().len(),
+    )
+}
+
+/// `args`, sent from yardd's uid and from another, under every `enforce`
+/// value, after `setup` on a world with ticket t-1: refused as a write as
+/// owner, and nothing written.
+fn refused_as_owner(name: &str, args: &[&str], setup: impl Fn(&World)) {
+    for enforce in ["off", "warn", "on"] {
+        let world = enforcing(&format!("as-owner-{name}-{enforce}"), enforce);
+        world.ticket("a", TicketKind::Task);
+        setup(&world);
+        let before = written(&world);
+        for peer in [own(), own() + 1] {
+            let error = refusal(ask_as(&world, args, peer, None));
+            assert!(
+                error.contains("on the socket; the owner writes from the console"),
+                "{args:?} as {peer} under {enforce}: {error}"
+            );
+            assert_eq!(
+                written(&world),
+                before,
+                "{args:?} as {peer} under {enforce}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_socket_refuses_a_close_by_owner_or_admin_and_the_topic_stays_open() {
+    let open_question = |world: &World| {
+        let root = yard::store::NewPost {
+            sender: "surveyor".to_string(),
+            addressee: Some("owner".to_string()),
+            kind: yard::store::PostKind::Question,
+            ticket: None,
+            reply_to: None,
+            body: question("Approve?"),
+        };
+        world.store.new_post(&root).unwrap();
+    };
+    for by in ["owner", "admin"] {
+        refused_as_owner(
+            &format!("close-{by}"),
+            &["close", "1", "--by", by],
+            |world| {
+                open_question(world);
+            },
+        );
+    }
+    let world = World::new("close-owner-open");
+    open_question(&world);
+    refusal(ask_as(
+        &world,
+        &["close", "1", "--by", "owner"],
+        own(),
+        None,
+    ));
+    assert!(world.store.topic(1).unwrap().open);
+}
+
+#[test]
+fn the_socket_refuses_an_ack_by_owner() {
+    refused_as_owner("ack", &["ack", "t-1", "--by", "owner"], |_| {});
+}
+
+#[test]
+fn the_socket_refuses_an_unpark_by_owner() {
+    refused_as_owner("unpark", &["unpark", "t-1", "--by", "owner"], |world| {
+        park(world, TicketId(1), "job_failed");
+    });
+}
+
+#[test]
+fn the_socket_refuses_an_answer_by_owner() {
+    let args = ["answer", "t-1", "--by", "owner", "--text", "A: yes"];
+    refused_as_owner("answer", &args, |world| {
+        park(world, TicketId(1), "questions");
+    });
+}
+
+#[test]
+fn the_socket_refuses_a_settle_by_owner() {
+    let args = ["settle", "t-1", "1", "--by", "owner", "--text", "R"];
+    refused_as_owner("settle", &args, |world| {
+        park(world, TicketId(1), "surveyor");
+    });
+}
+
+#[test]
+fn the_socket_refuses_a_ticket_close_by_owner() {
+    let args = ["ticket", "close", "t-1", "--note", "split", "--by", "owner"];
+    refused_as_owner("ticket-close", &args, |_| {});
+}
+
+#[test]
+fn the_socket_refuses_a_ticket_tier_by_owner() {
+    let args = ["ticket", "tier", "t-1", "deep", "--by", "owner"];
+    refused_as_owner("ticket-tier", &args, |_| {});
+}
+
+#[test]
+fn the_socket_refuses_a_status_for_owner() {
+    let args = ["status", "--role", "owner", "--doing", "reviewing"];
+    refused_as_owner("status", &args, |_| {});
+}
+
+#[test]
+fn the_socket_refuses_a_commitment_for_owner() {
+    let args = [
+        "commitment",
+        "add",
+        "--role",
+        "owner",
+        "--when",
+        "ticket:1:merged",
+        "--then",
+        "ship",
+    ];
+    refused_as_owner("commitment", &args, |_| {});
 }
 
 /// A clock that plays another writer: on one chosen reading it tries, once
