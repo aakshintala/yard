@@ -94,3 +94,4 @@ Done when:
 Done when:
 - [ ] A test makes a pass panic three times and finds a `pass_failed` park with the panic's message in `seen`. When it passes on main with no change, this ticket closes with that result.
 - [ ] Otherwise: the panic is caught at the pass boundary, counted, and the ticket's claim released; other tickets run on the same tick.
+
