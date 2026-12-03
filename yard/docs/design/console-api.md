@@ -12,8 +12,19 @@ Status: slices 1 to 3 and 5 below are served; the rest is a proposal, 2026-12-02
 - "Today" means since 00:00 on `yardd`'s clock.
 - Lists come newest first, except where a table says otherwise.
 - Refresh: the app polls every 10 seconds, and every 5 seconds while a topic is open on screen, so a role's reply shows without a reload. It fetches the endpoints behind what is on screen (the current tab, or the open ticket, role, topic or archive) and `needs-you` for the tab badge. It stops while the page is hidden or a confirm sheet is open, and fetches at once when the page shows again or the owner changes tab. It redraws only when a response changed, and never over text the owner is typing: in a topic it redraws the posts and leaves the reply box alone. Rejected: server-sent events or a websocket. They need a second code path in `yardd` for a page one person reads; polling a handful of small reads is cheap.
-- Text entry: every place the owner writes is a plain `<textarea>`, with no key handlers, autocorrect overrides or custom input of any kind, so the system's dictation and dictation tools that paste text work in it. A half-written reply is kept in `localStorage` under `yard.draft.<topic id>` (a new note under `yard.draft.note.<role>`) on every `input` event, restored when the topic opens again, and cleared when yardd accepts the write. Rejected: a chat stream. A topic view is a list of posts and one reply box.
+- Text entry: every place the owner writes is a plain `<textarea>`, with no key handlers of its own, autocorrect overrides or custom input of any kind, so the system's dictation and dictation tools that paste text work in it. A half-written reply is kept in `localStorage` under `yard.draft.<topic id>` (a new note under `yard.draft.note.<role>`) on every `input` event, restored when the topic opens again, and cleared when yardd accepts the write. Rejected: a chat stream. A topic view is a list of posts and one reply box.
 - Source words used below: "tickets", "events", "claims", "jobs", "runs", "slots", "reviews", "decisions" are the store tables of those names. "posts" is the board's table from issue #50 (`id`, `at`, `sender`, `addressee`, `kind`, `ticket`, `reply_to`, `body`). "memory" is state `yardd` holds only in memory (see contracts.md, Service). "not stored yet" means nothing holds it today; the ticket that adds it is in Tickets below.
+
+## Layout and keys
+
+One page, one code path for data and rendering; the width picks the layout in CSS, plus the little JS the two-pane selection needs. No framework and no build step.
+
+- Under 900px, the phone layout: one column at most 480px wide, the tabs in a bottom bar, and a detail view that covers the screen with a Back button. Hit targets stay at least 44px.
+- From 900px, the laptop layout: the tabs in a left sidebar with labels and the needs-you count; the list in a middle pane; the open item's detail in a right pane. Both panes show at once and scroll on their own. Opening a row leaves the list in place and marks that row (`aria-current="true"`). With nothing open the right pane says so in one line.
+- Measure: in the right pane the detail is capped at 72 characters plus padding, so prose stays readable on a wide screen.
+- Routing: the URL hash names the tab and the open item, `#<tab>` or `#<tab>/<kind>/<id>`, where kind is `t` (ticket), `r` (role), `topic` or `archive`: `#tickets/t/t-49`, `#needs/topic/1`. Every change of tab or open item goes through the hash, at both widths, so a reload or a pasted link restores the view and Back steps through what was opened. A hash naming no known tab shows Needs you.
+- Keys, read by one `keydown` handler on the document: `j` or Down and `k` or Up move focus through the list's rows (on the phone, only while no detail covers the list); `Enter` opens the focused row; `Esc` closes a sheet, or clears the open item; `g` then `n`, `t`, `r`, `a` or `s` switches to Needs you, Tickets, Roles, Activity or System; `r` focuses the open topic's reply box; Cmd-Enter or Ctrl-Enter in the reply box sends it, and in a note sheet sends the note; `?` lists the keys. While a text field has focus only `Esc` and the send chord do anything, so typing and dictation reach the field unchanged.
+- Drafts: a reply's draft is keyed by its topic, so switching to another topic and back keeps it (see Text entry above).
 
 ## Read endpoints
 
@@ -131,7 +142,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `decisions[].id` | string | `D-<n>-<k>` | decisions.ticket_id, decisions.n |
 | `decisions[].text` | string | The decision in one sentence | decisions.text |
 | `decisions[].kind` | `owner`, `team`, `role` | Kind | decisions.kind |
-| `decisions[].decided_by` | string or null | Role that decided | not stored yet: decisions has no decider column |
+| `decisions[].decided_by` | string or null | Role that decided | decisions.decided_by; `null` for a decision recorded before the column |
 | `decisions[].ratified_by` | string or null | Role that ratified | decisions.ratified_by |
 
 The ticket's page also lists its topics with the owner, open first, from `GET /api/topics?state=open&ticket=<id>` and then `GET /api/topics?state=closed&ticket=<id>`.
@@ -163,7 +174,7 @@ A role's status sheet. Fixture: `fixtures/roles/*.json`. Unknown role: 404.
 | `posts[].decision` | object or null | For a decision post | |
 | `posts[].decision.id` | string or null | Decision id | the first `D-<ticket>-<n>` in the post's body that the decisions table holds; `null` when it names none (a decision with no ticket has no id in the store) |
 | `posts[].decision.ratified_by` | string or null | Ratifying role | decisions.ratified_by of that decision |
-| `posts[].decision.ratified_at` | ms or null | When ratified | not stored yet: decisions has no ratification time |
+| `posts[].decision.ratified_at` | ms or null | When ratified | decisions.ratified_at |
 
 Posts are today's posts sent by the role, of kinds `decision`, `alert` and `report`. The sheet's open topics with the owner come from `GET /api/topics?state=open&role=<name>`, each showing who owes the next post; they take the place of separate lists of questions and notes.
 
@@ -180,7 +191,9 @@ Today's record: yardd's events and every role's posts, newest first. Fixture: `f
 | `items[].text` | string or null | One line, for a yardd row | written by yardd from the event |
 | `items[].post` | object or null | For a role's post: the post, as in `roles/{name}`.posts | posts |
 
-yardd rows come from: `merge.done` (merge); `parked`, `unparked`, `spend.stopped` (park); `push.done`, `wait_ci.done`, `wait_ci.rerun`, a red main (ci; red main is memory only, so it is not stored yet and shows only while yardd runs); and the owner's own writes: replies, answers, closes, notes and button presses (button; presses are not stored yet, see the Actions ticket).
+yardd rows come from: `merge.done` (merge); `parked`, `unparked`, `spend.stopped` (park); `push.done`, `wait_ci.done`, `wait_ci.rerun`, main turning red or green (ci; from the `main_states` record, so it survives a restart); and the owner's own writes: replies, answers, closes, notes and button presses (button; presses are not stored yet, see the Actions ticket).
+
+A role's row is one of its `decision`, `alert` or `report` posts; other posts by roles are not in the activity. A decision post's `decision` is the first `D-<ticket>-<n>` its body names that the store has, with every field `null` when it names none.
 
 ### GET /api/system
 

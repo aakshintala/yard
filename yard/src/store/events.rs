@@ -114,6 +114,36 @@ impl Store {
             })
             .collect()
     }
+
+    /// Every ticket's events from `since` on, oldest first.
+    pub fn events_since(&self, since: Timestamp) -> Result<Vec<EventRow>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT seq, ticket_id, name, payload, at FROM events WHERE at >= ?1 ORDER BY seq",
+        )?;
+        let rows = statement
+            .query_map([since.0], |row| {
+                let payload: String = row.get(3)?;
+                Ok((
+                    row.get(0)?,
+                    TicketId(row.get(1)?),
+                    row.get(2)?,
+                    payload,
+                    Timestamp(row.get(4)?),
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|(seq, ticket, name, payload, at)| {
+                Ok(EventRow {
+                    seq,
+                    ticket,
+                    name,
+                    payload: serde_json::from_str(&payload)?,
+                    at,
+                })
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
