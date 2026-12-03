@@ -1893,6 +1893,70 @@ fn a_review_that_ends_with_concerns_succeeded() {
     }
 }
 
+/// A questions job that asks ends `NEEDS_CONTEXT`: with one block holding at
+/// least one question it succeeded and its questions are used, so the ticket
+/// parks `questions`. No block, two, or an empty list fail (`job_failed`).
+#[test]
+fn a_questions_job_that_ends_needing_context_with_its_questions_succeeded() {
+    let one = "```yard-questions\n{\"questions\": [\"Refuse or drop?\"]}\n```\n";
+    let setup = Setup::new("questions-context");
+    let mut config = setup.config();
+    let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
+    config
+        .models
+        .insert((JobKind::Questions, Tier::Normal), reviewer);
+    let runner = LiveJobRunner::new(config);
+    setup.record("NEEDS_CONTEXT", one);
+    let key = "t-3-questions-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Questions)).unwrap();
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert_eq!(
+        runner.result(&job).unwrap().output,
+        JobOutput::Questions {
+            questions: vec!["Refuse or drop?".to_string()]
+        }
+    );
+
+    let record = |status: &str, text: &str| serde_json::json!({ "status": status, "result": { "text": format!("{text}\nSTATUS: {status}") } });
+    let empty = "```yard-questions\n{\"questions\": []}\n```\n";
+    let two = format!("{one}{one}");
+    for (status, text, state) in [
+        ("NEEDS_CONTEXT", one, JobState::Succeeded),
+        ("NEEDS_CONTEXT", "I lack context.\n", JobState::Failed),
+        ("NEEDS_CONTEXT", two.as_str(), JobState::Failed),
+        ("NEEDS_CONTEXT", empty, JobState::Failed),
+        ("DONE", empty, JobState::Succeeded),
+        ("BLOCKED", one, JobState::Failed),
+        ("ERROR", one, JobState::Failed),
+    ] {
+        assert_eq!(
+            record_state(JobKind::Questions, Some(&record(status, text)), &[]),
+            state,
+            "{status}: {text}"
+        );
+    }
+    // A failed one gives no output and no `no_block` retry: it parks
+    // `job_failed` at once.
+    assert_eq!(
+        no_block(
+            JobKind::Questions,
+            Some(&record("NEEDS_CONTEXT", "none\n")),
+            &[]
+        ),
+        None
+    );
+    // Every other kind is unchanged: a review that needs context fails.
+    let review = "```yard-review\n{\"findings\": []}\n```\n";
+    assert_eq!(
+        record_state(JobKind::Review, Some(&record("NEEDS_CONTEXT", review)), &[]),
+        JobState::Failed
+    );
+}
+
 #[test]
 fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_failing_there() {
     let setup = Setup::new("check-base");
