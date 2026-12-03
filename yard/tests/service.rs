@@ -999,6 +999,31 @@ fn a_zero_dollar_median_stops_a_ticket_that_spent_anything() {
 }
 
 #[test]
+fn a_cost_with_no_estimated_flag_counts_toward_the_estimated_share() {
+    let world = World::new("brake-unflagged");
+    let spent = costed_merges(&world, 1.0);
+    let share = |id| {
+        let mut medians = yard::dispatcher::Medians::new();
+        assert!(yard::dispatcher::brake(&world.store, id, &mut medians).unwrap());
+        let events = world.store.events(id).unwrap();
+        events.last().unwrap().payload["estimated_share"]
+            .as_f64()
+            .unwrap()
+    };
+    let unflagged = world.ticket("unflagged", TicketKind::Task);
+    let usage = Usage {
+        cost_usd: Some(4.0),
+        ..Usage::default()
+    };
+    spent(unflagged, Some(100), usage);
+    assert!(share(unflagged) > 0.0);
+
+    let exact = world.ticket("exact", TicketKind::Task);
+    spent(exact, Some(100), paid(4.0));
+    assert_eq!(share(exact), 0.0);
+}
+
+#[test]
 fn a_model_job_with_no_cost_makes_the_brake_count_tokens_whatever_it_recorded() {
     let world = World::new("brake-uncosted");
     let spent = costed_merges(&world, 1.0);
