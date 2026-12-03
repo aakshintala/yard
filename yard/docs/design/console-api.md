@@ -1,10 +1,11 @@
 # Console API
 
-Status: slices 1 to 3 below are served; the rest is a proposal, 2026-12-02. The front end in `yard/console/` reads this API, and runs today against `yard/console/fixtures/` (open `index.html?fixtures=1` from any static file server). Spec 4.7 and 4.8 say what the console is; this page says what it reads and writes, and where yardd finds each field.
+Status: slices 1 to 3 and 5 below are served; the rest is a proposal, 2026-12-02. The front end in `yard/console/` reads this API, and runs today against `yard/console/fixtures/` (open `index.html?fixtures=1` from any static file server). Spec 4.7 and 4.8 say what the console is; this page says what it reads and writes, and where yardd finds each field.
 
 ## Rules
 
 - `yardd` serves the console's static files and this API on the tailnet, under one origin: `/` for the files, `/api/` for the endpoints.
+- `yardd` answers only a request whose `Host` names the console: the listen address, `localhost` on its port, or the host of `[console] origin`. Anything else gets 421, so a page on another name that rebinds its DNS to the console's address reads nothing; to the browser such a request is same-origin, so CORS and the content-type rule below do not stop it. A write also needs `Origin` to be one of those origins, or it gets 403. A client has 5 seconds to send its whole request and 5 more to read the answer, so slow clients cannot hold the 16 connections (#115).
 - Every response is one JSON object. Every field in the tables below is always present; an empty value is `null` or `[]`, never a missing key. `yard/console/check.sh` holds the fixtures to this.
 - Times are Unix milliseconds, as in the store (`Timestamp`). The app shows them as `HH:MM` in the phone's time zone.
 - A ticket id is the string `t-<tickets.id>`. A topic id is the post id of its root, a question or a note (an integer); the app shows a question's as `Q-<id>` and a note's as `N-<id>`. A decision id is `D-<ticket number>-<n>` from the `decisions` table.
@@ -12,8 +13,19 @@ Status: slices 1 to 3 below are served; the rest is a proposal, 2026-12-02. The 
 - "Today" means since 00:00 on `yardd`'s clock.
 - Lists come newest first, except where a table says otherwise.
 - Refresh: the app polls every 10 seconds, and every 5 seconds while a topic is open on screen, so a role's reply shows without a reload. It fetches the endpoints behind what is on screen (the current tab, or the open ticket, role, topic or archive) and `needs-you` for the tab badge. It stops while the page is hidden or a confirm sheet is open, and fetches at once when the page shows again or the owner changes tab. It redraws only when a response changed, and never over text the owner is typing: in a topic it redraws the posts and leaves the reply box alone. Rejected: server-sent events or a websocket. They need a second code path in `yardd` for a page one person reads; polling a handful of small reads is cheap.
-- Text entry: every place the owner writes is a plain `<textarea>`, with no key handlers, autocorrect overrides or custom input of any kind, so the system's dictation and dictation tools that paste text work in it. A half-written reply is kept in `localStorage` under `yard.draft.<topic id>` (a new note under `yard.draft.note.<role>`) on every `input` event, restored when the topic opens again, and cleared when yardd accepts the write. Rejected: a chat stream. A topic view is a list of posts and one reply box.
+- Text entry: every place the owner writes is a plain `<textarea>`, with no key handlers of its own, autocorrect overrides or custom input of any kind, so the system's dictation and dictation tools that paste text work in it. A half-written reply is kept in `localStorage` under `yard.draft.<topic id>` (a new note under `yard.draft.note.<role>`) on every `input` event, restored when the topic opens again, and cleared when yardd accepts the write. Rejected: a chat stream. A topic view is a list of posts and one reply box.
 - Source words used below: "tickets", "events", "claims", "jobs", "runs", "slots", "reviews", "decisions" are the store tables of those names. "posts" is the board's table from issue #50 (`id`, `at`, `sender`, `addressee`, `kind`, `ticket`, `reply_to`, `body`). "memory" is state `yardd` holds only in memory (see contracts.md, Service). "not stored yet" means nothing holds it today; the ticket that adds it is in Tickets below.
+
+## Layout and keys
+
+One page, one code path for data and rendering; the width picks the layout in CSS, plus the little JS the two-pane selection needs. No framework and no build step.
+
+- Under 900px, the phone layout: one column at most 480px wide, the tabs in a bottom bar, and a detail view that covers the screen with a Back button. Hit targets stay at least 44px.
+- From 900px, the laptop layout: the tabs in a left sidebar with labels and the needs-you count; the list in a middle pane; the open item's detail in a right pane. Both panes show at once and scroll on their own. Opening a row leaves the list in place and marks that row (`aria-current="true"`). With nothing open the right pane says so in one line.
+- Measure: in the right pane the detail is capped at 72 characters plus padding, so prose stays readable on a wide screen.
+- Routing: the URL hash names the tab and the open item, `#<tab>` or `#<tab>/<kind>/<id>`, where kind is `t` (ticket), `r` (role), `topic` or `archive`: `#tickets/t/t-49`, `#needs/topic/1`. Every change of tab or open item goes through the hash, at both widths, so a reload or a pasted link restores the view and Back steps through what was opened. A hash naming no known tab shows Needs you.
+- Keys, read by one `keydown` handler on the document: `j` or Down and `k` or Up move focus through the list's rows (on the phone, only while no detail covers the list); `Enter` opens the focused row; `Esc` closes a sheet, or clears the open item; `g` then `n`, `t`, `r`, `a` or `s` switches to Needs you, Tickets, Roles, Activity or System; `r` focuses the open topic's reply box; Cmd-Enter or Ctrl-Enter in the reply box sends it, and in a note sheet sends the note; `?` lists the keys. While a text field has focus only `Esc` and the send chord do anything, so typing and dictation reach the field unchanged.
+- Drafts: a reply's draft is keyed by its topic, so switching to another topic and back keeps it (see Text entry above).
 
 ## Read endpoints
 
@@ -131,7 +143,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `decisions[].id` | string | `D-<n>-<k>` | decisions.ticket_id, decisions.n |
 | `decisions[].text` | string | The decision in one sentence | decisions.text |
 | `decisions[].kind` | `owner`, `team`, `role` | Kind | decisions.kind |
-| `decisions[].decided_by` | string or null | Role that decided | not stored yet: decisions has no decider column |
+| `decisions[].decided_by` | string or null | Role that decided | decisions.decided_by; `null` for a decision recorded before the column |
 | `decisions[].ratified_by` | string or null | Role that ratified | decisions.ratified_by |
 
 The ticket's page also lists its topics with the owner, open first, from `GET /api/topics?state=open&ticket=<id>` and then `GET /api/topics?state=closed&ticket=<id>`.
@@ -142,9 +154,9 @@ Fixture: `fixtures/roles.json`.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
-| `roles[].name` | string | Role name | configuration (the three roles) |
-| `roles[].doing` | string or null | The one line the role sets | not stored yet |
-| `roles[].since` | ms or null | When it set that line | not stored yet |
+| `roles[].name` | string | Role name | the three roles, `ROLES` in `store/roles.rs` |
+| `roles[].doing` | string or null | The one line the role sets; `null` until it sets one | role_status.doing, set by `yard status --role <name> --doing <s> [--waiting <s>]...` |
+| `roles[].since` | ms or null | When it set that line; setting the same line again keeps the time | role_status.since |
 
 ### GET /api/roles/{name}
 
@@ -153,7 +165,7 @@ A role's status sheet. Fixture: `fixtures/roles/*.json`. Unknown role: 404.
 | Field | Type | Meaning | Source |
 |---|---|---|---|
 | `name`, `doing`, `since` | | As in the list | As in the list |
-| `waiting` | string[] | What it waits on, as the role wrote it | not stored yet |
+| `waiting` | string[] | What it waits on, as the role wrote it; `[]` until it sets any | role_status.waiting |
 | `posts[].id` | integer | Post id | posts.id |
 | `posts[].at` | ms | When posted | posts.at |
 | `posts[].sender` | string | The role | posts.sender |
@@ -161,9 +173,9 @@ A role's status sheet. Fixture: `fixtures/roles/*.json`. Unknown role: 404.
 | `posts[].ticket` | string or null | Ticket it is about | posts.ticket |
 | `posts[].lines` | string[] | The body, one entry per line | posts.body split on newlines |
 | `posts[].decision` | object or null | For a decision post | |
-| `posts[].decision.id` | string or null | Decision id | decisions, when the post names a ticket decision; a decision with no ticket has no id in the store (not stored yet) |
-| `posts[].decision.ratified_by` | string or null | Ratifying role | decisions.ratified_by |
-| `posts[].decision.ratified_at` | ms or null | When ratified | not stored yet: decisions has no ratification time |
+| `posts[].decision.id` | string or null | Decision id | the first `D-<ticket>-<n>` in the post's body that the decisions table holds; `null` when it names none (a decision with no ticket has no id in the store) |
+| `posts[].decision.ratified_by` | string or null | Ratifying role | decisions.ratified_by of that decision |
+| `posts[].decision.ratified_at` | ms or null | When ratified | decisions.ratified_at |
 
 Posts are today's posts sent by the role, of kinds `decision`, `alert` and `report`. The sheet's open topics with the owner come from `GET /api/topics?state=open&role=<name>`, each showing who owes the next post; they take the place of separate lists of questions and notes.
 
@@ -180,7 +192,9 @@ Today's record: yardd's events and every role's posts, newest first. Fixture: `f
 | `items[].text` | string or null | One line, for a yardd row | written by yardd from the event |
 | `items[].post` | object or null | For a role's post: the post, as in `roles/{name}`.posts | posts |
 
-yardd rows come from: `merge.done` (merge); `parked`, `unparked`, `spend.stopped` (park); `push.done`, `wait_ci.done`, `wait_ci.rerun`, a red main (ci; red main is memory only, so it is not stored yet and shows only while yardd runs); and the owner's own writes: replies, answers, closes, notes and button presses (button; presses are not stored yet, see the Actions ticket).
+yardd rows come from: `merge.done` (merge); `parked`, `unparked`, `spend.stopped` (park); `push.done`, `wait_ci.done`, `wait_ci.rerun`, main turning red or green (ci; from the `main_states` record, so it survives a restart); and the owner's own writes: replies, answers, closes, notes and button presses (button; presses are not stored yet, see the Actions ticket).
+
+A role's row is one of its `decision`, `alert` or `report` posts; other posts by roles are not in the activity. A decision post's `decision` is the first `D-<ticket>-<n>` its body names that the store has, with every field `null` when it names none.
 
 ### GET /api/system
 
@@ -232,13 +246,50 @@ Status codes for the topic writes:
 |---|---|
 | 200 | Written |
 | 400 | The body is not the JSON above; `text` is empty or only spaces (reply, note); `option` is not one of the question's keys |
-| 403 | The owner may not write this: not a party to the topic, or closing a topic for `all` someone else opened |
+| 403 | The owner may not write this: not a party to the topic, or closing a topic for `all` someone else opened; or `Origin` is not the console's |
 | 404 | No such post or topic; for an answer, `{id}` is not in a question's topic; no such role |
 | 409 | The topic is closed. Nothing is written |
 | 413 | The body is over the size limit |
 | 415 | Not `application/json` |
 
-Each button press is recorded on the board as a post from `owner`. Later: each press, and each answer and close, needs a passkey assertion (WebAuthn) in the request; `yardd` checks it before acting. This slice sends none, and the confirm sheet says so.
+Each button press is recorded on the board as a post from `owner`.
+
+Every write needs the owner's passkey: see Passkey below. A request under `/api/` with a method other than `GET` or `HEAD` and no valid assertion, once its `Host` and `Origin` have passed (421 and 403, #115), gets 401 and `{"ok": false, "error": "<why>"}`, before its path, content type or body is looked at.
+
+## Passkey
+
+The design is `identities.md`, section 4. This section says what the console does with it.
+
+### Secure context
+
+A browser offers WebAuthn only in a secure context: an `https` page, or `http://localhost`. `yardd` speaks plain HTTP on a loopback address, so on the tailnet the console is reached through `tailscale serve`, which terminates HTTPS with the tailnet's certificate for the host's `ts.net` name and forwards to `[console] listen`:
+
+```
+tailscale serve --bg --https=443 http://127.0.0.1:7878
+```
+
+The console's origin is then `https://<host>.<tailnet>.ts.net`, reachable only from the owner's tailnet. `[console] rp_id` is that host name and `[console] origin` is that URL. `yardd` refuses to start when `origin` is neither `https` nor `http://localhost`, or when `rp_id` is not its host or a parent domain of it. `origin` is also what #115 checks `Host` and `Origin` against. Without `rp_id` the console serves reads and refuses every write. For tests and work on the box itself, `rp_id = "localhost"` and `origin = "http://localhost:<port>"` work with no certificate. Rejected: TLS inside `yardd`, which would need a certificate, its renewal and a TLS dependency for what `tailscale serve` already does.
+
+### Enrol
+
+1. Admin runs `yard owner enroll --label phone` on the box. It prints a one-time code, good for 10 minutes; `yardd` stores its SHA-256. `yard owner list` prints the live passkeys and `yard owner revoke <id>` ends one.
+2. The owner opens `/enrol` on the phone and types the code. The page posts `{"code"}` to `POST /auth/enrol/options`, which answers with WebAuthn creation options (user verification required), and calls `navigator.credentials.create`.
+3. The page posts `{"code", "credential"}` to `POST /auth/enrol`. `yardd` verifies the credential and, in one transaction, marks the code used and stores the credential: its id, its COSE public key, its counter and the label.
+
+A code that is unknown, used or expired gets 401. A credential that does not verify gets 400 and leaves the code good.
+
+### Each write
+
+1. The app posts `{"method": "POST", "path": "/api/...", "body": "<the body as text>"}` to `POST /auth/challenge`. `yardd` stores a challenge with the SHA-256 of `method`, `path` (the request target, query included) and `body`, for 2 minutes, and answers with WebAuthn request options. At most 64 challenges wait at once; over that the answer is 503. With no passkey registered it is 409.
+2. The app calls `navigator.credentials.get` with those options: the device asks for the owner's face, finger or PIN.
+3. The app sends the write with the header `X-Yard-Assertion`: the credential's `toJSON()` as JSON, in base64. The body is the write's own, unchanged.
+4. One guard in `yardd` checks every `/api/` request that is not a `GET` or a `HEAD`: the challenge is waiting and not expired, the request hashes to the challenge's action, and the assertion verifies (signature against the stored public key, origin, relying party, user verification, and a counter that does not go backwards). It then, in one transaction, deletes the challenge and records the use on the credential, and only if the assertion's signature counter is above the stored `sign_count` (or both are 0, for an authenticator that keeps none): the library checks the counter against the one the challenge was issued with, which two challenges issued together share. Only the request whose delete removed the row runs; a second submission of the same assertion gets 401.
+
+The guard hands the write the credential that signed, so slices 4 and 7 can record its label on the board.
+
+The `/auth/` routes take `POST` with `Content-Type: application/json` only (415 otherwise), for the reason the write endpoints do.
+
+Not built here, left to identities ticket 8: sign-in and the session cookie that gates reads and binds a challenge to a session. Until then anyone who can reach the console can read it and ask for a challenge; only the passkey can sign one.
 
 ## Tickets
 
@@ -288,6 +339,8 @@ Done when:
 
 ### 5. Role sheets
 
+Built (#101).
+
 Done when:
 - [ ] A migration adds role status: `doing`, `since`, `waiting`, set by a new `yard status --role <name> --doing <s> [--waiting <s>]...`.
 - [ ] `GET /api/roles` returns `roles[]` with `name`, `doing`, `since`.
@@ -311,7 +364,7 @@ Done when:
 
 ### 8. Passkey
 
-Depends on 1, 4 and 7.
+Built (#88), ahead of 4 and 7: the guard covers every write they add.
 
 Done when:
 - [ ] The owner registers one passkey from a phone; its public key is in the store.

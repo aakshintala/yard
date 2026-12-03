@@ -22,8 +22,8 @@ use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
 use crate::ports::job_runner::{JobKind, JobRunner};
 use crate::service::server::{self, Request};
 use crate::store::{
-    EventRow, NewPost, NewTicket, Post, PostFilter, PostKind, QuestionBody, Store, StoreError,
-    Ticket, TicketKind, Topic,
+    Commitment, CommitmentState, EventRow, NewPost, NewTicket, Post, PostFilter, PostKind,
+    QuestionBody, Store, StoreError, Ticket, TicketKind, Topic,
 };
 use crate::types::{BadTicketId, FindingId, IssueNumber, TicketId, Tier, Timestamp};
 
@@ -65,9 +65,10 @@ pub enum Command {
     Claim {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
-        /// Who is taking the ticket.
+        /// Who is taking the ticket. Admin only: a worker gives none, and its
+        /// claim is held as `run@<host>` for its own host.
         #[arg(long)]
-        holder: String,
+        holder: Option<String>,
         /// How long the claim lasts unless renewed, in seconds.
         #[arg(long)]
         lease_secs: u64,
@@ -94,26 +95,29 @@ pub enum Command {
     Ack {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
-        /// The role acknowledging.
+        /// The role acknowledging. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
         #[arg(long)]
-        by: String,
+        by: Option<String>,
     },
     /// Let yardd launch a ticket whose last record is a park or a spend stop.
     Unpark {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
-        /// The role unparking it.
+        /// The role unparking it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
         #[arg(long)]
-        by: String,
+        by: Option<String>,
     },
     /// Answer the questions a ticket parked on: record the answer as a
     /// decision its briefs carry, and let it run again.
     Answer {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
-        /// The role answering.
+        /// The role answering. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
         #[arg(long)]
-        by: String,
+        by: Option<String>,
         /// The answer.
         #[arg(
             long,
@@ -130,9 +134,10 @@ pub enum Command {
     Settle {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
-        /// The role ruling.
+        /// The role ruling. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
         #[arg(long)]
-        by: String,
+        by: Option<String>,
         /// The findings settled, by id.
         #[arg(required = true)]
         findings: Vec<i64>,
@@ -203,7 +208,8 @@ pub enum Command {
     Close {
         /// The topic's root, or any post in it.
         id: i64,
-        /// Who closes it: the root's author or recipient.
+        /// Who closes it: the root's author or recipient. Checked against the caller's token: it must
+        /// be the caller's own name.
         #[arg(long)]
         by: String,
         /// Why it closes.
@@ -229,11 +235,96 @@ pub enum Command {
     /// Let yardd launch passes again.
     Resume,
     /// Print yardd's state: paused, red mains, running passes, build slots.
-    Status,
+    /// With `--role`, set that role's status for the console instead.
+    Status {
+        /// The role whose status this sets.
+        #[arg(long, requires = "doing")]
+        role: Option<String>,
+        /// What the role is doing, in one line.
+        #[arg(long, requires = "role")]
+        doing: Option<String>,
+        /// Something the role waits on; repeat for each.
+        #[arg(long, requires = "role")]
+        waiting: Vec<String>,
+    },
     /// Issue, list, revoke and rotate tokens.
     Token {
         #[command(subcommand)]
         command: TokenCommand,
+    },
+    /// Enrol, list and revoke the owner's passkeys. Admin only.
+    Owner {
+        #[command(subcommand)]
+        command: OwnerCommand,
+    },
+    /// Add, list, mark done and drop a role's commitments: "when <trigger>
+    /// then <text>". yardd posts a `due` post to the role when one fires.
+    Commitment {
+        #[command(subcommand)]
+        command: CommitmentCommand,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnerCommand {
+    /// Print a one-time code, good for 10 minutes, that enrols one passkey
+    /// on the console's /enrol page.
+    Enroll {
+        /// What to call the passkey: phone, mac.
+        #[arg(long)]
+        label: String,
+    },
+    /// Print the live passkeys.
+    List,
+    /// Revoke a passkey by its id.
+    Revoke { id: i64 },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommitmentCommand {
+    /// Add an open commitment. Prints its id, `C-<n>`.
+    Add {
+        /// The role that owns it.
+        #[arg(long)]
+        role: String,
+        /// ticket:<id>:closed, ticket:<id>:merged, ticket:<id>:parked,
+        /// ticket:<id>:parked:<reason>, post:<kind>, post:<kind>:<ticket>,
+        /// topic:<id>:closed, at:<YYYY-MM-DDTHH:MMZ> (UTC), or in:<n>m,
+        /// in:<n>h, in:<n>d (stored as at:).
+        #[arg(long)]
+        when: String,
+        /// What to do when it fires, at most 400 bytes.
+        #[arg(long)]
+        then: String,
+    },
+    /// Print commitments, oldest first. Default: open and fired.
+    List {
+        /// Only this role's.
+        #[arg(long)]
+        role: Option<String>,
+        /// open, fired or all.
+        #[arg(long, value_parser = ["open", "fired", "all"])]
+        state: Option<String>,
+    },
+    /// Mark an open or fired commitment done.
+    Done {
+        /// `C-<n>` or `<n>`.
+        #[arg(value_parser = parse_commitment)]
+        id: i64,
+        /// What was done.
+        #[arg(long)]
+        text: Option<String>,
+    },
+    /// Drop an open or fired commitment.
+    Drop {
+        /// `C-<n>` or `<n>`.
+        #[arg(value_parser = parse_commitment)]
+        id: i64,
+        /// Why it is dropped.
+        #[arg(long)]
+        why: String,
     },
 }
 
@@ -290,9 +381,10 @@ pub enum TicketCommand {
         /// Why it closes: won't-do, duplicate, split, abandoned.
         #[arg(long, value_parser = parse_note)]
         note: String,
-        /// The role deciding the close.
+        /// The role deciding the close. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
         #[arg(long)]
-        by: String,
+        by: Option<String>,
     },
     /// Set a ticket's review tier. The conductor may raise it to deep later,
     /// when the diff touches a deep path; a tier here never lowers that.
@@ -302,9 +394,10 @@ pub enum TicketCommand {
         /// small, normal or deep.
         #[arg(value_parser = parse_tier)]
         tier: Tier,
-        /// The role setting the tier.
+        /// The role setting the tier. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
         #[arg(long)]
-        by: String,
+        by: Option<String>,
     },
     /// Make a ticket wait on another. Refuses a cycle.
     Block {
@@ -368,6 +461,16 @@ fn parse_post_kind(text: &str) -> Result<PostKind, serde_json::Error> {
 
 fn parse_tier(text: &str) -> Result<Tier, serde_json::Error> {
     serde_json::from_value(Value::String(text.to_string()))
+}
+
+/// A commitment id, written `C-<n>` or `<n>`.
+fn parse_commitment(text: &str) -> Result<i64, String> {
+    text.strip_prefix("C-")
+        .unwrap_or(text)
+        .parse()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| format!("`{text}` is not a commitment id (expected C-<n>)"))
 }
 
 /// A ticket id, written `t-<n>` or `<n>`.
@@ -539,7 +642,16 @@ fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
         jobs: &live.jobs,
         git: &live.git,
     };
-    execute(&cli.command, &env, &mut std::io::stdin())
+    // Only yardd's uid can open the database, and no token says who this is:
+    // the record names the uid, whatever `--by` says.
+    let mut command = cli.command.clone();
+    set_by(&mut command, &direct_name(), true);
+    execute(&command, &env, &mut std::io::stdin())
+}
+
+/// The name records written with `--direct` carry: `direct:<uid>`.
+pub fn direct_name() -> String {
+    format!("direct:{}", crate::service::actor::own_uid())
 }
 
 /// The live adapters for a ticket in `repo`.
@@ -644,7 +756,7 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
             host,
             holder,
         } => run_pass(*ticket, host.as_deref(), holder.as_deref(), env),
-        command => execute_store(command, env.store, stdin),
+        command => execute_store(command, env.store, env.config, stdin),
     }
 }
 
@@ -653,15 +765,38 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
 pub fn execute_store(
     command: &Command,
     store: &Store,
+    config: &Config,
     stdin: &mut dyn Read,
 ) -> Result<Output, CliError> {
+    execute_store_guarded(command, store, config, stdin, &|| Ok(()))
+}
+
+/// A check a write repeats inside its own transaction: yardd's table check,
+/// for the rows that read the store.
+pub type Guard<'a> = &'a dyn Fn() -> Result<(), String>;
+
+/// [`execute_store`] for yardd. `unpark` and `ticket close`, whose rows in
+/// the identities table depend on the ticket's record and claim, run `guard`
+/// in the transaction that writes, so a record that changed after yardd
+/// admitted the request refuses it.
+pub fn execute_store_guarded(
+    command: &Command,
+    store: &Store,
+    config: &Config,
+    stdin: &mut dyn Read,
+    guard: Guard<'_>,
+) -> Result<Output, CliError> {
     match command {
-        Command::Ticket { command } => ticket_command(command, store, stdin),
+        Command::Ticket { command } => ticket_command(command, store, stdin, guard),
+        Command::Commitment { command } => commitment_command(command, store, config),
         Command::Claim {
             ticket,
             holder,
             lease_secs,
         } => {
+            let holder = holder
+                .as_deref()
+                .ok_or_else(|| CliError::Usage("give --holder".to_string()))?;
             let claim = store.claim(*ticket, holder, Duration::from_secs(*lease_secs))?;
             let text = format!(
                 "{} claimed by {} until {}",
@@ -672,8 +807,19 @@ pub fn execute_store(
         Command::Run { .. } => Err(CliError::NeedsService("run")),
         Command::Pause => Err(CliError::NeedsService("pause")),
         Command::Resume => Err(CliError::NeedsService("resume")),
-        Command::Status => Err(CliError::NeedsService("status")),
+        Command::Status {
+            role: Some(role),
+            doing,
+            waiting,
+        } => {
+            let status =
+                store.set_role_status(role, doing.as_deref().unwrap_or_default(), waiting)?;
+            let text = format!("{}: {}", status.name, status.doing);
+            Output::new(status, text)
+        }
+        Command::Status { .. } => Err(CliError::NeedsService("status")),
         Command::Token { .. } => Err(CliError::NeedsService("token")),
+        Command::Owner { .. } => Err(CliError::NeedsService("owner")),
         Command::Post {
             from,
             to,
@@ -765,8 +911,10 @@ pub fn execute_store(
             &mut || false,
         ),
         Command::Unpark { ticket, by } => {
+            let by = named(by)?;
             let payload = json!({ "by": by });
-            let row = store.append_event(*ticket, crate::dispatcher::UNPARKED, &payload)?;
+            let name = crate::dispatcher::UNPARKED;
+            let row = store.append_event_checked(*ticket, name, &payload, guard)?;
             let text = event_line(&row);
             Output::new(row, text)
         }
@@ -776,7 +924,8 @@ pub fn execute_store(
             Output::new(events, text)
         }
         Command::Ack { ticket, by } => {
-            let event = Event::RoundsAcknowledged { by: by.clone() };
+            let by = named(by)?.to_string();
+            let event = Event::RoundsAcknowledged { by };
             let (name, payload) = event.to_row()?;
             let row = store.append_event(*ticket, &name, &payload)?;
             let text = event_line(&row);
@@ -788,6 +937,7 @@ pub fn execute_store(
             text,
             text_file,
         } => {
+            let by = named(by)?;
             let answer = match (text, text_file.as_deref()) {
                 (Some(text), _) => text.clone(),
                 (None, Some(path)) => read_text(path, stdin)?,
@@ -805,10 +955,11 @@ pub fn execute_store(
                     "{ticket} has no unanswered questions: its last record is not the questions park"
                 )),
             };
-            let answered = Event::QuestionsAnswered { by: by.clone() }.to_row()?;
+            let answered = Event::QuestionsAnswered { by: by.to_string() }.to_row()?;
             let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
             let decision = store.record_answer(
                 *ticket,
+                by,
                 answer.trim(),
                 parked_on_questions,
                 &[answered, unparked],
@@ -826,11 +977,12 @@ pub fn execute_store(
                 return Err(CliError::Service("the ruling is blank".to_string()));
             }
             let findings: Vec<FindingId> = findings.iter().copied().map(FindingId).collect();
+            let by = named(by)?;
             let event = Event::FindingsSettled {
                 findings: findings.clone(),
-                by: by.clone(),
+                by: by.to_string(),
             };
-            let (name, payload) = event.to_row()?;
+            let settled = event.to_row()?;
             let held = |rows: &[EventRow]| {
                 let events = rows
                     .iter()
@@ -844,12 +996,44 @@ pub fn execute_store(
                 &findings,
                 held,
                 text.trim(),
-                &name,
-                &payload,
+                by,
+                &settled,
             )?;
             let text = format!("{} recorded; findings settled on {ticket}", decision.name());
             Output::new(decision, text)
         }
+    }
+}
+
+/// The name a record carries as `by`. yardd and `--direct` set it with
+/// [`set_by`] before a command runs, so none here is a caller that did not.
+fn named(by: &Option<String>) -> Result<&str, CliError> {
+    by.as_deref()
+        .ok_or_else(|| CliError::Usage("give --by".to_string()))
+}
+
+/// The `by` of a command whose record carries one: `ack`, `unpark`,
+/// `answer`, `settle`, `ticket close` and `ticket tier`.
+pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
+    match command {
+        Command::Ack { by, .. }
+        | Command::Unpark { by, .. }
+        | Command::Answer { by, .. }
+        | Command::Settle { by, .. }
+        | Command::Ticket {
+            command: TicketCommand::Close { by, .. } | TicketCommand::Tier { by, .. },
+        } => Some(by),
+        _ => None,
+    }
+}
+
+/// Set the `by` a command's record carries to `name`: where the caller gave
+/// none, or with `overwrite` whatever the caller gave.
+pub fn set_by(command: &mut Command, name: &str, overwrite: bool) {
+    if let Some(by) = by_of(command)
+        && (overwrite || by.is_none())
+    {
+        *by = Some(name.to_string());
     }
 }
 
@@ -1022,10 +1206,70 @@ fn read_text(path: &Path, stdin: &mut dyn Read) -> Result<String, CliError> {
     std::fs::read_to_string(path).map_err(CliError::Body)
 }
 
+fn commitment_command(
+    command: &CommitmentCommand,
+    store: &Store,
+    config: &Config,
+) -> Result<Output, CliError> {
+    let commitment = match command {
+        CommitmentCommand::Add { role, when, then } => {
+            let cap = config.role(role).commitments_cap;
+            store.add_commitment(role, when, then, cap)?
+        }
+        CommitmentCommand::List { role, state } => {
+            let states: &[CommitmentState] = match state.as_deref() {
+                Some("open") => &[CommitmentState::Open],
+                Some("fired") => &[CommitmentState::Fired],
+                Some("all") => &[
+                    CommitmentState::Open,
+                    CommitmentState::Fired,
+                    CommitmentState::Done,
+                    CommitmentState::Dropped,
+                ],
+                None => &[CommitmentState::Open, CommitmentState::Fired],
+                Some(other) => {
+                    return Err(CliError::Usage(format!(
+                        "--state is open, fired or all, not {other}"
+                    )));
+                }
+            };
+            let list = store.commitments(role.as_deref(), states)?;
+            let text = list
+                .iter()
+                .map(commitment_line)
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Output::new(list, text);
+        }
+        CommitmentCommand::Done { id, text } => {
+            store.close_commitment(*id, CommitmentState::Done, text.as_deref())?
+        }
+        CommitmentCommand::Drop { id, why } => {
+            store.close_commitment(*id, CommitmentState::Dropped, Some(why))?
+        }
+    };
+    let text = commitment_line(&commitment);
+    Output::new(commitment, text)
+}
+
+/// One commitment: `C-<id>`, role, state, trigger and the text escaped,
+/// tab-separated.
+fn commitment_line(commitment: &Commitment) -> String {
+    format!(
+        "{}\t{}\t{}\t{}\t{}",
+        commitment.name(),
+        commitment.role,
+        word(&commitment.state).unwrap_or_default(),
+        commitment.trigger,
+        escape(&commitment.text)
+    )
+}
+
 fn ticket_command(
     command: &TicketCommand,
     store: &Store,
     stdin: &mut dyn Read,
+    guard: Guard<'_>,
 ) -> Result<Output, CliError> {
     match command {
         TicketCommand::New(new) => {
@@ -1057,14 +1301,15 @@ fn ticket_command(
         TicketCommand::Close { ticket, note, by } => {
             let event = Event::CloseRequested {
                 reason: note.clone(),
-                by: by.clone(),
+                by: named(by)?.to_string(),
             };
             let (name, payload) = event.to_row()?;
-            let row = store.request_close(*ticket, &name, &payload)?;
+            let row = store.request_close_checked(*ticket, &name, &payload, guard)?;
             let text = format!("{ticket} close requested; the next `yard run {ticket}` closes it");
             Output::new(row, text)
         }
         TicketCommand::Tier { ticket, tier, by } => {
+            let by = named(by)?;
             let row = store.set_tier(*ticket, *tier, by)?;
             let text = format!("{ticket} tier set to {tier} by {by}");
             Output::new(row, text)
@@ -1664,6 +1909,58 @@ mod tests {
     }
 
     #[test]
+    fn status_with_a_role_sets_its_status_and_without_one_needs_yardd() {
+        let world = World::new("role-status");
+        let set = world
+            .yard(&[
+                "status",
+                "--role",
+                "flywheel",
+                "--doing",
+                "holding t-56",
+                "--waiting",
+                "CI on t-41",
+                "--waiting",
+                "t-58's plan",
+            ])
+            .unwrap();
+        assert_eq!(set.text, "flywheel: holding t-56");
+        assert_eq!(
+            set.value,
+            json!({"name": "flywheel", "doing": "holding t-56", "since": 1_000,
+                   "waiting": ["CI on t-41", "t-58's plan"]})
+        );
+        assert_eq!(
+            world
+                .store
+                .role_status("flywheel")
+                .unwrap()
+                .unwrap()
+                .waiting,
+            ["CI on t-41", "t-58's plan"]
+        );
+        let unknown = world.yard(&["status", "--role", "owner", "--doing", "x"]);
+        assert!(
+            unknown
+                .unwrap_err()
+                .to_string()
+                .contains("owner is not a role")
+        );
+        assert!(matches!(
+            world.yard(&["status"]),
+            Err(CliError::NeedsService("status"))
+        ));
+        for args in [
+            &["status", "--role", "flywheel"][..],
+            &["status", "--doing", "x"],
+            &["status", "--waiting", "x"],
+        ] {
+            let args = ["yard", "--config", "c"].iter().chain(args);
+            assert!(Cli::try_parse_from(args).is_err());
+        }
+    }
+
+    #[test]
     fn a_blank_resolution_note_is_refused() {
         for note in ["", "   ", "\n\t"] {
             let args = [
@@ -1716,12 +2013,12 @@ mod tests {
         let close = TicketCommand::Close {
             ticket: TicketId(1),
             note: "Abandoned.".to_string(),
-            by: "surveyor".to_string(),
+            by: Some("surveyor".to_string()),
         };
         let jobs = During {
             jobs: &world.jobs,
             during: std::cell::RefCell::new(Some(Box::new(|| {
-                ticket_command(&close, &world.store, &mut "".as_bytes()).unwrap();
+                ticket_command(&close, &world.store, &mut "".as_bytes(), &|| Ok(())).unwrap();
             }))),
         };
         let env = Env {
@@ -1804,13 +2101,13 @@ mod tests {
         let close = TicketCommand::Close {
             ticket: TicketId(1),
             note: "Abandoned.".to_string(),
-            by: "surveyor".to_string(),
+            by: Some("surveyor".to_string()),
         };
         let second = std::cell::RefCell::new(None);
         let jobs = During {
             jobs: &world.jobs,
             during: std::cell::RefCell::new(Some(Box::new(|| {
-                ticket_command(&close, &world.store, &mut "".as_bytes()).unwrap();
+                ticket_command(&close, &world.store, &mut "".as_bytes(), &|| Ok(())).unwrap();
                 *second.borrow_mut() = Some(pass(&world, &world.jobs));
             }))),
         };
@@ -2145,14 +2442,74 @@ esac
                 "ticket", "new", "--repo", "r", "--title", "t", "--kind", "epic",
             ],
             &["ticket", "close", "t-1"],
-            &["ticket", "close", "t-1", "--note", "x"],
             &["ticket", "block", "t-1"],
             &["claim", "t-1", "--holder", "lane-a"],
-            &["ack", "t-1"],
             &["post"],
         ] {
             let args = ["yard", "--config", "unused.toml"].iter().chain(args);
             assert!(Cli::try_parse_from(args).is_err());
+        }
+    }
+
+    #[test]
+    fn by_is_optional_and_still_parses() {
+        for args in [
+            &["ack", "t-1"][..],
+            &["unpark", "t-1"],
+            &["answer", "t-1", "--text", "A"],
+            &["settle", "t-1", "3", "--text", "R"],
+            &["ticket", "close", "t-1", "--note", "x"],
+            &["ticket", "tier", "t-1", "deep"],
+        ] {
+            let base = ["yard", "--config", "unused.toml"];
+            let mut bare = Cli::try_parse_from(base.iter().chain(args)).unwrap();
+            assert_eq!(by_of(&mut bare.command), Some(&mut None), "{args:?}");
+            let given = base.iter().chain(args).chain(&["--by", "surveyor"]);
+            let mut given = Cli::try_parse_from(given).unwrap();
+            let by = Some("surveyor".to_string());
+            assert_eq!(by_of(&mut given.command), Some(&mut by.clone()));
+            // yardd fills an absent name and keeps a given one; --direct
+            // overwrites either.
+            set_by(&mut bare.command, "flywheel", false);
+            set_by(&mut given.command, "flywheel", false);
+            assert_eq!(
+                by_of(&mut bare.command).unwrap().as_deref(),
+                Some("flywheel")
+            );
+            assert_eq!(by_of(&mut given.command), Some(&mut by.clone()));
+            set_by(&mut given.command, "direct:7", true);
+            assert_eq!(
+                by_of(&mut given.command).unwrap().as_deref(),
+                Some("direct:7")
+            );
+        }
+        // A command with no `by` is left alone.
+        let mut list = Cli::try_parse_from(["yard", "--config", "c", "ticket", "list"]).unwrap();
+        assert!(by_of(&mut list.command).is_none());
+    }
+
+    #[test]
+    fn the_help_of_every_by_says_it_is_checked_against_the_token() {
+        use clap::CommandFactory;
+        let mut root = Cli::command();
+        let ticket = |root: &mut clap::Command, name: &str| {
+            let ticket = root.find_subcommand_mut("ticket").unwrap();
+            ticket
+                .find_subcommand_mut(name)
+                .unwrap()
+                .render_long_help()
+                .to_string()
+        };
+        let mut helps = vec![ticket(&mut root, "close"), ticket(&mut root, "tier")];
+        for name in ["ack", "unpark", "answer", "settle", "close"] {
+            let command = root.find_subcommand_mut(name).unwrap();
+            helps.push(command.render_long_help().to_string());
+        }
+        for help in helps {
+            assert!(
+                help.contains("Checked against the caller's token"),
+                "{help}"
+            );
         }
     }
 
@@ -2226,6 +2583,92 @@ esac
     ) -> Result<Vec<Post>, CliError> {
         let pace = Pace { clock, sleep };
         wait_for_posts(store, &pace, "owner", 0, timeout, &mut || false)
+    }
+
+    #[test]
+    fn a_commitment_is_added_listed_fired_to_a_waiter_and_closed() {
+        let mut world = World::new("commitments");
+        world.config.roles.insert(
+            "flywheel".to_string(),
+            crate::config::Role { commitments_cap: 1 },
+        );
+        world.new_ticket("one", &[]);
+        let add = |world: &World, role: &str, when: &str| {
+            world.yard(&[
+                "commitment",
+                "add",
+                "--role",
+                role,
+                "--when",
+                when,
+                "--then",
+                "rebase t-2",
+            ])
+        };
+        let added = add(&world, "surveyor", "ticket:1:merged").unwrap();
+        assert_eq!(
+            added.text,
+            "C-1\tsurveyor\topen\tticket:1:merged\trebase t-2"
+        );
+        // The cap is the role's own: flywheel's is 1, surveyor's the default.
+        add(&world, "flywheel", "ticket:t-1:parked").unwrap();
+        let capped = add(&world, "flywheel", "ticket:t-1:closed").unwrap_err();
+        assert!(capped.to_string().contains("cap"), "{capped}");
+        add(&world, "surveyor", "ticket:t-1:closed").unwrap();
+        let bad = add(&world, "surveyor", "ticket:t-1:opened").unwrap_err();
+        assert!(bad.to_string().contains(crate::store::TRIGGER_FORMS));
+
+        world
+            .store
+            .append_event(TicketId(1), "merge.done", &json!({"pr": 1, "commit": "c"}))
+            .unwrap();
+        let waited = world.yard(&[
+            "wait",
+            "--for",
+            "surveyor",
+            "--after",
+            "0",
+            "--timeout",
+            "0",
+        ]);
+        let waited = waited.unwrap();
+        let posts = waited.value.as_array().unwrap();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0]["kind"], "due");
+        assert_eq!(posts[0]["sender"], "yardd");
+        assert_eq!(posts[0]["addressee"], "surveyor");
+        assert!(
+            posts[0]["body"]
+                .as_str()
+                .unwrap()
+                .starts_with("C-1: rebase t-2\ntrigger: ticket:1:merged\n")
+        );
+
+        let listed = world
+            .yard(&["commitment", "list", "--role", "surveyor"])
+            .unwrap();
+        assert_eq!(
+            listed.text,
+            "C-1\tsurveyor\tfired\tticket:1:merged\trebase t-2\n\
+             C-3\tsurveyor\topen\tticket:t-1:closed\trebase t-2"
+        );
+        let fired = world
+            .yard(&["commitment", "list", "--state", "fired"])
+            .unwrap();
+        assert_eq!(fired.value.as_array().unwrap().len(), 1);
+
+        world.yard(&["commitment", "done", "C-1"]).unwrap();
+        world
+            .yard(&["commitment", "drop", "3", "--why", "moot"])
+            .unwrap();
+        let again = world.yard(&["commitment", "done", "C-3"]).unwrap_err();
+        assert!(again.to_string().contains("dropped"), "{again}");
+        let all = world
+            .yard(&["commitment", "list", "--state", "all"])
+            .unwrap();
+        assert_eq!(all.value.as_array().unwrap().len(), 3);
+        let live = world.yard(&["commitment", "list"]).unwrap();
+        assert_eq!(live.value.as_array().unwrap().len(), 1);
     }
 
     #[test]

@@ -870,11 +870,15 @@ impl World {
                     false => head,
                 };
                 self.git_head = Some(commit.clone());
+                // The fix is sent the open findings not held for surveyor.
+                let findings = facts.open_findings.iter().copied();
+                let findings = findings.filter(|id| !facts.surveyor.contains(id));
                 Event::Fixed {
                     job: self.job(),
                     commit,
                     round: facts.fixes + 1,
                     report: Some("logs/fix.log".to_string()),
+                    findings: findings.collect(),
                 }
             }
             Step::Verify => {
@@ -1059,6 +1063,7 @@ fn any_event(rng: &mut Rng) -> Event {
             commit,
             round: rng.below(8) as u32,
             report: rng.chance(50).then(|| "logs/f.log".to_string()),
+            findings: rng.chance(50).then_some(finding).into_iter().collect(),
         },
         20 => Event::Verified {
             job,
@@ -1280,6 +1285,7 @@ fn the_ci_check_fails_on_a_merge_before_ci_on_the_fixed_head() {
         commit: sha("f1"),
         round: 1,
         report: None,
+        findings: Vec::new(),
     });
     events.extend(shipped("f1").into_iter().take(2));
     let pr = green("f1");
@@ -1453,7 +1459,7 @@ fn the_unread_head_check_fails_on_a_merge_of_a_commit_by_hand() {
         &events,
         Some(&pr)
     ));
-    // The fold once merged it (seed 54); now a verify reads it first.
+    // The fold once merged it (seed 54); now both reviews run on it first.
     assert!(holds(
         &AN_UNREAD_HEAD_NEVER_MERGES,
         the_fold,
@@ -1486,6 +1492,7 @@ fn the_round_trip_check_fails_on_a_store_that_drops_a_field() {
         commit: sha("f1"),
         round: 1,
         report: Some("logs/fix.log".to_string()),
+        findings: Vec::new(),
     });
     let mut read = events.clone();
     if let Some(Event::Fixed { report, .. }) = read.last_mut() {

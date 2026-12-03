@@ -1,6 +1,6 @@
 # Yard: spec
 
-Status: draft 2, 2026-12-02. Draft 1 was reviewed by the three roles (surveyor, flywheel, switchyard); this draft folds their reviews in. The store, the conductor, the live git, GitHub and job runner adapters, and the CLI are built; the service, the board and the console are not yet. Items marked OPEN are not decided. Items marked UNVERIFIED are claims nobody has checked.
+Status: draft 2, 2026-12-02. Draft 1 was reviewed by the three roles (surveyor, flywheel, switchyard); this draft folds their reviews in. The store, the conductor, the live git, GitHub and job runner adapters, the CLI, the service, the board and the console's read API are built; the console's buttons and sign-in are not yet. Items marked OPEN are not decided. Items marked UNVERIFIED are claims nobody has checked.
 
 ## 1. Purpose
 
@@ -95,12 +95,12 @@ The conductor runs the common path of one ticket with no orchestrator session ab
 
 Rules:
 - Each step is a fresh model job started through the `delegate` binary (`run`, `watch`, `status`, `cancel`, `resume`, and the job record JSON). A fix job gets the findings and the diff, not a resumed builder context. `delegate` carries a contract test for each output yard parses.
-- The conductor picks each job's model from the model ladder and quota headroom at launch, and goes up a rung on failure.
+- The conductor picks each job's model from the model ladder and quota headroom at launch, and does not go up a rung on failure (#2).
 - No state file. The conductor appends events to the store and works out a ticket's position from the PR and the event log on every run. It reads GitHub only at step boundaries.
 - Every PR read compares the PR's head to the commit the conductor pushed. A different head or an empty check list means "wait", not a state. (GitHub can return the old head just after a push.)
 - Checks and builds run as children of the host's worker (`yard worker`), or of `yardd` on a host with no worker, outside any agent's process tree, in a clean environment with a per-lane temp directory on the lanes disk. (Fiber refuses some operations by process ancestry: fiber#4954.)
 - Builds and checks take a slot from a per-host cap that is separate from the lane cap; a job queues when the cap is full. (The 2026-11-26 box overload was cargo, not sessions.)
-- Branch updates merge main into the branch and never rebase. A merge conflict gets one mechanical try (merge, rebuild, recheck) before a park.
+- Branch updates merge main into the branch and never rebase. A merge conflict gets up to two mechanical tries (merge, rebuild, recheck) between parks.
 - A failed check is rerun once. If it then passes, the test is recorded; a second sighting files a flake ticket.
 - A test that fails on the base commit too while CI is green files a host ticket and does not park the lane. CI is the merge gate.
 - Lanes start automatically from the ready list up to the lane cap per host. Flywheel sets the caps.
@@ -115,8 +115,8 @@ Leaving the common path:
 Alerts and brakes:
 - Round 4 raises an alert to the roles and the lane keeps working. The alert repeats on each later round.
 - At round 6 the conductor stops the ticket unless a role has acknowledged. (fiber#4675 ran 17 rounds.) Measure rounds per merged ticket, then tune.
-- The conductor also stops a ticket whose spend (tokens or wall clock) passes three times the median of merged tickets.
-- On a red CI run for a merge commit on main, the conductor stops launching, holds merges, opens a revert PR for that merge and alerts. A role overrules by closing the revert. (Main sat red at 33edf05c until fiber#5269.)
+- The conductor also stops a ticket whose token spend passes three times the median of merged tickets.
+- On a red CI run for a merge commit on main, the conductor stops launching and holds merges (#20); the revert PR and the alert are not built. (Main sat red at 33edf05c until fiber#5269.)
 - The conductor logs every GitHub call, so calls per ticket can be measured.
 
 ### 4.5 Reviews
@@ -156,6 +156,7 @@ Alerts and brakes:
 - A fixed set of action buttons and nothing free-form: restart a role, restart `yardd`'s workers, pause and resume launching, stop a lane. Each press needs the owner's passkey and is recorded on the board. SSH stays as the fallback when `yardd` is down.
 - No role writes the owner a narrative summary; the console's lists replace it for now.
 - This shape was settled on a mock-up, 2026-12-02.
+- On a laptop, from 900px wide, the tabs move to a left sidebar and the list and the open item show side by side; under 900px the phone layout stays as it is. The URL names the tab and the open item, so a link restores the view. Keys move through the list, switch tabs and send a reply; `?` lists them. Rules: design/console-api.md, Layout and keys.
 
 ### 4.9 Hosts
 

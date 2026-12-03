@@ -4,7 +4,7 @@
 
 const FIXTURES = new URLSearchParams(location.search).get("fixtures") === "1";
 const POLL_MS = 10000;
-const state = { tab: "needs", tseg: "flight", afilter: "all", detail: null };
+const state = { tab: "needs", tseg: "flight", afilter: "all", detail: null, src: null, seek: false };
 const data = {};   // endpoint name -> parsed JSON
 const raw = {};    // endpoint name -> response text, to skip redraws when nothing changed
 const errors = {}; // endpoint name -> message of the last failed load
@@ -37,8 +37,10 @@ async function load(name) {
     raw[name] = text; data[name] = parsed;
     return true;
   } catch (e) {
+    // A second failure with the same message changes nothing on screen: no redraw, so a poll against a down yardd leaves focus alone.
+    const same = errors[name] === e.message;
     errors[name] = e.message;
-    return true;
+    return !same;
   }
 }
 const TAB_SOURCE = { needs: "needs-you", tickets: "tickets", roles: "roles", activity: "activity", system: "system" };
@@ -79,11 +81,23 @@ setInterval(() => {
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 
 /* ---------- writes ---------- */
+/* Every write carries a passkey assertion over exactly that request: yardd issues a challenge for the method, path and body,
+   the device signs it after checking who holds it, and yardd runs the write only if the assertion matches (design: Passkey). */
+async function assertion(path, body) {
+  if (typeof PublicKeyCredential === "undefined" || !PublicKeyCredential.parseRequestOptionsFromJSON) throw new Error("this browser has no passkeys here: open the console over https");
+  const r = await fetch(new URL("auth/challenge", location.href), { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ method: "POST", path, body }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || "HTTP " + r.status);
+  const got = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(j.publicKey) });
+  return btoa(JSON.stringify(got.toJSON()));
+}
 /* Resolves to yardd's reply when it accepted the write, else false. */
 async function send(path, body, done) {
   if (FIXTURES) { toast("fixtures: nothing was sent"); return false; }
   try {
-    const r = await fetch(`api/${path}`, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body) });
+    const url = new URL(`api/${path}`, location.href), text = JSON.stringify(body);
+    const signed = await assertion(url.pathname + url.search, text);
+    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json", "X-Yard-Assertion": signed }, body: text });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.ok) { toast(`Not sent: ${j.error || "HTTP " + r.status}`); return false; }
     toast(j.text || done);
@@ -175,7 +189,22 @@ function subtitle() {
     case "system": return d.launching.on ? "launching on" : "launching paused";
   }
 }
+/* Keyboard focus survives a rewrite: before one, the selector of the focused element when it sits in a region about to be rewritten; after, focus the match. */
+function focusKey(regions) {
+  const a = document.activeElement;
+  if (!a || !a.dataset || !regions.some(r => r.contains(a))) return null;
+  const q = v => String(v).replace(/["\\]/g, "\\$&");
+  let sel = Object.entries(a.dataset).map(([k, v]) => k === "older" ? "[data-older]" : `[data-${k.replace(/[A-Z]/g, c => "-" + c.toLowerCase())}="${q(v)}"]`).join("");   // "Show older" carries the next cursor, which changes
+  const href = a.getAttribute && a.getAttribute("href");
+  if (href) sel += `[href="${q(href)}"]`;
+  return sel || null;
+}
+function restoreFocus(sel, regions) {
+  const n = sel && regions.map(r => r.querySelector(sel)).find(Boolean);
+  if (n) n.focus({ preventScroll: true });
+}
 function render() {
+  const regions = [$("#tabbar"), $("#main")], key = focusKey(regions);
   renderTabs();
   const title = TABS.find(t => t[0] === state.tab)[1];
   $("#screen-title").textContent = title;
@@ -183,6 +212,8 @@ function render() {
   $("#screen-sub").textContent = subtitle();
   const name = TAB_SOURCE[state.tab];
   $("#main").innerHTML = data[name] ? SCREENS[state.tab](data[name]) : failed(name);
+  markSelected();
+  restoreFocus(key, regions);
 }
 
 /* ---------- screens ---------- */
@@ -194,8 +225,8 @@ const SCREENS = {
     h += `<h2 class="sec">Alerts</h2><div class="list">${d.alerts.length ? d.alerts.map(a => {
       const [tone, text] = label(a);
       const inner = `<div class="l1"><span class="meta">${hm(a.at)}</span><span class="tag ${tone}">${text}</span></div><div class="pos">${esc(a.text)}</div>`;
-      if (a.topic != null) return `<button class="row" type="button" data-open="topic" data-id="${esc(a.topic)}">${inner}</button>`;
-      if (a.ticket) return `<button class="row" type="button" data-open="t" data-id="${esc(a.ticket)}">${inner}</button>`;
+      if (a.topic != null) return `<button class="row" type="button" data-open="topic" data-id="${esc(a.topic)}" data-src="alert">${inner}</button>`;
+      if (a.ticket) return `<button class="row" type="button" data-open="t" data-id="${esc(a.ticket)}" data-src="alert">${inner}</button>`;
       return `<div class="row">${inner}</div>`;
     }).join("") : `<div class="row meta">None.</div>`}</div>`;
     h += `<h2 class="sec">Archive</h2><div class="list"><button class="row" type="button" data-open="archive" data-id="closed"><div class="title">Closed topics</div><div class="meta">Every topic you took part in, newest first</div></button></div>`;
@@ -203,6 +234,11 @@ const SCREENS = {
   },
   tickets(d) {
     const segs = [["flight", "In flight"], ["parked", "Parked"], ["ready", "Ready"], ["done", "Done today"]];
+    if (state.seek) {   // a ticket was opened by link: show the segment that holds its row
+      const open = state.detail && d.tickets.find(t => t.id === state.detail.id);
+      if (open) state.tseg = open.group;
+      state.seek = false;
+    }
     const list = d.tickets.filter(t => t.group === state.tseg);
     return `<div class="seg" role="group" aria-label="Ticket state">${segs.map(([k, l]) =>
       `<button type="button" data-seg="${k}" aria-pressed="${state.tseg === k}">${l}<span class="n">${d.tickets.filter(t => t.group === k).length}</span></button>`).join("")}</div>
@@ -262,22 +298,78 @@ const SCREENS = {
   }
 };
 
+/* ---------- routing and selection ----------
+   The hash names the tab and the open item: #tickets, #needs/topic/12, #tickets/t/t-49.
+   Every view change goes through it, so a reload or a pasted link restores the view and Back works. */
+const KINDS = ["t", "r", "topic", "archive"];
+const routeOf = (tab, d) => d ? `${tab}/${d.kind}/${encodeURIComponent(d.id)}` : tab;
+function parseRoute(hash) {
+  const [tab, kind, ...rest] = String(hash || "").replace(/^#\/?/, "").split("/");
+  const id = rest.join("/");
+  let detail = null;
+  if (KINDS.includes(kind) && id) { try { detail = { kind, id: decodeURIComponent(id) }; } catch { /* a bad escape: no detail */ } }
+  return { tab: TABS.some(t => t[0] === tab) ? tab : "needs", detail };
+}
+function navigate(tab, detail) {
+  const h = routeOf(tab, detail);
+  if (location.hash.replace(/^#/, "") === h) applyRoute(parseRoute(h)); else location.hash = h;
+}
+let pendingSrc;   // the row the owner clicked (null: one with no data-src), taken by the openDetail the click causes; undefined: no click
+function applyRoute({ tab, detail }) {
+  if (tab !== state.tab) { state.tab = tab; render(); window.scrollTo(0, 0); refresh(); }
+  const d = state.detail;
+  if (detail && (!d || d.kind !== detail.kind || d.id !== detail.id)) openDetail(detail.kind, detail.id);
+  else if (!detail && d) { closeDetail(); refresh(); }
+  if (pendingSrc !== undefined && state.detail) { state.src = pendingSrc; markSelected(); }   // the same item opened from another row
+  pendingSrc = undefined;
+}
+window.addEventListener("hashchange", () => applyRoute(parseRoute(location.hash)));
+/* Two panes from 900px: the list stays beside the open item. */
+const wide = () => !!(window.matchMedia && window.matchMedia("(min-width: 900px)").matches);
+const listRows = () => [...document.querySelectorAll("#main .row[data-open]")];
+/* One row is marked: the one the owner clicked (its data-src), else the first row for the item. */
+function markSelected() {
+  const d = state.detail;
+  let marked = false;
+  listRows().forEach(b => {
+    const on = !!d && !marked && b.dataset.open === d.kind && b.dataset.id === String(d.id) && (!state.src || b.dataset.src === state.src);
+    if (on) marked = true;
+    b.setAttribute("aria-current", on ? "true" : "false");
+  });
+}
+/* The phone's detail covers the page, so the page must not scroll under it; at laptop width it does not. */
+/* It also makes the covered list and tab bar inert: no Tab stop and no screen-reader reach under the detail. */
+function syncLock() {
+  const covered = !!state.detail && !wide();
+  document.body.style.overflow = covered ? "hidden" : "";
+  $(".app").inert = covered; $("nav.tabs").inert = covered;
+}
+window.addEventListener("resize", syncLock);
+/* The row index after a j/k step from i of n rows; from no row, j goes to the first and k to the last. */
+const step = (n, i, dir) => !n ? -1 : i < 0 ? (dir > 0 ? 0 : n - 1) : Math.max(0, Math.min(n - 1, i + dir));
+
 /* ---------- detail views ---------- */
 function openDetail(kind, id) {
   if (!state.detail) lastFocus = document.activeElement;
   state.detail = { kind, id };
+  state.src = pendingSrc || null; pendingSrc = undefined;
   older.length = 0; older.next = undefined;
   renderDetail(true);
   $("#detail").hidden = false; $("#detail").scrollTop = 0;
-  document.body.style.overflow = "hidden";
-  $("#detail [data-back]").focus();
+  if (kind === "t" && state.tab === "tickets") { state.seek = true; if (data.tickets) render(); }   // render marks the row
+  markSelected();
+  syncLock();
+  if (!wide()) $("#detail [data-back]").focus();
   refresh();
 }
 function closeDetail() {
-  state.detail = null;
-  $("#detail").hidden = true; document.body.style.overflow = "";
+  const was = state.detail;
+  state.detail = null; state.src = null;
+  $("#detail").hidden = true; syncLock();   // before render: an inert row cannot take focus back
   render();
-  if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
+  // The list was redrawn: put focus back on the row that was open, else where it was before.
+  const row = listRows().find(b => b.dataset.open === was.kind && b.dataset.id === String(was.id));
+  if (row) row.focus(); else if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
 }
 /* Closed pages after the first, in the archive and on a ticket page, fetched by "Show older"; polling refreshes only the first. */
 const older = [];
@@ -322,6 +414,7 @@ function renderDetail(full) {
   }
   const typing = [...document.querySelectorAll("#detail textarea")].some(t => t === document.activeElement);
   if (!full && typing && !flipped) return;
+  const regions = [$("#detail-body")], key = focusKey(regions);
   const label = detailLabel();
   const body = !v ? failed(name) : d.kind === "t" ? ticketView(v, more.map(n => data[n])) : d.kind === "r" ? roleView(v, data[more[0]])
     : d.kind === "topic" ? topicView(v) : archiveView(v);
@@ -331,6 +424,7 @@ function renderDetail(full) {
   $("#detail-title").textContent = label;
   $("#detail").setAttribute("aria-label", label);
   $("#detail .screen").innerHTML = body;
+  restoreFocus(key, regions);
 }
 
 const KIND_WORD = { question: "asked", note: "note", reply: "reply", answer: "answer", closed: "closed" };
@@ -412,7 +506,7 @@ function roleView(r, topics) {
 }
 
 /* ---------- confirm sheet ---------- */
-const PASSKEY = `<div class="pk">Passkey required</div><p class="note">The passkey step comes in a later slice; this one sends without it. The press is recorded on the board with the time and your name as owner.</p>`;
+const PASSKEY = `<div class="pk">Passkey required</div><p class="note">Your device asks for your passkey when you confirm, and yardd acts only once it has checked it. The press is recorded on the board with the time and your name as owner.</p>`;
 function openSheet(html, onConfirm, confirmLabel, plain, check) {
   const s = $("#sheet");
   $("#sheet-body").innerHTML = html + (plain ? "" : PASSKEY) + `
@@ -447,12 +541,12 @@ document.addEventListener("click", async e => {
   const b = e.target.closest("button, a");
   if (!b) return;
   const d = b.dataset;
-  if (d.tab) { state.tab = d.tab; if (state.detail) closeDetail(); render(); window.scrollTo(0, 0); refresh(); return; }
+  if (d.tab) { navigate(d.tab, null); return; }
   if (d.seg) { state.tseg = d.seg; render(); return; }
   if (d.filter) { state.afilter = d.filter; render(); return; }
-  if (d.back !== undefined) { closeDetail(); refresh(); return; }
+  if (d.back !== undefined) { navigate(state.tab, null); return; }
   if (d.ext && FIXTURES) { e.preventDefault(); toast(`Opens ${d.ext} on GitHub`); return; }
-  if (d.open) { openDetail(d.open, d.id); return; }
+  if (d.open) { pendingSrc = d.src || null; navigate(state.tab, { kind: d.open, id: d.id }); return; }
   if (d.action) { sheetForAction(d.action, d.lane); return; }
   if (d.older) {
     if (b.disabled) return;
@@ -470,7 +564,7 @@ document.addEventListener("click", async e => {
       <p>This closes the question. ${t.ticket ? `${esc(t.ticket)} relaunches when ${esc(t.from)} records it.` : `${esc(t.from)} acts on it.`}</p>`,
       async () => {
         const sent = await send(`questions/${t.id}/answer`, { option: o.key }, "Answer recorded on the board");
-        if (sent) { draft.set(t.id, ""); $("#sheet").close(); closeDetail(); }
+        if (sent) { draft.set(t.id, ""); $("#sheet").close(); navigate(state.tab, null); }
         return sent;
       }, "Send");
     return;
@@ -495,7 +589,7 @@ document.addEventListener("click", async e => {
       ${text ? `<p><strong>Your last word:</strong> ${esc(text)}</p>` : "<p>Closes it with no text.</p>"}<p>Nothing more can be written in it after this.</p>`,
       async () => {
         const sent = await send(`topics/${d.close}/close`, text ? { text } : {}, "Topic closed");
-        if (sent) { draft.set(d.close, ""); $("#sheet").close(); closeDetail(); }
+        if (sent) { draft.set(d.close, ""); $("#sheet").close(); navigate(state.tab, null); }
         return sent;
       }, "Close it");
     return;
@@ -508,7 +602,7 @@ document.addEventListener("click", async e => {
       <p class="note">Opens a topic and wakes the role. Its reply shows in the topic and under Needs you.</p>`,
       async () => {
         const sent = await send(`roles/${encodeURIComponent(name)}/notes`, { text: $("#note-text").value.trim() }, `Note delivered to ${name}`);
-        if (sent) { draft.set(key, ""); if (sent.topic != null) { $("#sheet").close(); openDetail("topic", sent.topic); } }
+        if (sent) { draft.set(key, ""); if (sent.topic != null) { $("#sheet").close(); navigate(state.tab, { kind: "topic", id: String(sent.topic) }); } }
         return sent;
       }, "Send note", true,
       () => { const ta = $("#note-text"); if (ta.value.trim()) return true; ta.focus(); toast("Write a note first"); return false; });
@@ -528,10 +622,52 @@ document.addEventListener("click", async e => {
     } else s.close();
   }
 });
+/* ---------- keys ----------
+   What a key press does, or null. Keys do nothing while a text field has focus, except Esc and the send chord;
+   the field itself gets no handler, so dictation and paste work as before. */
+const KEYS = [["j or ↓", "Next row"], ["k or ↑", "Previous row"], ["Enter", "Open the row"], ["Esc", "Close a sheet, or clear the selection"],
+  ["g then n, t, r, a, s", "Needs you, Tickets, Roles, Activity, System"], ["r", "Reply box of the open topic"], ["⌘ or Ctrl + Enter", "Send the reply"], ["?", "This list"]];
+const G_TABS = { n: "needs", t: "tickets", r: "roles", a: "activity", s: "system" };
+function keyAction(e, { typing, sheet, g }) {
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) return typing ? "send" : null;
+  if (e.key === "Escape") return sheet ? null : "clear";   // the dialog closes itself on Esc
+  if (typing || sheet || e.metaKey || e.ctrlKey || e.altKey) return null;
+  if (g && G_TABS[e.key]) return `tab:${G_TABS[e.key]}`;
+  return { j: "next", ArrowDown: "next", k: "prev", ArrowUp: "prev", g: "g", r: "reply", "?": "help" }[e.key] || null;
+}
+const isField = el => !!el && (el.tagName === "TEXTAREA" || el.tagName === "SELECT" || (el.tagName === "INPUT" && !["radio", "checkbox", "button"].includes(el.type)) || el.isContentEditable);
+let gAt = 0;
 document.addEventListener("keydown", e => {
-  if (e.key === "Escape" && state.detail && !$("#sheet").open) closeDetail();
+  const act = keyAction(e, { typing: isField(document.activeElement), sheet: $("#sheet").open, g: Date.now() - gAt < 1500 });
+  gAt = 0;
+  if (!act) return;
+  if (act === "g") { gAt = Date.now(); return; }
+  if (act === "send") {
+    const id = document.activeElement.id;
+    const b = id === "reply-text" ? $("#detail [data-reply]") : id === "note-text" ? $('#sheet [data-sheet="ok"]') : null;
+    if (b) { e.preventDefault(); b.click(); }
+    return;
+  }
+  if (act === "clear") { if (state.detail) navigate(state.tab, null); return; }
+  if (act.startsWith("tab:")) { navigate(act.slice(4), null); return; }
+  if (act === "next" || act === "prev") {
+    if (state.detail && !wide()) return;   // the phone's detail covers the list: arrows scroll it
+    const rows = listRows(), cur = rows.indexOf(document.activeElement);
+    const i = step(rows.length, cur >= 0 ? cur : rows.findIndex(b => b.getAttribute("aria-current") === "true"), act === "next" ? 1 : -1);
+    if (i < 0) return;
+    e.preventDefault(); rows[i].focus(); rows[i].scrollIntoView({ block: "nearest" });
+    return;
+  }
+  if (act === "reply") { const ta = $("#reply-text"); if (ta) { e.preventDefault(); ta.focus(); } return; }
+  if (act === "help") {
+    $("#sheet-body").innerHTML = `<h3 id="sheet-title">Keys</h3><dl class="kv keys">${KEYS.map(([k, v]) => `<dt><kbd>${esc(k)}</kbd></dt><dd>${esc(v)}</dd>`).join("")}</dl>
+      <p class="note">Keys do nothing while you type, except Esc and the send chord.</p>
+      <div class="acts"><button type="button" class="btn" data-sheet="cancel">Close</button></div>`;
+    $("#sheet").showModal();
+  }
 });
 
 render();
 renderFoot();
+applyRoute(parseRoute(location.hash));
 refresh();

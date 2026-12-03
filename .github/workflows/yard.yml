@@ -28,3 +28,23 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+
+  # Lanes run their local check on macOS; this catches a test that passes on
+  # Linux and fails there. Formatting and the console check do not depend on
+  # the platform, so `check` alone runs them.
+  check-macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: yard
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install && cargo --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: yard
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test

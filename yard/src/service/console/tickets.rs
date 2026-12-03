@@ -194,7 +194,7 @@ fn detail(store: &Store, read: &Read) -> Result<Value, StoreError> {
                 "id": decision.name(),
                 "text": decision.text,
                 "kind": decision.kind,
-                "decided_by": null,
+                "decided_by": decision.decided_by,
                 "ratified_by": decision.ratified_by,
             })
         })
@@ -294,7 +294,7 @@ fn stop(read: &Read) -> Option<&Event> {
     }
 }
 
-fn park_reason(reason: ParkReason) -> &'static str {
+pub(super) fn park_reason(reason: ParkReason) -> &'static str {
     match reason {
         ParkReason::JobFailed => "a job failed",
         ParkReason::MergeConflict => "merge conflict with main",
@@ -458,6 +458,7 @@ fn step_text(event: &Event) -> Option<String> {
         Event::RerunRequested { .. } => "CI failed: rerun asked".to_string(),
         Event::JobRetried { kind, .. } => format!("Job retried once: {kind}"),
         Event::MainMerged { .. } => "Merged main into the branch".to_string(),
+        Event::MainMergedBeforeRerun { .. } => "CI failed: merged main before a rerun".to_string(),
         Event::FlakeSeen { test, .. } => format!("Flaky test: {test}"),
         Event::FlakeFiled { test, ticket } => format!("Filed {ticket} for flaky {test}"),
         Event::HostFiled { test, ticket } => format!("Filed {ticket} for host failure {test}"),

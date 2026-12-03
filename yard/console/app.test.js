@@ -8,11 +8,13 @@ const assert = require("node:assert/strict");
 const src = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
 
 /* A page whose elements are made on first use, one per selector. */
-function boot({ fixtures, fetch }) {
-  const els = {}, listeners = {}, store = new Map();
+function boot({ fixtures, fetch, get, hash = "", wide = false }) {
+  const els = {}, listeners = {}, winListeners = {}, store = new Map();
+  let isWide = wide;
   const el = sel => els[sel] || (els[sel] = {
     sel, innerHTML: "", textContent: "", value: "", hidden: false, open: false, disabled: false, dataset: {}, style: {},
-    classList: { toggle() {} }, setAttribute() {}, focus() {}, showModal() {}, close() {}
+    classList: { toggle() {} }, setAttribute() {}, focus() { this.focused = (this.focused || 0) + 1; }, showModal() {}, close() {}, click() { this.clicked = (this.clicked || 0) + 1; },
+    contains: () => true, querySelector: el
   });
   const document = {
     title: "", hidden: false, activeElement: null, body: { style: {} },
@@ -21,13 +23,21 @@ function boot({ fixtures, fetch }) {
   };
   const ctx = vm.createContext({
     document, URLSearchParams, JSON, Promise, Date, setTimeout, clearTimeout, console,
-    location: { search: fixtures ? "?fixtures=1" : "" }, setInterval() {}, fetch,
+    location: { search: fixtures ? "?fixtures=1" : "", hash, href: "https://yard.example/" },
+    window: { addEventListener: (n, f) => { winListeners[n] = f; }, scrollTo() {}, matchMedia: () => ({ matches: isWide }) },
+    setInterval() {}, fetch, URL, btoa,
+    /* A browser with a passkey: `get` stands in for the device's prompt. */
+    PublicKeyCredential: { parseRequestOptionsFromJSON: o => o },
+    navigator: { credentials: { get: get || (async () => ({ toJSON: () => ({ id: "cred" }) })) } },
     localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) }
   });
   vm.runInContext(src, ctx);
   const run = code => vm.runInContext(code, ctx);
   const click = async button => listeners.click({ target: { closest: () => button }, preventDefault() {} });
-  return { el, run, click, input: target => listeners.input({ target }), document, store };
+  const key = (k, mods = {}) => { const e = { key: k, prevented: false, preventDefault() { this.prevented = true; }, ...mods }; listeners.keydown(e); return e; };
+  const go = h => { ctx.location.hash = h; winListeners.hashchange(); };
+  const resize = w => { isWide = w; winListeners.resize(); };
+  return { el, run, click, key, go, ctx, resize, input: target => listeners.input({ target }), document, store };
 }
 const tick = () => new Promise(r => setTimeout(r, 0));
 const down = async () => ({ ok: false, status: 404, text: async () => "", json: async () => ({}) });
@@ -124,6 +134,52 @@ test("a reply left as sent clears the box and its draft", async () => {
   assert.equal(page.store.has("yard.draft.1"), false);
 });
 
+test("a write gets a challenge for exactly that request and carries the passkey's assertion", async () => {
+  const calls = [];
+  const fetch = async (url, opt) => {
+    if (!opt || opt.method !== "POST") return down();
+    calls.push([String(url), opt]);
+    return { ok: true, status: 200, json: async () => /auth\/challenge$/.test(String(url)) ? { publicKey: { challenge: "c-1" } } : { ok: true, text: "done" } };
+  };
+  let asked;
+  const page = boot({ fixtures: false, fetch, get: async o => { asked = o; return { toJSON: () => ({ id: "cred", response: { signature: "s" } }) }; } });
+  await tick();
+  const sent = await page.run(`send("actions/stop-lane", { ticket: "t-49" }, "done")`);
+  assert.equal(sent.ok, true);
+  assert.equal(calls.length, 2);
+  const body = JSON.stringify({ ticket: "t-49" });
+  assert.equal(calls[0][0], "https://yard.example/auth/challenge");
+  assert.deepEqual(JSON.parse(calls[0][1].body), { method: "POST", path: "/api/actions/stop-lane", body });
+  assert.equal(JSON.stringify(asked), JSON.stringify({ publicKey: { challenge: "c-1" } }));
+  assert.equal(calls[1][0], "https://yard.example/api/actions/stop-lane");
+  assert.equal(calls[1][1].body, body);
+  assert.deepEqual(JSON.parse(atob(calls[1][1].headers["X-Yard-Assertion"])), { id: "cred", response: { signature: "s" } });
+});
+
+test("a write the passkey does not sign is not sent", async () => {
+  const refusals = [
+    [async () => { throw new Error("The operation was cancelled"); }, { ok: true, status: 200, json: async () => ({ publicKey: {} }) }, /Not sent: The operation was cancelled/],
+    [undefined, { ok: false, status: 409, json: async () => ({ ok: false, error: "no passkey is registered" }) }, /Not sent: no passkey is registered/]
+  ];
+  for (const [get, challenge, shown] of refusals) {
+    const posts = [];
+    const page = boot({ fixtures: false, get, fetch: async (url, opt) => { if (!opt || opt.method !== "POST") return down(); posts.push(String(url)); return challenge; } });
+    await tick();
+    assert.equal(await page.run(`send("actions/pause", {}, "done")`), false);
+    assert.deepEqual(posts, ["https://yard.example/auth/challenge"]);
+    assert.match(page.el("#toast").textContent, shown);
+  }
+});
+
+test("the confirm sheet asks for the passkey", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  page.run(`openSheet("<h3>Pause launching</h3>", () => true, "Confirm")`);
+  assert.match(page.el("#sheet-body").innerHTML, /Passkey required/);
+  assert.match(page.el("#sheet-body").innerHTML, /asks for your passkey when you confirm/);
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /later slice/);
+});
+
 test("the page title counts the topics that owe the owner", async () => {
   const page = boot({ fixtures: true, fetch: down });
   await tick();
@@ -131,6 +187,249 @@ test("the page title counts the topics that owe the owner", async () => {
   assert.equal(page.document.title, "(3) Yard");
   page.run(`data["needs-you"] = { topics: [], alerts: [] }; render()`);
   assert.equal(page.document.title, "Yard");
+});
+
+test("the hash names the tab and the open item, and a bad hash falls back to Needs you", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const parse = h => JSON.parse(page.run(`JSON.stringify(parseRoute(${JSON.stringify(h)}))`));
+  assert.deepEqual(parse("#tickets/t/t-49"), { tab: "tickets", detail: { kind: "t", id: "t-49" } });
+  assert.deepEqual(parse("#needs/topic/12"), { tab: "needs", detail: { kind: "topic", id: "12" } });
+  assert.deepEqual(parse("#roles"), { tab: "roles", detail: null });
+  assert.deepEqual(parse(""), { tab: "needs", detail: null });
+  assert.deepEqual(parse("#nope/x/1"), { tab: "needs", detail: null });
+  assert.deepEqual(parse("#roles/r/%E0"), { tab: "roles", detail: null });
+  assert.equal(page.run(`routeOf("roles", { kind: "r", id: "a b/c" })`), "roles/r/a%20b%2Fc");
+  assert.deepEqual(parse("#" + page.run(`routeOf("roles", { kind: "r", id: "a b/c" })`)), { tab: "roles", detail: { kind: "r", id: "a b/c" } });
+});
+
+test("a pasted link opens its view, a row click sets the hash, and Back closes it", async () => {
+  const page = boot({ fixtures: true, fetch: down, hash: "#tickets/t/t-49" });
+  await tick();
+  assert.equal(page.run("state.tab"), "tickets");
+  assert.equal(page.run("state.detail.id"), "t-49");
+  await page.click({ dataset: { open: "topic", id: "3" } });
+  assert.equal(page.ctx.location.hash, "tickets/topic/3");
+  page.go("tickets/topic/3");
+  assert.equal(page.run("state.detail.kind"), "topic");
+  page.go("tickets/t/t-49");   // Back
+  assert.equal(page.run("state.detail.kind"), "t");
+  page.go("tickets");
+  assert.equal(page.run("state.detail"), null);
+  assert.equal(page.el("#detail").hidden, true);
+});
+
+test("the open item's row is marked, and only that row", async () => {
+  const page = boot({ fixtures: true, fetch: down, wide: true });
+  await tick();
+  const row = (open, id) => ({ dataset: { open, id }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, focus() {} });
+  const rows = [row("topic", "1"), row("topic", "2"), row("t", "2")];
+  page.document.querySelectorAll = sel => sel === "#main .row[data-open]" ? rows : [];
+  page.go("needs/topic/2");
+  assert.deepEqual(rows.map(r => r.attrs["aria-current"]), ["false", "true", "false"]);
+  page.go("needs");
+  assert.deepEqual(rows.map(r => r.attrs["aria-current"]), ["false", "false", "false"]);
+});
+
+/* Serves the checked-in fixtures, so a screen has its real data. */
+const fromFixtures = async url => {
+  try {
+    const text = fs.readFileSync(path.join(__dirname, url), "utf8");
+    return { ok: true, status: 200, text: async () => text, json: async () => JSON.parse(text) };
+  } catch { return down(); }
+};
+
+test("a ticket opened by link shows the segment that holds its row", async () => {
+  const pasted = boot({ fixtures: true, fetch: fromFixtures, hash: "#tickets/t/t-49" });   // t-49 is parked
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(pasted.run("state.tseg"), "parked");
+  assert.match(pasted.el("#main").innerHTML, /data-id="t-49"/);
+  const page = boot({ fixtures: true, fetch: fromFixtures, hash: "#tickets" });
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(page.run("state.tseg"), "flight");
+  page.go("tickets/t/t-55");   // ready
+  assert.equal(page.run("state.tseg"), "ready");
+  assert.match(page.el("#main").innerHTML, /data-id="t-55"/);
+});
+
+test("a topic listed twice marks the row that was opened", async () => {
+  const page = boot({ fixtures: true, fetch: down, wide: true });
+  await tick();
+  const row = (id, src) => ({ dataset: { open: "topic", id, ...(src && { src }) }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, focus() {} });
+  const waiting = row("2"), alert = row("2", "alert");
+  page.document.querySelectorAll = sel => sel === "#main .row[data-open]" ? [waiting, alert] : [];
+  const marks = () => [waiting, alert].map(r => r.attrs["aria-current"]);
+  await page.click(alert); page.go("needs/topic/2");
+  assert.deepEqual(marks(), ["false", "true"]);
+  await page.click(waiting);   // the same item, from the other row
+  assert.deepEqual(marks(), ["true", "false"]);
+  page.go("needs"); page.go("needs/topic/2");   // a pasted link: the first row
+  assert.deepEqual(marks(), ["true", "false"]);
+});
+
+test("the page scroll lock follows the viewport width while a detail is open", async () => {
+  const page = boot({ fixtures: true, fetch: down, wide: true });
+  await tick();
+  const body = page.document.body.style;
+  page.go("needs/topic/2");
+  assert.equal(body.overflow, "");
+  page.resize(false);
+  assert.equal(body.overflow, "hidden");
+  page.resize(true);
+  assert.equal(body.overflow, "");
+  page.resize(false); page.go("needs");   // closing the detail unlocks
+  assert.equal(body.overflow, "");
+});
+
+test("j and k step through the rows and stop at the ends", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const step = (n, i, d) => page.run(`step(${n}, ${i}, ${d})`);
+  assert.equal(step(3, -1, 1), 0);
+  assert.equal(step(3, -1, -1), 2);
+  assert.equal(step(3, 0, -1), 0);
+  assert.equal(step(3, 2, 1), 2);
+  assert.equal(step(3, 1, 1), 2);
+  assert.equal(step(0, -1, 1), -1);
+});
+
+test("keys do nothing while typing, except Esc and the send chord", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const act = (key, ctx, mods = {}) => page.run(`keyAction(${JSON.stringify({ key, ...mods })}, ${JSON.stringify({ typing: false, sheet: false, g: false, ...ctx })})`);
+  assert.equal(act("j", {}), "next");
+  assert.equal(act("ArrowUp", {}), "prev");
+  assert.equal(act("j", { typing: true }), null);
+  assert.equal(act("r", { typing: true }), null);
+  assert.equal(act("?", { typing: true }), null);
+  assert.equal(act("Escape", { typing: true }), "clear");
+  assert.equal(act("Escape", { sheet: true }), null);
+  assert.equal(act("Enter", { typing: true }, { metaKey: true }), "send");
+  assert.equal(act("Enter", { typing: true }, { ctrlKey: true }), "send");
+  assert.equal(act("Enter", { typing: true }), null);
+  assert.equal(act("j", { sheet: true }), null);
+  assert.equal(act("j", {}, { metaKey: true }), null);
+  assert.equal(act("t", { g: true }), "tab:tickets");
+  assert.equal(act("a", { g: true }), "tab:activity");
+  assert.equal(act("t", {}), null);
+  assert.equal(act("?", {}), "help");
+});
+
+test("g then t switches tab, Esc clears the selection, Cmd-Enter in the reply box sends", async () => {
+  const page = boot({ fixtures: true, fetch: down, hash: "#needs/topic/1" });
+  await tick();
+  page.key("g"); page.key("t");
+  assert.equal(page.ctx.location.hash, "tickets");
+  page.go("tickets");
+  assert.equal(page.run("state.tab"), "tickets");
+  page.go("tickets/topic/1");
+  const box = page.el("#reply-text");
+  Object.assign(box, { tagName: "TEXTAREA", id: "reply-text" });
+  page.document.activeElement = box;
+  page.key("j");
+  const send = page.el("#detail [data-reply]");
+  const e = page.key("Enter", { metaKey: true });
+  assert.equal(send.clicked, 1);
+  assert.equal(e.prevented, true);
+  page.key("Escape");
+  assert.equal(page.ctx.location.hash, "tickets");
+});
+
+test("a draft reply survives switching to another topic and back", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const topic = id => ({ id, kind: "note", at: 1, last_at: 1, from: "owner", to: "surveyor", ticket: null, label: "note", keep_list: false,
+    title: "t", state: "open", owes: "owner", closed_at: null, closed_by: null, question: null, posts: [] });
+  page.go("needs/topic/1");
+  page.input({ dataset: { draft: "1" }, value: "half a thought" });
+  page.go("needs/topic/2");
+  assert.doesNotMatch(page.run(`topicView(${JSON.stringify(topic(2))})`), /half a thought/);
+  page.go("needs/topic/1");
+  assert.match(page.run(`topicView(${JSON.stringify(topic(1))})`), /half a thought/);
+});
+
+/* Makes a region's querySelector find only a button, link or field that its innerHTML draws, so a test cannot pass on an element the page never drew. */
+const strict = (page, ...regions) => regions.forEach(r => {
+  const [region, content = region] = r.split("|");   // "#detail-body|#detail .screen": the stub holds the body in a separate element
+  const e = page.el(region), c = page.el(content);
+  e.querySelector = sel => {
+    const want = [...sel.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)].map(m => m[2] === undefined ? `${m[1]}=` : `${m[1]}="${m[2]}"`);
+    const tags = c.innerHTML.match(/<(?:button|a|textarea|input)\b[^>]*>/g) || [];   // only something that can take focus
+    return tags.some(t => want.every(w => t.includes(w))) ? page.el(sel) : null;
+  };
+});
+const settle = async () => { for (let i = 0; i < 5; i++) await tick(); };
+
+test("a segment, a tab and an activity filter keep keyboard focus through the re-render they cause", async () => {
+  for (const [hash, dataset, sel] of [["#tickets", { seg: "parked" }, '[data-seg="parked"]'], ["#activity", { filter: "parks" }, '[data-filter="parks"]'],
+    ["#needs", { tab: "roles" }, '[data-tab="roles"]']]) {
+    const page = boot({ fixtures: true, fetch: fromFixtures, hash });
+    await settle();
+    strict(page, "#main", "#tabbar");
+    const pressed = { dataset };
+    page.document.activeElement = pressed;
+    await page.click(pressed);
+    if (dataset.tab) { page.go(dataset.tab); await settle(); }   // a tab click sets the hash; the hashchange redraws
+    assert.ok(page.el(sel).focused >= 1, `${sel} got focus back`);
+  }
+});
+
+test("a poll's re-render puts focus back on a list row, and leaves focus in the detail alone", async () => {
+  const page = boot({ fixtures: true, fetch: fromFixtures, hash: "#needs" });
+  await settle();
+  strict(page, "#main", "#tabbar");
+  page.document.activeElement = { dataset: { open: "topic", id: "2" } };
+  page.run("render()");
+  assert.equal(page.el('[data-open="topic"][data-id="2"]').focused, 1);
+  page.el("#main").contains = () => false; page.el("#tabbar").contains = () => false;   // focus is in the detail pane
+  page.document.activeElement = { dataset: { open: "topic", id: "1" } };
+  page.run("render()");
+  assert.equal(page.el('[data-open="topic"][data-id="1"]').focused, undefined);
+});
+
+test("the detail pane keeps focus on its buttons and links through a poll's redraw", async () => {
+  const page = boot({ fixtures: true, fetch: fromFixtures, hash: "#tickets/t/t-44" });   // in flight, with a PR
+  await settle();
+  strict(page, "#detail-body|#detail .screen");
+  for (const [active, sel] of [[{ dataset: { action: "stop-lane", lane: "t-44" } }, '[data-action="stop-lane"][data-lane="t-44"]'],
+    [{ dataset: { ext: "PR #49" }, getAttribute: () => "https://github.com/example/yard/pull/49" }, '[data-ext="PR #49"][href="https://github.com/example/yard/pull/49"]']]) {
+    page.document.activeElement = active;
+    page.run("renderDetail(false)");
+    assert.equal(page.el(sel).focused, 1, `${sel} got focus back`);
+  }
+});
+
+test("Show older keeps focus although its cursor changes", async () => {
+  const closed = closedTopics(25);
+  const page = boot({ fixtures: true, fetch: async url => /topics\.json/.test(url) ? { ok: true, status: 200, text: async () => JSON.stringify({ topics: closed }) } : down(), hash: "#needs/archive/closed" });
+  await settle();
+  strict(page, "#detail-body|#detail .screen");
+  assert.match(page.el("#detail .screen").innerHTML, /data-older="/);
+  page.document.activeElement = { dataset: { older: "stale-cursor" } };
+  page.run("renderDetail(false)");
+  assert.equal(page.el("[data-older]").focused, 1);
+});
+
+test("a failed poll that fails the same way again does not redraw", async () => {
+  const page = boot({ fixtures: false, fetch: down });
+  await tick();
+  assert.equal(await page.run('load("needs-you")'), false);   // the boot refresh already saw HTTP 404
+  assert.equal(page.run("errors['needs-you']"), "HTTP 404");
+  page.run("delete errors['needs-you']");
+  assert.equal(await page.run('load("needs-you")'), true);    // a new message is news
+});
+
+test("on a phone the list and tab bar under an open detail are inert", async () => {
+  const page = boot({ fixtures: true, fetch: down, wide: false });
+  await tick();
+  page.go("needs/topic/1");
+  assert.equal(page.el(".app").inert, true);
+  assert.equal(page.el("nav.tabs").inert, true);
+  page.resize(true);
+  assert.equal(page.el(".app").inert, false);
+  assert.equal(page.el("nav.tabs").inert, false);
+  page.resize(false);
+  assert.equal(page.el(".app").inert, true);
+  page.go("needs");
+  assert.equal(page.el(".app").inert, false);
+  assert.equal(page.el("nav.tabs").inert, false);
 });
 
 (async () => {

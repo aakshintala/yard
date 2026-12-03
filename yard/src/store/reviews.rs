@@ -111,6 +111,34 @@ impl Store {
         Ok(findings)
     }
 
+    /// The findings named by `ids` that belong to the ticket, open or closed,
+    /// oldest first.
+    pub fn findings_named(
+        &self,
+        ticket: TicketId,
+        ids: &[FindingId],
+    ) -> Result<Vec<Finding>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT findings.id, review_id, body, state
+             FROM findings JOIN reviews ON reviews.id = findings.review_id
+             WHERE reviews.ticket_id = ?1 ORDER BY findings.id",
+        )?;
+        let findings: Vec<Finding> = statement
+            .query_map(params![ticket.0], |row| {
+                Ok(Finding {
+                    id: FindingId(row.get(0)?),
+                    review: ReviewId(row.get(1)?),
+                    body: row.get(2)?,
+                    state: parsed(row, 3)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(findings
+            .into_iter()
+            .filter(|finding| ids.contains(&finding.id))
+            .collect())
+    }
+
     /// Record a verify of `commit` in one transaction under the claim.
     ///
     /// Settlement is final: a finding the store already shows closed (surveyor
@@ -207,7 +235,7 @@ impl Store {
         Ok(())
     }
 
-    /// [`Store::settle_findings`], recording `ruling` as a role's decision
+    /// [`Store::settle_findings`], recording `ruling` as `by`'s decision
     /// in the same transaction, so the briefs' amendments carry it. `held`
     /// reads the ticket's record inside the transaction and names the
     /// findings held for surveyor; when one of `findings` is not among them,
@@ -218,8 +246,8 @@ impl Store {
         findings: &[FindingId],
         held: impl FnOnce(&[EventRow]) -> Result<Vec<FindingId>, String>,
         ruling: &str,
-        name: &str,
-        payload: &Value,
+        by: &str,
+        (name, payload): &(String, Value),
     ) -> Result<Decision, StoreError> {
         let tx = self.transaction()?;
         let held =
@@ -231,7 +259,8 @@ impl Store {
             });
         }
         self.settle(ticket, findings, name, payload)?;
-        let decision = self.insert_decision(ticket, DecisionKind::Role, ruling, None, None)?;
+        let decision =
+            self.insert_decision(ticket, DecisionKind::Role, ruling, None, Some(by), None)?;
         tx.commit()?;
         Ok(decision)
     }
