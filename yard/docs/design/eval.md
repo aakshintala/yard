@@ -224,12 +224,12 @@ Identities enforcement, the box install and parks P2 to P5 are not needed: the e
 
 In the old tools' repo, not yard's. Done when:
 
-- [ ] Every place that names the product repo reads one setting instead, with the product repo as its default; the brief templates take the repo's name and checkout path as values.
-- [ ] Every place that names the default branch as a ticket's base reads a second setting, given when the ticket starts and kept in its state, with the default branch as its default: the worktree's start point, the pull request's base, the merge of the base into the branch, the gate's base, and the patch id and landed-commit checks of the merge script.
+- [ ] Every place that names the product repo reads one setting instead, with the product repo as its default; the brief templates take the repo's name, checkout path, worktree root and state-file prefix as values.
+- [ ] Every place that names the default branch as a ticket's base reads a second setting, given when the ticket starts and kept in its state, with the default branch as its default: the worktree's start point, the stale-ticket check and overlap sweep at a ticket's start, the plan's pinned base and its check, the pull request's base, the merge of the base into the branch, the gate's base and its outside-the-plan diff, the patch id wherever it is computed (the merge script and the verify script must agree), the landed-commit check, the merge script's rule for a CI rerun, and file claims.
 - [ ] Required checks and merge strictness are read from the rules that apply to the ticket's base branch, not from the default branch's.
 - [ ] The brief templates and the scheduler's recipes say "your base" where they said the default branch's name, and the round report counts a merge into a ticket's base.
 - [ ] Tests: a ticket started on a scratch repo with a base that is not the default opens its PR against that base, reads its rulings and merges there, makes no call to the product repo and none that names the default branch as its base; the landed-commit check finds a commit landed on that base and does not find one that landed only on the default branch.
-- [ ] With neither setting given, every script behaves as before: the existing suite passes unchanged.
+- [ ] With neither setting given, every script behaves as before: the existing suite passes unchanged, and a state file written before this ticket, with no base in it, reads as the default branch.
 - [ ] The guard that limits which repos a lane's GitHub calls may reach is not changed by this ticket. Adding a repo to it widens a permission and is done apart, by the owner.
 
 ### E2. The mirrors
