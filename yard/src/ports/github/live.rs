@@ -115,7 +115,15 @@ struct Caches {
 /// by every [`LiveGitHub`] a process builds, so a token is made once and
 /// renewed on schedule, not made again for each pass.
 #[derive(Clone, Default)]
-pub struct TokenCache(Arc<Mutex<Caches>>);
+pub struct TokenCache(Arc<Shared>);
+
+#[derive(Default)]
+struct Shared {
+    caches: Mutex<Caches>,
+    /// Held while a token is made, so passes that find the same token missing
+    /// make one between them.
+    minting: Mutex<()>,
+}
 
 pub struct LiveGitHub {
     config: LiveConfig,
@@ -226,7 +234,11 @@ impl LiveGitHub {
 
     /// The caches, for one lookup or update: never held across a request.
     fn caches(&self) -> MutexGuard<'_, Caches> {
-        self.cache.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.cache
+            .0
+            .caches
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Replace how a rate-limit wait is slept, so a test need not wait.
@@ -562,12 +574,23 @@ impl LiveGitHub {
     /// near its hour, then a new one.
     fn token(&self, app: App, repo: &str) -> Result<String, PortError> {
         let key = (app, repo.to_string());
-        let now = self.clock.now();
-        if let Some(token) = self.caches().tokens.get(&key)
-            && now < token.renew_at
-        {
-            return Ok(token.value.clone());
+        let fresh = || {
+            let now = self.clock.now();
+            let caches = self.caches();
+            let token = caches.tokens.get(&key)?;
+            (now < token.renew_at).then(|| token.value.clone())
+        };
+        if let Some(value) = fresh() {
+            return Ok(value);
         }
+        // Another pass may be making this token: wait for it, then look again.
+        let _minting = (self.cache.0.minting)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(value) = fresh() {
+            return Ok(value);
+        }
+        let now = self.clock.now();
         let cached = self.caches().installations.get(&key).cloned();
         let installation = match cached {
             Some(installation) => installation,

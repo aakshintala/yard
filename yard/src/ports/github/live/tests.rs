@@ -1593,3 +1593,49 @@ fn instances_sharing_a_cache_make_one_token() {
         .count();
     assert_eq!(made, 1, "{lines:?}");
 }
+
+#[test]
+fn passes_that_find_the_token_missing_together_make_one() {
+    let pulls = || {
+        read(
+            pull(7, "open", "null", "c1"),
+            check_runs(&[("build", "completed", r#""success""#)]),
+            statuses(&[]),
+        )
+    };
+    // The stub answers one request at a time, and is slow to answer the
+    // installation: the second pass is already looking for a token by then.
+    let stub = Stub::serve(move |line| {
+        let slow = installation().before_send(|| std::thread::sleep(Duration::from_millis(300)));
+        std::iter::once(slow)
+            .chain(std::iter::once(token(1)))
+            .chain(pulls())
+            .find(|reply| reply.expect == line)
+            .unwrap_or_else(|| reply("", 599, line))
+    });
+    let h = harness(&stub, "together");
+    let (config, clock) = (h.github.config.clone(), h.clock.clone());
+    let cache = TokenCache::default();
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let passes: Vec<_> = (0..2)
+        .map(|_| {
+            let (config, clock) = (config.clone(), clock.clone());
+            let (cache, barrier) = (cache.clone(), barrier.clone());
+            std::thread::spawn(move || {
+                let github = LiveGitHub::new(config, clock, Box::new(|_| Ok(()))).with_cache(cache);
+                barrier.wait();
+                github.fetch_pr(REPO, PrNumber(7)).unwrap();
+            })
+        })
+        .collect();
+    for pass in passes {
+        pass.join().unwrap();
+    }
+
+    let made = stub
+        .lines()
+        .iter()
+        .filter(|line| line.starts_with("POST /app/installations/42/access_tokens"))
+        .count();
+    assert_eq!(made, 1);
+}
