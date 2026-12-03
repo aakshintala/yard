@@ -15,6 +15,7 @@ use crate::types::{CommitSha, IssueNumber, PrNumber};
 /// API, a moved head and an unmergeable PR are different errors.
 pub struct FakeGitHub {
     opened: RefCell<Vec<OpenPr>>,
+    bodies: RefCell<Vec<(PrNumber, String)>>,
     prs: RefCell<Vec<PrSnapshot>>,
     statuses: RefCell<Vec<(CommitSha, ReviewStatus)>>,
     comments: RefCell<Vec<(IssueNumber, String)>>,
@@ -40,6 +41,7 @@ impl FakeGitHub {
     pub fn new() -> FakeGitHub {
         FakeGitHub {
             opened: RefCell::new(Vec::new()),
+            bodies: RefCell::new(Vec::new()),
             prs: RefCell::new(Vec::new()),
             statuses: RefCell::new(Vec::new()),
             comments: RefCell::new(Vec::new()),
@@ -90,6 +92,11 @@ impl FakeGitHub {
     /// Every PR opened so far, oldest first.
     pub fn opened(&self) -> Vec<OpenPr> {
         self.opened.borrow().clone()
+    }
+
+    /// Every body set on a PR after it opened, oldest first.
+    pub fn bodies(&self) -> Vec<(PrNumber, String)> {
+        self.bodies.borrow().clone()
     }
 
     /// Every review status posted so far, oldest first.
@@ -197,6 +204,12 @@ impl GitHub for FakeGitHub {
 
     fn fetch_pr(&self, _repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
         Ok(self.prs.borrow()[self.index(pr)?].clone())
+    }
+
+    fn set_pr_body(&self, _repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
+        self.index(pr)?;
+        self.bodies.borrow_mut().push((pr, body.to_string()));
+        Ok(())
     }
 
     fn post_status(

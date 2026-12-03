@@ -53,6 +53,56 @@ impl LiveGit {
         }
     }
 
+    /// The files among `paths` (literal, not patterns) that have a line
+    /// matching the extended regex `pattern` in `tree`.
+    fn grep_files(
+        &self,
+        worktree: &Worktree,
+        tree: &str,
+        pattern: &str,
+        paths: &[String],
+    ) -> Result<Vec<String>, PortError> {
+        let mut args = vec![
+            "--literal-pathspecs",
+            "grep",
+            "-l",
+            "-z",
+            "-E",
+            pattern,
+            tree,
+            "--",
+        ];
+        args.extend(paths.iter().map(String::as_str));
+        let output = self.run(&worktree.path, &args)?;
+        // `git grep` exits 1 when nothing matches.
+        if !output.success && output.code != Some(1) {
+            return Err(output.failure(&args));
+        }
+        let prefix = format!("{tree}:");
+        Ok(output
+            .stdout
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(|path| path.strip_prefix(&prefix).unwrap_or(path).to_string())
+            .collect())
+    }
+
+    /// How many `=======` lines `path` has in `tree`; 0 when it has no such
+    /// file there.
+    fn separators(&self, worktree: &Worktree, tree: &str, path: &str) -> Result<usize, PortError> {
+        let spec = format!("{tree}:{path}");
+        let shown = self.run(&worktree.path, &["show", spec.as_str()])?;
+        // A path the tree lacks is a file the parent did not have.
+        if !shown.success {
+            return Ok(0);
+        }
+        Ok(shown
+            .stdout
+            .lines()
+            .filter(|line| line.strip_suffix('\r').unwrap_or(line) == "=======")
+            .count())
+    }
+
     /// Run `git -C dir args`, returning trimmed stdout or an error carrying stderr.
     fn git<S: AsRef<OsStr>>(&self, dir: &Path, args: &[S]) -> Result<String, PortError> {
         let output = self.run(dir, args)?;
@@ -461,13 +511,24 @@ impl Git for LiveGit {
         let args = ["merge", "--no-edit", main.as_str()];
         let merge = self.run(path, &args)?;
         if !merge.success {
-            let conflicted = self.git(path, &["diff", "--name-only", "--diff-filter=U"])?;
-            let paths: Vec<String> = conflicted.lines().map(str::to_string).collect();
+            // `-z`: paths as stored, with no quoting of non-ASCII names, and
+            // not trimmed.
+            let args = ["diff", "--name-only", "--diff-filter=U", "-z"];
+            let conflicted = self.run(path, &args)?;
+            if !conflicted.success {
+                return Err(conflicted.failure(&args));
+            }
+            let paths: Vec<String> = conflicted
+                .stdout
+                .split('\0')
+                .filter(|path| !path.is_empty())
+                .map(str::to_string)
+                .collect();
             if paths.is_empty() {
                 return Err(merge.failure(&args));
             }
-            self.git(path, &["merge", "--abort"])?;
-            return Ok(MergeMain::Conflict { paths });
+            let main = CommitSha(self.git(path, &["rev-parse", "MERGE_HEAD"])?);
+            return Ok(MergeMain::Conflict { main, paths });
         }
         let after = self.head(path)?;
         Ok(if after == before {
@@ -475,6 +536,86 @@ impl Git for LiveGit {
         } else {
             MergeMain::Merged(after)
         })
+    }
+
+    fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError> {
+        let path = &worktree.path;
+        let merging = ["rev-parse", "-q", "--verify", "MERGE_HEAD"];
+        if self.run(path, &merging)?.success {
+            self.git(path, &["merge", "--abort"])?;
+        }
+        Ok(())
+    }
+
+    fn reset(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError> {
+        self.git(
+            &worktree.path,
+            &["reset", "--quiet", "--hard", to.0.as_str()],
+        )?;
+        Ok(())
+    }
+
+    fn parents(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Vec<CommitSha>, PortError> {
+        let line = self.git(
+            &worktree.path,
+            &["rev-list", "--parents", "-n", "1", &commit.0],
+        )?;
+        Ok(line
+            .split_whitespace()
+            .skip(1)
+            .map(|sha| CommitSha(sha.to_string()))
+            .collect())
+    }
+
+    fn conflict_markers(
+        &self,
+        worktree: &Worktree,
+        paths: &[String],
+    ) -> Result<Vec<String>, PortError> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut found = self.grep_files(worktree, "HEAD", "^(<<<<<<<|>>>>>>>) ", paths)?;
+        // A `=======` line alone is no proof: a file may hold one by its own
+        // content, as a Markdown heading does. Count it three ways: the merge
+        // may hold the separators each parent has, less those both took from
+        // their merge base, so two headings each side added are kept and a
+        // line the base already had is kept once. Any more is a leftover.
+        // When each side rewrites a heading the base had, keeping both is
+        // byte for byte the conflict with only `<<<<<<<` and `>>>>>>>` lines
+        // removed: no rule can tell them apart, and this one parks both, as
+        // every conflict parked before repairs.
+        let head = self.head(&worktree.path)?;
+        let parents = self.parents(worktree, &head)?;
+        let base = match parents.as_slice() {
+            [ours, theirs] => {
+                let args = ["merge-base", ours.0.as_str(), theirs.0.as_str()];
+                let output = self.run(&worktree.path, &args)?;
+                output.success.then(|| output.stdout.trim().to_string())
+            }
+            _ => None,
+        };
+        for path in paths {
+            if found.contains(path) {
+                continue;
+            }
+            let merged = self.separators(worktree, "HEAD", path)?;
+            let mut held = 0;
+            for parent in &parents {
+                held += self.separators(worktree, &parent.0, path)?;
+            }
+            if let Some(base) = &base {
+                held = held.saturating_sub(self.separators(worktree, base, path)?);
+            }
+            if merged > held {
+                found.push(path.clone());
+            }
+        }
+        Ok(found)
     }
 
     fn is_main_merge(
@@ -1018,23 +1159,161 @@ mod tests {
     }
 
     #[test]
-    fn a_conflict_names_the_paths_and_leaves_the_worktree_clean() {
+    fn a_conflict_names_the_paths_and_main_and_is_left_in_progress_until_aborted() {
         let sandbox = Sandbox::new();
         let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
         sandbox.write(&worktree.path, "README", "mine\n");
         let mine = sandbox.git.commit(&worktree, "t-7: work").unwrap();
         sandbox.push_to_main("other", "README", "theirs\n");
 
-        assert_eq!(
-            sandbox.git.merge_main(&worktree).unwrap(),
-            MergeMain::Conflict {
-                paths: vec!["README".to_string()]
-            }
-        );
+        let MergeMain::Conflict { main, paths } = sandbox.git.merge_main(&worktree).unwrap() else {
+            panic!("expected a conflict");
+        };
+        assert_eq!(paths, ["README"]);
         let path = &worktree.path;
+        assert_eq!(sandbox.run(path, &["rev-parse", "MERGE_HEAD"]), main.0);
+        assert!(sandbox.git.changed(&worktree).unwrap());
+
+        sandbox.git.abort_merge(&worktree).unwrap();
+        sandbox.git.abort_merge(&worktree).unwrap();
         assert_eq!(sandbox.git.head(path).unwrap(), mine);
         assert_eq!(sandbox.run(path, &["status", "--porcelain"]), "");
         assert_eq!(fs::read_to_string(path.join("README")).unwrap(), "mine\n");
+    }
+
+    #[test]
+    fn a_merge_committed_with_markers_is_seen_and_reset_drops_it() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "README", "mine\n");
+        let mine = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        sandbox.push_to_main("other", "README", "theirs\n");
+        let MergeMain::Conflict { main, paths } = sandbox.git.merge_main(&worktree).unwrap() else {
+            panic!("expected a conflict");
+        };
+        let merged = sandbox.git.commit(&worktree, "t-7: merge main").unwrap();
+        assert_eq!(
+            sandbox.git.parents(&worktree, &merged).unwrap(),
+            [mine.clone(), main]
+        );
+        assert_eq!(
+            sandbox.git.conflict_markers(&worktree, &paths).unwrap(),
+            ["README"]
+        );
+
+        sandbox.git.reset(&worktree, &mine).unwrap();
+        assert_eq!(sandbox.git.head(&worktree.path).unwrap(), mine);
+        assert_eq!(sandbox.git.parents(&worktree, &mine).unwrap().len(), 1);
+        assert!(
+            sandbox
+                .git
+                .conflict_markers(&worktree, &paths)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// A merge of main into a branch that both rewrote `file` from `base`, committed with
+    /// `resolved` as the file's content: the conflicted paths and the markers
+    /// `conflict_markers` sees in them.
+    fn merged_with(
+        file: &str,
+        base: &str,
+        mine: &str,
+        theirs: &str,
+        resolved: &str,
+    ) -> (Vec<String>, Vec<String>) {
+        let sandbox = Sandbox::new();
+        sandbox.push_to_main("base", file, base);
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, file, mine);
+        sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        sandbox.push_to_main("other", file, theirs);
+        let MergeMain::Conflict { paths, .. } = sandbox.git.merge_main(&worktree).unwrap() else {
+            panic!("expected a conflict");
+        };
+        sandbox.write(&worktree.path, file, resolved);
+        sandbox.git.commit(&worktree, "t-7: merge main").unwrap();
+        let markers = sandbox.git.conflict_markers(&worktree, &paths).unwrap();
+        (paths, markers)
+    }
+
+    #[test]
+    fn a_conflicted_path_git_would_quote_is_named_and_searched_as_stored() {
+        let file = "src/caf\u{e9}.rs";
+        let (paths, markers) =
+            merged_with(file, "base\n", "mine\n", "theirs\n", "<<<<<<< HEAD\nmine\n");
+        assert_eq!(paths, [file]);
+        assert_eq!(markers, [file]);
+    }
+
+    #[test]
+    fn a_leftover_separator_is_a_marker_but_one_both_parents_hold_is_not() {
+        let (_, markers) = merged_with(
+            "notes.md",
+            "base\n",
+            "mine\n",
+            "theirs\n",
+            "mine\n=======\ntheirs\n",
+        );
+        assert_eq!(markers, ["notes.md"]);
+        let title = "Title\n=======\nbase\n";
+        let (_, markers) = merged_with(
+            "notes.md",
+            title,
+            "Title\n=======\nmine\n",
+            "Title\n=======\ntheirs\n",
+            "Title\n=======\nmine\ntheirs\n",
+        );
+        assert!(markers.is_empty(), "{markers:?}");
+        // A separator both parents took from the base does not hide a
+        // leftover one.
+        let (_, markers) = merged_with(
+            "notes.md",
+            title,
+            "Title\n=======\nmine\n",
+            "Title\n=======\ntheirs\n",
+            "Title\n=======\nmine\n=======\ntheirs\n",
+        );
+        assert_eq!(markers, ["notes.md"]);
+    }
+
+    /// Each side adds its own Markdown heading: a merge that keeps both keeps
+    /// both underlines, which is no leftover separator.
+    /// Each side rewrites the base's heading. Keeping both is the same text
+    /// as the conflict with only its outer marker lines removed, so it is
+    /// taken for a leftover separator and parks.
+    #[test]
+    fn keeping_both_rewrites_of_a_base_heading_cannot_be_told_from_a_leftover_and_parks() {
+        let kept_both = "Mine\n=======\nTheirs\n=======\nx\n";
+        let (_, markers) = merged_with(
+            "notes.md",
+            "Title\n=======\nx\n",
+            "Mine\n=======\nx\n",
+            "Theirs\n=======\nx\n",
+            kept_both,
+        );
+        assert_eq!(markers, ["notes.md"]);
+    }
+
+    #[test]
+    fn a_merge_keeping_a_heading_from_each_side_has_no_marker() {
+        let (_, markers) = merged_with(
+            "notes.md",
+            "base\n",
+            "Mine\n=======\nbase\n",
+            "Theirs\n=======\nbase\n",
+            "Mine\n=======\nTheirs\n=======\nbase\n",
+        );
+        assert!(markers.is_empty(), "{markers:?}");
+        let (_, markers) = merged_with(
+            "notes.md",
+            "base\n",
+            "Mine\n=======\nbase\n",
+            "Theirs\n=======\nbase\n",
+            "Mine\n=======\n=======\nTheirs\n=======\nbase\n",
+        );
+        assert_eq!(markers, ["notes.md"]);
     }
 
     #[test]
