@@ -417,7 +417,7 @@ What the first reader of the console could not use, and what changes. Whether th
 | Seen | Change |
 |---|---|
 | System has no list, yet sits in the three-pane layout with an empty pane | A tab with no list uses one pane across the list and detail panes. Its content is laid out as cards in a grid that wraps, not capped at the 72-character measure |
-| Activity is mostly pushes and CI results, which the reader can do nothing with | `GET /api/activity` leaves out `push.done`, `wait_ci.done` and `wait_ci.rerun`. A main turning red or green stays, with kind `main`: it holds launches. The kind `ci` is gone. `?all=1` returns every row, for debugging |
+| Activity is mostly pushes and CI results, which the reader can do nothing with | `GET /api/activity` leaves out `push.done`, `wait_ci.done` and `wait_ci.rerun`. What stays is what only the reader can act on or what stops everything: a main turning red or green (kind `main`: it holds launches); a PR that can merge only past a red check (kind `alert`: that merge is the owner's); and CI that cannot run, by an outage or a job queued over an hour (kind `alert`). The kind `ci` is gone. `?all=1` returns every row, for debugging |
 | A ticket's page starts with its steps | The page's order: title; position, and the park when parked; Problem; After this; Done when; Review; Decisions; Topics; then Steps, closed by default (`<details>`), open by default only while the ticket is parked |
 | A ticket shows a title and Done when, and the reader cannot tell what it is for | `GET /api/tickets/{id}` gains `problem` and `after`, the text under the body's `## Problem` and `## After this` headings (descriptions.md), each `null` when the heading is absent. With both `null` the page shows the body's text before `## Done when`, and when that is empty the line "This ticket does not say what it is for" |
 | The review box reads "Deep review; gpt" | `review` becomes an object, and the app writes it as a sentence: "Reviewed by GPT-6.1 Terra (thorough): 3 findings, 2 fixed, 1 open. Round 2." A ticket not yet reviewed says "Not reviewed yet" |
@@ -442,7 +442,7 @@ Two things the first day showed that are not console faults. Needs you was empty
 
 Done when:
 - [ ] System spans both panes at 900px and wider, as a grid of cards; under 900px it is unchanged.
-- [ ] `GET /api/activity` omits the three CI rows and gives main's turns the kind `main`; `?all=1` returns them all. The fixture and the filter chips follow.
+- [ ] `GET /api/activity` omits the three CI rows and gives main's turns the kind `main`; a PR whose only way to merge is past a red check, and a CI job queued over an hour or an outage the adapter reports, each write one alert post to `owner`; `?all=1` returns every row. The fixture and the filter chips follow.
 - [ ] The ticket page has the order above; Steps is a closed `<details>` except while the ticket is parked.
 - [ ] `GET /api/tickets/{id}` returns `problem`, `after`, the `review` object, and `at` and `replaced_by` on each decision; fixtures cover a ticket with both parts, with neither, and not yet reviewed.
 - [ ] The review sentence and the decision rows render as above; a replaced decision is hidden until "Show replaced".

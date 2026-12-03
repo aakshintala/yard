@@ -30,17 +30,28 @@ A ticket's body opens with two short parts, before `## Done when`.
 
 The two parts are prose, not lists, and name no file, function or table: those belong in Done when.
 
-Rejected: a hard refusal in `yard ticket create` of a body without the two headings. A heading with nothing useful under it passes such a check, and an imported issue (move.md) cannot be refused. The check that reads the words is the question pass.
+Not every ticket needs them. A ticket a tool files from a failure (a flake sighting, a review finding filed as its own ticket) opens with the failure itself: its problem is that text and its outcome is always that the failure stops. Asking for two paragraphs there gets boilerplate. The rule covers tickets a role or a person writes.
 
-## 3. Who checks it
+## 3. Who checks it, and what a miss costs
 
-The question pass already reads every ticket before a build starts (`briefs/questions.md`, `briefs/questions-task.md`). Its brief gains one check:
+Nothing refuses, parks or holds a ticket because of what its body leaves out. A missing part is reported, counted and shown; it never stops a build.
 
-> Does the ticket say, in words a reader who has not seen the code follows, what goes wrong today and what is different after? If either is missing or is only a restatement of the title or of Done when, ask for it as a question to the filer.
+| Where | What happens |
+|---|---|
+| The filer | Writes the two parts. The rule is in each role's charter and in the brief its triage or ticket-writing job runs from |
+| The question pass | Already reads every ticket before a build (`briefs/questions.md`, `briefs/questions-task.md`). Its brief gains one check, below. When the check fails, the pass writes one `note` post to the filer naming the ticket and the missing part, and carries on to the build. It asks no question for it and parks nothing |
+| The count | Each such note is counted against the filer in the rounds report (review-rounds.md), beside its other figures |
+| The console | A ticket with neither part says so on its page (console-api.md) |
 
-The question parks the ticket for the role that filed it, as any question does. Its answer is recorded as a decision, and the brief carries it; the filer may also edit the ticket's body once `yard ticket edit` exists (section 6, D3).
+The check, word for word:
 
-For an imported issue the filer is the triage role (`[import] triage`, move.md), which writes the two parts when it triages. An issue that already says both in its own words under other headings passes: the check reads meaning, not headings.
+> Does the ticket say, in words a reader who has not seen the code follows, what goes wrong today and what is different after? Read meaning, not headings: a problem under "What happens" or "Why" counts. If either is missing, or only restates the title or Done when, name which in your answer's `DESCRIPTION:` line.
+
+Why it does not park. A product repo that yard serves may rule that no check refuses or blocks on what a body says, and the first one does: its earlier tools once gated on body wording, and lanes spent rounds fixing prose, not code. A park here would also come at the worst moment, after a lane has a slot. The question pass still asks its questions when a ticket is too unclear to build; that is a different test, of whether a lane can do the work.
+
+Rejected: a refusal in `yard ticket create` of a body without the two headings. A heading with nothing useful under it passes such a check, an issue with the meaning under other headings fails it, and an imported issue (move.md) cannot be refused.
+
+For an imported issue the filer is the triage role (`[import] triage`, move.md), which writes the two parts when it triages. In practice the problem is usually there under some heading and the outcome is the part missing.
 
 ## 4. The PR
 
@@ -49,44 +60,57 @@ The conductor writes a PR's body from the ticket (the open-PR step and every lat
 | Part | From |
 |---|---|
 | Title | The ticket's title |
+| The link line | As today: the line that ties the PR to its issue, written by the conductor and by nobody else |
 | `## Problem`, `## After this` | The ticket's, word for word. Where the ticket has neither heading, the body's text before `## Done when` |
-| `## What changed` | The build job's `CHANGED:` block: at most 5 lines, each one change in plain words. A fix job may give a new block, which replaces it |
-| `## How to check` | The build job's `CHECK:` block: at most 5 lines, each a command to run or a thing to look at, with what it should show |
+| `## What changed` | The build job's `CHANGED:` block: at most 5 lines, each one change in plain words. A fix job that gives a block replaces the build's; nothing is appended, so the text cannot describe an earlier round's code |
+| `## How to check` | The build job's `CHECK:` block: at most 5 lines, each a command to run with the result to expect, or a thing to look at with what it should show. "Run the tests" is not one |
 | `## Done when` | The ticket's |
 | `## Decisions` | As today |
 | A role's note | As today, after a rule |
 
-`briefs/build.md` and `briefs/fix.md` ask for the two blocks at the end of the job's answer, in the same form as the blocks they already give. A job that gives none leaves those two parts out of the PR body; that is not a failed job.
+`briefs/build.md` and `briefs/fix.md` ask for the two blocks at the end of the job's answer, in the same form as the blocks they already give. The two blocks are information. No review reads them for findings, no gate reads them, and nothing about them holds a merge.
+
+| Case | What the conductor does |
+|---|---|
+| A job gives neither block | Those two parts are absent from the PR body. The job is not failed |
+| A block longer than 5 lines | Cut at 5, with a last line saying how many were left out. Not refused |
+| A host path, user name or token in a block | Removed by the same redaction every job's output goes through before it reaches GitHub |
+| A closing keyword before an issue reference ("fixes #12") | The reference is written as plain text, not a link GitHub acts on. A lane's prose must not close an issue; only the conductor's link line does |
 
 The GitHub issue of an imported ticket is not rewritten by yard. The triage role edits it when it triages, by that repo's own workflow.
 
 ## 5. Tickets already filed
 
-The filer rewrites the title and adds the two parts for every open ticket that has no claim. A ticket with a live claim is left as it is. Closed tickets are not touched.
+On yard's own repo, the filer rewrites the title and adds the two parts for every open ticket with no claim, in one pass (D4). On a product repo with many open issues there is no sweep: the triage role adds the parts as each issue comes up for triage or is made ready, where a brief is being written anyway. A ticket with a live claim is left as it is. Closed tickets are not touched.
 
 ## 6. Tickets
 
-### D1. The question pass asks for a missing problem or outcome
+### D1. The question pass reports a missing problem or outcome
 
 Done when:
 
-- [ ] `briefs/questions.md` and `briefs/questions-task.md` carry the check of section 3, word for word.
-- [ ] A test with a fake job: a ticket whose body starts at `## Done when` gets a question to its filer and parks; a ticket with both parts gets none.
-- [ ] `contracts.md` names the two parts as what a ticket's body opens with.
+- [ ] `briefs/questions.md` and `briefs/questions-task.md` carry the check of section 3, word for word, and the answer block has a `DESCRIPTION:` line: `ok`, or which part is missing.
+- [ ] When the line names a missing part, the conductor writes one `note` post to the ticket's filer and goes on to the build. A ticket filed by a tool gets none.
+- [ ] Tests with a fake job: a ticket whose body starts at `## Done when` gets the note and builds, with no park and no question; a ticket with both parts, or with the meaning under other headings, gets none.
+- [ ] The rounds report counts the notes per filer.
+- [ ] `contracts.md` names the two parts as what a ticket's body opens with, and says nothing parks on their absence.
 
 ### D2. The PR body
 
 Done when:
 
 - [ ] The conductor's PR body has the parts of section 4, in that order.
-- [ ] `briefs/build.md` and `briefs/fix.md` ask for `CHANGED:` and `CHECK:` blocks; the parser takes at most 5 lines of each and drops the rest.
-- [ ] Tests: a build with both blocks; a build with none (the two parts are absent, the job is not failed); a fix job's `CHANGED:` replaces the build's; a ticket with no `## Problem` heading uses its text before `## Done when`.
+- [ ] `briefs/build.md` and `briefs/fix.md` ask for `CHANGED:` and `CHECK:` blocks, and `CHECK:` as a command with the result to expect. A longer block is cut at 5 lines with a count of what was left out.
+- [ ] Both blocks pass through redaction, and a closing keyword before an issue reference in them does not make GitHub link the issue for closing: a test reads the PR's closing references from the fake and finds only the conductor's own.
+- [ ] Tests: a build with both blocks; a build with none (the two parts are absent, the job is not failed); a fix job's `CHANGED:` replaces the build's and a fix job with none leaves the build's; a ticket with no `## Problem` heading uses its text before `## Done when`.
 
 ### D3. `yard ticket edit`
 
 Done when:
 
-- [ ] `yard ticket edit <id> [--title <text>] [--body-file <path>]` changes an open ticket's title or body, by its filer or `admin`, and appends an event holding the old text.
+- [ ] `yard ticket edit <id> --at <revision> [--title <text>] [--body-file <path>]` changes an open ticket's title or body, by its filer or `admin`, and appends an event holding the old text. A ticket has a `revision`, starting at 1 and raised by each edit; an edit naming an older revision is refused, so two editors cannot both win.
+- [ ] Every job's start event records the ticket revision its brief was built from. A brief is assembled when its job starts, so a job never runs on text older than the store's.
+- [ ] Edit changes text only. Blockers, holds and marks keep their own commands, each of which already reruns the readiness test.
 - [ ] A ticket with a live claim is refused unless `--running` is given: the lane's brief was built from the old text.
 - [ ] The identities table has its row.
 
