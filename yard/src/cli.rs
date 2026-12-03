@@ -2446,7 +2446,7 @@ esac
         let added = add(&world, "surveyor", "ticket:1:merged").unwrap();
         assert_eq!(
             added.text,
-            "C-1\tsurveyor\topen\tticket:t-1:merged\trebase t-2"
+            "C-1\tsurveyor\topen\tticket:1:merged\trebase t-2"
         );
         // The cap is the role's own: flywheel's is 1, surveyor's the default.
         add(&world, "flywheel", "ticket:t-1:parked").unwrap();
@@ -2479,7 +2479,7 @@ esac
             posts[0]["body"]
                 .as_str()
                 .unwrap()
-                .starts_with("C-1: rebase t-2\n")
+                .starts_with("C-1: rebase t-2\ntrigger: ticket:1:merged\n")
         );
 
         let listed = world
@@ -2487,7 +2487,7 @@ esac
             .unwrap();
         assert_eq!(
             listed.text,
-            "C-1\tsurveyor\tfired\tticket:t-1:merged\trebase t-2\n\
+            "C-1\tsurveyor\tfired\tticket:1:merged\trebase t-2\n\
              C-3\tsurveyor\topen\tticket:t-1:closed\trebase t-2"
         );
         let fired = world

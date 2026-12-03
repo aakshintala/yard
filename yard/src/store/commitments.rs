@@ -3,8 +3,6 @@
 //! trigger names, by posting a `due` post from `yardd` to the role
 //! (`docs/design/roles.md`, section 2a).
 
-use std::fmt;
-
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
@@ -98,31 +96,12 @@ impl Trigger {
     }
 }
 
-/// The stored form: `ticket:t-<n>:<event>`.
-impl fmt::Display for Trigger {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Trigger::Closed(ticket) => write!(f, "ticket:{ticket}:closed"),
-            Trigger::Merged(ticket) => write!(f, "ticket:{ticket}:merged"),
-            Trigger::Parked(ticket, None) => write!(f, "ticket:{ticket}:parked"),
-            Trigger::Parked(ticket, Some(reason)) => {
-                let reason = serde_json::to_value(reason).map_err(|_| fmt::Error)?;
-                write!(
-                    f,
-                    "ticket:{ticket}:parked:{}",
-                    reason.as_str().unwrap_or("")
-                )
-            }
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Commitment {
     /// Shown as `C-<id>`.
     pub id: i64,
     pub role: String,
-    /// The trigger in its stored form.
+    /// The trigger as written.
     pub trigger: String,
     pub ticket: Option<TicketId>,
     pub fire_at: Option<Timestamp>,
@@ -195,7 +174,8 @@ impl Store {
         cap: u32,
     ) -> Result<Commitment, StoreError> {
         check_sender(role)?;
-        let trigger = Trigger::parse(trigger)?;
+        let written = trigger;
+        let trigger = Trigger::parse(written)?;
         check_text(text)?;
         let tx = self.transaction()?;
         let ticket = self.ticket(trigger.ticket())?;
@@ -218,7 +198,7 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?1) RETURNING id",
             params![
                 role,
-                trigger.to_string(),
+                written,
                 ticket.id.0,
                 text,
                 text_of(CommitmentState::Open)?,
@@ -417,13 +397,17 @@ mod tests {
 
     #[test]
     fn triggers_parse_to_their_stored_form_and_any_other_form_is_refused() {
-        for (written, stored) in [
-            ("ticket:t-4:closed", "ticket:t-4:closed"),
-            ("ticket:4:merged", "ticket:t-4:merged"),
-            ("ticket:t-4:parked", "ticket:t-4:parked"),
-            ("ticket:4:parked:ci_failed", "ticket:t-4:parked:ci_failed"),
+        let t4 = TicketId(4);
+        for (written, parsed) in [
+            ("ticket:t-4:closed", Trigger::Closed(t4)),
+            ("ticket:4:merged", Trigger::Merged(t4)),
+            ("ticket:t-4:parked", Trigger::Parked(t4, None)),
+            (
+                "ticket:4:parked:ci_failed",
+                Trigger::Parked(t4, Some(ParkReason::CiFailed)),
+            ),
         ] {
-            assert_eq!(Trigger::parse(written).unwrap().to_string(), stored);
+            assert_eq!(Trigger::parse(written).unwrap(), parsed);
         }
         for bad in [
             "",
@@ -449,18 +433,24 @@ mod tests {
     /// not, on its own ticket and on another.
     #[test]
     fn each_trigger_fires_once_on_its_event_and_not_on_others() {
-        let cases: [(&str, (&str, serde_json::Value)); 4] = [
-            ("closed", ("after_merge.done", json!({"unblocked": []}))),
-            ("merged", ("merge.done", json!({"pr": 1, "commit": "c"}))),
-            ("parked", ("parked", parked("job_failed"))),
-            ("parked:ci_failed", ("parked", parked("ci_failed"))),
-        ];
-        let others = [
+        // Every event a trigger names, and two no trigger names.
+        let events = [
+            ("after_merge.done", json!({"unblocked": []})),
+            ("merge.done", json!({"pr": 1, "commit": "c"})),
+            ("parked", parked("job_failed")),
+            ("parked", parked("ci_failed")),
             ("build.done", json!({})),
-            ("parked", parked("merge_conflict")),
             ("after_merge.noted", json!({})),
         ];
-        for (suffix, (name, payload)) in cases {
+        // Each trigger, the event that fires it, and the events that do.
+        let cases: [(&str, usize, &[usize]); 4] = [
+            ("closed", 0, &[0]),
+            ("merged", 1, &[1]),
+            ("parked", 2, &[2, 3]),
+            ("parked:ci_failed", 3, &[3]),
+        ];
+        for (suffix, firing, fire) in cases {
+            let (name, payload) = events[firing].clone();
             let (store, _) = store();
             let id = ticket(&store, "one", &[]).id;
             let other = ticket(&store, "two", &[]).id;
@@ -469,8 +459,8 @@ mod tests {
                 .unwrap();
 
             store.append_event(other, name, &payload).unwrap();
-            for (other_name, other_payload) in &others {
-                if !(*other_name == "parked" && suffix == "parked") {
+            for (index, (other_name, other_payload)) in events.iter().enumerate() {
+                if !fire.contains(&index) {
                     store.append_event(id, other_name, other_payload).unwrap();
                 }
             }
