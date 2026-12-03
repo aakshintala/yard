@@ -21,7 +21,7 @@ pub struct FakeGit {
     removed: RefCell<Vec<Worktree>>,
     fail_remove: Cell<bool>,
     deleted: RefCell<Vec<String>>,
-    unchanged: Cell<bool>,
+    unchanged: Cell<u32>,
     changed_paths: RefCell<Vec<String>>,
 }
 
@@ -36,7 +36,7 @@ impl FakeGit {
             removed: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
             deleted: RefCell::new(Vec::new()),
-            unchanged: Cell::new(false),
+            unchanged: Cell::new(0),
             changed_paths: RefCell::new(Vec::new()),
         }
     }
@@ -49,7 +49,13 @@ impl FakeGit {
     /// Make the next `changed` say the worktree has nothing to commit, as
     /// after a fix job that refuted every finding.
     pub fn leave_unchanged(&self) {
-        self.unchanged.set(true);
+        self.unchanged.set(1);
+    }
+
+    /// Make the next `times` calls to `changed` say the worktree has nothing
+    /// to commit; the call after them says it has.
+    pub fn leave_unchanged_for(&self, times: u32) {
+        self.unchanged.set(times);
     }
 
     /// What `changed_paths` returns from now on: the files the branch changes
@@ -124,7 +130,9 @@ impl Git for FakeGit {
     }
 
     fn changed(&self, _worktree: &Worktree) -> Result<bool, PortError> {
-        Ok(!self.unchanged.replace(false))
+        let left = self.unchanged.get();
+        self.unchanged.set(left.saturating_sub(1));
+        Ok(left == 0)
     }
 
     fn commit(&self, _worktree: &Worktree, _message: &str) -> Result<CommitSha, PortError> {

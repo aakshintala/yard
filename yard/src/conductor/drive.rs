@@ -372,7 +372,7 @@ impl Conductor<'_> {
         let authors = self.store.author_families(ticket.id)?;
         // Each job reads the tier when it launches: a role may have changed it
         // since this pass started, and a step may launch more than one job.
-        let job = |kind, worktree: &Worktree, brief, findings| {
+        let job_on = |kind, worktree: &Worktree, brief, findings, on: Option<&CommitSha>| {
             let spec = JobSpec {
                 ticket: ticket.id,
                 kind,
@@ -383,7 +383,10 @@ impl Conductor<'_> {
                 tier: self.tier(ticket.id, step)?,
                 repair: None,
             };
-            self.job(step, run, &spec)
+            self.job(step, run, &spec, on)
+        };
+        let job = |kind, worktree: &Worktree, brief, findings| {
+            job_on(kind, worktree, brief, findings, None)
         };
         let brief = self.brief(ticket)?;
         let event = match step {
@@ -602,7 +605,10 @@ impl Conductor<'_> {
                     ReviewKind::Behaviour => JobKind::Behaviour,
                     _ => JobKind::Review,
                 };
-                let (job, result) = job(job_kind, worktree, brief, Vec::new())?;
+                // A review left behind by a pass that died is the review of
+                // the commit it started on: on another head it is discarded,
+                // so a head adopted since is never merged on an old review.
+                let (job, result) = job_on(job_kind, worktree, brief, Vec::new(), Some(&commit))?;
                 let JobOutput::Review { findings } = result.output else {
                     return Err(unusable(step, job_kind, result));
                 };
@@ -939,7 +945,7 @@ impl Conductor<'_> {
                 (done.id, done.log.unwrap_or_default(), tokens)
             }
             None => {
-                let (job, result) = self.job(Step::Check, run, &spec)?;
+                let (job, result) = self.job(Step::Check, run, &spec, None)?;
                 (job, result.log, result.tokens)
             }
         };
@@ -1174,10 +1180,16 @@ impl Conductor<'_> {
     /// unfinished job of this kind: this pass waits on that job instead of
     /// starting a second one in the same worktree, asking the runner for it by
     /// key when the handle was never recorded.
-    fn job(&self, step: Step, run: RunId, spec: &JobSpec) -> Result<(JobId, JobResult), Halt> {
+    fn job(
+        &self,
+        step: Step,
+        run: RunId,
+        spec: &JobSpec,
+        on: Option<&CommitSha>,
+    ) -> Result<(JobId, JobResult), Halt> {
         let kind = spec.kind;
         loop {
-            let (job, state, result, retried) = self.run_job(run, spec, None, true)?;
+            let (job, state, result, retried) = self.run_job(run, spec, on, true)?;
             if state == JobState::Succeeded {
                 return Ok((job, result));
             }

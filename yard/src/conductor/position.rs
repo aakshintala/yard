@@ -178,6 +178,7 @@ impl Facts {
                     facts.head_job = None;
                     facts.check_failed = None;
                     facts.checked = None;
+                    facts.ci_passed = None;
                     facts.pushed = Some(commit.clone());
                     facts.pushed_all.push(commit.clone());
                     facts.reviewed.clear();
@@ -720,6 +721,24 @@ mod tests {
             unblocked: vec![TicketId(2)],
         });
         assert_eq!(at(&events, None), Position::Finished);
+    }
+
+    #[test]
+    fn an_adopted_head_waits_on_ci_again_even_when_ci_passed_on_it_before() {
+        let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
+        let mut events = up_to_review(&[]);
+        events.push(Event::HeadAdopted {
+            from: sha("c1"),
+            commit: sha("c1"),
+            by: "flywheel".to_string(),
+            note: "back on c1".to_string(),
+        });
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Check));
+        events.push(Event::Checked {
+            job: JobId(9),
+            commit: sha("c1"),
+        });
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::WaitCi));
     }
 
     #[test]
