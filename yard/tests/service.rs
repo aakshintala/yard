@@ -2334,18 +2334,18 @@ fn enforcing(name: &str, enforce: &str) -> World {
             1,
         )
     });
-    connect_worker(&world);
-    world
+    connect_worker(world)
 }
 
-/// Connect the host's worker, so passes launch there; its jobs run in the
-/// fake runner.
-fn connect_worker(world: &World) {
+/// Connects the service host's worker, so passes launch there; its jobs run
+/// in the fake runner. Admission refuses a worker host with none.
+fn connect_worker(world: World) -> World {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let host = &world.config().service.host;
     let connection = yard::ports::job_runner::remote::Connection::new(host, stream);
     assert!(world.shared.workers.insert(Arc::new(connection)));
+    world
 }
 
 /// The uid the role tokens of these tests are bound to.
@@ -2574,8 +2574,7 @@ fn enforcing_with(name: &str, tables: &str) -> World {
             );
         text + &tables
     });
-    connect_worker(&world);
-    world
+    connect_worker(world)
 }
 
 #[test]

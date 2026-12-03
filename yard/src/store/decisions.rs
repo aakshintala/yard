@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{EventRow, Store, StoreError, parsed, text};
+use crate::conductor::{Event, ParkReason};
 use crate::types::{TicketId, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,6 +18,25 @@ pub enum DecisionKind {
     /// A role's answer to the question pass, its ruling on findings held
     /// for it, or its note on an unpark. Settled when recorded.
     Role,
+}
+
+/// What an unpark by `by` appends before `unparked`: `rounds.acknowledged` by
+/// the same actor when the last record is a `round_limit` park, since
+/// unparking that park is the acknowledgement; nothing otherwise.
+pub fn round_limit_acknowledgement(
+    rows: &[EventRow],
+    by: &str,
+) -> Result<Vec<(String, Value)>, serde_json::Error> {
+    let round_limit = matches!(
+        super::last_record(rows).map(Event::from_row),
+        Some(Ok(Event::Parked(report))) if report.reason == ParkReason::RoundLimit
+    );
+    if !round_limit {
+        return Ok(Vec::new());
+    }
+    Ok(vec![
+        Event::RoundsAcknowledged { by: by.to_string() }.to_row()?,
+    ])
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -68,29 +88,77 @@ impl Store {
         Ok(decision)
     }
 
-    /// Record `by`'s decision on `ticket` and append `events` after it, in
-    /// one transaction: `yard answer` records the answer with
+    /// Record `by`'s decision on `ticket` and append events, in one
+    /// transaction: `yard answer` records the answer with
     /// `questions.answered` and `unparked`, and `yard unpark --note` the
-    /// note with `unparked`. `events` reads the ticket's record inside
-    /// the transaction and returns the events to append; when it refuses,
-    /// nothing is written.
+    /// note with `unparked` naming it. `before` reads the ticket's record
+    /// inside the transaction and returns the events to append first (a
+    /// round-limit unpark's acknowledgement); when it refuses, nothing is
+    /// written. `events` makes the events that follow of the decision.
     pub fn record_answer(
         &self,
         ticket: TicketId,
         by: &str,
         sentence: &str,
-        events: impl FnOnce(&[EventRow]) -> Result<Vec<(String, Value)>, String>,
+        before: impl FnOnce(&[EventRow]) -> Result<Vec<(String, Value)>, String>,
+        events: impl FnOnce(&Decision) -> Vec<(String, Value)>,
     ) -> Result<Decision, StoreError> {
         let tx = self.transaction()?;
-        let events = events(&self.events(ticket)?)
+        let before = before(&self.events(ticket)?)
             .map_err(|reason| StoreError::Refused { ticket, reason })?;
         let decision =
             self.insert_decision(ticket, DecisionKind::Role, sentence, None, Some(by), None)?;
-        for (name, payload) in &events {
-            self.append_event(ticket, name, payload)?;
+        for (name, payload) in before.into_iter().chain(events(&decision)) {
+            self.append_event(ticket, &name, &payload)?;
         }
         tx.commit()?;
         Ok(decision)
+    }
+
+    /// A bare `yard unpark`: append `unparked` by `by` (after
+    /// `rounds.acknowledged` by `by` when the last record is a `round_limit`
+    /// park, see [`round_limit_acknowledgement`]), with `ruling` the
+    /// newest settled decision recorded on `ticket` after its last `parked`
+    /// was written, when there is one, in one transaction. Order is by the
+    /// record's `seq`, which a clock cannot give: a decision written in the
+    /// same millisecond as the park still counts. A decision from before
+    /// `after_seq` existed is ordered by its time. `check` runs inside it; when it
+    /// refuses, nothing is written.
+    pub fn unpark(
+        &self,
+        ticket: TicketId,
+        by: &str,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<EventRow, StoreError> {
+        let tx = self.transaction()?;
+        check().map_err(|reason| StoreError::Refused { ticket, reason })?;
+        let rows = self.events(ticket)?;
+        let acknowledged = round_limit_acknowledgement(&rows, by)?;
+        let parked = rows.into_iter().rev().find(|row| row.name == "parked");
+        let ruling = match parked {
+            Some(park) => self
+                .conn
+                .query_row(
+                    "SELECT MAX(n) FROM decisions
+                     WHERE ticket_id = ?1
+                       AND (kind != 'team' OR ratified_by IS NOT NULL)
+                       AND (after_seq >= ?2 OR (after_seq IS NULL AND at > ?3))",
+                    params![ticket.0, park.seq, park.at.0],
+                    |row| row.get::<_, Option<i64>>(0),
+                )?
+                .map(|n| format!("D-{}-{n}", ticket.0)),
+            None => None,
+        };
+        let mut payload = serde_json::json!({ "by": by });
+        if let Some(ruling) = ruling {
+            payload["ruling"] = Value::String(ruling);
+        }
+        for (name, payload) in &acknowledged {
+            self.append_event(ticket, name, payload)?;
+        }
+        let row = self.append_event(ticket, "unparked", &payload)?;
+        tx.commit()?;
+        Ok(row)
     }
 
     /// Insert a decision, inside the caller's transaction.
@@ -108,8 +176,10 @@ impl Store {
         let ratified_at = ratified_by.map(|_| now);
         let n: i64 = self.conn.query_row(
             "INSERT INTO decisions
-                 (ticket_id, n, kind, text, doc, decided_by, ratified_by, ratified_at, at)
-             SELECT ?1, COALESCE(MAX(n), 0) + 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+                 (ticket_id, n, kind, text, doc, decided_by, ratified_by, ratified_at, at,
+                  after_seq)
+             SELECT ?1, COALESCE(MAX(n), 0) + 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+                    (SELECT MAX(seq) FROM events WHERE ticket_id = ?1)
              FROM decisions WHERE ticket_id = ?1
              RETURNING n",
             params![
@@ -200,5 +270,35 @@ mod tests {
         assert_eq!(store.decisions(one).unwrap(), vec![first, second]);
         assert!(store.decisions(two).unwrap()[0].n == 1);
         assert!(!store.decisions(two).unwrap()[0].settled());
+    }
+
+    /// A bare unpark names no unratified team decision as its ruling, though
+    /// it was recorded after the park; a ratified one it names.
+    #[test]
+    fn an_unratified_team_decision_is_no_ruling() {
+        let (store, clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let park = serde_json::json!({"step": "fix", "reason": "round_limit", "seen": ""});
+        let team = |ratified| {
+            clock.advance(std::time::Duration::from_millis(5));
+            store
+                .record_decision(
+                    id,
+                    DecisionKind::Team,
+                    "Maybe.",
+                    None,
+                    Some("surveyor"),
+                    ratified,
+                )
+                .unwrap()
+        };
+        store.append_event(id, "parked", &park).unwrap();
+        team(None);
+        let row = store.unpark(id, "flywheel", || Ok(())).unwrap();
+        assert_eq!(row.payload.get("ruling"), None);
+        store.append_event(id, "parked", &park).unwrap();
+        team(Some("flywheel"));
+        let row = store.unpark(id, "flywheel", || Ok(())).unwrap();
+        assert_eq!(row.payload["ruling"], "D-1-2");
     }
 }

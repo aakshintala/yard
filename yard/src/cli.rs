@@ -1082,18 +1082,13 @@ pub fn execute_store_guarded(
             note_file,
         } => {
             let by = named(by)?;
-            let events = |rows: &[EventRow]| {
-                guard()?;
-                unpark_events(rows, by).map_err(|error| error.to_string())
-            };
             let note = match (note, note_file.as_deref()) {
                 (Some(note), _) => note.clone(),
                 (None, Some(path)) => read_text(path, stdin)?,
                 (None, None) => {
-                    let rows = store.append_events_if(*ticket, events)?;
-                    let text = rows.iter().map(event_line).collect::<Vec<_>>().join("\n");
-                    // The value stays the `unparked` row, which is always last.
-                    return Output::new(rows.last(), text);
+                    let row = store.unpark(*ticket, by, guard)?;
+                    let text = event_line(&row);
+                    return Output::new(row, text);
                 }
             };
             // The limit is on the text as given, whitespace included.
@@ -1106,7 +1101,19 @@ pub fn execute_store_guarded(
             if note.is_empty() {
                 return Err(CliError::Service("the note is blank".to_string()));
             }
-            let decision = store.record_answer(*ticket, by, note, events)?;
+            // The note is a ruling: after a brake or a CI failure, one fix
+            // round runs with it.
+            let unparked = |decision: &crate::store::Decision| {
+                let payload = json!({ "by": by, "ruling": decision.name() });
+                vec![(crate::dispatcher::UNPARKED.to_string(), payload)]
+            };
+            // Unparking a `round_limit` park acknowledges the round first.
+            let before = |rows: &[EventRow]| {
+                guard()?;
+                crate::store::round_limit_acknowledgement(rows, by)
+                    .map_err(|error| error.to_string())
+            };
+            let decision = store.record_answer(*ticket, by, note, before, unparked)?;
             let text = format!("{} recorded; {ticket} may run again", decision.name());
             Output::new(decision, text)
         }
@@ -1151,9 +1158,13 @@ pub fn execute_store_guarded(
             };
             let answered = Event::QuestionsAnswered { by: by.to_string() }.to_row()?;
             let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
-            let decision = store.record_answer(*ticket, by, answer.trim(), |rows| {
-                parked_on_questions(rows).map(|()| vec![answered, unparked])
-            })?;
+            let decision = store.record_answer(
+                *ticket,
+                by,
+                answer.trim(),
+                |rows| parked_on_questions(rows).map(|()| Vec::new()),
+                |_| vec![answered, unparked],
+            )?;
             let text = format!("{} recorded; {ticket} may run again", decision.name());
             Output::new(decision, text)
         }
@@ -1173,9 +1184,11 @@ pub fn execute_store_guarded(
                 by: by.to_string(),
             };
             let settled = event.to_row()?;
-            // A settle that leaves no open finding lifts a `round_limit`,
-            // `surveyor` or `finding_stuck` park: the ticket goes on from where its events put
-            // it. Any other stop stays the last record.
+            let settle = event;
+            // A settle that leaves no open finding lifts a `round_limit` or
+            // `surveyor` park, and one that leaves no stuck finding a
+            // `finding_stuck` park: the ticket goes on from where its events
+            // put it. Any other stop stays the last record.
             let stop = |rows: &[EventRow], left: bool| {
                 let Some(last) = crate::store::last_record(rows)
                     .filter(|last| crate::dispatcher::STOPS.contains(&last.name.as_str()))
@@ -1184,14 +1197,26 @@ pub fn execute_store_guarded(
                 };
                 let event =
                     Event::from_row(last).map_err(|error| format!("{ticket}'s record: {error}"))?;
-                let lifts = matches!(
-                    event,
-                    Event::Parked(report)
-                        if matches!(
-                            report.reason,
-                            ParkReason::RoundLimit | ParkReason::Surveyor | ParkReason::FindingStuck
-                        )
-                ) && !left;
+                let Event::Parked(report) = event else {
+                    return Ok(Some((last.name.clone(), last.payload.clone())));
+                };
+                let lifts = match report.reason {
+                    ParkReason::RoundLimit | ParkReason::Surveyor => !left,
+                    ParkReason::FindingStuck => {
+                        let mut events: Vec<Event> = rows
+                            .iter()
+                            .map(|row| {
+                                Event::from_row(row).unwrap_or_else(|_| Event::Other {
+                                    name: row.name.clone(),
+                                    payload: row.payload.clone(),
+                                })
+                            })
+                            .collect();
+                        events.push(settle.clone());
+                        conductor::Facts::fold(&events).stuck().is_empty()
+                    }
+                    _ => false,
+                };
                 Ok((!lifts).then(|| (last.name.clone(), last.payload.clone())))
             };
             let decision = store.settle_findings_with_ruling(
@@ -1206,22 +1231,6 @@ pub fn execute_store_guarded(
             Output::new(decision, text)
         }
     }
-}
-
-/// What `yard unpark` by `by` appends: `unparked`, and before it
-/// `rounds.acknowledged` by the same actor when the last record is a
-/// `round_limit` park. Unparking that park is the acknowledgement.
-fn unpark_events(rows: &[EventRow], by: &str) -> Result<Vec<(String, Value)>, serde_json::Error> {
-    let round_limit = matches!(
-        crate::store::last_record(rows).map(Event::from_row),
-        Some(Ok(Event::Parked(report))) if report.reason == ParkReason::RoundLimit
-    );
-    let acknowledged = Event::RoundsAcknowledged { by: by.to_string() };
-    let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
-    Ok(match round_limit {
-        true => vec![acknowledged.to_row()?, unparked],
-        false => vec![unparked],
-    })
 }
 
 /// The longest note `yard unpark --note` takes, in characters.
@@ -2111,18 +2120,25 @@ mod tests {
     /// parking `round_limit` again.
     #[test]
     fn unparking_a_round_limit_park_acknowledges_the_round() {
-        let cases: [&[&str]; 2] = [
-            &["unpark", "t-1", "--by", "owner"],
-            &[
-                "unpark",
-                "t-1",
-                "--by",
-                "flywheel",
-                "--note",
-                "Fix the loop bound.",
-            ],
+        // The note's decision is the `unparked` ruling.
+        let cases: [(&[&str], Value); 2] = [
+            (
+                &["unpark", "t-1", "--by", "owner"],
+                json!({ "by": "owner" }),
+            ),
+            (
+                &[
+                    "unpark",
+                    "t-1",
+                    "--by",
+                    "flywheel",
+                    "--note",
+                    "Fix the loop bound.",
+                ],
+                json!({ "by": "flywheel", "ruling": "D-1-1" }),
+            ),
         ];
-        for (n, unpark) in cases.into_iter().enumerate() {
+        for (n, (unpark, unparked)) in cases.into_iter().enumerate() {
             let (world, _) = parked_on_round_limit(&format!("unpark-acks-{n}"), &["off by one"]);
             world.yard(unpark).unwrap();
             let by = unpark[3];
@@ -2135,7 +2151,7 @@ mod tests {
                 tail,
                 [
                     ("rounds.acknowledged", &json!({ "by": by })),
-                    ("unparked", &json!({ "by": by })),
+                    ("unparked", &unparked),
                 ]
             );
 
@@ -2184,6 +2200,141 @@ mod tests {
             left.iter().map(|f| f.id).collect::<Vec<_>>(),
             [FindingId(open[1])]
         );
+    }
+
+    /// Settling the one stuck finding lifts a `finding_stuck` park though
+    /// another finding is open: the next pass sends that one to a fix.
+    #[test]
+    fn settling_the_last_stuck_finding_lifts_a_finding_stuck_park() {
+        let world = World::new("settle-stuck");
+        world.new_ticket("Work", &[]);
+        let review = JobOutput::Review {
+            findings: vec![("off by one".to_string(), Cause::Implementation)],
+        };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        // Both verifies keep 1 open and the second adds 2, so only 1 is
+        // stuck. The third closes what is left.
+        let verifies = [
+            (vec![FindingId(1)], Vec::new()),
+            (vec![FindingId(1)], vec!["typo".to_string()]),
+            (Vec::new(), Vec::new()),
+        ];
+        for (open, new) in verifies {
+            let verify = JobOutput::Verify {
+                open,
+                new,
+                surveyor: Vec::new(),
+                preexisting: Vec::new(),
+            };
+            world
+                .jobs
+                .script(JobKind::Verify, JobState::Succeeded, verify);
+        }
+        let park = drive(&world);
+        assert_eq!(park.value["report"]["reason"], "finding_stuck");
+        let settle = [
+            "settle",
+            "t-1",
+            "1",
+            "--by",
+            "flywheel",
+            "--text",
+            "Not a defect.",
+        ];
+        world.yard(&settle).unwrap();
+        let record = world.store.events(TicketId(1)).unwrap();
+        assert_eq!(record.last().unwrap().name, "findings.settled");
+
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        let mut fixes = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Fix);
+        let last = fixes.next_back().unwrap();
+        assert_eq!(
+            last.findings.iter().map(|f| f.id).collect::<Vec<_>>(),
+            [FindingId(2)]
+        );
+        let record = world.store.events(TicketId(1)).unwrap();
+        assert!(!record.iter().any(|event| event.name == "unparked"));
+    }
+
+    /// An unpark of a `round_limit` park with a note runs one fix with the
+    /// note in its brief, and `unparked` names the note's decision.
+    #[test]
+    fn a_noted_unpark_of_a_round_limit_park_runs_one_fix_with_the_note() {
+        let (world, _) = parked_on_round_limit("noted-round", &["off by one"]);
+        let fixes = || {
+            let started = world.jobs.started().into_iter();
+            started
+                .filter(|spec| spec.kind == JobKind::Fix)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(fixes().len(), 5);
+
+        let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
+        world.yard(&unpark).unwrap();
+        let record = world.store.events(TicketId(1)).unwrap();
+        assert_eq!(record.last().unwrap().payload["ruling"], "D-1-1");
+        let verify = JobOutput::Verify {
+            open: Vec::new(),
+            new: Vec::new(),
+            surveyor: Vec::new(),
+            preexisting: Vec::new(),
+        };
+        world
+            .jobs
+            .script(JobKind::Verify, JobState::Succeeded, verify);
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        let fixes = fixes();
+        assert_eq!(fixes.len(), 6);
+        let brief = &fixes[5].brief;
+        assert!(brief.contains(&format!("- D-1-1: {NOTE}")), "{brief}");
+    }
+
+    /// A bare unpark names a settled decision recorded after the park as
+    /// its ruling, though the clock has not moved since the park; an
+    /// unratified team decision, or one recorded before the park, it does not.
+    #[test]
+    fn a_bare_unpark_names_a_settled_decision_recorded_since_the_park() {
+        use crate::store::DecisionKind;
+
+        let world = parked_on_failed("unpark-since", JobKind::Build);
+        let (store, id) = (&world.store, TicketId(1));
+        let decide = |kind, sentence| {
+            let role = Some("flywheel");
+            store
+                .record_decision(id, kind, sentence, None, role, None)
+                .unwrap()
+        };
+        let unpark = || {
+            world.yard(&["unpark", "t-1", "--by", "flywheel"]).unwrap();
+            let record = store.events(id).unwrap();
+            assert_eq!(record.last().unwrap().name, "unparked");
+            record.last().unwrap().payload.get("ruling").cloned()
+        };
+        decide(DecisionKind::Team, "Maybe build it from the parser down.");
+        assert_eq!(unpark(), None);
+
+        world
+            .jobs
+            .script(JobKind::Build, JobState::Failed, JobOutput::None);
+        assert_eq!(drive(&world).value["report"]["reason"], "job_failed");
+        decide(DecisionKind::Role, "Build it from the parser down.");
+        assert_eq!(unpark(), Some(serde_json::json!("D-1-2")));
+
+        // The build fails again and parks after the decision: a bare
+        // unpark of that park names none.
+        world
+            .jobs
+            .script(JobKind::Build, JobState::Failed, JobOutput::None);
+        assert_eq!(drive(&world).value["report"]["reason"], "job_failed");
+        assert_eq!(unpark(), None);
     }
 
     /// `yard answer` takes an answer only while the ticket's last record is
