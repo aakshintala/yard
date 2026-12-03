@@ -49,6 +49,11 @@ pub struct Config {
     /// a park looks for a grant holder in (`docs/design/parks.md`, section 2).
     #[serde(skip)]
     pub role_order: Vec<String>,
+    /// The absolute path this config was loaded from; none when parsed from
+    /// text. A lane's credential helper is given it, so it finds this
+    /// config from a check's clean environment.
+    #[serde(skip)]
+    pub source: Option<PathBuf>,
 }
 
 /// One role's settings (`docs/design/roles.md`, section 1).
@@ -226,6 +231,11 @@ pub struct Console {
     /// Days a sign-in lasts before the owner signs in again.
     #[serde(default = "session_days")]
     pub session_days: u32,
+    /// Whether a keep-list answer, `pause`, `resume` and each action button
+    /// need a fresh passkey assertion (identities.md section 4). Off, they
+    /// run on the session and a one-use challenge.
+    #[serde(default)]
+    pub signed_writes: bool,
 }
 
 fn session_days() -> u32 {
@@ -506,8 +516,39 @@ pub struct GitHub {
 #[serde(deny_unknown_fields)]
 pub struct App {
     pub app_id: u64,
-    /// The App's private key file. Read at use, never copied.
-    pub key_path: PathBuf,
+    /// The App's private key file. Read at use, never copied. For tests and
+    /// the scratch setup; the box uses `key_credential`.
+    #[serde(default)]
+    pub key_path: Option<PathBuf>,
+    /// The name of the App's key in `$CREDENTIALS_DIRECTORY`, where
+    /// systemd's `LoadCredential=` puts it for `yardd` alone. The config
+    /// load does not read it; `yardd` does, at startup.
+    #[serde(default)]
+    pub key_credential: Option<String>,
+}
+
+impl App {
+    /// The key file: `key_path`, or `key_credential` in
+    /// `$CREDENTIALS_DIRECTORY`. An error when that is unset.
+    pub fn key_file(&self) -> Result<PathBuf, String> {
+        let dir = std::env::var_os("CREDENTIALS_DIRECTORY").map(PathBuf::from);
+        self.key_file_in(dir.as_deref())
+    }
+
+    /// [`App::key_file`] with `dir` as `$CREDENTIALS_DIRECTORY`.
+    pub fn key_file_in(&self, dir: Option<&Path>) -> Result<PathBuf, String> {
+        match (&self.key_path, &self.key_credential) {
+            (Some(path), _) => Ok(path.clone()),
+            (None, Some(name)) => match dir {
+                Some(dir) if !dir.as_os_str().is_empty() => Ok(dir.join(name)),
+                _ => Err(format!(
+                    "key_credential {name}: $CREDENTIALS_DIRECTORY is unset; systemd sets it \
+                     for yardd from LoadCredential="
+                )),
+            },
+            (None, None) => Err("neither key_path nor key_credential is set".to_string()),
+        }
+    }
 }
 
 /// How jobs run: `delegate` for model jobs, the repo's check for the check.
@@ -841,10 +882,12 @@ impl Config {
             source,
         })?;
         let base = absolute.parent().unwrap_or(Path::new("/"));
-        Config::parse(&text, base).map_err(|source| ConfigError::Parse {
+        let mut config = Config::parse(&text, base).map_err(|source| ConfigError::Parse {
             path: path.to_path_buf(),
             source: Box::new(source),
-        })
+        })?;
+        config.source = Some(absolute);
+        Ok(config)
     }
 
     /// Parse config text, reading relative paths against `base`.
@@ -857,8 +900,6 @@ impl Config {
             &mut config.database,
             &mut config.clones,
             &mut config.worktrees,
-            &mut config.github.agents.key_path,
-            &mut config.github.reviewer.key_path,
             &mut jobs.state,
             &mut jobs.briefs,
             &mut jobs.check_tmp,
@@ -866,6 +907,26 @@ impl Config {
             &mut config.service.backup_dir,
         ] {
             resolve(path);
+        }
+        for (table, app) in [
+            ("agents", &mut config.github.agents),
+            ("reviewer", &mut config.github.reviewer),
+        ] {
+            match (&mut app.key_path, &app.key_credential) {
+                (Some(path), None) => resolve(path),
+                (None, Some(name))
+                    if !name.is_empty() && Path::new(name).file_name() == Some(name.as_ref()) => {}
+                (None, Some(name)) => {
+                    return Err(serde::de::Error::custom(format!(
+                        "[github.{table}] key_credential {name:?} is not a file name"
+                    )));
+                }
+                _ => {
+                    return Err(serde::de::Error::custom(format!(
+                        "[github.{table}]: set exactly one of key_path and key_credential"
+                    )));
+                }
+            }
         }
         for host in config.hosts.values_mut() {
             if let Some(token) = &mut host.worker_token {
@@ -1006,7 +1067,7 @@ mod tests {
         assert_eq!(config.github.reviewer.app_id, 2);
         assert_eq!(
             config.github.agents.key_path,
-            PathBuf::from("etc/keys/agents.pem")
+            Some(PathBuf::from("etc/keys/agents.pem"))
         );
         let jobs = &config.jobs;
         assert_eq!(jobs.delegate, PathBuf::from("delegate"));
@@ -1732,6 +1793,40 @@ mod tests {
     }
 
     #[test]
+    fn an_app_takes_exactly_one_of_key_path_and_key_credential() {
+        let base = testing::text("yard.db");
+        let credential = base.replacen(
+            "key_path = \"keys/agents.pem\"",
+            "key_credential = \"agents.pem\"",
+            1,
+        );
+        let config = Config::parse(&credential, Path::new("etc")).unwrap();
+        assert_eq!(config.github.agents.key_path, None);
+        assert_eq!(
+            config.github.agents.key_credential.as_deref(),
+            Some("agents.pem")
+        );
+        let both = base.replacen(
+            "key_path = \"keys/agents.pem\"",
+            "key_path = \"keys/agents.pem\"\nkey_credential = \"agents.pem\"",
+            1,
+        );
+        let neither = base.replacen("key_path = \"keys/reviewer.pem\"\n", "", 1);
+        let a_path = base.replacen(
+            "key_path = \"keys/agents.pem\"",
+            "key_credential = \"../agents.pem\"",
+            1,
+        );
+        for (text, table) in [(both, "agents"), (neither, "reviewer"), (a_path, "agents")] {
+            let error = Config::parse(&text, Path::new("etc")).unwrap_err();
+            assert!(
+                error.to_string().contains(&format!("[github.{table}]")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
     fn a_missing_key_is_an_error() {
         let text = testing::text("yard.db").replacen("check = \"cargo test\"\n", "", 1);
         let error = Config::parse(&text, Path::new("")).unwrap_err();
@@ -1751,8 +1846,14 @@ mod tests {
             (&config.database, "yard.db"),
             (&config.clones, "clones"),
             (&config.worktrees, "worktrees"),
-            (&config.github.agents.key_path, "keys/agents.pem"),
-            (&config.github.reviewer.key_path, "keys/reviewer.pem"),
+            (
+                config.github.agents.key_path.as_ref().unwrap(),
+                "keys/agents.pem",
+            ),
+            (
+                config.github.reviewer.key_path.as_ref().unwrap(),
+                "keys/reviewer.pem",
+            ),
             (&jobs.state, "jobs"),
             (&jobs.briefs, "briefs"),
             (&jobs.check_tmp, "tmp"),

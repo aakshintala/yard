@@ -1887,6 +1887,60 @@ fn a_merge_that_wins_the_race_with_a_close_request_makes_the_ticket_merged() {
     assert_eq!(world.git.deleted_branches(), ["yard/t-1"]);
 }
 
+/// The resolution lists the owner answer that holds at merge: a session
+/// answer a later one replaced is not listed, and one a later console
+/// answer replaced gives way to the console answer.
+#[test]
+fn the_resolution_lists_only_the_owner_answer_that_holds() {
+    use yard::store::{NewPost, OwnerSaid, PostKind};
+    let world = World::new();
+    let ticket = asked_to_close_with_an_open_pr(&world, "duplicate of t-4.");
+    world.github.merge_during_next_close();
+    let said = |text: &'static str| OwnerSaid {
+        ticket: Some(ticket),
+        topic: None,
+        text,
+        recorded_by: "surveyor",
+        said_at: world.store.now(),
+    };
+    let tick = || world.clock.advance(std::time::Duration::from_millis(5));
+    world.store.record_owner_said(&said("Drop it")).unwrap();
+    tick();
+    world.store.record_owner_said(&said("Refuse it")).unwrap();
+    tick();
+    let body = r#"{"topic": "t", "keep_list": false, "title": "Refuse?", "context": [], "options": [{"key": "A", "label": "Refuse", "recommended": true, "for": [], "against": []}], "recommendation": "A."}"#;
+    let question = world
+        .store
+        .new_post(&NewPost {
+            sender: "surveyor".into(),
+            addressee: Some("owner".into()),
+            kind: PostKind::Question,
+            ticket: Some(ticket),
+            reply_to: None,
+            body: body.into(),
+        })
+        .unwrap();
+    tick();
+    world
+        .store
+        .new_post(&NewPost {
+            sender: "owner".into(),
+            addressee: None,
+            kind: PostKind::Answer,
+            ticket: None,
+            reply_to: Some(question.id),
+            body: "A. Reject it".into(),
+        })
+        .unwrap();
+
+    assert_eq!(world.run(ticket), done());
+    let notes = world.github.comments();
+    let note = &notes[0].1;
+    assert!(note.contains("A. Reject it"), "{note}");
+    assert!(!note.contains("Drop it"), "{note}");
+    assert!(!note.contains("Refuse it"), "{note}");
+}
+
 #[test]
 fn a_close_request_closes_the_open_pr_with_its_reason_then_deletes_the_branch() {
     let world = World::new();
@@ -3054,6 +3108,103 @@ fn a_repair_that_changes_nothing_parks_and_the_check_is_not_run_again() {
     assert_eq!(from_failure(&record, 2), ["check.failed", "parked"]);
     assert!(!record.contains(&"check.repaired".to_string()));
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 1);
+}
+
+/// A check that fails, then a repair build that leaves the worktree as it
+/// was, then the park that follows and its unpark.
+fn unparked_after_a_repair_that_changed_nothing(world: &World) -> TicketId {
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    let builds = Cell::new(0);
+    let started = |kind| {
+        if kind == JobKind::Build && builds.replace(builds.get() + 1) == 1 {
+            world.git.leave_unchanged();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
+        panic!("expected a park");
+    };
+    assert!(report.seen.contains("changed nothing"), "{}", report.seen);
+    unpark(world, ticket);
+    ticket
+}
+
+#[test]
+fn unparking_after_a_repair_that_changed_nothing_checks_the_same_head_again() {
+    let world = World::new();
+    let ticket = unparked_after_a_repair_that_changed_nothing(&world);
+    let events = world.store.events(ticket).unwrap();
+    let failed = events.iter().find(|e| e.name == "check.failed").unwrap();
+    let head = failed.payload["commit"].as_str().unwrap().to_string();
+
+    world.run(ticket);
+
+    let record = world.record(ticket);
+    let unparked = record.iter().position(|name| name == "unparked").unwrap();
+    assert_eq!(record[unparked + 1], "check.done", "{record:?}");
+    assert!(
+        !record.contains(&"check.repaired".to_string()),
+        "{record:?}"
+    );
+    assert_eq!(checked(&world, ticket), [head]);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+}
+
+#[test]
+fn a_check_that_fails_again_after_that_unpark_parks_with_no_repair() {
+    let world = World::new();
+    let ticket = unparked_after_a_repair_that_changed_nothing(&world);
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+
+    assert_eq!(report.step, Step::Check);
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    let record = world.record(ticket);
+    let unparked = record.iter().position(|name| name == "unparked").unwrap();
+    assert_eq!(record[unparked + 1..], ["parked"], "{record:?}");
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+}
+
+/// The rerun after that unpark fails on tests the base fails too, with base
+/// CI green: the ticket parks, as any failed rerun does, and files no host
+/// ticket.
+#[test]
+fn a_rerun_after_that_unpark_that_fails_on_the_base_too_parks_and_files_no_host_ticket() {
+    let world = World::new();
+    let ticket = unparked_after_a_repair_that_changed_nothing(&world);
+    world.github.set_base(BaseCi::Green);
+    let output = local_failure(&["widgets::holds_three"], &["widgets::holds_three"]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+
+    assert_eq!(report.step, Step::Check);
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    let record = world.record(ticket);
+    assert!(!record.contains(&"check.done".to_string()), "{record:?}");
+    assert!(!record.contains(&"host.filed".to_string()), "{record:?}");
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
+    assert_eq!(world.store.list_tickets().unwrap().len(), 1);
 }
 
 #[test]
@@ -6297,4 +6448,145 @@ fn a_no_block_retry_is_counted_apart_from_a_refusal() {
         .map(|retry| retry["rule"].clone())
         .collect();
     assert_eq!(rules, ["hub_rejected_prompt", "no_block"]);
+}
+
+/// An owner answer recorded in a role's session reaches the brief while it
+/// counts. Once the owner retracts it, the ticket is parked again on its
+/// questions, and the brief of the build that runs after the next answer
+/// does not carry it.
+#[test]
+fn a_retracted_owner_answer_is_absent_from_the_next_brief() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let questions = JobOutput::Questions {
+        questions: vec!["Does the widget refuse a fifth item or drop it?".to_string()],
+    };
+    world
+        .jobs
+        .script(JobKind::Questions, JobState::Succeeded, questions);
+    assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
+
+    let said = "Drop it silently";
+    let now = world.store.now();
+    let unparked = |by: &str| {
+        vec![
+            Event::QuestionsAnswered { by: by.to_string() }
+                .to_row()
+                .unwrap(),
+            ("unparked".to_string(), serde_json::json!({ "by": by })),
+        ]
+    };
+    let decision = world
+        .store
+        .record_owner_answer(
+            &yard::store::OwnerSaid {
+                ticket: Some(ticket),
+                topic: None,
+                text: said,
+                recorded_by: "surveyor",
+                said_at: now,
+            },
+            |_| Ok(Vec::new()),
+            |_| unparked("surveyor"),
+        )
+        .unwrap();
+    let retraction = world
+        .store
+        .retract_decision(&decision.name(), "owner")
+        .unwrap();
+    assert_eq!(retraction.reparked, Some(ticket));
+    // The park is the last record, so yardd launches nothing until a
+    // role answers again.
+    let rows = world.store.events(ticket).unwrap();
+    let last = yard::store::last_record(&rows).unwrap();
+    assert_eq!(
+        (last.name.as_str(), &last.payload["reason"]),
+        ("parked", &serde_json::json!("questions"))
+    );
+
+    let answer = "The widget refuses a fifth item with an error";
+    world
+        .store
+        .record_answer(
+            ticket,
+            "surveyor",
+            answer,
+            |_| Ok(Vec::new()),
+            |_| unparked("surveyor"),
+        )
+        .unwrap();
+    assert_eq!(world.run(ticket), done());
+    let started = world.jobs.started();
+    let build = started.iter().find(|s| s.kind == JobKind::Build).unwrap();
+    assert!(build.brief.contains(answer));
+    assert!(!build.brief.contains(said), "{}", build.brief);
+}
+
+/// A console answer the owner gave after an answer recorded in session
+/// replaces it, and the brief carries the console answer in its place, not
+/// neither.
+#[test]
+fn a_later_console_answer_is_carried_in_the_brief_in_place_of_the_session_answer() {
+    use yard::store::{NewPost, PostKind};
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let questions = JobOutput::Questions {
+        questions: vec!["Does the widget refuse a fifth item or drop it?".to_string()],
+    };
+    world
+        .jobs
+        .script(JobKind::Questions, JobState::Succeeded, questions);
+    assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
+
+    let said = "Drop it silently";
+    world
+        .store
+        .record_owner_said(&yard::store::OwnerSaid {
+            ticket: Some(ticket),
+            topic: None,
+            text: said,
+            recorded_by: "surveyor",
+            said_at: world.store.now(),
+        })
+        .unwrap();
+    world.clock.advance(std::time::Duration::from_millis(5));
+    let body = r#"{"topic": "t", "keep_list": false, "title": "Refuse?", "context": [], "options": [{"key": "A", "label": "Refuse", "recommended": true, "for": [], "against": []}], "recommendation": "A."}"#;
+    let question = world
+        .store
+        .new_post(&NewPost {
+            sender: "surveyor".into(),
+            addressee: Some("owner".into()),
+            kind: PostKind::Question,
+            ticket: Some(ticket),
+            reply_to: None,
+            body: body.into(),
+        })
+        .unwrap();
+    world.clock.advance(std::time::Duration::from_millis(5));
+    world
+        .store
+        .new_post(&NewPost {
+            sender: "owner".into(),
+            addressee: None,
+            kind: PostKind::Answer,
+            ticket: None,
+            reply_to: Some(question.id),
+            body: "A. Refuse it with an error".into(),
+        })
+        .unwrap();
+    let by = "surveyor".to_string();
+    append(&world, ticket, &Event::QuestionsAnswered { by });
+    world
+        .store
+        .append_event(ticket, "unparked", &serde_json::json!({ "by": "surveyor" }))
+        .unwrap();
+    assert_eq!(world.run(ticket), done());
+    let started = world.jobs.started();
+    let build = started.iter().find(|s| s.kind == JobKind::Build).unwrap();
+    assert!(
+        build.brief.contains("A. Refuse it with an error"),
+        "{}",
+        build.brief
+    );
+    assert!(!build.brief.contains(said), "{}", build.brief);
 }

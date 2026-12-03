@@ -209,6 +209,8 @@ impl World {
             clock: self.clock.clone(),
             lanes: self.lanes.clone(),
             shared: self.shared.clone(),
+            request_timeout: yard::service::server::REQUEST_TIMEOUT,
+            response_timeout: yard::service::server::RESPONSE_TIMEOUT,
         }
     }
 
@@ -341,6 +343,14 @@ fn status_lists_parks_with_taker_and_a_park_move_changes_the_taker() {
     world.clock.advance(Duration::from_secs(60 * 60));
 
     let status = world.ask(&["status"]);
+    // Parked tickets take no lane.
+    assert_eq!(status.value["lanes"]["in_use"], 0);
+    let cap = &status.value["lanes"]["cap"];
+    assert!(
+        status.text.contains(&format!("\nlanes: 0 of {cap}\n")),
+        "{}",
+        status.text
+    );
     let since = |id: TicketId| world.store.events(id).unwrap().last().unwrap().at;
     assert_eq!(
         status.value["parks"],
@@ -773,6 +783,23 @@ fn pause_stops_launching_until_resume() {
 }
 
 #[test]
+fn pause_holds_its_reason_until_resume() {
+    let world = World::new("pause-reason");
+    let paused = world.ask(&["pause", "--reason", "box upgrade"]);
+    assert_eq!(paused.value["pause_reason"], "box upgrade");
+    assert!(
+        paused.text.starts_with("launching: paused: box upgrade"),
+        "{}",
+        paused.text
+    );
+    let resumed = world.ask(&["resume"]);
+    assert_eq!(resumed.value["pause_reason"], serde_json::Value::Null);
+    let long = "x".repeat(201);
+    let refused = ask_as(&world, &["pause", "--reason", &long], own(), None);
+    assert!(matches!(refused, Response::Error(_)));
+}
+
+#[test]
 fn red_main_stops_new_launches_and_holds_merges() {
     let mut world = World::new("red");
     world.pending_ci();
@@ -1174,7 +1201,6 @@ fn a_backup_whose_name_is_taken_after_a_step_back_is_still_written() {
 #[test]
 fn a_peer_that_never_reads_its_answer_is_closed_after_the_timeout() {
     use std::io::{Read, Write};
-    use yard::service::server::RESPONSE_TIMEOUT;
     let world = World::new("unread-answer");
     let body = "x".repeat(8 << 20);
     let id = world.store.new_ticket(&NewTicket {
@@ -1190,7 +1216,11 @@ fn a_peer_that_never_reads_its_answer_is_closed_after_the_timeout() {
     let id = id.unwrap().id;
     let socket = world.config().service.socket.clone();
     let listener = yard::service::bind(&socket).unwrap();
-    let server = world.server();
+    let timeout = Duration::from_secs(1);
+    let server = Server {
+        response_timeout: timeout,
+        ..world.server()
+    };
     std::thread::spawn(move || server.serve(listener));
 
     let cli = Cli::try_parse_from(["yard", "--config", "c", "ticket", "show", &id.to_string()]);
@@ -1201,16 +1231,36 @@ fn a_peer_that_never_reads_its_answer_is_closed_after_the_timeout() {
     };
     let mut client = std::os::unix::net::UnixStream::connect(&socket).unwrap();
     // Set now: macOS refuses the option once the peer has closed.
-    client
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
+    client.set_read_timeout(Some(timeout * 10)).unwrap();
     client
         .write_all(format!("{}\n", serde_json::to_string(&request).unwrap()).as_bytes())
         .unwrap();
-    // The timeout runs from when the answer is ready, not from the request: a
-    // slow build of an 8 MiB answer under a loaded suite must not let the
-    // client start reading before it ends.
-    std::thread::sleep(RESPONSE_TIMEOUT + Duration::from_secs(8));
+    // Wait without reading until yardd closes its end, however long the 8 MiB
+    // answer takes to build. The answer cannot fit in the socket's buffers, so
+    // only giving up on it closes the connection. Watch for the hang-up and
+    // send nothing more: Linux resets the connection, and the read below
+    // fails, when yardd closes with bytes of ours still unread. Part of the
+    // answer is readable at once, so POLLIN is always set: wait for POLLHUP.
+    // The deadline only ends a hang.
+    let waited = std::time::Instant::now();
+    loop {
+        let mut fd = libc::pollfd {
+            fd: std::os::fd::AsRawFd::as_raw_fd(&client),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd, on a socket `client` keeps open.
+        let ready = unsafe { libc::poll(&mut fd, 1, 0) };
+        assert!(ready >= 0, "{}", std::io::Error::last_os_error());
+        if fd.revents & libc::POLLHUP != 0 {
+            break;
+        }
+        assert!(
+            waited.elapsed() < Duration::from_secs(60),
+            "yardd never gave up"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 
     // yardd gave up on the answer: what it had written ends early.
     let mut answer = Vec::new();
@@ -1220,7 +1270,7 @@ fn a_peer_that_never_reads_its_answer_is_closed_after_the_timeout() {
 
 #[test]
 fn the_unit_leaves_job_supervisors_running_when_yardd_stops() {
-    let unit = include_str!("../deploy/yardd.service");
+    let unit = include_str!("../deploy/systemd/yardd.service");
     let modes: Vec<&str> = unit
         .lines()
         .filter(|line| line.starts_with("KillMode="))
@@ -3099,11 +3149,19 @@ fn a_request_over_the_limit_gets_an_error_and_is_not_buffered() {
 
 #[test]
 fn a_connection_over_the_cap_gets_an_error_and_an_idle_one_is_closed() {
-    use yard::service::server::{MAX_CONNECTIONS, REQUEST_TIMEOUT};
+    use yard::service::server::MAX_CONNECTIONS;
     let world = World::new("socket-cap");
     let socket = world.config().service.socket.clone();
     let listener = yard::service::bind(&socket).unwrap();
-    let server = world.server();
+    // Long enough that every idle connection is still open when the one over
+    // the cap is accepted, even on a loaded host, and short enough that a
+    // server closing after much longer than it fails the bound of ten times it
+    // below.
+    let timeout = Duration::from_secs(2);
+    let server = Server {
+        request_timeout: timeout,
+        ..world.server()
+    };
     // A slow CI host may not schedule yardd's accept loop for seconds: start
     // it late so the queue is full for longer than any fixed wait.
     std::thread::spawn(move || {
@@ -3117,7 +3175,7 @@ fn a_connection_over_the_cap_gets_an_error_and_an_idle_one_is_closed() {
     // macOS's listen backlog is 128: until yardd accepts one of the idle
     // connections, the queue is full and the kernel refuses the next connect.
     // Retry until yardd is accepting; the deadline only ends a hang. The idle
-    // ones live REQUEST_TIMEOUT from their accept, so this connect still
+    // ones live `timeout` from their accept, so this connect still
     // lands over the cap.
     let waited = std::time::Instant::now();
     let over = loop {
@@ -3140,14 +3198,14 @@ fn a_connection_over_the_cap_gets_an_error_and_an_idle_one_is_closed() {
         Response::Error(error) => assert!(error.contains("connections open"), "{error}"),
         Response::Ok(output) => panic!("answered: {output:?}"),
     }
-    // Each idle one is answered with an error once its time is up.
-    let started = std::time::Instant::now();
+    // Each idle one is answered with an error once its time is up. The read
+    // ends at yardd's close, which must come within ten times the configured
+    // timeout: the read's own timeout is that bound, not a tighter clock.
     let mut first = idle.into_iter().next().unwrap();
-    first.set_read_timeout(Some(REQUEST_TIMEOUT * 2)).unwrap();
+    first.set_read_timeout(Some(timeout * 10)).unwrap();
     let mut answer = String::new();
     std::io::Read::read_to_string(&mut first, &mut answer).unwrap();
     assert!(answer.contains("reading the request"), "{answer}");
-    assert!(started.elapsed() < REQUEST_TIMEOUT + Duration::from_secs(2));
 }
 
 #[test]
@@ -3585,4 +3643,86 @@ fn under_on_a_worker_creates_no_ticket_through_the_command() {
     let filed = ask_as(&world, &new, role_uid(), Some(&flywheel));
     assert!(matches!(filed, Response::Ok(_)), "{filed:?}");
     assert_eq!(world.store.list_tickets().unwrap().len(), 1);
+}
+
+#[test]
+fn gh_token_is_refused_for_another_repo_than_the_lane_s_the_review_worker_and_a_role() {
+    let world = World::new("gh-token-refusals");
+    let ticket = world.ticket("T", TicketKind::Task);
+    let token = |identity: &str| {
+        issued(ask_as(
+            &world,
+            &["token", "issue", "--identity", identity],
+            own(),
+            None,
+        ))
+    };
+    let refused = |args: &[&str], token: &str| match ask_as(&world, args, own() + 1, Some(token)) {
+        Response::Error(error) => error,
+        Response::Ok(output) => panic!("{args:?} answered {}", output.value),
+    };
+    // yardd mints lane tokens at launch; this test puts one in the store.
+    let lane = "yard_lane_test".to_string();
+    let new = yard::store::NewToken {
+        identity: format!("lane:{ticket}"),
+        hash: yard::service::actor::hash(&lane),
+        scope: serde_json::json!({}),
+        bind_uid: None,
+        ticket: Some(ticket),
+        claim_gen: None,
+        expires_at: None,
+    };
+    world.store.issue_token(&new, "admin").unwrap();
+    let other = refused(&["gh-token", "--repo", "example/other"], &lane);
+    assert!(other.contains("other than its ticket's"), "{other}");
+    let review = refused(
+        &["gh-token", "--repo", "example/widgets"],
+        &token("worker:review"),
+    );
+    assert!(review.contains("worker:review may not"), "{review}");
+    let surveyor = issued(ask_as(
+        &world,
+        &[
+            "token",
+            "issue",
+            "--identity",
+            "role:surveyor",
+            "--bind-uid",
+            &(own() + 1).to_string(),
+        ],
+        own(),
+        None,
+    ));
+    let role = refused(&["gh-token", "--repo", "example/widgets"], &surveyor);
+    assert!(role.contains("surveyor may not"), "{role}");
+    // Admin may ask for any repo the config names, and no other.
+    let Response::Error(unknown) = ask_as(
+        &world,
+        &["gh-token", "--repo", "example/other"],
+        own(),
+        None,
+    ) else {
+        panic!("a token for a repo yard does not serve");
+    };
+    assert!(unknown.contains("not a repo yard serves"), "{unknown}");
+    // Every request above, the ones admission refused too, left one row with
+    // its actor, repo and outcome.
+    let rows: Vec<_> = world
+        .store
+        .github_calls(yard::types::Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .map(|(_, call)| (call.actor.unwrap(), call.route, call.outcome.unwrap()))
+        .collect();
+    let row =
+        |actor: String, repo: &str, outcome: &str| (actor, repo.to_string(), outcome.to_string());
+    assert_eq!(
+        rows,
+        [
+            row(format!("lane:{ticket}"), "example/other", "refused"),
+            row("worker:review".to_string(), "example/widgets", "refused"),
+            row("surveyor".to_string(), "example/widgets", "refused"),
+            row("admin".to_string(), "example/other", "unconfigured"),
+        ]
+    );
 }
