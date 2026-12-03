@@ -1207,16 +1207,29 @@ fn a_peer_that_never_reads_its_answer_is_closed_after_the_timeout() {
     let mut client = std::os::unix::net::UnixStream::connect(&socket).unwrap();
     // Set now: macOS refuses the option once the peer has closed.
     client.set_read_timeout(Some(timeout * 10)).unwrap();
-    client.set_write_timeout(Some(timeout * 10)).unwrap();
     client
         .write_all(format!("{}\n", serde_json::to_string(&request).unwrap()).as_bytes())
         .unwrap();
     // Wait without reading until yardd closes its end, however long the 8 MiB
-    // answer takes to build: a write to a socket whose peer has closed fails.
-    // The answer cannot fit in the socket's buffers, so only giving up on it
-    // closes the connection. The deadline only ends a hang.
+    // answer takes to build. The answer cannot fit in the socket's buffers, so
+    // only giving up on it closes the connection. Watch for the hang-up and
+    // send nothing more: Linux resets the connection, and the read below
+    // fails, when yardd closes with bytes of ours still unread. Part of the
+    // answer is readable at once, so POLLIN is always set: wait for POLLHUP.
+    // The deadline only ends a hang.
     let waited = std::time::Instant::now();
-    while client.write_all(b" ").is_ok() {
+    loop {
+        let mut fd = libc::pollfd {
+            fd: std::os::fd::AsRawFd::as_raw_fd(&client),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd, on a socket `client` keeps open.
+        let ready = unsafe { libc::poll(&mut fd, 1, 0) };
+        assert!(ready >= 0, "{}", std::io::Error::last_os_error());
+        if fd.revents & libc::POLLHUP != 0 {
+            break;
+        }
         assert!(
             waited.elapsed() < Duration::from_secs(60),
             "yardd never gave up"
