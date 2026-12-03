@@ -699,8 +699,8 @@ test("on a phone the list and tab bar under an open detail are inert", async () 
 });
 
 const fixtureJSON = name => JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures", name), "utf8"));
-/* The data-part markers of a ticket page, in the order they appear. */
-const parts = html => [...html.matchAll(/data-part="([a-z-]+)"/g)].map(m => m[1]);
+/* The data-part sections of a ticket page, in the order of the parsed tree (the page's own parser, below). */
+const parts = html => parseHtml(html).kids.filter(n => n.attrs["data-part"]).map(n => n.attrs["data-part"]);
 
 test("a ticket page leads with its problem and outcome and ends with its steps, closed unless parked", async () => {
   const page = boot({ fixtures: true, fetch: down });
