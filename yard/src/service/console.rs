@@ -164,11 +164,16 @@ impl Console {
                 open.fetch_sub(1, Ordering::SeqCst);
                 continue;
             }
-            let (console, open, names) = (console.clone(), open.clone(), names.clone());
-            std::thread::spawn(move || {
+            let (console, ours, names) = (console.clone(), open.clone(), names.clone());
+            // No thread for it: the connection drops, the loop goes on.
+            let spawned = std::thread::Builder::new().spawn(move || {
                 console.connection(&stream, &names);
-                open.fetch_sub(1, Ordering::SeqCst);
+                ours.fetch_sub(1, Ordering::SeqCst);
             });
+            if let Err(error) = spawned {
+                open.fetch_sub(1, Ordering::SeqCst);
+                eprintln!("yardd: console connection: {error}");
+            }
         }
     }
 

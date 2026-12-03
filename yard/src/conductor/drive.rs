@@ -6,14 +6,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::event::Event;
-use super::position::{CheckFailed, Facts, Position, REVIEWS, next_step, place};
+use super::position::{CheckFailed, Facts, Position, REVIEWS, failed_checks, next_step, place};
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::touches_deep;
 use crate::dispatcher::UNPARKED;
 use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Worktree};
 use crate::ports::github::{
-    GitHub, IssueClose, OpenPr, PrRead, PrState, PrWait, Rerun, ReviewStatus,
+    CheckState, GitHub, IssueClose, OpenPr, PrRead, PrState, PrWait, Rerun, ReviewStatus,
 };
 use crate::ports::job_runner::{
     CheckFailure, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
@@ -224,13 +224,7 @@ impl Conductor<'_> {
                 Position::Finished => Outcome::Done,
                 Position::Wait { step, on } => Outcome::Wait { step, on },
                 Position::Park(report) => Outcome::Park(report),
-                Position::Run(step) => match self.step(step, ticket, run, &facts) {
-                    // GitHub can show the old failed checks just after a rerun
-                    // is asked for, so read the PR again on a later pass.
-                    Ok(()) if step == Step::RerunCi => Outcome::Wait {
-                        step: Step::WaitCi,
-                        on: Wait::Rerun,
-                    },
+                Position::Run(step) => match self.step(step, ticket, run, &facts, pr.as_ref()) {
                     Ok(()) => continue,
                     Err(Halt::Park(report)) => Outcome::Park(report),
                     Err(Halt::Parked(report)) => {
@@ -366,7 +360,14 @@ impl Conductor<'_> {
         }
     }
 
-    fn step(&self, step: Step, ticket: &Ticket, run: RunId, facts: &Facts) -> Result<(), Halt> {
+    fn step(
+        &self,
+        step: Step,
+        ticket: &Ticket,
+        run: RunId,
+        facts: &Facts,
+        pr: Option<&PrRead>,
+    ) -> Result<(), Halt> {
         // The families that wrote the change: a review or verify may not run
         // on one of them.
         let authors = self.store.author_families(ticket.id)?;
@@ -528,6 +529,13 @@ impl Conductor<'_> {
             // The position is "run wait-CI" only once the PR read shows every
             // check green on the pushed commit, so all that is left is to say so.
             Step::WaitCi => {
+                // A merge of main that a pass made and died before recording
+                // is not in the commit CI ran on: it is recorded first, and
+                // the check, push and CI wait run on it.
+                let worktree = need(&facts.worktree, "a worktree")?;
+                if self.unrecorded_head(ticket.id, worktree, need(&facts.head, "a commit")?)? {
+                    return Ok(());
+                }
                 let commit = need(&facts.pushed, "a pushed commit")?.clone();
                 if facts.rerun.as_ref() == Some(&commit) && !facts.rerun_tests.is_empty() {
                     self.passed_on_rerun(ticket, &commit, &facts.rerun_tests)?;
@@ -535,21 +543,76 @@ impl Conductor<'_> {
                 }
                 Event::CiPassed { commit }
             }
+            // CI builds the merge with main. When main moved, a rerun cannot
+            // help: merge main and let the check, push and CI wait run on the
+            // merged head, with its own check repair. Only a branch that has
+            // main's head already asks for a rerun.
             Step::RerunCi => {
+                let worktree = need(&facts.worktree, "a worktree")?;
+                // A head the record does not give comes first: a merge a pass
+                // made and died before recording, or a commit by hand.
+                if self.unrecorded_head(ticket.id, worktree, need(&facts.head, "a commit")?)? {
+                    return Ok(());
+                }
+                match self.git.merge_main(worktree)? {
+                    MergeMain::Merged(commit) => {
+                        let event = Event::MainMergedBeforeRerun { commit };
+                        self.append(ticket.id, &event)?;
+                        return Ok(());
+                    }
+                    MergeMain::Conflict { paths } => {
+                        return Err(Halt::Park(ParkReport {
+                            step: Step::WaitCi,
+                            reason: ParkReason::MergeConflict,
+                            seen: format!("merging main conflicts in {}", paths.join(", ")),
+                            logs: Vec::new(),
+                        }));
+                    }
+                    MergeMain::UpToDate => {}
+                }
+                // Main is in the branch: a check no rerun can help parks now.
+                if let Some(PrRead::Ready(snapshot)) = pr
+                    && let (Some(seen), _, _) = failed_checks(facts, &snapshot.checks)
+                {
+                    return Err(Halt::Park(ParkReport {
+                        step: Step::WaitCi,
+                        reason: ParkReason::CiFailed,
+                        seen,
+                        logs: Vec::new(),
+                    }));
+                }
                 let commit = need(&facts.pushed, "a pushed commit")?.clone();
                 let github = self.github.for_ticket(ticket.id);
                 match github.rerun_failed(&ticket.repo, &commit)? {
-                    Rerun::Requested { runs, tests } => Event::RerunRequested {
-                        commit,
-                        tests,
-                        runs,
-                    },
+                    Rerun::Requested { runs, tests } => {
+                        let event = Event::RerunRequested {
+                            commit,
+                            tests,
+                            runs,
+                        };
+                        self.append(ticket.id, &event)?;
+                        // GitHub can show the old failed checks just after a
+                        // rerun is asked for, so read the PR again later.
+                        return Err(Halt::Wait(Wait::Rerun));
+                    }
                     Rerun::NotYet => return Err(Halt::Wait(Wait::FailedRunNotDone)),
                     Rerun::Refused(reason) => {
+                        let failed: Vec<&str> = match pr {
+                            Some(PrRead::Ready(snapshot)) => snapshot
+                                .checks
+                                .iter()
+                                .filter(|check| check.state == CheckState::Failed)
+                                .map(|check| check.name.as_str())
+                                .collect(),
+                            _ => Vec::new(),
+                        };
                         return Err(Halt::Park(ParkReport {
                             step: Step::WaitCi,
                             reason: ParkReason::CiFailed,
-                            seen: format!("failed checks cannot be rerun: {reason}"),
+                            seen: format!(
+                                "CI failed on {}; rerun refused: {reason}",
+                                failed.join(", ")
+                            ),
                             logs: Vec::new(),
                         }));
                     }
@@ -644,6 +707,7 @@ impl Conductor<'_> {
                 let mut findings = self.store.open_findings(ticket.id)?;
                 findings.retain(|finding| !facts.surveyor.contains(&finding.id));
                 let round = facts.fixes + 1;
+                let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
                 let (job, result) = job(JobKind::Fix, worktree, brief, findings)?;
                 // The head is where the worktree is, not what the record says:
                 // a crash after the commit leaves nothing to commit on the
@@ -662,6 +726,7 @@ impl Conductor<'_> {
                     commit,
                     round,
                     report: Some(result.log),
+                    findings: sent,
                 }
             }
             Step::Verify => {
@@ -817,6 +882,31 @@ impl Conductor<'_> {
         Ok(true)
     }
 
+    /// Whether the worktree's head is a commit other than `head`, the one the
+    /// record gives, made while CI was failing or waiting. A merge of main
+    /// onto `head` is the merge a pass made and died before recording: it is
+    /// recorded as
+    /// [`Event::MainMergedBeforeRerun`]. Any other commit, a merge of another
+    /// branch included, is someone's by hand: `worktree.moved`, checked with
+    /// no repair.
+    fn unrecorded_head(
+        &self,
+        ticket: TicketId,
+        worktree: &Worktree,
+        head: &CommitSha,
+    ) -> Result<bool, ConductorError> {
+        let commit = self.git.current_head(worktree)?;
+        if &commit == head {
+            return Ok(false);
+        }
+        let event = match self.git.is_main_merge(worktree, &commit, head)? {
+            true => Event::MainMergedBeforeRerun { commit },
+            false => Event::WorktreeMoved { commit },
+        };
+        self.append(ticket, &event)?;
+        Ok(true)
+    }
+
     /// CI passed on a rerun of `commit`. Record each test that failed the
     /// first attempt, file a flake ticket for each one seen before, and
     /// record CI green: one transaction, so a pass that dies writes none of
@@ -927,6 +1017,12 @@ impl Conductor<'_> {
             return Ok(());
         }
         let (brief, findings) = match kind {
+            // The findings the fix was sent, though a verify may have closed
+            // them since: a failed check on a merge of main comes after it.
+            JobKind::Fix if !facts.fix_findings.is_empty() => {
+                let findings = self.store.findings_named(ticket.id, &facts.fix_findings)?;
+                (brief, findings)
+            }
             JobKind::Fix => {
                 let mut findings = self.store.open_findings(ticket.id)?;
                 findings.retain(|finding| !facts.surveyor.contains(&finding.id));
