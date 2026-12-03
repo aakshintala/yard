@@ -67,6 +67,8 @@ pub struct Shared {
     pub workers: Arc<Workers>,
     /// `yard wait` requests being answered now.
     pub waits: AtomicUsize,
+    /// The workers' connections, so admission can see a host's is down.
+    pub workers: Arc<Workers>,
 }
 
 /// The service's state. It is not stored: a restart resumes launching and
@@ -126,6 +128,7 @@ impl Shared {
             first_cap: build_cap,
             workers: Arc::new(Workers::default()),
             waits: AtomicUsize::new(0),
+            workers: Arc::new(Workers::default()),
         }
     }
 

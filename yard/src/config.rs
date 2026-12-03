@@ -4,7 +4,7 @@
 //! Unknown keys are an error, so a typo never silently falls back to a
 //! default. A relative path is read against the config file's directory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -46,8 +46,7 @@ pub struct Config {
     #[serde(default)]
     pub console: Option<Console>,
     /// Per-role settings, by role name. A role with no table takes the
-    /// defaults. Absent, the roles are [`DEFAULT_ROLES`]; present, its keys
-    /// are the roles, even when there are none.
+    /// defaults. The roles are its keys and [`DEFAULT_ROLES`].
     #[serde(default)]
     pub roles: Option<BTreeMap<String, Role>>,
     /// The names of `[roles]` in the order the file gives them: the order
@@ -75,10 +74,13 @@ pub struct Role {
     /// list only.
     #[serde(default)]
     pub parks: Vec<String>,
-    /// Grants beyond the role's defaults (`docs/design/identities.md`,
-    /// section 1). Switchyard holds `workflows` with no `may` line.
+    /// Grants the role holds beyond the shared set (identities.md section
+    /// 1). For a built-in role they add to its column's defaults.
     #[serde(default)]
-    pub may: Vec<String>,
+    pub may: Vec<Grant>,
+    /// Defaults a built-in role gives up.
+    #[serde(default)]
+    pub may_not: Vec<Grant>,
 }
 
 impl Default for Role {
@@ -89,6 +91,52 @@ impl Default for Role {
             lessons_matched_max_bytes: default_lessons_max_bytes(),
             parks: Vec::new(),
             may: Vec::new(),
+            may_not: Vec::new(),
+        }
+    }
+}
+
+/// A row of the permission table that not every role holds, named by its
+/// command (identities.md section 1). An unknown name fails the config
+/// load. A grant whose command is not built yet loads and checks nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Grant {
+    /// `ticket close`.
+    Close,
+    /// `ticket tier`.
+    Tier,
+    /// `ticket block` and `unblock`.
+    Block,
+    /// `run`.
+    Run,
+    /// `pause` and `resume`.
+    Pause,
+    /// `settle`.
+    Settle,
+    /// `unpark --model` (models.md section 3).
+    Models,
+    /// A `gh-token` carrying `workflows` (section 5).
+    Workflows,
+    /// `job cancel`.
+    Cancel,
+    /// `caps`, raising or lowering.
+    Caps,
+    /// `caps`, lowering only.
+    CapsLower,
+    /// `cache clear`.
+    Cache,
+}
+
+impl Grant {
+    /// What a built-in role holds with no `may` line: its column's grants.
+    pub fn defaults(role: &str) -> &'static [Grant] {
+        use Grant::*;
+        match role {
+            "surveyor" => &[Close, Tier, Block, Settle],
+            "flywheel" => &[Tier, Block, Run, Pause, Models, Cancel, Caps, Cache],
+            "switchyard" => &[Models, Workflows, Cancel, CapsLower, Cache],
+            _ => &[],
         }
     }
 }
@@ -544,21 +592,27 @@ impl Config {
 
 impl Config {
     /// The roles: the keys of `[roles]` in the order the file gives them,
-    /// or [`DEFAULT_ROLES`] without it. The names `yard status --role` takes
-    /// and the console lists.
+    /// then the [`DEFAULT_ROLES`] it leaves out, which stay roles. The names
+    /// `yard status --role` takes and the console lists; the order is the
+    /// "config order" of `docs/design/parks.md` section 2.
     pub fn role_names(&self) -> Vec<&str> {
-        let Some(roles) = &self.roles else {
-            return DEFAULT_ROLES.to_vec();
-        };
-        let mut names: Vec<&str> = self
-            .role_order
-            .iter()
-            .map(String::as_str)
-            .filter(|name| roles.contains_key(*name))
-            .collect();
-        // A role added after parsing, as tests do, comes after the file's.
-        for name in roles.keys() {
-            if !names.contains(&name.as_str()) {
+        let mut names: Vec<&str> = Vec::new();
+        if let Some(roles) = &self.roles {
+            let listed = self
+                .role_order
+                .iter()
+                .map(String::as_str)
+                .filter(|name| roles.contains_key(*name));
+            // A role added after parsing, as tests do, comes after the file's.
+            let added = roles.keys().map(String::as_str);
+            for name in listed.chain(added) {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        for name in DEFAULT_ROLES {
+            if !names.contains(&name) {
                 names.push(name);
             }
         }
@@ -571,11 +625,13 @@ impl Config {
         let mut parks = BTreeMap::new();
         let mut workflows = Vec::new();
         for name in &roles {
-            let role = self.role(name);
-            for reason in role.parks {
+            for reason in self.role(name).parks {
                 parks.insert(reason, name.clone());
             }
-            if name == "switchyard" || role.may.iter().any(|grant| grant == "workflows") {
+            if self
+                .grants(name)
+                .is_some_and(|grants| grants.contains(&Grant::Workflows))
+            {
                 workflows.push(name.clone());
             }
         }
@@ -590,6 +646,23 @@ impl Config {
     pub fn role(&self, name: &str) -> Role {
         let table = self.roles.as_ref().and_then(|roles| roles.get(name));
         table.cloned().unwrap_or_default()
+    }
+
+    /// The grants of role `name`: a built-in's defaults plus its `may` and
+    /// less its `may_not`, or a configured role's `may`. None for a name
+    /// that is neither a built-in nor a `[roles.<name>]` table: no role.
+    pub fn grants(&self, name: &str) -> Option<BTreeSet<Grant>> {
+        let table = self.roles.as_ref().and_then(|roles| roles.get(name));
+        if table.is_none() && !DEFAULT_ROLES.contains(&name) {
+            return None;
+        }
+        let role = table.cloned().unwrap_or_default();
+        let mut grants: BTreeSet<Grant> = Grant::defaults(name).iter().copied().collect();
+        grants.extend(role.may);
+        for grant in role.may_not {
+            grants.remove(&grant);
+        }
+        Some(grants)
     }
 
     /// Read and check the config file.
@@ -970,17 +1043,87 @@ mod tests {
     }
 
     #[test]
-    fn the_roles_are_the_tables_keys_and_the_defaults_only_with_no_table() {
+    fn a_roles_grants_are_its_columns_defaults_with_may_added_and_may_not_taken() {
+        use Grant::*;
+        let full = testing::text("yard.db");
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        let grants = |config: &Config, name| -> Option<Vec<Grant>> {
+            config
+                .grants(name)
+                .map(|grants| grants.into_iter().collect())
+        };
+        assert_eq!(
+            grants(&config, "surveyor"),
+            Some(vec![Close, Tier, Block, Settle])
+        );
+        assert_eq!(
+            grants(&config, "flywheel"),
+            Some(vec![Tier, Block, Run, Pause, Models, Cancel, Caps, Cache])
+        );
+        assert_eq!(
+            grants(&config, "switchyard"),
+            Some(vec![Models, Workflows, Cancel, CapsLower, Cache])
+        );
+        assert_eq!(grants(&config, "coordinator"), None);
+        let tables = "\n[roles.coordinator]\nmay = [\"settle\", \"caps_lower\"]\n\n\
+                      [roles.flywheel]\nmay = [\"close\"]\nmay_not = [\"pause\", \"run\"]\n";
+        let config = Config::parse(&(full.clone() + tables), Path::new("")).unwrap();
+        assert_eq!(
+            grants(&config, "coordinator"),
+            Some(vec![Settle, CapsLower])
+        );
+        assert_eq!(
+            grants(&config, "flywheel"),
+            Some(vec![Close, Tier, Block, Models, Cancel, Caps, Cache])
+        );
+        // The built-ins stay roles when `[roles]` leaves them out.
+        assert_eq!(grants(&config, "surveyor").map(|g| g.len()), Some(4));
+        // A `may` line that leaves a default out does not remove it.
+        let text = full.clone() + "\n[roles.surveyor]\nmay = [\"run\"]\n";
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(
+            grants(&config, "surveyor"),
+            Some(vec![Close, Tier, Block, Run, Settle])
+        );
+    }
+
+    #[test]
+    fn an_unknown_grant_fails_the_load() {
+        let full = testing::text("yard.db");
+        for line in [
+            "may = [\"merge\"]",
+            "may_not = [\"rule\"]",
+            "may = [\"Settle\"]",
+        ] {
+            let text = format!("{full}\n[roles.coordinator]\n{line}\n");
+            let error = Config::parse(&text, Path::new("")).unwrap_err();
+            assert!(
+                error.to_string().contains("unknown variant"),
+                "{line}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_built_ins_are_roles_whether_or_not_the_table_names_them() {
         let full = testing::text("yard.db");
         let names = |more: &str| {
             let config = Config::parse(&(full.clone() + more), Path::new("")).unwrap();
             config.role_names().join(" ")
         };
         assert_eq!(names(""), "surveyor flywheel switchyard");
-        assert_eq!(names("\n[roles]\n"), "");
+        assert_eq!(names("\n[roles]\n"), "surveyor flywheel switchyard");
         assert_eq!(
             names("\n[roles.design]\n\n[roles.coordinator]\n"),
-            "design coordinator"
+            "design coordinator surveyor flywheel switchyard"
+        );
+        assert_eq!(
+            names("\n[roles.flywheel]\n\n[roles.coordinator]\n"),
+            "flywheel coordinator surveyor switchyard"
+        );
+        assert_eq!(
+            names("\n[roles.coordinator]\nmay = [\"workflows\"]\n\n[roles.switchyard]\n"),
+            "coordinator switchyard surveyor flywheel"
         );
     }
 
@@ -999,13 +1142,22 @@ mod tests {
     #[test]
     fn park_routing_reads_parks_lists_and_workflows_holders_in_file_order() {
         let full = testing::text("yard.db");
-        let text = full
+        let text = full.clone()
             + "\n[roles.zeta]\nmay = [\"workflows\"]\nparks = [\"ci_failed\"]\n\
                \n[roles.alpha]\nmay = [\"workflows\"]\n";
         let routing = Config::parse(&text, Path::new("")).unwrap().park_routing();
-        assert_eq!(routing.roles, ["zeta", "alpha"]);
-        assert_eq!(routing.workflows, ["zeta", "alpha"]);
+        assert_eq!(
+            routing.roles,
+            ["zeta", "alpha", "surveyor", "flywheel", "switchyard"]
+        );
+        assert_eq!(routing.workflows, ["zeta", "alpha", "switchyard"]);
         assert_eq!(routing.parks["ci_failed"], "zeta");
+        let before =
+            full.clone() + "\n[roles.coordinator]\nmay = [\"workflows\"]\n\n[roles.switchyard]\n";
+        let routing = Config::parse(&before, Path::new(""))
+            .unwrap()
+            .park_routing();
+        assert_eq!(routing.workflows, ["coordinator", "switchyard"]);
         let default = Config::parse(&testing::text("yard.db"), Path::new(""))
             .unwrap()
             .park_routing();

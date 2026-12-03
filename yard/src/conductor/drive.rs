@@ -296,6 +296,13 @@ impl Conductor<'_> {
                         step,
                         on: Wait::RateLimited(wait),
                     },
+                    // As a rate limit: the worker is away, the ticket is fine.
+                    Err(Halt::Error(ConductorError::Port(PortError::HostDown { host }))) => {
+                        Outcome::Wait {
+                            step,
+                            on: Wait::HostDown(host),
+                        }
+                    }
                     Err(Halt::Error(error)) => return Err(error),
                 },
             };
