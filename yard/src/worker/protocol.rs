@@ -99,6 +99,21 @@ pub enum GitCall {
     MergeMain {
         worktree: Worktree,
     },
+    AbortMerge {
+        worktree: Worktree,
+    },
+    Reset {
+        worktree: Worktree,
+        to: CommitSha,
+    },
+    Parents {
+        worktree: Worktree,
+        commit: CommitSha,
+    },
+    ConflictMarkers {
+        worktree: Worktree,
+        paths: Vec<String>,
+    },
     IsMainMerge {
         worktree: Worktree,
         commit: CommitSha,
@@ -129,6 +144,10 @@ impl GitCall {
             | GitCall::CurrentHead { worktree }
             | GitCall::Push { worktree }
             | GitCall::MergeMain { worktree }
+            | GitCall::AbortMerge { worktree }
+            | GitCall::Reset { worktree, .. }
+            | GitCall::Parents { worktree, .. }
+            | GitCall::ConflictMarkers { worktree, .. }
             | GitCall::IsMainMerge { worktree, .. }
             | GitCall::ChangedPaths { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),

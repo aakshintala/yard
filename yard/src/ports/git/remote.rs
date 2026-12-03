@@ -97,6 +97,36 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::MergeMain { worktree })
     }
 
+    fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::AbortMerge { worktree })
+    }
+
+    fn reset(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError> {
+        let to = to.clone();
+        self.in_worktree(worktree, |worktree| GitCall::Reset { worktree, to })
+    }
+
+    fn parents(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Vec<CommitSha>, PortError> {
+        let commit = commit.clone();
+        self.in_worktree(worktree, |worktree| GitCall::Parents { worktree, commit })
+    }
+
+    fn conflict_markers(
+        &self,
+        worktree: &Worktree,
+        paths: &[String],
+    ) -> Result<Vec<String>, PortError> {
+        let paths = paths.to_vec();
+        self.in_worktree(worktree, |worktree| GitCall::ConflictMarkers {
+            worktree,
+            paths,
+        })
+    }
+
     fn is_main_merge(
         &self,
         worktree: &Worktree,

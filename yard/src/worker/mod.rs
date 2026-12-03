@@ -583,6 +583,18 @@ impl Worker {
                 GitCall::MergeMain { worktree } => {
                     json(serde_json::to_value(git.merge_main(&worktree)?))
                 }
+                GitCall::AbortMerge { worktree } => {
+                    json(serde_json::to_value(git.abort_merge(&worktree)?))
+                }
+                GitCall::Reset { worktree, to } => {
+                    json(serde_json::to_value(git.reset(&worktree, &to)?))
+                }
+                GitCall::Parents { worktree, commit } => {
+                    json(serde_json::to_value(git.parents(&worktree, &commit)?))
+                }
+                GitCall::ConflictMarkers { worktree, paths } => json(serde_json::to_value(
+                    git.conflict_markers(&worktree, &paths)?,
+                )),
                 GitCall::IsMainMerge {
                     worktree,
                     commit,
