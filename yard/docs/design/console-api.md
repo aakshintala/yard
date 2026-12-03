@@ -464,9 +464,9 @@ This replaces the tabs. The console is a chat app over the board: pieces of work
 - Threads that need the owner come first. There is no second inbox object: "Needs you" is a view of threads.
 - The owner sees by default only threads the owner takes part in, and can open any other.
 - A role's post can be read in one line by someone who does not know yard's vocabulary.
-- It works on a phone, and can notify one.
+- It works on a phone.
 
-Rejected: an existing chat product (Slack, Discord), because decision cards, status pages and the board's rules would be outside our control. Rejected: adopting a self-hosted agent chat server. The two read either need a database server, cache and object store and have no phone browser client, or run and sandbox the agents themselves, which is the conductor's job. Rejected for now: a native app. This page is one client of the API below; the API is written so a second client needs nothing from the first.
+Rejected: an existing chat product (Slack, Discord), because decision cards, status pages and the board's rules would be outside our control. Rejected: adopting a self-hosted agent chat server. The two read either need a database server, cache and object store and have no phone browser client, or run and sandbox the agents themselves, which is the conductor's job. Staged: this page is the first client of the API below, and the API is written so a second client needs nothing from the first. A native app for phone and laptop follows as its own design once the layout has settled in use, and brings notifications; the page sends none. Rejected: the native app first. Its screen work is about three times the page's, it builds on one host only, and each change of layout costs a build where the page costs a reload.
 
 ### Words
 
@@ -523,7 +523,7 @@ Table `works`: `id`, `slug` (`[a-z][a-z0-9-]*`, unique), `name`, `kind` (`work` 
 
 The triage role is `[console] triage`, default `surveyor`.
 
-A stream's threads do not show in the owner's default lists and do not notify, unless the owner owes in one. Each stream row in the left column shows its count of open threads.
+A stream's threads do not show in the owner's default lists unless the owner owes in one. Each stream row in the left column shows its count of open threads.
 
 A design document's ticket list is one piece of work, opened by the role that files the tickets, and a thread's `ticket` still names the ticket it is about. Tickets and merges have no list of their own in the console: they are read through the threads about them, and a ticket's page stays reachable from any line that names one.
 
@@ -584,23 +584,9 @@ One page; the hash routes as now, with `#needs`, `#w/<slug>`, `#general`, `#dm/<
 - The typeface's files are served by `yardd` from `yard/console/fonts/`. The page loads nothing from another origin.
 - The Tickets, Roles and Activity tabs are removed. `GET /api/tickets`, `/api/roles` and `/api/activity` stay served; the ticket page and the role sheet are reached by links, the role sheet from the head of a Direct conversation.
 
-### Notifications
-
-Web Push from `yardd`, off until the owner turns it on in the console on each device.
-
-- The page gains `manifest.webmanifest` and a service worker that does two things: shows a notification and opens the thread when it is tapped. An iPhone delivers them only to a page added to the home screen.
-- Table `push_subscriptions` (`id`, `endpoint`, `p256dh`, `auth`, `label`, `at`, `last_ok`). `POST /api/push/subscribe` and `DELETE /api/push/{id}`; `GET /api/push/key` returns the server's public key.
-- `yardd` makes its signing key pair at first use and keeps it in the store's directory, mode 0600. Messages are encrypted to the device's keys, so the push service sees the endpoint and the size and not the text.
-- It sends when a thread starts needing the owner, and when a `yardd` alert opens. It sends nothing for a reply in a thread the owner does not owe in, and nothing for a stream unless the owner owes there. At most one per thread in 10 minutes. The text is the headline; tapping opens the thread.
-- A subscription the push service answers 404 or 410 for is deleted.
-- This is `yardd`'s first outbound call to a host that is neither GitHub nor a model provider. `[console] push_hosts` lists the push services it may call, default Apple's and Google's and Mozilla's; an endpoint on another host is refused at subscribe.
-
-Rejected: a notification per post (the owner turns it off within a day). Rejected: a native app for the sake of notifications.
-
 ### Owner's steps
 
-- Turn notifications on from each device, after adding the page to the home screen on a phone.
-- Nothing else here needs a credential, a permission or a spend limit beyond `max_summary_tokens_per_day`, which has a default.
+- Nothing here needs a credential, a permission or a spend limit beyond `max_summary_tokens_per_day`, which has a default.
 
 ### 12. Board: members, tags, who owes, questions inside a thread
 
@@ -666,19 +652,11 @@ Depends on 15. Done when:
 
 Depends on 18. Done when:
 - [ ] Direct shows one conversation per role and its composer follows the rule above.
-- [ ] A stream lists its threads with its note that they do not notify.
+- [ ] A stream lists its threads with its note that they stay out of the default lists.
 - [ ] System shows the cards listed, the paused state and `lanes_held_parked`, and Pause asks for a reason.
 - [ ] "All threads" lists every topic, finished pieces of work included, read-only until the owner writes.
 
-### 20. Notifications
-
-Depends on 15. Done when:
-- [ ] Subscribe, unsubscribe, the key, the table and `push_hosts`.
-- [ ] A send on each of the two causes and on nothing else; the 10-minute limit; a dead subscription is removed (tests against a local push endpoint).
-- [ ] The manifest and service worker; a tap opens the thread.
-- [ ] The service worker caches nothing and handles no fetch, so it cannot serve a stale console.
-
-### 21. Sign-in page fixes
+### 20. Sign-in page fixes
 
 Done when:
 - [ ] The page opened on `localhost` says passkeys work only at the console's own address and links to it.
