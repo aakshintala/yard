@@ -450,6 +450,7 @@ fn step_text(event: &Event) -> Option<String> {
             0 => "Local check failed".to_string(),
             n => format!("Local check failed: {}", plural(n, "test")),
         },
+        Event::CheckLost { .. } => "Local check lost: running it again".to_string(),
         Event::CheckRepaired { .. } => "Check repaired".to_string(),
         Event::WorktreeMoved { .. } => "A commit by hand found in the worktree".to_string(),
         Event::Pushed { .. } => "Pushed".to_string(),

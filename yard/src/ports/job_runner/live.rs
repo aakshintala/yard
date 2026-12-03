@@ -49,7 +49,8 @@ use serde_json::Value;
 
 use super::supervise::{self, LOCKED, STOPPED};
 use super::{
-    CheckFailure, JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState,
+    CheckEnd, CheckFailure, JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec,
+    JobState,
 };
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
@@ -874,8 +875,9 @@ impl LiveJobRunner {
     }
 
     /// Wait for a check. A check that fails and names failing tests runs them
-    /// again on the base when the repo sets `check_tests`, unless it was
-    /// stopped or lost: its result says which fail there too. A check that
+    /// again on the base when the repo sets `check_tests`, unless it ended
+    /// some other way than a failed run (see [`CheckEnd`]): its result says
+    /// which fail there too. A check that
     /// names no test, a build error for one, or that has no `check_tests`
     /// fails at once with no base run. Such a check also stops any base run
     /// left from before, so none keeps running or holds a checkout.
@@ -889,7 +891,7 @@ impl LiveJobRunner {
         }
         let failed = self.check_failed(key)?;
         let no_base = self.config.check_tests.is_none();
-        if failed.is_empty() || no_base || matches!(ended.trim(), "stopped" | "lost") {
+        if failed.is_empty() || no_base || CheckEnd::of(&ended) != CheckEnd::Failed {
             self.stop_base(key)?;
             return Ok(Some(JobState::Failed));
         }
@@ -1395,6 +1397,10 @@ impl JobRunner for LiveJobRunner {
                 output: JobOutput::Check {
                     failed,
                     failed_on_base,
+                    exit: read(&dir.join("exit"))?
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string(),
                 },
             });
         }

@@ -961,6 +961,11 @@ fn a_supervisor_killed_right_after_the_spawn_leaves_nothing_running() {
     assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
     assert_eq!(in_session(), Vec::<i32>::new());
     assert_eq!(fs::read_to_string(dir.join("exit")).unwrap(), "lost");
+    // The result carries it, so the conductor reruns the check.
+    let JobOutput::Check { exit, .. } = runner.result(&job).unwrap().output else {
+        panic!("expected a check's output");
+    };
+    assert_eq!(exit, "lost");
 }
 
 /// Finding 2: the supervisor of a model job dies after `delegate run`
@@ -1549,6 +1554,7 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
         JobOutput::Check {
             failed: vec!["widgets::a".to_string(), "widgets::b".to_string()],
             failed_on_base: vec!["widgets::b".to_string()],
+            exit: "exit 101".to_string(),
         }
     );
 
@@ -1589,6 +1595,7 @@ fn a_failed_check_that_names_no_test_reports_none_and_runs_no_base() {
         JobOutput::Check {
             failed: Vec::new(),
             failed_on_base: Vec::new(),
+            exit: "exit 101".to_string(),
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -1625,6 +1632,7 @@ fn a_base_run_is_killed_at_the_check_timeout_and_names_nothing_failing_there() {
         JobOutput::Check {
             failed: vec!["widgets::a".to_string()],
             failed_on_base: Vec::new(),
+            exit: "exit 101".to_string(),
         }
     );
     assert!(!base.join("checkout").exists());
@@ -1705,6 +1713,7 @@ fn a_check_with_a_separator_in_an_earlier_command_reruns_its_failing_tests_on_th
         JobOutput::Check {
             failed: vec!["widgets::a".to_string()],
             failed_on_base: vec!["widgets::a".to_string()],
+            exit: "exit 101".to_string(),
         }
     );
     // The base run gets the names after check_tests' own arguments, on the tip.
@@ -1737,6 +1746,7 @@ fn a_failed_check_with_no_check_tests_makes_no_base_run_and_names_none_failing_t
         JobOutput::Check {
             failed: vec!["widgets::a".to_string()],
             failed_on_base: Vec::new(),
+            exit: "exit 101".to_string(),
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -1787,7 +1797,7 @@ fn a_base_run_left_running_when_check_tests_is_unset_is_stopped_on_wait() {
 }
 
 #[test]
-fn a_check_that_times_out_after_naming_failing_tests_runs_them_on_the_base() {
+fn a_check_that_times_out_after_naming_failing_tests_skips_the_base_and_says_it_timed_out() {
     let setup = Setup::new("check-timeout-base");
     let lane = setup.repo();
     let mut config = setup.config();
@@ -1812,11 +1822,14 @@ fn a_check_that_times_out_after_naming_failing_tests_runs_them_on_the_base() {
     );
     let exit = setup.root.join(format!("state/{key}/exit"));
     assert_eq!(fs::read_to_string(exit).unwrap(), "timeout");
+    // The conductor parks a timeout, so a base run would only delay it.
+    assert!(!setup.root.join(format!("state/{key}-base")).exists());
     assert_eq!(
         runner.result(&job).unwrap().output,
         JobOutput::Check {
             failed: vec!["widgets::a".to_string()],
-            failed_on_base: vec!["widgets::a".to_string()],
+            failed_on_base: Vec::new(),
+            exit: "timeout".to_string(),
         }
     );
 }
@@ -1882,6 +1895,7 @@ fn a_base_run_that_waits_on_the_clone_lock_does_not_hold_the_wait_past_its_timeo
         JobOutput::Check {
             failed: vec!["widgets::a".to_string()],
             failed_on_base: vec!["widgets::a".to_string()],
+            exit: "exit 101".to_string(),
         }
     );
 }

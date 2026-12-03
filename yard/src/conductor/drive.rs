@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::event::Event;
-use super::position::{CheckFailed, Facts, Position, REVIEWS, failed_checks, next_step, place};
+use super::position::{
+    CheckFailed, Facts, LOST_CHECKS, Position, REVIEWS, failed_checks, next_step, place,
+};
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::touches_deep;
 use crate::dispatcher::UNPARKED;
@@ -16,7 +18,7 @@ use crate::ports::github::{
     CheckState, GitHub, IssueClose, OpenPr, PrRead, PrState, PrWait, Rerun, ReviewStatus,
 };
 use crate::ports::job_runner::{
-    CheckFailure, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
+    CheckEnd, CheckFailure, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
 };
 use crate::store::{
     DecisionKind, EventRow, Finding, Held, NewTicket, ReviewKind, Store, StoreError, Ticket,
@@ -501,7 +503,7 @@ impl Conductor<'_> {
                     return Ok(());
                 }
                 if state == JobState::Failed {
-                    return self.check_failed(ticket, facts, job, commit, result);
+                    return self.check_ended(ticket, facts, job, commit, result);
                 }
                 Event::Checked { job, commit }
             }
@@ -936,6 +938,56 @@ impl Conductor<'_> {
         Ok(())
     }
 
+    /// The local check on `commit` ended with no pass. Only a check whose
+    /// command ran and failed goes on to [`Conductor::check_failed`]. A lost
+    /// check is recorded as `check.lost` and runs again, up to
+    /// [`LOST_CHECKS`] times on the head; a timeout, or a check that never
+    /// ran, parks at once: no model can repair either. A result with no
+    /// exit is judged as a failed run.
+    fn check_ended(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+        job: JobId,
+        commit: CommitSha,
+        result: JobResult,
+    ) -> Result<(), Halt> {
+        let exit = match &result.output {
+            JobOutput::Check { exit, .. } => exit.as_str(),
+            _ => "",
+        };
+        let short = &commit.0[..commit.0.len().min(7)];
+        // A worker that predates `exit` sends none: judge it as before.
+        let end = match exit {
+            "" => CheckEnd::Failed,
+            exit => CheckEnd::of(exit),
+        };
+        let seen = match end {
+            CheckEnd::Passed | CheckEnd::Failed => {
+                return self.check_failed(ticket, facts, job, commit, result);
+            }
+            CheckEnd::Lost if facts.lost.iter().filter(|c| **c == commit).count() < LOST_CHECKS => {
+                return Ok(self.append(ticket.id, &Event::CheckLost { job, commit })?);
+            }
+            CheckEnd::Lost => format!(
+                "the local check on {short} was lost {} times: its supervisor ended with no exit",
+                LOST_CHECKS + 1
+            ),
+            CheckEnd::TimedOut => format!(
+                "the local check on {short} timed out after check_timeout_secs; no repair job started"
+            ),
+            CheckEnd::NotRun(exit) => {
+                format!("the local check on {short} did not run to a result: {exit}")
+            }
+        };
+        Err(Halt::Park(ParkReport {
+            step: Step::Check,
+            reason: ParkReason::JobFailed,
+            seen,
+            logs: vec![result.log],
+        }))
+    }
+
     /// The local check on `commit` failed. When the lane can repair it (a
     /// failed test the base does not share, or no test named), the head was
     /// made by a build or fix job, and that round has not used its repair,
@@ -953,6 +1005,7 @@ impl Conductor<'_> {
             JobOutput::Check {
                 failed,
                 failed_on_base,
+                ..
             } if failed.is_empty() || failed.iter().any(|test| !failed_on_base.contains(test)) => {
                 Some(failed.clone())
             }
@@ -1086,6 +1139,7 @@ impl Conductor<'_> {
             JobOutput::Check {
                 failed,
                 failed_on_base,
+                ..
             } if !failed.is_empty() && failed.iter().all(|test| failed_on_base.contains(test)) => {
                 let github = self.github.for_ticket(ticket.id);
                 github.base_ci_green(&ticket.repo)?.then_some(failed)

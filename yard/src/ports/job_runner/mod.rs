@@ -126,11 +126,47 @@ pub enum JobOutput {
         questions: Vec<String>,
     },
     /// A local check: the tests that failed, and of those the ones that fail
-    /// on the base commit too. Both empty when the log names none.
+    /// on the base commit too. Both empty when the log names none. `exit` is
+    /// how the check ended, as its supervisor recorded it (see
+    /// [`CheckEnd::of`]); empty from a worker that predates it.
     Check {
         failed: Vec<String>,
         failed_on_base: Vec<String>,
+        #[serde(default)]
+        exit: String,
     },
+}
+
+/// How a local check ended, read from its `exit`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckEnd {
+    Passed,
+    /// The command ran and failed: `exit <n>`, n not 126 or 127. Only this
+    /// is a failure the lane can repair.
+    Failed,
+    /// It ran past `check_timeout_secs` and was killed.
+    TimedOut,
+    /// Its supervisor ended with no `exit` written, as when the service
+    /// stops: nothing says the check failed.
+    Lost,
+    /// Anything else: the command never ran (`exit 126`, `exit 127`), was
+    /// stopped or killed by a signal, or its temp dir could not be removed.
+    NotRun(String),
+}
+
+impl CheckEnd {
+    pub fn of(exit: &str) -> CheckEnd {
+        let exit = exit.trim();
+        match exit {
+            "0" => CheckEnd::Passed,
+            "timeout" => CheckEnd::TimedOut,
+            "lost" => CheckEnd::Lost,
+            _ => match exit.strip_prefix("exit ").map(str::parse::<i32>) {
+                Some(Ok(126 | 127)) | Some(Err(_)) | None => CheckEnd::NotRun(exit.to_string()),
+                Some(Ok(_)) => CheckEnd::Failed,
+            },
+        }
+    }
 }
 
 pub trait JobRunner {
