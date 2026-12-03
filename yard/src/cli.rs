@@ -1209,8 +1209,9 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
 /// fails records nothing, and the loop goes on to the next; the first
 /// failure is returned once all were tried. Each event is written when the
 /// loop reaches its job, so a process that dies mid-loop leaves the later
-/// jobs unfinished in the record. A job that ends before its event lands gets
-/// none: the output names it and the command fails.
+/// jobs unfinished in the record. A job that ended before its stop began
+/// gets no event: the output names it and the command fails. One that ended
+/// after the stop began is taken as ended by it, and is recorded.
 pub fn stop_jobs(
     store: &Store,
     ticket: TicketId,
@@ -1227,11 +1228,12 @@ pub fn stop_jobs(
     let mut failed = None;
     let mut ended = false;
     for job in &jobs {
+        let began = store.now();
         if let Err(error) = stop(&job.key) {
             failed.get_or_insert(error);
             continue;
         }
-        let recorded = store.append_if_unfinished(ticket, job.id, || {
+        let recorded = store.append_unless_ended_before(ticket, job.id, began, || {
             let event = Event::JobStopped {
                 job: job.id,
                 by: by.to_string(),

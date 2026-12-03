@@ -274,27 +274,30 @@ impl Store {
         Ok(jobs)
     }
 
-    /// Append the event `event` makes for `job` of `ticket` if the job has
-    /// not ended, the read and the write in one transaction, so no job ends
-    /// between them. Returns whether it appended.
-    pub fn append_if_unfinished(
+    /// Append the event `event` makes for `job` of `ticket` unless the job
+    /// ended before `since`: a job still running, or one that ended at or
+    /// after `since`, gets it. The read and the write are one transaction, so
+    /// no job ends between them. Returns whether it appended.
+    pub fn append_unless_ended_before(
         &self,
         ticket: TicketId,
         job: JobId,
+        since: Timestamp,
         event: impl FnOnce() -> Result<(String, Value), StoreError>,
     ) -> Result<bool, StoreError> {
         let tx = self.transaction()?;
-        let unfinished: bool = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM jobs WHERE id = ?1 AND state IS NULL)",
-            [job.0],
+        let append: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM jobs WHERE id = ?1
+                            AND (state IS NULL OR ended_at >= ?2))",
+            params![job.0, since.0],
             |row| row.get(0),
         )?;
-        if unfinished {
+        if append {
             let (name, payload) = event()?;
             self.append_event(ticket, &name, &payload)?;
         }
         tx.commit()?;
-        Ok(unfinished)
+        Ok(append)
     }
 
     /// Record how a job ended.
@@ -420,7 +423,7 @@ mod tests {
         };
 
         let appended = store
-            .append_if_unfinished(id, job.id, || {
+            .append_unless_ended_before(id, job.id, store.now(), || {
                 assert!(end().is_err(), "the job ended between lookup and write");
                 Ok(("job.stopped".to_string(), serde_json::json!({})))
             })
@@ -431,11 +434,13 @@ mod tests {
             "job.stopped"
         );
 
-        // A job that has ended gets no event.
+        // A job that ended before `since` gets no event.
         end().unwrap();
         let events = store.events(id).unwrap().len();
         let appended = store
-            .append_if_unfinished(id, job.id, || panic!("no event for an ended job"))
+            .append_unless_ended_before(id, job.id, Timestamp(i64::MAX), || {
+                panic!("no event for a job that ended before the stop")
+            })
             .unwrap();
         assert!(!appended);
         assert_eq!(store.events(id).unwrap().len(), events);

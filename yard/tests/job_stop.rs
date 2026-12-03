@@ -65,6 +65,7 @@ impl JobRunner for Stopped<'_> {
 }
 
 struct World {
+    clock: Arc<FakeClock>,
     passes: std::path::PathBuf,
     store: Store,
     github: FakeGitHub,
@@ -77,6 +78,7 @@ impl World {
         let passes = std::env::temp_dir().join(format!("yard-stop-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&passes);
         World {
+            clock: clock.clone(),
             passes,
             store: Store::in_memory(clock).unwrap(),
             github: FakeGitHub::new(),
@@ -430,11 +432,80 @@ fn a_stop_is_recorded_when_the_loop_reaches_the_job() {
     );
 }
 
-/// A job that ends between its successful stop and the write gets no
-/// `job.stopped`, and the command names it and fails.
+/// A job that ended by itself before its stop began gets no `job.stopped`,
+/// and the command names it and fails.
 #[test]
-fn a_job_that_ends_before_its_stop_is_recorded_is_named_and_fails() {
+fn a_job_that_ended_by_itself_is_named_and_fails() {
     let world = World::new("ended");
+    let ticket = world.ticket();
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let first = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let second = world.store.new_job(run, ticket, JobKind::Review).unwrap();
+    let by = Some("admin".to_string());
+
+    let error = stop_jobs(&world.store, ticket, &by, &|key| {
+        if key == first.key {
+            // The second job ends by itself while the first is stopped,
+            // before the loop reaches it.
+            world
+                .store
+                .finish_job(second.id, JobState::Succeeded, "", None)
+                .unwrap();
+            world.clock.advance(Duration::from_secs(1));
+        }
+        Ok(())
+    })
+    .unwrap_err()
+    .to_string();
+
+    assert!(
+        error.contains(&format!(
+            "job {} had already ended (succeeded); not stopped",
+            second.id
+        )),
+        "{error}"
+    );
+    assert!(
+        error.contains(&format!("stopped build job {}", first.id)),
+        "{error}"
+    );
+    assert_eq!(stopped_jobs(&world, ticket), vec![first.id]);
+}
+
+/// A job whose end the stop caused, recorded by the conductor before the
+/// append runs, is still recorded as stopped: the end was the stop's.
+#[test]
+fn a_job_that_ends_because_of_its_stop_is_recorded_as_stopped() {
+    let world = World::new("caused");
+    let ticket = world.ticket();
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let by = Some("admin".to_string());
+
+    let output = stop_jobs(&world.store, ticket, &by, &|_| {
+        world.clock.advance(Duration::from_millis(5));
+        world
+            .store
+            .finish_job(job.id, JobState::Failed, "", None)
+            .unwrap();
+        Ok(())
+    })
+    .unwrap();
+
+    assert!(
+        output
+            .text
+            .contains(&format!("stopped build job {}", job.id)),
+        "{}",
+        output.text
+    );
+    assert_eq!(stopped_jobs(&world, ticket), vec![job.id]);
+}
+
+/// A job that ended by itself is still named when another job's stop fails.
+#[test]
+fn an_ended_job_is_named_even_when_another_stop_fails() {
+    let world = World::new("ended-and-failed");
     let ticket = world.ticket();
     let run = world.store.start_run(ticket, "test-host").unwrap();
     let first = world.store.new_job(run, ticket, JobKind::Build).unwrap();
@@ -445,8 +516,14 @@ fn a_job_that_ends_before_its_stop_is_recorded_is_named_and_fails() {
         if key == first.key {
             world
                 .store
-                .finish_job(first.id, JobState::Succeeded, "", None)
+                .finish_job(second.id, JobState::Succeeded, "", None)
                 .unwrap();
+            world.clock.advance(Duration::from_secs(1));
+            return Err(PortError::Failed {
+                port: "job runner",
+                message: "no".to_string(),
+            }
+            .into());
         }
         Ok(())
     })
@@ -456,59 +533,21 @@ fn a_job_that_ends_before_its_stop_is_recorded_is_named_and_fails() {
     assert!(
         error.contains(&format!(
             "job {} had already ended (succeeded); not stopped",
-            first.id
+            second.id
         )),
         "{error}"
     );
-    assert!(
-        error.contains(&format!("stopped review job {}", second.id)),
-        "{error}"
-    );
-    let recorded: Vec<_> = world
+    assert!(error.contains("no"), "{error}");
+    assert!(world.events(ticket).is_empty());
+}
+
+fn stopped_jobs(world: &World, ticket: TicketId) -> Vec<yard::types::JobId> {
+    world
         .events(ticket)
         .into_iter()
         .filter_map(|event| match event {
             Event::JobStopped { job, .. } => Some(job),
             _ => None,
         })
-        .collect();
-    assert_eq!(recorded, vec![second.id]);
-}
-
-/// A job that ended by itself is still named when another job's stop fails.
-#[test]
-fn an_ended_job_is_named_even_when_another_stop_fails() {
-    let world = World::new("ended-and-failed");
-    let ticket = world.ticket();
-    let run = world.store.start_run(ticket, "test-host").unwrap();
-    let first = world.store.new_job(run, ticket, JobKind::Build).unwrap();
-    let _second = world.store.new_job(run, ticket, JobKind::Review).unwrap();
-    let by = Some("admin".to_string());
-
-    let error = stop_jobs(&world.store, ticket, &by, &|key| {
-        if key == first.key {
-            world
-                .store
-                .finish_job(first.id, JobState::Succeeded, "", None)
-                .unwrap();
-            return Ok(());
-        }
-        Err(PortError::Failed {
-            port: "job runner",
-            message: "no".to_string(),
-        }
-        .into())
-    })
-    .unwrap_err()
-    .to_string();
-
-    assert!(
-        error.contains(&format!(
-            "job {} had already ended (succeeded); not stopped",
-            first.id
-        )),
-        "{error}"
-    );
-    assert!(error.contains("no"), "{error}");
-    assert!(world.events(ticket).is_empty());
+        .collect()
 }
