@@ -75,7 +75,8 @@ pub trait Git {
 
     /// Whether `commit` is a merge of main onto `onto`: two parents, the
     /// first `onto` and the second in main's history, fetched first, and not
-    /// in `onto`'s.
+    /// in `onto`'s; or a fast-forward, a commit in main's history whose own
+    /// history holds `onto`.
     fn is_main_merge(
         &self,
         worktree: &Worktree,

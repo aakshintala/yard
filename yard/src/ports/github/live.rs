@@ -1069,7 +1069,8 @@ impl GitHub for LiveGitHub {
     /// failed and is still on its first attempt. A run on a later attempt has
     /// been rerun already and is not rerun again. A log that cannot be had
     /// (an expired one) names no tests and fails nothing. GitHub refusing a
-    /// rerun (403 or 422), or no run to rerun, is [`Rerun::Refused`].
+    /// rerun (403, 404 or 422), or no run to rerun, is [`Rerun::Refused`]:
+    /// for a refusal, `<status>: <message>`.
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
         #[derive(Deserialize)]
         struct Runs {
@@ -1137,9 +1138,9 @@ impl GitHub for LiveGitHub {
                     &format!("/repos/{repo}/actions/runs/{id}/rerun-failed-jobs"),
                     Some(&json!({})),
                 )?;
-                if matches!(answer.status, 403 | 422) {
+                if matches!(answer.status, 403 | 404 | 422) {
                     return Ok(Rerun::Refused(format!(
-                        "GitHub refused to rerun CI run {id}: {}: {}",
+                        "{}: {}",
                         answer.status,
                         answer.message()
                     )));
