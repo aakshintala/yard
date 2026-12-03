@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::event::Event;
-use super::position::{CheckFailed, Facts, MAIN_MERGES, MERGE_REPAIRS, MergeRepair, Position, REVIEWS, failed_checks, next_step, place};
+use super::position::{
+    CheckFailed, Facts, MAIN_MERGES, MERGE_REPAIRS, MergeRepair, Position, REVIEWS, failed_checks,
+    next_step, place,
+};
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::touches_deep;
 use crate::dispatcher::UNPARKED;
