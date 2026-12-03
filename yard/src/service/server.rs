@@ -373,6 +373,7 @@ pub fn status(
     let parks = store.parks()?;
     let state = shared.lock().clone();
     let slots = &shared.slots;
+    let tokenless = store.jobs_without_tokens()?;
     let value = json!({
         "host": config.service.host,
         "paused": state.paused,
@@ -386,6 +387,7 @@ pub fn status(
             "since": park.since,
         })).collect::<Vec<_>>(),
         "builds": {"in_use": slots.in_use(), "cap": slots.cap()},
+        "jobs_without_tokens": tokenless,
     });
     let mut text = match state.paused {
         true => "launching: paused".to_string(),
@@ -401,6 +403,9 @@ pub fn status(
     let parked = parked.iter().map(ToString::to_string).collect();
     text += &format!("\nparked: {}", list(parked));
     text += &format!("\nbuilds: {} of {}", slots.in_use(), slots.cap());
+    for (step, count) in &tokenless {
+        text += &format!("\njobs_without_tokens: {step}\t{count}");
+    }
     let now = store.now();
     for park in &parks {
         let minutes = (now.0 - park.since.0).max(0) / 60_000;

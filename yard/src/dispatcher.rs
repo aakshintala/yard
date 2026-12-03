@@ -594,6 +594,9 @@ pub fn pass(
     };
     let now = clock.monotonic();
     let mut state = shared.lock();
+    if let Some(notice) = no_model_notice(&mut state.no_model, id, &result) {
+        eprintln!("yardd: {notice}");
+    }
     match again {
         Some(after) => state.not_before.insert(id, now + after),
         None => state.not_before.remove(&id),
@@ -644,6 +647,30 @@ pub fn pass(
         }
     }
     result
+}
+
+/// What to tell the operator when a pass ended in [`Wait::NoModel`]: the
+/// step and that no entry is usable, once per distinct reason. `told` holds
+/// the last reason told per ticket and clears when the ticket's pass ends any
+/// other way.
+fn no_model_notice(
+    told: &mut HashMap<TicketId, String>,
+    id: TicketId,
+    result: &Result<Report, ConductorError>,
+) -> Option<String> {
+    let Ok(Report {
+        outcome: Outcome::Wait {
+            step,
+            on: Wait::NoModel(why),
+        },
+        ..
+    }) = result
+    else {
+        told.remove(&id);
+        return None;
+    };
+    (told.insert(id, why.clone()).as_ref() != Some(why))
+        .then(|| format!("ticket {id} waits at {step}: no model entry is usable: {why}"))
 }
 
 /// Stop the jobs of a ticket yardd has just stopped, or only those under
@@ -1105,6 +1132,40 @@ mod tests {
         fake.advance(asked - wait);
         assert_eq!(dispatcher.tick().unwrap(), [id]);
         dispatcher.settle();
+    }
+
+    #[test]
+    fn a_no_model_wait_is_told_once_naming_the_step_and_that_no_entry_is_usable() {
+        let wait = |why: &str| {
+            Ok(Report {
+                outcome: Outcome::Wait {
+                    step: Step::Review,
+                    on: Wait::NoModel(why.to_string()),
+                },
+                alerts: Vec::new(),
+            })
+        };
+        let id = TicketId(7);
+        let mut told = HashMap::new();
+        let first = no_model_notice(&mut told, id, &wait("a-1 (family a wrote the change)"));
+        let first = first.unwrap();
+        assert!(first.contains(&id.to_string()), "{first}");
+        assert!(first.contains(&Step::Review.to_string()), "{first}");
+        assert!(first.contains("no model entry is usable"), "{first}");
+        assert!(first.contains("a-1 (family a wrote the change)"), "{first}");
+        // The same reason on the next pass is not told again; a new one is.
+        assert_eq!(
+            no_model_notice(&mut told, id, &wait("a-1 (family a wrote the change)")),
+            None
+        );
+        assert!(no_model_notice(&mut told, id, &wait("b-1 (depleted)")).is_some());
+        // A pass that ends otherwise clears it, so the next wait is told.
+        let done = Ok(Report {
+            outcome: Outcome::Done,
+            alerts: Vec::new(),
+        });
+        assert_eq!(no_model_notice(&mut told, id, &done), None);
+        assert!(no_model_notice(&mut told, id, &wait("b-1 (depleted)")).is_some());
     }
 
     /// A held ticket unparked after a block waits behind its blocker and goes

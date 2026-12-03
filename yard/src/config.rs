@@ -75,6 +75,11 @@ pub struct Role {
     /// section 1). Switchyard holds `workflows` with no `may` line.
     #[serde(default)]
     pub may: Vec<String>,
+    /// The models the role's session runs on (`docs/design/models.md`,
+    /// section 1): a list, one table, or a table of the three tiers, as a
+    /// `[models]` step. Absent, the role has none configured.
+    #[serde(default)]
+    pub model: Option<Step>,
 }
 
 impl Default for Role {
@@ -85,6 +90,7 @@ impl Default for Role {
             lessons_matched_max_bytes: default_lessons_max_bytes(),
             parks: Vec::new(),
             may: Vec::new(),
+            model: None,
         }
     }
 }
@@ -1166,6 +1172,47 @@ mod tests {
         let unknown = full + "\n[roles.flywheel]\nlessons_max_bytes = 1\n";
         let error = Config::parse(&unknown, Path::new("")).unwrap_err();
         assert!(error.to_string().contains("unknown field"), "{error}");
+    }
+
+    #[test]
+    fn a_role_s_model_takes_one_table_a_list_or_a_table_of_tiers() {
+        let full = testing::text("yard.db");
+        let names = |config: &Config| {
+            let step = config.role("flywheel").model.unwrap();
+            Tier::ALL.map(|tier| {
+                step.get(tier)
+                    .iter()
+                    .map(|m| m.model.clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let one = full.clone()
+            + "\n[roles.flywheel]\nmodel = { model = \"role-model\", family = \"family-a\" }\n";
+        let config = Config::parse(&one, Path::new("")).unwrap();
+        assert_eq!(names(&config), [["role-model"]; 3]);
+        let list = full.clone()
+            + "\n[roles.flywheel]\nmodel = [{ model = \"m1\", family = \"family-a\" }, \
+               { model = \"m2\", family = \"family-b\", weight = 2 }]\n";
+        let config = Config::parse(&list, Path::new("")).unwrap();
+        assert_eq!(names(&config), [["m1", "m2"]; 3]);
+        let tiers = full.clone()
+            + "\n[roles.flywheel.model]\nsmall = { model = \"s\", family = \"family-a\" }\n\
+               normal = { model = \"n\", family = \"family-a\" }\n\
+               deep = [{ model = \"d\", family = \"family-a\" }]\n";
+        let config = Config::parse(&tiers, Path::new("")).unwrap();
+        assert_eq!(names(&config), [["s"], ["n"], ["d"]]);
+        // A tier table missing a tier fails, as it does under `[models]`.
+        let missing = tiers.replacen("deep = ", "other = ", 1);
+        assert!(Config::parse(&missing, Path::new("")).is_err());
+        // No `model`: none.
+        let none = full + "\n[roles.flywheel]\ncommitments_cap = 5\n";
+        assert!(
+            Config::parse(&none, Path::new(""))
+                .unwrap()
+                .role("flywheel")
+                .model
+                .is_none()
+        );
     }
 
     #[test]

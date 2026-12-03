@@ -99,6 +99,10 @@ pub struct State {
     /// starts meanwhile.
     #[serde(skip)]
     pub unlisted: BTreeSet<TicketId>,
+    /// The `NoModel` wait each ticket's last pass ended in, so it is told to
+    /// the operator once, not on every pass.
+    #[serde(skip)]
+    pub no_model: HashMap<TicketId, String>,
 }
 
 impl Shared {

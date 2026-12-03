@@ -955,6 +955,37 @@ fn the_spend_brake_counts_tokens_times_the_entrys_weight() {
     );
 }
 
+/// A step none of whose jobs reported counts as zero in the brake, so `yard
+/// status` shows how many jobs of each step reported none.
+#[test]
+fn status_shows_the_jobs_without_tokens_per_step() {
+    let world = World::new("status-tokenless");
+    assert_eq!(
+        world.ask(&["status"]).value["jobs_without_tokens"],
+        json!({})
+    );
+    let ticket = world.ticket("silent", TicketKind::Task);
+    spent_on(&world.store, ticket, None, None);
+    spent_on(&world.store, ticket, None, None);
+    spent_on(&world.store, ticket, Some(50), None);
+    // A job never started is not one that reported no tokens.
+    let run = world.store.start_run(ticket, "lane-host").unwrap();
+    let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    world
+        .store
+        .finish_job(job.id, JobState::Failed, "not started", None)
+        .unwrap();
+    world.store.end_run(run, "done").unwrap();
+
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["jobs_without_tokens"], json!({"build": 2}));
+    assert!(
+        status.text.contains("jobs_without_tokens: build\t2"),
+        "{}",
+        status.text
+    );
+}
+
 /// A job that reported no tokens counts at the upper median of its kind's
 /// jobs that did, times its weight, so a ticket of such jobs is stopped.
 #[test]

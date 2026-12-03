@@ -170,6 +170,26 @@ impl Store {
         Ok(spends)
     }
 
+    /// How many ended jobs that started reported no tokens, by step (job
+    /// kind). A step none of whose jobs ever reported is counted as zero by
+    /// the spend brake, so this is the blind spot made visible. A check is
+    /// not a model job, and a job never started (no handle) is left out.
+    pub fn jobs_without_tokens(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, i64>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT jobs.kind, COUNT(*) FROM jobs
+             WHERE jobs.kind != ?1 AND jobs.state IS NOT NULL
+               AND jobs.handle IS NOT NULL AND jobs.tokens IS NULL
+             GROUP BY jobs.kind",
+        )?;
+        let check = super::text(&JobKind::Check)?;
+        let counts = statement
+            .query_map([check], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(counts)
+    }
+
     /// What each merged ticket of `repo` spent: every ticket in it whose
     /// record has `merge.done`.
     pub fn merged_spends(&self, repo: &str) -> Result<Vec<Spend>, StoreError> {
