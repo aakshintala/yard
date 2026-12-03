@@ -9,7 +9,8 @@
 //! the shortest prefix that fails. A failure prints its seed;
 //! `FOLD_SEED=<n> cargo test --test position_fold` replays one.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,7 +23,7 @@ use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::Worktree;
 use yard::ports::github::{Check, CheckState, PrRead, PrSnapshot, PrState, PrWait, RunAttempt};
 use yard::ports::job_runner::JobKind;
-use yard::store::{NewTicket, ReviewKind, Store, TicketKind};
+use yard::store::{EventRow, NewTicket, ReviewKind, Store, TicketKind};
 use yard::types::{
     CommitSha, FindingId, IssueNumber, JobId, PrNumber, ReviewId, TicketId, Tier, Timestamp,
 };
@@ -39,6 +40,14 @@ const MAX_PASSES: usize = 150;
 /// How a record, its fold and a PR read become a position: the fold under
 /// test, or a mutant that shows a check can fail.
 type Derive = fn(TicketKind, &[Event], &Facts, Option<&PrRead>) -> Derived;
+
+/// A record's fold, or what [`Facts::fold`] panicked with.
+type Folded = Result<Facts, String>;
+
+/// Fold `events` with `fold`, catching a panic.
+fn fold_caught(fold: fn(&[Event]) -> Facts, events: &[Event]) -> Folded {
+    catch_unwind(AssertUnwindSafe(|| fold(events))).map_err(|panic| panic_text(&panic))
+}
 
 /// The fold under test: [`position`] for a record already folded.
 fn the_fold(kind: TicketKind, _: &[Event], facts: &Facts, pr: Option<&PrRead>) -> Derived {
@@ -58,17 +67,21 @@ struct Case<'a> {
 }
 
 impl<'a> Case<'a> {
+    /// `facts` is the record's fold, or what the fold panicked with.
     fn new(
         derive: Derive,
         kind: TicketKind,
         events: &'a [Event],
-        facts: &Facts,
+        facts: &Folded,
         pr: Option<&'a PrRead>,
     ) -> Self {
-        let position = catch_unwind(AssertUnwindSafe(|| {
-            derive(kind, events, facts, pr).position
-        }))
-        .map_err(|panic| panic_text(&panic));
+        let position = match facts {
+            Ok(facts) => catch_unwind(AssertUnwindSafe(|| {
+                derive(kind, events, facts, pr).position
+            }))
+            .map_err(|panic| panic_text(&panic)),
+            Err(panic) => Err(format!("in the fold of the record: {panic}")),
+        };
         Case {
             kind,
             events,
@@ -147,24 +160,27 @@ const MERGE_NEEDS_CI_ON_THE_READ_HEAD: Invariant = Invariant {
 const A_PARK_HOLDS: Invariant = Invariant {
     name: "a parked ticket's position is a park until an unpark, answer or settle",
     check: |case| {
-        // A park the fold itself gave, recorded: with the same PR read and no
-        // event since but more park records, the position is still a park.
+        // A park the fold itself gave, recorded: with the same PR read and
+        // nothing since that releases it, the position is still a park.
         // Parks a step or `yardd` writes (a failed job, a missing CI run)
-        // are held by the dispatcher, not by the fold. An answer or a settle
-        // is appended with its unpark, so it is an event since the park.
-        let parks = case
-            .events
+        // are held by the dispatcher, not by the fold: `parked` is a record,
+        // not a state.
+        let Some(at) = case.events.iter().rposition(releases_or_parks) else {
+            return Ok(());
+        };
+        if !matches!(case.events[at], Event::Parked(_)) {
+            return Ok(());
+        }
+        let parks = case.events[..at]
             .iter()
             .rev()
             .take_while(|event| matches!(event, Event::Parked(_)))
             .count();
-        if parks == 0 {
-            return Ok(());
-        }
-        let before = &case.events[..case.events.len() - parks];
-        let facts = Facts::fold(before);
-        let Position::Park(report) = (case.derive)(case.kind, before, &facts, case.pr).position
-        else {
+        let before = &case.events[..at - parks];
+        let derived = fold_before_park(before, |facts| {
+            (case.derive)(case.kind, before, facts, case.pr)
+        });
+        let Position::Park(report) = derived.position else {
             return Ok(());
         };
         match &case.position {
@@ -176,6 +192,39 @@ const A_PARK_HOLDS: Invariant = Invariant {
         }
     },
 };
+
+thread_local! {
+    /// The last record [`fold_before_park`] folded, and its fold.
+    static BEFORE_PARK: RefCell<(Vec<Event>, Facts)> = RefCell::default();
+}
+
+/// `derive` on [`Facts::fold`] of the record before a park. The park check
+/// asks for the same fold every pass while a ticket is parked, so the last is
+/// kept.
+fn fold_before_park(before: &[Event], derive: impl FnOnce(&Facts) -> Derived) -> Derived {
+    BEFORE_PARK.with_borrow_mut(|(events, facts)| {
+        if events.as_slice() != before {
+            *facts = Facts::fold(before);
+            *events = before.to_vec();
+        }
+        derive(facts)
+    })
+}
+
+/// A park, or an event that releases one: an unpark, an answer, a settle,
+/// or what ends a park by its own rule (a close request, an acknowledgement
+/// of the rounds).
+fn releases_or_parks(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Parked(_)
+            | Event::Unparked { .. }
+            | Event::QuestionsAnswered { .. }
+            | Event::FindingsSettled { .. }
+            | Event::CloseRequested { .. }
+            | Event::RoundsAcknowledged { .. }
+    )
+}
 
 const AFTER_MERGE_IS_TERMINAL: Invariant = Invariant {
     name: "after_merge.done is terminal",
@@ -340,23 +389,28 @@ fn check(invariants: &[Invariant], case: &Case) -> Result<(), (&'static str, Str
 /// Called by a player after every event with the record, its fold, the PR
 /// read and the ticket's kind; returns the position, or `None` to stop at a failure.
 type Checker<'a> =
-    dyn FnMut(&[Event], &Facts, Option<&PrRead>, TicketKind) -> Option<Position> + 'a;
+    dyn FnMut(&[Event], &Folded, Option<&PrRead>, TicketKind) -> Option<Position> + 'a;
 
 /// Plays one sequence from a seed, calling the checker after every event,
 /// and returns the events it played.
 type Player = fn(u64, &mut Checker) -> Vec<Event>;
 
-/// One sequence in this many is also stored and read back. The store takes
-/// about 2 ms a sequence in a debug build, too slow for all of them; the 200
-/// a test stores hold every event kind many times over.
+/// One sequence in this many goes through the store; in the rest each event
+/// goes through the row and JSON text the store keeps, which is what can lose
+/// a field. The store takes about 2 ms a sequence in a debug build, too slow
+/// for all of them; the 200 a test stores hold every event kind many times
+/// over.
 const ROUND_TRIP_EVERY: u64 = 50;
 
-/// Play every seed against `invariants`, and when `round_trip`, store every
-/// [`ROUND_TRIP_EVERY`]th sequence and check its fold reads back the same.
+/// Play every seed against `invariants`, and when `round_trip`, check each
+/// sequence reads back the same: every [`ROUND_TRIP_EVERY`]th through the
+/// store, compared by its fold, the others event by event through rows and
+/// JSON text. An event that reads back equal folds equal.
 /// Panics with the first failure's report and a count of failing seeds per
 /// invariant.
 fn run(invariants: &[Invariant], round_trip: bool, play: Player) {
     let store = Store::in_memory(Arc::new(FakeClock::new(Timestamp(0)))).unwrap();
+    let mut rows_checked = HashSet::new();
     let mut failures: Vec<Failure> = Vec::new();
     for seed in seeds(SEQUENCES) {
         let mut failure = None;
@@ -377,9 +431,12 @@ fn run(invariants: &[Invariant], round_trip: bool, play: Player) {
                 }
             }
         });
-        if failure.is_none() && round_trip && seed % ROUND_TRIP_EVERY == 0 {
-            let stored = read_back(&store, &events).and_then(|read| same_fold(&events, &read));
-            if let Err(detail) = stored {
+        if failure.is_none() && round_trip {
+            let read = match seed % ROUND_TRIP_EVERY {
+                0 => read_back(&store, &events).and_then(|read| same_fold(&events, &read)),
+                _ => rows_read_back(&events, &mut rows_checked),
+            };
+            if let Err(detail) = read {
                 failure = Some(Failure {
                     seed,
                     invariant: "the fold of a sequence equals the fold of it read back from a store",
@@ -405,6 +462,35 @@ fn run(invariants: &[Invariant], round_trip: bool, play: Player) {
         }
         panic!("{}failing seeds per invariant: {counts:?}", first.report());
     }
+}
+
+/// Turn each event into the row the store keeps, its payload as JSON text,
+/// and read it back; it must equal the event. `checked` holds the events
+/// already read back, by their debug text, so each is checked once: keying
+/// by the row instead would pass a second event whose row dropped a field.
+fn rows_read_back(events: &[Event], checked: &mut HashSet<String>) -> Result<(), String> {
+    for (index, event) in events.iter().enumerate() {
+        if !checked.insert(format!("{event:?}")) {
+            continue;
+        }
+        let (name, payload) = event.to_row().map_err(|error| error.to_string())?;
+        let text = payload.to_string();
+        let row = EventRow {
+            seq: index as i64 + 1,
+            ticket: TicketId(1),
+            name,
+            payload: serde_json::from_str(&text).map_err(|error| error.to_string())?,
+            at: Timestamp(0),
+        };
+        let read = Event::from_row(&row).map_err(|error| format!("{}: {error}", row.name))?;
+        if read != *event {
+            return Err(format!(
+                "event {} reads back different: stored {event:?}, read back {read:?}",
+                index + 1
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Append `events` to a new ticket in `store` and read them back.
@@ -854,18 +940,30 @@ fn play_ticket(seed: u64, check: &mut Checker) -> Vec<Event> {
     let mut world = World::new(seed);
     let mut after_finish = 0;
     // The record only grows: fold it again only when it has.
-    let mut facts = Facts::default();
-    let mut folded = 0;
+    let mut folded = fold_caught(Facts::fold, &[]);
+    let mut checked = 0;
     for _ in 0..MAX_PASSES {
         if world.events.len() >= MAX_EVENTS {
             break;
         }
-        if folded != world.events.len() {
-            facts = Facts::fold(&world.events);
-            folded = world.events.len();
+        // A step may append more than one event: check each prefix it made,
+        // so the first failure is on the shortest. With nothing new, check
+        // the record again under a new PR read.
+        let len = world.events.len();
+        let mut last = None;
+        for n in (checked + 1).min(len)..=len {
+            if n != checked {
+                folded = fold_caught(Facts::fold, &world.events[..n]);
+            }
+            let pr = folded.as_ref().ok().and_then(|facts| world.read_pr(facts));
+            let position = check(&world.events[..n], &folded, pr.as_ref(), world.kind);
+            last = position.map(|position| (position, pr));
+            if last.is_none() {
+                return world.events[..n].to_vec();
+            }
         }
-        let pr = world.read_pr(&facts);
-        let Some(position) = check(&world.events, &facts, pr.as_ref(), world.kind) else {
+        checked = len;
+        let (Some((position, pr)), Ok(facts)) = (last, &folded) else {
             break;
         };
         if position == Position::Finished {
@@ -874,15 +972,15 @@ fn play_ticket(seed: u64, check: &mut Checker) -> Vec<Event> {
             if after_finish > 3 {
                 break;
             }
-            world.outside(&facts);
+            world.outside(facts);
             continue;
         }
         if world.parked || world.rng.chance(15) {
-            world.outside(&facts);
+            world.outside(facts);
             continue;
         }
         match position {
-            Position::Run(step) => world.step(step, &facts, pr.as_ref()),
+            Position::Run(step) => world.step(step, facts, pr.as_ref()),
             Position::Park(report) => world.push(Event::Parked(report)),
             Position::Wait { .. } | Position::Finished => {}
         }
@@ -1030,9 +1128,9 @@ fn play_noise(seed: u64, check: &mut Checker) -> Vec<Event> {
     for _ in 0..length {
         let event = any_event(&mut world.rng);
         world.events.push(event);
-        let facts = Facts::fold(&world.events);
-        let pr = world.read_pr(&facts);
-        if check(&world.events, &facts, pr.as_ref(), world.kind).is_none() {
+        let folded = fold_caught(Facts::fold, &world.events);
+        let pr = folded.as_ref().ok().and_then(|facts| world.read_pr(facts));
+        if check(&world.events, &folded, pr.as_ref(), world.kind).is_none() {
             break;
         }
     }
@@ -1138,7 +1236,7 @@ fn always_merge(_: TicketKind, _: &[Event], _: &Facts, _: Option<&PrRead>) -> De
 }
 
 fn holds(invariant: &Invariant, derive: Derive, events: &[Event], pr: Option<&PrRead>) -> bool {
-    let facts = Facts::fold(events);
+    let facts = Ok(Facts::fold(events));
     let case = Case::new(derive, TicketKind::Task, events, &facts, pr);
     check(std::slice::from_ref(invariant), &case).is_ok()
 }
@@ -1235,6 +1333,65 @@ fn the_park_check_fails_on_a_fold_that_runs_past_its_own_park() {
     };
     assert!(holds(&A_PARK_HOLDS, the_fold, &events, None));
     assert!(!holds(&A_PARK_HOLDS, runs_past_a_park, &events, None));
+
+    // An event that releases nothing, after the park: the park still holds.
+    events.push(Event::Other {
+        name: "board.posted".to_string(),
+        payload: json!({ "thread": 1 }),
+    });
+    let runs_past_a_post: Derive = |kind, events, facts, pr| match events.last() {
+        Some(Event::Other { .. }) => Derived {
+            position: Position::Run(Step::Build),
+            rounds: Rounds::during(0),
+        },
+        _ => the_fold(kind, events, facts, pr),
+    };
+    assert!(holds(&A_PARK_HOLDS, the_fold, &events, None));
+    assert!(!holds(&A_PARK_HOLDS, runs_past_a_post, &events, None));
+
+    // The answer releases it.
+    events.push(Event::QuestionsAnswered {
+        by: "surveyor".to_string(),
+    });
+    assert!(holds(&A_PARK_HOLDS, runs_past_a_post, &events, None));
+}
+
+#[test]
+fn the_panic_check_fails_on_a_fold_of_the_record_that_panics() {
+    let events = reviewed(&[]);
+    let folded = fold_caught(|_| panic!("a mutant fold of the record"), &events);
+    let case = Case::new(the_fold, TicketKind::Task, &events, &folded, None);
+    let (name, detail) = check(&[NEVER_PANICS], &case).unwrap_err();
+    assert_eq!(name, NEVER_PANICS.name);
+    assert!(detail.contains("a mutant fold of the record"), "{detail}");
+}
+
+#[test]
+fn every_event_a_step_appends_is_checked_on_its_own_prefix() {
+    // The question step appends its questions and their park together: the
+    // record ending at the questions must be checked too.
+    let mut seen = false;
+    for seed in 0..500 {
+        play_ticket(seed, &mut |events, folded, pr, kind| {
+            let questions = |event: &Event| matches!(event, Event::QuestionsAsked { questions, .. } if !questions.is_empty());
+            seen |= events.last().is_some_and(questions);
+            Case::new(the_fold, kind, events, folded, pr).position.ok()
+        });
+    }
+    assert!(seen, "no prefix ending at questions asked was checked");
+}
+
+#[test]
+fn the_row_check_fails_on_an_event_that_reads_back_as_another() {
+    // A foreign event named like a conductor event reads back as that event.
+    let posing = Event::Other {
+        name: "push.done".to_string(),
+        payload: json!({ "commit": "c1" }),
+    };
+    let mut checked = HashSet::new();
+    assert_eq!(rows_read_back(&reviewed(&[1]), &mut checked), Ok(()));
+    let error = rows_read_back(&[claimed(), posing], &mut checked).unwrap_err();
+    assert!(error.starts_with("event 2 reads back different"), "{error}");
 }
 
 #[test]
