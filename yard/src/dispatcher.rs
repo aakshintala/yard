@@ -30,8 +30,8 @@ use std::time::Duration;
 use serde_json::json;
 
 use crate::conductor::{
-    ConductorError, Event, Facts, Outcome, ParkReason, ParkReport, Position, Report, Step, Wait,
-    place,
+    ConductorError, Event, Facts, Outcome, ParkReason, ParkReport, Position, Report, Shape, Step,
+    Wait, place,
 };
 use crate::config::Config;
 use crate::ports::clock::Clock;
@@ -685,7 +685,7 @@ fn park_failed(
         .iter()
         .filter_map(|row| Event::from_row(row).ok())
         .collect();
-    let step = match place(ticket.kind, &Facts::fold(&events), None).position {
+    let step = match place(Shape::from(&ticket), &Facts::fold(&events), None).position {
         Position::Run(step) | Position::Wait { step, .. } => step,
         Position::Park(report) => report.step,
         Position::Finished => Step::AfterMerge,

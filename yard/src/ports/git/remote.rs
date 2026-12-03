@@ -76,6 +76,17 @@ impl Git for RemoteGit {
         self.call(ticket, GitCall::Worktree { repo })
     }
 
+    fn worktree_on(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        branch: &str,
+    ) -> Result<Option<Worktree>, PortError> {
+        let repo = repo.to_string();
+        let branch = branch.to_string();
+        self.call(ticket, GitCall::WorktreeOn { repo, branch })
+    }
+
     fn changed(&self, worktree: &Worktree) -> Result<bool, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::Changed { worktree })
     }

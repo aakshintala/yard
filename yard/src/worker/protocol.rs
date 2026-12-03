@@ -85,6 +85,10 @@ pub enum GitCall {
     Worktree {
         repo: String,
     },
+    WorktreeOn {
+        repo: String,
+        branch: String,
+    },
     Changed {
         worktree: Worktree,
     },
@@ -163,6 +167,7 @@ impl GitCall {
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }
+            | GitCall::WorktreeOn { .. }
             | GitCall::RemoveWorktree { .. }
             | GitCall::DeleteBranch { .. } => None,
         }

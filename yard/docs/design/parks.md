@@ -67,6 +67,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `head_moved` | flywheel | Someone pushed to the lane's branch |
 | `round_limit` | flywheel | A brake |
 | `no_progress` | flywheel | A brake |
+| `branch_missing` (move.md section 4) | flywheel | The ticket's branch is gone from the remote. `seen` names it; the taker pushes it back and unparks, or closes the ticket |
 | `spend.stopped` | flywheel | A brake. The record is `spend.stopped`, not `parked`; it gets a taker and a topic the same way |
 | `stopped` (console-api.md, the stop-lane button) | flywheel | Someone stopped the job by hand; `seen` names who |
 | `ci_missing` | switchyard | CI did not start: tooling. `seen` says why, below |

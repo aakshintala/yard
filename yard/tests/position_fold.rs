@@ -52,7 +52,7 @@ fn fold_caught(fold: fn(&[Event]) -> Facts, events: &[Event]) -> Folded {
 
 /// The fold under test: [`position`] for a record already folded.
 fn the_fold(kind: TicketKind, _: &[Event], facts: &Facts, pr: Option<&PrRead>) -> Derived {
-    place(kind, facts, pr)
+    place(kind.into(), facts, pr)
 }
 
 /// One record and PR read, with the position `derive` gives it and the model
@@ -793,7 +793,9 @@ impl World {
                 // The conductor appends questions and their park together.
                 let job = self.job();
                 self.push(Event::QuestionsAsked { job, questions });
-                if let Position::Park(report) = position(self.kind, &self.events, None).position {
+                if let Position::Park(report) =
+                    position(self.kind.into(), &self.events, None).position
+                {
                     self.push(Event::Parked(report));
                 }
                 return;
@@ -1430,7 +1432,7 @@ fn the_park_check_fails_on_a_fold_that_runs_past_its_own_park() {
             questions: vec!["Which flag name?".to_string()],
         },
     ];
-    let Position::Park(report) = position(TicketKind::Task, &events, None).position else {
+    let Position::Park(report) = position(TicketKind::Task.into(), &events, None).position else {
         panic!("questions park");
     };
     events.push(Event::Parked(report));
@@ -1545,7 +1547,8 @@ fn a_conflict_park_holds_until_its_unpark() {
     };
     snapshot.conflicting = true;
     let pr = PrRead::Ready(snapshot);
-    let Position::Park(report) = position(TicketKind::Task, &events, Some(&pr)).position else {
+    let Position::Park(report) = position(TicketKind::Task.into(), &events, Some(&pr)).position
+    else {
         panic!("the third conflict parks");
     };
     events.push(Event::Parked(report));

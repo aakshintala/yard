@@ -40,6 +40,39 @@ pub struct Ticket {
     /// conductor recorded; see [`crate::conductor::Facts`].
     pub tier: Tier,
     pub created_at: Timestamp,
+    /// Labels carried for the repo (move.md section 2), sorted. Yard gives
+    /// none a meaning.
+    pub labels: Vec<String>,
+    pub milestone: Option<String>,
+    /// The remote branch the ticket's work is on, when it is not yard's own
+    /// `yard/t-<n>`. Written by an import only.
+    pub branch: Option<String>,
+    /// Fix rounds the ticket used before it came to yard.
+    pub rounds_before: u32,
+    /// The ticket gets the diagnose step before its build, whatever its kind.
+    pub diagnose_first: bool,
+}
+
+/// What a ticket moved onto yard carries beside a [`NewTicket`]'s fields.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Moved {
+    pub labels: Vec<String>,
+    pub milestone: Option<String>,
+    pub branch: Option<String>,
+    pub rounds_before: u32,
+    pub diagnose_first: bool,
+}
+
+/// A condition that ends by itself, before which a ticket is not ready.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Hold {
+    /// Until 00:00 UTC of a date: `until` is that instant.
+    Date { until: Timestamp },
+    /// Until a sighting comment lands on the ticket's issue.
+    Sighting,
+    /// Until the repo's issue `issue` closes on GitHub.
+    Issue { issue: IssueNumber },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,8 +88,13 @@ pub struct NewTicket {
     pub tier: Tier,
 }
 
-const COLUMNS: &str =
-    "id, github_issue, repo, title, body, state, kind, internal, created_at, tier";
+const COLUMNS: &str = "id, github_issue, repo, title, body, state, kind, internal, created_at, tier, \
+     labels, milestone, branch, rounds_before, diagnose_first";
+
+/// A held ticket, as SQL over `tickets.id` with the clock at `?now`: a hold
+/// row that is not a date already reached.
+const HELD: &str = "EXISTS (SELECT 1 FROM holds
+     WHERE holds.ticket_id = tickets.id AND (holds.until IS NULL OR holds.until > :now))";
 
 fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {
     Ok(Ticket {
@@ -70,15 +108,166 @@ fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {
         internal: row.get(7)?,
         created_at: Timestamp(row.get(8)?),
         tier: parsed(row, 9)?,
+        labels: serde_json::from_str(&row.get::<_, String>(10)?).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(10, rusqlite::types::Type::Text, error.into())
+        })?,
+        milestone: row.get(11)?,
+        branch: row.get(12)?,
+        rounds_before: row.get(13)?,
+        diagnose_first: row.get(14)?,
     })
+}
+
+/// A label set as stored: sorted, each once.
+fn labels_text(labels: &[String]) -> Result<String, StoreError> {
+    let mut labels = labels.to_vec();
+    labels.sort();
+    labels.dedup();
+    Ok(serde_json::to_string(&labels)?)
+}
+
+/// A hold as its row's key and date: kind, issue (0 unless an issue hold)
+/// and `until`.
+fn hold_row(hold: &Hold) -> (&'static str, i64, Option<i64>) {
+    match hold {
+        Hold::Date { until } => ("date", 0, Some(until.0)),
+        Hold::Sighting => ("sighting", 0, None),
+        Hold::Issue { issue } => ("issue", issue.0, None),
+    }
 }
 
 impl Store {
     /// Create an open ticket. The store picks the id.
     pub fn new_ticket(&self, new: &NewTicket) -> Result<Ticket, StoreError> {
+        self.new_ticket_moved(new, &Moved::default())
+    }
+
+    /// [`Store::new_ticket`] with what a moved ticket carries, in one
+    /// transaction.
+    pub fn new_ticket_moved(&self, new: &NewTicket, moved: &Moved) -> Result<Ticket, StoreError> {
         let tx = self.transaction()?;
-        let ticket = self.insert_ticket(new)?;
+        let id = self.insert_ticket(new)?.id;
+        self.conn.execute(
+            "UPDATE tickets SET labels = ?2, milestone = ?3, branch = ?4, rounds_before = ?5,
+                 diagnose_first = ?6
+             WHERE id = ?1",
+            params![
+                id.0,
+                labels_text(&moved.labels)?,
+                moved.milestone,
+                moved.branch,
+                moved.rounds_before,
+                moved.diagnose_first,
+            ],
+        )?;
+        let ticket = self.ticket(id)?;
         tx.commit()?;
+        Ok(ticket)
+    }
+
+    /// Add `label` to an open ticket, or take it off with `remove`. Adding a
+    /// label it has, or removing one it lacks, changes nothing.
+    pub fn label(&self, id: TicketId, label: &str, remove: bool) -> Result<Ticket, StoreError> {
+        let tx = self.transaction()?;
+        let mut ticket = self.open_ticket(id)?;
+        ticket.labels.retain(|have| have != label);
+        if !remove {
+            ticket.labels.push(label.to_string());
+        }
+        self.conn.execute(
+            "UPDATE tickets SET labels = ?2 WHERE id = ?1",
+            params![id.0, labels_text(&ticket.labels)?],
+        )?;
+        let ticket = self.ticket(id)?;
+        tx.commit()?;
+        Ok(ticket)
+    }
+
+    /// Set an open ticket's milestone, or clear it with `None`.
+    pub fn set_milestone(
+        &self,
+        id: TicketId,
+        milestone: Option<&str>,
+    ) -> Result<Ticket, StoreError> {
+        let tx = self.transaction()?;
+        self.open_ticket(id)?;
+        self.conn.execute(
+            "UPDATE tickets SET milestone = ?2 WHERE id = ?1",
+            params![id.0, milestone],
+        )?;
+        let ticket = self.ticket(id)?;
+        tx.commit()?;
+        Ok(ticket)
+    }
+
+    /// Put `hold` on an open ticket. A date hold replaces the ticket's date
+    /// hold; a sighting or issue hold it has changes nothing.
+    pub fn hold(&self, id: TicketId, hold: &Hold) -> Result<(), StoreError> {
+        let tx = self.transaction()?;
+        self.open_ticket(id)?;
+        let (kind, issue, until) = hold_row(hold);
+        self.conn.execute(
+            "INSERT INTO holds (ticket_id, kind, issue, until, set_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (ticket_id, kind, issue) DO UPDATE SET until = excluded.until,
+                 set_at = excluded.set_at",
+            params![id.0, kind, issue, until, self.now().0],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Remove the ticket's hold of `hold`'s kind (for an issue hold, on that
+    /// issue; a date hold's date is not compared), or every hold with `None`.
+    /// Removing a hold the ticket lacks changes nothing.
+    pub fn clear_hold(&self, id: TicketId, hold: Option<&Hold>) -> Result<(), StoreError> {
+        self.ticket(id)?;
+        match hold {
+            None => self
+                .conn
+                .execute("DELETE FROM holds WHERE ticket_id = ?1", [id.0])?,
+            Some(hold) => {
+                let (kind, issue, _) = hold_row(hold);
+                self.conn.execute(
+                    "DELETE FROM holds WHERE ticket_id = ?1 AND kind = ?2 AND issue = ?3",
+                    params![id.0, kind, issue],
+                )?
+            }
+        };
+        Ok(())
+    }
+
+    /// The ticket's holds that have not ended: a date hold whose date the
+    /// clock has reached has ended by itself. Date first, then sighting, then
+    /// issues by number.
+    pub fn holds(&self, id: TicketId) -> Result<Vec<Hold>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT kind, issue, until FROM holds
+             WHERE ticket_id = ?1 AND (until IS NULL OR until > ?2)
+             ORDER BY CASE kind WHEN 'date' THEN 0 WHEN 'sighting' THEN 1 ELSE 2 END, issue",
+        )?;
+        let holds = statement
+            .query_map(params![id.0, self.now().0], |row| {
+                let kind: String = row.get(0)?;
+                Ok(match kind.as_str() {
+                    "date" => Hold::Date {
+                        until: Timestamp(row.get(2)?),
+                    },
+                    "sighting" => Hold::Sighting,
+                    _ => Hold::Issue {
+                        issue: IssueNumber(row.get(1)?),
+                    },
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(holds)
+    }
+
+    /// The ticket, refused when closed.
+    fn open_ticket(&self, id: TicketId) -> Result<Ticket, StoreError> {
+        let ticket = self.ticket(id)?;
+        if ticket.state == TicketState::Closed {
+            return Err(StoreError::Closed(id));
+        }
         Ok(ticket)
     }
 
@@ -152,6 +341,21 @@ impl Store {
         Ok(row)
     }
 
+    /// The tickets that carry every one of `labels` and, when given, the
+    /// milestone `milestone`, oldest first. Exact matches.
+    pub fn list_tickets_where(
+        &self,
+        labels: &[String],
+        milestone: Option<&str>,
+    ) -> Result<Vec<Ticket>, StoreError> {
+        Ok(self
+            .list_tickets()?
+            .into_iter()
+            .filter(|ticket| labels.iter().all(|label| ticket.labels.contains(label)))
+            .filter(|ticket| milestone.is_none_or(|want| ticket.milestone.as_deref() == Some(want)))
+            .collect())
+    }
+
     /// Every ticket, oldest first.
     pub fn list_tickets(&self) -> Result<Vec<Ticket>, StoreError> {
         let mut statement = self
@@ -179,24 +383,31 @@ impl Store {
         Ok(blockers)
     }
 
-    /// The ready list: every open ticket with no open blocker and no live
-    /// claim, oldest first.
+    /// The ready list: every open ticket with no open blocker, no live claim
+    /// and no hold that has not ended, oldest first.
     pub fn ready_list(&self) -> Result<Vec<Ticket>, StoreError> {
-        let mut statement = self.conn.prepare(&format!(
-            "SELECT {COLUMNS} FROM tickets
+        let mut statement = self.conn.prepare(
+            &format!(
+                "SELECT {COLUMNS} FROM tickets
              WHERE state = ?1
+               AND NOT {HELD}
                AND NOT EXISTS (
                    SELECT 1 FROM deps
                    JOIN tickets blocker ON blocker.id = deps.blocked_by
                    WHERE deps.ticket_id = tickets.id AND blocker.state = ?1)
                AND NOT EXISTS (
                    SELECT 1 FROM claims
-                   WHERE claims.ticket_id = tickets.id AND claims.expires_at > ?2)
+                   WHERE claims.ticket_id = tickets.id AND claims.expires_at > :now)
              ORDER BY id"
-        ))?;
+            )
+            .replace("?1", ":open"),
+        )?;
         let tickets = statement
             .query_map(
-                params![text(&TicketState::Open)?, self.now().0],
+                rusqlite::named_params! {
+                    ":open": text(&TicketState::Open)?,
+                    ":now": self.now().0,
+                },
                 ticket_from,
             )?
             .collect::<Result<_, _>>()?;
@@ -553,5 +764,109 @@ mod tests {
         assert_eq!(store.close_ticket(other.id).unwrap(), vec![blocked.id]);
         assert_eq!(ids(store.ready_list().unwrap()), vec![blocked.id]);
         assert_eq!(store.close_ticket(other.id).unwrap(), vec![blocked.id]);
+    }
+
+    #[test]
+    fn a_held_ticket_is_off_the_ready_list_and_a_date_hold_ends_by_itself() {
+        let (store, clock) = store();
+        let id = ticket(&store, "held", &[]).id;
+        let ready = |store: &Store| store.ready_list().unwrap().len();
+        let until = Timestamp(store.now().0 + 60_000);
+
+        store.hold(id, &Hold::Date { until }).unwrap();
+        // A second date replaces the first.
+        let later = Timestamp(until.0 + 60_000);
+        store.hold(id, &Hold::Date { until: later }).unwrap();
+        store.hold(id, &Hold::Sighting).unwrap();
+        for issue in [12, 7, 12] {
+            let issue = IssueNumber(issue);
+            store.hold(id, &Hold::Issue { issue }).unwrap();
+        }
+        let issue = |n| Hold::Issue {
+            issue: IssueNumber(n),
+        };
+        assert_eq!(
+            store.holds(id).unwrap(),
+            vec![
+                Hold::Date { until: later },
+                Hold::Sighting,
+                issue(7),
+                issue(12)
+            ]
+        );
+        assert_eq!(ready(&store), 0);
+
+        store.clear_hold(id, Some(&Hold::Sighting)).unwrap();
+        store.clear_hold(id, Some(&issue(7))).unwrap();
+        assert_eq!(
+            store.holds(id).unwrap(),
+            vec![Hold::Date { until: later }, issue(12)]
+        );
+        store.clear_hold(id, Some(&issue(12))).unwrap();
+        assert_eq!(ready(&store), 0);
+
+        // The date hold ends when the clock reaches it: no one acts.
+        clock.advance(Duration::from_secs(119));
+        assert_eq!(ready(&store), 0);
+        clock.advance(Duration::from_secs(1));
+        assert_eq!(store.holds(id).unwrap(), Vec::new());
+        assert_eq!(ready(&store), 1);
+
+        // Clearing with no kind removes every hold.
+        store.hold(id, &Hold::Sighting).unwrap();
+        store.hold(id, &issue(3)).unwrap();
+        store.clear_hold(id, None).unwrap();
+        assert_eq!(store.holds(id).unwrap(), Vec::new());
+        assert_eq!(ready(&store), 1);
+
+        store.close_ticket(id).unwrap();
+        assert!(matches!(
+            store.hold(id, &Hold::Sighting),
+            Err(StoreError::Closed(_))
+        ));
+    }
+
+    #[test]
+    fn labels_and_milestone_are_set_and_filter_the_list_by_exact_match() {
+        let (store, _) = store();
+        let moved = Moved {
+            labels: vec!["bug".to_string(), "area:tui".to_string(), "bug".to_string()],
+            milestone: Some("v0.0.1".to_string()),
+            branch: Some("fix/thing".to_string()),
+            rounds_before: 3,
+            diagnose_first: true,
+        };
+        let a = store
+            .new_ticket_moved(&new_ticket("a", &[]), &moved)
+            .unwrap();
+        assert_eq!(a.labels, ["area:tui", "bug"]);
+        assert_eq!(a.milestone.as_deref(), Some("v0.0.1"));
+        assert_eq!(a.branch.as_deref(), Some("fix/thing"));
+        assert_eq!(a.rounds_before, 3);
+        assert!(a.diagnose_first);
+        assert_eq!(store.ticket(a.id).unwrap(), a);
+        let b = ticket(&store, "b", &[]).id;
+        assert_eq!(store.ticket(b).unwrap().labels, Vec::<String>::new());
+
+        store.label(b, "area:tui", false).unwrap();
+        store.label(b, "area:tui", false).unwrap();
+        store.label(a.id, "bug", true).unwrap();
+        assert_eq!(store.ticket(a.id).unwrap().labels, ["area:tui"]);
+
+        let ids = |labels: &[&str], milestone: Option<&str>| {
+            let labels: Vec<String> = labels.iter().map(|l| l.to_string()).collect();
+            let found = store.list_tickets_where(&labels, milestone).unwrap();
+            found.iter().map(|t| t.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&["area:tui"], None), vec![a.id, b]);
+        assert_eq!(ids(&["area:*"], None), Vec::new());
+        assert_eq!(ids(&["area:tui"], Some("v0.0.1")), vec![a.id]);
+        store.label(b, "docs", false).unwrap();
+        assert_eq!(ids(&["area:tui", "docs"], None), vec![b]);
+
+        store.set_milestone(b, Some("v0.0.1")).unwrap();
+        store.set_milestone(a.id, None).unwrap();
+        assert_eq!(ids(&[], Some("v0.0.1")), vec![b]);
+        assert_eq!(store.ticket(a.id).unwrap().milestone, None);
     }
 }

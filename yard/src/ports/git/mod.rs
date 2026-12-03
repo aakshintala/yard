@@ -37,6 +37,17 @@ pub trait Git {
     /// Create the ticket's worktree and branch, or return the ones that exist.
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
 
+    /// As [`Git::worktree`], for a ticket whose work is on the remote branch
+    /// `branch`: the ticket's branch starts from it and tracks it, and a push
+    /// or fetch of the worktree goes to it. `None` when neither the ticket's
+    /// branch nor `branch` on the remote exists; it never starts from main.
+    fn worktree_on(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        branch: &str,
+    ) -> Result<Option<Worktree>, PortError>;
+
     /// Whether the worktree has any change to commit: a changed, new or
     /// deleted file.
     fn changed(&self, worktree: &Worktree) -> Result<bool, PortError>;

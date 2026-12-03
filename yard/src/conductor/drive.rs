@@ -9,7 +9,7 @@ use super::claims;
 use super::event::Event;
 use super::position::{
     CheckFailed, Facts, LOST_CHECKS, MAIN_MERGES, MERGE_REPAIRS, MergeRepair, Position, REVIEWS,
-    failed_checks, next_step, place, stuck_seen,
+    Shape, failed_checks, next_step, place, stuck_seen,
 };
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::touches_deep;
@@ -222,7 +222,7 @@ impl Conductor<'_> {
             let pr = match self.read_pr(ticket, &facts) {
                 Ok(pr) => pr,
                 Err(PortError::RateLimited { wait, .. }) => {
-                    let step = next_step(ticket.kind, &facts);
+                    let step = next_step(Shape::from(ticket), &facts);
                     let outcome = Outcome::Wait {
                         step,
                         on: Wait::RateLimited(wait),
@@ -231,7 +231,7 @@ impl Conductor<'_> {
                 }
                 Err(error) => return Err(error.into()),
             };
-            let derived = place(ticket.kind, &facts, pr.as_ref());
+            let derived = place(Shape::from(ticket), &facts, pr.as_ref());
             if derived.rounds.alert {
                 alerts.push(derived.rounds.round);
             }
@@ -267,7 +267,7 @@ impl Conductor<'_> {
                 Position::Wait { step, on } => Outcome::Wait { step, on },
                 Position::Park(report) if report.reason == ParkReason::FindingStuck => {
                     Outcome::Park(ParkReport {
-                        seen: self.stuck_seen(ticket.id, &facts)?,
+                        seen: self.stuck_seen(ticket, &facts)?,
                         ..report
                     })
                 }
@@ -305,9 +305,9 @@ impl Conductor<'_> {
 
     /// The `seen` of a `finding_stuck` park: each stuck finding's id and the
     /// first line of its stored text, so every pass writes the same `seen`.
-    fn stuck_seen(&self, ticket: TicketId, facts: &Facts) -> Result<String, ConductorError> {
-        let findings = self.store.findings_named(ticket, &facts.stuck())?;
-        Ok(stuck_seen(facts, |id| {
+    fn stuck_seen(&self, ticket: &Ticket, facts: &Facts) -> Result<String, ConductorError> {
+        let findings = self.store.findings_named(ticket.id, &facts.stuck())?;
+        Ok(stuck_seen(Shape::from(ticket), facts, |id| {
             findings
                 .iter()
                 .find(|finding| finding.id == id)
@@ -352,14 +352,14 @@ impl Conductor<'_> {
                         }
                     }
                 }
-                let placed = place(ticket.kind, &Facts::fold(&events), pr).position;
+                let placed = place(Shape::from(ticket), &Facts::fold(&events), pr).position;
                 // A stuck park also names its findings: one settled since the
                 // read makes the `seen` stale, so the pass places again.
                 let still = matches!(
                     placed,
                     Position::Park(ref now) if now.reason == report.reason
                         && (report.reason != ParkReason::FindingStuck
-                            || now.seen == stuck_seen(facts, |_| None))
+                            || now.seen == stuck_seen(Shape::from(ticket), facts, |_| None))
                 );
                 if !still {
                     written = false;
@@ -514,10 +514,30 @@ impl Conductor<'_> {
         let job = |kind, worktree: &Worktree, brief, findings| {
             job_on(kind, worktree, brief, findings, None)
         };
-        let brief = self.brief(ticket)?;
+        // Only the jobs that write to the branch are told of the work on it.
+        let existing = match step {
+            Step::Diagnose | Step::Build | Step::Fix => self.existing_work(ticket)?,
+            _ => None,
+        };
+        let brief = self.brief(ticket, existing.as_deref())?;
         let event = match step {
             Step::Claim => {
-                let worktree = self.git.worktree(&ticket.repo, ticket.id)?;
+                let worktree = match &ticket.branch {
+                    None => self.git.worktree(&ticket.repo, ticket.id)?,
+                    Some(branch) => match self.git.worktree_on(&ticket.repo, ticket.id, branch)? {
+                        Some(worktree) => worktree,
+                        None => {
+                            return Err(Halt::Park(ParkReport {
+                                step,
+                                reason: ParkReason::BranchMissing,
+                                seen: format!(
+                                    "the ticket's branch `{branch}` is not on the remote"
+                                ),
+                                logs: Vec::new(),
+                            }));
+                        }
+                    },
+                };
                 if let MergeMain::Conflict { paths, .. } = self.git.merge_main(&worktree)? {
                     self.git.abort_merge(&worktree)?;
                     return Err(Halt::Park(ParkReport {
@@ -544,7 +564,7 @@ impl Conductor<'_> {
                 // parked over.
                 let mut events = self.events(ticket.id)?;
                 events.push(asked.clone());
-                match place(ticket.kind, &Facts::fold(&events), None).position {
+                match place(Shape::from(ticket), &Facts::fold(&events), None).position {
                     Position::Park(report) => {
                         let rows = [
                             asked.to_row().map_err(StoreError::Json)?,
@@ -690,7 +710,7 @@ impl Conductor<'_> {
                 let body = self.pr_body(ticket, None)?;
                 let pr = github.open_pr(&OpenPr {
                     repo: ticket.repo.clone(),
-                    branch: need(&facts.worktree, "a worktree")?.branch.clone(),
+                    branch: pr_branch(ticket, need(&facts.worktree, "a worktree")?),
                     head: need(&facts.pushed, "a pushed commit")?.clone(),
                     title: ticket.title.clone(),
                     body,
@@ -762,7 +782,7 @@ impl Conductor<'_> {
                     MergeMain::Conflict { paths, .. } => {
                         self.git.abort_merge(worktree)?;
                         return Err(Halt::Park(ParkReport {
-                            step: next_step(ticket.kind, facts),
+                            step: next_step(Shape::from(ticket), facts),
                             reason: ParkReason::MergeConflict,
                             seen: format!("merging main conflicts in {}", paths.join(", ")),
                             logs: Vec::new(),
@@ -775,7 +795,7 @@ impl Conductor<'_> {
                     && let (Some(seen), _, _) = failed_checks(facts, &snapshot.checks)
                 {
                     return Err(Halt::Park(ParkReport {
-                        step: next_step(ticket.kind, facts),
+                        step: next_step(Shape::from(ticket), facts),
                         reason: ParkReason::CiFailed,
                         seen,
                         logs: Vec::new(),
@@ -809,7 +829,7 @@ impl Conductor<'_> {
                             _ => Vec::new(),
                         };
                         return Err(Halt::Park(ParkReport {
-                            step: next_step(ticket.kind, facts),
+                            step: next_step(Shape::from(ticket), facts),
                             reason: ParkReason::CiFailed,
                             seen: format!(
                                 "CI failed on {}; rerun refused: {reason}",
@@ -893,7 +913,7 @@ impl Conductor<'_> {
                 };
                 // The step that read the conflict: the CI wait or the merge.
                 return Err(Halt::Park(ParkReport {
-                    step: next_step(ticket.kind, facts),
+                    step: next_step(Shape::from(ticket), facts),
                     reason: ParkReason::MergeConflict,
                     seen,
                     logs: Vec::new(),
@@ -1104,8 +1124,11 @@ impl Conductor<'_> {
 
     /// What every model job is started with: the ticket, then its settled
     /// decisions and amendments, which override the ticket text.
-    fn brief(&self, ticket: &Ticket) -> Result<String, StoreError> {
+    fn brief(&self, ticket: &Ticket, existing: Option<&str>) -> Result<String, StoreError> {
         let mut brief = format!("{}\n\n{}", ticket.title, ticket.body);
+        if let Some(existing) = existing {
+            brief.push_str(&format!("\n\n{existing}"));
+        }
         let decisions = self.store.decisions(ticket.id)?;
         let settled: Vec<_> = decisions.iter().filter(|d| d.settled()).collect();
         brief.push_str("\n\n## Amendments\n\n");
@@ -1123,6 +1146,29 @@ impl Conductor<'_> {
             brief.push_str(&line);
         }
         Ok(brief)
+    }
+
+    /// For a ticket whose work exists on its `branch`, the paragraph that
+    /// says so (move.md section 4). The PR is read live; with no open PR the
+    /// paragraph names none.
+    fn existing_work(&self, ticket: &Ticket) -> Result<Option<String>, ConductorError> {
+        let Some(branch) = &ticket.branch else {
+            return Ok(None);
+        };
+        let github = self.github.for_ticket(ticket.id);
+        let open = match github.find_pr(&ticket.repo, branch)? {
+            Some(pr) if github.fetch_pr(&ticket.repo, pr)?.state == PrState::Open => Some(pr),
+            _ => None,
+        };
+        let pr = open
+            .map(|pr| format!(" (PR #{})", pr.0))
+            .unwrap_or_default();
+        Ok(Some(format!(
+            "Work on this ticket exists on this branch{pr}. Read the diff against the base \
+             first, and the decisions below, which were made about it. Keep what is right and \
+             finish the ticket by adding commits on top. Never rebase, squash or rewrite the \
+             branch."
+        )))
     }
 
     /// The PR body: the ticket's body, then `note`, then the ticket's role
@@ -1575,7 +1621,7 @@ impl Conductor<'_> {
         let why = failed.unwrap_or_default();
         self.git.reset(worktree, head)?;
         Err(Halt::Park(ParkReport {
-            step: next_step(ticket.kind, facts),
+            step: next_step(Shape::from(ticket), facts),
             reason: ParkReason::MergeConflict,
             seen: format!(
                 "merging main {main} conflicts in {}; a repair was tried, its one, and {why}",
@@ -1654,7 +1700,9 @@ impl Conductor<'_> {
         // branch's PR up.
         let pr = match (facts.pr, &facts.worktree, &facts.close_reason) {
             (Some(pr), _, _) => Some(pr),
-            (None, Some(lane), Some(_)) => github.find_pr(&ticket.repo, &lane.branch)?,
+            (None, Some(lane), Some(_)) => {
+                github.find_pr(&ticket.repo, &pr_branch(ticket, lane))?
+            }
             _ => None,
         };
         // A close request does not say whether its PR merged. GitHub does, and
@@ -2106,6 +2154,11 @@ fn merge_note(main: &CommitSha, files: &[String], commit: &CommitSha) -> String 
          reviews.)",
         files.join(", ")
     )
+}
+
+/// The remote branch the ticket's PR is from: its `branch`, else the lane's.
+fn pr_branch(ticket: &Ticket, lane: &Worktree) -> String {
+    ticket.branch.clone().unwrap_or_else(|| lane.branch.clone())
 }
 
 fn filed(from: &Ticket, title: String, body: String) -> NewTicket {

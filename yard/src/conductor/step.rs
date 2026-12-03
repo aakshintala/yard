@@ -117,6 +117,9 @@ pub enum ParkReason {
     /// A finding the last two verifies in a row left open: a third fix on the
     /// same brief will not close it, so a role decides.
     FindingStuck,
+    /// The ticket's `branch` is not on the remote: its work cannot be
+    /// started from it, and is never started afresh instead.
+    BranchMissing,
 }
 
 /// The short report the conductor writes when it stops a ticket: the step,

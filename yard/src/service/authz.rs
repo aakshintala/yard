@@ -107,7 +107,9 @@ pub fn authorize(actor: &Actor, command: &Command, facts: &dyn Facts) -> Result<
     let role = matches!(who, Surveyor | Flywheel | Switchyard);
     match command {
         Command::Ticket { command } => match command {
-            TicketCommand::Show { .. } | TicketCommand::List | TicketCommand::Ready => Ok(()),
+            TicketCommand::Show { .. } | TicketCommand::List { .. } | TicketCommand::Ready => {
+                Ok(())
+            }
             // The table gives a worker flake and host tickets. Those are
             // filed by the conductor's pass inside yardd
             // (`Store::file_once`), once per test, under the claim; this
@@ -139,6 +141,12 @@ pub fn authorize(actor: &Actor, command: &Command, facts: &dyn Facts) -> Result<
             TicketCommand::Block { .. } | TicketCommand::Unblock { .. } => match who {
                 Admin | Surveyor | Flywheel => Ok(()),
                 _ => refuse("block or unblock a ticket"),
+            },
+            TicketCommand::Label { .. }
+            | TicketCommand::Milestone { .. }
+            | TicketCommand::Hold { .. } => match who {
+                Admin | Surveyor | Flywheel => Ok(()),
+                _ => refuse("set a ticket's labels, milestone or holds"),
             },
         },
         Command::Events { .. } | Command::Status { .. } => Ok(()),

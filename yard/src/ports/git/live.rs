@@ -243,7 +243,8 @@ impl LiveGit {
     /// Push exactly `commit` to the branch, so a moving `HEAD` cannot change what is sent.
     fn push_commit(&self, worktree: &Worktree, commit: &CommitSha) -> Result<(), PortError> {
         let _clone = self.lock_clone_of(worktree)?;
-        let refspec = format!("{}:refs/heads/{}", commit.0, worktree.branch);
+        let target = self.upstream(&worktree.path, &worktree.branch)?;
+        let refspec = format!("{}:refs/heads/{target}", commit.0);
         self.git(&worktree.path, &["push", "--quiet", REMOTE, &refspec])?;
         Ok(())
     }
@@ -263,6 +264,21 @@ impl LiveGit {
             Some(1) => Ok(false),
             _ => Err(output.failure(&args)),
         }
+    }
+
+    /// The remote branch the local branch `local` pushes to: the one it
+    /// tracks (see [`Git::worktree_on`]), else its own name.
+    fn upstream(&self, dir: &Path, local: &str) -> Result<String, PortError> {
+        let key = format!("branch.{local}.merge");
+        let read = self.run(dir, &["config", "--get", &key])?;
+        if !read.success {
+            return Ok(local.to_string());
+        }
+        let merge = read.stdout.trim();
+        Ok(merge
+            .strip_prefix("refs/heads/")
+            .unwrap_or(merge)
+            .to_string())
     }
 
     /// Whether `reference` names a commit in the repo at `dir`.
@@ -470,6 +486,32 @@ impl Git for LiveGit {
         }
         self.git(&clone, &add)?;
         Ok(Worktree { path, branch })
+    }
+
+    fn worktree_on(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        branch: &str,
+    ) -> Result<Option<Worktree>, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let located = self.located(&relative, ticket);
+        let local = format!("refs/heads/{}", located.branch);
+        {
+            let _clone = self.lock_clone(&relative)?;
+            self.git(&clone, &["fetch", "--quiet", REMOTE])?;
+            if !located.path.exists() && !self.exists(&clone, &local)? {
+                let start = format!("{REMOTE}/{branch}");
+                if !self.exists(&clone, &format!("refs/remotes/{start}"))? {
+                    return Ok(None);
+                }
+                // The branch is made here, tracking the remote one, so the
+                // add below checks it out as it is.
+                self.git(&clone, &["branch", "--track", &located.branch, &start])?;
+            }
+        }
+        self.worktree(repo, ticket).map(Some)
     }
 
     fn changed(&self, worktree: &Worktree) -> Result<bool, PortError> {
@@ -704,7 +746,8 @@ impl Git for LiveGit {
         {
             // The fetch writes the shared `origin/<branch>` ref: queue behind other lanes.
             let _clone = self.lock_clone_of(worktree)?;
-            self.git(path, &["fetch", "--quiet", REMOTE, &worktree.branch])?;
+            let target = self.upstream(path, &worktree.branch)?;
+            self.git(path, &["fetch", "--quiet", REMOTE, &target])?;
         }
         self.contains(path, &ancestor.0, &descendant.0)
     }
@@ -744,7 +787,8 @@ impl Git for LiveGit {
     fn delete_branch(&self, repo: &str, ticket: TicketId) -> Result<String, PortError> {
         let relative = repo_path(repo)?;
         let clone = self.clones.join(&relative);
-        let branch = self.located(&relative, ticket).branch;
+        let local = self.located(&relative, ticket).branch;
+        let branch = self.upstream(&clone, &local)?;
         // `--delete` fails on a ref the remote does not have, so look first.
         let reference = format!("refs/heads/{branch}");
         let listed = self.git(&clone, &["ls-remote", "--heads", REMOTE, &reference])?;
@@ -894,6 +938,67 @@ mod tests {
             sandbox.remote_head("main")
         );
         assert!(path.join("README").exists());
+    }
+
+    #[test]
+    fn a_worktree_on_a_remote_branch_starts_from_it_pushes_to_it_and_deletes_it() {
+        let sandbox = Sandbox::new();
+        assert_eq!(
+            sandbox.git.worktree_on(REPO, TICKET, "fix/thing").unwrap(),
+            None
+        );
+        let other = sandbox.checkout("other");
+        sandbox.run(&other, &["checkout", "--quiet", "-b", "fix/thing"]);
+        sandbox.write(&other, "old", "work\n");
+        sandbox.run(&other, &["add", "old"]);
+        sandbox.run(&other, &["commit", "--quiet", "-m", "old work"]);
+        sandbox.run(&other, &["push", "--quiet", "origin", "fix/thing"]);
+
+        let worktree = sandbox
+            .git
+            .worktree_on(REPO, TICKET, "fix/thing")
+            .unwrap()
+            .unwrap();
+        assert_eq!(worktree.branch, "yard/t-7");
+        let path = &worktree.path;
+        assert_eq!(
+            sandbox.run(path, &["rev-parse", "HEAD"]),
+            sandbox.remote_head("fix/thing")
+        );
+        assert!(path.join("old").exists());
+
+        sandbox.write(path, "new", "more\n");
+        let commit = sandbox.git.commit(&worktree, "t-7: more").unwrap();
+        assert_eq!(sandbox.git.push(&worktree).unwrap(), commit);
+        assert_eq!(sandbox.remote_head("fix/thing"), commit.0);
+        assert!(
+            !sandbox
+                .git
+                .exists(&sandbox.root.join("remote.git"), "yard/t-7")
+                .unwrap()
+        );
+        assert!(
+            sandbox
+                .git
+                .is_ancestor(&worktree, &commit, &commit)
+                .unwrap()
+        );
+        // Asked again, the worktree is the same one.
+        assert_eq!(
+            sandbox.git.worktree_on(REPO, TICKET, "fix/thing").unwrap(),
+            Some(worktree.clone())
+        );
+
+        assert_eq!(
+            sandbox.git.delete_branch(REPO, TICKET).unwrap(),
+            "fix/thing"
+        );
+        assert!(
+            !sandbox
+                .git
+                .exists(&sandbox.root.join("remote.git"), "fix/thing")
+                .unwrap()
+        );
     }
 
     #[test]

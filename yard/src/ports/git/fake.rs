@@ -38,6 +38,10 @@ pub struct FakeGit {
     /// Merges of main whose tree a role changed by hand: git's own merge of
     /// the parents gives another tree.
     by_hand: RefCell<Vec<CommitSha>>,
+    /// Remote branches `worktree_on` does not find.
+    missing: RefCell<Vec<String>>,
+    /// The remote branch each `worktree_on` started from, oldest first.
+    started_on: RefCell<Vec<String>>,
 }
 
 /// What the job sent a conflicted merge leaves in the worktree, seen at the
@@ -74,7 +78,19 @@ impl FakeGit {
             merges: RefCell::new(HashMap::new()),
             markers: RefCell::new(Vec::new()),
             by_hand: RefCell::new(Vec::new()),
+            missing: RefCell::new(Vec::new()),
+            started_on: RefCell::new(Vec::new()),
         }
+    }
+
+    /// Make `worktree_on` find no remote branch `branch`.
+    pub fn remove_remote_branch(&self, branch: &str) {
+        self.missing.borrow_mut().push(branch.to_string());
+    }
+
+    /// The remote branch each `worktree_on` started a worktree from.
+    pub fn started_on(&self) -> Vec<String> {
+        self.started_on.borrow().clone()
     }
 
     /// Every remote branch deleted so far, oldest first.
@@ -196,6 +212,19 @@ impl Default for FakeGit {
 impl Git for FakeGit {
     fn worktree(&self, _repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
         Ok(located(ticket))
+    }
+
+    fn worktree_on(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+        branch: &str,
+    ) -> Result<Option<Worktree>, PortError> {
+        if self.missing.borrow().iter().any(|gone| gone == branch) {
+            return Ok(None);
+        }
+        self.started_on.borrow_mut().push(branch.to_string());
+        Ok(Some(located(ticket)))
     }
 
     fn changed_paths(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {
