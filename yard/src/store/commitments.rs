@@ -232,6 +232,25 @@ pub(super) fn file_stamp(at: Timestamp) -> String {
     )
 }
 
+/// The time a [`file_stamp`] names, or `None` for text that is not one.
+pub(super) fn parse_file_stamp(text: &str) -> Option<Timestamp> {
+    let bytes = text.as_bytes();
+    let shape = bytes.len() == 16
+        && bytes[8] == b'T'
+        && bytes[15] == b'Z'
+        && bytes[..8]
+            .iter()
+            .chain(&bytes[9..15])
+            .all(u8::is_ascii_digit);
+    if !shape {
+        return None;
+    }
+    let field = |from: usize, to: usize| text[from..to].parse::<i64>().ok();
+    let days = days_from_civil(field(0, 4)?, field(4, 6)?, field(6, 8)?);
+    let seconds = field(9, 11)? * 3_600 + field(11, 13)? * 60 + field(13, 15)?;
+    Some(Timestamp(days * DAY_MS + seconds * 1_000))
+}
+
 /// Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's
 /// algorithm).
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {

@@ -310,17 +310,12 @@ impl Dispatcher {
         }
         // The copies taken before migrating, `yard-before-<migration>-<UTC
         // time>.db`, are kept to the newest `backup_keep` of their own.
-        let mut before: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
+        let mut before: Vec<(Timestamp, PathBuf)> = std::fs::read_dir(dir)
             .map_err(error)?
             .filter_map(|entry| {
                 let path = entry.ok()?.path();
-                let name = path.file_name()?.to_str()?;
-                let rest = name.strip_prefix("yard-before-")?.strip_suffix(".db")?;
-                let (_, stamp) = rest.rsplit_once('-')?;
-                let shape =
-                    stamp.len() == 16 && stamp.as_bytes()[8] == b'T' && stamp.ends_with('Z');
-                let stamp = shape.then(|| stamp.to_string())?;
-                Some((stamp, path))
+                let at = crate::store::pre_migration_copy_time(path.file_name()?.to_str()?)?;
+                Some((at, path))
             })
             .collect();
         before.sort();
