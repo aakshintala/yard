@@ -41,7 +41,9 @@ pub const MAX_BODY: usize = 64 * 1024;
 
 /// The page's own meta tag allows inline styles and data images, which the
 /// app uses; a stricter header would break it, as both policies apply.
-const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'";
+/// `frame-ancestors` works only in a header, not in the meta tag.
+const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; \
+                   frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
 
 const INDEX: &str = include_str!("../../console/index.html");
 const APP_JS: &str = include_str!("../../console/app.js");
@@ -581,7 +583,8 @@ fn write(
 ) -> std::io::Result<()> {
     let mut out = format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\
-         Content-Security-Policy: {CSP}\r\nX-Content-Type-Options: nosniff\r\n",
+         Content-Security-Policy: {CSP}\r\nX-Content-Type-Options: nosniff\r\n\
+         X-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n",
         answer.status,
         reason(answer.status),
         answer.content_type,

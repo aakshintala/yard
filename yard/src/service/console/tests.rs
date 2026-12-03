@@ -144,6 +144,29 @@ fn the_page_and_its_files_are_served_with_their_types() {
     assert_eq!(status(&get(world.addr, "/fixtures/system.json")), "404");
 }
 
+#[test]
+fn every_answer_denies_framing_and_the_referrer() {
+    let world = world("frames", Duration::from_secs(5));
+    for path in ["/", "/app.js", "/api/system", "/nope"] {
+        let answer = get(world.addr, path);
+        let csp = header(&answer, "content-security-policy").unwrap();
+        for directive in [
+            "frame-ancestors 'none'",
+            "form-action 'none'",
+            "base-uri 'none'",
+            "object-src 'none'",
+        ] {
+            assert!(csp.contains(directive), "{path}: {csp}");
+        }
+        assert_eq!(header(&answer, "x-frame-options"), Some("DENY"), "{path}");
+        assert_eq!(
+            header(&answer, "referrer-policy"),
+            Some("no-referrer"),
+            "{path}"
+        );
+    }
+}
+
 /// Whether `ours` has the same field names as `fixture`, at every depth
 /// where both have a value.
 fn same_fields(ours: &Value, fixture: &Value, at: &str) {

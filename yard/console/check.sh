@@ -5,6 +5,7 @@
 #   - every ticket, role and topic in a list has its detail fixture;
 #   - a null appears only where the contract says "or null";
 #   - no fixture names a home directory;
+#   - app.css and index.html keep the zoom, wrapping and live-region rules (a text check, no browser);
 #   - bad fixtures, written to a temp directory, are rejected (self-test).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -87,6 +88,45 @@ def check_all(root, doc):
     return errors, checked
 
 
+def rules(css):
+    """Yields (selectors, declarations) for each flat rule; nested at-rules are read through."""
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        yield [x.strip() for x in sel.split(",")], body
+
+
+def check_page(css, html):
+    errors = []
+    sized = [b for sels, b in rules(css) if "textarea" in sels and "input" in sels]
+    if not any((m := re.search(r"font-size:\s*(\d+)px", b)) and int(m.group(1)) >= 16 for b in sized):
+        errors.append("app.css: textarea and input must set font-size of 16px or more (iOS zooms below that)")
+    if not any(".screen" in sels and ".list" in sels and re.search(r"overflow-wrap:\s*(anywhere|break-word)", b) for sels, b in rules(css)):
+        errors.append("app.css: .screen and .list must set overflow-wrap")
+    for sel in (".row .title", "dl.kv dd"):
+        if not any(sel in sels and re.search(r"min-width:\s*0", b) for sels, b in rules(css)):
+            errors.append(f"app.css: {sel} must set min-width: 0")
+    foot = re.search(r"<[^>]*id=\"foot\"[^>]*>", html)
+    if not foot or re.search(r"role=|aria-live", foot.group(0)):
+        errors.append("index.html: #foot must exist and must not be a live region")
+    toast = re.search(r"<[^>]*id=\"toast\"[^>]*>", html)
+    if not toast or re.search(r"\bhidden\b", toast.group(0)) or "aria-live" not in toast.group(0):
+        errors.append("index.html: #toast must be a live region that is never hidden")
+    return errors
+
+
+def selftest_page(css, html):
+    bad = [
+        ("textarea 15px", css.replace("textarea, input { font-size: 16px; }", ""), html, "font-size"),
+        ("no overflow-wrap", css.replace(".screen, .list { overflow-wrap: anywhere; }", ""), html, "overflow-wrap"),
+        ("title can overflow", css.replace(".row .title { font-weight: 600; flex: 1; min-width: 0; }", ".row .title { flex: 1; }"), html, ".row .title"),
+        ("foot is a status", css, html.replace('id="foot"', 'id="foot" role="status"'), "#foot"),
+        ("toast hidden", css, html.replace('id="toast"', 'id="toast" hidden'), "#toast"),
+    ]
+    for label, c, h, want in bad:
+        if not any(want in e for e in check_page(c, h)):
+            sys.exit(f"check.sh: self-test: the page check accepted a bad page ({label})")
+
+
 def walk(name, value, path, types, errors):
     """Walks "a[].b.c": a list step checks every element. A null parent is valid only when
     the contract types that parent "or null"; the leaf's own null is the contract's to allow."""
@@ -153,7 +193,10 @@ def selftest(root, doc):
 
 root, doc = sys.argv[1], sys.argv[2]
 selftest(root, doc)
+css, html = open(os.path.join(root, "app.css")).read(), open(os.path.join(root, "index.html")).read()
+selftest_page(css, html)
 errors, checked = check_all(root, doc)
+errors += check_page(css, html)
 for e in errors:
     print("check.sh:", e)
 if errors:
