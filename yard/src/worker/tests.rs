@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::protocol::{CallError, Message};
+use super::protocol::{CallError, GitCall, Message};
 use super::*;
 use crate::config::{Config, testing};
 use crate::ports::clock::SystemClock;
@@ -42,8 +42,9 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         delegate: dir.join("bin/delegate"),
         state: dir.join("worker-jobs"),
         check_tmp: dir.join("tmp"),
-        clones: dir.join("clones"),
-        worktrees: dir.join("worktrees"),
+        // Roots yard.toml does not name: git runs in the worker.
+        clones: dir.join("worker/clones"),
+        worktrees: dir.join("worker/worktrees"),
     }
 }
 
@@ -129,6 +130,7 @@ fn check_order(lane: &Path) -> Order {
             check_timeout_ms: 60_000,
             check_env: Vec::new(),
         }),
+        job_timeout_ms: None,
     }
 }
 
@@ -215,7 +217,7 @@ fn listen_with(dir: &Path, shared: Arc<Shared>, silence: Duration) -> (Config, S
 }
 
 #[test]
-fn a_wrong_token_or_other_roots_are_refused() {
+fn a_wrong_token_is_refused_and_other_roots_are_not() {
     let dir = temp_dir("refused");
     let (_, addr) = listen(&dir, Arc::new(Shared::new(1)));
     let worker = Arc::new(Worker::new(worker_config(&dir, &addr, "wrong")).unwrap());
@@ -226,20 +228,15 @@ fn a_wrong_token_or_other_roots_are_refused() {
         other => panic!("not refused: {other:?}"),
     }
 
-    let mut config = worker_config(&dir, &addr, RIGHT);
-    config.clones = dir.join("elsewhere");
+    // The worker's roots are not yard.toml's, and it registers.
+    let config = worker_config(&dir, &addr, RIGHT);
+    assert_ne!(config.clones, yard_config(&dir, &addr).clones);
     let worker = Arc::new(Worker::new(config).unwrap());
-    match worker.connect_once() {
-        Err(WorkerError::Refused(reason)) => {
-            let elsewhere = dir.join("elsewhere").display().to_string();
-            let clones = dir.join("clones").display().to_string();
-            assert!(
-                reason.contains(&elsewhere) && reason.contains(&clones),
-                "{reason}"
-            );
-        }
-        other => panic!("not refused: {other:?}"),
-    }
+    let serving = worker.clone();
+    std::thread::spawn(move || serving.connect_once());
+    wait_until("the worker to register", || {
+        worker.live.load(Ordering::SeqCst) != 0
+    });
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -348,7 +345,8 @@ fn a_cancel_before_launch_tombstones_the_key_and_one_after_stops_the_job() {
         key: key.clone(),
         kind: JobKind::Check,
     };
-    assert!(matches!(yardd.call(cancel, 4), Message::Reply { .. }));
+    let reply = yardd.call(cancel, 4);
+    assert!(matches!(reply, Message::Reply { .. }), "{reply:?}");
     assert!(state.join(&key).join("exit").exists());
     let result = Message::Result { id: 5, key };
     match yardd.call(result, 5) {
@@ -424,9 +422,37 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
     fs::write(job_dir.join("kind"), "build").unwrap();
     fs::write(job_dir.join("lock"), "1 running").unwrap();
 
-    let refused =
-        crate::dispatcher::admit(&store, &config, &shared, ticket, &mut Default::default())
-            .unwrap();
+    /// Admission refuses before any pass or stop.
+    struct NoLanes;
+    impl crate::service::Lanes for NoLanes {
+        fn pass(
+            &self,
+            _: TicketId,
+            _: &Shared,
+        ) -> Result<crate::conductor::Report, crate::conductor::ConductorError> {
+            unreachable!("admission refuses")
+        }
+        fn main_green(&self, _: &str) -> Result<bool, crate::conductor::ConductorError> {
+            Ok(true)
+        }
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, crate::conductor::ConductorError> {
+            unreachable!("admission refuses")
+        }
+    }
+    let admit = crate::dispatcher::admit(
+        &store,
+        &config,
+        &NoLanes,
+        &shared,
+        ticket,
+        &mut Default::default(),
+    );
+    let refused = admit.unwrap();
     assert!(refused.unwrap_err().contains("has not registered"));
     assert_eq!(shared.slots.in_use(), 0);
 
@@ -477,15 +503,43 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(status.success(), "git {args:?}");
 }
 
-/// yardd's side of one ticket on `example/widgets` whose jobs run in a
-/// worker on the same host, with git in process and a fake GitHub.
+/// A bare `remote.git` in `dir` with one commit on main, and the worker's
+/// clone of it as `example/widgets`.
+fn seed_repo(dir: &Path) {
+    let dir = dir.to_path_buf();
+    git(
+        &dir,
+        &["init", "--quiet", "--bare", "-b", "main", "remote.git"],
+    );
+    // The clone is the worker's: yard.toml's roots are never made.
+    let clone = dir.join("worker/clones/example/widgets");
+    fs::create_dir_all(clone.parent().unwrap()).unwrap();
+    git(
+        &dir,
+        &["clone", "--quiet", "remote.git", clone.to_str().unwrap()],
+    );
+    for (key, value) in [
+        ("user.name", "yard test"),
+        ("user.email", "yard-test@example.invalid"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(&clone, &["config", key, value]);
+    }
+    fs::write(clone.join("README"), "widgets\n").unwrap();
+    git(&clone, &["add", "README"]);
+    git(&clone, &["commit", "--quiet", "-m", "first"]);
+    git(&clone, &["push", "--quiet", "origin", "main"]);
+}
+
+/// yardd's side of one ticket on `example/widgets` whose jobs and git run in
+/// a worker on the same host, with a fake GitHub.
 struct Lane {
     dir: PathBuf,
     config: Config,
     shared: Arc<Shared>,
     store: Store,
     jobs: RemoteJobRunner,
-    git: crate::ports::git::live::LiveGit,
+    git: crate::ports::git::remote::RemoteGit,
     github: crate::ports::github::fake::FakeGitHub,
     /// The worker's state root.
     state: PathBuf,
@@ -496,27 +550,7 @@ impl Lane {
     /// A lane whose repo's check is `check`.
     fn new(name: &str, check: &str) -> Lane {
         let dir = temp_dir(name);
-        git(
-            &dir,
-            &["init", "--quiet", "--bare", "-b", "main", "remote.git"],
-        );
-        let clone = dir.join("clones/example/widgets");
-        fs::create_dir_all(clone.parent().unwrap()).unwrap();
-        git(
-            &dir,
-            &["clone", "--quiet", "remote.git", clone.to_str().unwrap()],
-        );
-        for (key, value) in [
-            ("user.name", "yard test"),
-            ("user.email", "yard-test@example.invalid"),
-            ("commit.gpgsign", "false"),
-        ] {
-            git(&clone, &["config", key, value]);
-        }
-        fs::write(clone.join("README"), "widgets\n").unwrap();
-        git(&clone, &["add", "README"]);
-        git(&clone, &["commit", "--quiet", "-m", "first"]);
-        git(&clone, &["push", "--quiet", "origin", "main"]);
+        seed_repo(&dir);
         let delegate = dir.join("bin/delegate");
         fs::create_dir_all(delegate.parent().unwrap()).unwrap();
         fs::write(&delegate, FAKE_DELEGATE).unwrap();
@@ -564,12 +598,16 @@ impl Lane {
             .id;
         let live =
             crate::cli::live_ports(&config, &yard_binary(), Some("example/widgets")).unwrap();
+        let git = crate::ports::git::remote::RemoteGit {
+            workers: workers.clone(),
+            host: "lane-host".to_string(),
+            main: "main".to_string(),
+        };
         let jobs = RemoteJobRunner {
             workers,
             host: "lane-host".to_string(),
             policy: live.jobs,
         };
-        let git = crate::ports::git::live::LiveGit::new(&config.clones, &config.worktrees);
         Lane {
             dir,
             config,
@@ -616,18 +654,63 @@ impl Drop for Lane {
 }
 
 #[test]
-fn a_ticket_runs_through_build_and_check_with_its_jobs_in_the_worker() {
+fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
     let lane = Lane::new("e2e", "test -f widget.txt");
     // What follows the push is GitHub's, which this test does not script.
     lane.pass();
 
     let names = lane.names();
-    let through = names.iter().position(|name| name == "check.done");
+    let through = names.iter().position(|name| name == "push.done");
+    let expected = [
+        "claim.done",
+        "questions.done",
+        "build.done",
+        "check.done",
+        "push.done",
+    ];
     assert_eq!(
         through.map(|end| &names[..=end]),
-        Some(&["claim.done", "questions.done", "build.done", "check.done"].map(String::from)[..]),
+        Some(&expected.map(String::from)[..]),
         "{names:?}"
     );
+    // The worktree is under the worker's root, which yard.toml does not name,
+    // and the push reached the remote.
+    let worktree = lane.payload("claim.done")["worktree"]["path"]
+        .as_str()
+        .map(PathBuf::from)
+        .unwrap();
+    assert!(
+        worktree.starts_with(lane.dir.join("worker/worktrees")),
+        "{worktree:?}"
+    );
+    assert!(!lane.config.clones.exists() && !lane.config.worktrees.exists());
+    let pushed = lane.payload("push.done")["commit"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let remote = lane.dir.join("remote.git");
+    let has = |what: &str| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&remote)
+            .args(["cat-file", "-e", what])
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(has(&pushed), "the pushed commit is not on the remote");
+    // The fake GitHub merges, and the cleanup ran in the worker too: the
+    // worktree and the branch are gone and the ticket is tombstoned.
+    assert!(
+        names.contains(&"after_merge.branch_deleted".to_string()),
+        "{names:?}"
+    );
+    assert!(
+        !has("refs/heads/yard/t-1"),
+        "the branch is still on the remote"
+    );
+    assert!(!worktree.exists(), "{worktree:?}");
+    assert!(lane.state.join("closed/t-1").exists());
     // The jobs ran in the worker's state dir; yardd holds only copies of
     // their files.
     let ran: Vec<String> = fs::read_dir(&lane.state)
@@ -742,6 +825,7 @@ fn a_result_error_from_the_worker_ends_the_wait_and_a_running_job_does_not() {
         error: CallError {
             kind: "failed".to_string(),
             message: "delegate watch exploded".to_string(),
+            wait_secs: None,
         },
     });
     let error = broken
@@ -804,6 +888,7 @@ fn runner_with_files(
                         output: JobOutput::Check {
                             failed: Vec::new(),
                             failed_on_base: Vec::new(),
+                            exit: String::new(),
                         },
                         files: files
                             .iter()
@@ -884,6 +969,22 @@ fn a_result_copies_the_job_files_to_yardd_keeping_the_last_64_mib_of_a_larger_on
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A worker built before a check's output carried its `exit` still sends the
+/// supervisor's `exit` beside it: the result carries that one.
+#[test]
+fn a_check_result_from_an_older_worker_carries_the_exit_it_sent() {
+    use crate::ports::job_runner::JobOutput;
+    let files = vec![("stdout".to_string(), b"ok\n".to_vec())];
+    let (runner, dir) = runner_with_files("old-exit", files, 0);
+    let key = "t-1-check-1000-1";
+    let result = runner.result(&JobHandle(key.to_string())).unwrap();
+    let JobOutput::Check { exit, .. } = result.output else {
+        panic!("expected a check's output");
+    };
+    assert_eq!(exit, "exit 1");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_job_file_that_ends_before_its_advertised_size_fails_the_copy() {
     let files = vec![("text".to_string(), b"half a rep".to_vec())];
@@ -892,6 +993,174 @@ fn a_job_file_that_ends_before_its_advertised_size_fails_the_copy() {
     let error = runner.result(&JobHandle(key.to_string())).unwrap_err();
     assert!(error.to_string().contains("ended at 10 of 15"), "{error}");
     assert!(!dir.join("yardd-jobs").join(key).join("text").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Send a `git` call about t-1 and read its reply.
+fn git_call(yardd: &mut FakeYardd, id: u64, call: GitCall) -> Message {
+    let base_branch = "main".to_string();
+    let ticket = TicketId(1);
+    yardd.call(
+        Message::Git {
+            id,
+            ticket,
+            base_branch,
+            call,
+        },
+        id,
+    )
+}
+
+/// The value a `git` call replied with; panics on an error.
+fn git_ok<T: serde::de::DeserializeOwned>(yardd: &mut FakeYardd, id: u64, call: GitCall) -> T {
+    match git_call(yardd, id, call) {
+        Message::Reply { ok, .. } => serde_json::from_value(ok).unwrap(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The error message a `git` call replied with; panics on success.
+fn git_err(yardd: &mut FakeYardd, id: u64, call: GitCall) -> String {
+    match git_call(yardd, id, call) {
+        Message::Error { error, .. } => error.message,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn on_remote(dir: &Path, reference: &str) -> bool {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir.join("remote.git"))
+        .args(["rev-parse", "--verify", "--quiet", reference])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+#[test]
+fn a_push_after_remove_worktree_and_delete_branch_fails_and_the_branch_stays_gone() {
+    use crate::ports::git::Worktree;
+    use crate::types::CommitSha;
+
+    let dir = temp_dir("closed");
+    seed_repo(&dir);
+    let (_worker, _listener, mut yardd, _thread) = connected(&dir);
+    let repo = "example/widgets".to_string();
+    let branch = "refs/heads/yard/t-1";
+
+    let worktree: Worktree = git_ok(&mut yardd, 1, GitCall::Worktree { repo: repo.clone() });
+    assert!(worktree.path.starts_with(dir.join("worker/worktrees")));
+    fs::write(worktree.path.join("widget.txt"), "built\n").unwrap();
+    let message = "Add the widget".to_string();
+    let wt = worktree.clone();
+    let _: CommitSha = git_ok(
+        &mut yardd,
+        2,
+        GitCall::Commit {
+            worktree: wt,
+            message,
+        },
+    );
+    let wt = worktree.clone();
+    let _: CommitSha = git_ok(&mut yardd, 3, GitCall::Push { worktree: wt });
+    assert!(on_remote(&dir, branch));
+
+    let removed: Worktree = git_ok(
+        &mut yardd,
+        4,
+        GitCall::RemoveWorktree { repo: repo.clone() },
+    );
+    assert_eq!(removed, worktree);
+    let deleted: String = git_ok(&mut yardd, 5, GitCall::DeleteBranch { repo: repo.clone() });
+    assert_eq!(deleted, "yard/t-1");
+    assert!(!on_remote(&dir, branch));
+
+    // A late push or worktree from a dead pass brings nothing back.
+    let wt = worktree.clone();
+    let error = git_err(&mut yardd, 6, GitCall::Push { worktree: wt });
+    assert!(error.contains("t-1 is closed"), "{error}");
+    let error = git_err(&mut yardd, 7, GitCall::Worktree { repo: repo.clone() });
+    assert!(error.contains("t-1 is closed"), "{error}");
+    assert!(!on_remote(&dir, branch));
+    assert!(!worktree.path.exists());
+
+    // The two cleanup calls still succeed, so a close can finish again.
+    let _: Worktree = git_ok(
+        &mut yardd,
+        8,
+        GitCall::RemoveWorktree { repo: repo.clone() },
+    );
+    let _: String = git_ok(&mut yardd, 9, GitCall::DeleteBranch { repo });
+
+    // And a launch for the ticket starts nothing.
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let launch = Message::Launch {
+        id: 10,
+        key: "t-1-check-1000-1".to_string(),
+        order: check_order(&lane),
+    };
+    match yardd.call(launch, 10) {
+        Message::Error { error, .. } => assert!(error.message.contains("t-1 is closed")),
+        other => panic!("{other:?}"),
+    }
+    assert!(!lane.join("ran").exists(), "the job ran");
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_git_call_held_on_the_ticket_lock_across_a_reconnect_does_nothing() {
+    let dir = temp_dir("git-held");
+    seed_repo(&dir);
+    let (worker, listener, mut yardd, thread) = connected(&dir);
+    let state = worker.config.state.clone();
+    let lock = ticket_lock(&state, "t-1").unwrap();
+    lock.lock().unwrap();
+
+    yardd.send(&Message::Git {
+        id: 1,
+        ticket: TicketId(1),
+        base_branch: "main".to_string(),
+        call: GitCall::Worktree {
+            repo: "example/widgets".to_string(),
+        },
+    });
+    wait_until("the git call to queue on the ticket lock", || {
+        worker.queued.load(Ordering::SeqCst) == 1
+    });
+    yardd.drop_connection();
+    thread.join().unwrap();
+    let serving = worker.clone();
+    let _again = std::thread::spawn(move || serving.connect_once().unwrap());
+    let _yardd = FakeYardd::accept(&listener);
+    wait_until("the new connection", || {
+        worker.live.load(Ordering::SeqCst) == 2
+    });
+    lock.unlock().unwrap();
+
+    wait_until("the queued git call to be handled", || {
+        worker.served.load(Ordering::SeqCst) == 1
+    });
+    let worktrees = dir.join("worker/worktrees/example/widgets/t-1");
+    assert!(!worktrees.exists(), "the worktree was made");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_git_call_for_a_worktree_on_another_tickets_branch_is_refused() {
+    use crate::ports::git::Worktree;
+
+    let dir = temp_dir("git-branch");
+    let (_worker, _listener, mut yardd, _thread) = connected(&dir);
+    let worktree = Worktree {
+        path: dir.join("worker/worktrees/example/widgets/t-2"),
+        branch: "yard/t-2".to_string(),
+    };
+    let error = git_err(&mut yardd, 1, GitCall::Push { worktree });
+    assert!(error.contains("not t-1's branch"), "{error}");
+    yardd.drop_connection();
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -939,6 +1208,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
                         output: JobOutput::Check {
                             failed: vec!["x".to_string()],
                             failed_on_base: Vec::new(),
+                            exit: String::new(),
                         },
                         files: Vec::new(),
                     };
@@ -999,5 +1269,23 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
     let prompt = prompt.recv_timeout(Duration::from_secs(10)).unwrap();
     assert!(prompt.contains("## The local check failed"), "{prompt}");
     assert!(!prompt.contains("SECRET"), "{prompt}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_tombstone_syncs_every_directory_above_it_even_one_the_ticket_lock_made() {
+    let dir = temp_dir("tombstone-sync");
+    let state = dir.join("worker-jobs");
+    // The ticket's lock is taken first and creates the state root.
+    ticket_lock(&state, "t-1").unwrap();
+    let synced = write_tombstone(&state.join("closed").join("t-1")).unwrap();
+    assert!(state.join("closed/t-1").is_file());
+    // `dir` gained the entry `worker-jobs`, so it is synced too, and so is
+    // every directory above it.
+    assert_eq!(
+        synced[..3],
+        [state.join("closed"), state.clone(), dir.clone()]
+    );
+    assert_eq!(synced.last().map(PathBuf::as_path), Some(Path::new("/")));
     let _ = fs::remove_dir_all(&dir);
 }

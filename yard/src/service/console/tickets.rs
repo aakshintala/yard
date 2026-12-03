@@ -451,13 +451,16 @@ fn step_text(event: &Event) -> Option<String> {
             0 => "Local check failed".to_string(),
             n => format!("Local check failed: {}", plural(n, "test")),
         },
+        Event::CheckLost { .. } => "Local check lost: running it again".to_string(),
         Event::CheckRepaired { .. } => "Check repaired".to_string(),
         Event::WorktreeMoved { .. } => "A commit by hand found in the worktree".to_string(),
         Event::Pushed { .. } => "Pushed".to_string(),
+        Event::HeadAdopted { by, .. } => format!("Head pushed by hand adopted by {by}"),
         Event::PrOpened { pr } => format!("PR #{} opened", pr.0),
         Event::CiPassed { .. } => "CI green".to_string(),
         Event::RerunRequested { .. } => "CI failed: rerun asked".to_string(),
         Event::JobRetried { kind, .. } => format!("Job retried once: {kind}"),
+        Event::JobStopped { by, .. } => format!("Job stopped by {by}"),
         Event::MainMerged { .. } => "Merged main into the branch".to_string(),
         Event::MergeRepairStarted { files, .. } => {
             format!(

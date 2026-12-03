@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use super::event::Event;
 use super::position::{
-    CheckFailed, Facts, MAIN_MERGES, MERGE_REPAIRS, MergeRepair, Position, REVIEWS, failed_checks,
-    next_step, place,
+    CheckFailed, Facts, LOST_CHECKS, MAIN_MERGES, MERGE_REPAIRS, MergeRepair, Position, REVIEWS,
+    failed_checks, next_step, place,
 };
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::touches_deep;
@@ -19,7 +19,7 @@ use crate::ports::github::{
     CheckState, GitHub, IssueClose, OpenPr, PrRead, PrState, PrWait, Rerun, ReviewStatus,
 };
 use crate::ports::job_runner::{
-    CheckFailure, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
+    CheckEnd, CheckFailure, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
     MergeConflict,
 };
 use crate::store::{
@@ -43,6 +43,8 @@ pub struct Config {
     /// How long a PR at the pushed head may wait with no check started on it
     /// before the ticket parks as `ci_missing`.
     pub ci_start: Duration,
+    /// The checks every head gets: one GitHub lists no check for is pending.
+    pub required_checks: Vec<String>,
 }
 
 pub struct Conductor<'a> {
@@ -83,6 +85,32 @@ pub enum ConductorError {
         path: PathBuf,
         source: std::io::Error,
     },
+    #[error("the pass panicked: {0}")]
+    Panicked(String),
+}
+
+impl ConductorError {
+    /// The pass lost its claim on the ticket: a close request drops it, or
+    /// another holder took it. Reported by the store, or by the build gate
+    /// before a queued start.
+    pub fn claim_lost(&self) -> bool {
+        matches!(
+            self,
+            ConductorError::Store(StoreError::ClaimLost { .. })
+                | ConductorError::Port(PortError::ClaimLost { .. })
+        )
+    }
+}
+
+/// The outcome a pass's run is stored with: the report's, `claim_lost` when
+/// the pass lost its claim, which is not the pass failing and counts toward
+/// no error streak, else `error`.
+pub fn run_outcome(result: &Result<Report, ConductorError>) -> &'static str {
+    match result {
+        Ok(report) => report.outcome.name(),
+        Err(error) if error.claim_lost() => "claim_lost",
+        Err(_) => "error",
+    }
 }
 
 /// Why a step did not finish: a park or a wait is an outcome, an error is not.
@@ -172,11 +200,7 @@ impl Conductor<'_> {
         // A job whose outcome was never written stays unfinished: the next
         // pass adopts it.
         self.store.forget_job_end();
-        let outcome = match &result {
-            Ok(report) => report.outcome.name(),
-            Err(_) => "error",
-        };
-        self.store.end_run(run, outcome)?;
+        self.store.end_run(run, run_outcome(&result))?;
         result
     }
 
@@ -391,10 +415,17 @@ impl Conductor<'_> {
             facts.merged || facts.finished || facts.close_reason.is_some(),
         ) {
             (Some(pr), Some(pushed), Some(worktree), false) => {
-                let read = self
-                    .github
-                    .for_ticket(ticket.id)
-                    .read_pr(&ticket.repo, pr, pushed)?;
+                let mut read =
+                    self.github
+                        .for_ticket(ticket.id)
+                        .read_pr(&ticket.repo, pr, pushed)?;
+                // A conflicting PR gets no checks, so it waits on none.
+                if let PrRead::Ready(snapshot) = &mut read
+                    && snapshot.state == PrState::Open
+                    && !snapshot.conflicting
+                {
+                    snapshot.expect(&self.config.required_checks);
+                }
                 let PrRead::Wait(PrWait::StaleHead { seen, pushed }) = &read else {
                     return Ok(Some(read));
                 };
@@ -425,7 +456,7 @@ impl Conductor<'_> {
         let authors = self.store.author_families(ticket.id)?;
         // Each job reads the tier when it launches: a role may have changed it
         // since this pass started, and a step may launch more than one job.
-        let job = |kind, worktree: &Worktree, brief, findings| {
+        let job_on = |kind, worktree: &Worktree, brief, findings, on: Option<&CommitSha>| {
             let spec = JobSpec {
                 ticket: ticket.id,
                 kind,
@@ -437,7 +468,10 @@ impl Conductor<'_> {
                 repair: None,
                 conflict: None,
             };
-            self.job(step, run, &spec)
+            self.job(step, run, &spec, on)
+        };
+        let job = |kind, worktree: &Worktree, brief, findings| {
+            job_on(kind, worktree, brief, findings, None)
         };
         let brief = self.brief(ticket)?;
         let event = match step {
@@ -550,13 +584,14 @@ impl Conductor<'_> {
                     repair: None,
                     conflict: None,
                 };
-                let (job, state, result, _) = self.run_job(run, &spec, Some(&commit), false)?;
+                let (job, state, result, _) =
+                    self.run_job(step, run, &spec, Some(&commit), false)?;
                 // A commit made while the check ran was not checked.
                 if self.worktree_moved(ticket.id, worktree, &commit)? {
                     return Ok(());
                 }
                 if state == JobState::Failed {
-                    return self.check_failed(ticket, facts, job, commit, result);
+                    return self.check_ended(ticket, facts, job, commit, result);
                 }
                 Event::Checked { job, commit }
             }
@@ -615,7 +650,7 @@ impl Conductor<'_> {
                     MergeMain::Conflict { paths, .. } => {
                         self.git.abort_merge(worktree)?;
                         return Err(Halt::Park(ParkReport {
-                            step: Step::WaitCi,
+                            step: next_step(ticket.kind, facts),
                             reason: ParkReason::MergeConflict,
                             seen: format!("merging main conflicts in {}", paths.join(", ")),
                             logs: Vec::new(),
@@ -628,7 +663,7 @@ impl Conductor<'_> {
                     && let (Some(seen), _, _) = failed_checks(facts, &snapshot.checks)
                 {
                     return Err(Halt::Park(ParkReport {
-                        step: Step::WaitCi,
+                        step: next_step(ticket.kind, facts),
                         reason: ParkReason::CiFailed,
                         seen,
                         logs: Vec::new(),
@@ -662,7 +697,7 @@ impl Conductor<'_> {
                             _ => Vec::new(),
                         };
                         return Err(Halt::Park(ParkReport {
-                            step: Step::WaitCi,
+                            step: next_step(ticket.kind, facts),
                             reason: ParkReason::CiFailed,
                             seen: format!(
                                 "CI failed on {}; rerun refused: {reason}",
@@ -764,7 +799,10 @@ impl Conductor<'_> {
                     ReviewKind::Behaviour => JobKind::Behaviour,
                     _ => JobKind::Review,
                 };
-                let (job, result) = job(job_kind, worktree, brief, Vec::new())?;
+                // A review left behind by a pass that died is the review of
+                // the commit it started on: on another head it is discarded,
+                // so a head adopted since is never merged on an old review.
+                let (job, result) = job_on(job_kind, worktree, brief, Vec::new(), Some(&commit))?;
                 let JobOutput::Review { findings } = result.output else {
                     return Err(unusable(step, job_kind, result));
                 };
@@ -837,7 +875,16 @@ impl Conductor<'_> {
                     "{brief}\n\n## Fix diff\n\n{diff}\n\n## Fix report\n\nThe fix job's own \
                      account, for each finding fixed, refuted or proposed:\n\n{report}"
                 );
-                let (job, result) = job(JobKind::Verify, worktree, brief, findings.clone())?;
+                // A verify left behind by a pass that died judged the fix on
+                // the commit it started on: on another head, such as one
+                // adopted since, it is discarded and a fresh one runs.
+                let (job, result) = job_on(
+                    JobKind::Verify,
+                    worktree,
+                    brief,
+                    findings.clone(),
+                    Some(&commit),
+                )?;
                 let JobOutput::Verify {
                     open,
                     new,
@@ -1041,6 +1088,54 @@ impl Conductor<'_> {
         Ok(())
     }
 
+    /// The local check on `commit` ended with no pass. Only a check whose
+    /// command ran and failed goes on to [`Conductor::check_failed`]. A lost
+    /// check is recorded as `check.lost` and runs again, up to
+    /// [`LOST_CHECKS`] times on the head; a timeout, or a check that never
+    /// ran, parks at once: no model can repair either, nor a failure whose
+    /// exit is unknown.
+    fn check_ended(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+        job: JobId,
+        commit: CommitSha,
+        result: JobResult,
+    ) -> Result<(), Halt> {
+        let exit = match &result.output {
+            JobOutput::Check { exit, .. } => exit.as_str(),
+            _ => "",
+        };
+        let short = &commit.0[..commit.0.len().min(7)];
+        let seen = match CheckEnd::of(exit) {
+            CheckEnd::Passed | CheckEnd::Failed => {
+                return self.check_failed(ticket, facts, job, commit, result);
+            }
+            CheckEnd::Lost if facts.lost.iter().filter(|c| **c == commit).count() < LOST_CHECKS => {
+                return Ok(self.append(ticket.id, &Event::CheckLost { job, commit })?);
+            }
+            CheckEnd::Lost => format!(
+                "the local check on {short} was lost {} times: its supervisor ended with no exit",
+                LOST_CHECKS + 1
+            ),
+            CheckEnd::TimedOut => format!(
+                "the local check on {short} timed out after check_timeout_secs; no repair job started"
+            ),
+            CheckEnd::NotRun(exit) if exit.is_empty() => {
+                format!("the local check on {short} failed with no exit recorded")
+            }
+            CheckEnd::NotRun(exit) => {
+                format!("the local check on {short} did not run to a result: {exit}")
+            }
+        };
+        Err(Halt::Park(ParkReport {
+            step: Step::Check,
+            reason: ParkReason::JobFailed,
+            seen,
+            logs: vec![result.log],
+        }))
+    }
+
     /// The local check on `commit` failed. When the lane can repair it (a
     /// failed test the base does not share, or no test named), the head was
     /// made by a build or fix job, and that round has not used its repair,
@@ -1073,6 +1168,7 @@ impl Conductor<'_> {
             JobOutput::Check {
                 failed,
                 failed_on_base,
+                ..
             } if failed.is_empty() || failed.iter().any(|test| !failed_on_base.contains(test)) => {
                 Some(failed.clone())
             }
@@ -1164,7 +1260,7 @@ impl Conductor<'_> {
                 (done.id, done.log.unwrap_or_default(), tokens)
             }
             None => {
-                let (job, result) = self.job(Step::Check, run, &spec)?;
+                let (job, result) = self.job(Step::Check, run, &spec, None)?;
                 (job, result.log, result.tokens)
             }
         };
@@ -1251,7 +1347,7 @@ impl Conductor<'_> {
                 };
                 let (job, state, result) = loop {
                     let (job, state, result, retried) =
-                        self.run_job(run, &spec, Some(main), true)?;
+                        self.run_job(Step::MergeMain, run, &spec, Some(main), true)?;
                     if !retried {
                         break (job, state, result);
                     }
@@ -1330,6 +1426,7 @@ impl Conductor<'_> {
             JobOutput::Check {
                 failed,
                 failed_on_base,
+                ..
             } if !failed.is_empty() && failed.iter().all(|test| failed_on_base.contains(test)) => {
                 let github = self.github.for_ticket(ticket.id);
                 github.base_ci_green(&ticket.repo)?.then_some(failed)
@@ -1522,10 +1619,16 @@ impl Conductor<'_> {
     /// unfinished job of this kind: this pass waits on that job instead of
     /// starting a second one in the same worktree, asking the runner for it by
     /// key when the handle was never recorded.
-    fn job(&self, step: Step, run: RunId, spec: &JobSpec) -> Result<(JobId, JobResult), Halt> {
+    fn job(
+        &self,
+        step: Step,
+        run: RunId,
+        spec: &JobSpec,
+        on: Option<&CommitSha>,
+    ) -> Result<(JobId, JobResult), Halt> {
         let kind = spec.kind;
         loop {
-            let (job, state, result, retried) = self.run_job(run, spec, None, true)?;
+            let (job, state, result, retried) = self.run_job(step, run, spec, on, true)?;
             if state == JobState::Succeeded {
                 return Ok((job, result));
             }
@@ -1561,6 +1664,9 @@ impl Conductor<'_> {
     /// adopted: it checked that commit, not this one, so it is stopped, ended
     /// as discarded, and a fresh check starts.
     ///
+    /// A job that `job.stopped` names parks at `step` with `job_failed`,
+    /// however it ended and whatever `retry` says.
+    ///
     /// With `retry`, a failed job that never reached a model, of a kind not
     /// yet retried on this head, ends in the same transaction that appends
     /// `job.retried`, and the last field is `true`: the caller starts it once
@@ -1574,6 +1680,7 @@ impl Conductor<'_> {
     /// another.
     fn run_job(
         &self,
+        step: Step,
         run: RunId,
         spec: &JobSpec,
         on: Option<&CommitSha>,
@@ -1632,6 +1739,19 @@ impl Conductor<'_> {
             }
         };
         let result = self.jobs.result(&handle)?;
+        // A job `yard job stop` stopped parks, with no retry or check repair,
+        // also when it ended well before the stop reached it.
+        let stopped = Facts::fold(&self.events(spec.ticket)?).stopped;
+        if let Some((_, by)) = stopped.into_iter().find(|(stopped, _)| *stopped == job) {
+            self.store
+                .end_job_with_next_write(spec.ticket, job, state, &result.log, result.tokens);
+            return Err(Halt::Park(ParkReport {
+                step,
+                reason: ParkReason::JobFailed,
+                seen: format!("the {kind} job was stopped by {by}"),
+                logs: vec![result.log],
+            }));
+        }
         let ended = (state, result.log.as_str(), result.tokens);
         let retried = match retry {
             true => self.retried(spec, job, state, &result.log)?,

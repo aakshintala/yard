@@ -301,6 +301,7 @@ impl Model {
                 | Event::CheckRepaired { commit, .. }
                 | Event::WorktreeMoved { commit }
                 | Event::MergeRepaired { commit, .. }
+                | Event::HeadAdopted { commit, .. }
                 | Event::Fixed { commit, .. } => model.head = Some(commit.clone()),
                 // A clean merge of main changes no reviewed code; a merge a
                 // fix job repaired (above) does, and is read again.
@@ -1037,7 +1038,7 @@ fn any_event(rng: &mut Rng) -> Event {
     let finding = FindingId(rng.below(4) as i64);
     let job = JobId(rng.below(4) as i64);
     let by = "flywheel".to_string();
-    match rng.below(41) {
+    match rng.below(44) {
         0 => Event::Claimed {
             holder: "lane-a".to_string(),
             worktree: worktree(),
@@ -1169,6 +1170,14 @@ fn any_event(rng: &mut Rng) -> Event {
             files: vec!["a".to_string()],
         },
         37 => Event::MainMergedBeforeRerun { commit },
+        39 => Event::CheckLost { job, commit },
+        40 => Event::HeadAdopted {
+            from: sha("c0"),
+            commit,
+            by: by.clone(),
+            note: "adopted".to_string(),
+        },
+        41 => Event::JobStopped { job, by },
         38 => Event::MergeRefused {
             commit,
             message: "Base branch was modified".to_string(),

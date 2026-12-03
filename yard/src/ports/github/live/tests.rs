@@ -1203,6 +1203,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_calls() {
             passes: std::env::temp_dir().join(format!("yard-gh-passes-{}", std::process::id())),
             deep_paths: Vec::new(),
             ci_start: Duration::from_secs(15 * 60),
+            required_checks: Vec::new(),
         },
     };
 

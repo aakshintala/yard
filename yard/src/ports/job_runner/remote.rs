@@ -17,7 +17,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
 use super::live::{LiveJobRunner, check_key};
-use super::{JobHandle, JobKind, JobModel, JobResult, JobRunner, JobSpec, JobState};
+use super::{JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState};
 use crate::ports::PortError;
 use crate::types::Tier;
 use crate::worker::key_kind;
@@ -85,26 +85,41 @@ impl Connection {
 
     /// Send the call `make` builds with a fresh id and wait for its reply.
     pub fn call(&self, make: impl FnOnce(u64) -> Message) -> Result<Message, PortError> {
+        self.call_for(PORT, make)
+    }
+
+    /// [`Connection::call`] for `port`: its errors name that port.
+    pub fn call_for(
+        &self,
+        port: &'static str,
+        make: impl FnOnce(u64) -> Message,
+    ) -> Result<Message, PortError> {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (sent, received) = mpsc::channel();
         self.lock_pending().insert(id, sent);
         if !self.alive() {
             self.lock_pending().remove(&id);
-            return Err(self.gone());
+            return Err(self.gone(port));
         }
         if let Err(error) = self.send(&make(id)) {
             self.lock_pending().remove(&id);
-            return Err(error);
+            return Err(match error {
+                PortError::Failed { message, .. } => PortError::Failed { port, message },
+                other => other,
+            });
         }
         match received.recv() {
-            Ok(Message::Error { error, .. }) => Err(error.into_port(PORT)),
+            Ok(Message::Error { error, .. }) => Err(error.into_port(port)),
             Ok(reply) => Ok(reply),
-            Err(_) => Err(self.gone()),
+            Err(_) => Err(self.gone(port)),
         }
     }
 
-    fn gone(&self) -> PortError {
-        failed(format!("the worker for {} is not connected", self.host))
+    fn gone(&self, port: &'static str) -> PortError {
+        PortError::Failed {
+            port,
+            message: format!("the worker for {} is not connected", self.host),
+        }
     }
 
     /// Take in a line the worker sent.
@@ -323,10 +338,17 @@ impl JobRunner for RemoteJobRunner {
         for file in &ended.files {
             copy(&connection, key, file, &dir)?;
         }
+        // A worker that predates the check's `exit` still sends it here.
+        let mut output = ended.output;
+        if let JobOutput::Check { exit, .. } = &mut output
+            && exit.is_empty()
+        {
+            exit.clone_from(&ended.exit);
+        }
         Ok(JobResult {
             log: dir.join(&ended.log).display().to_string(),
             tokens: ended.tokens,
-            output: ended.output,
+            output,
         })
     }
 }

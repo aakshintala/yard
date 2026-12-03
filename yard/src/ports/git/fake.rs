@@ -23,8 +23,10 @@ pub struct FakeGit {
     removed: RefCell<Vec<Worktree>>,
     fail_remove: Cell<bool>,
     deleted: RefCell<Vec<String>>,
-    unchanged: Cell<bool>,
+    unchanged: Cell<u32>,
     changed_paths: RefCell<Vec<String>>,
+    /// Calls to `is_ancestor` left before the head moves, and where to.
+    moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
     /// A conflicted merge left in progress: the head, main and the paths.
     merging: RefCell<Option<(CommitSha, CommitSha, Vec<String>)>>,
     /// What a job leaves in a worktree with a merge in progress.
@@ -61,8 +63,9 @@ impl FakeGit {
             removed: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
             deleted: RefCell::new(Vec::new()),
-            unchanged: Cell::new(false),
+            unchanged: Cell::new(0),
             changed_paths: RefCell::new(Vec::new()),
+            moves_on_ancestor: RefCell::new(None),
             merging: RefCell::new(None),
             repair: Cell::new(FakeRepair::Merged),
             merges: RefCell::new(HashMap::new()),
@@ -78,7 +81,13 @@ impl FakeGit {
     /// Make the next `changed` say the worktree has nothing to commit, as
     /// after a fix job that refuted every finding.
     pub fn leave_unchanged(&self) {
-        self.unchanged.set(true);
+        self.unchanged.set(1);
+    }
+
+    /// Make the next `times` calls to `changed` say the worktree has nothing
+    /// to commit; the call after them says it has.
+    pub fn leave_unchanged_for(&self, times: u32) {
+        self.unchanged.set(times);
     }
 
     /// What `changed_paths` returns from now on: the files the branch changes
@@ -109,6 +118,12 @@ impl FakeGit {
     /// a commit and before its event leaves it.
     pub fn set_head(&self, head: CommitSha) {
         *self.head.borrow_mut() = Some(head);
+    }
+
+    /// Move the branch head to `head` while the `call`th `is_ancestor` from
+    /// now (1 is the next) runs, as a commit made during its fetch would.
+    pub fn move_head_on_ancestor(&self, call: u32, head: CommitSha) {
+        *self.moves_on_ancestor.borrow_mut() = Some((call, head));
     }
 
     /// Merge main onto the branch head as `commit` with no record of it, as
@@ -197,7 +212,9 @@ impl Git for FakeGit {
             }
             return Ok(false);
         }
-        Ok(!self.unchanged.replace(false))
+        let left = self.unchanged.get();
+        self.unchanged.set(left.saturating_sub(1));
+        Ok(left == 0)
     }
 
     fn commit(&self, _worktree: &Worktree, _message: &str) -> Result<CommitSha, PortError> {
@@ -302,6 +319,14 @@ impl Git for FakeGit {
         ancestor: &CommitSha,
         descendant: &CommitSha,
     ) -> Result<bool, PortError> {
+        let mut moves = self.moves_on_ancestor.borrow_mut();
+        if let Some((call, head)) = moves.take() {
+            match call {
+                1 => self.set_head(head),
+                _ => *moves = Some((call - 1, head)),
+            }
+        }
+        drop(moves);
         let parents = self.parents.borrow();
         let mut at = Some(descendant);
         while let Some(commit) = at {
