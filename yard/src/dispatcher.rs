@@ -12,8 +12,9 @@
 //!   with open blockers: the close runs whatever blocks the ticket.
 //!
 //! None runs while a pass over it is running, while a job of it whose stop
-//! failed has not stopped, nor while a park or a spend stop has no unpark or
-//! close request after it. [`admit`] holds
+//! failed has not stopped, while a park or a spend stop has no unpark or
+//! close request after it, nor, short of a close request, while it has an
+//! open blocker, held or not. [`admit`] holds
 //! these checks, and `yard run` through `yardd` goes through it too.
 //!
 //! A pass that ends in an error is not a park: the ticket runs again after
@@ -353,7 +354,8 @@ pub fn caps(store: &Store, config: &Config) -> Result<Caps, StoreError> {
 /// nothing starts.
 ///
 /// No pass starts while launching is paused, while one over the ticket
-/// runs, or while a park or a spend stop has no release after it. A ticket
+/// runs, while a park or a spend stop has no release after it, or while it
+/// has an open blocker and no close request, held or not. A ticket
 /// this host does not hold needs a free lane, a green main and no sweep
 /// sharing its repo; a held ticket that was unparked and has not run since
 /// needs a free lane and no sweep sharing its repo too. A held ticket
@@ -381,6 +383,18 @@ pub fn admit(
         return Ok(Err(format!(
             "{id} is stopped by {stop}: yard unpark it first"
         )));
+    }
+    // A blocked ticket waits behind its blocker whether this host holds it
+    // or not; only a close runs past its blockers (#268).
+    if !events.iter().any(|event| event.name == "close.requested") {
+        let blockers = store.open_blockers(id)?;
+        if !blockers.is_empty() {
+            let blockers: Vec<String> = blockers.iter().map(ToString::to_string).collect();
+            return Ok(Err(format!(
+                "{id} is blocked by {}: it runs once they close",
+                blockers.join(", ")
+            )));
+        }
     }
     let held = store.held_by(&holder(&config.service.host))?;
     let running = shared.lock().running.clone();
@@ -1080,6 +1094,54 @@ mod tests {
         assert_eq!(dispatcher.tick().unwrap(), []);
         fake.advance(asked - wait);
         assert_eq!(dispatcher.tick().unwrap(), [id]);
+        dispatcher.settle();
+    }
+
+    /// A held ticket unparked after a block waits behind its blocker and goes
+    /// on once the blocker closes; a close request runs past its blocker.
+    #[test]
+    fn a_held_unparked_ticket_waits_on_its_open_blocker() {
+        let config = config("held-blocked");
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let held = ticket(&store, "held", &[]).id;
+        let blocker = ticket(&store, "blocker", &[]).id;
+        let closing = ticket(&store, "closing", &[blocker]).id;
+        store
+            .claim(held, &holder(&config.service.host), Duration::from_secs(3600))
+            .unwrap();
+        let park = json!({"reason": "nothing_built", "step": "build"});
+        store.append_event(held, "parked", &park).unwrap();
+        store.block(held, blocker).unwrap();
+        store
+            .append_event(held, UNPARKED, &json!({ "by": "yard unpark" }))
+            .unwrap();
+        let close = json!({"reason": "duplicate", "by": "flywheel"});
+        store.append_event(closing, "close.requested", &close).unwrap();
+        let wait = Duration::from_secs(config.service.wait_secs);
+        let shared = Arc::new(Shared::new(1));
+        let mut dispatcher =
+            Dispatcher::new(config.clone(), clock, Arc::new(Limited(wait)), shared.clone())
+                .unwrap();
+
+        assert_eq!(dispatcher.tick().unwrap(), [blocker, closing]);
+        dispatcher.settle();
+        let refused = admit(
+            &store,
+            &config,
+            &Failing,
+            &shared,
+            held,
+            &mut Default::default(),
+        );
+        assert_eq!(
+            refused.unwrap(),
+            Err(format!("{held} is blocked by {blocker}: it runs once they close"))
+        );
+
+        store.close_ticket(blocker).unwrap();
+        assert_eq!(dispatcher.tick().unwrap(), [held]);
         dispatcher.settle();
     }
 
