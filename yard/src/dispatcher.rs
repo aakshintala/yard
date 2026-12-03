@@ -1376,6 +1376,8 @@ mod tests {
         let park = parks.last().unwrap();
         assert_eq!(park.name, "parked");
         assert_eq!(park.payload["reason"], "pass_failed");
+        let seen = park.payload["seen"].as_str().unwrap();
+        assert!(seen.contains("a pass that panics"), "seen: {seen}");
         assert!(!shared.lock().running.contains(&id));
     }
 
