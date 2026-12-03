@@ -550,6 +550,7 @@ mod tests {
         }
         for reason in [
             ParkReason::RoundLimit,
+            ParkReason::FindingStuck,
             ParkReason::Questions,
             ParkReason::Surveyor,
             ParkReason::CiMissing,

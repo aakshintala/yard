@@ -697,12 +697,12 @@ fn rounds_alert_from_round_4_and_round_6_waits_for_an_acknowledgement() {
     world
         .jobs
         .script(JobKind::Review, JobState::Succeeded, review);
-    // Five verifies in a row leave the finding open.
+    // Five verifies in a row leave a finding open: each closes the last and
+    // adds a new one, as a finding left open twice parks `finding_stuck`.
     for _ in 0..5 {
-        let open = vec![FindingId(1)];
         let still_open = JobOutput::Verify {
-            open,
-            new: Vec::new(),
+            open: Vec::new(),
+            new: vec!["The widget drops its fifth item.".to_string()],
             surveyor: Vec::new(),
             preexisting: Vec::new(),
         };
@@ -763,10 +763,12 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     one_finding(&world);
+    // Each verify closes the open finding and adds one, so none is left open
+    // twice.
     for _ in 0..5 {
         let still_open = JobOutput::Verify {
-            open: vec![FindingId(1)],
-            new: Vec::new(),
+            open: Vec::new(),
+            new: vec!["Still off by one.".to_string()],
             surveyor: Vec::new(),
             preexisting: Vec::new(),
         };
@@ -781,17 +783,24 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
     let settle = || {
         // Only the read that precedes the park: five verifies ran, the
         // finding is still open.
-        if verifies() < 5 || world.store.open_findings(ticket).unwrap().is_empty() {
+        let open: Vec<FindingId> = world
+            .store
+            .open_findings(ticket)
+            .unwrap()
+            .iter()
+            .map(|finding| finding.id)
+            .collect();
+        if verifies() < 5 || open.is_empty() {
             return;
         }
         let settled = Event::FindingsSettled {
-            findings: vec![FindingId(1)],
+            findings: open.clone(),
             by: "flywheel".to_string(),
         };
         let (name, payload) = settled.to_row().unwrap();
         world
             .store
-            .settle_findings(ticket, &[FindingId(1)], &name, &payload)
+            .settle_findings(ticket, &open, &name, &payload)
             .unwrap();
     };
     let github = Limited {
@@ -819,6 +828,86 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
 
     assert_eq!(outcome, Outcome::Done);
     assert!(!world.record(ticket).contains(&"parked".to_string()));
+}
+
+/// A role settles one of two stuck findings after the pass has read the
+/// record and before it appends the `finding_stuck` park it derived. The park
+/// that is written must not name the settled finding.
+#[test]
+fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let findings = vec![
+        "The widget drops its fourth item.".to_string(),
+        "The widget leaks its handle.".to_string(),
+    ];
+    let review = JobOutput::Review { findings };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    for _ in 0..2 {
+        let still_open = JobOutput::Verify {
+            open: vec![FindingId(1), FindingId(2)],
+            new: Vec::new(),
+            surveyor: Vec::new(),
+            preexisting: Vec::new(),
+        };
+        world
+            .jobs
+            .script(JobKind::Verify, JobState::Succeeded, still_open);
+    }
+    let verifies = || {
+        let kinds = world.job_kinds();
+        kinds.iter().filter(|k| **k == JobKind::Verify).count()
+    };
+    let settled = Cell::new(false);
+    let settle = || {
+        // Once, on the read that precedes the park: two verifies ran.
+        if verifies() < 2 || settled.replace(true) {
+            return;
+        }
+        let one = vec![FindingId(1)];
+        let event = Event::FindingsSettled {
+            findings: one.clone(),
+            by: "flywheel".to_string(),
+        };
+        let (name, payload) = event.to_row().unwrap();
+        world
+            .store
+            .settle_findings(ticket, &one, &name, &payload)
+            .unwrap();
+    };
+    let github = Limited {
+        inner: &world.github,
+        on_open: Cell::new(false),
+        on_read: Cell::new(false),
+        after_read: &settle,
+        refusals: Cell::new(0),
+    };
+    let conductor = Conductor {
+        github: &github,
+        ..world.conductor("lane-a")
+    };
+    let outcome = loop {
+        let report = conductor.run(ticket).unwrap();
+        let Outcome::Wait { on, .. } = &report.outcome else {
+            break report.outcome;
+        };
+        let Wait::Pr(PrWait::StaleHead { pushed, .. }) = on else {
+            panic!("unexpected wait: {on:?}");
+        };
+        let caught_up = FakeGitHub::snapshot(pushed, CheckState::Passed);
+        world.github.set_pr(PrNumber(1), caught_up).unwrap();
+    };
+
+    assert!(settled.get());
+    let Outcome::Park(report) = outcome else {
+        panic!("expected a park, got {outcome:?}");
+    };
+    assert_eq!(report.reason, ParkReason::FindingStuck);
+    let lines: Vec<&str> = report.seen.lines().collect();
+    assert_eq!(lines.len(), 2, "{}", report.seen);
+    assert!(lines[1].starts_with("2 "), "{}", report.seen);
 }
 
 /// The fake job runner with something a test makes happen while a job runs:

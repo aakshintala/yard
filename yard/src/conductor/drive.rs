@@ -9,7 +9,7 @@ use super::claims;
 use super::event::Event;
 use super::position::{
     CheckFailed, Facts, LOST_CHECKS, MAIN_MERGES, MERGE_REPAIRS, MergeRepair, Position, REVIEWS,
-    failed_checks, next_step, place,
+    failed_checks, next_step, place, stuck_seen,
 };
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::touches_deep;
@@ -253,6 +253,12 @@ impl Conductor<'_> {
             let outcome = match position {
                 Position::Finished => Outcome::Done,
                 Position::Wait { step, on } => Outcome::Wait { step, on },
+                Position::Park(report) if report.reason == ParkReason::FindingStuck => {
+                    Outcome::Park(ParkReport {
+                        seen: self.stuck_seen(ticket.id, &facts)?,
+                        ..report
+                    })
+                }
                 Position::Park(report) => Outcome::Park(report),
                 Position::Run(step) => match self.step(step, ticket, run, &facts, pr.as_ref()) {
                     Ok(()) => continue,
@@ -277,7 +283,7 @@ impl Conductor<'_> {
             };
             // When a settle landed since the record was read, place again.
             if let Outcome::Park(report) = &outcome
-                && !self.append_park(ticket, report, pr.as_ref())?
+                && !self.append_park(ticket, report, &facts, pr.as_ref())?
             {
                 continue;
             }
@@ -285,7 +291,19 @@ impl Conductor<'_> {
         }
     }
 
-    /// Append the park. A `round_limit` or `surveyor` park comes from the
+    /// The `seen` of a `finding_stuck` park: each stuck finding's id and the
+    /// first line of its stored text, so every pass writes the same `seen`.
+    fn stuck_seen(&self, ticket: TicketId, facts: &Facts) -> Result<String, ConductorError> {
+        let findings = self.store.findings_named(ticket, &facts.stuck())?;
+        Ok(stuck_seen(facts, |id| {
+            findings
+                .iter()
+                .find(|finding| finding.id == id)
+                .map(|finding| finding.body.lines().next().unwrap_or("").to_string())
+        }))
+    }
+
+    /// Append the park. A `round_limit`, `surveyor` or `finding_stuck` park comes from the
     /// open findings, which a role settles without the claim: the record is
     /// read again inside the write transaction, and the park is written only
     /// when it is still what the record places. Returns whether it was
@@ -294,12 +312,16 @@ impl Conductor<'_> {
         &self,
         ticket: &Ticket,
         report: &ParkReport,
+        facts: &Facts,
         pr: Option<&PrRead>,
     ) -> Result<bool, ConductorError> {
         let (name, payload) = Event::Parked(report.clone())
             .to_row()
             .map_err(StoreError::Json)?;
-        let from_findings = matches!(report.reason, ParkReason::RoundLimit | ParkReason::Surveyor);
+        let from_findings = matches!(
+            report.reason,
+            ParkReason::RoundLimit | ParkReason::Surveyor | ParkReason::FindingStuck
+        );
         let mut written = true;
         let mut failure = None;
         self.store.append_held_if(self.held(ticket.id), |rows| {
@@ -319,9 +341,13 @@ impl Conductor<'_> {
                     }
                 }
                 let placed = place(ticket.kind, &Facts::fold(&events), pr).position;
+                // A stuck park also names its findings: one settled since the
+                // read makes the `seen` stale, so the pass places again.
                 let still = matches!(
                     placed,
                     Position::Park(ref now) if now.reason == report.reason
+                        && (report.reason != ParkReason::FindingStuck
+                            || now.seen == stuck_seen(facts, |_| None))
                 );
                 if !still {
                     written = false;
