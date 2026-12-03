@@ -115,7 +115,10 @@ impl World {
         std::fs::write(&config_path, edit(example.to_string())).unwrap();
         let config = Config::load(&config_path).unwrap();
         let socket = config.service.socket.as_os_str().len();
-        assert!(socket < 104, "socket path is {socket} bytes, over the sockaddr_un limit");
+        assert!(
+            socket < 104,
+            "socket path is {socket} bytes, over the sockaddr_un limit"
+        );
         let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
         let store = Store::open(&config.database, clock.clone()).unwrap();
         let lanes = Arc::new(FakeLanes {
