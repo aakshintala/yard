@@ -11,6 +11,7 @@
 
 pub mod protocol;
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::TcpStream;
@@ -167,6 +168,8 @@ pub struct Worker {
     served: AtomicU64,
     /// The live connection's writer, by its number.
     writer: Mutex<Option<(u64, TcpStream)>>,
+    /// Keys a thread in this process is waiting on to send `finished`.
+    watching: Mutex<HashSet<String>>,
 }
 
 impl Worker {
@@ -184,6 +187,7 @@ impl Worker {
             queued: AtomicU64::new(0),
             served: AtomicU64::new(0),
             writer: Mutex::new(None),
+            watching: Mutex::new(HashSet::new()),
         })
     }
 
@@ -238,6 +242,7 @@ impl Worker {
         *self.lock_writer() = Some((number, writer.try_clone().map_err(protocol)?));
         self.live.store(number, Ordering::SeqCst);
         self.heartbeats(number);
+        self.watch_running();
         while let Ok(Some(message)) = read(&mut reader) {
             let worker = self.clone();
             std::thread::spawn(move || worker.call(number, message));
@@ -392,10 +397,37 @@ impl Worker {
             };
             LiveJobRunner::new(config).launch(key, order)
         })??;
+        self.watch_in_thread(&started.0);
+        Ok(Answer::Started(started.0.clone(), started.0))
+    }
+
+    /// Wait on every job whose supervisor runs and that no thread of this
+    /// process waits on: one that started before this process did.
+    /// A job dir with no lock has no supervisor yet; the `launch` that made
+    /// it starts its own wait.
+    fn watch_running(self: &Arc<Worker>) {
+        for job in self.jobs() {
+            if job.state == JobDirState::Running && key_kind(&job.key).is_some() {
+                self.watch_in_thread(&job.key);
+            }
+        }
+    }
+
+    /// Start a thread that waits on `key`, unless one already does.
+    fn watch_in_thread(self: &Arc<Worker>, key: &str) {
+        if !self.lock_watching().insert(key.to_string()) {
+            return;
+        }
         let worker = self.clone();
         let key = key.to_string();
-        std::thread::spawn(move || worker.watch(&key));
-        Ok(Answer::Started(started.0.clone(), started.0))
+        std::thread::spawn(move || {
+            worker.watch(&key);
+            worker.lock_watching().remove(&key);
+        });
+    }
+
+    fn lock_watching(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.watching.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Wait for the job under `key` to end and send `finished`.

@@ -337,6 +337,59 @@ fn a_launch_held_on_the_ticket_lock_across_a_reconnect_never_starts() {
 }
 
 #[test]
+fn a_restarted_worker_sends_finished_for_a_job_it_did_not_launch() {
+    let dir = temp_dir("restarted");
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let (worker, listener, mut yardd, thread) = connected(&dir);
+    let mut order = check_order(&lane);
+    order.check.as_mut().unwrap().check = "while [ ! -f go ]; do sleep 0.05; done".to_string();
+    let key = "t-1-check-1000-1".to_string();
+    let reply = yardd.call(
+        Message::Launch {
+            id: 1,
+            key: key.clone(),
+            order,
+        },
+        1,
+    );
+    assert!(matches!(reply, Message::Started { .. }), "{reply:?}");
+
+    // The worker process dies; its job's supervisor lives on.
+    yardd.drop_connection();
+    thread.join().unwrap();
+    drop(worker);
+    let restarted = Arc::new(
+        Worker::new(worker_config(
+            &dir,
+            &listener.local_addr().unwrap().to_string(),
+            RIGHT,
+        ))
+        .unwrap(),
+    );
+    let serving = restarted.clone();
+    let _again = std::thread::spawn(move || serving.connect_once());
+    let mut yardd = FakeYardd::accept(&listener);
+    yardd
+        .stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    fs::write(lane.join("go"), "").unwrap();
+
+    loop {
+        match read(&mut yardd.reader).expect("no finished within 5 s") {
+            Some(Message::Finished { key: got, .. }) => {
+                assert_eq!(got, key);
+                break;
+            }
+            Some(_) => {}
+            None => panic!("the connection closed"),
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
     let dir = temp_dir("reserve");
     let shared = Arc::new(Shared::new(1));
@@ -669,6 +722,40 @@ fn runner_whose_result_is(answer: fn(u64) -> Message) -> RemoteJobRunner {
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
     }
+}
+
+#[test]
+fn with_no_worker_connected_a_wait_lasts_its_timeout_and_a_connection_ends_it() {
+    let job = JobHandle("t-1-build-1000-1".to_string());
+    let dir = temp_dir("absent");
+    let absent = RemoteJobRunner {
+        workers: Arc::new(Workers::default()),
+        host: "lane-host".to_string(),
+        policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
+    };
+    let started = Instant::now();
+    assert_eq!(absent.wait_for(&job, Duration::from_secs(2)).unwrap(), None);
+    assert!(
+        started.elapsed() >= Duration::from_millis(1900),
+        "the wait returned after {:?}",
+        started.elapsed()
+    );
+
+    // A worker that connects wakes it at once.
+    let waiting = Arc::new(absent);
+    let waiter = waiting.clone();
+    let started = Instant::now();
+    let thread = std::thread::spawn(move || waiter.wait_for(&job, Duration::from_secs(30)));
+    std::thread::sleep(Duration::from_millis(200));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let connection = Arc::new(crate::ports::job_runner::remote::Connection::new(
+        "lane-host",
+        client,
+    ));
+    assert!(waiting.workers.insert(connection));
+    assert_eq!(thread.join().unwrap().unwrap(), None);
+    assert!(started.elapsed() < Duration::from_secs(10));
 }
 
 #[test]
