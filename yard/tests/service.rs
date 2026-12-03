@@ -3647,4 +3647,24 @@ fn gh_token_is_refused_for_another_repo_than_the_lane_s_the_review_worker_and_a_
         panic!("a token for a repo yard does not serve");
     };
     assert!(unknown.contains("not a repo yard serves"), "{unknown}");
+    // Every request above, the ones admission refused too, left one row with
+    // its actor, repo and outcome.
+    let rows: Vec<_> = world
+        .store
+        .github_calls(yard::types::Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .map(|(_, call)| (call.actor.unwrap(), call.route, call.outcome.unwrap()))
+        .collect();
+    let row =
+        |actor: String, repo: &str, outcome: &str| (actor, repo.to_string(), outcome.to_string());
+    assert_eq!(
+        rows,
+        [
+            row(format!("lane:{ticket}"), "example/other", "refused"),
+            row("worker:review".to_string(), "example/widgets", "refused"),
+            row("surveyor".to_string(), "example/widgets", "refused"),
+            row("admin".to_string(), "example/other", "unconfigured"),
+        ]
+    );
 }

@@ -154,7 +154,14 @@ impl Server {
     fn respond(&self, request: &Request, peer: u32, gone: &mut dyn FnMut() -> bool) -> Response {
         let result = self.caller(request, peer).and_then(|caller| {
             refuse_reserved(&request.command)?;
-            self.admit(&request.command, &caller)?;
+            if let Err(refusal) = self.admit(&request.command, &caller) {
+                // `gh-token` writes a row for every request, admission's
+                // refusals included.
+                if let Command::GhToken { repo } = &request.command {
+                    let _ = record_gh_token(&self.config, &caller.actor, repo, "refused");
+                }
+                return Err(refusal);
+            }
             // The record names the actor, never a name the caller typed.
             let mut request = request.clone();
             set_by(&mut request.command, &caller.actor.name(), false);
@@ -383,6 +390,23 @@ pub fn gh_token(config: &Config, actor: &actor::Actor, repo: &str) -> Result<Out
         Ok(_) => "granted",
         Err((outcome, _)) => outcome,
     };
+    record_gh_token(config, actor, repo, outcome)?;
+    let issued = result.map_err(|(_, error)| error)?;
+    Ok(Output {
+        value: serde_json::to_value(&issued)?,
+        text: issued.token,
+        code: 0,
+        raw: false,
+    })
+}
+
+/// The one `github_calls` row a `gh-token` request leaves.
+fn record_gh_token(
+    config: &Config,
+    actor: &actor::Actor,
+    repo: &str,
+    outcome: &str,
+) -> Result<(), CliError> {
     let store = Store::open_configured(config, Arc::new(crate::ports::clock::SystemClock))?;
     store.record_github_call(&crate::store::GithubCall {
         app: "agents".to_string(),
@@ -394,13 +418,7 @@ pub fn gh_token(config: &Config, actor: &actor::Actor, repo: &str) -> Result<Out
         actor: Some(actor.name()),
         outcome: Some(outcome.to_string()),
     })?;
-    let issued = result.map_err(|(_, error)| error)?;
-    Ok(Output {
-        value: serde_json::to_value(&issued)?,
-        text: issued.token,
-        code: 0,
-        raw: false,
-    })
+    Ok(())
 }
 
 /// The token [`gh_token`] hands out, or the outcome its row records and the

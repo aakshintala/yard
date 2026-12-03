@@ -889,6 +889,7 @@ pub fn live_ports(
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
     git.credential_config = config.source.clone().or(git.credential_config.take());
+    git.yard = Some(yard.to_path_buf());
     let github = live_github(config, &repo.base_branch, tokens)?;
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
         yard: yard.to_path_buf(),

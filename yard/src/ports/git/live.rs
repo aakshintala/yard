@@ -35,6 +35,9 @@ pub struct LiveGit {
     /// with a clean environment, so the helper is given the path on its
     /// command line. Defaults to `$YARD_CONFIG`.
     pub credential_config: Option<PathBuf>,
+    /// The `yard` binary the helper runs, by absolute path: a check's `PATH`
+    /// need not hold yard's directory. `None` runs `yard` by name.
+    pub yard: Option<PathBuf>,
 }
 
 impl LiveGit {
@@ -48,17 +51,17 @@ impl LiveGit {
             credential_config: std::env::var_os("YARD_CONFIG")
                 .filter(|path| !path.is_empty())
                 .and_then(|path| std::path::absolute(path).ok()),
+            yard: None,
         }
     }
 
     /// The git credential helper for GitHub in a lane's worktree.
     fn credential_helper(&self) -> String {
+        let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
+        let yard = self.yard.as_deref().map_or("yard".to_string(), quote);
         match &self.credential_config {
-            Some(config) => {
-                let quoted = config.to_string_lossy().replace('\'', "'\\''");
-                format!("!yard --config '{quoted}' credential")
-            }
-            None => "!yard credential".to_string(),
+            Some(config) => format!("!{yard} --config {} credential", quote(config)),
+            None => format!("!{yard} credential"),
         }
     }
 
@@ -1111,12 +1114,13 @@ mod tests {
         let mut sandbox = Sandbox::new();
         let config = sandbox.root.join("yard.toml");
         sandbox.git.credential_config = Some(config.clone());
-        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
         // A `yard` that records its arguments and answers like the helper.
         let bin = sandbox.root.join("bin");
         fs::create_dir_all(&bin).unwrap();
         let args = sandbox.root.join("args");
         let script = bin.join("yard");
+        sandbox.git.yard = Some(script.clone());
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
         fs::write(
             &script,
             format!(
@@ -1132,7 +1136,8 @@ mod tests {
             .args(["credential", "fill"])
             .current_dir(&worktree.path)
             .env_clear()
-            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            // yard's own directory is not on the check's `PATH`.
+            .env("PATH", "/usr/bin:/bin")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -1158,11 +1163,12 @@ mod tests {
     fn the_credential_helper_is_given_its_config_and_is_set_again_on_a_reused_worktree() {
         let mut sandbox = Sandbox::new();
         sandbox.git.credential_config = Some(PathBuf::from("/etc/it's/yard.toml"));
+        sandbox.git.yard = Some(PathBuf::from("/opt/yard bin/yard"));
         let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
         let get = |key: &str| sandbox.run(&worktree.path, &["config", "-z", "--get-all", key]);
         let helper = "credential.https://github.com.helper";
         let path = "credential.https://github.com.usehttppath";
-        let expected = "\0!yard --config '/etc/it'\\''s/yard.toml' credential\0";
+        let expected = "\0!'/opt/yard bin/yard' --config '/etc/it'\\''s/yard.toml' credential\0";
         assert_eq!(get(helper), expected);
 
         // A worktree made before the settings existed, or cut short after
