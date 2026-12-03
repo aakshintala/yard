@@ -702,6 +702,29 @@ fn a_revoked_passkey_signs_nothing_and_its_sessions_end() {
     assert_eq!(status(&answer), "409", "{answer}");
 }
 
+/// `GET /api/status` is the `yard status` payload, `parks` included, and
+/// only a signed-in session reads it.
+#[test]
+fn the_status_read_needs_a_session() {
+    let (world, phone) = enrolled("status-read");
+    refused_with(&get(world.addr, "/api/status"), "sign_in", "sign in");
+    let answer = request(
+        world.addr,
+        Some(&phone.session),
+        "GET",
+        "/api/status",
+        "",
+        None,
+    );
+    assert_eq!(status(&answer), "200", "{answer}");
+    let value: Value = serde_json::from_str(body(&answer)).unwrap();
+    assert_eq!(value["parks"], json!([]));
+    assert!(
+        value["parked"].is_array() && value["builds"].is_object(),
+        "{value}"
+    );
+}
+
 #[test]
 fn every_method_but_get_and_head_under_api_needs_a_session() {
     let (world, phone) = enrolled("methods");

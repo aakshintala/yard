@@ -68,6 +68,11 @@ pub struct JobSpec {
     /// and the conflicted files. Its prompt is the merge brief, not the fix
     /// brief. `None` for every other job.
     pub conflict: Option<MergeConflict>,
+    /// For the review of a merge of main's resolution (`merge.resolved`):
+    /// the section naming the merge, what each side meant and the diff. Its
+    /// prompt is the merge review brief, not the review brief. `None` for
+    /// every other job.
+    pub merge_review: Option<String>,
 }
 
 /// A merge of main left in progress with conflicts, as the job sent to
@@ -151,6 +156,15 @@ pub enum JobOutput {
         #[serde(default)]
         exit: String,
     },
+    /// A job whose kind answers with a block, that ended done but whose last
+    /// message holds no block, or one that does not parse: `error` says
+    /// which. Its work may be done and only its delivery failed, so the
+    /// conductor runs it once more (rule `no_block`). A block that parses but
+    /// names a finding the job was not sent, or names one twice, is not this:
+    /// it is [`JobOutput::None`].
+    NoBlock {
+        error: String,
+    },
 }
 
 /// How a local check ended, read from its `exit`.
@@ -220,4 +234,29 @@ pub trait JobRunner {
 
     /// The result of a job that has ended.
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError>;
+
+    /// Whether the ended job `job` can be resumed: its session kept, so a
+    /// new prompt reaches the same model with what it already did.
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        let _ = job;
+        false
+    }
+
+    /// Resume the ended job `from` under `key` with `prompt`, as a new job of
+    /// `spec`'s kind: the session goes on, it is not started again. Fails on
+    /// a runner or job that cannot be resumed; the caller then starts the job
+    /// fresh with [`JobRunner::start`].
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        let _ = (key, spec, prompt);
+        Err(PortError::Failed {
+            port: "job_runner",
+            message: format!("job {} cannot be resumed", from.0),
+        })
+    }
 }

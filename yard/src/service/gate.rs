@@ -238,34 +238,22 @@ impl JobRunner for Gated<'_> {
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
-        self.brake(key, spec)?;
-        if !takes_a_slot(spec.kind) {
-            return self.jobs.start(key, spec);
-        }
-        if !self.slots.take(key, self.queue) {
-            return Err(PortError::RateLimited {
-                port: "yardd",
-                wait: self.retry,
-                message: format!(
-                    "queued: all {} build slots are taken, so the {} job waits",
-                    self.slots.cap(),
-                    spec.kind
-                ),
-            });
-        }
-        let started = self
-            .still_held(spec.ticket)
-            .and_then(|()| self.jobs.start(key, spec));
-        match started {
-            Ok(handle) => {
-                self.slots.bind(key, &handle);
-                Ok(handle)
-            }
-            Err(error) => {
-                self.slots.free_key(key);
-                Err(error)
-            }
-        }
+        self.launch(key, spec, || self.jobs.start(key, spec))
+    }
+
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        self.jobs.can_resume(job)
+    }
+
+    /// Gated as a start is: a resume runs a model too.
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        self.launch(key, spec, || self.jobs.resume(key, from, spec, prompt))
     }
 
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
@@ -296,6 +284,44 @@ impl JobRunner for Gated<'_> {
 
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
         self.jobs.result(job)
+    }
+}
+
+impl Gated<'_> {
+    /// Run `go`, which starts the job `spec` under `key`, past the brake and,
+    /// for a kind that takes one, a build slot.
+    fn launch(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        go: impl FnOnce() -> Result<JobHandle, PortError>,
+    ) -> Result<JobHandle, PortError> {
+        self.brake(key, spec)?;
+        if !takes_a_slot(spec.kind) {
+            return go();
+        }
+        if !self.slots.take(key, self.queue) {
+            return Err(PortError::RateLimited {
+                port: "yardd",
+                wait: self.retry,
+                message: format!(
+                    "queued: all {} build slots are taken, so the {} job waits",
+                    self.slots.cap(),
+                    spec.kind
+                ),
+            });
+        }
+        let started = self.still_held(spec.ticket).and_then(|()| go());
+        match started {
+            Ok(handle) => {
+                self.slots.bind(key, &handle);
+                Ok(handle)
+            }
+            Err(error) => {
+                self.slots.free_key(key);
+                Err(error)
+            }
+        }
     }
 }
 
@@ -397,6 +423,7 @@ mod tests {
             tier: Tier::Normal,
             repair: None,
             conflict: None,
+            merge_review: None,
         }
     }
 

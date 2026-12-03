@@ -87,7 +87,7 @@ fn read(
     let group = if ticket.state == TicketState::Closed {
         Some(Group::Done)
     } else if store.is_claimed(ticket.id)? {
-        match rows.last() {
+        match crate::store::last_record(&rows) {
             Some(last) if STOPS.contains(&last.name.as_str()) => Some(Group::Parked),
             _ => Some(Group::Flight),
         }
@@ -289,7 +289,11 @@ pub fn done_when(body: &str) -> Vec<String> {
 /// The last park or spend stop, when it is the last record.
 fn stop(read: &Read) -> Option<&Event> {
     match read.group {
-        Some(Group::Parked) => read.events.last(),
+        Some(Group::Parked) => read
+            .rows
+            .iter()
+            .rposition(|row| row.name != crate::store::PARK_MOVED)
+            .and_then(|at| read.events.get(at)),
         _ => None,
     }
 }
@@ -471,6 +475,9 @@ fn step_text(event: &Event) -> Option<String> {
             )
         }
         Event::MergeRepaired { .. } => "Merge of main repaired".to_string(),
+        Event::MergeResolved { .. } => {
+            "Merge of main resolved: its resolution is reviewed".to_string()
+        }
         Event::MainMergedBeforeRerun { .. } => "CI failed: merged main before a rerun".to_string(),
         Event::FlakeSeen { test, .. } => format!("Flaky test: {test}"),
         Event::FlakeFiled { test, ticket } => format!("Filed {ticket} for flaky {test}"),
@@ -481,6 +488,7 @@ fn step_text(event: &Event) -> Option<String> {
                 crate::store::ReviewKind::Code => "Code review",
                 crate::store::ReviewKind::Behaviour => "Behaviour review",
                 crate::store::ReviewKind::Verify => "Verify",
+                crate::store::ReviewKind::Merge => "Merge resolution review",
             };
             match findings.len() {
                 0 => format!("{what}: approved"),

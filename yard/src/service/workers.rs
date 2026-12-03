@@ -21,6 +21,7 @@ use super::{ServiceError, Shared, reserve_unfinished};
 use crate::cli::live_ports;
 use crate::config::Config;
 use crate::ports::clock::SystemClock;
+use crate::ports::github::live::TokenCache;
 use crate::ports::job_runner::remote::{Connection, RemoteJobRunner, Workers};
 use crate::store::Store;
 use crate::worker::protocol::{Message, VERSION};
@@ -277,7 +278,7 @@ impl Listener {
         std::thread::spawn(move || {
             let attempt = || -> Result<(), ServiceError> {
                 let store = Store::open_configured(&config, Arc::new(SystemClock))?;
-                let policy = live_ports(&config, &yard, None)?.jobs;
+                let policy = live_ports(&config, &yard, None, &TokenCache::default())?.jobs;
                 let jobs = RemoteJobRunner {
                     workers: workers.clone(),
                     host: host.clone(),

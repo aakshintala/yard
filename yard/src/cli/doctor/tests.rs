@@ -404,13 +404,13 @@ fn jobs_path_is_read_and_reaches_the_job_runner() {
     let expected = format!("{}:/usr/bin:/bin", dir.join("bin").display());
     assert_eq!(config.jobs.path.as_deref(), Some(expected.as_str()));
     let yard = Path::new("yard");
-    let live = crate::cli::live_ports(&config, yard, None).unwrap();
+    let live = crate::cli::live_ports(&config, yard, None, &Default::default()).unwrap();
     assert_eq!(live.jobs.path(), Some(std::ffi::OsStr::new(&expected)));
 
     let text = testing::text("yard.db");
     let unset = Config::parse(&text, &dir).unwrap();
     assert_eq!(unset.jobs.path, None);
-    let live = crate::cli::live_ports(&unset, yard, None).unwrap();
+    let live = crate::cli::live_ports(&unset, yard, None, &Default::default()).unwrap();
     assert_eq!(live.jobs.path(), None);
     let _ = fs::remove_dir_all(&dir);
 }
