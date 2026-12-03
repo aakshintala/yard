@@ -296,13 +296,14 @@ test("a draft reply survives switching to another topic and back", async () => {
   assert.match(page.run(`topicView(${JSON.stringify(topic(1))})`), /half a thought/);
 });
 
-/* Makes a region's querySelector find only what its innerHTML holds, so a test cannot pass on an element the page never drew. */
+/* Makes a region's querySelector find only a button, link or field that its innerHTML draws, so a test cannot pass on an element the page never drew. */
 const strict = (page, ...regions) => regions.forEach(r => {
   const [region, content = region] = r.split("|");   // "#detail-body|#detail .screen": the stub holds the body in a separate element
   const e = page.el(region), c = page.el(content);
   e.querySelector = sel => {
     const want = [...sel.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)].map(m => m[2] === undefined ? `${m[1]}=` : `${m[1]}="${m[2]}"`);
-    return want.every(w => c.innerHTML.includes(w)) ? page.el(sel) : null;
+    const tags = c.innerHTML.match(/<(?:button|a|textarea|input)\b[^>]*>/g) || [];   // only something that can take focus
+    return tags.some(t => want.every(w => t.includes(w))) ? page.el(sel) : null;
   };
 });
 const settle = async () => { for (let i = 0; i < 5; i++) await tick(); };
