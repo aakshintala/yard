@@ -462,12 +462,19 @@ impl Git for LiveGit {
             let _clone = self.lock_clone_of(worktree)?;
             self.git(path, &["fetch", "--quiet", REMOTE, &self.main])?;
         }
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        // A fast-forward: `git merge` makes no commit when `onto` is in main.
+        if commit != onto
+            && self.contains(path, &onto.0, &commit.0)?
+            && self.contains(path, &commit.0, &main)?
+        {
+            return Ok(true);
+        }
         let parents = self.git(path, &["rev-parse", &format!("{}^@", commit.0)])?;
         let parents: Vec<&str> = parents.lines().collect();
         let [first, second] = parents[..] else {
             return Ok(false);
         };
-        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
         Ok(first == onto.0
             && self.contains(path, second, &main)?
             && !self.contains(path, second, &onto.0)?)
@@ -890,6 +897,31 @@ mod tests {
         sandbox.run(path, &["merge", "--quiet", "--no-edit", side.0.as_str()]);
         let side_merge = git.head(path).unwrap();
         assert!(!git.is_main_merge(&worktree, &side_merge, &by_hand).unwrap());
+    }
+
+    #[test]
+    fn a_fast_forward_to_main_is_a_main_merge() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let onto = sandbox.git.head(&worktree.path).unwrap();
+        sandbox.push_to_main("other", "upstream", "upstream\n");
+        let MergeMain::Merged(forward) = sandbox.git.merge_main(&worktree).unwrap() else {
+            panic!("expected a fast-forward");
+        };
+        assert_eq!(forward.0, sandbox.remote_head("main"));
+        assert!(
+            sandbox
+                .git
+                .is_main_merge(&worktree, &forward, &onto)
+                .unwrap()
+        );
+        // Main's head is no merge onto itself.
+        assert!(
+            !sandbox
+                .git
+                .is_main_merge(&worktree, &forward, &forward)
+                .unwrap()
+        );
     }
 
     #[test]
