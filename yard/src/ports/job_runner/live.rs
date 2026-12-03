@@ -236,6 +236,11 @@ impl LiveJobRunner {
         }
     }
 
+    /// The root of the job dirs.
+    pub fn state(&self) -> &Path {
+        &self.config.state
+    }
+
     fn dir(&self, key: &str) -> PathBuf {
         self.config.state.join(key)
     }
@@ -1278,7 +1283,7 @@ fn record_state(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> Jo
 }
 
 /// Keys name dirs, so only plain names are accepted.
-fn check_key(key: &str) -> Result<(), PortError> {
+pub(crate) fn check_key(key: &str) -> Result<(), PortError> {
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
     match !key.is_empty() && key.chars().all(plain) {
         true => Ok(()),
@@ -1404,8 +1409,14 @@ impl JobRunner for LiveJobRunner {
         let watched = self.ended(&id)?;
         let record = watched.record.as_ref();
         let kept = record.and_then(text).unwrap_or(&watched.raw);
+        // Through a temp file renamed into place: a concurrent `result` or a
+        // worker's `fetch` never sees `text` cut short.
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        let temp = dir.join(format!(".text.{}.{n}.tmp", std::process::id()));
+        fs::write(&temp, kept).map_err(io_failed(&temp))?;
         let log = dir.join("text");
-        fs::write(&log, kept).map_err(io_failed(&log))?;
+        fs::rename(&temp, &log).map_err(io_failed(&log))?;
         let sent = self.sent_for(kind, key)?;
         let output = match record_state(kind, record, &sent) {
             JobState::Succeeded => record

@@ -666,9 +666,7 @@ impl Conductor<'_> {
                     ),
                 };
                 let report = match &facts.fix_report {
-                    Some(path) => std::fs::read_to_string(path).unwrap_or_else(|error| {
-                        format!("(the report at {path} cannot be read: {error})")
-                    }),
+                    Some(path) => read_report(path),
                     None => "(none recorded)".to_string(),
                 };
                 let brief = format!(
@@ -1485,11 +1483,21 @@ fn first_line(text: &str) -> &str {
         .unwrap_or_default()
 }
 
-/// A build's brief: the ticket's, and where the diagnosis report is.
+/// A build's brief: the ticket's, and the diagnosis report's text, read
+/// here, so a build on another host does not need this host's files.
 fn with_diagnosis(brief: String, facts: &Facts) -> String {
     match &facts.diagnosis {
-        Some(report) => format!("{brief}\n\nDiagnosis report: {report}"),
+        Some(path) => format!("{brief}\n\n## Diagnosis report\n\n{}", read_report(path)),
         None => brief,
+    }
+}
+
+/// A job's report, for a brief. Decoded lossily: a copy cut to its last
+/// 64 MiB can start inside a UTF-8 character.
+fn read_report(path: &str) -> String {
+    match std::fs::read(path) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(error) => format!("(the report at {path} cannot be read: {error})"),
     }
 }
 
@@ -1571,6 +1579,20 @@ fn ci_missing_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_report_cut_inside_a_utf8_character_still_reaches_the_build_brief() {
+        let path = std::env::temp_dir().join(format!("yard-report-{}", std::process::id()));
+        // The tail of `é`, then the report.
+        std::fs::write(&path, b"\xa9 the cause is the widget\n").unwrap();
+        let facts = Facts {
+            diagnosis: Some(path.display().to_string()),
+            ..Facts::default()
+        };
+        let brief = with_diagnosis("Fix it".to_string(), &facts);
+        let _ = std::fs::remove_file(&path);
+        assert!(brief.contains("the cause is the widget"), "{brief}");
+    }
 
     /// A process spawned while a pass holds its lock has a copy of the lock
     /// file until its exec closes it. The pass ending still frees the lock.

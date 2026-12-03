@@ -2094,3 +2094,26 @@ fn a_fix_job_sent_a_conflicted_merge_gets_the_merge_brief_with_main_and_the_file
     assert!(!prompt.contains("Fix review findings"));
     assert!(!prompt.contains("{{"));
 }
+
+/// `result` replaces `text` with a new file rather than truncating the old
+/// one, so a reader that opened it, or a worker's `fetch` of it, never sees
+/// it empty or cut short.
+#[test]
+fn a_second_result_replaces_text_whole_and_leaves_the_first_readable() {
+    use std::os::unix::fs::MetadataExt;
+    let setup = Setup::new("text-whole");
+    setup.record("DONE", "Built.");
+    let runner = setup.runner();
+    let job = runner
+        .start("t-3-build-1-1", &setup.spec(JobKind::Build))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let log = runner.result(&job).unwrap().log;
+    let first = fs::metadata(&log).unwrap().ino();
+    let mut open = fs::File::open(&log).unwrap();
+    assert_eq!(runner.result(&job).unwrap().log, log);
+    assert_ne!(fs::metadata(&log).unwrap().ino(), first);
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut open, &mut text).unwrap();
+    assert!(text.starts_with("Built."), "{text}");
+}

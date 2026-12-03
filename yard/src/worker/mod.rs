@@ -12,20 +12,27 @@
 pub mod protocol;
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 
 use crate::ports::PortError;
-use crate::ports::job_runner::live::{LiveConfig, LiveJobRunner, ORDER, Order};
+use crate::ports::job_runner::live::{LiveConfig, LiveJobRunner, ORDER, Order, check_key};
 use crate::ports::job_runner::supervise::STOPPED;
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
-use protocol::{CallError, Ended, JobDirState, JobEntry, Message, VERSION};
+use protocol::{
+    CallError, Ended, FILES, Fetched, JobDirState, JobEntry, JobFile, Message, VERSION,
+};
+
+/// The most a `fetch` reply carries, whatever `max` it was asked for.
+const FETCH_MAX: u64 = 4 << 20;
 
 /// `worker.toml`. Every key is required and an unknown key is an error. A
 /// relative path is read against the file's directory.
@@ -324,6 +331,13 @@ impl Worker {
             Message::Launch { id, key, order } => (id, self.launch(number, &key, &order)),
             Message::Find { id, key } => (id, self.find(&key)),
             Message::Result { id, key } => (id, self.result(&key)),
+            Message::Fetch {
+                id,
+                key,
+                file,
+                offset,
+                max,
+            } => (id, self.fetch(&key, &file, offset, max)),
             Message::Cancel { id, key, kind } => (id, self.cancel(&key, kind)),
             Message::HeartbeatAck { .. } => return,
             other => {
@@ -412,11 +426,54 @@ impl Worker {
         };
         let result = runner.result(&handle)?;
         let exit = fs::read_to_string(self.config.state.join(key).join("exit")).unwrap_or_default();
+        let log = Path::new(&result.log)
+            .file_name()
+            .and_then(|name| name.to_str());
+        let log = log
+            .filter(|name| FILES.contains(name))
+            .ok_or_else(|| failed(format!("job {key}: {} is not a job file", result.log)))?;
+        let files = FILES
+            .iter()
+            .filter_map(|name| {
+                let path = job_file(&self.config.state, key, name)?;
+                let meta = fs::metadata(path).ok().filter(|meta| meta.is_file())?;
+                Some(JobFile {
+                    name: name.to_string(),
+                    bytes: meta.len(),
+                })
+            })
+            .collect();
         Ok(Some(Ended {
             state,
             exit: exit.trim().to_string(),
-            result,
+            log: log.to_string(),
+            tokens: result.tokens,
+            output: result.output,
+            files,
         }))
+    }
+
+    /// Up to `max` bytes of the job file `file` from `offset`.
+    fn fetch(&self, key: &str, file: &str, offset: u64, max: u64) -> Result<Answer, PortError> {
+        check_key(key)?;
+        let path = job_file(&self.config.state, key, file)
+            .ok_or_else(|| failed(format!("fetch {key}: {file:?} is not a job file")))?;
+        let io = |e: std::io::Error| failed(format!("fetch {}: {e}", path.display()));
+        let mut opened = fs::File::open(&path).map_err(io)?;
+        let len = opened.metadata().map_err(io)?.len();
+        opened.seek(SeekFrom::Start(offset)).map_err(io)?;
+        let mut data = Vec::new();
+        opened
+            .take(max.min(FETCH_MAX))
+            .read_to_end(&mut data)
+            .map_err(io)?;
+        let fetched = Fetched {
+            eof: offset + data.len() as u64 >= len,
+            data: STANDARD.encode(&data),
+        };
+        serde_json::to_value(fetched)
+            .map(Answer::Value)
+            .map_err(|e| failed(e.to_string()))
     }
 
     fn find(&self, key: &str) -> Result<Answer, PortError> {
@@ -447,6 +504,15 @@ impl Worker {
 enum Answer {
     Started(String, String),
     Value(serde_json::Value),
+}
+
+/// Where the job file `name`, one of [`FILES`], of the job under `key` is.
+fn job_file(state: &Path, key: &str, name: &str) -> Option<PathBuf> {
+    match name {
+        "base/stdout" => Some(state.join(format!("{key}-base")).join("stdout")),
+        name if FILES.contains(&name) => Some(state.join(key).join(name)),
+        _ => None,
+    }
 }
 
 /// The lock file of `ticket` under the worker's state root.
