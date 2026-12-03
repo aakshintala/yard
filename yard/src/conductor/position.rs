@@ -34,6 +34,9 @@ pub struct Facts {
     pub repaired: bool,
     /// The local check failed on the head and a repair job is due.
     pub check_failed: Option<CheckFailed>,
+    /// The commits a check was lost on since the last `unparked`, one entry
+    /// per loss.
+    pub lost: Vec<CommitSha>,
     /// The commit last pushed.
     pub pushed: Option<CommitSha>,
     /// Every commit the record shows pushed, oldest first.
@@ -69,6 +72,11 @@ pub struct Facts {
     /// How many times main was merged into the branch, at the CI wait or the
     /// merge step.
     pub main_merges: u32,
+    /// How many times GitHub refused the merge since the last
+    /// `merge_refused` park.
+    pub merge_refusals: u32,
+    /// The pushed commit and GitHub's message of the last refusal.
+    pub refused: Option<(CommitSha, String)>,
     /// A merge of main that conflicted and was sent to a fix job, not yet
     /// repaired or parked: the next pass waits on or judges that job.
     pub merge_repair: Option<MergeRepair>,
@@ -112,6 +120,10 @@ pub struct CheckFailed {
     pub tests: Vec<String>,
     pub log: String,
 }
+
+/// How many lost checks on one head are run again before the next loss
+/// parks.
+pub const LOST_CHECKS: usize = 2;
 
 /// A conflicting merge of main sent to a fix job.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,6 +194,7 @@ impl Facts {
                         log: log.clone(),
                     });
                 }
+                Event::CheckLost { commit, .. } => facts.lost.push(commit.clone()),
                 Event::CheckRepaired { commit, .. } => {
                     facts.head = Some(commit.clone());
                     facts.repaired_merge = None;
@@ -312,6 +325,12 @@ impl Facts {
                     facts.open_findings.retain(|id| !findings.contains(id));
                     facts.surveyor.retain(|id| !findings.contains(id));
                 }
+                Event::MergeRefused {
+                    commit, message, ..
+                } => {
+                    facts.merge_refusals += 1;
+                    facts.refused = Some((commit.clone(), message.clone()));
+                }
                 Event::Merged { commit, .. } => {
                     facts.merged = true;
                     facts.merge_commit = Some(commit.clone());
@@ -337,12 +356,15 @@ impl Facts {
                     facts.main_merges = 0;
                     facts.merge_repair = None;
                 }
+                Event::Parked(report) if report.reason == ParkReason::MergeRefused => {
+                    facts.merge_refusals = 0;
+                }
+                Event::Unparked { .. } => facts.lost.clear(),
                 Event::FlakeSeen { .. }
                 | Event::FlakeFiled { .. }
                 | Event::HostFiled { .. }
                 | Event::FindingFiled { .. }
                 | Event::Parked(_)
-                | Event::Unparked { .. }
                 | Event::Other { .. }
                 | Event::Unknown => {}
             }
@@ -414,8 +436,27 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
             // head. Merge may not: it acts on the PR, so it needs to see it.
             // A PR that began to conflict after CI passed merges main as at
             // the CI wait: the reviews and verifies on the head still count.
+            // A refused merge is read again: a branch GitHub reports behind
+            // its base merges main once per refused head, as a strict ruleset
+            // wants; anything else is tried again, up to the cap.
+            Step::Merge if facts.merge_refusals >= MERGE_REFUSALS => park(
+                Step::Merge,
+                ParkReason::MergeRefused,
+                format!(
+                    "GitHub refused the merge {} times; last: {}",
+                    facts.merge_refusals,
+                    facts.refused.as_ref().map_or("", |(_, message)| message)
+                ),
+            ),
             Step::Merge => match trusted(Step::Merge, pr) {
                 Ok(snapshot) if snapshot.conflicting => merge_main(Step::Merge, facts),
+                Ok(snapshot)
+                    if snapshot.behind
+                        && facts.refused.as_ref().map(|(commit, _)| commit)
+                            == facts.pushed.as_ref() =>
+                {
+                    Position::Run(Step::MergeMain)
+                }
                 Ok(_) => Position::Run(Step::Merge),
                 Err(wait) => wait,
             },
@@ -509,6 +550,10 @@ fn trusted(step: Step, pr: Option<&PrRead>) -> Result<&PrSnapshot, Position> {
     };
     Err(Position::Wait { step, on })
 }
+
+/// How many refusals of the merge by GitHub park the ticket with
+/// `merge_refused`. A pass that is refused waits; the next reads the PR again.
+pub const MERGE_REFUSALS: u32 = 5;
 
 /// How many times the CI wait and the merge step together merge main into a
 /// conflicting branch before a conflicting read parks the ticket.
@@ -756,6 +801,7 @@ mod tests {
             state,
             checks: checks.collect(),
             conflicting: false,
+            behind: false,
         })
     }
 
@@ -1122,12 +1168,73 @@ mod tests {
         assert_eq!(facts.rerun_runs.len(), 2);
     }
 
+    fn refused(commit: &str, count: u32) -> Event {
+        Event::MergeRefused {
+            commit: sha(commit),
+            message: "Base branch was modified".to_string(),
+            count,
+        }
+    }
+
+    /// #172: a refused merge is tried again, past the no-progress rule, and
+    /// parks with a reason of its own at the cap; the park resets the count.
+    #[test]
+    fn a_refused_merge_is_tried_again_up_to_the_cap_then_parks() {
+        let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
+        let mut events = up_to_review(&[]);
+        for count in 1..MERGE_REFUSALS {
+            events.push(refused("c1", count));
+            assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
+        }
+        events.push(refused("c1", MERGE_REFUSALS));
+        let parked = match at(&events, Some(&green)) {
+            Position::Park(report) => report,
+            other => panic!("expected a park, got {other:?}"),
+        };
+        assert_eq!(parked.step, Step::Merge);
+        assert_eq!(parked.reason, ParkReason::MergeRefused);
+        assert!(
+            parked.seen.contains("Base branch was modified"),
+            "{}",
+            parked.seen
+        );
+
+        events.push(Event::Parked(parked));
+        events.push(Event::Unparked {
+            by: "flywheel".to_string(),
+        });
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
+    }
+
+    /// #172: under a strict ruleset GitHub refuses a branch behind main while
+    /// `mergeable` stays true; after a refusal on the pushed head, a read
+    /// that says behind merges main. Behind with no refusal merges as before.
+    #[test]
+    fn a_branch_behind_main_merges_main_only_after_a_refusal_on_its_head() {
+        let behind = match pr_read("c1", PrState::Open, &[CheckState::Passed]) {
+            PrRead::Ready(snapshot) => PrRead::Ready(PrSnapshot {
+                behind: true,
+                ..snapshot
+            }),
+            other => other,
+        };
+        let mut events = up_to_review(&[]);
+        assert_eq!(at(&events, Some(&behind)), Position::Run(Step::Merge));
+        events.push(refused("c0", 1));
+        assert_eq!(at(&events, Some(&behind)), Position::Run(Step::Merge));
+        events.push(refused("c1", 2));
+        assert_eq!(at(&events, Some(&behind)), Position::Run(Step::MergeMain));
+        let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
+    }
+
     fn conflicting() -> PrRead {
         PrRead::Ready(PrSnapshot {
             head: sha("c1"),
             state: PrState::Open,
             checks: Vec::new(),
             conflicting: true,
+            behind: false,
         })
     }
 

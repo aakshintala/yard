@@ -8,9 +8,6 @@ use super::posts::{COLUMNS, row_post};
 use super::{Post, PostKind, Store, StoreError};
 use crate::types::Timestamp;
 
-/// The roles: the names `yard status --role` takes and the console lists.
-pub const ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RoleStatus {
     pub name: String,
@@ -22,22 +19,19 @@ pub struct RoleStatus {
     pub waiting: Vec<String>,
 }
 
-fn check_role(name: &str) -> Result<(), StoreError> {
-    match ROLES.contains(&name) {
-        true => Ok(()),
-        false => Err(StoreError::UnknownRole(name.to_string())),
-    }
-}
-
 impl Store {
-    /// Set a role's status and return it. A blank `doing` is refused.
+    /// Set a role's status and return it. A name not in `roles` and a
+    /// blank `doing` are refused.
     pub fn set_role_status(
         &self,
+        roles: &[&str],
         name: &str,
         doing: &str,
         waiting: &[String],
     ) -> Result<RoleStatus, StoreError> {
-        check_role(name)?;
+        if !roles.contains(&name) {
+            return Err(StoreError::UnknownRole(name.to_string()));
+        }
         if doing.trim().is_empty() {
             return Err(StoreError::BlankDoing);
         }
@@ -109,6 +103,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::config::DEFAULT_ROLES;
     use crate::store::NewPost;
     use crate::store::testing::store;
 
@@ -121,18 +116,28 @@ mod tests {
         let (store, clock) = store();
         assert_eq!(store.role_status("flywheel").unwrap(), None);
         let first = store
-            .set_role_status("flywheel", "holding t-56", &waiting(&["CI on t-41"]))
+            .set_role_status(
+                &DEFAULT_ROLES,
+                "flywheel",
+                "holding t-56",
+                &waiting(&["CI on t-41"]),
+            )
             .unwrap();
         assert_eq!(first.since, Timestamp(1_000));
         clock.advance(Duration::from_secs(1));
         let same = store
-            .set_role_status("flywheel", "holding t-56", &[])
+            .set_role_status(&DEFAULT_ROLES, "flywheel", "holding t-56", &[])
             .unwrap();
         assert_eq!(same.since, Timestamp(1_000));
         assert!(same.waiting.is_empty());
         clock.advance(Duration::from_secs(1));
         let new = store
-            .set_role_status("flywheel", "triaging", &waiting(&["a", "b"]))
+            .set_role_status(
+                &DEFAULT_ROLES,
+                "flywheel",
+                "triaging",
+                &waiting(&["a", "b"]),
+            )
             .unwrap();
         assert_eq!(new.since, Timestamp(3_000));
         assert_eq!(store.role_status("flywheel").unwrap(), Some(new));
@@ -142,11 +147,11 @@ mod tests {
     fn only_a_role_sets_a_status_and_never_a_blank_one() {
         let (store, _) = store();
         assert!(matches!(
-            store.set_role_status("owner", "x", &[]),
+            store.set_role_status(&DEFAULT_ROLES, "owner", "x", &[]),
             Err(StoreError::UnknownRole(name)) if name == "owner"
         ));
         assert!(matches!(
-            store.set_role_status("surveyor", "  ", &[]),
+            store.set_role_status(&DEFAULT_ROLES, "surveyor", "  ", &[]),
             Err(StoreError::BlankDoing)
         ));
         assert_eq!(store.role_status("surveyor").unwrap(), None);

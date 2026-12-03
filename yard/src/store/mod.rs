@@ -46,7 +46,7 @@ pub use lessons::{
 pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerCredential};
 pub use posts::{NewPost, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic};
 pub use reviews::{Finding, FindingState, ReviewKind, Verdict};
-pub use roles::{ROLES, RoleStatus};
+pub use roles::RoleStatus;
 pub use runs::{Job, Run};
 pub use service::{MainChange, Spend, UnfinishedJob};
 pub use slots::Caps;
@@ -260,6 +260,11 @@ impl Store {
     /// transaction with its record. A recorded name not in `migrations` is
     /// refused.
     fn migrate_with(&self, migrations: &[(&str, &str)]) -> Result<(), StoreError> {
+        // Most opens find nothing to do: see that without the write lock,
+        // which every open would otherwise queue for once per migration.
+        if self.migrated(migrations)? {
+            return Ok(());
+        }
         self.adopt(migrations)?;
         for (name, sql) in migrations {
             let tx = self.transaction()?;
@@ -282,6 +287,27 @@ impl Store {
             tx.commit()?;
         }
         Ok(())
+    }
+
+    /// Whether every one of `migrations` is recorded and no other is, read
+    /// in one deferred transaction, which takes no write lock.
+    fn migrated(&self, migrations: &[(&str, &str)]) -> Result<bool, StoreError> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'migrations')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(false);
+        }
+        let recorded: i64 =
+            tx.query_row("SELECT COUNT(*) FROM migrations", [], |row| row.get(0))?;
+        // Equal counts with none unknown means each known name is recorded.
+        Ok(
+            usize::try_from(recorded).is_ok_and(|count| count == migrations.len())
+                && refuse_unknown(&tx, migrations).is_ok(),
+        )
     }
 
     /// Create the `migrations` table when it is missing, recording as applied
@@ -434,6 +460,27 @@ mod tests {
         let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
         assert_eq!(store.list_tickets().unwrap().len(), 1);
         drop(store);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
+    fn opening_a_migrated_store_takes_no_write_lock() {
+        let path = std::env::temp_dir().join(format!("yard-store-busy-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        drop(Store::open(&path, Arc::new(SystemClock)).unwrap());
+        // Another connection holds the write lock for the whole open.
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+        let begun = std::time::Instant::now();
+        let opened = Store::open(&path, Arc::new(SystemClock));
+        assert!(opened.is_ok(), "{:?}", opened.err());
+        assert!(begun.elapsed() < Duration::from_secs(1));
+
+        writer.execute_batch("ROLLBACK").unwrap();
+        drop((opened, writer));
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
         }
