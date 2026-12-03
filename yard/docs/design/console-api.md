@@ -1,6 +1,6 @@
 # Console API
 
-Status: slices 1 to 3 below are served; the rest is a proposal, 2026-12-02. The front end in `yard/console/` reads this API, and runs today against `yard/console/fixtures/` (open `index.html?fixtures=1` from any static file server). Spec 4.7 and 4.8 say what the console is; this page says what it reads and writes, and where yardd finds each field.
+Status: slices 1 to 4 below are served; the rest is a proposal, 2026-12-02. The front end in `yard/console/` reads this API, and runs today against `yard/console/fixtures/` (open `index.html?fixtures=1` from any static file server). Spec 4.7 and 4.8 say what the console is; this page says what it reads and writes, and where yardd finds each field.
 
 ## Rules
 

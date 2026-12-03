@@ -12,7 +12,7 @@ function boot({ fixtures, fetch }) {
   const els = {}, listeners = {}, store = new Map();
   const el = sel => els[sel] || (els[sel] = {
     sel, innerHTML: "", textContent: "", value: "", hidden: false, open: false, disabled: false, dataset: {}, style: {},
-    classList: { toggle() {} }, setAttribute() {}, focus() {}, showModal() {}, close() {}
+    classList: { toggle() {} }, setAttribute() {}, focus() {}, showModal() {}, close() {}, querySelector: () => null
   });
   const document = {
     title: "", hidden: false, activeElement: null, body: { style: {} },
@@ -122,6 +122,35 @@ test("a reply left as sent clears the box and its draft", async () => {
   await page.click({ dataset: { reply: "1" }, disabled: false });
   assert.equal(box.value, "");
   assert.equal(page.store.has("yard.draft.1"), false);
+});
+
+test("reply, close, answer and note post to yardd outside fixtures mode", async () => {
+  const sent = [];
+  const page = boot({ fixtures: false, fetch: async (url, opt) => {
+    if (!opt || opt.method !== "POST") return down();
+    sent.push([url, opt.headers["Content-Type"], JSON.parse(opt.body)]);
+    return { ok: true, status: 200, json: async () => ({ ok: true, text: "done", post: 9, topic: 9 }) };
+  } });
+  await tick();
+  page.run(`data["topics/1"] = { id: 1, state: "open", from: "surveyor", title: "t", ticket: null,
+    question: { options: [{ key: "A", label: "Yes" }] } }`);
+  const box = page.el("#reply-text");
+  Object.assign(box, { value: "hi", dataset: { draft: "1" } });
+  await page.click({ dataset: { reply: "1" }, disabled: false });
+  box.value = "last word";
+  await page.click({ dataset: { close: "1" }, disabled: false });
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  await page.click({ dataset: { answer: "1", key: "A" }, disabled: false });
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  await page.click({ dataset: { note: "flywheel" }, disabled: false });
+  page.el("#note-text").value = "look";
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  assert.deepEqual(sent, [
+    ["api/topics/1/reply", "application/json", { text: "hi" }],
+    ["api/topics/1/close", "application/json", { text: "last word" }],
+    ["api/questions/1/answer", "application/json", { option: "A" }],
+    ["api/roles/flywheel/notes", "application/json", { text: "look" }],
+  ]);
 });
 
 test("the page title counts the topics that owe the owner", async () => {
