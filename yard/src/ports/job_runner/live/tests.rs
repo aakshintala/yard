@@ -925,6 +925,9 @@ fn the_description_line_reads_four_tokens_and_anything_else_is_ok_with_a_warning
         "DESCRIPTION: fine\n",
         "DESCRIPTION: after,problem\n",
         "DESCRIPTION: problem\nSomething else.\n",
+        // Not on the line just before the block.
+        "DESCRIPTION: problem\n\n",
+        "DESCRIPTION: problem\n\n\n",
     ] {
         let (description, warning) = read(line);
         assert_eq!(description, Description::Ok, "{line:?}");

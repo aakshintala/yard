@@ -107,7 +107,7 @@ pub enum StoreError {
     #[error("{reason}")]
     Refused { ticket: TicketId, reason: String },
     #[error(
-        "\"{0}\" is not a name: use lowercase letters, digits and hyphens, starting with a letter"
+        "\"{0}\" is not a name: use lowercase letters, digits, hyphens and underscores, starting with a letter"
     )]
     BadName(String),
     #[error("all names everyone, so it cannot be a sender")]

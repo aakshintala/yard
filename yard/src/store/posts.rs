@@ -207,11 +207,14 @@ fn other_party(root: &Post, sender: &str) -> Result<String, StoreError> {
     }
 }
 
-/// A name is lowercase letters, digits and hyphens, starting with a letter.
+/// A name is lowercase letters, digits, hyphens and underscores, starting
+/// with a letter: what a configured role name is, so every role can be
+/// addressed.
 fn check_name(name: &str) -> Result<(), StoreError> {
     let mut chars = name.chars();
     let starts = chars.next().is_some_and(|c| c.is_ascii_lowercase());
-    let rest = chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    let rest =
+        chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_'));
     match starts && rest {
         true => Ok(()),
         false => Err(StoreError::BadName(name.to_string())),
@@ -638,7 +641,7 @@ mod tests {
     #[test]
     fn names_must_be_lowercase_words_and_all_cannot_send() {
         let (store, _) = store();
-        for bad in ["", "Owner", "1st", "-x", "a_b", "a b", "lane t-12"] {
+        for bad in ["", "Owner", "1st", "-x", "_x", "a b", "lane t-12"] {
             assert!(
                 matches!(
                     store.new_post(&post("owner", bad, PostKind::Note, "x")),
@@ -654,6 +657,10 @@ mod tests {
                 "sender {bad:?}"
             );
         }
+        // A configured role may have an underscore: it can be written to.
+        store
+            .new_post(&post("owner", "triage_ops", PostKind::Note, "x"))
+            .unwrap();
         assert!(matches!(
             store.new_post(&post("all", "owner", PostKind::Note, "x")),
             Err(StoreError::ReservedSender)

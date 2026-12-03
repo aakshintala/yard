@@ -3588,3 +3588,41 @@ fn under_on_a_worker_creates_no_ticket_through_the_command() {
     assert!(matches!(filed, Response::Ok(_)), "{filed:?}");
     assert_eq!(world.store.list_tickets().unwrap().len(), 1);
 }
+
+/// A ticket's filer is the caller, not a name it types: under `warn` a role
+/// that types another role's name is filed under its own, nobody files as
+/// yardd, and admin, which may name a role, keeps what it types.
+#[test]
+fn a_ticket_is_filed_by_its_caller_and_never_by_yardd() {
+    let world = enforcing("warn-filer", "warn");
+    let flywheel = role_token(&world, "flywheel");
+    let new = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
+    let with = |by: &str| -> Vec<String> {
+        new.iter()
+            .map(|word| word.to_string())
+            .chain(["--by".to_string(), by.to_string()])
+            .collect()
+    };
+    let ask = |by: &str, uid: u32, token: Option<&str>| {
+        let args = with(by);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ask_as(&world, &args, uid, token)
+    };
+    for (uid, token) in [(role_uid(), Some(flywheel.as_str())), (own(), None)] {
+        let error = refusal(ask("yardd", uid, token));
+        assert!(error.contains("ticket filed by yardd"), "{error}");
+    }
+    assert!(world.store.list_tickets().unwrap().is_empty());
+    let filed = ask("surveyor", role_uid(), Some(&flywheel));
+    assert!(matches!(filed, Response::Ok(_)), "{filed:?}");
+    let filed = ask("surveyor", own(), None);
+    assert!(matches!(filed, Response::Ok(_)), "{filed:?}");
+    let filers: Vec<String> = world
+        .store
+        .list_tickets()
+        .unwrap()
+        .into_iter()
+        .map(|ticket| ticket.filed_by)
+        .collect();
+    assert_eq!(filers, ["flywheel", "surveyor"]);
+}

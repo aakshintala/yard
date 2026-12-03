@@ -41,6 +41,9 @@ pub struct Config {
     /// Optional: the console over HTTP. Absent, `yardd` opens no TCP port.
     #[serde(default)]
     pub console: Option<Console>,
+    /// Required, but read as absent here so the error names the key: an
+    /// empty `unknown_filer` fails the load below.
+    #[serde(default)]
     pub tickets: Tickets,
     /// Per-role settings, by role name. A role with no table takes the
     /// defaults. The roles are its keys and [`DEFAULT_ROLES`].
@@ -53,12 +56,13 @@ pub struct Config {
 }
 
 /// `[tickets]`: who hears of a ticket whose filer is not a role.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tickets {
     /// The role sent the missing-part note of a ticket whose filer is not
     /// a configured role (`docs/design/descriptions.md`, section 3). No
-    /// default: a role's name is config.
+    /// default: a role's name is config, and an empty one fails the load.
+    #[serde(default)]
     pub unknown_filer: String,
 }
 
@@ -835,7 +839,7 @@ impl Config {
             .flatten()
             .map(|(name, _)| name)
             .find(|name| {
-                name.is_empty()
+                !name.starts_with(|c: char| c.is_ascii_lowercase())
                     || RESERVED_NAMES.contains(&name.as_str())
                     || !name.bytes().all(|b| {
                         b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'
@@ -844,7 +848,7 @@ impl Config {
         {
             return Err(serde::de::Error::custom(format!(
                 "[roles.{name:?}]: a role name is lowercase letters, digits, - and _, \
-                 and not owner, admin or all"
+                 starting with a letter, and not owner, admin or all"
             )));
         }
         config
@@ -893,6 +897,12 @@ impl Config {
             resolve(&mut jobs.delegate);
         }
         let filer = &config.tickets.unknown_filer;
+        if filer.is_empty() {
+            return Err(serde::de::Error::custom(
+                "[tickets] unknown_filer is required: name the role that hears of tickets \
+                 whose filer is not a role",
+            ));
+        }
         if !config.role_names().contains(&filer.as_str()) {
             return Err(serde::de::Error::custom(format!(
                 "[tickets] unknown_filer = {filer:?} names no configured role"
@@ -1435,6 +1445,8 @@ mod tests {
             "\"design team\"",
             "\"worker:mac\"",
             "\"\"",
+            "\"1x\"",
+            "\"-x\"",
             "Design",
             "owner",
             "admin",
@@ -1652,12 +1664,12 @@ mod tests {
         let error = Config::parse(&absent, Path::new(""))
             .unwrap_err()
             .to_string();
-        assert!(error.contains("tickets"), "{error}");
+        assert!(error.contains("[tickets] unknown_filer"), "{error}");
         let empty = full.replacen(line, "[tickets]\n", 1);
         let error = Config::parse(&empty, Path::new(""))
             .unwrap_err()
             .to_string();
-        assert!(error.contains("unknown_filer"), "{error}");
+        assert!(error.contains("[tickets] unknown_filer"), "{error}");
         for name in ["nobody", "owner", "admin"] {
             let text = full.replacen(
                 "unknown_filer = \"surveyor\"",

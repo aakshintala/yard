@@ -1752,10 +1752,10 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
         .collect::<Result<Vec<_>, _>>()?;
     let effective = conductor::Facts::fold(&events).tier(ticket.tier);
     text += &format!("\ntier: {effective}");
-    text += &format!("\nfiled by: {}", ticket.filed_by);
     if effective != ticket.tier {
         text += &format!(" (set {}, raised by the conductor)", ticket.tier);
     }
+    text += &format!("\nfiled by: {}", ticket.filed_by);
     if let Some(issue) = ticket.github_issue {
         text += &format!("\nissue: #{issue}");
     }
@@ -2663,6 +2663,30 @@ mod tests {
         assert_eq!(shown.value["effective_tier"], "deep");
         assert!(shown.text.contains("\ntier: deep"), "{}", shown.text);
         assert!(parse_tier("huge").is_err());
+    }
+
+    #[test]
+    fn show_puts_the_filer_after_the_whole_tier_line() {
+        let world = World::new("raised-filer");
+        world.new_ticket("Typo", &["--by", "surveyor"]);
+        let (name, payload) = Event::TierRaised {
+            to: Tier::Deep,
+            paths: vec!["src/lib.rs".to_string()],
+        }
+        .to_row()
+        .unwrap();
+        world
+            .store
+            .append_event(TicketId(1), &name, &payload)
+            .unwrap();
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+        assert!(
+            shown
+                .text
+                .contains("\ntier: deep (set normal, raised by the conductor)\nfiled by: surveyor"),
+            "{}",
+            shown.text
+        );
     }
 
     #[test]

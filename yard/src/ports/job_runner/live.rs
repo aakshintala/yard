@@ -1406,10 +1406,10 @@ fn block<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
 fn description_line(text: &str) -> Result<Description, String> {
     let open = format!("```{QUESTIONS_BLOCK}\n");
     let before = text.find(&open).map_or("", |at| &text[..at]);
+    // Just before: a blank line between the two leaves the line empty.
     let line = before
-        .trim_end_matches('\n')
-        .rsplit('\n')
-        .next()
+        .strip_suffix('\n')
+        .and_then(|before| before.rsplit('\n').next())
         .unwrap_or("");
     let Some(token) = line.trim().strip_prefix(DESCRIPTION_LINE) else {
         return Err(format!(
