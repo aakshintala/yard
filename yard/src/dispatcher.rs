@@ -948,6 +948,15 @@ mod tests {
         fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
             Ok(true)
         }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
     }
 
     #[test]
@@ -1000,6 +1009,15 @@ mod tests {
                     std::thread::park();
                 },
             }
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
         }
     }
 
