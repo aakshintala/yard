@@ -34,6 +34,9 @@ pub struct Facts {
     pub repaired: bool,
     /// The local check failed on the head and a repair job is due.
     pub check_failed: Option<CheckFailed>,
+    /// The commits a check was lost on since the last `unparked`, one entry
+    /// per loss.
+    pub lost: Vec<CommitSha>,
     /// The commit last pushed.
     pub pushed: Option<CommitSha>,
     /// Every commit the record shows pushed, oldest first.
@@ -118,6 +121,10 @@ pub struct CheckFailed {
     pub log: String,
 }
 
+/// How many lost checks on one head are run again before the next loss
+/// parks.
+pub const LOST_CHECKS: usize = 2;
+
 /// A conflicting merge of main sent to a fix job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeRepair {
@@ -187,6 +194,7 @@ impl Facts {
                         log: log.clone(),
                     });
                 }
+                Event::CheckLost { commit, .. } => facts.lost.push(commit.clone()),
                 Event::CheckRepaired { commit, .. } => {
                     facts.head = Some(commit.clone());
                     facts.repaired_merge = None;
@@ -351,12 +359,12 @@ impl Facts {
                 Event::Parked(report) if report.reason == ParkReason::MergeRefused => {
                     facts.merge_refusals = 0;
                 }
+                Event::Unparked { .. } => facts.lost.clear(),
                 Event::FlakeSeen { .. }
                 | Event::FlakeFiled { .. }
                 | Event::HostFiled { .. }
                 | Event::FindingFiled { .. }
                 | Event::Parked(_)
-                | Event::Unparked { .. }
                 | Event::Other { .. }
                 | Event::Unknown => {}
             }
