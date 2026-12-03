@@ -3391,6 +3391,20 @@ fn each_job_kind_gets_its_own_retry_on_a_commit() {
 
 #[test]
 fn a_commit_by_hand_found_at_the_merge_step_is_checked_and_reviewed_before_merge() {
+    // Git has nothing to merge after the commit.
+    commit_by_hand_at_the_merge_step(MergeMain::UpToDate);
+}
+
+#[test]
+fn a_commit_by_hand_at_the_merge_step_is_not_hidden_under_a_merge_of_main() {
+    // Main would merge cleanly onto the commit, as m1: no merge runs on it.
+    commit_by_hand_at_the_merge_step(MergeMain::Merged(sha("m1")));
+}
+
+/// A PR conflicting at the merge step parks; someone commits x9 in the
+/// worktree, not a merge of main, and unparks. `merge` is what merging main
+/// would then give. x9 is checked, pushed and reviewed twice before merge.
+fn commit_by_hand_at_the_merge_step(merge: MergeMain) {
     let world = World::new();
     let conflict = MergeMain::Conflict {
         paths: vec!["src/widget.rs".to_string()],
@@ -3398,9 +3412,7 @@ fn a_commit_by_hand_found_at_the_merge_step_is_checked_and_reviewed_before_merge
     let (ticket, report) = conflicting_at_merge(&world, conflict);
     assert!(matches!(report.outcome, Outcome::Park(_)), "{report:?}");
 
-    // Someone commits x9 in the worktree, no merge of main, and unparks:
-    // git has nothing to merge and the head is not the record's.
-    world.git.set_merge_main(MergeMain::UpToDate);
+    world.git.set_merge_main(merge);
     world.git.set_head(sha("x9"));
     let by = serde_json::json!({ "by": "lane" });
     world.store.append_event(ticket, "unparked", &by).unwrap();

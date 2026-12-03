@@ -52,8 +52,8 @@ pub trait Git {
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError>;
 
     /// Whether `commit` is a merge of main onto `onto`: two parents, the
-    /// first `onto` and the second in main's history, as [`Git::merge_main`]
-    /// last fetched it, and not in `onto`'s.
+    /// first `onto` and the second in main's history, fetched first, and not
+    /// in `onto`'s.
     fn is_main_merge(
         &self,
         worktree: &Worktree,

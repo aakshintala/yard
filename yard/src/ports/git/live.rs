@@ -457,6 +457,11 @@ impl Git for LiveGit {
         onto: &CommitSha,
     ) -> Result<bool, PortError> {
         let path = &worktree.path;
+        {
+            // The fetch writes the shared `origin/main` ref: queue behind other lanes.
+            let _clone = self.lock_clone_of(worktree)?;
+            self.git(path, &["fetch", "--quiet", REMOTE, &self.main])?;
+        }
         let parents = self.git(path, &["rev-parse", &format!("{}^@", commit.0)])?;
         let parents: Vec<&str> = parents.lines().collect();
         let [first, second] = parents[..] else {
