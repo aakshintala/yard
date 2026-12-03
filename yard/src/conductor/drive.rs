@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use super::event::Event;
 use super::position::{
-    CheckFailed, Facts, MAIN_MERGES, MERGE_REPAIRS, MergeRepair, Position, REVIEWS, failed_checks,
-    next_step, place,
+    CheckFailed, Facts, LOST_CHECKS, MAIN_MERGES, MERGE_REPAIRS, MergeRepair, Position, REVIEWS,
+    failed_checks, next_step, place,
 };
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::touches_deep;
@@ -19,7 +19,7 @@ use crate::ports::github::{
     CheckState, GitHub, IssueClose, OpenPr, PrRead, PrState, PrWait, Rerun, ReviewStatus,
 };
 use crate::ports::job_runner::{
-    CheckFailure, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
+    CheckEnd, CheckFailure, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
     MergeConflict,
 };
 use crate::store::{
@@ -90,8 +90,8 @@ enum Halt {
     Park(ParkReport),
     /// Park, with the park already recorded by the step.
     Parked(ParkReport),
-    /// Nothing was done; wait at wait-CI on this.
-    Wait(Wait),
+    /// Wait at this step on this.
+    Wait(Step, Wait),
     Error(ConductorError),
 }
 
@@ -237,10 +237,7 @@ impl Conductor<'_> {
                             alerts,
                         });
                     }
-                    Err(Halt::Wait(on)) => Outcome::Wait {
-                        step: Step::WaitCi,
-                        on,
-                    },
+                    Err(Halt::Wait(step, on)) => Outcome::Wait { step, on },
                     // A wait is not an error: the ticket is fine and the pass
                     // is tried again after the time GitHub gave.
                     Err(Halt::Error(ConductorError::Port(PortError::RateLimited {
@@ -562,7 +559,7 @@ impl Conductor<'_> {
                     return Ok(());
                 }
                 if state == JobState::Failed {
-                    return self.check_failed(ticket, facts, job, commit, result);
+                    return self.check_ended(ticket, facts, job, commit, result);
                 }
                 Event::Checked { job, commit }
             }
@@ -652,9 +649,11 @@ impl Conductor<'_> {
                         self.append(ticket.id, &event)?;
                         // GitHub can show the old failed checks just after a
                         // rerun is asked for, so read the PR again later.
-                        return Err(Halt::Wait(Wait::Rerun));
+                        return Err(Halt::Wait(Step::WaitCi, Wait::Rerun));
                     }
-                    Rerun::NotYet => return Err(Halt::Wait(Wait::FailedRunNotDone)),
+                    Rerun::NotYet => {
+                        return Err(Halt::Wait(Step::WaitCi, Wait::FailedRunNotDone));
+                    }
                     Rerun::Refused(reason) => {
                         let failed: Vec<&str> = match pr {
                             Some(PrRead::Ready(snapshot)) => snapshot
@@ -705,9 +704,15 @@ impl Conductor<'_> {
                     self.append(ticket.id, &event)?;
                     return Ok(());
                 }
+                // A branch behind main after a refused merge, not a conflict:
+                // GitHub's refusals bound these merges, not the conflict cap,
+                // and a read of `behind` that is stale is a refused merge to
+                // try again, not a conflict (#172).
+                let behind =
+                    matches!(pr, Some(PrRead::Ready(read)) if read.behind && !read.conflicting);
                 let before = head;
                 let seen = match self.git.merge_main(worktree)? {
-                    MergeMain::Merged(_) if facts.main_merges >= MAIN_MERGES => {
+                    MergeMain::Merged(_) if facts.main_merges >= MAIN_MERGES && !behind => {
                         self.git.reset(worktree, &before)?;
                         format!(
                             "the pull request conflicts with main after {} merges of main",
@@ -730,6 +735,9 @@ impl Conductor<'_> {
                         let files = paths;
                         self.append(ticket.id, &Event::MergeRepairStarted { main, files })?;
                         return Ok(());
+                    }
+                    MergeMain::UpToDate if behind => {
+                        return self.step(Step::Merge, ticket, run, facts, pr);
                     }
                     MergeMain::UpToDate => {
                         // GitHub's view of main is ahead of the fetch, or its
@@ -892,7 +900,21 @@ impl Conductor<'_> {
                 let head = need(&facts.pushed, "a pushed commit")?;
                 let github = self.github.for_ticket(ticket.id);
                 github.post_status(&ticket.repo, head, ReviewStatus::Approved)?;
-                let commit = github.merge(&ticket.repo, pr, head)?;
+                // A 405 clears on its own often enough (a check still due, main
+                // merged at the same moment, a branch behind under a strict
+                // ruleset) that it is a wait, not a pass error (#172).
+                let commit = match github.merge(&ticket.repo, pr, head) {
+                    Err(PortError::NotMergeable { message, .. }) => {
+                        let event = Event::MergeRefused {
+                            commit: head.clone(),
+                            message: message.clone(),
+                            count: facts.merge_refusals + 1,
+                        };
+                        self.append(ticket.id, &event)?;
+                        return Err(Halt::Wait(Step::Merge, Wait::MergeRefused(message)));
+                    }
+                    merged => merged?,
+                };
                 Event::Merged { pr, commit }
             }
             Step::AfterMerge => {
@@ -1034,6 +1056,54 @@ impl Conductor<'_> {
         Ok(())
     }
 
+    /// The local check on `commit` ended with no pass. Only a check whose
+    /// command ran and failed goes on to [`Conductor::check_failed`]. A lost
+    /// check is recorded as `check.lost` and runs again, up to
+    /// [`LOST_CHECKS`] times on the head; a timeout, or a check that never
+    /// ran, parks at once: no model can repair either, nor a failure whose
+    /// exit is unknown.
+    fn check_ended(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+        job: JobId,
+        commit: CommitSha,
+        result: JobResult,
+    ) -> Result<(), Halt> {
+        let exit = match &result.output {
+            JobOutput::Check { exit, .. } => exit.as_str(),
+            _ => "",
+        };
+        let short = &commit.0[..commit.0.len().min(7)];
+        let seen = match CheckEnd::of(exit) {
+            CheckEnd::Passed | CheckEnd::Failed => {
+                return self.check_failed(ticket, facts, job, commit, result);
+            }
+            CheckEnd::Lost if facts.lost.iter().filter(|c| **c == commit).count() < LOST_CHECKS => {
+                return Ok(self.append(ticket.id, &Event::CheckLost { job, commit })?);
+            }
+            CheckEnd::Lost => format!(
+                "the local check on {short} was lost {} times: its supervisor ended with no exit",
+                LOST_CHECKS + 1
+            ),
+            CheckEnd::TimedOut => format!(
+                "the local check on {short} timed out after check_timeout_secs; no repair job started"
+            ),
+            CheckEnd::NotRun(exit) if exit.is_empty() => {
+                format!("the local check on {short} failed with no exit recorded")
+            }
+            CheckEnd::NotRun(exit) => {
+                format!("the local check on {short} did not run to a result: {exit}")
+            }
+        };
+        Err(Halt::Park(ParkReport {
+            step: Step::Check,
+            reason: ParkReason::JobFailed,
+            seen,
+            logs: vec![result.log],
+        }))
+    }
+
     /// The local check on `commit` failed. When the lane can repair it (a
     /// failed test the base does not share, or no test named), the head was
     /// made by a build or fix job, and that round has not used its repair,
@@ -1066,6 +1136,7 @@ impl Conductor<'_> {
             JobOutput::Check {
                 failed,
                 failed_on_base,
+                ..
             } if failed.is_empty() || failed.iter().any(|test| !failed_on_base.contains(test)) => {
                 Some(failed.clone())
             }
@@ -1323,6 +1394,7 @@ impl Conductor<'_> {
             JobOutput::Check {
                 failed,
                 failed_on_base,
+                ..
             } if !failed.is_empty() && failed.iter().all(|test| failed_on_base.contains(test)) => {
                 let github = self.github.for_ticket(ticket.id);
                 github.base_ci_green(&ticket.repo)?.then_some(failed)
