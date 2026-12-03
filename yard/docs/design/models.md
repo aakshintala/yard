@@ -94,7 +94,18 @@ A job that fails on a limit is started again by a fresh pick over the whole list
 
 The retry that exists stays as it is: a job that failed without reaching a model for another reason, such as a hub that refused the prompt, is started once more on the same model (contracts.md). The two are counted apart, so a quota move does not use up that retry and that retry does not move the job along the list.
 
-Not changed: a job that fails for any other reason parks `job_failed`, with no step up the list (#2). Quota moves a job along the list; failure does not. Rejected: one rung up after a failed job. The evidence behind #2 was that a stronger model seldom fixes what stopped a weaker one, and it hides the cause from the role that takes the park.
+A job that fails for any other reason parks `job_failed`, as today. Quota moves a job along the list by itself; failure never does (#2). Moving a failed ticket to a stronger model is a decision, and it is the role's that takes the park:
+
+| Item | Rule |
+|---|---|
+| The command | `yard unpark <ticket> --model <model>`, on a `job_failed`, `finding_stuck`, `round_limit` or `no_progress` park |
+| Who | A role that holds the `models` grant (identities.md, `may`). The default config gives it to flywheel alone |
+| What it may name | An entry on the list of the step the ticket parked at. A model not on that list is refused, naming the list, so what can run is still what config says |
+| What still applies | The family rules and the quota rules of this section. A named entry that fails them is refused, saying which rule |
+| How long it lasts | For that step on that ticket until it merges or closes: later fix jobs do not drift back. A later `--model` replaces it |
+| The record | `unparked` gains `model`; the job's `job.model_picked` carries `chosen_by` with the role |
+
+Rejected: one rung up by itself after a failed job. The evidence behind #2 was that a stronger model seldom fixes what stopped a weaker one, and the automatic step hides the cause from the role that takes the park. With the move as a command, the role reads why the job failed first, and section 5 counts how often its choice merged.
 
 Rejected: an allowance per PR, such as one review on a reserved model. It is a second budget to keep and explain; `min_left` on the provider does the same job with one number.
 
@@ -120,6 +131,7 @@ Yard spends only what the configured subscriptions hold. It never turns on a pro
 | `quota[]` | The current reading: `name`, `status`, `left`, `reset`, `source`, `at` |
 | `picks` | Jobs started, and how many were fallbacks |
 | `tokens` | Tokens those jobs used |
+| `model_moves` | `--model` unparks, and the share of those tickets that then merged with no further park |
 | `limit_failures` | Jobs that failed on a limit: each is a reading the feed should have given |
 | `waited_minutes` | Time `quota:<step>` conditions were open, per step |
 
@@ -136,7 +148,8 @@ Checked: the lane hosts each serve a quota feed locally and log in to the same s
 | Where | Change |
 |---|---|
 | contracts.md Config | `[models]` entries are lists; `provider`, `quota_key`; `[quota]` `feed`, `refresh_secs`, `max_age_minutes`, `backoff_minutes`; `[quota.providers.<name>] min_left`, `limit_patterns` |
-| contracts.md Events | New `job.model_picked` (`job`, `model`, `provider`, `skipped[]` of `model` and `why`); `job.retried` `rule` gains `quota` |
+| contracts.md Events | New `job.model_picked` (`job`, `model`, `provider`, `skipped[]` of `model` and `why`); `job.retried` `rule` gains `quota`; `unparked` gains `model` |
+| identities.md, `may` | New grant `models` |
 | contracts.md Conductor | A job failed on a limit is started on the next entry; no entry is a wait, not a park |
 | parks.md section 1 | Wait condition `quota:<step>`, alert to flywheel |
 | spec.md 4.4 | "picks each job's model from the model ladder and quota headroom" becomes: from the step's list, by the rules of this document |
@@ -180,3 +193,13 @@ Depends on: M2.
 Done when:
 - [ ] `GET /api/system` returns `quota[]` and the measures of section 5, and the System tab shows them; `GET /api/rounds` carries the picked model per round.
 - [ ] Test: a store with known picks, fallbacks and limit failures gives the expected figures.
+
+### M5. A role moves a parked ticket to another model
+
+Depends on: M1; identities.md ticket for `may` grants.
+
+Done when:
+- [ ] `yard unpark <ticket> --model <model>` follows section 3's table: the `models` grant, an entry on the parked step's list, the family and quota rules, each refusal naming its rule and writing nothing.
+- [ ] The choice holds for that step on that ticket until merge or close, and `job.model_picked` carries `chosen_by`.
+- [ ] `GET /api/system` returns `model_moves`.
+- [ ] Tests: a role without the grant is refused; a model off the list is refused; after `--model`, the next two fix jobs both run on it; a review is refused an entry of the build's family.
