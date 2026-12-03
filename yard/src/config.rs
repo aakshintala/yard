@@ -42,10 +42,13 @@ pub struct Config {
     #[serde(default)]
     pub console: Option<Console>,
     /// Per-role settings, by role name. A role with no table takes the
-    /// defaults. Absent, the roles are [`DEFAULT_ROLES`]; present, its keys
-    /// are the roles, even when there are none.
+    /// defaults. The roles are its keys and [`DEFAULT_ROLES`].
     #[serde(default)]
     pub roles: Option<BTreeMap<String, Role>>,
+    /// The names of `[roles]` in the order the file gives them: the order
+    /// a park looks for a grant holder in (`docs/design/parks.md`, section 2).
+    #[serde(skip)]
+    pub role_order: Vec<String>,
 }
 
 /// One role's settings (`docs/design/roles.md`, section 1).
@@ -62,6 +65,11 @@ pub struct Role {
     /// Budget for the rendered matched lessons: the rest are left out.
     #[serde(default = "default_lessons_max_bytes")]
     pub lessons_matched_max_bytes: usize,
+    /// Park reasons this role takes in place of the default taker
+    /// (`docs/design/parks.md`, section 2). A reason may be on one role's
+    /// list only.
+    #[serde(default)]
+    pub parks: Vec<String>,
     /// Grants the role holds beyond the shared set (identities.md section
     /// 1). For a built-in role they add to its column's defaults.
     #[serde(default)]
@@ -77,6 +85,7 @@ impl Default for Role {
             commitments_cap: default_commitments_cap(),
             lessons_always_max_bytes: default_lessons_max_bytes(),
             lessons_matched_max_bytes: default_lessons_max_bytes(),
+            parks: Vec::new(),
             may: Vec::new(),
             may_not: Vec::new(),
         }
@@ -562,19 +571,50 @@ pub const DEFAULT_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
 
 impl Config {
     /// The roles: [`DEFAULT_ROLES`], which stay roles when `[roles]` leaves
-    /// them out, then the other keys of `[roles]`. The names `yard status
-    /// --role` takes and the console lists.
+    /// them out, then the other keys of `[roles]` in the order the file
+    /// gives them. The names `yard status --role` takes and the console
+    /// lists.
     pub fn role_names(&self) -> Vec<&str> {
         let mut names = DEFAULT_ROLES.to_vec();
-        if let Some(roles) = &self.roles {
-            names.extend(
-                roles
-                    .keys()
-                    .map(String::as_str)
-                    .filter(|name| !DEFAULT_ROLES.contains(name)),
-            );
+        let Some(roles) = &self.roles else {
+            return names;
+        };
+        let listed = self
+            .role_order
+            .iter()
+            .map(String::as_str)
+            .filter(|name| roles.contains_key(*name));
+        // A role added after parsing, as tests do, comes after the file's.
+        let added = roles.keys().map(String::as_str);
+        for name in listed.chain(added) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
         }
         names
+    }
+
+    /// Who takes each park, from the roles' `parks` lists and grants.
+    pub fn park_routing(&self) -> crate::store::ParkRouting {
+        let roles: Vec<String> = self.role_names().into_iter().map(String::from).collect();
+        let mut parks = BTreeMap::new();
+        let mut workflows = Vec::new();
+        for name in &roles {
+            for reason in self.role(name).parks {
+                parks.insert(reason, name.clone());
+            }
+            if self
+                .grants(name)
+                .is_some_and(|grants| grants.contains(&Grant::Workflows))
+            {
+                workflows.push(name.clone());
+            }
+        }
+        crate::store::ParkRouting {
+            roles,
+            parks,
+            workflows,
+        }
     }
 
     /// The settings of role `name`: its table, or the defaults.
@@ -621,6 +661,7 @@ impl Config {
     /// Parse config text, reading relative paths against `base`.
     pub fn parse(text: &str, base: &Path) -> Result<Config, toml::de::Error> {
         let mut config: Config = toml::from_str(text)?;
+        config.role_order = role_order(text)?;
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;
         for path in [
@@ -659,6 +700,17 @@ impl Config {
                 "[roles.{name:?}]: a role name is lowercase letters, digits, - and _, \
                  and not owner, admin or all"
             )));
+        }
+        let mut listed: BTreeMap<&str, &str> = BTreeMap::new();
+        for (name, role) in config.roles.iter().flatten() {
+            for reason in &role.parks {
+                if let Some(first) = listed.insert(reason, name) {
+                    return Err(serde::de::Error::custom(format!(
+                        "park reason {reason} is in the parks of both [roles.{first}] and \
+                         [roles.{name}]: a reason has one taker"
+                    )));
+                }
+            }
         }
         if config.service.worker_listen.is_none()
             && let Some((name, _)) = config
@@ -704,6 +756,19 @@ impl Config {
     pub fn job_timeout(&self) -> Duration {
         Duration::from_secs(self.jobs.job_timeout_secs)
     }
+}
+
+/// The keys of `[roles]`, in the order the file gives them.
+fn role_order(text: &str) -> Result<Vec<String>, toml::de::Error> {
+    #[derive(Deserialize)]
+    struct Roles {
+        #[serde(default)]
+        roles: BTreeMap<toml::Spanned<String>, serde::de::IgnoredAny>,
+    }
+    let roles: Roles = toml::from_str(text)?;
+    let mut keys: Vec<_> = roles.roles.into_keys().collect();
+    keys.sort_by_key(|key| key.span().start);
+    Ok(keys.into_iter().map(toml::Spanned::into_inner).collect())
 }
 
 #[cfg(test)]
@@ -997,12 +1062,43 @@ mod tests {
         assert_eq!(names("\n[roles]\n"), "surveyor flywheel switchyard");
         assert_eq!(
             names("\n[roles.design]\n\n[roles.coordinator]\n"),
-            "surveyor flywheel switchyard coordinator design"
+            "surveyor flywheel switchyard design coordinator"
         );
         assert_eq!(
             names("\n[roles.flywheel]\n\n[roles.coordinator]\n"),
             "surveyor flywheel switchyard coordinator"
         );
+    }
+
+    #[test]
+    fn two_roles_listing_one_park_reason_fail_the_load_naming_both() {
+        let full = testing::text("yard.db");
+        let text = full
+            + "\n[roles.flywheel]\nparks = [\"ci_failed\", \"round_limit\"]\n\
+               \n[roles.surveyor]\nparks = [\"round_limit\"]\n";
+        let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("round_limit"), "{error}");
+        assert!(error.contains("[roles.flywheel]"), "{error}");
+        assert!(error.contains("[roles.surveyor]"), "{error}");
+    }
+
+    #[test]
+    fn park_routing_reads_parks_lists_and_workflows_holders_in_file_order() {
+        let full = testing::text("yard.db");
+        let text = full
+            + "\n[roles.zeta]\nmay = [\"workflows\"]\nparks = [\"ci_failed\"]\n\
+               \n[roles.alpha]\nmay = [\"workflows\"]\n";
+        let routing = Config::parse(&text, Path::new("")).unwrap().park_routing();
+        assert_eq!(
+            routing.roles,
+            ["surveyor", "flywheel", "switchyard", "zeta", "alpha"]
+        );
+        assert_eq!(routing.workflows, ["switchyard", "zeta", "alpha"]);
+        assert_eq!(routing.parks["ci_failed"], "zeta");
+        let default = Config::parse(&testing::text("yard.db"), Path::new(""))
+            .unwrap()
+            .park_routing();
+        assert_eq!(default.workflows, ["switchyard"]);
     }
 
     #[test]

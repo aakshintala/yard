@@ -6,7 +6,7 @@
       "post": {
         "at": 1796220360000,
         "decision": null,
-        "id": 9,
+        "id": 12,
         "kind": "report",
         "lines": [
           "Next free slots: t-55"
@@ -40,7 +40,7 @@
       "post": {
         "at": 1796219760000,
         "decision": null,
-        "id": 8,
+        "id": 11,
         "kind": "alert",
         "lines": [
           "t-38 parked on a merge conflict. Lane agent started."

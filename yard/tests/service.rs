@@ -317,6 +317,88 @@ fn parked_tickets_take_no_lane_and_an_unparked_one_waits_for_one() {
     );
 }
 
+/// `yard status` lists every parked ticket with its reason, taker and age
+/// under `parks`; `yard park move` hands one to another role; `yard ticket
+/// new` records the filer, which takes a `questions` park.
+#[test]
+fn status_lists_parks_with_taker_and_a_park_move_changes_the_taker() {
+    let world = World::new("parks-status");
+    let filed = world.ask(&[
+        "ticket",
+        "new",
+        "--repo",
+        "acme/widget",
+        "--title",
+        "asks",
+        "--by",
+        "flywheel",
+    ]);
+    let asks = TicketId(filed.value["id"].as_str().unwrap()[2..].parse().unwrap());
+    let red = world.ticket("red", TicketKind::Task);
+    park(&world, asks, "questions");
+    world.clock.advance(Duration::from_secs(5 * 60));
+    park(&world, red, "ci_failed");
+    world.clock.advance(Duration::from_secs(60 * 60));
+
+    let status = world.ask(&["status"]);
+    let since = |id: TicketId| world.store.events(id).unwrap().last().unwrap().at;
+    assert_eq!(
+        status.value["parks"],
+        json!([
+            {"ticket": asks.to_string(), "reason": "questions", "taker": "flywheel", "since": since(asks)},
+            {"ticket": red.to_string(), "reason": "ci_failed", "taker": "flywheel", "since": since(red)},
+        ])
+    );
+    assert!(
+        status
+            .text
+            .contains(&format!("\npark: {asks}\tquestions\tflywheel\t1h 5m")),
+        "{}",
+        status.text
+    );
+    assert!(
+        status
+            .text
+            .contains(&format!("\npark: {red}\tci_failed\tflywheel\t1h 0m")),
+        "{}",
+        status.text
+    );
+
+    let red_id = red.to_string();
+    world.ask(&[
+        "park",
+        "move",
+        &red_id,
+        "--to",
+        "switchyard",
+        "--why",
+        "a runner is down",
+        "--by",
+        "flywheel",
+    ]);
+    assert_eq!(world.last_event(red), "park.moved");
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["parks"][1]["taker"], "switchyard");
+
+    world.ask(&["unpark", &red_id, "--by", "switchyard"]);
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["parks"].as_array().unwrap().len(), 1);
+    let request = Request {
+        command: Cli::try_parse_from([
+            "yard", "--config", "c", "park", "move", &red_id, "--to", "surveyor", "--why", "x",
+            "--by", "flywheel",
+        ])
+        .unwrap()
+        .command,
+        stdin: String::new(),
+        token: None,
+    };
+    match world.server().answer(&request) {
+        Response::Error(error) => assert!(error.contains("is not parked"), "{error}"),
+        Response::Ok(output) => panic!("moved a ticket that is not parked: {}", output.text),
+    }
+}
+
 /// Unparked tickets that wait for a lane do not count as taking one, so
 /// they do not block each other.
 #[test]
@@ -993,7 +1075,10 @@ fn a_peer_that_never_reads_its_answer_is_closed_after_the_timeout() {
     client
         .write_all(format!("{}\n", serde_json::to_string(&request).unwrap()).as_bytes())
         .unwrap();
-    std::thread::sleep(RESPONSE_TIMEOUT + Duration::from_secs(2));
+    // The timeout runs from when the answer is ready, not from the request: a
+    // slow build of an 8 MiB answer under a loaded suite must not let the
+    // client start reading before it ends.
+    std::thread::sleep(RESPONSE_TIMEOUT + Duration::from_secs(8));
 
     // yardd gave up on the answer: what it had written ends early.
     let mut answer = Vec::new();
@@ -3030,6 +3115,26 @@ fn the_socket_refuses_a_close_by_owner_or_admin_and_the_topic_stays_open() {
         None,
     ));
     assert!(world.store.topic(1).unwrap().open);
+}
+
+#[test]
+fn the_socket_refuses_a_close_by_yardd_and_the_park_stays_listed() {
+    for enforce in ["off", "warn", "on"] {
+        let world = enforcing(&format!("close-yardd-{enforce}"), enforce);
+        world.ticket("a", TicketKind::Task);
+        park(&world, TicketId(1), "job_failed");
+        let topic = world.store.parks().unwrap()[0].topic;
+        for peer in [own(), own() + 1] {
+            let error = refusal(ask_as(
+                &world,
+                &["close", &topic.to_string(), "--by", "yardd"],
+                peer,
+                None,
+            ));
+            assert!(error.contains("yardd closes its own topics"), "{error}");
+        }
+        assert_eq!(world.store.parks().unwrap().len(), 1, "{enforce}");
+    }
 }
 
 #[test]

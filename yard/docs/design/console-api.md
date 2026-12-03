@@ -212,6 +212,10 @@ yardd rows come from: `merge.done` (merge); `parked`, `unparked`, `spend.stopped
 
 A role's row is one of its `decision`, `alert` or `report` posts; other posts by roles are not in the activity. A decision post's `decision` is the first `D-<ticket>-<n>` its body names that the store has, with every field `null` when it names none.
 
+### GET /api/status
+
+The whole `yard status` payload (contracts.md, Service): `host`, `paused`, `red`, `running`, `parked` (the ids this host holds that are stopped), `parks` (every parked ticket as `{ticket, reason, taker, since}`) and `builds`. A signed-in session only: without one, 401 `sign_in`. Fixture: `fixtures/status.json`.
+
 ### GET /api/system
 
 Fixture: `fixtures/system.json`.
@@ -409,3 +413,43 @@ Done when:
 - [ ] `POST /api/tickets/{id}/unpark` and `POST /api/tickets/{id}/park-move` exist as signed writes and do what the CLI commands do, by `owner`.
 - [ ] A park topic the owner owes shows both as buttons, each behind a confirm sheet.
 - [ ] Tests through a socket: each write with a valid assertion changes the record; each without one is refused and writes nothing; unpark on a ticket that is not parked returns 409; unpark on a parked ticket whose last record is `park.moved` succeeds.
+
+## Amendment 2026-12-03: after the first day of use
+
+What the first reader of the console could not use, and what changes. Whether the tabs stay as the console's shape is not decided here; every change below holds under either answer.
+
+| Seen | Change |
+|---|---|
+| System has no list, yet sits in the three-pane layout with an empty pane | A tab with no list uses one pane across the list and detail panes. Its content is laid out as cards in a grid that wraps, not capped at the 72-character measure |
+| Activity is mostly pushes and CI results, which the reader can do nothing with | `GET /api/activity` leaves out `push.done`, `wait_ci.done` and `wait_ci.rerun`. What stays is what only the reader can act on or what stops everything: a main turning red or green (kind `main`: it holds launches); a PR that can merge only past a red check (kind `alert`: that merge is the owner's); and CI that cannot run, by an outage or a job queued over an hour (kind `alert`). The kind `ci` is gone. `?all=1` returns every row, for debugging |
+| A ticket's page starts with its steps | The page's order: title; position, and the park when parked; Problem; After this; Done when; Review; Decisions; Topics; then Steps, closed by default (`<details>`), open by default only while the ticket is parked |
+| A ticket shows a title and Done when, and the reader cannot tell what it is for | `GET /api/tickets/{id}` gains `problem` and `after`, the text under the body's `## Problem` and `## After this` headings (descriptions.md), each `null` when the heading is absent. With both `null` the page shows the body's text before `## Done when`, and when that is empty the line "This ticket does not say what it is for" |
+| The review box reads "Deep review; gpt" | `review` becomes an object, and the app writes it as a sentence: "Reviewed by GPT-6.1 Terra (thorough): 3 findings, 2 fixed, 1 open. Round 2." A ticket not yet reviewed says "Not reviewed yet" |
+| Decisions run together | One decision a row: its text first, in full; under it one line, "<decided by>, ratified by <role>, <date>", and the id in small type. A decision replaced by a later one is behind "Show replaced" |
+| Topics on a ticket is always blank | Shown only when the ticket has a topic. The section and its heading are absent otherwise |
+
+`review`, when not `null`:
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `review.tier` | `small`, `standard`, `deep` | The review's tier | tickets.tier, `tier.raised` |
+| `review.tier_words` | string | The tier as the page shows it: `quick`, `standard`, `thorough` | fixed map |
+| `review.reviewers[]` | string[] | Each review job's model, by its display name from the price list; the family where the model is not recorded | jobs.model, jobs.family |
+| `review.round` | integer | The newest round | events |
+| `review.findings_open`, `review.findings_closed` | integer | Counts across rounds | findings |
+
+`decisions[]` gains `at` (ms, when it was recorded) and `replaced_by` (`D-<n>-<k>` or `null`).
+
+Two things the first day showed that are not console faults. Needs you was empty because questions reached their reader by other channels; a role's question to the owner is a `question` post, and the roles' charters say so. The Topics tab was empty because roles not yet run by yard do not post to its board.
+
+### 11. Fixes after the first day of use
+
+Done when:
+- [ ] System spans both panes at 900px and wider, as a grid of cards; under 900px it is unchanged.
+- [ ] `GET /api/activity` omits the three CI rows and gives main's turns the kind `main`; a PR whose only way to merge is past a red check, and a CI job queued over an hour or an outage the adapter reports, each write one alert post to `owner`; `?all=1` returns every row. The fixture and the filter chips follow.
+- [ ] The ticket page has the order above; Steps is a closed `<details>` except while the ticket is parked.
+- [ ] `GET /api/tickets/{id}` returns `problem`, `after`, the `review` object, and `at` and `replaced_by` on each decision; fixtures cover a ticket with both parts, with neither, and not yet reviewed.
+- [ ] The review sentence and the decision rows render as above; a replaced decision is hidden until "Show replaced".
+- [ ] A ticket with no topic shows no Topics section.
+- [ ] Tests through the HTTP server for each new field, and a DOM test for the page order.
+

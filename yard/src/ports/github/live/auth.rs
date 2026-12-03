@@ -16,15 +16,25 @@ use crate::ports::clock::Clock;
 /// A JWT for `app_id`, valid from a minute ago (GitHub's clock may lag) for
 /// nine minutes (GitHub allows ten). The time is read after the key is, just
 /// before signing: a slow key read must not leave the claims already expired.
-pub fn jwt(app_id: u64, key_path: &Path, clock: &dyn Clock) -> Result<String, PortError> {
-    // Errors name the App and the path, never the key's contents.
-    let refuse = |why: &str| {
-        failed(format!(
-            "the key for App {app_id} at {}: {why}",
+///
+/// Errors name the App (`name`, `agents` or `reviewer`) and the kind of
+/// failure, never the key's contents or its path: they reach the ticket's
+/// record, which lanes read. The path and the OS error go to stderr, which
+/// only the operator reads.
+pub fn jwt(
+    name: &str,
+    app_id: u64,
+    key_path: &Path,
+    clock: &dyn Clock,
+) -> Result<String, PortError> {
+    let refuse = |why: &str| failed(format!("the key for the {name} App: {why}"));
+    let pem = std::fs::read_to_string(key_path).map_err(|error| {
+        eprintln!(
+            "yard: cannot read the key file {} for the {name} App: {error}",
             key_path.display()
-        ))
-    };
-    let pem = std::fs::read_to_string(key_path).map_err(|error| refuse(&error.to_string()))?;
+        );
+        refuse("cannot read the key file")
+    })?;
     let der = pem_body(&pem).ok_or_else(|| refuse("not a PEM file"))?;
     let key = RsaKeyPair::from_der(&der)
         .or_else(|_| RsaKeyPair::from_pkcs8(&der))

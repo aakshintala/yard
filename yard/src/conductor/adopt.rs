@@ -28,7 +28,8 @@ pub fn adopt(
 ) -> Result<Vec<EventRow>, ConductorError> {
     let refused = |reason: String| ConductorError::Store(StoreError::Refused { ticket, reason });
     let rows = store.events(ticket)?;
-    let last = head_moved_park(ticket, &rows).map_err(refused)?;
+    head_moved_park(ticket, &rows).map_err(refused)?;
+    let last = rows.last().map(|row| row.seq);
     let events = rows
         .iter()
         .map(|row| {
@@ -67,7 +68,7 @@ pub fn adopt(
     // push or an edit since the first read refuses the adoption too.
     let unchanged = |rows: &[EventRow]| {
         match rows.last() {
-            Some(row) if row.seq == last => {}
+            Some(row) if Some(row.seq) == last => {}
             _ => {
                 return Err(format!(
                     "{ticket}'s record changed while the adoption was checked"
@@ -86,10 +87,11 @@ pub fn adopt(
     Ok(store.append_events_if(ticket, unchanged, &[adopted, unparked])?)
 }
 
-/// The seq of the record's last row when it is a `head_moved` park.
-fn head_moved_park(ticket: TicketId, rows: &[EventRow]) -> Result<i64, String> {
-    match rows.last().map(|row| (row.seq, Event::from_row(row))) {
-        Some((seq, Ok(Event::Parked(report)))) if report.reason == ParkReason::HeadMoved => Ok(seq),
+/// Whether the record's last row, past any `park.moved`, is a `head_moved`
+/// park.
+fn head_moved_park(ticket: TicketId, rows: &[EventRow]) -> Result<(), String> {
+    match crate::store::last_record(rows).map(Event::from_row) {
+        Some(Ok(Event::Parked(report))) if report.reason == ParkReason::HeadMoved => Ok(()),
         _ => Err(format!("{ticket}'s last record is not a head_moved park")),
     }
 }

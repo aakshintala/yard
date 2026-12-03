@@ -38,7 +38,6 @@ Evidence behind the redesign (role interviews, 2026-12-01):
 | board | Message threads between agents, roles and the owner |
 | console | The owner's web app |
 | lane | One ticket's run: a conductor, its worktree and its jobs |
-| lane agent | A model session started to handle a parked ticket |
 | park | The conductor stopping a ticket with a written reason |
 
 Do not use "hub", "session", "keeper" or "delegate" for yard's own parts: they are Fiber or `delegate` terms.
@@ -109,7 +108,7 @@ Rules:
 Leaving the common path:
 - The conductor stops and writes a short park report: the step, what it saw, where the logs are.
 - A park that waits on an edge (another PR, a deploy, a decision) holds no slot and no agent. `yardd` relaunches it when the edge clears.
-- Any other park gets a lane agent, which repairs the situation and reruns the conductor, or escalates to the roles. A "doc conflict" park goes to surveyor.
+- Every other park has one taker, a role, named in the park's `for` and asked on the board in a `park` topic (`docs/design/parks.md`). A condition that clears by itself is a wait, not a park.
 - A park reason moves into the conductor only when it recurs and its repair is mechanical. Each such behaviour is listed in this spec with its incident.
 
 Alerts and brakes:

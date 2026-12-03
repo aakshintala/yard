@@ -29,10 +29,12 @@ impl Facts for Store {
     }
 
     fn last_park(&self, ticket: TicketId) -> Result<Option<ParkReason>, StoreError> {
-        Ok(match self.events(ticket)?.last().map(Event::from_row) {
-            Some(Ok(Event::Parked(report))) => Some(report.reason),
-            _ => None,
-        })
+        Ok(
+            match crate::store::last_record(&self.events(ticket)?).map(Event::from_row) {
+                Some(Ok(Event::Parked(report))) => Some(report.reason),
+                _ => None,
+            },
+        )
     }
 
     fn merged(&self, ticket: TicketId) -> Result<bool, StoreError> {
@@ -201,6 +203,11 @@ pub fn authorize(
             ),
             Lane(_) => refuse("unpark a ticket other than its own"),
             _ => refuse("unpark a ticket"),
+        },
+        Command::Park { .. } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("move a park to another taker"),
         },
         Command::Answer { .. } => match who {
             Admin => Ok(()),
