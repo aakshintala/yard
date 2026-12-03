@@ -470,11 +470,6 @@ impl Config {
         }
     }
 
-    /// Whether `name` is one of [`Config::role_names`].
-    pub fn is_role(&self, name: &str) -> bool {
-        self.role_names().contains(&name)
-    }
-
     /// The settings of role `name`: its table, or the defaults.
     pub fn role(&self, name: &str) -> Role {
         self.roles.get(name).cloned().unwrap_or_default()
