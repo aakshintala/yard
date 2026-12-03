@@ -42,7 +42,7 @@ pub use claims::{Claim, Held};
 pub use commitments::{
     Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, format_at,
 };
-pub use decisions::{Decision, DecisionKind};
+pub use decisions::{Decision, DecisionKind, round_limit_acknowledgement};
 pub use events::EventRow;
 pub use experiment::{Miss, MissKind, SessionDay};
 pub use github_calls::GithubCall;

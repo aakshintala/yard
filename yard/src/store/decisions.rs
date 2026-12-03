@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{EventRow, Store, StoreError, parsed, text};
+use crate::conductor::{Event, ParkReason};
 use crate::types::{TicketId, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,6 +18,31 @@ pub enum DecisionKind {
     /// A role's answer to the question pass, its ruling on findings held
     /// for it, or its note on an unpark. Settled when recorded.
     Role,
+}
+
+/// What an unpark by `by` appends before `unparked`: `rounds.acknowledged` by
+/// the same actor when the park it releases is a `round_limit` one, since
+/// unparking that park is the acknowledgement; nothing otherwise. The park it
+/// releases is the last `parked` after the last release, so a `tier.set`, an
+/// ack or a `park.moved` between the park and the unpark does not hide it.
+pub fn round_limit_acknowledgement(
+    rows: &[EventRow],
+    by: &str,
+) -> Result<Vec<(String, Value)>, serde_json::Error> {
+    let open = rows
+        .iter()
+        .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))
+        .map_or(rows, |at| &rows[at + 1..]);
+    let round_limit = matches!(
+        open.iter().rev().find(|row| row.name == "parked").map(Event::from_row),
+        Some(Ok(Event::Parked(report))) if report.reason == ParkReason::RoundLimit
+    );
+    if !round_limit {
+        return Ok(Vec::new());
+    }
+    Ok(vec![
+        Event::RoundsAcknowledged { by: by.to_string() }.to_row()?,
+    ])
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -68,31 +94,36 @@ impl Store {
         Ok(decision)
     }
 
-    /// Record `by`'s decision on `ticket` and append the events `events`
-    /// makes of it, in one transaction: `yard answer` records the answer
-    /// with `questions.answered` and `unparked`, and `yard unpark --note` the
-    /// note with `unparked` naming it. `check` reads the ticket's record
-    /// inside the transaction; when it refuses, nothing is written.
+    /// Record `by`'s decision on `ticket` and append events, in one
+    /// transaction: `yard answer` records the answer with
+    /// `questions.answered` and `unparked`, and `yard unpark --note` the
+    /// note with `unparked` naming it. `before` reads the ticket's record
+    /// inside the transaction and returns the events to append first (a
+    /// round-limit unpark's acknowledgement); when it refuses, nothing is
+    /// written. `events` makes the events that follow of the decision.
     pub fn record_answer(
         &self,
         ticket: TicketId,
         by: &str,
         sentence: &str,
-        check: impl FnOnce(&[EventRow]) -> Result<(), String>,
+        before: impl FnOnce(&[EventRow]) -> Result<Vec<(String, Value)>, String>,
         events: impl FnOnce(&Decision) -> Vec<(String, Value)>,
     ) -> Result<Decision, StoreError> {
         let tx = self.transaction()?;
-        check(&self.events(ticket)?).map_err(|reason| StoreError::Refused { ticket, reason })?;
+        let before = before(&self.events(ticket)?)
+            .map_err(|reason| StoreError::Refused { ticket, reason })?;
         let decision =
             self.insert_decision(ticket, DecisionKind::Role, sentence, None, Some(by), None)?;
-        for (name, payload) in events(&decision) {
+        for (name, payload) in before.into_iter().chain(events(&decision)) {
             self.append_event(ticket, &name, &payload)?;
         }
         tx.commit()?;
         Ok(decision)
     }
 
-    /// A bare `yard unpark`: append `unparked` by `by`, with `ruling` the
+    /// A bare `yard unpark`: append `unparked` by `by` (after
+    /// `rounds.acknowledged` by `by` when the park it releases is a `round_limit`
+    /// park, see [`round_limit_acknowledgement`]), with `ruling` the
     /// newest settled decision recorded on `ticket` after its last `parked`
     /// was written, when there is one, in one transaction. Order is by the
     /// record's `seq`, which a clock cannot give: a decision written in the
@@ -107,11 +138,9 @@ impl Store {
     ) -> Result<EventRow, StoreError> {
         let tx = self.transaction()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
-        let parked = self
-            .events(ticket)?
-            .into_iter()
-            .rev()
-            .find(|row| row.name == "parked");
+        let rows = self.events(ticket)?;
+        let acknowledged = round_limit_acknowledgement(&rows, by)?;
+        let parked = rows.into_iter().rev().find(|row| row.name == "parked");
         let ruling = match parked {
             Some(park) => self
                 .conn
@@ -129,6 +158,9 @@ impl Store {
         let mut payload = serde_json::json!({ "by": by });
         if let Some(ruling) = ruling {
             payload["ruling"] = Value::String(ruling);
+        }
+        for (name, payload) in &acknowledged {
+            self.append_event(ticket, name, payload)?;
         }
         let row = self.append_event(ticket, "unparked", &payload)?;
         tx.commit()?;
