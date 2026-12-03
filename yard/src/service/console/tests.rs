@@ -134,6 +134,16 @@ fn body(answer: &str) -> &str {
 }
 
 #[test]
+fn only_the_console_assets_are_served_with_cache_control_no_cache() {
+    let world = world("files-cache", Duration::from_secs(5));
+    let missing = get(world.addr, "/nope");
+    assert_eq!(status(&missing), "404");
+    assert_eq!(header(&missing, "cache-control"), None);
+    let post = send(world.addr, b"POST / HTTP/1.1\r\n\r\n");
+    assert_eq!(header(&post, "cache-control"), None, "{post}");
+}
+
+#[test]
 fn the_page_and_its_files_are_served_with_their_types() {
     let world = world("files", Duration::from_secs(5));
     for (path, content_type, text) in [
