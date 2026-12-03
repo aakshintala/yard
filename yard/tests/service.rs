@@ -1503,6 +1503,7 @@ fn send_raw(socket: &Path, bytes: &[u8]) -> String {
 
 #[test]
 fn a_request_over_the_limit_gets_an_error_and_is_not_buffered() {
+    use std::io::{BufRead, Write};
     use yard::service::server::MAX_REQUEST;
     let world = World::new("socket-limit");
     let socket = world.config().service.socket.clone();
@@ -1510,7 +1511,19 @@ fn a_request_over_the_limit_gets_an_error_and_is_not_buffered() {
     let server = world.server();
     std::thread::spawn(move || server.serve(listener));
 
-    let line = send_raw(&socket, &vec![b'x'; MAX_REQUEST as usize + 1]);
+    // yardd answers once it has read the limit and closes: had it buffered
+    // the rest, all 64 MiB would be written.
+    let mut client = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let chunk = vec![b'x'; MAX_REQUEST as usize];
+    let written = (0..64).try_for_each(|_| client.write_all(&chunk));
+    assert!(written.is_err(), "yardd took 64 MiB with no newline");
+    let mut line = String::new();
+    std::io::BufReader::new(client)
+        .read_line(&mut line)
+        .unwrap();
     match serde_json::from_str::<Response>(&line).unwrap() {
         Response::Error(error) => assert!(error.contains("over 1048576 bytes"), "{error}"),
         Response::Ok(output) => panic!("answered: {output:?}"),

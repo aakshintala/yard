@@ -278,21 +278,32 @@ pub enum ServiceError {
 /// Bind the CLI's socket. A socket file nobody answers on is left from a
 /// yardd that died, and is replaced; one that answers is another yardd.
 /// The socket is readable and writable by its owner and group, so lanes
-/// running as another user in the group can reach it. It is bound in a
-/// private directory and moved into place once its mode is set, so it never
-/// appears with the umask's mode; a directory made for it is 0750.
+/// running as another user in the group can reach it.
 pub fn bind(path: &Path) -> Result<UnixListener, ServiceError> {
+    if path.exists() {
+        if std::os::unix::net::UnixStream::connect(path).is_ok() {
+            return Err(ServiceError::Running(path.to_path_buf()));
+        }
+        std::fs::remove_file(path).map_err(|source| ServiceError::Socket {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    }
+    bind_new(path)
+}
+
+/// Bind the socket at `path`, where nothing may be. It is bound in a private
+/// 0700 directory, given its mode, and linked into place, so it never
+/// appears with the umask's mode, and a link fails where another yardd's
+/// socket appeared meanwhile. On Linux it is bound through the directory's
+/// `/proc/self/fd` entry, so the staging adds nothing to the address's
+/// length. A directory made for the socket is 0750.
+fn bind_new(path: &Path) -> Result<UnixListener, ServiceError> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let error = |source| ServiceError::Socket {
         path: path.to_path_buf(),
         source,
     };
-    if path.exists() {
-        if std::os::unix::net::UnixStream::connect(path).is_ok() {
-            return Err(ServiceError::Running(path.to_path_buf()));
-        }
-        std::fs::remove_file(path).map_err(error)?;
-    }
     let dir = path.parent().unwrap_or(Path::new(""));
     std::fs::DirBuilder::new()
         .recursive(true)
@@ -308,13 +319,27 @@ pub fn bind(path: &Path) -> Result<UnixListener, ServiceError> {
         .create(&private)
         .map_err(error)?;
     let staged = private.join("s");
-    let bound = UnixListener::bind(&staged).and_then(|listener| {
+    let bound = std::fs::File::open(&private).and_then(|handle| {
+        #[cfg(target_os = "linux")]
+        let at = {
+            use std::os::fd::AsRawFd;
+            PathBuf::from(format!("/proc/self/fd/{}/s", handle.as_raw_fd()))
+        };
+        #[cfg(not(target_os = "linux"))]
+        let at = staged.clone();
+        let listener = UnixListener::bind(&at)?;
+        drop(handle);
         std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o660))?;
-        std::fs::rename(&staged, path)?;
+        std::fs::hard_link(&staged, path)?;
         Ok(listener)
     });
     let _ = std::fs::remove_dir_all(&private);
-    bound.map_err(error)
+    match bound {
+        Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(ServiceError::Running(path.to_path_buf()))
+        }
+        bound => bound.map_err(error),
+    }
 }
 
 /// The build cap the config gives `host`, before any set in the store.
@@ -401,4 +426,45 @@ pub fn main() -> Result<(), ServiceError> {
     };
     server.serve(listener);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("yard-bind-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_socket_appearing_after_the_check_is_not_replaced() {
+        let dir = temp_dir("race");
+        let socket = dir.join("yardd.sock");
+        let first = bind(&socket).unwrap();
+        // The second yardd passed its check before the first bound.
+        assert!(matches!(bind_new(&socket), Err(ServiceError::Running(_))));
+        let _client = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+        first.set_nonblocking(true).unwrap();
+        assert!(first.accept().is_ok(), "the first yardd lost its socket");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_socket_path_near_the_address_limit_still_binds() {
+        // A short base, whatever `TMPDIR` is, leaves room to pad.
+        let dir = PathBuf::from(format!("/tmp/yard-bind-{}-long", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // sun_path holds 108 bytes with its terminating NUL.
+        let name = "yardd.sock";
+        let pad = 107 - dir.as_os_str().len() - 2 - name.len();
+        let socket = dir.join("d".repeat(pad)).join(name);
+        assert_eq!(socket.as_os_str().len(), 107);
+        let _listener = bind(&socket).unwrap();
+        std::os::unix::net::UnixStream::connect(&socket).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

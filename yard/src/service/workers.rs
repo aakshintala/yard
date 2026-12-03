@@ -151,9 +151,9 @@ impl Listener {
             stream: &stream,
             until: Some(Instant::now() + REGISTER_TIMEOUT),
         });
-        let first = read_message(&mut reader, MAX_REGISTER);
-        drop(place);
-        let host = match first {
+        // The place is held until the token is proven or the peer is
+        // refused and closed.
+        let host = match read_message(&mut reader, MAX_REGISTER) {
             Ok(Some(message)) => match self.check(&message) {
                 Ok(host) => host,
                 Err(refusal) => {
@@ -170,6 +170,7 @@ impl Listener {
             },
             _ => return,
         };
+        drop(place);
         reader.get_mut().until = None;
         if stream.set_read_timeout(Some(SILENCE)).is_err() {
             return;
@@ -407,6 +408,56 @@ mod tests {
         assert!(error.contains("at least 32"), "{error}");
         let long = config(&dir, "127.0.0.1:1", &format!("{TOKEN}\n"));
         assert_eq!(check_tokens(&long), Ok(()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn peers_whose_token_is_being_checked_still_count_against_the_cap() {
+        let dir = std::env::temp_dir().join(format!("yard-listen-{}-fifo", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = tcp.local_addr().unwrap().to_string();
+        let mut config = config(&dir, &addr, TOKEN);
+        // A token file that is a FIFO with no writer: each check blocks
+        // reading it.
+        let fifo = dir.join("slow.token");
+        let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        config.hosts.get_mut("lane-host").unwrap().worker_token = Some(fifo);
+        let listener = Listener {
+            config,
+            yard: PathBuf::from("yard"),
+            shared: Arc::new(Shared::new(1)),
+            workers: Arc::new(Workers::default()),
+        };
+        std::thread::spawn(move || listener.serve(tcp));
+        let message = Message::Register {
+            host: "lane-host".to_string(),
+            token: TOKEN.to_string(),
+            version: VERSION.to_string(),
+            clones: PathBuf::from("clones"),
+            worktrees: PathBuf::from("worktrees"),
+            jobs: Vec::new(),
+        };
+        let checking: Vec<TcpStream> = (0..MAX_UNREGISTERED)
+            .map(|_| {
+                let mut stream = TcpStream::connect(&addr).unwrap();
+                stream.write_all(message.line().as_bytes()).unwrap();
+                stream
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(500));
+        let started = Instant::now();
+        let mut over = TcpStream::connect(&addr).unwrap();
+        over.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut byte = [0_u8; 1];
+        assert!(matches!(over.read(&mut byte), Ok(0) | Err(_)));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "a peer over the cap was admitted"
+        );
+        drop(checking);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
