@@ -795,7 +795,10 @@ fn pause_and_resume_change_nothing_when_the_commit_fails() {
     world.shared.lock().paused = true;
     let (code, value) = press(&world, &phone, "/api/actions/resume", "{}");
     assert_ne!(code, "200", "{value}");
-    assert!(world.shared.lock().paused, "a failed resume must not resume");
+    assert!(
+        world.shared.lock().paused,
+        "a failed resume must not resume"
+    );
 }
 
 #[test]
