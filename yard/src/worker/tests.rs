@@ -15,6 +15,9 @@ use crate::service::workers::Listener;
 use crate::store::{NewTicket, Store, TicketKind};
 use crate::types::{TicketId, Tier};
 
+/// The worker token yardd's config holds in these tests.
+pub(crate) const RIGHT: &str = "right-token-of-at-least-32-bytes";
+
 pub(crate) fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("yard-worker-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -45,10 +48,10 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
 }
 
 /// `yard.toml` for `dir`: lane-host runs through a worker with token
-/// `right`, and the console is off.
+/// [`RIGHT`], and the console is off.
 pub(crate) fn yard_config(dir: &Path, listen: &str) -> Config {
     let token = dir.join("yardd.token");
-    fs::write(&token, "right\n").unwrap();
+    fs::write(&token, format!("{RIGHT}\n")).unwrap();
     let text = testing::text("yard.db")
         .replacen(
             "builds = 1\n",
@@ -148,7 +151,7 @@ fn connected(
 ) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
-    let worker = Arc::new(Worker::new(worker_config(dir, &addr, "right")).unwrap());
+    let worker = Arc::new(Worker::new(worker_config(dir, &addr, RIGHT)).unwrap());
     let serving = worker.clone();
     let thread = std::thread::spawn(move || serving.connect_once().unwrap());
     let yardd = FakeYardd::accept(&listener);
@@ -218,12 +221,12 @@ fn a_wrong_token_or_other_roots_are_refused() {
     let worker = Arc::new(Worker::new(worker_config(&dir, &addr, "wrong")).unwrap());
     match worker.connect_once() {
         Err(WorkerError::Refused(reason)) => {
-            assert!(reason.contains("wrong token"), "{reason}")
+            assert_eq!(reason, "refused")
         }
         other => panic!("not refused: {other:?}"),
     }
 
-    let mut config = worker_config(&dir, &addr, "right");
+    let mut config = worker_config(&dir, &addr, RIGHT);
     config.clones = dir.join("elsewhere");
     let worker = Arc::new(Worker::new(config).unwrap());
     match worker.connect_once() {
@@ -243,11 +246,11 @@ fn a_wrong_token_or_other_roots_are_refused() {
 /// Connect to `addr` and send a `register` for `lane-host`; return yardd's
 /// first reply. The stream is returned so the caller decides when it closes.
 fn register(dir: &Path, addr: &str) -> (TcpStream, Message) {
-    let config = worker_config(dir, addr, "right");
+    let config = worker_config(dir, addr, RIGHT);
     let mut stream = TcpStream::connect(addr).unwrap();
     let message = Message::Register {
         host: config.host,
-        token: "right".to_string(),
+        token: RIGHT.to_string(),
         version: protocol::VERSION.to_string(),
         clones: config.clones,
         worktrees: config.worktrees,
@@ -415,7 +418,7 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
         .id;
     let run = store.start_run(ticket, "lane-host").unwrap();
     let job = store.new_job(run, ticket, JobKind::Build).unwrap();
-    let worker = worker_config(&dir, &addr, "right");
+    let worker = worker_config(&dir, &addr, RIGHT);
     let job_dir = worker.state.join(&job.key);
     fs::create_dir_all(&job_dir).unwrap();
     fs::write(job_dir.join("kind"), "build").unwrap();
@@ -536,7 +539,7 @@ impl Lane {
             silence: crate::service::workers::SILENCE,
         };
         std::thread::spawn(move || listener.serve(tcp));
-        let worker = Arc::new(Worker::new(worker_config(&dir, &addr, "right")).unwrap());
+        let worker = Arc::new(Worker::new(worker_config(&dir, &addr, RIGHT)).unwrap());
         let state = worker.config.state.clone();
         std::thread::spawn(move || worker.connect_once());
         wait_until("the worker to register", || {
@@ -725,7 +728,7 @@ fn runner_whose_result_is(answer: fn(u64) -> Message) -> RemoteJobRunner {
     RemoteJobRunner {
         workers,
         host: "lane-host".to_string(),
-        policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", "right").live()),
+        policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
     }
 }
 
@@ -836,7 +839,7 @@ fn runner_with_files(
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection));
     let dir = temp_dir(name);
-    let mut config = worker_config(&dir, "127.0.0.1:1", "right");
+    let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
     config.state = dir.join("yardd-jobs");
     let runner = RemoteJobRunner {
         workers,
@@ -956,7 +959,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
     });
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection));
-    let mut config = worker_config(&dir, "127.0.0.1:1", "right").live();
+    let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT).live();
     config.state = dir.join("yardd-jobs");
     config.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
     let model = Model {
@@ -988,6 +991,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
             tests: vec!["x".to_string()],
             log: named,
         }),
+        conflict: None,
     };
     runner.start("t-1-build-1001-2", &spec).unwrap();
     let prompt = prompt.recv_timeout(Duration::from_secs(10)).unwrap();

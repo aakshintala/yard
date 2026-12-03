@@ -387,6 +387,7 @@ mod tests {
             authors: Vec::new(),
             tier: Tier::Normal,
             repair: None,
+            conflict: None,
         }
     }
 

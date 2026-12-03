@@ -897,6 +897,19 @@ impl GitHub for LiveGitHub {
         Ok(PrNumber(created.number))
     }
 
+    fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
+        self.call(
+            App::Agents,
+            repo,
+            "PATCH",
+            "/repos/{owner}/{repo}/pulls/{pull_number}",
+            &format!("/repos/{repo}/pulls/{pr}"),
+            Some(&json!({ "body": body })),
+        )?
+        .expect_ok(&format!("set the body of #{pr}"))?;
+        Ok(())
+    }
+
     fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {
         let pulls = self.pulls(repo, branch, "all")?;
         let open = pulls.iter().find(|pull| pull.state == "open");
@@ -1056,7 +1069,8 @@ impl GitHub for LiveGitHub {
     /// failed and is still on its first attempt. A run on a later attempt has
     /// been rerun already and is not rerun again. A log that cannot be had
     /// (an expired one) names no tests and fails nothing. GitHub refusing a
-    /// rerun (403 or 422), or no run to rerun, is [`Rerun::Refused`].
+    /// rerun (403, 404 or 422), or no run to rerun, is [`Rerun::Refused`]:
+    /// for a refusal, `<status>: <message>`.
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
         #[derive(Deserialize)]
         struct Runs {
@@ -1124,9 +1138,9 @@ impl GitHub for LiveGitHub {
                     &format!("/repos/{repo}/actions/runs/{id}/rerun-failed-jobs"),
                     Some(&json!({})),
                 )?;
-                if matches!(answer.status, 403 | 422) {
+                if matches!(answer.status, 403 | 404 | 422) {
                     return Ok(Rerun::Refused(format!(
-                        "GitHub refused to rerun CI run {id}: {}: {}",
+                        "{}: {}",
                         answer.status,
                         answer.message()
                     )));

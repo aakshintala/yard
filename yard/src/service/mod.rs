@@ -11,6 +11,7 @@ pub mod authz;
 pub mod console;
 pub mod gate;
 pub mod hold;
+mod lines;
 pub mod owner;
 pub mod server;
 pub mod tokens;
@@ -273,6 +274,8 @@ pub enum ServiceError {
         addr: std::net::SocketAddr,
         source: std::io::Error,
     },
+    #[error("{0}")]
+    WorkerToken(String),
     #[error("the yard binary: {0}")]
     Exe(std::io::Error),
 }
@@ -282,23 +285,81 @@ pub enum ServiceError {
 /// The socket is readable and writable by its owner and group, so lanes
 /// running as another user in the group can reach it.
 pub fn bind(path: &Path) -> Result<UnixListener, ServiceError> {
-    let error = |source| ServiceError::Socket {
-        path: path.to_path_buf(),
-        source,
-    };
     if path.exists() {
         if std::os::unix::net::UnixStream::connect(path).is_ok() {
             return Err(ServiceError::Running(path.to_path_buf()));
         }
-        std::fs::remove_file(path).map_err(error)?;
+        std::fs::remove_file(path).map_err(|source| ServiceError::Socket {
+            path: path.to_path_buf(),
+            source,
+        })?;
     }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(error)?;
+    bind_new(path)
+}
+
+/// The bytes a Unix socket address holds, its terminating NUL included, on
+/// the smallest of the systems yardd runs on (macOS).
+#[cfg(not(target_os = "linux"))]
+const SUN_PATH: usize = 104;
+
+/// Bind the socket at `path`, where nothing may be. It is bound in a private
+/// 0700 directory, given its mode, and linked into place, so it never
+/// appears with the umask's mode, and a link fails where another yardd's
+/// socket appeared meanwhile. On Linux it is bound through the directory's
+/// `/proc/self/fd` entry, so the staging adds nothing to the address's
+/// length. A directory made for the socket is 0750.
+fn bind_new(path: &Path) -> Result<UnixListener, ServiceError> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let error = |source| ServiceError::Socket {
+        path: path.to_path_buf(),
+        source,
+    };
+    let dir = path.parent().unwrap_or(Path::new(""));
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o750)
+        .create(dir)
+        .map_err(error)?;
+    static BINDS: AtomicUsize = AtomicUsize::new(0);
+    let bind = BINDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let private = dir.join(format!(".yardd-{}-{bind}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&private);
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&private)
+        .map_err(error)?;
+    let staged = private.join("s");
+    let bound = std::fs::File::open(&private).and_then(|handle| {
+        #[cfg(target_os = "linux")]
+        let at = {
+            use std::os::fd::AsRawFd;
+            PathBuf::from(format!("/proc/self/fd/{}/s", handle.as_raw_fd()))
+        };
+        // Elsewhere the staged path is longer than `path`. Where it will not
+        // fit an address, bind `path` itself and set its mode after, as
+        // before staging: the umask's mode shows briefly, and a socket that
+        // appeared meanwhile makes the bind fail.
+        #[cfg(not(target_os = "linux"))]
+        let at = staged.clone();
+        #[cfg(not(target_os = "linux"))]
+        if at.as_os_str().len() >= SUN_PATH {
+            let listener = UnixListener::bind(path)?;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))?;
+            return Ok(listener);
+        }
+        let listener = UnixListener::bind(&at)?;
+        drop(handle);
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o660))?;
+        std::fs::hard_link(&staged, path)?;
+        Ok(listener)
+    });
+    let _ = std::fs::remove_dir_all(&private);
+    match bound {
+        Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(ServiceError::Running(path.to_path_buf()))
+        }
+        bound => bound.map_err(error),
     }
-    let listener = UnixListener::bind(path).map_err(error)?;
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o660);
-    std::fs::set_permissions(path, mode).map_err(error)?;
-    Ok(listener)
 }
 
 /// The build cap the config gives `host`, before any set in the store.
@@ -328,6 +389,7 @@ struct Args {
 pub fn main() -> Result<(), ServiceError> {
     let args = Args::parse();
     let config = Config::load(&args.config)?;
+    workers::check_tokens(&config).map_err(ServiceError::WorkerToken)?;
     let yard = std::env::current_exe().map_err(ServiceError::Exe)?;
     let shared = Arc::new(Shared::new(configured_build_cap(&config)?));
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
@@ -386,4 +448,47 @@ pub fn main() -> Result<(), ServiceError> {
     };
     server.serve(listener);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("yard-bind-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_socket_appearing_after_the_check_is_not_replaced() {
+        let dir = temp_dir("race");
+        let socket = dir.join("yardd.sock");
+        let first = bind(&socket).unwrap();
+        // The second yardd passed its check before the first bound.
+        assert!(matches!(bind_new(&socket), Err(ServiceError::Running(_))));
+        let _client = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+        first.set_nonblocking(true).unwrap();
+        assert!(first.accept().is_ok(), "the first yardd lost its socket");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_socket_path_near_the_address_limit_still_binds() {
+        // A short base, whatever `TMPDIR` is, leaves room to pad.
+        let dir = PathBuf::from(format!("/tmp/yard-bind-{}-long", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // sun_path holds 108 bytes on Linux and 104 on macOS, its
+        // terminating NUL included.
+        let longest = if cfg!(target_os = "linux") { 107 } else { 103 };
+        let name = "yardd.sock";
+        let pad = longest - dir.as_os_str().len() - 2 - name.len();
+        let socket = dir.join("d".repeat(pad)).join(name);
+        assert_eq!(socket.as_os_str().len(), longest);
+        let _listener = bind(&socket).unwrap();
+        std::os::unix::net::UnixStream::connect(&socket).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

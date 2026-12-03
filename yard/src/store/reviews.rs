@@ -111,6 +111,34 @@ impl Store {
         Ok(findings)
     }
 
+    /// The findings named by `ids` that belong to the ticket, open or closed,
+    /// oldest first.
+    pub fn findings_named(
+        &self,
+        ticket: TicketId,
+        ids: &[FindingId],
+    ) -> Result<Vec<Finding>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT findings.id, review_id, body, state
+             FROM findings JOIN reviews ON reviews.id = findings.review_id
+             WHERE reviews.ticket_id = ?1 ORDER BY findings.id",
+        )?;
+        let findings: Vec<Finding> = statement
+            .query_map(params![ticket.0], |row| {
+                Ok(Finding {
+                    id: FindingId(row.get(0)?),
+                    review: ReviewId(row.get(1)?),
+                    body: row.get(2)?,
+                    state: parsed(row, 3)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(findings
+            .into_iter()
+            .filter(|finding| ids.contains(&finding.id))
+            .collect())
+    }
+
     /// Record a verify of `commit` in one transaction under the claim.
     ///
     /// Settlement is final: a finding the store already shows closed (surveyor
@@ -189,8 +217,8 @@ impl Store {
         })
     }
 
-    /// Surveyor settles `UNDECIDED` findings held for it: close them and
-    /// append the event, in one transaction. Surveyor does not hold the
+    /// A role settles open findings, held for surveyor or not: close them
+    /// and append the event, in one transaction. The role does not hold the
     /// ticket's claim, so this is not fenced by it; the parked conductor
     /// picks the event up on its next pass. Fails, writing nothing, when a
     /// finding is not an open finding of the ticket.
@@ -208,29 +236,33 @@ impl Store {
     }
 
     /// [`Store::settle_findings`], recording `ruling` as `by`'s decision
-    /// in the same transaction, so the briefs' amendments carry it. `held`
-    /// reads the ticket's record inside the transaction and names the
-    /// findings held for surveyor; when one of `findings` is not among them,
-    /// this fails with [`StoreError::NotHeld`] and writes nothing.
+    /// in the same transaction, so the briefs' amendments carry it. Any open
+    /// finding of the ticket may be settled. `stop` reads the ticket's record
+    /// inside the transaction, before the settle, and whether an open finding
+    /// is left after it; the row it returns, if any, is appended after
+    /// `name`, so a stop the settle does not lift stays the last record. When
+    /// a finding is not an open finding of the ticket, this fails with
+    /// [`StoreError::NotOpen`] and writes nothing.
     pub fn settle_findings_with_ruling(
         &self,
         ticket: TicketId,
         findings: &[FindingId],
-        held: impl FnOnce(&[EventRow]) -> Result<Vec<FindingId>, String>,
+        stop: impl FnOnce(&[EventRow], bool) -> Result<Option<(String, Value)>, String>,
         ruling: &str,
         by: &str,
         (name, payload): &(String, Value),
     ) -> Result<Decision, StoreError> {
         let tx = self.transaction()?;
-        let held =
-            held(&self.events(ticket)?).map_err(|reason| StoreError::Refused { ticket, reason })?;
-        if let Some(stray) = findings.iter().find(|id| !held.contains(id)) {
-            return Err(StoreError::NotHeld {
-                ticket,
-                finding: *stray,
-            });
-        }
+        let left = self
+            .open_findings(ticket)?
+            .iter()
+            .any(|finding| !findings.contains(&finding.id));
+        let kept = stop(&self.events(ticket)?, left)
+            .map_err(|reason| StoreError::Refused { ticket, reason })?;
         self.settle(ticket, findings, name, payload)?;
+        if let Some((name, payload)) = kept {
+            self.append_event(ticket, &name, &payload)?;
+        }
         let decision =
             self.insert_decision(ticket, DecisionKind::Role, ruling, None, Some(by), None)?;
         tx.commit()?;

@@ -6,17 +6,21 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::event::Event;
-use super::position::{CheckFailed, Facts, Position, REVIEWS, next_step, place};
+use super::position::{
+    CheckFailed, Facts, MAIN_MERGES, MERGE_REPAIRS, MergeRepair, Position, REVIEWS, failed_checks,
+    next_step, place,
+};
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::touches_deep;
 use crate::dispatcher::UNPARKED;
 use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Worktree};
 use crate::ports::github::{
-    GitHub, IssueClose, OpenPr, PrRead, PrState, PrWait, Rerun, ReviewStatus,
+    CheckState, GitHub, IssueClose, OpenPr, PrRead, PrState, PrWait, Rerun, ReviewStatus,
 };
 use crate::ports::job_runner::{
     CheckFailure, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
+    MergeConflict,
 };
 use crate::store::{
     DecisionKind, EventRow, Finding, Held, NewTicket, ReviewKind, Store, StoreError, Ticket,
@@ -224,13 +228,7 @@ impl Conductor<'_> {
                 Position::Finished => Outcome::Done,
                 Position::Wait { step, on } => Outcome::Wait { step, on },
                 Position::Park(report) => Outcome::Park(report),
-                Position::Run(step) => match self.step(step, ticket, run, &facts) {
-                    // GitHub can show the old failed checks just after a rerun
-                    // is asked for, so read the PR again on a later pass.
-                    Ok(()) if step == Step::RerunCi => Outcome::Wait {
-                        step: Step::WaitCi,
-                        on: Wait::Rerun,
-                    },
+                Position::Run(step) => match self.step(step, ticket, run, &facts, pr.as_ref()) {
                     Ok(()) => continue,
                     Err(Halt::Park(report)) => Outcome::Park(report),
                     Err(Halt::Parked(report)) => {
@@ -254,11 +252,62 @@ impl Conductor<'_> {
                     Err(Halt::Error(error)) => return Err(error),
                 },
             };
-            if let Outcome::Park(report) = &outcome {
-                self.append(ticket.id, &Event::Parked(report.clone()))?;
+            // When a settle landed since the record was read, place again.
+            if let Outcome::Park(report) = &outcome
+                && !self.append_park(ticket, report, pr.as_ref())?
+            {
+                continue;
             }
             return Ok(Report { outcome, alerts });
         }
+    }
+
+    /// Append the park. A `round_limit` or `surveyor` park comes from the
+    /// open findings, which a role settles without the claim: the record is
+    /// read again inside the write transaction, and the park is written only
+    /// when it is still what the record places. Returns whether it was
+    /// written; when not, the caller places the ticket again.
+    fn append_park(
+        &self,
+        ticket: &Ticket,
+        report: &ParkReport,
+        pr: Option<&PrRead>,
+    ) -> Result<bool, ConductorError> {
+        let (name, payload) = Event::Parked(report.clone())
+            .to_row()
+            .map_err(StoreError::Json)?;
+        let from_findings = matches!(report.reason, ParkReason::RoundLimit | ParkReason::Surveyor);
+        let mut written = true;
+        let mut failure = None;
+        self.store.append_held_if(self.held(ticket.id), |rows| {
+            if from_findings {
+                let mut events = Vec::with_capacity(rows.len());
+                for row in rows {
+                    match Event::from_row(row) {
+                        Ok(event) => events.push(event),
+                        Err(source) => {
+                            failure = Some(ConductorError::BadEvent {
+                                seq: row.seq,
+                                name: row.name.clone(),
+                                source,
+                            });
+                            return Ok(None);
+                        }
+                    }
+                }
+                let placed = place(ticket.kind, &Facts::fold(&events), pr).position;
+                let still = matches!(
+                    placed,
+                    Position::Park(ref now) if now.reason == report.reason
+                );
+                if !still {
+                    written = false;
+                    return Ok(None);
+                }
+            }
+            Ok(Some((name, payload)))
+        })?;
+        failure.map_or(Ok(written), Err)
     }
 
     /// Park the ticket as `ci_missing` when no check started on `pushed` within
@@ -366,7 +415,14 @@ impl Conductor<'_> {
         }
     }
 
-    fn step(&self, step: Step, ticket: &Ticket, run: RunId, facts: &Facts) -> Result<(), Halt> {
+    fn step(
+        &self,
+        step: Step,
+        ticket: &Ticket,
+        run: RunId,
+        facts: &Facts,
+        pr: Option<&PrRead>,
+    ) -> Result<(), Halt> {
         // The families that wrote the change: a review or verify may not run
         // on one of them.
         let authors = self.store.author_families(ticket.id)?;
@@ -382,6 +438,7 @@ impl Conductor<'_> {
                 authors: authors.clone(),
                 tier: self.tier(ticket.id, step)?,
                 repair: None,
+                conflict: None,
             };
             self.job(step, run, &spec)
         };
@@ -389,7 +446,8 @@ impl Conductor<'_> {
         let event = match step {
             Step::Claim => {
                 let worktree = self.git.worktree(&ticket.repo, ticket.id)?;
-                if let MergeMain::Conflict { paths } = self.git.merge_main(&worktree)? {
+                if let MergeMain::Conflict { paths, .. } = self.git.merge_main(&worktree)? {
+                    self.git.abort_merge(&worktree)?;
                     return Err(Halt::Park(ParkReport {
                         step,
                         reason: ParkReason::MergeConflict,
@@ -493,6 +551,7 @@ impl Conductor<'_> {
                     authors: Vec::new(),
                     tier: self.tier(ticket.id, step)?,
                     repair: None,
+                    conflict: None,
                 };
                 let (job, state, result, _) = self.run_job(run, &spec, Some(&commit), false)?;
                 // A commit made while the check ran was not checked.
@@ -525,6 +584,13 @@ impl Conductor<'_> {
             // The position is "run wait-CI" only once the PR read shows every
             // check green on the pushed commit, so all that is left is to say so.
             Step::WaitCi => {
+                // A merge of main that a pass made and died before recording
+                // is not in the commit CI ran on: it is recorded first, and
+                // the check, push and CI wait run on it.
+                let worktree = need(&facts.worktree, "a worktree")?;
+                if self.unrecorded_head(ticket.id, worktree, need(&facts.head, "a commit")?)? {
+                    return Ok(());
+                }
                 let commit = need(&facts.pushed, "a pushed commit")?.clone();
                 if facts.rerun.as_ref() == Some(&commit) && !facts.rerun_tests.is_empty() {
                     self.passed_on_rerun(ticket, &commit, &facts.rerun_tests)?;
@@ -532,32 +598,94 @@ impl Conductor<'_> {
                 }
                 Event::CiPassed { commit }
             }
+            // CI builds the merge with main. When main moved, a rerun cannot
+            // help: merge main and let the check, push and CI wait run on the
+            // merged head, with its own check repair. Only a branch that has
+            // main's head already asks for a rerun.
             Step::RerunCi => {
+                let worktree = need(&facts.worktree, "a worktree")?;
+                // A head the record does not give comes first: a merge a pass
+                // made and died before recording, or a commit by hand.
+                if self.unrecorded_head(ticket.id, worktree, need(&facts.head, "a commit")?)? {
+                    return Ok(());
+                }
+                match self.git.merge_main(worktree)? {
+                    MergeMain::Merged(commit) => {
+                        let event = Event::MainMergedBeforeRerun { commit };
+                        self.append(ticket.id, &event)?;
+                        return Ok(());
+                    }
+                    MergeMain::Conflict { paths, .. } => {
+                        self.git.abort_merge(worktree)?;
+                        return Err(Halt::Park(ParkReport {
+                            step: Step::WaitCi,
+                            reason: ParkReason::MergeConflict,
+                            seen: format!("merging main conflicts in {}", paths.join(", ")),
+                            logs: Vec::new(),
+                        }));
+                    }
+                    MergeMain::UpToDate => {}
+                }
+                // Main is in the branch: a check no rerun can help parks now.
+                if let Some(PrRead::Ready(snapshot)) = pr
+                    && let (Some(seen), _, _) = failed_checks(facts, &snapshot.checks)
+                {
+                    return Err(Halt::Park(ParkReport {
+                        step: Step::WaitCi,
+                        reason: ParkReason::CiFailed,
+                        seen,
+                        logs: Vec::new(),
+                    }));
+                }
                 let commit = need(&facts.pushed, "a pushed commit")?.clone();
                 let github = self.github.for_ticket(ticket.id);
                 match github.rerun_failed(&ticket.repo, &commit)? {
-                    Rerun::Requested { runs, tests } => Event::RerunRequested {
-                        commit,
-                        tests,
-                        runs,
-                    },
+                    Rerun::Requested { runs, tests } => {
+                        let event = Event::RerunRequested {
+                            commit,
+                            tests,
+                            runs,
+                        };
+                        self.append(ticket.id, &event)?;
+                        // GitHub can show the old failed checks just after a
+                        // rerun is asked for, so read the PR again later.
+                        return Err(Halt::Wait(Wait::Rerun));
+                    }
                     Rerun::NotYet => return Err(Halt::Wait(Wait::FailedRunNotDone)),
                     Rerun::Refused(reason) => {
+                        let failed: Vec<&str> = match pr {
+                            Some(PrRead::Ready(snapshot)) => snapshot
+                                .checks
+                                .iter()
+                                .filter(|check| check.state == CheckState::Failed)
+                                .map(|check| check.name.as_str())
+                                .collect(),
+                            _ => Vec::new(),
+                        };
                         return Err(Halt::Park(ParkReport {
                             step: Step::WaitCi,
                             reason: ParkReason::CiFailed,
-                            seen: format!("failed checks cannot be rerun: {reason}"),
+                            seen: format!(
+                                "CI failed on {}; rerun refused: {reason}",
+                                failed.join(", ")
+                            ),
                             logs: Vec::new(),
                         }));
                     }
                 }
             }
             // The check, push and CI wait then run on the new head as after
-            // a fix; a merge of main asks for no new review or verify, so a
-            // ticket at the merge step goes back to it. A conflict parks with
-            // the worktree as it was, as at claim.
+            // a fix; a clean merge of main asks for no new review or verify,
+            // so a ticket at the merge step goes back to it. A conflict is
+            // left in progress and sent to a fix job, once per ticket; past
+            // that, or past the cap on clean merges, the step parks with the
+            // worktree as it was.
             Step::MergeMain => {
                 let worktree = need(&facts.worktree, "a worktree")?;
+                if let Some(pending) = &facts.merge_repair {
+                    return self
+                        .repair_merge(ticket, run, facts, worktree, pending, brief, authors);
+                }
                 // A pass that died after the merge commit and before its
                 // event, or a role that resolved a conflict by hand, left the
                 // worktree ahead of the record: a merge of main is recorded
@@ -574,13 +702,31 @@ impl Conductor<'_> {
                     self.append(ticket.id, &event)?;
                     return Ok(());
                 }
+                let before = head;
                 let seen = match self.git.merge_main(worktree)? {
+                    MergeMain::Merged(_) if facts.main_merges >= MAIN_MERGES => {
+                        self.git.reset(worktree, &before)?;
+                        format!(
+                            "the pull request conflicts with main after {} merges of main",
+                            facts.main_merges
+                        )
+                    }
                     MergeMain::Merged(commit) => {
                         self.append(ticket.id, &Event::MainMerged { commit })?;
                         return Ok(());
                     }
-                    MergeMain::Conflict { paths } => {
-                        format!("merging main conflicts in {}", paths.join(", "))
+                    MergeMain::Conflict { paths, .. } if facts.merge_repairs >= MERGE_REPAIRS => {
+                        self.git.abort_merge(worktree)?;
+                        format!(
+                            "merging main conflicts in {}; a repair was tried already on this \
+                             ticket, its one",
+                            paths.join(", ")
+                        )
+                    }
+                    MergeMain::Conflict { main, paths } => {
+                        let files = paths;
+                        self.append(ticket.id, &Event::MergeRepairStarted { main, files })?;
+                        return Ok(());
                     }
                     MergeMain::UpToDate => {
                         // GitHub's view of main is ahead of the fetch, or its
@@ -638,6 +784,7 @@ impl Conductor<'_> {
                 let mut findings = self.store.open_findings(ticket.id)?;
                 findings.retain(|finding| !facts.surveyor.contains(&finding.id));
                 let round = facts.fixes + 1;
+                let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
                 let (job, result) = job(JobKind::Fix, worktree, brief, findings)?;
                 // The head is where the worktree is, not what the record says:
                 // a crash after the commit leaves nothing to commit on the
@@ -656,6 +803,7 @@ impl Conductor<'_> {
                     commit,
                     round,
                     report: Some(result.log),
+                    findings: sent,
                 }
             }
             Step::Verify => {
@@ -811,6 +959,31 @@ impl Conductor<'_> {
         Ok(true)
     }
 
+    /// Whether the worktree's head is a commit other than `head`, the one the
+    /// record gives, made while CI was failing or waiting. A merge of main
+    /// onto `head` is the merge a pass made and died before recording: it is
+    /// recorded as
+    /// [`Event::MainMergedBeforeRerun`]. Any other commit, a merge of another
+    /// branch included, is someone's by hand: `worktree.moved`, checked with
+    /// no repair.
+    fn unrecorded_head(
+        &self,
+        ticket: TicketId,
+        worktree: &Worktree,
+        head: &CommitSha,
+    ) -> Result<bool, ConductorError> {
+        let commit = self.git.current_head(worktree)?;
+        if &commit == head {
+            return Ok(false);
+        }
+        let event = match self.git.is_main_merge(worktree, &commit, head)? {
+            true => Event::MainMergedBeforeRerun { commit },
+            false => Event::WorktreeMoved { commit },
+        };
+        self.append(ticket, &event)?;
+        Ok(true)
+    }
+
     /// CI passed on a rerun of `commit`. Record each test that failed the
     /// first attempt, file a flake ticket for each one seen before, and
     /// record CI green: one transaction, so a pass that dies writes none of
@@ -859,6 +1032,21 @@ impl Conductor<'_> {
         commit: CommitSha,
         result: JobResult,
     ) -> Result<(), Halt> {
+        // A merge a fix job finished that fails the check is the repair
+        // failing, whatever the failed tests do on the base: it gets no second
+        // repair and no host ticket.
+        if let Some(repair) = &facts.repaired_merge {
+            return Err(Halt::Park(ParkReport {
+                step: Step::Check,
+                reason: ParkReason::MergeConflict,
+                seen: format!(
+                    "the merge of main {} repaired by a fix job fails the local check; a \
+                     repair was tried, its one",
+                    repair.main
+                ),
+                logs: vec![result.log],
+            }));
+        }
         let tests = match &result.output {
             JobOutput::Check {
                 failed,
@@ -921,6 +1109,12 @@ impl Conductor<'_> {
             return Ok(());
         }
         let (brief, findings) = match kind {
+            // The findings the fix was sent, though a verify may have closed
+            // them since: a failed check on a merge of main comes after it.
+            JobKind::Fix if !facts.fix_findings.is_empty() => {
+                let findings = self.store.findings_named(ticket.id, &facts.fix_findings)?;
+                (brief, findings)
+            }
             JobKind::Fix => {
                 let mut findings = self.store.open_findings(ticket.id)?;
                 findings.retain(|finding| !facts.surveyor.contains(&finding.id));
@@ -940,6 +1134,7 @@ impl Conductor<'_> {
                 tests: failure.tests.clone(),
                 log: failure.log.clone(),
             }),
+            conflict: None,
         };
         let (job, log, tokens) = match recovered {
             Some(done) => {
@@ -973,6 +1168,129 @@ impl Conductor<'_> {
             }));
         }
         Ok(self.append(ticket.id, &Event::CheckRepaired { job, commit })?)
+    }
+
+    /// Send the merge of main left in progress to a fix job with the merge
+    /// brief, and judge the worktree it leaves: a clean tree whose head is a
+    /// merge commit of the head before and `main`, with no conflict marker in
+    /// the conflicted files, is recorded as `merge.repaired`. Anything else
+    /// puts the worktree back at the head before and parks with
+    /// `merge_conflict`. A pass that died while the job ran waits on that job,
+    /// and one that died after it finished judges what it left: the job is
+    /// found by `main`, recorded as its commit.
+    #[allow(clippy::too_many_arguments)]
+    fn repair_merge(
+        &self,
+        ticket: &Ticket,
+        run: RunId,
+        facts: &Facts,
+        worktree: &Worktree,
+        pending: &MergeRepair,
+        brief: String,
+        authors: Vec<String>,
+    ) -> Result<(), Halt> {
+        let head = need(&facts.head, "a commit")?;
+        let main = &pending.main;
+        // The newest fix job started on `main`: running, it is waited on;
+        // finished, it is judged, unless its failure was a refusal whose retry
+        // is recorded and has not started yet: that retry is still to run.
+        let newest = self
+            .store
+            .jobs(ticket.id)?
+            .into_iter()
+            .rev()
+            .find(|job| job.kind == JobKind::Fix && job.commit.as_ref() == Some(main));
+        let finished = match newest {
+            Some(job) if job.state.is_some() => {
+                let events = self.events(ticket.id)?;
+                let retry_pending = events.iter().any(
+                    |event| matches!(event, Event::JobRetried { job: id, .. } if *id == job.id),
+                );
+                (!retry_pending).then_some(job)
+            }
+            _ => None,
+        };
+        let (job, state, log) = match finished {
+            Some(done) => (done.id, done.state, done.log.unwrap_or_default()),
+            None => {
+                let spec = JobSpec {
+                    ticket: ticket.id,
+                    kind: JobKind::Fix,
+                    worktree: worktree.path.clone(),
+                    brief,
+                    findings: Vec::new(),
+                    authors,
+                    tier: self.tier(ticket.id, Step::MergeMain)?,
+                    repair: None,
+                    conflict: Some(MergeConflict {
+                        main: main.clone(),
+                        files: pending.files.clone(),
+                    }),
+                };
+                let (job, state, result) = loop {
+                    let (job, state, result, retried) =
+                        self.run_job(run, &spec, Some(main), true)?;
+                    if !retried {
+                        break (job, state, result);
+                    }
+                };
+                (job, Some(state), result.log)
+            }
+        };
+        let failed = if state != Some(JobState::Succeeded) {
+            Some("the job failed".to_string())
+        } else if self.git.changed(worktree)? {
+            Some("it left the worktree with uncommitted changes".to_string())
+        } else {
+            let commit = self.git.current_head(worktree)?;
+            let parents = self.git.parents(worktree, &commit)?;
+            let markers = self.git.conflict_markers(worktree, &pending.files)?;
+            if parents != [head.clone(), main.clone()] {
+                Some(format!(
+                    "the head {commit} is not a merge commit of {head} and {main}"
+                ))
+            } else if !markers.is_empty() {
+                Some(format!(
+                    "conflict markers are left in {}",
+                    markers.join(", ")
+                ))
+            } else {
+                // The PR opened with the ticket's body: say which review rule
+                // applies to the repaired head. Idempotent, so a pass that dies
+                // before the event repeats it.
+                if let Some(pr) = facts.pr {
+                    let note = format!(
+                        "{}\n\n---\n\nThe merge of main {main} conflicted in {} and a fix job \
+                         repaired it as {commit}. A model wrote that merge and no review has \
+                         read it, so the code review, the behaviour review and any verify run \
+                         again on {commit}. (A clean merge of main keeps earlier reviews.)",
+                        ticket.body,
+                        pending.files.join(", ")
+                    );
+                    self.github
+                        .for_ticket(ticket.id)
+                        .set_pr_body(&ticket.repo, pr, &note)?;
+                }
+                let event = Event::MergeRepaired {
+                    job,
+                    commit,
+                    main: main.clone(),
+                    files: pending.files.clone(),
+                };
+                return Ok(self.append(ticket.id, &event)?);
+            }
+        };
+        let why = failed.unwrap_or_default();
+        self.git.reset(worktree, head)?;
+        Err(Halt::Park(ParkReport {
+            step: next_step(ticket.kind, facts),
+            reason: ParkReason::MergeConflict,
+            seen: format!(
+                "merging main {main} conflicts in {}; a repair was tried, its one, and {why}",
+                pending.files.join(", ")
+            ),
+            logs: vec![log],
+        }))
     }
 
     /// The local check failed. When every test it names fails on the base
