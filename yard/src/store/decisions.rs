@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{EventRow, Store, StoreError, parsed, text};
-use crate::types::TicketId;
+use crate::types::{TicketId, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -29,8 +29,12 @@ pub struct Decision {
     pub text: String,
     /// The doc or ADR that holds the reason.
     pub doc: Option<String>,
+    /// The role that decided, when recorded.
+    pub decided_by: Option<String>,
     /// The role that ratified a team decision.
     pub ratified_by: Option<String>,
+    /// When it was ratified.
+    pub ratified_at: Option<Timestamp>,
 }
 
 impl Decision {
@@ -46,35 +50,40 @@ impl Decision {
 }
 
 impl Store {
-    /// Record a decision on `ticket` and return it with its number.
+    /// Record a decision on `ticket`, made by `decided_by`, and return it
+    /// with its number. A decision given `ratified_by` is ratified now.
     pub fn record_decision(
         &self,
         ticket: TicketId,
         kind: DecisionKind,
         sentence: &str,
         doc: Option<&str>,
+        decided_by: Option<&str>,
         ratified_by: Option<&str>,
     ) -> Result<Decision, StoreError> {
         let tx = self.transaction()?;
-        let decision = self.insert_decision(ticket, kind, sentence, doc, ratified_by)?;
+        let decision =
+            self.insert_decision(ticket, kind, sentence, doc, decided_by, ratified_by)?;
         tx.commit()?;
         Ok(decision)
     }
 
-    /// Record a role's decision on `ticket` and append `events` after it, in
+    /// Record `by`'s decision on `ticket` and append `events` after it, in
     /// one transaction: `yard answer` records the answer with
     /// `questions.answered` and `unparked`. `check` reads the ticket's record
     /// inside the transaction; when it refuses, nothing is written.
     pub fn record_answer(
         &self,
         ticket: TicketId,
+        by: &str,
         sentence: &str,
         check: impl FnOnce(&[EventRow]) -> Result<(), String>,
         events: &[(String, Value)],
     ) -> Result<Decision, StoreError> {
         let tx = self.transaction()?;
         check(&self.events(ticket)?).map_err(|reason| StoreError::Refused { ticket, reason })?;
-        let decision = self.insert_decision(ticket, DecisionKind::Role, sentence, None, None)?;
+        let decision =
+            self.insert_decision(ticket, DecisionKind::Role, sentence, None, Some(by), None)?;
         for (name, payload) in events {
             self.append_event(ticket, name, payload)?;
         }
@@ -89,12 +98,16 @@ impl Store {
         kind: DecisionKind,
         sentence: &str,
         doc: Option<&str>,
+        decided_by: Option<&str>,
         ratified_by: Option<&str>,
     ) -> Result<Decision, StoreError> {
         self.ticket(ticket)?;
+        let now = self.now();
+        let ratified_at = ratified_by.map(|_| now);
         let n: i64 = self.conn.query_row(
-            "INSERT INTO decisions (ticket_id, n, kind, text, doc, ratified_by, at)
-             SELECT ?1, COALESCE(MAX(n), 0) + 1, ?2, ?3, ?4, ?5, ?6
+            "INSERT INTO decisions
+                 (ticket_id, n, kind, text, doc, decided_by, ratified_by, ratified_at, at)
+             SELECT ?1, COALESCE(MAX(n), 0) + 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
              FROM decisions WHERE ticket_id = ?1
              RETURNING n",
             params![
@@ -102,8 +115,10 @@ impl Store {
                 text(&kind)?,
                 sentence,
                 doc,
+                decided_by,
                 ratified_by,
-                self.now().0
+                ratified_at.map(|at| at.0),
+                now.0
             ],
             |row| row.get(0),
         )?;
@@ -113,14 +128,16 @@ impl Store {
             kind,
             text: sentence.to_string(),
             doc: doc.map(str::to_string),
+            decided_by: decided_by.map(str::to_string),
             ratified_by: ratified_by.map(str::to_string),
+            ratified_at,
         })
     }
 
     /// A ticket's decisions, in the order they were made.
     pub fn decisions(&self, ticket: TicketId) -> Result<Vec<Decision>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT n, kind, text, doc, ratified_by FROM decisions
+            "SELECT n, kind, text, doc, decided_by, ratified_by, ratified_at FROM decisions
              WHERE ticket_id = ?1 ORDER BY n",
         )?;
         let rows = statement.query_map([ticket.0], |row| {
@@ -130,7 +147,9 @@ impl Store {
                 kind: parsed(row, 1)?,
                 text: row.get(2)?,
                 doc: row.get(3)?,
-                ratified_by: row.get(4)?,
+                decided_by: row.get(4)?,
+                ratified_by: row.get(5)?,
+                ratified_at: row.get::<_, Option<i64>>(6)?.map(Timestamp),
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -144,7 +163,7 @@ mod tests {
 
     #[test]
     fn decisions_are_numbered_per_ticket_and_read_back_in_order() {
-        let (store, _) = store();
+        let (store, clock) = store();
         let one = ticket(&store, "one", &[]).id;
         let two = ticket(&store, "two", &[]).id;
         let first = store
@@ -153,17 +172,29 @@ mod tests {
                 DecisionKind::Owner,
                 "Use a fade.",
                 Some("docs/tui.md"),
+                Some("owner"),
                 None,
             )
             .unwrap();
         store
-            .record_decision(two, DecisionKind::Team, "Other.", None, None)
+            .record_decision(two, DecisionKind::Team, "Other.", None, None, None)
             .unwrap();
+        clock.advance(std::time::Duration::from_millis(5));
         let second = store
-            .record_decision(one, DecisionKind::Team, "Keep it.", None, Some("flywheel"))
+            .record_decision(
+                one,
+                DecisionKind::Team,
+                "Keep it.",
+                None,
+                Some("surveyor"),
+                Some("flywheel"),
+            )
             .unwrap();
         assert_eq!(first.name(), "D-1-1");
         assert_eq!(second.name(), "D-1-2");
+        assert_eq!(first.ratified_at, None);
+        assert_eq!(second.decided_by.as_deref(), Some("surveyor"));
+        assert_eq!(second.ratified_at, Some(store.now()));
         assert_eq!(store.decisions(one).unwrap(), vec![first, second]);
         assert!(store.decisions(two).unwrap()[0].n == 1);
         assert!(!store.decisions(two).unwrap()[0].settled());
