@@ -358,10 +358,10 @@ fn a_ticket_with_no_job_running_has_nothing_to_stop() {
     assert!(world.events(ticket).is_empty());
 }
 
-/// A job that fails to stop does not leave the ticket's other jobs running:
-/// each had its stop recorded, so each is stopped.
+/// A job that fails to stop records nothing, and does not keep the ticket's
+/// other jobs from being stopped and recorded.
 #[test]
-fn a_job_that_fails_to_stop_does_not_keep_the_others_from_being_stopped() {
+fn a_job_that_fails_to_stop_records_nothing_and_the_others_are_stopped() {
     let world = World::new("partial");
     let ticket = world.ticket();
     let run = world.store.start_run(ticket, "test-host").unwrap();
@@ -384,4 +384,48 @@ fn a_job_that_fails_to_stop_does_not_keep_the_others_from_being_stopped() {
 
     assert!(result.is_err());
     assert_eq!(*stopped.borrow(), vec![first.key, second.key]);
+    let recorded: Vec<_> = world
+        .events(ticket)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::JobStopped { job, .. } => Some(job),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(recorded, vec![second.id]);
+}
+
+/// `job.stopped` is written for a job when the loop reaches it, not for all
+/// jobs before the loop: a process that ends after job 1 is stopped leaves
+/// job 2 with no `job.stopped`, so startup finds it unfinished.
+#[test]
+fn a_stop_is_recorded_when_the_loop_reaches_the_job() {
+    let world = World::new("per-job");
+    let ticket = world.ticket();
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let first = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let second = world.store.new_job(run, ticket, JobKind::Review).unwrap();
+    let by = Some("admin".to_string());
+    let seen = RefCell::new(Vec::new());
+
+    stop_jobs(&world.store, ticket, &by, &|key| {
+        // The process ending here is the loop returning: what the record
+        // holds now is what a restart finds.
+        let recorded: Vec<_> = world
+            .events(ticket)
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::JobStopped { job, .. } => Some(job),
+                _ => None,
+            })
+            .collect();
+        seen.borrow_mut().push((key.to_string(), recorded));
+        Ok(())
+    })
+    .unwrap();
+
+    assert_eq!(
+        *seen.borrow(),
+        vec![(first.key, vec![]), (second.key, vec![first.id]),]
+    );
 }

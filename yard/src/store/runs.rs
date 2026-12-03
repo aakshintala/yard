@@ -274,23 +274,27 @@ impl Store {
         Ok(jobs)
     }
 
-    /// Append the event `event` makes for each of the ticket's jobs that have
-    /// not ended, read and written in one transaction, so no job ends between
-    /// the read and its event. Returns the jobs, oldest first; none appends
-    /// nothing.
-    pub fn append_for_unfinished_jobs(
+    /// Append the event `event` makes for `job` of `ticket` if the job has
+    /// not ended, the read and the write in one transaction, so no job ends
+    /// between them. Returns whether it appended.
+    pub fn append_if_unfinished(
         &self,
         ticket: TicketId,
-        mut event: impl FnMut(&Job) -> Result<(String, Value), StoreError>,
-    ) -> Result<Vec<Job>, StoreError> {
+        job: JobId,
+        event: impl FnOnce() -> Result<(String, Value), StoreError>,
+    ) -> Result<bool, StoreError> {
         let tx = self.transaction()?;
-        let jobs = self.unfinished_jobs(ticket)?;
-        for job in &jobs {
-            let (name, payload) = event(job)?;
+        let unfinished: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM jobs WHERE id = ?1 AND state IS NULL)",
+            [job.0],
+            |row| row.get(0),
+        )?;
+        if unfinished {
+            let (name, payload) = event()?;
             self.append_event(ticket, &name, &payload)?;
         }
         tx.commit()?;
-        Ok(jobs)
+        Ok(unfinished)
     }
 
     /// Record how a job ended.
@@ -395,7 +399,7 @@ mod tests {
     /// `yard job stop`'s lookup and write: no other connection can end a
     /// job between reading it unfinished and appending its event.
     #[test]
-    fn the_unfinished_jobs_and_their_events_are_one_transaction() {
+    fn a_jobs_lookup_and_its_event_are_one_transaction() {
         use std::sync::Arc;
 
         use crate::ports::clock::SystemClock;
@@ -408,23 +412,33 @@ mod tests {
         let job = store.new_job(run, id, JobKind::Build).unwrap();
         let conductor = rusqlite::Connection::open(&path).unwrap();
         conductor.busy_timeout(Duration::ZERO).unwrap();
+        let end = || {
+            conductor.execute(
+                "UPDATE jobs SET state = 'succeeded' WHERE id = ?1",
+                [job.id.0],
+            )
+        };
 
-        let jobs = store
-            .append_for_unfinished_jobs(id, |_| {
-                let ended = conductor.execute(
-                    "UPDATE jobs SET state = 'succeeded' WHERE id = ?1",
-                    [job.id.0],
-                );
-                assert!(ended.is_err(), "the job ended between lookup and write");
+        let appended = store
+            .append_if_unfinished(id, job.id, || {
+                assert!(end().is_err(), "the job ended between lookup and write");
                 Ok(("job.stopped".to_string(), serde_json::json!({})))
             })
             .unwrap();
-
-        assert_eq!(jobs, vec![job]);
+        assert!(appended);
         assert_eq!(
             store.events(id).unwrap().last().unwrap().name,
             "job.stopped"
         );
+
+        // A job that has ended gets no event.
+        end().unwrap();
+        let events = store.events(id).unwrap().len();
+        let appended = store
+            .append_if_unfinished(id, job.id, || panic!("no event for an ended job"))
+            .unwrap();
+        assert!(!appended);
+        assert_eq!(store.events(id).unwrap().len(), events);
         drop((store, conductor));
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));

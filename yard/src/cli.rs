@@ -1203,12 +1203,15 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
     }
 }
 
-/// `yard job stop`: for each job of `ticket` that has not ended, append
-/// `job.stopped`, then `stop` it by key. The lookup and the events are one
-/// transaction, so no job ends between them. The events go first, so the
-/// pass that sees a job end failed always finds its stop and parks. A job
-/// that fails to stop does not keep the others from being stopped; the first
-/// failure is returned once all were tried.
+/// `yard job stop`: for each job of `ticket` that has not ended, `stop` it
+/// by key and, once that succeeds, append `job.stopped`. The check that the
+/// job has not ended and the append are one transaction. A job whose stop
+/// fails records nothing, and the loop goes on to the next; the first
+/// failure is returned once all were tried. Each event is written when the
+/// loop reaches its job, so a process that dies mid-loop leaves the later
+/// jobs unfinished in the record. A pass that sees the job end before the
+/// event lands parks at the next position, which `job.stopped` with no park
+/// after it also does.
 pub fn stop_jobs(
     store: &Store,
     ticket: TicketId,
@@ -1216,30 +1219,28 @@ pub fn stop_jobs(
     stop: &dyn Fn(&str) -> Result<(), ConductorError>,
 ) -> Result<Output, CliError> {
     let by = named(by)?;
-    let jobs = store.append_for_unfinished_jobs(ticket, |job| {
-        let event = Event::JobStopped {
-            job: job.id,
-            by: by.to_string(),
-        };
-        Ok(event.to_row()?)
-    })?;
+    let jobs = store.unfinished_jobs(ticket)?;
     if jobs.is_empty() {
         return Err(CliError::Service(format!("{ticket} has no job running")));
     }
-    // Every job has its stop recorded, so every job is stopped: one that
-    // fails to stop does not leave the rest running.
     let mut lines = Vec::new();
     let mut failed = None;
     for job in &jobs {
-        match stop(&job.key) {
-            Ok(()) => lines.push(format!(
-                "stopped {} job {} of {ticket}; its pass parks it",
-                job.kind, job.id
-            )),
-            Err(error) => {
-                failed.get_or_insert(error);
-            }
+        if let Err(error) = stop(&job.key) {
+            failed.get_or_insert(error);
+            continue;
         }
+        store.append_if_unfinished(ticket, job.id, || {
+            let event = Event::JobStopped {
+                job: job.id,
+                by: by.to_string(),
+            };
+            Ok(event.to_row()?)
+        })?;
+        lines.push(format!(
+            "stopped {} job {} of {ticket}; its pass parks it",
+            job.kind, job.id
+        ));
     }
     if let Some(error) = failed {
         return Err(error.into());
