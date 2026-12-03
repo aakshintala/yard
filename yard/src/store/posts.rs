@@ -458,6 +458,23 @@ impl Store {
         Ok(Post { id, ..post })
     }
 
+    /// Whether `yardd` has posted an alert about `ticket` (none: about no
+    /// ticket) whose body starts with `prefix`, at `since` or later.
+    pub fn alerted_since(
+        &self,
+        ticket: Option<TicketId>,
+        prefix: &str,
+        since: Timestamp,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM posts
+               WHERE sender = 'yardd' AND kind = 'alert' AND ticket IS ?1 AND at >= ?2
+                 AND substr(body, 1, length(?3)) = ?3)",
+            params![ticket.map(|ticket| ticket.0), since.0, prefix],
+            |row| row.get(0),
+        )?)
+    }
+
     /// One post by id, unfiltered.
     pub fn post(&self, id: i64) -> Result<Post, StoreError> {
         let post = self.conn.query_row(

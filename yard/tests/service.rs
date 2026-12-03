@@ -552,7 +552,9 @@ fn the_spend_brake_stops_a_ticket_at_three_times_the_median() {
     let bodies: Vec<String> = alerts(&world).into_iter().map(|(_, body)| body).collect();
     assert_eq!(
         bodies,
-        ["t-4 stopped by the spend brake: yard unpark lets it run"]
+        [
+            "t-4 stopped by the spend brake at 301 tokens, past 3 times the median 100: yard unpark lets it run"
+        ]
     );
     let status = world.ask(&["status"]);
     assert_eq!(status.value["parked"][0]["reason"], "spend");
@@ -2421,6 +2423,9 @@ fn a_park_posts_one_alert_naming_the_ticket() {
     }
     assert_eq!(world.tick(), [a]);
     assert_eq!(world.last_event(a), "parked");
+    // The pass wrote the park; the next tick posts its alert.
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), []);
     let alerts = alerts(&world);
     assert_eq!(alerts.len(), 1, "{alerts:?}");
     assert_eq!(alerts[0].0, "flywheel");
@@ -2448,6 +2453,7 @@ fn alerts_go_to_the_configured_role() {
         jobs.script(JobKind::Build, JobState::Failed, JobOutput::None);
     }
     world.tick();
+    world.tick();
     let to: Vec<String> = alerts(&world).into_iter().map(|(to, _)| to).collect();
     assert_eq!(to, ["surveyor"]);
 }
@@ -2463,6 +2469,7 @@ fn a_pass_failed_park_posts_an_alert() {
         world.clock.advance(WAIT);
     }
     assert_eq!(world.last_event(a), "parked");
+    assert_eq!(world.tick(), []);
     let alerts = alerts(&world);
     assert_eq!(alerts.len(), 1, "{alerts:?}");
     assert!(
@@ -2542,4 +2549,55 @@ fn status_lists_parked_tickets_with_reason_and_age() {
     let status = world.ask(&["status"]);
     assert_eq!(status.value["parked"], json!([]));
     assert!(status.text.contains("parked: none"), "{}", status.text);
+}
+
+/// yardd died after the park was written and before its alert: the next
+/// tick posts it, once.
+#[test]
+fn a_park_with_no_alert_is_alerted_on_the_next_tick() {
+    let mut world = World::new("alert-park-crash");
+    let a = world.ticket("a", TicketKind::Task);
+    let park = json!({"step": "build", "reason": "job_failed", "seen": "boom", "logs": []});
+    world.store.append_event(a, "parked", &park).unwrap();
+    world.tick();
+    world.clock.advance(WAIT);
+    world.tick();
+    let bodies: Vec<String> = alerts(&world).into_iter().map(|(_, body)| body).collect();
+    assert_eq!(bodies, ["t-1 parked at build: job_failed\nboom"]);
+}
+
+/// yardd died after recording main red and before its alert: the next
+/// tick, still red, posts it.
+#[test]
+fn a_main_change_with_no_alert_is_alerted_on_the_next_tick() {
+    let mut world = World::new("alert-main-crash");
+    world.lanes.green.store(false, Ordering::SeqCst);
+    assert!(world.store.record_main("example/widgets", true).unwrap());
+    world.tick();
+    world.clock.advance(WAIT);
+    world.tick();
+    let bodies: Vec<String> = alerts(&world).into_iter().map(|(_, body)| body).collect();
+    assert_eq!(
+        bodies,
+        ["main of example/widgets is red: nothing new launches there and its merges wait"]
+    );
+}
+
+/// A backup that is written but cannot prune fails; a tick with no backup
+/// due is not a success, so the next failure posts no second alert.
+#[test]
+fn a_skipped_backup_does_not_end_a_run_of_failures() {
+    let mut world = World::with("alert-backup-prune", |text| {
+        text.replacen("backup_keep = 24", "backup_keep = 1", 1)
+    });
+    let dir = world.config().service.backup_dir.clone();
+    // An old "backup" that is a directory with a file in it cannot be removed.
+    std::fs::create_dir_all(dir.join("yard-1.db")).unwrap();
+    std::fs::write(dir.join("yard-1.db").join("x"), "").unwrap();
+    assert!(world.dispatcher.tick().is_err());
+    world.clock.advance(Duration::from_secs(60));
+    assert!(world.dispatcher.tick().is_ok());
+    world.clock.advance(Duration::from_secs(3_600));
+    assert!(world.dispatcher.tick().is_err());
+    assert_eq!(alerts(&world).len(), 1, "{:?}", alerts(&world));
 }

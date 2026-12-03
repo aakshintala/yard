@@ -4,13 +4,18 @@
 //! the first failed backup of a run of failures. A post that cannot be
 //! written is logged; it never stops what raised it.
 //!
+//! Parks, spend stops and main changes are owed by the record: each tick
+//! posts the alert for each one that has none since it was recorded, so an
+//! alert a crash or a failed post lost is posted on a later tick, once.
+//!
 //! Also the stopped tickets `yard status` lists.
 
 use serde::Serialize;
+use serde_json::Value;
 
-use crate::conductor::{Outcome, ParkReport, Report};
+use crate::conductor::{ParkReport, Report};
 use crate::config::Config;
-use crate::dispatcher::{RELEASES, STOPS};
+use crate::dispatcher::{RELEASES, SPEND_FACTOR, STOPS};
 use crate::store::{NewPost, PostKind, Store, StoreError, TicketState, YARDD};
 use crate::types::{TicketId, Timestamp};
 
@@ -32,9 +37,8 @@ pub fn alert(store: &Store, config: &Config, ticket: Option<TicketId>, body: &st
     }
 }
 
-/// Post what a pass's report must reach the roles with: each round alert,
-/// then the park, if the pass parked.
-pub fn pass_alerts(store: &Store, config: &Config, id: TicketId, report: &Report) {
+/// Post each round alert in a pass's report.
+pub fn round_alerts(store: &Store, config: &Config, id: TicketId, report: &Report) {
     for round in &report.alerts {
         alert(
             store,
@@ -43,9 +47,54 @@ pub fn pass_alerts(store: &Store, config: &Config, id: TicketId, report: &Report
             &format!("{id} started round {round}"),
         );
     }
-    if let Outcome::Park(park) = &report.outcome {
-        alert(store, config, Some(id), &park_text(id, park));
+}
+
+/// Post the alert each stopped ticket is owed: one per stop, unless one
+/// was posted since the stop was recorded.
+pub fn alert_stops(store: &Store, config: &Config) -> Result<(), StoreError> {
+    for stop in stopped(store)? {
+        let id = stop.ticket;
+        let (prefix, text) = match stop.step {
+            Some(_) => {
+                let text = match serde_json::from_value::<ParkReport>(stop.payload) {
+                    Ok(park) => park_text(id, &park),
+                    Err(_) => format!("{id} parked: {}", stop.reason),
+                };
+                (format!("{id} parked"), text)
+            }
+            None => {
+                let prefix = format!("{id} stopped by the spend brake");
+                let text = format!(
+                    "{prefix} at {} tokens, past {SPEND_FACTOR} times the median {}: \
+                     yard unpark lets it run",
+                    stop.payload["tokens"], stop.payload["median_tokens"]
+                );
+                (prefix, text)
+            }
+        };
+        if !store.alerted_since(Some(id), &prefix, stop.at)? {
+            alert(store, config, Some(id), &text);
+        }
     }
+    Ok(())
+}
+
+/// Post the alert `repo`'s latest recorded main change is owed, unless one
+/// was posted since the change was recorded.
+pub fn alert_main(store: &Store, config: &Config, repo: &str) -> Result<(), StoreError> {
+    let Some(change) = store.main_state(repo)? else {
+        return Ok(());
+    };
+    let prefix = format!("main of {repo} is ");
+    if store.alerted_since(None, &prefix, change.at)? {
+        return Ok(());
+    }
+    let text = match change.red {
+        true => format!("{prefix}red: nothing new launches there and its merges wait"),
+        false => format!("{prefix}green again"),
+    };
+    alert(store, config, None, &text);
+    Ok(())
 }
 
 /// `t-1 parked at build: job_failed`, then what the conductor saw and the
@@ -72,6 +121,9 @@ pub struct Stopped {
     pub step: Option<String>,
     /// When the stop was recorded.
     pub at: Timestamp,
+    /// The stop's payload.
+    #[serde(skip)]
+    pub payload: Value,
 }
 
 /// Every open ticket a park or a spend stop holds, oldest stop first.
@@ -105,6 +157,7 @@ pub fn stopped(store: &Store) -> Result<Vec<Stopped>, StoreError> {
             reason,
             step,
             at: stop.at,
+            payload: stop.payload.clone(),
         });
     }
     stopped.sort_by_key(|stop| stop.at);
@@ -133,7 +186,7 @@ fn word<T: Serialize>(value: &T) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conductor::{Step, Wait};
+    use crate::conductor::{Outcome, Step, Wait};
     use crate::store::testing::{store, ticket};
 
     #[test]
@@ -152,7 +205,7 @@ mod tests {
             },
             alerts: vec![4, 5],
         };
-        pass_alerts(&store, &config, id, &report);
+        round_alerts(&store, &config, id, &report);
         let posts = store.posts_since(Timestamp(0)).unwrap();
         let bodies: Vec<&str> = posts.iter().map(|post| post.body.as_str()).collect();
         assert_eq!(bodies, ["t-1 started round 4", "t-1 started round 5"]);

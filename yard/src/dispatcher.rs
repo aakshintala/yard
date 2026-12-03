@@ -34,7 +34,7 @@ use crate::conductor::{
 };
 use crate::config::Config;
 use crate::ports::clock::Clock;
-use crate::service::alerts::{alert, park_text, pass_alerts};
+use crate::service::alerts::{alert, alert_main, alert_stops, round_alerts};
 use crate::service::{Lanes, Shared, holder};
 use crate::store::{Caps, EventRow, Spend, Store, StoreError, Ticket, TicketKind, TicketState};
 use crate::types::{TicketId, Timestamp};
@@ -126,22 +126,24 @@ impl Dispatcher {
         self.passes.retain(|pass| !pass.is_finished());
         let now = self.clock.now();
         let backup = self.backup(now);
-        if backup.is_err() != self.backup_failing {
-            self.backup_failing = backup.is_err();
-            if let Err(error) = &backup {
-                alert(
-                    &self.store,
-                    &self.config,
-                    None,
-                    &format!("a backup failed: {error}"),
-                );
+        match &backup {
+            Ok(written) => self.backup_failing &= !written,
+            Err(error) if !self.backup_failing => {
+                self.backup_failing = true;
+                let text = format!("a backup failed: {error}");
+                alert(&self.store, &self.config, None, &text);
             }
+            Err(_) => {}
         }
         if let Err(error) = self.store.fire_due() {
             eprintln!("yardd: firing timed commitments: {error}");
         }
         self.read_main();
         let launched = self.launch(now);
+        // After the launch, so a spend stop admission wrote is in.
+        if let Err(error) = alert_stops(&self.store, &self.config) {
+            eprintln!("yardd: posting the alerts parks are owed: {error}");
+        }
         backup?;
         Ok(launched?)
     }
@@ -162,18 +164,11 @@ impl Dispatcher {
                 true => self.shared.lock().red.insert(repo.clone()),
                 false => self.shared.lock().red.remove(repo),
             };
-            match self.store.record_main(repo, red) {
-                Ok(true) => {
-                    let text = match red {
-                        true => format!(
-                            "main of {repo} is red: nothing new launches there and its merges wait"
-                        ),
-                        false => format!("main of {repo} is green again"),
-                    };
-                    alert(&self.store, &self.config, None, &text);
-                }
-                Ok(false) => {}
-                Err(error) => eprintln!("yardd: recording main of {repo}: {error}"),
+            if let Err(error) = self.store.record_main(repo, red) {
+                eprintln!("yardd: recording main of {repo}: {error}");
+            }
+            if let Err(error) = alert_main(&self.store, &self.config, repo) {
+                eprintln!("yardd: posting the alert main of {repo} is owed: {error}");
             }
         }
     }
@@ -247,12 +242,13 @@ impl Dispatcher {
 
     /// Write a backup when none was made in this run of the service or the
     /// last is `backup_secs` old, then delete the oldest beyond
-    /// `backup_keep`.
-    fn backup(&mut self, now: Timestamp) -> Result<(), DispatchError> {
+    /// `backup_keep`. Whether a backup was written and pruned: none is due
+    /// is `Ok(false)`.
+    fn backup(&mut self, now: Timestamp) -> Result<bool, DispatchError> {
         let service = &self.config.service;
         let every = Duration::from_secs(service.backup_secs);
         if self.last_backup.is_some_and(|last| now < last.plus(every)) {
-            return Ok(());
+            return Ok(false);
         }
         let dir = &service.backup_dir;
         let error = |source| DispatchError::Backup {
@@ -281,7 +277,7 @@ impl Dispatcher {
         for (_, path) in kept.into_iter().take(extra) {
             std::fs::remove_file(&path).map_err(error)?;
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -356,8 +352,6 @@ pub fn admit(
         }
     }
     if brake(store, id, medians)? {
-        let text = format!("{id} stopped by the spend brake: yard unpark lets it run");
-        alert(store, config, Some(id), &text);
         return Ok(Err(format!("the spend brake stopped {id}")));
     }
     state.running.insert(id);
@@ -415,7 +409,7 @@ pub fn pass(
     let result = lanes.pass(id, shared);
     if let Ok(report) = &result {
         match Store::open(&config.database, clock.clone()) {
-            Ok(store) => pass_alerts(&store, config, id, report),
+            Ok(store) => round_alerts(&store, config, id, report),
             Err(error) => eprintln!("yardd: posting {id}'s alerts: {error}"),
         }
     }
@@ -556,10 +550,8 @@ fn park_failed(
         seen: format!("{MAX_ERRORS} passes in a row ended in an error; the last: {error}"),
         logs: Vec::new(),
     };
-    let text = park_text(id, &report);
     let (name, payload) = Event::Parked(report).to_row()?;
     store.append_event(id, &name, &payload)?;
-    alert(&store, config, Some(id), &text);
     Ok(())
 }
 

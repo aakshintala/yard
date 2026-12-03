@@ -183,6 +183,27 @@ impl Store {
         Ok(written == 1)
     }
 
+    /// The latest recorded change of `repo`'s main, if any.
+    pub fn main_state(&self, repo: &str) -> Result<Option<MainChange>, StoreError> {
+        let change = self.conn.query_row(
+            "SELECT repo, state, at FROM main_states WHERE repo = ?1 ORDER BY seq DESC LIMIT 1",
+            [repo],
+            |row| {
+                let state: String = row.get(1)?;
+                Ok(MainChange {
+                    repo: row.get(0)?,
+                    red: state == "red",
+                    at: Timestamp(row.get(2)?),
+                })
+            },
+        );
+        match change {
+            Ok(change) => Ok(Some(change)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Every change of a main from `since` on, oldest first.
     pub fn main_changes_since(&self, since: Timestamp) -> Result<Vec<MainChange>, StoreError> {
         let mut statement = self
