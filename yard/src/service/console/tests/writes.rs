@@ -437,3 +437,20 @@ fn an_answer_without_an_assertion_gets_401_and_writes_nothing() {
 fn a_note_without_an_assertion_gets_401_and_writes_nothing() {
     unsigned_writes_nothing("w-note-unsigned", 3);
 }
+
+#[test]
+fn a_note_goes_only_to_a_role_the_config_names() {
+    use super::super::writes::{Target, run};
+    let (store, _) = crate::store::testing::store();
+    let roles = ["coordinator"];
+    let note = |name: &str| {
+        run(
+            &store,
+            &roles,
+            &Target::Note(name.to_string()),
+            br#"{"text": "hi"}"#,
+        )
+    };
+    assert!(note("coordinator").is_ok());
+    assert_eq!(note("surveyor").unwrap_err().status, 404);
+}

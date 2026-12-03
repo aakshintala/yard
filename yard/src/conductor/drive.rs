@@ -90,8 +90,8 @@ enum Halt {
     Park(ParkReport),
     /// Park, with the park already recorded by the step.
     Parked(ParkReport),
-    /// Nothing was done; wait at wait-CI on this.
-    Wait(Wait),
+    /// Wait at this step on this.
+    Wait(Step, Wait),
     Error(ConductorError),
 }
 
@@ -237,10 +237,7 @@ impl Conductor<'_> {
                             alerts,
                         });
                     }
-                    Err(Halt::Wait(on)) => Outcome::Wait {
-                        step: Step::WaitCi,
-                        on,
-                    },
+                    Err(Halt::Wait(step, on)) => Outcome::Wait { step, on },
                     // A wait is not an error: the ticket is fine and the pass
                     // is tried again after the time GitHub gave.
                     Err(Halt::Error(ConductorError::Port(PortError::RateLimited {
@@ -252,11 +249,62 @@ impl Conductor<'_> {
                     Err(Halt::Error(error)) => return Err(error),
                 },
             };
-            if let Outcome::Park(report) = &outcome {
-                self.append(ticket.id, &Event::Parked(report.clone()))?;
+            // When a settle landed since the record was read, place again.
+            if let Outcome::Park(report) = &outcome
+                && !self.append_park(ticket, report, pr.as_ref())?
+            {
+                continue;
             }
             return Ok(Report { outcome, alerts });
         }
+    }
+
+    /// Append the park. A `round_limit` or `surveyor` park comes from the
+    /// open findings, which a role settles without the claim: the record is
+    /// read again inside the write transaction, and the park is written only
+    /// when it is still what the record places. Returns whether it was
+    /// written; when not, the caller places the ticket again.
+    fn append_park(
+        &self,
+        ticket: &Ticket,
+        report: &ParkReport,
+        pr: Option<&PrRead>,
+    ) -> Result<bool, ConductorError> {
+        let (name, payload) = Event::Parked(report.clone())
+            .to_row()
+            .map_err(StoreError::Json)?;
+        let from_findings = matches!(report.reason, ParkReason::RoundLimit | ParkReason::Surveyor);
+        let mut written = true;
+        let mut failure = None;
+        self.store.append_held_if(self.held(ticket.id), |rows| {
+            if from_findings {
+                let mut events = Vec::with_capacity(rows.len());
+                for row in rows {
+                    match Event::from_row(row) {
+                        Ok(event) => events.push(event),
+                        Err(source) => {
+                            failure = Some(ConductorError::BadEvent {
+                                seq: row.seq,
+                                name: row.name.clone(),
+                                source,
+                            });
+                            return Ok(None);
+                        }
+                    }
+                }
+                let placed = place(ticket.kind, &Facts::fold(&events), pr).position;
+                let still = matches!(
+                    placed,
+                    Position::Park(ref now) if now.reason == report.reason
+                );
+                if !still {
+                    written = false;
+                    return Ok(None);
+                }
+            }
+            Ok(Some((name, payload)))
+        })?;
+        failure.map_or(Ok(written), Err)
     }
 
     /// Park the ticket as `ci_missing` when no check started on `pushed` within
@@ -598,9 +646,11 @@ impl Conductor<'_> {
                         self.append(ticket.id, &event)?;
                         // GitHub can show the old failed checks just after a
                         // rerun is asked for, so read the PR again later.
-                        return Err(Halt::Wait(Wait::Rerun));
+                        return Err(Halt::Wait(Step::WaitCi, Wait::Rerun));
                     }
-                    Rerun::NotYet => return Err(Halt::Wait(Wait::FailedRunNotDone)),
+                    Rerun::NotYet => {
+                        return Err(Halt::Wait(Step::WaitCi, Wait::FailedRunNotDone));
+                    }
                     Rerun::Refused(reason) => {
                         let failed: Vec<&str> = match pr {
                             Some(PrRead::Ready(snapshot)) => snapshot
@@ -651,9 +701,15 @@ impl Conductor<'_> {
                     self.append(ticket.id, &event)?;
                     return Ok(());
                 }
+                // A branch behind main after a refused merge, not a conflict:
+                // GitHub's refusals bound these merges, not the conflict cap,
+                // and a read of `behind` that is stale is a refused merge to
+                // try again, not a conflict (#172).
+                let behind =
+                    matches!(pr, Some(PrRead::Ready(read)) if read.behind && !read.conflicting);
                 let before = head;
                 let seen = match self.git.merge_main(worktree)? {
-                    MergeMain::Merged(_) if facts.main_merges >= MAIN_MERGES => {
+                    MergeMain::Merged(_) if facts.main_merges >= MAIN_MERGES && !behind => {
                         self.git.reset(worktree, &before)?;
                         format!(
                             "the pull request conflicts with main after {} merges of main",
@@ -676,6 +732,9 @@ impl Conductor<'_> {
                         let files = paths;
                         self.append(ticket.id, &Event::MergeRepairStarted { main, files })?;
                         return Ok(());
+                    }
+                    MergeMain::UpToDate if behind => {
+                        return self.step(Step::Merge, ticket, run, facts, pr);
                     }
                     MergeMain::UpToDate => {
                         // GitHub's view of main is ahead of the fetch, or its
@@ -826,7 +885,21 @@ impl Conductor<'_> {
                 let head = need(&facts.pushed, "a pushed commit")?;
                 let github = self.github.for_ticket(ticket.id);
                 github.post_status(&ticket.repo, head, ReviewStatus::Approved)?;
-                let commit = github.merge(&ticket.repo, pr, head)?;
+                // A 405 clears on its own often enough (a check still due, main
+                // merged at the same moment, a branch behind under a strict
+                // ruleset) that it is a wait, not a pass error (#172).
+                let commit = match github.merge(&ticket.repo, pr, head) {
+                    Err(PortError::NotMergeable { message, .. }) => {
+                        let event = Event::MergeRefused {
+                            commit: head.clone(),
+                            message: message.clone(),
+                            count: facts.merge_refusals + 1,
+                        };
+                        self.append(ticket.id, &event)?;
+                        return Err(Halt::Wait(Step::Merge, Wait::MergeRefused(message)));
+                    }
+                    merged => merged?,
+                };
                 Event::Merged { pr, commit }
             }
             Step::AfterMerge => {

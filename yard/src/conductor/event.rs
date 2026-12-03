@@ -148,7 +148,8 @@ pub enum Event {
         #[serde(default)]
         surveyor: Vec<FindingId>,
     },
-    /// Surveyor settled `UNDECIDED` findings held for it; they are closed.
+    /// A role settled open findings, held for surveyor or not; they are
+    /// closed.
     #[serde(rename = "findings.settled")]
     FindingsSettled {
         findings: Vec<FindingId>,
@@ -156,6 +157,15 @@ pub enum Event {
     },
     #[serde(rename = "merge.done")]
     Merged { pr: PrNumber, commit: CommitSha },
+    /// GitHub refused to merge the PR at `commit` as it stands (405), saying
+    /// `message`. `count` is how many refusals the record shows, this one
+    /// included, since the last `merge_refused` park.
+    #[serde(rename = "merge.refused")]
+    MergeRefused {
+        commit: CommitSha,
+        message: String,
+        count: u32,
+    },
     /// Close the ticket with no merge: won't-do, duplicate, split, a cause
     /// that changed, an abandoned lane. Appended by whoever decides it; the
     /// conductor then runs the after-merge step with `reason` as the
