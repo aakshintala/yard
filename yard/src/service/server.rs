@@ -174,7 +174,7 @@ impl Server {
         let caller = match &request.token {
             None => actor::resolve_without_token(peer, actor::own_uid()),
             Some(token) => {
-                let looked_up = Store::open(&self.config.database, self.clock.clone())
+                let looked_up = Store::open_configured(&self.config, self.clock.clone())
                     .map_err(CliError::from)
                     .and_then(|store| {
                         Ok(actor::resolve(&store, Some(token), peer, actor::own_uid())?)
@@ -250,11 +250,11 @@ impl Server {
         let host = &self.config.service.host;
         match &request.command {
             Command::Token { command } => {
-                let store = Store::open(&self.config.database, self.clock.clone())?;
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
                 token_command(command, caller, &store, &self.config.identity)
             }
             Command::Owner { command } => {
-                let store = Store::open(&self.config.database, self.clock.clone())?;
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
                 owner_command(command, caller, &store)
             }
             Command::Run {
@@ -276,7 +276,7 @@ impl Server {
                         holder(host)
                     )));
                 }
-                let store = Store::open(&self.config.database, self.clock.clone())?;
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
                 admit(
                     &store,
                     &self.config,
@@ -311,7 +311,7 @@ impl Server {
             Command::Job {
                 command: JobCommand::Stop { ticket, by },
             } => {
-                let store = Store::open(&self.config.database, self.clock.clone())?;
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
                 stop_jobs(&store, *ticket, by, &|key| {
                     self.lanes.stop_job(*ticket, key)
                 })
@@ -322,7 +322,7 @@ impl Server {
                 timeout,
             } => {
                 let _waiting = Waiting::begin(&self.shared.waits);
-                let store = Store::open(&self.config.database, self.clock.clone())?;
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
                 let pace = Pace {
                     clock: self.clock.as_ref(),
                     sleep: &std::thread::sleep,
@@ -330,7 +330,7 @@ impl Server {
                 wait_output(&store, &pace, for_name, *after, *timeout, gone)
             }
             command => {
-                let store = Store::open(&self.config.database, self.clock.clone())?;
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
                 // The table's answer can depend on the ticket's record and
                 // claim. The write asks again inside its own transaction, so
                 // a record that changed since `admit` refuses it.
@@ -494,7 +494,7 @@ struct StoreFacts<'a>(&'a Server);
 
 impl StoreFacts<'_> {
     fn store(&self) -> Result<Store, StoreError> {
-        Store::open(&self.0.config.database, self.0.clock.clone())
+        Store::open_configured(&self.0.config, self.0.clock.clone())
     }
 }
 

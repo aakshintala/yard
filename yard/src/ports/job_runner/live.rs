@@ -739,10 +739,10 @@ impl LiveJobRunner {
         self.write_base_inputs(base)?;
         let dir = self.dir(base);
         let checkout = dir.join("checkout");
-        if !checkout.exists() {
-            self.git
-                .add_base_worktree(&lane, &checkout, &self.config.base_branch)?;
-        }
+        // Always through the clone's lock, which tests for the checkout: a
+        // checkout that exists may be one another start is still writing.
+        self.git
+            .add_base_worktree(&lane, &checkout, &self.config.base_branch)?;
         // Read after the checkout: a stop that claimed the run before this read
         // has locked it, and one that claims it later removes the checkout.
         if read(&dir.join("lock"))?.is_some_and(|lock| lock.trim() == STOPPED) {
