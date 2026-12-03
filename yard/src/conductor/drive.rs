@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::claims;
+use super::describe;
 use super::event::{Event, Skipped};
 use super::position::{
     CheckFailed, Facts, LOST_CHECKS, MAIN_MERGES, MERGE_REPAIRS, MergeRepair, MergeResolved,
@@ -699,14 +700,13 @@ impl Conductor<'_> {
                 if self.worktree_moved(ticket.id, worktree, need(&facts.head, "a commit")?)? {
                     return Ok(());
                 }
-                // An open PR's body gains the role decisions recorded since
+                // An open PR's body is written again at every push: the
+                // latest fix's blocks and the role decisions recorded since
                 // it was last set. It is set before the push: a body that
                 // fails to set then leaves nothing pushed, so the PR read
                 // does not find a head the record lacks. Idempotent, so a
                 // pass that dies before the event sets it again.
-                if let Some(pr) = facts.pr
-                    && self.has_role_decisions(ticket.id)?
-                {
+                if let Some(pr) = facts.pr {
                     let head = need(&facts.head, "a commit")?;
                     let note = facts
                         .repaired_merge
@@ -1216,30 +1216,44 @@ impl Conductor<'_> {
         Ok(brief)
     }
 
-    /// The PR body: the ticket's body, then `note`, then the ticket's role
-    /// decisions under "Decisions", each with its id and who made it.
+    /// The PR body (descriptions.md, section 4): the link line, the
+    /// ticket's problem and outcome, the latest `CHANGED:` and `CHECK:`
+    /// blocks a build or fix job gave, the ticket's Done when, its role
+    /// decisions, each with its id and who made it, then `note`.
     fn pr_body(&self, ticket: &Ticket, note: Option<&str>) -> Result<String, StoreError> {
-        let mut body = ticket.body.clone();
-        if let Some(note) = note {
-            body.push_str(&format!("\n\n---\n\n{note}"));
+        let (mut changed, mut check) = (None, None);
+        let jobs = self.store.jobs(ticket.id)?;
+        let reports = jobs
+            .iter()
+            .filter(|job| matches!(job.kind, JobKind::Build | JobKind::Fix))
+            .filter(|job| job.state == Some(JobState::Succeeded))
+            .filter_map(|job| job.log.as_deref());
+        for path in reports {
+            let report = read_report(path);
+            changed = describe::block(&report, "CHANGED").or(changed);
+            check = describe::block(&report, "CHECK").or(check);
         }
         let decisions = self.store.decisions(ticket.id)?;
-        let roles: Vec<_> = decisions
+        let decisions = decisions
             .iter()
             .filter(|decision| decision.kind == DecisionKind::Role)
+            .map(|decision| {
+                let by = decision.decided_by.as_deref().unwrap_or("a role");
+                format!("- {} ({by}): {}", decision.name(), decision.text)
+            })
             .collect();
-        if !roles.is_empty() {
-            body.push_str("\n\n## Decisions\n");
-        }
-        for decision in roles {
-            let by = decision.decided_by.as_deref().unwrap_or("a role");
-            body.push_str(&format!(
-                "\n- {} ({by}): {}",
-                decision.name(),
-                decision.text
-            ));
-        }
-        Ok(body)
+        let link = ticket
+            .github_issue
+            .filter(|_| !ticket.internal)
+            .map(|issue| format!("Closes #{issue}"));
+        Ok(describe::render(&describe::Parts {
+            link,
+            ticket_body: &ticket.body,
+            changed,
+            check,
+            decisions,
+            note,
+        }))
     }
 
     /// Whether the ticket has a role decision, which its PR body lists.

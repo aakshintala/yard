@@ -4022,9 +4022,11 @@ fn a_conflict_merging_main_at_the_ci_wait_is_repaired_by_a_fix_job_and_the_ticke
     );
     assert_eq!(world.git.pushed(), [sha("c1"), sha("c2")]);
 
-    // The PR body says which review rule applies to the repaired head.
+    // The PR body says which review rule applies to the repaired head: set
+    // at the repair, and again at the push that follows.
     let bodies = world.github.bodies();
-    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    assert_eq!(bodies.len(), 2, "{bodies:?}");
+    assert_eq!(bodies[0], bodies[1]);
     assert_eq!(bodies[0].0, PrNumber(1));
     assert!(
         bodies[0].1.starts_with("It should hold three items."),

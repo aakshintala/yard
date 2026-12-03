@@ -36,6 +36,7 @@ use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::git::Git;
 use crate::ports::git::remote::RemoteGit;
 use crate::ports::github::live::TokenCache;
+use crate::ports::github::redact::{Redacting, Redactor};
 use crate::ports::github::{BaseCi, GitHub};
 use crate::ports::job_runner::JobRunner;
 use crate::ports::job_runner::live::LiveJobRunner;
@@ -190,8 +191,15 @@ pub fn run_pass(
 ) -> Result<Report, ConductorError> {
     let host = &config.service.host;
     let held_by = holder(host);
-    let github = HoldMerges {
+    let store = ports.store;
+    let issued = move |word: &str| !matches!(store.token_by_hash(&actor::hash(word)), Ok(None));
+    let redactor = Redactor::from_config(config, Box::new(issued));
+    let redacted = Redacting {
         github: ports.github,
+        redactor: &redactor,
+    };
+    let github = HoldMerges {
+        github: &redacted,
         shared,
         wait: Duration::from_secs(config.service.wait_secs),
     };

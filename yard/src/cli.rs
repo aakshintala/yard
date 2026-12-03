@@ -17,6 +17,7 @@ use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
 use crate::ports::github::live::{self as live_github, AppConfig, LiveGitHub, TokenCache};
+use crate::ports::github::redact::{Redacting, Redactor};
 use crate::ports::github::{GitHub, PrWait};
 use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
 use crate::ports::job_runner::{JobKind, JobRunner, JobState};
@@ -1675,9 +1676,21 @@ fn run_pass(
             Vec::new(),
         ),
     };
+    let store = env.store;
+    let issued = move |word: &str| {
+        !matches!(
+            store.token_by_hash(&crate::service::actor::hash(word)),
+            Ok(None)
+        )
+    };
+    let redactor = Redactor::from_config(env.config, Box::new(issued));
+    let github = Redacting {
+        github: env.github,
+        redactor: &redactor,
+    };
     let conductor = Conductor {
         store: env.store,
-        github: env.github,
+        github: &github,
         jobs: env.jobs,
         git: env.git,
         config: conductor::Config {

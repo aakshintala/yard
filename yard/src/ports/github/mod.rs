@@ -3,6 +3,7 @@
 
 pub mod fake;
 pub mod live;
+pub mod redact;
 
 use serde::{Deserialize, Serialize};
 
