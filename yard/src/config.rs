@@ -252,6 +252,11 @@ pub struct Console {
     /// question.
     #[serde(default = "idle_close_days")]
     pub idle_close_days: u32,
+    /// Whether a keep-list answer, `pause`, `resume` and each action button
+    /// need a fresh passkey assertion (identities.md section 4). Off, they
+    /// run on the session and a one-use challenge.
+    #[serde(default)]
+    pub signed_writes: bool,
 }
 
 fn idle_close_days() -> u32 {

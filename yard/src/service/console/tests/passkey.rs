@@ -140,6 +140,20 @@ pub(super) fn request(
     assertion: Option<&str>,
 ) -> String {
     let assertion = assertion.map_or(String::new(), |a| format!("X-Yard-Assertion: {a}\r\n"));
+    send_with(addr, session, method, path, body, &assertion)
+}
+
+/// Send `body` as JSON with `method`, the session cookie when given, and
+/// `extra` header lines, each ending in CRLF.
+pub(super) fn send_with(
+    addr: SocketAddr,
+    session: Option<&str>,
+    method: &str,
+    path: &str,
+    body: &str,
+    extra: &str,
+) -> String {
+    let assertion = extra;
     let cookie = session.map_or(String::new(), |s| {
         format!("Cookie: other=1; yard_session={s}\r\n")
     });
@@ -206,9 +220,14 @@ pub(super) fn sign_in(addr: SocketAddr, authenticator: &mut Authenticator) {
 }
 
 /// A world whose owner has the passkey `phone` on the returned
-/// authenticator, signed in.
+/// authenticator, signed in, with `[console] signed_writes` on.
 pub(super) fn enrolled(name: &str) -> (World, Authenticator) {
-    let world = world_with_passkeys(name);
+    enrolled_with(name, true)
+}
+
+/// As [`enrolled`], with `[console] signed_writes` as given.
+pub(super) fn enrolled_with(name: &str, signed_writes: bool) -> (World, Authenticator) {
+    let world = world_with_signed_writes(name, signed_writes);
     let mut phone = Authenticator::new(7);
     code(&world, "abcde-12345", "phone");
     let answer = enrol(world.addr, &phone, "abcde-12345");
@@ -856,6 +875,7 @@ fn a_session_that_ends_after_admission_writes_nothing() {
                 target: path,
                 content_type: Some("application/json"),
                 assertion: assertion.map(String::as_str),
+                challenge: None,
                 session: Some(&phone.session),
                 body: signed_body.as_bytes(),
             })
@@ -897,6 +917,7 @@ fn the_relying_party_needs_a_secure_origin_that_matches_its_id() {
         origin: origin.map(str::to_string),
         session_days: 7,
         idle_close_days: 14,
+        signed_writes: false,
     };
     assert!(relying_party(&console(None, None)).unwrap().is_none());
     let no_passkeys = console(None, Some("https://box.example.ts.net"));

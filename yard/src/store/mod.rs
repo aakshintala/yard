@@ -12,6 +12,7 @@ mod filings;
 mod github_calls;
 mod lessons;
 mod owner;
+mod owner_said;
 mod parks;
 mod posts;
 mod reviews;
@@ -45,7 +46,10 @@ pub use lessons::{
     Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject, SubjectKind, render_always,
 };
 pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerAnswer, OwnerCredential, Session};
-pub use parks::{PARK_MOVED, Park, ParkRouting, last_record};
+pub use owner_said::{
+    DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
+};
+pub use parks::{PARK_MOVED, Park, ParkRouting, is_annotation, last_record};
 pub use posts::{
     NewPost, OWNER, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic, red_main_title,
 };
@@ -107,6 +111,9 @@ pub enum StoreError {
     },
     #[error("{reason}")]
     Refused { ticket: TicketId, reason: String },
+    /// An owner answer recorded in session, or its retraction, refused.
+    #[error("{0}")]
+    OwnerSaid(String),
     #[error(
         "\"{0}\" is not a name: use lowercase letters, digits and hyphens, starting with a letter"
     )]

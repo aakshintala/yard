@@ -24,8 +24,8 @@ use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
 use crate::ports::job_runner::{JobKind, JobRunner, JobState};
 use crate::service::server::{self, Request};
 use crate::store::{
-    Commitment, CommitmentState, EventRow, NewPost, NewTicket, Post, PostFilter, PostKind,
-    QuestionBody, Store, StoreError, Ticket, TicketKind, Topic,
+    Commitment, CommitmentState, EventRow, NewPost, NewTicket, OwnerSaid, Post, PostFilter,
+    PostKind, QuestionBody, Store, StoreError, Ticket, TicketKind, Topic,
 };
 use crate::types::{BadTicketId, FindingId, IssueNumber, TicketId, Tier, Timestamp};
 
@@ -154,13 +154,28 @@ pub enum Command {
         /// The answer.
         #[arg(
             long,
-            required_unless_present = "text_file",
-            conflicts_with = "text_file"
+            required_unless_present_any = ["text_file", "owner_said"],
+            conflicts_with_all = ["text_file", "owner_said"]
         )]
         text: Option<String>,
         /// A file holding the answer, or `-` for stdin.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "owner_said")]
         text_file: Option<PathBuf>,
+        /// The owner's answer, given in this role's session: their words,
+        /// quoted, with nothing added. Recorded as the owner's answer
+        /// (kind `owner_session`), with the caller as `recorded_by`. A role
+        /// only.
+        #[arg(long)]
+        owner_said: Option<String>,
+        /// When the owner said it: RFC 3339 with an offset, or Unix
+        /// milliseconds. Default: now.
+        #[arg(long, requires = "owner_said")]
+        said_at: Option<String>,
+    },
+    /// Record a decision.
+    Decision {
+        #[command(subcommand)]
+        command: DecisionCommand,
     },
     /// Settle open findings, held for surveyor or not: close them and
     /// record the ruling as a decision the briefs carry. Settling the last
@@ -240,9 +255,16 @@ pub enum Command {
         #[arg(long, conflicts_with_all = ["after", "kind", "open_questions"])]
         open_topics: bool,
         /// The owner's answers to the name's questions, oldest first: each in
-        /// the `read` format, then `signed` or `unsigned` and the label of
-        /// the passkey behind it, or `-`. Only a signed answer approves a
-        /// keep-list item.
+        /// the `read` format, then `signed`, `session` or `unsigned` and the
+        /// label of the passkey behind it, or `-`, then `holds` or
+        /// `replaced`. A `signed` or `session` answer approves the keep-list
+        /// item its question asks about; `session` is one the console made
+        /// with `[console] signed_writes` off. An answer to a question
+        /// without `keep_list` approves nothing. Then the owner's answers
+        /// recorded in a role's session that the name recorded or that
+        /// answer its questions, not retracted, oldest said first: name,
+        /// said at, `owner`, the recording role, `owner_session`, ticket,
+        /// topic and words, then `in_session` and `holds` or `replaced`.
         #[arg(long, conflicts_with_all = ["after", "kind", "open_questions", "open_topics"])]
         decisions: bool,
         /// One post by id, unfiltered.
@@ -280,7 +302,13 @@ pub enum Command {
         timeout: Option<u64>,
     },
     /// Stop yardd launching passes. Passes running go on.
-    Pause,
+    Pause {
+        /// Why, in one line of at most 200 bytes. yardd holds it with the
+        /// pause, in memory, until a resume; a resume from the console asks
+        /// the owner to confirm while one is held.
+        #[arg(long)]
+        reason: Option<String>,
+    },
     /// Let yardd launch passes again.
     Resume,
     /// Print yardd's state: paused, red mains, running passes, build slots.
@@ -357,6 +385,34 @@ pub enum Command {
     Credential {
         /// What git asks: `get`, `store` or `erase`.
         action: String,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionCommand {
+    /// Record an answer the owner gave in this role's session as the
+    /// owner's (kind `owner_session`), on a ticket or a board topic. Of two
+    /// owner answers on one subject, the one the owner said later holds.
+    /// yardd reports each record to the owner, who can retract it.
+    Record {
+        /// The owner's words, quoted, with nothing added.
+        #[arg(long)]
+        owner_said: String,
+        /// When the owner said it: RFC 3339 with an offset, or Unix
+        /// milliseconds. Default: now.
+        #[arg(long)]
+        said_at: Option<String>,
+        /// The ticket it is about.
+        #[arg(long, value_parser = parse_ticket, required_unless_present = "topic")]
+        ticket: Option<TicketId>,
+        /// Any post in the topic it answers.
+        #[arg(long)]
+        topic: Option<i64>,
+        /// The role recording it. Checked against the caller's token: it
+        /// must be the caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
     },
 }
 
@@ -1046,7 +1102,7 @@ pub fn execute_store_guarded(
         }
         Command::Run { .. } => Err(CliError::NeedsService("run")),
         Command::Adopt { .. } => Err(CliError::NeedsService("adopt")),
-        Command::Pause => Err(CliError::NeedsService("pause")),
+        Command::Pause { .. } => Err(CliError::NeedsService("pause")),
         Command::Resume => Err(CliError::NeedsService("resume")),
         Command::Status {
             role: Some(role),
@@ -1131,16 +1187,22 @@ pub fn execute_store_guarded(
             }
             (None, None, Some(name)) if *decisions => {
                 let answers = store.owner_answers(name)?;
-                let text = answers
-                    .iter()
-                    .map(|answer| {
-                        let signed = if answer.signed { "signed" } else { "unsigned" };
-                        let passkey = answer.passkey.as_deref().unwrap_or("-");
-                        format!("{}\t{signed}\t{passkey}", post_line(&answer.post))
-                    })
+                let session = store.session_answers(name)?;
+                let lines = answers.iter().map(|answer| {
+                    let signed = answer.how();
+                    let passkey = answer.passkey.as_deref().unwrap_or("-");
+                    let holds = if answer.holds { "holds" } else { "replaced" };
+                    format!("{}\t{signed}\t{passkey}\t{holds}", post_line(&answer.post))
+                });
+                let text = lines
+                    .chain(session.iter().map(session_answer_line))
                     .collect::<Vec<_>>()
                     .join("\n");
-                Output::new(answers, text)
+                let mut value = serde_json::to_value(&answers)?;
+                if let Value::Array(items) = &mut value {
+                    items.extend(session.iter().map(|answer| json!(answer)));
+                }
+                Output::new(value, text)
             }
             (None, None, Some(name)) if *open_topics => {
                 let mut topics = store.open_topics(name)?;
@@ -1249,17 +1311,46 @@ pub fn execute_store_guarded(
             let text = event_line(&row);
             Output::new(row, text)
         }
+        Command::Decision {
+            command:
+                DecisionCommand::Record {
+                    owner_said,
+                    said_at,
+                    ticket,
+                    topic,
+                    by,
+                },
+        } => {
+            let by = named(by)?;
+            let said_at = owner_said_at(store, config, by, said_at)?;
+            let decision = store.record_owner_said(&OwnerSaid {
+                ticket: *ticket,
+                topic: *topic,
+                text: owner_said,
+                recorded_by: by,
+                said_at,
+            })?;
+            let text = format!("{} recorded as the owner's answer", decision.name());
+            Output::new(decision, text)
+        }
         Command::Answer {
             ticket,
             by,
             text,
             text_file,
+            owner_said,
+            said_at,
         } => {
             let by = named(by)?;
-            let answer = match (text, text_file.as_deref()) {
-                (Some(text), _) => text.clone(),
-                (None, Some(path)) => read_text(path, stdin)?,
-                (None, None) => String::new(),
+            let said = match owner_said {
+                Some(words) => Some((words, owner_said_at(store, config, by, said_at)?)),
+                None => None,
+            };
+            let answer = match (text, text_file.as_deref(), &said) {
+                (Some(text), _, _) => text.clone(),
+                (None, Some(path), _) => read_text(path, stdin)?,
+                (None, None, Some((words, _))) => (*words).clone(),
+                (None, None, None) => String::new(),
             };
             if answer.trim().is_empty() {
                 return Err(CliError::Service("the answer is blank".to_string()));
@@ -1277,13 +1368,22 @@ pub fn execute_store_guarded(
             };
             let answered = Event::QuestionsAnswered { by: by.to_string() }.to_row()?;
             let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
-            let decision = store.record_answer(
-                *ticket,
-                by,
-                answer.trim(),
-                |rows| parked_on_questions(rows).map(|()| Vec::new()),
-                |_| vec![answered, unparked],
-            )?;
+            let before = |rows: &[EventRow]| parked_on_questions(rows).map(|()| Vec::new());
+            let events = |_: &crate::store::Decision| vec![answered, unparked];
+            let decision = match said {
+                Some((_, said_at)) => store.record_owner_answer(
+                    &OwnerSaid {
+                        ticket: Some(*ticket),
+                        topic: None,
+                        text: &answer,
+                        recorded_by: by,
+                        said_at,
+                    },
+                    before,
+                    events,
+                )?,
+                None => store.record_answer(*ticket, by, answer.trim(), before, events)?,
+            };
             let text = format!("{} recorded; {ticket} may run again", decision.name());
             Output::new(decision, text)
         }
@@ -1352,6 +1452,37 @@ pub fn execute_store_guarded(
     }
 }
 
+/// When the owner said an answer `by` records with `--owner-said`: the
+/// `--said-at` given, or now. Refused unless `by` is a configured role: a
+/// lane, a worker, admin and `--direct` record no owner answer
+/// (`docs/design/identities.md`, section 4a). A time more than a minute
+/// ahead of yardd's clock is refused.
+fn owner_said_at(
+    store: &Store,
+    config: &Config,
+    by: &str,
+    said_at: &Option<String>,
+) -> Result<Timestamp, CliError> {
+    if !config.role_names().contains(&by) {
+        return Err(CliError::Service(format!(
+            "{by} may not record an owner answer: only a role records what the owner said in \
+             its own session"
+        )));
+    }
+    let now = store.now();
+    let at = match said_at {
+        Some(text) => crate::store::parse_said_at(text).map_err(CliError::Usage)?,
+        None => now,
+    };
+    if at.0 > now.0 + crate::store::SAID_AT_SLACK_MS {
+        return Err(CliError::Usage(format!(
+            "--said-at {} is in the future: the owner has not said it yet",
+            said_at.as_deref().unwrap_or_default()
+        )));
+    }
+    Ok(at)
+}
+
 /// The longest note `yard unpark --note` takes, in characters.
 const NOTE_MAX: usize = 2_000;
 
@@ -1382,6 +1513,9 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         | Command::Adopt { by, .. }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
+        | Command::Decision {
+            command: DecisionCommand::Record { by, .. },
+        }
         | Command::Job {
             command: JobCommand::Stop { by, .. },
         }
@@ -1569,6 +1703,25 @@ fn wait_for_posts(
 /// The posts as `yard read` prints them: one line each.
 fn post_lines(posts: &[Post]) -> String {
     posts.iter().map(post_line).collect::<Vec<_>>().join("\n")
+}
+
+/// An owner answer recorded in session, in the columns of [`post_line`]:
+/// the decision's name, when the owner said it, `owner`, the role that
+/// recorded it, `owner_session`, the ticket or `-`, the topic or `-`, the
+/// words escaped; then `in_session` and `holds`, or `replaced` when the
+/// owner gave a later answer on its subject.
+fn session_answer_line(answer: &crate::store::SessionAnswer) -> String {
+    let decision = &answer.decision;
+    let ticket = decision.ticket.map_or("-".to_string(), |t| t.to_string());
+    let topic = decision.topic.map_or("-".to_string(), |id| id.to_string());
+    format!(
+        "{}\t{}\towner\t{}\towner_session\t{ticket}\t{topic}\t{}\tin_session\t{}",
+        decision.name(),
+        decision.said_at.map_or(0, |at| at.0),
+        decision.recorded_by.as_deref().unwrap_or("-"),
+        escape(&decision.text),
+        if answer.holds { "holds" } else { "replaced" },
+    )
 }
 
 /// One post: id, at, sender, addressee, kind, ticket or `-`, reply_to or `-`,
@@ -4477,20 +4630,128 @@ esac
             }
             answers.push(answer);
         }
+        // A keep-list question answered on the console's session alone, as
+        // with `[console] signed_writes` off: it approves, and prints `session`.
+        let keep_list = r#"{"topic": "t", "keep_list": true, "title": "May I?", "context": [], "options": [{"key": "A", "label": "Yes", "recommended": true, "for": [], "against": []}], "recommendation": "A"}"#;
+        let question = post("switchyard", PostKind::Question, None, keep_list);
+        let answer = post("owner", PostKind::Answer, Some(question), "A. Yes");
+        store.record_owner_write(answer, "mac", false).unwrap();
+        answers.push(answer);
         let out = world
             .yard(&["read", "--for", "switchyard", "--decisions"])
             .unwrap();
         let lines: Vec<&str> = out.text.lines().collect();
-        assert_eq!(lines.len(), 3, "{}", out.text);
+        assert_eq!(lines.len(), 4, "{}", out.text);
         for ((line, id), end) in lines.iter().zip(&answers).zip([
-            "\tA. Yes\tsigned\tphone",
-            "\tA. Yes\tunsigned\tmac",
-            "\tA. Yes\tunsigned\t-",
+            "\tA. Yes\tsigned\tphone\tholds",
+            "\tA. Yes\tunsigned\tmac\tholds",
+            "\tA. Yes\tunsigned\t-\tholds",
+            "\tA. Yes\tsession\tmac\tholds",
         ]) {
             assert!(line.starts_with(&format!("{id}\t")), "{line}");
             assert!(line.ends_with(end), "{line}");
         }
         let none = world.yard(&["read", "--for", "flywheel", "--decisions"]);
         assert_eq!(none.unwrap().text, "");
+    }
+
+    /// A role records an owner answer given in its session; `read
+    /// --decisions` lists it until the owner retracts it. A time more than a
+    /// minute ahead, a time with no offset, and a recorder that is not a
+    /// role are refused.
+    #[test]
+    fn an_owner_answer_in_session_is_read_until_it_is_retracted() {
+        let world = World::new("owner-said");
+        crate::store::testing::ticket(&world.store, "One", &[]);
+        let record = |extra: &[&str]| {
+            let mut args = vec![
+                "decision",
+                "record",
+                "--owner-said",
+                "Yes.",
+                "--ticket",
+                "t-1",
+            ];
+            args.extend_from_slice(extra);
+            world.yard(&args)
+        };
+        let ahead = (world.store.now().0 + 61_000).to_string();
+        for refused in [
+            vec!["--by", "surveyor", "--said-at", ahead.as_str()],
+            vec!["--by", "surveyor", "--said-at", "2026-12-03T14:05:00"],
+            vec!["--by", "admin"],
+            vec!["--by", "lane:t-1"],
+        ] {
+            assert!(record(&refused).is_err(), "{refused:?} was taken");
+        }
+        assert!(world.store.decisions(TicketId(1)).unwrap().is_empty());
+
+        let out = record(&["--by", "surveyor", "--said-at", "1970-01-01T00:00:01Z"]).unwrap();
+        assert_eq!(out.text, "D-1-1 recorded as the owner's answer");
+        let read = world
+            .yard(&["read", "--for", "surveyor", "--decisions"])
+            .unwrap();
+        assert_eq!(
+            read.text,
+            "D-1-1\t1000\towner\tsurveyor\towner_session\tt-1\t-\tYes.\tin_session\tholds"
+        );
+        world.store.retract_decision("D-1-1", "owner").unwrap();
+        let read = world
+            .yard(&["read", "--for", "surveyor", "--decisions"])
+            .unwrap();
+        assert_eq!(read.text, "");
+    }
+
+    /// A console answer a later answer in session replaces is marked
+    /// `replaced` in `read --decisions`, and the session answer `holds`.
+    #[test]
+    fn read_decisions_marks_a_console_answer_a_later_session_answer_replaces() {
+        let world = World::new("console-replaced");
+        crate::store::testing::ticket(&world.store, "One", &[]);
+        let body = r#"{"topic": "t", "keep_list": false, "title": "May I?", "context": [], "options": [{"key": "A", "label": "Yes", "recommended": true, "for": [], "against": []}], "recommendation": "A."}"#;
+        let question = world
+            .store
+            .new_post(&NewPost {
+                sender: "surveyor".into(),
+                addressee: Some("owner".into()),
+                kind: PostKind::Question,
+                ticket: Some(TicketId(1)),
+                reply_to: None,
+                body: body.into(),
+            })
+            .unwrap();
+        world
+            .store
+            .new_post(&NewPost {
+                sender: "owner".into(),
+                addressee: None,
+                kind: PostKind::Answer,
+                ticket: None,
+                reply_to: Some(question.id),
+                body: "A. Yes".into(),
+            })
+            .unwrap();
+        let later = (world.store.now().0 + 30_000).to_string();
+        world
+            .yard(&[
+                "decision",
+                "record",
+                "--owner-said",
+                "No, do not.",
+                "--ticket",
+                "t-1",
+                "--by",
+                "surveyor",
+                "--said-at",
+                &later,
+            ])
+            .unwrap();
+        let read = world
+            .yard(&["read", "--for", "surveyor", "--decisions"])
+            .unwrap();
+        let lines: Vec<&str> = read.text.lines().collect();
+        assert_eq!(lines.len(), 2, "{}", read.text);
+        assert!(lines[0].ends_with("\treplaced"), "{}", lines[0]);
+        assert!(lines[1].ends_with("\tin_session\tholds"), "{}", lines[1]);
     }
 }

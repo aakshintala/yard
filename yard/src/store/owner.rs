@@ -56,14 +56,32 @@ pub struct Session {
 
 /// An owner answer and how the console made it: `passkey` is the label of
 /// the passkey behind it, `None` for one written before sessions; `signed`
-/// is whether a fresh assertion signed it. Only a signed answer approves a
-/// keep-list item.
+/// is whether a fresh assertion signed it; `approves` is whether it counts
+/// as approval of a keep-list item: an answer the console made to a
+/// question whose `keep_list` is set, signed, or on the session alone with
+/// `[console] signed_writes` off (identities.md section 4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OwnerAnswer {
     #[serde(flatten)]
     pub post: super::Post,
     pub passkey: Option<String>,
     pub signed: bool,
+    pub approves: bool,
+    /// Whether it holds on its subject: no owner answer said later is
+    /// there, in session or on the console.
+    pub holds: bool,
+}
+
+impl OwnerAnswer {
+    /// `signed`, `session` for an approval the console made on a session
+    /// alone, or `unsigned`.
+    pub fn how(&self) -> &'static str {
+        match (self.signed, self.approves) {
+            (true, _) => "signed",
+            (false, true) => "session",
+            (false, false) => "unsigned",
+        }
+    }
 }
 
 impl Store {
@@ -336,6 +354,36 @@ impl Store {
         Ok(Consumed::Done)
     }
 
+    /// Consume a challenge issued for `action_hash` to `session_hash`'s
+    /// session with no assertion (`[console] signed_writes` off), in the
+    /// caller's transaction when it has one. True for the one call whose
+    /// delete returned the row; on false the caller must roll back.
+    pub fn consume_bare_challenge(
+        &self,
+        challenge: &str,
+        action_hash: &str,
+        session_hash: &str,
+    ) -> Result<bool, StoreError> {
+        let tx = self.join()?;
+        let deleted: Option<String> = self
+            .conn
+            .query_row(
+                "DELETE FROM webauthn_challenges
+                 WHERE challenge = ?1 AND expires_at > ?2 AND session_hash = ?3
+                 RETURNING action_hash",
+                params![challenge, self.now().0, session_hash],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if deleted.as_deref() != Some(action_hash) {
+            return Ok(false);
+        }
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(true)
+    }
+
     /// Start a session for passkey `credential`, keyed by the cookie's
     /// hash, in the caller's transaction when it has one.
     pub fn new_session(
@@ -412,15 +460,31 @@ impl Store {
              WHERE p.sender = 'owner' AND p.kind = 'answer' AND p.addressee = ?1
              ORDER BY p.id"
         ))?;
-        let answers = statement
+        let mut answers: Vec<OwnerAnswer> = statement
             .query_map([addressee], |row| {
                 Ok(OwnerAnswer {
                     post: super::posts::row_post(row)?,
                     passkey: row.get(11)?,
                     signed: row.get::<_, Option<bool>>(12)?.unwrap_or(false),
+                    approves: false,
+                    holds: true,
                 })
             })?
             .collect::<Result<_, _>>()?;
+        for answer in &mut answers {
+            answer.holds = self.console_answer_holds(&answer.post)?;
+            // An answer the console did not record approves nothing.
+            let (Some(_), Some(question)) = (&answer.passkey, answer.post.reply_to) else {
+                continue;
+            };
+            let root = match self.topic(question) {
+                Ok(topic) => topic.root,
+                Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => continue,
+                Err(error) => return Err(error),
+            };
+            answer.approves = root.kind == super::PostKind::Question
+                && super::QuestionBody::parse(&root.body).is_ok_and(|q| q.keep_list);
+        }
         Ok(answers)
     }
 }
