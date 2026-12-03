@@ -310,6 +310,7 @@ impl Store {
             reply_to: topic,
             body: body.to_string(),
             topic,
+            decision: None,
         })?;
         self.fire_on_post(&post)?;
         Ok(post)
