@@ -22,8 +22,8 @@ use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
 use crate::ports::job_runner::{JobKind, JobRunner};
 use crate::service::server::{self, Request};
 use crate::store::{
-    Commitment, CommitmentState, EventRow, NewPost, NewTicket, Post, PostFilter, PostKind,
-    QuestionBody, Store, StoreError, Ticket, TicketKind, Topic,
+    Commitment, CommitmentState, EventRow, NewPost, NewReach, NewTicket, Post, PostFilter,
+    PostKind, QuestionBody, ReachKind, Store, StoreError, Ticket, TicketKind, Topic,
 };
 use crate::types::{BadTicketId, FindingId, IssueNumber, TicketId, Tier, Timestamp};
 
@@ -202,6 +202,24 @@ pub enum Command {
         /// A file holding the body, or `-` for stdin.
         #[arg(long, conflicts_with = "text")]
         text_file: Option<PathBuf>,
+        /// A decision's reach: ticket (default), which settles its ticket,
+        /// or repo, a rule every ticket in the repo must follow.
+        #[arg(long, value_parser = parse_reach)]
+        reach: Option<ReachKind>,
+        /// A repo decision's repo, `owner/name`. Default: the ticket's.
+        #[arg(long)]
+        repo: Option<String>,
+        /// The document a repo decision's rule belongs in, from the repo
+        /// root. Required with --reach repo.
+        #[arg(long)]
+        doc: Option<String>,
+        /// The open ticket whose PR writes the rule into --doc. Without it,
+        /// yardd files one.
+        #[arg(long, value_parser = parse_ticket)]
+        doc_ticket: Option<TicketId>,
+        /// The decision this one supersedes, `P-<n>`.
+        #[arg(long, value_parser = lessons::parse_post)]
+        replaces: Option<i64>,
     },
     /// Print the posts for a name, or for `all`, oldest first: one tab-separated
     /// line each. With `--id`, print one post's body unescaped instead.
@@ -321,6 +339,11 @@ pub enum Command {
     Session {
         #[command(subcommand)]
         command: SessionCommand,
+    },
+    /// A role's activations. `brief` prints the brief one would get.
+    Activation {
+        #[command(subcommand)]
+        command: ActivationCommand,
     },
     /// Stop a ticket's running jobs. yardd only.
     Job {
@@ -536,6 +559,66 @@ fn parse_kind(text: &str) -> Result<TicketKind, serde_json::Error> {
 
 fn parse_post_kind(text: &str) -> Result<PostKind, serde_json::Error> {
     serde_json::from_value(Value::String(text.to_string()))
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivationCommand {
+    /// Print the brief an activation of the role would get for the subject,
+    /// starting nothing and recording nothing.
+    Brief {
+        #[arg(long)]
+        role: String,
+        /// topic:<root>, post:<id>, park:<event seq> or due:<commitment>.
+        #[arg(long)]
+        subject: String,
+    },
+}
+
+fn activation_command(
+    command: &ActivationCommand,
+    store: &Store,
+    config: &Config,
+) -> Result<Output, CliError> {
+    let ActivationCommand::Brief { role, subject } = command;
+    if !config.role_names().contains(&role.as_str()) {
+        return Err(CliError::Usage(format!(
+            "{role} is not a role in the config"
+        )));
+    }
+    let settings = config.role(role);
+    let charter_path = settings.charter.as_ref().ok_or_else(|| {
+        CliError::Usage(format!(
+            "[roles.{role}] names no charter, so it has no brief"
+        ))
+    })?;
+    let read = |path: &Path| {
+        std::fs::read_to_string(path)
+            .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))
+    };
+    let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
+    let charter = read(charter_path)?;
+    let subject = crate::store::Subject::parse(subject)?;
+    let brief = crate::brief::build(store, role, &settings, subject, &preamble, &charter).map_err(
+        |error| match error {
+            crate::brief::BriefError::Store(error) => CliError::from(error),
+            other => CliError::Usage(other.to_string()),
+        },
+    )?;
+    let text = brief.text();
+    let value = json!({
+        "brief": text,
+        "brief_bytes": text.len(),
+        "stable_bytes": brief.stable_bytes,
+        "lessons_applied": brief.lessons_applied,
+        "lessons_left_out": brief.lessons_left_out,
+    });
+    Output::raw(value, text)
+}
+
+fn parse_reach(text: &str) -> Result<ReachKind, String> {
+    serde_json::from_value(Value::String(text.to_string()))
+        .map_err(|_| format!("`{text}` is not a reach: ticket or repo"))
 }
 
 fn parse_tier(text: &str) -> Result<Tier, serde_json::Error> {
@@ -888,6 +971,7 @@ pub fn execute_store_guarded(
             by,
         } => lessons::miss(store, *post, kind, named(by)?, why),
         Command::Session { command } => lessons::session_command(command, store),
+        Command::Activation { command } => activation_command(command, store, config),
         Command::Job { .. } => Err(CliError::NeedsService("job stop")),
         Command::Claim {
             ticket,
@@ -933,6 +1017,11 @@ pub fn execute_store_guarded(
             reply_to,
             text,
             text_file,
+            reach,
+            repo,
+            doc,
+            doc_ticket,
+            replaces,
         } => {
             let body = match (text, text_file.as_deref()) {
                 (Some(text), _) => text.clone(),
@@ -948,14 +1037,28 @@ pub fn execute_store_guarded(
                     ))
                 })?;
             }
-            let post = store.new_post(&NewPost {
+            let asked = (reach.is_some()
+                || repo.is_some()
+                || doc.is_some()
+                || doc_ticket.is_some()
+                || replaces.is_some())
+            .then(|| NewReach {
+                reach: *reach,
+                repo: repo.clone(),
+                doc: doc.clone(),
+                doc_ticket: *doc_ticket,
+                replaces: *replaces,
+                repos: config.repos.keys().cloned().collect(),
+            });
+            let new = NewPost {
                 sender: from.clone(),
                 addressee: to.clone(),
                 kind: *kind,
                 ticket: *ticket,
                 reply_to: *reply_to,
                 body,
-            })?;
+            };
+            let post = store.new_post_reaching(&new, asked.as_ref())?;
             let text = post.id.to_string();
             Output::new(post, text)
         }
@@ -1692,7 +1795,7 @@ fn ids(tickets: &[TicketId]) -> String {
 }
 
 /// The word a snake_case enum serializes to.
-fn word<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
+pub(crate) fn word<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
     match serde_json::to_value(value)? {
         Value::String(word) => Ok(word),
         other => Ok(other.to_string()),
@@ -3117,6 +3220,132 @@ esac
     }
 
     #[test]
+    fn activation_brief_prints_the_brief_and_records_nothing() {
+        let mut world = World::new("activation-brief");
+        let charter = world.dir.join("charter.md");
+        std::fs::write(&charter, "## Standing rules\n\n- Rule one.\n").unwrap();
+        world.config.jobs.briefs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let role = crate::config::Role {
+            charter: Some(charter),
+            ..crate::config::Role::default()
+        };
+        world.config.roles = Some(
+            [
+                ("coordinator".to_string(), role),
+                ("other".to_string(), crate::config::Role::default()),
+            ]
+            .into(),
+        );
+        let note = world.value(&[
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "coordinator",
+            "--kind",
+            "alert",
+            "--text",
+            "A host is down.",
+        ]);
+        let evidence = format!("P-{}", note["id"]);
+        world
+            .yard(&[
+                "lesson",
+                "add",
+                "--role",
+                "coordinator",
+                "--kind",
+                "fact",
+                "--scope",
+                "kind:post",
+                "--evidence",
+                &evidence,
+                "--text",
+                "hosts come back on their own",
+            ])
+            .unwrap();
+        let before = world.store.posts_since(Timestamp(0)).unwrap();
+        let subject = format!("post:{}", note["id"]);
+        let printed = world
+            .yard(&[
+                "activation",
+                "brief",
+                "--role",
+                "coordinator",
+                "--subject",
+                &subject,
+            ])
+            .unwrap();
+        assert!(
+            printed
+                .text
+                .starts_with("## How an activation works\n\nYou are one activation")
+        );
+        assert!(printed.text.contains("- Rule one."));
+        assert!(printed.text.contains("hosts come back on their own"));
+        assert!(printed.text.contains("A host is down."));
+        assert_eq!(printed.value["brief_bytes"], printed.text.len());
+        let lessons = world.store.live_lessons("coordinator").unwrap();
+        assert_eq!(lessons[0].last_applied_at, None);
+        assert_eq!(world.store.posts_since(Timestamp(0)).unwrap(), before);
+        for (role, error) in [("nobody", "not a role"), ("other", "names no charter")] {
+            let refused = world
+                .yard(&["activation", "brief", "--role", role, "--subject", &subject])
+                .unwrap_err();
+            assert!(refused.to_string().contains(error), "{refused}");
+        }
+    }
+
+    #[test]
+    fn post_takes_a_decisions_reach_and_a_refused_one_files_nothing() {
+        let world = World::new("post-reach");
+        let repo = world.config.repos.keys().next().unwrap().clone();
+        let tickets = |world: &World| world.store.list_tickets().unwrap().len();
+        let before = tickets(&world);
+        let decision = |more: &[&str]| {
+            let mut args = vec![
+                "post",
+                "--from",
+                "surveyor",
+                "--to",
+                "flywheel",
+                "--kind",
+                "decision",
+                "--text",
+                "No cycles.",
+            ];
+            args.extend(more);
+            world.yard(&args)
+        };
+        assert!(decision(&["--reach", "repo", "--repo", &repo]).is_err());
+        assert!(decision(&["--reach", "repo", "--repo", "no/such", "--doc", "d.md"]).is_err());
+        assert!(decision(&["--doc", "d.md"]).is_err());
+        assert_eq!(tickets(&world), before);
+        let posted = decision(&["--reach", "repo", "--repo", &repo, "--doc", "docs/a.md"]).unwrap();
+        assert_eq!(posted.value["reach"], "repo");
+        assert_eq!(posted.value["doc"], "docs/a.md");
+        assert_eq!(tickets(&world), before + 1);
+        let id = posted.value["id"].to_string();
+        let replacing = decision(&[
+            "--reach",
+            "repo",
+            "--repo",
+            &repo,
+            "--doc",
+            "docs/a.md",
+            "--replaces",
+            &id,
+        ])
+        .unwrap();
+        assert_eq!(replacing.value["replaces"], posted.value["id"]);
+        let note = world.yard(&[
+            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "n",
+            "--reach", "ticket",
+        ]);
+        assert!(note.is_err());
+    }
+
+    #[test]
     fn a_post_line_has_eight_fields_and_its_body_reverses() {
         let body = "a\\b\nc\td\re\\n  ";
         let post = Post {
@@ -3129,6 +3358,7 @@ esac
             reply_to: Some(3),
             body: body.to_string(),
             topic: Some(3),
+            decision: None,
         };
         let line = post_line(&post);
         let fields: Vec<&str> = line.split('\t').collect();

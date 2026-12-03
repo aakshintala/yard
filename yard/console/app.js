@@ -590,6 +590,8 @@ function roleView(r, topics) {
     <h2 class="sec">Open topics with you</h2>
     ${topics ? topicList(topics.topics, "None open.") : failed(detailSources()[1])}
     <button type="button" class="btn primary" style="margin-top:10px" data-note="${esc(r.name)}">Leave a note</button>
+    <h2 class="sec">Repo rules not yet in a document</h2>
+    <div class="list">${(r.repo_decisions || []).length ? r.repo_decisions.map(d => `<div class="row"><div class="l1"><span class="id">${esc(d.id)}</span><span class="tag ${d.state === "lapsed" ? "red" : "amber"}">${esc(d.state)}</span><span class="meta">${esc(d.repo)} · ${esc(d.doc)} · ${esc(d.doc_ticket)}</span></div><div>${esc(d.text)}</div></div>`).join("") : `<div class="row meta">None.</div>`}</div>
     <h2 class="sec">Posted today, newest first</h2>
     <div class="list">${r.posts.length ? r.posts.map(p => `<div class="row"><div class="l1"><span class="meta" style="min-width:42px">${hm(p.at)}</span><span class="tag ${tagFor(p.kind)}">${esc(p.kind)}</span>${p.decision && p.decision.id ? `<span class="id">${esc(p.decision.id)}</span>` : ""}</div>${postHtml(p)}</div>`).join("") : `<div class="row meta">Nothing yet.</div>`}</div>`;
 }

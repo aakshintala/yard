@@ -190,6 +190,13 @@ A role's status sheet. Fixture: `fixtures/roles/*.json`. Unknown role: 404.
 | `commitments[].text` | string | What to do | commitments.text |
 | `commitments[].state` | `open`, `fired` | State | commitments.state |
 | `commitments[].fired_at` | ms or null | When it fired | commitments.fired_at |
+| `repo_decisions[].id` | string | `P-<id>`; the role's live `repo` decisions (`docs/design/roles.md`, section 2b), oldest first | posts.id |
+| `repo_decisions[].repo` | string | `owner/name` | posts.repo |
+| `repo_decisions[].doc` | string | The document the rule belongs in | posts.doc |
+| `repo_decisions[].doc_ticket` | string | `t-<n>`: the ticket whose PR writes it | posts.doc_ticket |
+| `repo_decisions[].state` | `pending`, `lapsed` | `lapsed` once the document ticket closed unmerged | derived |
+| `repo_decisions[].text` | string | The decision | posts.body |
+| `repo_decisions[].at` | ms | When posted | posts.at |
 
 The owner changes lessons and commitments only by a note to the role (`docs/design/roles.md`, section 2).
 

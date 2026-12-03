@@ -3,6 +3,7 @@
 //! Each table group has its own file with its row types and its `impl Store`
 //! block. The schema lives in `migrations/`, applied in name order at open.
 
+mod brief_facts;
 mod claims;
 mod commitments;
 mod decisions;
@@ -13,6 +14,7 @@ mod github_calls;
 mod lessons;
 mod owner;
 mod posts;
+mod reach;
 mod reviews;
 mod roles;
 mod runs;
@@ -34,8 +36,11 @@ use serde_json::Value;
 use crate::ports::clock::Clock;
 use crate::types::{TicketId, Timestamp};
 
+pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
-pub use commitments::{Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD};
+pub use commitments::{
+    Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, format_at,
+};
 pub use decisions::{Decision, DecisionKind};
 pub use events::EventRow;
 pub use experiment::{Miss, MissKind, SessionDay};
@@ -45,6 +50,7 @@ pub use lessons::{
 };
 pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerAnswer, OwnerCredential, Session};
 pub use posts::{NewPost, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic};
+pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use reviews::{Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
 pub use runs::{Job, Run};
@@ -111,6 +117,10 @@ pub enum StoreError {
     ReservedSender,
     #[error("the body is blank")]
     BlankPost,
+    #[error("--reach, --repo, --doc, --doc-ticket and --replaces are for a decision only")]
+    ReachNotDecision,
+    #[error("{0}")]
+    ReachRefused(String),
     #[error("post {0} does not exist")]
     NoPost(i64),
     #[error("an answer must name the question it replies to, with --reply-to")]
@@ -559,6 +569,18 @@ pub(crate) mod testing {
 
     pub(crate) fn ticket(store: &Store, title: &str, blocked_by: &[TicketId]) -> Ticket {
         store.new_ticket(&new_ticket(title, blocked_by)).unwrap()
+    }
+
+    /// Mark lesson `id` as last loaded into a brief at `at`, as an
+    /// activation's start will.
+    pub(crate) fn set_applied(store: &Store, id: i64, at: i64) {
+        store
+            .conn
+            .execute(
+                "UPDATE lessons SET last_applied_at = ?2 WHERE id = ?1",
+                rusqlite::params![id, at],
+            )
+            .unwrap();
     }
 }
 

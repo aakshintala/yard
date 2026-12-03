@@ -1,0 +1,1163 @@
+//! An activation's brief (`docs/design/roles.md`, sections 3 and 6): nine
+//! parts assembled from the store, each cut to its budget when rendered,
+//! so nothing the store holds can push a brief past `brief_max_bytes`.
+//!
+//! Parts 1 to 3 are the stable part: the same bytes for every activation
+//! of a role until the preamble, the charter or an `always` lesson changes.
+
+use crate::config::{ASK_MAX_BYTES, PREAMBLE_MAX_BYTES, Role};
+use crate::store::{
+    Commitment, CommitmentState, EarlierActivation, Lesson, Post, RepoDecision, Store, StoreError,
+    Subject, SubjectKind, render_always,
+};
+use crate::types::{TicketId, Timestamp};
+
+/// Part 1's file, in the briefs dir.
+pub const PREAMBLE_FILE: &str = "activation.md";
+
+/// Same-ticket decisions shown at most, then those on joined tickets.
+const SAME_TICKET_CAP: usize = 10;
+const JOINED_CAP: usize = 5;
+/// A decision entry is cut at this many bytes.
+const DECISION_ENTRY_MAX: usize = 400;
+/// Earlier activations a returning subject lists, and the bytes of the
+/// newest one's final text.
+const EARLIER_CAP: usize = 5;
+const FINAL_TEXT_MAX: usize = 1500;
+/// The ticket events a `park` subject lists.
+const EVENTS_CAP: usize = 40;
+/// The role's activations part 8 lists.
+const ACTIVATIONS_CAP: usize = 10;
+
+#[derive(Debug, thiserror::Error)]
+pub enum BriefError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("an improve subject has its own brief (ticket R8)")]
+    Improve,
+    #[error("briefs/activation.md is {0} bytes, more than {PREAMBLE_MAX_BYTES}")]
+    Preamble(usize),
+    #[error("the charter is {size} bytes, more than charter_max_bytes {max}")]
+    Charter { size: usize, max: usize },
+}
+
+/// One rendered part: its heading and body, within `budget` bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    pub name: &'static str,
+    pub text: String,
+    pub budget: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Brief {
+    pub parts: Vec<Part>,
+    /// The bytes of parts 1 to 3.
+    pub stable_bytes: usize,
+    /// The matched lessons rendered, and those the budget cut.
+    pub lessons_applied: Vec<i64>,
+    pub lessons_left_out: Vec<i64>,
+}
+
+impl Brief {
+    pub fn text(&self) -> String {
+        self.parts.iter().map(|part| part.text.as_str()).collect()
+    }
+}
+
+/// What the subject is about, read once.
+struct About {
+    ticket: Option<TicketId>,
+    /// The topic root, for a topic subject.
+    topic: Option<i64>,
+    repo: Option<String>,
+}
+
+/// Build the brief `role` would get for `subject`. `preamble` is
+/// `briefs/activation.md` and `charter` the role's charter. Reads only.
+pub fn build(
+    store: &Store,
+    name: &str,
+    role: &Role,
+    subject: Subject,
+    preamble: &str,
+    charter: &str,
+) -> Result<Brief, BriefError> {
+    if subject.kind == SubjectKind::Improve {
+        return Err(BriefError::Improve);
+    }
+    if preamble.len() > PREAMBLE_MAX_BYTES {
+        return Err(BriefError::Preamble(preamble.len()));
+    }
+    let about = about(store, subject)?;
+    let mut parts = Vec::new();
+    parts.push(whole(
+        "How an activation works",
+        preamble,
+        PREAMBLE_MAX_BYTES,
+    ));
+    let charter_part = whole("Charter", charter, role.charter_max_bytes);
+    if charter_part.text.len() > role.charter_max_bytes {
+        return Err(BriefError::Charter {
+            size: charter.len(),
+            max: role.charter_max_bytes,
+        });
+    }
+    parts.push(charter_part);
+    parts.push(always(store, name, role)?);
+    let stable_bytes = parts.iter().map(|part| part.text.len()).sum();
+    parts.push(commitments(store, name, role, &about)?);
+    let (lessons, applied, left_out) = matched(store, name, role, subject)?;
+    parts.push(lessons);
+    parts.push(subject_part(store, name, role, subject, &about)?);
+    parts.push(decisions(store, role, &about)?);
+    parts.push(factory(store, name, role, &about)?);
+    parts.push(ask(subject, &about));
+    Ok(Brief {
+        parts,
+        stable_bytes,
+        lessons_applied: applied,
+        lessons_left_out: left_out,
+    })
+}
+
+fn about(store: &Store, subject: Subject) -> Result<About, BriefError> {
+    let id = subject.id.unwrap_or_default();
+    let (ticket, topic, post_repo) = match subject.kind {
+        SubjectKind::Topic => {
+            let topic = store.topic(id)?;
+            (topic.root.ticket, Some(topic.root.id), None)
+        }
+        SubjectKind::Post => {
+            let post = store.post(id)?;
+            let repo = post.decision.and_then(|reach| reach.repo);
+            (post.ticket, None, repo)
+        }
+        SubjectKind::Park => (Some(park_event(store, id)?.ticket), None, None),
+        SubjectKind::Due => (store.commitment(id)?.ticket, None, None),
+        SubjectKind::Improve => return Err(BriefError::Improve),
+    };
+    let repo = match ticket {
+        Some(ticket) => Some(store.ticket(ticket)?.repo),
+        None => post_repo,
+    };
+    Ok(About {
+        ticket,
+        topic,
+        repo,
+    })
+}
+
+fn park_event(store: &Store, seq: i64) -> Result<crate::store::EventRow, BriefError> {
+    let ticket: Option<i64> = store.event_ticket(seq)?;
+    let Some(ticket) = ticket else {
+        return Err(StoreError::NoParkEvent(seq).into());
+    };
+    store
+        .events(TicketId(ticket))?
+        .into_iter()
+        .find(|event| event.seq == seq && event.name == "parked")
+        .ok_or_else(|| StoreError::NoParkEvent(seq).into())
+}
+
+fn heading(name: &str) -> String {
+    format!("## {name}\n\n")
+}
+
+/// A fixed text part: the heading and the text, cut at `budget` only by
+/// the caller's check.
+fn whole(name: &'static str, body: &str, budget: usize) -> Part {
+    let mut text = heading(name);
+    text.push_str(body.trim_end());
+    text.push_str("\n\n");
+    Part { name, text, budget }
+}
+
+/// Entries kept whole, in order, while they and the left-out line for the
+/// rest fit `budget` bytes with the heading. Returns the text and how many
+/// entries were kept.
+fn fit(
+    name: &'static str,
+    entries: &[String],
+    budget: usize,
+    empty: &str,
+    left_out: impl Fn(usize) -> String,
+) -> (Part, usize) {
+    let head = heading(name);
+    let total: usize = entries.iter().map(String::len).sum();
+    let mut kept = entries.len();
+    if head.len() + total + 1 > budget {
+        let mut used = head.len() + 1;
+        kept = 0;
+        for entry in entries {
+            let line = left_out(entries.len() - kept - 1);
+            if used + entry.len() + line.len() > budget {
+                break;
+            }
+            used += entry.len();
+            kept += 1;
+        }
+    }
+    let mut text = head;
+    if entries.is_empty() {
+        text.push_str(empty);
+    }
+    for entry in &entries[..kept] {
+        text.push_str(entry);
+    }
+    if kept < entries.len() {
+        text.push_str(&left_out(entries.len() - kept));
+    }
+    text.push('\n');
+    (Part { name, text, budget }, kept)
+}
+
+/// `text` cut to at most `max` bytes at a character boundary, marked when
+/// cut.
+fn cut(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mark = " [cut]";
+    let mut end = max.saturating_sub(mark.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{mark}", &text[..end])
+}
+
+fn always(store: &Store, name: &str, role: &Role) -> Result<Part, BriefError> {
+    let lessons: Vec<Lesson> = store
+        .live_lessons(name)?
+        .into_iter()
+        .filter(Lesson::always)
+        .collect();
+    let mut sorted = lessons.clone();
+    sorted.sort_by_key(|lesson| (lesson.kind, lesson.id));
+    // Whole lessons in render order to the budget.
+    let head = heading("Lessons, always");
+    let mut kept: Vec<Lesson> = Vec::new();
+    for (index, lesson) in sorted.iter().enumerate() {
+        let mut next = kept.clone();
+        next.push(lesson.clone());
+        let rest = sorted.len() - index - 1;
+        let line = match rest {
+            0 => String::new(),
+            n => always_left_out(n, name),
+        };
+        if head.len() + render_always(&next).len() + line.len() + 1 > role.lessons_always_max_bytes
+        {
+            break;
+        }
+        kept = next;
+    }
+    let mut text = head;
+    if sorted.is_empty() {
+        text.push_str("None.\n");
+    }
+    text.push_str(&render_always(&kept));
+    if kept.len() < sorted.len() {
+        text.push_str(&always_left_out(sorted.len() - kept.len(), name));
+    }
+    text.push('\n');
+    Ok(Part {
+        name: "Lessons, always",
+        text,
+        budget: role.lessons_always_max_bytes,
+    })
+}
+
+fn always_left_out(n: usize, role: &str) -> String {
+    format!("{n} always lessons left out; `yard lesson list --role {role}`\n")
+}
+
+/// Whether a commitment is on the subject's ticket or topic.
+fn on_subject(commitment: &Commitment, about: &About) -> bool {
+    let ticket = about.ticket.is_some() && commitment.ticket == about.ticket;
+    let topic = about
+        .topic
+        .is_some_and(|id| commitment.trigger.starts_with(&format!("topic:{id}:")));
+    ticket || topic
+}
+
+fn commitments(store: &Store, name: &str, role: &Role, about: &About) -> Result<Part, BriefError> {
+    let live = [CommitmentState::Open, CommitmentState::Fired];
+    let mut list = store.commitments(Some(name), &live)?;
+    list.sort_by_key(|commitment| {
+        (
+            commitment.state != CommitmentState::Fired,
+            !on_subject(commitment, about),
+            commitment.id,
+        )
+    });
+    let entries: Vec<String> = list
+        .iter()
+        .map(|commitment| {
+            let state = match commitment.state {
+                CommitmentState::Fired => "fired",
+                _ => "open",
+            };
+            format!(
+                "- {} ({state}) when {}: {}\n",
+                commitment.name(),
+                commitment.trigger,
+                commitment.text
+            )
+        })
+        .collect();
+    let left_out = |n| format!("{n} commitments left out; `yard commitment list --role {name}`\n");
+    Ok(fit(
+        "Commitments",
+        &entries,
+        role.commitments_max_bytes,
+        "None.\n",
+        left_out,
+    )
+    .0)
+}
+
+fn matched(
+    store: &Store,
+    name: &str,
+    role: &Role,
+    subject: Subject,
+) -> Result<(Part, Vec<i64>, Vec<i64>), BriefError> {
+    let all = store.matched_lessons(name, subject, usize::MAX)?.kept;
+    let entries: Vec<String> = all.iter().map(Lesson::line).collect();
+    let left_out = |n| {
+        format!(
+            "{n} matched lessons left out; `yard lesson list --role {name} --subject {subject}`\n"
+        )
+    };
+    let (part, kept) = fit(
+        "Lessons for this subject",
+        &entries,
+        role.lessons_matched_max_bytes,
+        "None.\n",
+        left_out,
+    );
+    let ids = |lessons: &[Lesson]| lessons.iter().map(|lesson| lesson.id).collect();
+    Ok((part, ids(&all[..kept]), ids(&all[kept..])))
+}
+
+fn when(at: Timestamp) -> String {
+    crate::store::format_at(at)
+}
+
+fn post_entry(post: &Post, max: usize, new_since: Option<Timestamp>) -> String {
+    let new = match new_since {
+        Some(since) if post.at > since => " (new)",
+        _ => "",
+    };
+    let head = format!(
+        "### P-{} {} from {} to {}, {}{new}\n",
+        post.id,
+        post.kind.word(),
+        post.sender,
+        post.addressee,
+        when(post.at)
+    );
+    let body = cut(post.body.trim_end(), max.saturating_sub(head.len() + 2));
+    format!("{head}{body}\n\n")
+}
+
+/// The returning-subject block: earlier activations on the subject or its
+/// ticket, and the newest one's final text.
+fn returning(earlier: &[EarlierActivation]) -> String {
+    if earlier.is_empty() {
+        return String::new();
+    }
+    let mut text = "### Earlier activations on this subject\n".to_string();
+    for activation in earlier.iter().take(EARLIER_CAP) {
+        text += &format!(
+            "- A-{} ({}): {}, ended {}\n",
+            activation.id,
+            activation.subject,
+            activation.end_reason,
+            when(activation.ended_at)
+        );
+    }
+    let newest = &earlier[0];
+    text += &format!(
+        "\nA-{}'s final text:\n{}\n\n",
+        newest.id,
+        cut(&newest.final_text, FINAL_TEXT_MAX)
+    );
+    text
+}
+
+fn subject_part(
+    store: &Store,
+    name: &str,
+    role: &Role,
+    subject: Subject,
+    about: &About,
+) -> Result<Part, BriefError> {
+    let budget = role.subject_max_bytes;
+    let id = subject.id.unwrap_or_default();
+    let by_ticket = matches!(subject.kind, SubjectKind::Park | SubjectKind::Due);
+    let earlier = store.earlier_activations(
+        name,
+        Some(&subject.to_string()),
+        if by_ticket { about.ticket } else { None },
+    )?;
+    let block = returning(&earlier);
+    let since = earlier.first().map(|activation| activation.ended_at);
+    let title = "Subject";
+    let entry_max = budget / 4;
+    let (lead, entries, left_out_of): (String, Vec<String>, String) = match subject.kind {
+        SubjectKind::Topic => {
+            let topic = store.topic(id)?;
+            let posts: Vec<String> = std::iter::once(&topic.root)
+                .chain(&topic.replies)
+                .map(|post| post_entry(post, entry_max, since))
+                .collect();
+            let state = match &topic.owes {
+                Some(owes) => format!("open; {owes} owes the next post"),
+                None => "closed".to_string(),
+            };
+            let lead = format!("Topic P-{} ({state}).\n\n", topic.root.id);
+            (
+                lead,
+                posts,
+                format!("posts left out; `yard read --topic {}`", topic.root.id),
+            )
+        }
+        SubjectKind::Post => {
+            let post = store.post(id)?;
+            (
+                String::new(),
+                vec![post_entry(&post, budget / 2, since)],
+                String::new(),
+            )
+        }
+        SubjectKind::Park => {
+            let event = park_event(store, id)?;
+            let ticket = store.ticket(event.ticket)?;
+            let done_when: Vec<&str> = ticket
+                .body
+                .lines()
+                .filter(|line| line.trim_start().starts_with("- ["))
+                .collect();
+            let mut lead = format!(
+                "Ticket {} ({}): {}\n\nDone when:\n{}\n\nPark E-{}, {}:\n{}\n\n",
+                ticket.id,
+                ticket.repo,
+                ticket.title,
+                match done_when.is_empty() {
+                    true => "(none listed)".to_string(),
+                    false => done_when.join("\n"),
+                },
+                event.seq,
+                when(event.at),
+                cut(&event.payload.to_string(), entry_max)
+            );
+            lead = cut(&lead, budget / 2);
+            lead.push('\n');
+            let events = store.events(ticket.id)?;
+            let last = &events[events.len().saturating_sub(EVENTS_CAP)..];
+            let lines = last
+                .iter()
+                .map(|event| {
+                    format!(
+                        "- E-{} {} {}: {}\n",
+                        event.seq,
+                        when(event.at),
+                        event.name,
+                        cut(&event.payload.to_string(), 200)
+                    )
+                })
+                .collect();
+            (
+                lead,
+                lines,
+                format!("events left out; `yard events {}`", ticket.id),
+            )
+        }
+        SubjectKind::Due => {
+            let commitment = store.commitment(id)?;
+            let mut lead = format!(
+                "{} ({}) when {}: {}\n\n",
+                commitment.name(),
+                crate::cli::word(&commitment.state).unwrap_or_default(),
+                commitment.trigger,
+                commitment.text
+            );
+            if let Some(post) = commitment.fired_post {
+                lead += &format!("What matched, P-{post}:\n{}\n\n", store.post(post)?.body);
+            }
+            (cut(&lead, budget / 2), Vec::new(), String::new())
+        }
+        SubjectKind::Improve => return Err(BriefError::Improve),
+    };
+    // The block and the lead first, then the first entry and the newest
+    // ones, the middle replaced by the left-out line.
+    let head = heading(title);
+    let fixed = format!("{head}{block}{lead}");
+    let room = budget.saturating_sub(fixed.len() + 1);
+    let line = |n: usize| format!("{n} {left_out_of}\n\n");
+    let total: usize = entries.iter().map(String::len).sum();
+    let mut text = fixed;
+    if total <= room {
+        entries.iter().for_each(|entry| text.push_str(entry));
+    } else {
+        let first = &entries[0];
+        let mut used = first.len();
+        let mut newest = 0;
+        for entry in entries[1..].iter().rev() {
+            let rest = entries.len() - 1 - newest - 1;
+            if used + entry.len() + line(rest).len() > room {
+                break;
+            }
+            used += entry.len();
+            newest += 1;
+        }
+        // Each entry is cut to a quarter of the budget, so the first one
+        // fits; the final cut below holds the budget whatever happens.
+        text.push_str(first);
+        text.push_str(&line(entries.len() - 1 - newest));
+        entries[entries.len() - newest..]
+            .iter()
+            .for_each(|entry| text.push_str(entry));
+    }
+    let mut text = cut(text.trim_end(), budget - 2);
+    text.push_str("\n\n");
+    Ok(Part {
+        name: title,
+        text,
+        budget,
+    })
+}
+
+/// A decision post or row, newest first by time, as one entry.
+struct Entry {
+    at: Timestamp,
+    text: String,
+}
+
+fn ticket_entries(store: &Store, ticket: TicketId) -> Result<Vec<Entry>, BriefError> {
+    let mut entries: Vec<Entry> = store
+        .ticket_decision_posts(ticket)?
+        .iter()
+        .map(|post| Entry {
+            at: post.at,
+            text: format!(
+                "- P-{} on {ticket} by {}, {}: {}",
+                post.id,
+                post.sender,
+                when(post.at),
+                post.body.trim()
+            ),
+        })
+        .collect();
+    let times = store.decision_times(ticket)?;
+    for decision in store.decisions(ticket)? {
+        let at = times.get(&decision.n).copied().unwrap_or(Timestamp(0));
+        let by = decision.decided_by.as_deref().unwrap_or("-");
+        let doc = decision
+            .doc
+            .as_deref()
+            .map(|doc| format!(" ({doc})"))
+            .unwrap_or_default();
+        entries.push(Entry {
+            at,
+            text: format!(
+                "- {} by {by}, {}: {}{doc}",
+                decision.name(),
+                when(at),
+                decision.text
+            ),
+        });
+    }
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.at));
+    Ok(entries)
+}
+
+fn repo_entry(decision: &RepoDecision) -> String {
+    let post = &decision.post;
+    let reach = post.decision.as_ref();
+    let doc = reach.and_then(|reach| reach.doc.as_deref()).unwrap_or("-");
+    let doc_ticket = reach
+        .and_then(|reach| reach.doc_ticket)
+        .map_or("-".to_string(), |ticket| ticket.to_string());
+    let state = crate::cli::word(&decision.state).unwrap_or_default();
+    format!(
+        "- P-{} by {}, {} ({state}; {doc}, {doc_ticket}): {}",
+        post.id,
+        post.sender,
+        when(post.at),
+        post.body.trim()
+    )
+}
+
+fn decisions(store: &Store, role: &Role, about: &About) -> Result<Part, BriefError> {
+    let name = "Decisions";
+    let budget = role.decisions_max_bytes;
+    let line = |text: &str| format!("{}\n", cut(text, DECISION_ENTRY_MAX - 1));
+    let mut ticket_total = 0;
+    let mut entries: Vec<(bool, String)> = Vec::new();
+    if let Some(ticket) = about.ticket {
+        let same = ticket_entries(store, ticket)?;
+        ticket_total += same.len();
+        entries.extend(
+            same.iter()
+                .take(SAME_TICKET_CAP)
+                .map(|e| (false, line(&e.text))),
+        );
+        let mut joined = Vec::new();
+        for other in store.joined_tickets(ticket)? {
+            joined.extend(ticket_entries(store, other)?);
+        }
+        joined.sort_by_key(|entry| std::cmp::Reverse(entry.at));
+        ticket_total += joined.len();
+        entries.extend(
+            joined
+                .iter()
+                .take(JOINED_CAP)
+                .map(|e| (false, line(&e.text))),
+        );
+    }
+    let repo = match &about.repo {
+        Some(repo) => store.live_repo_decisions(repo)?,
+        None => Vec::new(),
+    };
+    entries.extend(
+        repo.iter()
+            .map(|decision| (true, line(&repo_entry(decision)))),
+    );
+    let repo_total = repo.len();
+    let ticket_arg = about
+        .ticket
+        .map_or("-".to_string(), |ticket| ticket.to_string());
+    let repo_arg = about.repo.clone().unwrap_or_default();
+    let left_out = |shown_ticket: usize, shown_repo: usize| {
+        let mut text = String::new();
+        if ticket_total > shown_ticket {
+            text += &format!(
+                "{} decisions left out; `yard read --decisions --ticket {ticket_arg}`\n",
+                ticket_total - shown_ticket
+            );
+        }
+        if repo_total > shown_repo {
+            text += &format!(
+                "{} repo decisions left out; `yard read --decisions --repo {repo_arg}`\n",
+                repo_total - shown_repo
+            );
+        }
+        text
+    };
+    let head = heading(name);
+    let count = |kept: &[(bool, String)]| {
+        let repo = kept.iter().filter(|(repo, _)| *repo).count();
+        (kept.len() - repo, repo)
+    };
+    let mut kept = 0;
+    let mut used = head.len() + 1;
+    for (index, (_, entry)) in entries.iter().enumerate() {
+        let (shown_ticket, shown_repo) = count(&entries[..=index]);
+        if used + entry.len() + left_out(shown_ticket, shown_repo).len() > budget {
+            break;
+        }
+        used += entry.len();
+        kept += 1;
+    }
+    let (shown_ticket, shown_repo) = count(&entries[..kept]);
+    let mut text = head;
+    if entries.is_empty() {
+        text.push_str("None.\n");
+    }
+    entries[..kept]
+        .iter()
+        .for_each(|(_, entry)| text.push_str(entry));
+    text.push_str(&left_out(shown_ticket, shown_repo));
+    text.push('\n');
+    Ok(Part { name, text, budget })
+}
+
+fn factory(store: &Store, name: &str, role: &Role, about: &About) -> Result<Part, BriefError> {
+    let mut lines: Vec<String> = store
+        .factory_lines(about.ticket)?
+        .into_iter()
+        .map(|line| format!("- {line}\n"))
+        .collect();
+    for activation in store
+        .earlier_activations(name, None, None)?
+        .iter()
+        .take(ACTIVATIONS_CAP)
+    {
+        lines.push(format!(
+            "- activation A-{} on {}: {}\n",
+            activation.id, activation.subject, activation.end_reason
+        ));
+    }
+    let left_out = |n| format!("{n} lines left out; `yard status`\n");
+    Ok(fit(
+        "The factory now",
+        &lines,
+        role.factory_max_bytes,
+        "Nothing running or parked.\n",
+        left_out,
+    )
+    .0)
+}
+
+fn ask(subject: Subject, about: &About) -> Part {
+    let id = subject.id.unwrap_or_default();
+    let ticket = about
+        .ticket
+        .map_or(String::new(), |ticket| format!(" on {ticket}"));
+    let body = match subject.kind {
+        SubjectKind::Topic => format!(
+            "Settle topic P-{id}{ticket}: post the reply, answer or decision it needs, \
+             or close it with `yard close`. Stop once it is closed or the other party owes the next post."
+        ),
+        SubjectKind::Post => format!(
+            "Act on post P-{id}{ticket}: answer it, ratify or object to the decision, or \
+             reply to the note. Stop once you have posted."
+        ),
+        SubjectKind::Park => format!(
+            "Settle the park E-{id}{ticket}: answer, settle or unpark it, or post why it stays \
+             parked. Stop once it runs again or you wait on someone."
+        ),
+        SubjectKind::Due => format!(
+            "Do what C-{id} asks{ticket}, then run `yard commitment done C-{id}`, or \
+             `yard commitment drop C-{id} --why <reason>` when it no longer applies."
+        ),
+        SubjectKind::Improve => String::new(),
+    };
+    let mut part = whole("The ask", &body, ASK_MAX_BYTES);
+    part.text = format!("{}\n", part.text.trim_end());
+    part
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::store::testing::{set_applied, store, ticket};
+    use crate::store::{
+        DecisionKind, LessonKind, NewLesson, NewPost, NewReach, NewTicket, PostKind, ReachKind,
+    };
+
+    const PREAMBLE: &str = include_str!("../briefs/activation.md");
+    const CHARTER: &str = "# Coordinator\n\n## Standing rules\n\n- Never merge past red CI.\n";
+    const ROLE: &str = "coordinator";
+    const REPO: &str = "example/widgets";
+
+    fn brief_with(store: &Store, role: &Role, subject: &str) -> Brief {
+        let subject = Subject::parse(subject).unwrap();
+        build(store, ROLE, role, subject, PREAMBLE, CHARTER).unwrap()
+    }
+
+    fn brief(store: &Store, subject: &str) -> Brief {
+        brief_with(store, &Role::default(), subject)
+    }
+
+    fn part<'a>(brief: &'a Brief, name: &str) -> &'a str {
+        &brief
+            .parts
+            .iter()
+            .find(|part| part.name == name)
+            .unwrap()
+            .text
+    }
+
+    fn write(store: &Store, kind: PostKind, ticket: Option<TicketId>, body: &str) -> Post {
+        let new = NewPost {
+            sender: "surveyor".to_string(),
+            addressee: Some(ROLE.to_string()),
+            kind,
+            ticket,
+            reply_to: None,
+            body: body.to_string(),
+        };
+        store.new_post(&new).unwrap()
+    }
+
+    fn decide(store: &Store, ticket: Option<TicketId>, body: &str, asked: NewReach) -> Post {
+        let new = NewPost {
+            sender: "surveyor".to_string(),
+            addressee: Some(ROLE.to_string()),
+            kind: PostKind::Decision,
+            ticket,
+            reply_to: None,
+            body: body.to_string(),
+        };
+        store.new_post_reaching(&new, Some(&asked)).unwrap()
+    }
+
+    fn repo_rule(repo: &str) -> NewReach {
+        NewReach {
+            reach: Some(ReachKind::Repo),
+            repo: Some(repo.to_string()),
+            doc: Some("docs/contracts.md".to_string()),
+            repos: vec![REPO.to_string(), "example/other".to_string()],
+            ..NewReach::default()
+        }
+    }
+
+    fn lesson(store: &Store, scopes: &[&str], text: &str) -> i64 {
+        if store.post(1).is_err() {
+            write(store, PostKind::Note, None, "evidence");
+        }
+        let new = NewLesson {
+            role: ROLE.to_string(),
+            kind: LessonKind::Fact,
+            scopes: scopes.iter().map(|scope| scope.to_string()).collect(),
+            evidence: "P-1".to_string(),
+            text: text.to_string(),
+            replaces: None,
+        };
+        store.add_lesson(&new, 8000).unwrap().id
+    }
+
+    fn doc_ticket(post: &Post) -> TicketId {
+        post.decision.as_ref().unwrap().doc_ticket.unwrap()
+    }
+
+    #[test]
+    fn the_preamble_is_under_its_budget_and_says_what_an_activation_posts() {
+        assert!(PREAMBLE.len() < PREAMBLE_MAX_BYTES, "{}", PREAMBLE.len());
+        assert!(PREAMBLE.contains("You post no status"));
+        for kind in [
+            "`decision`",
+            "`alert`",
+            "`question`",
+            "`answer`",
+            "`report`",
+        ] {
+            assert!(PREAMBLE.contains(&format!("| {kind} |")), "{kind}");
+        }
+    }
+
+    #[test]
+    fn two_subjects_share_the_stable_part_and_only_an_always_lesson_changes_it() {
+        let (store, clock) = store();
+        let t1 = ticket(&store, "subject", &[]).id;
+        lesson(
+            &store,
+            &["always"],
+            "`yard wait` sleeps; never loop on `yard read`",
+        );
+        let topic = write(&store, PostKind::Note, Some(t1), "Look at the panes.");
+        let post = write(&store, PostKind::Alert, None, "A host is down.");
+        let one = brief(&store, &format!("topic:{}", topic.id));
+        let two = brief(&store, &format!("post:{}", post.id));
+        let (a, b) = (one.text(), two.text());
+        assert_eq!(one.stable_bytes, two.stable_bytes);
+        assert_eq!(a[..one.stable_bytes], b[..two.stable_bytes]);
+        assert_ne!(a[one.stable_bytes..], b[two.stable_bytes..]);
+        assert!(a[..one.stable_bytes].contains("Never merge past red CI"));
+        assert!(a[..one.stable_bytes].contains("never loop"));
+
+        clock.advance(Duration::from_secs(60));
+        store
+            .add_commitment(ROLE, "ticket:t-1:merged", "start t-2", 30)
+            .unwrap();
+        lesson(&store, &["kind:topic"], "topics on panes need a screenshot");
+        let three = brief(&store, &format!("topic:{}", topic.id));
+        let c = three.text();
+        assert!(c.contains("start t-2") && c.contains("need a screenshot"));
+        assert_eq!(c[..three.stable_bytes], a[..one.stable_bytes]);
+
+        lesson(&store, &["always"], "quote every URL in zsh");
+        let four = brief(&store, &format!("topic:{}", topic.id));
+        assert_ne!(four.text()[..four.stable_bytes], a[..one.stable_bytes]);
+    }
+
+    #[test]
+    fn part_seven_holds_same_ticket_joined_then_live_repo_decisions() {
+        let (store, clock) = store();
+        let t1 = ticket(&store, "subject", &[]).id;
+        let t2 = ticket(&store, "joined", &[]).id;
+        store.block(t2, t1).unwrap();
+        let tick = || clock.advance(Duration::from_secs(60));
+        let ticket_rule = NewReach::default;
+        let old = decide(&store, Some(t1), "SAME-OLD reading", ticket_rule());
+        tick();
+        decide(
+            &store,
+            Some(t1),
+            "SAME-NEW reading",
+            NewReach {
+                replaces: Some(old.id),
+                ..ticket_rule()
+            },
+        );
+        tick();
+        store
+            .record_decision(
+                t1,
+                DecisionKind::Role,
+                "ROW ruling",
+                None,
+                Some("surveyor"),
+                None,
+            )
+            .unwrap();
+        tick();
+        decide(&store, Some(t2), "JOINED ruling", ticket_rule());
+        let rule = |body: &str, ticket: Option<TicketId>, asked: NewReach| {
+            tick();
+            decide(&store, ticket, body, asked)
+        };
+        let pending = rule("REPO-PENDING", None, repo_rule(REPO));
+        let merged = rule("REPO-MERGED", None, repo_rule(REPO));
+        let lapsed = rule("REPO-LAPSED", None, repo_rule(REPO));
+        let replaced = rule("REPO-REPLACED", None, repo_rule(REPO));
+        let replacer = rule(
+            "REPO-REPLACER",
+            None,
+            NewReach {
+                replaces: Some(replaced.id),
+                ..repo_rule(REPO)
+            },
+        );
+        let named = rule(
+            "REPO-NAMED",
+            Some(t1),
+            NewReach {
+                repo: None,
+                ..repo_rule(REPO)
+            },
+        );
+        rule("REPO-OTHER", None, repo_rule("example/other"));
+        store
+            .append_event(doc_ticket(&merged), "merge.done", &json!({}))
+            .unwrap();
+        store.close_ticket(doc_ticket(&lapsed)).unwrap();
+
+        let subject = write(&store, PostKind::Note, Some(t1), "What now?");
+        let text = brief(&store, &format!("topic:{}", subject.id)).text();
+        let decisions = text[text.find("## Decisions").unwrap()..].to_string();
+        let at = |marker: &str| decisions.find(marker);
+        for absent in ["SAME-OLD", "REPO-MERGED", "REPO-REPLACED", "REPO-OTHER"] {
+            assert_eq!(at(absent), None, "{absent}\n{decisions}");
+        }
+        let order = [
+            "ROW ruling",
+            "SAME-NEW",
+            "JOINED",
+            "REPO-NAMED",
+            "REPO-REPLACER",
+            "REPO-LAPSED",
+            "REPO-PENDING",
+        ];
+        let places: Vec<usize> = order.iter().map(|m| at(m).expect(m)).collect();
+        assert!(places.is_sorted(), "{decisions}");
+        assert_eq!(decisions.matches("REPO-NAMED").count(), 1);
+        assert!(decisions.contains("(lapsed; docs/contracts.md"));
+        assert!(!decisions.contains("left out"));
+        let _ = pending;
+
+        store
+            .append_event(doc_ticket(&named), "merge.done", &json!({}))
+            .unwrap();
+        let text = brief(&store, &format!("topic:{}", subject.id)).text();
+        assert!(!text.contains("REPO-NAMED"));
+
+        // A post subject with no ticket, whose post is a repo decision.
+        let text = brief(&store, &format!("post:{}", replacer.id)).text();
+        let decisions = &text[text.find("## Decisions").unwrap()..];
+        assert!(decisions.contains("REPO-LAPSED") && decisions.contains("REPO-PENDING"));
+        assert!(!decisions.contains("REPO-OTHER") && !decisions.contains("SAME-NEW"));
+        // A subject with neither a ticket nor a repo gets none.
+        let alert = write(&store, PostKind::Alert, None, "A host is down.");
+        let text = brief(&store, &format!("post:{}", alert.id)).text();
+        assert!(text.contains("## Decisions\n\nNone.\n"));
+    }
+
+    #[test]
+    fn the_joined_group_holds_five_and_the_count_covers_what_a_cap_cut() {
+        let (store, clock) = store();
+        let t1 = ticket(&store, "subject", &[]).id;
+        let t2 = ticket(&store, "joined", &[t1]).id;
+        for n in 0..12 {
+            clock.advance(Duration::from_secs(1));
+            decide(&store, Some(t1), &format!("SAME {n}"), NewReach::default());
+            decide(
+                &store,
+                Some(t2),
+                &format!("JOINED {n}"),
+                NewReach::default(),
+            );
+        }
+        let subject = write(&store, PostKind::Note, Some(t1), "What now?");
+        let brief = brief(&store, &format!("topic:{}", subject.id));
+        let decisions = part(&brief, "Decisions");
+        assert_eq!(decisions.matches(": SAME ").count(), SAME_TICKET_CAP);
+        assert_eq!(decisions.matches(": JOINED ").count(), JOINED_CAP);
+        assert!(decisions.contains(": JOINED 11\n") && !decisions.contains(": JOINED 6\n"));
+        assert_eq!(left_out(decisions, "decisions left out"), 24 - 15);
+    }
+
+    /// The count in a part's last line, which must be its left-out line.
+    fn left_out(part: &str, line: &str) -> usize {
+        let last = part.trim_end().lines().last().unwrap();
+        assert!(last.contains(line), "{last:?} is not {line:?}");
+        last.split(' ').next().unwrap().parse().unwrap()
+    }
+
+    #[test]
+    fn a_full_store_keeps_every_part_within_budget_with_its_left_out_counts() {
+        let (store, clock) = store();
+        let t1 = ticket(&store, "subject", &[]).id;
+        let filler = "x".repeat(150);
+        for n in 0..200 {
+            let text = format!("commitment {n} {filler}");
+            store
+                .add_commitment(ROLE, "ticket:t-1:merged", &text, 1000)
+                .unwrap();
+            lesson(&store, &["ticket:t-1"], &format!("lesson {n} {filler}"));
+        }
+        let root = write(&store, PostKind::Note, Some(t1), "root post");
+        for n in 0..499 {
+            let sender = if n % 2 == 0 { ROLE } else { "surveyor" };
+            let new = NewPost {
+                sender: sender.to_string(),
+                addressee: None,
+                kind: PostKind::Reply,
+                ticket: Some(t1),
+                reply_to: Some(root.id),
+                body: format!("reply {n} {filler}"),
+            };
+            store.new_post(&new).unwrap();
+        }
+        for n in 0..50 {
+            clock.advance(Duration::from_secs(1));
+            decide(
+                &store,
+                Some(t1),
+                &format!("ticket ruling {n} {filler}"),
+                NewReach::default(),
+            );
+            decide(
+                &store,
+                None,
+                &format!("repo rule {n} {filler}"),
+                repo_rule(REPO),
+            );
+        }
+        let role = Role::default();
+        let one = brief_with(&store, &role, &format!("topic:{}", root.id));
+        for part in &one.parts {
+            assert!(
+                part.text.len() <= part.budget,
+                "{}: {}",
+                part.name,
+                part.text.len()
+            );
+        }
+        let text = one.text();
+        assert!(text.len() <= role.brief_max_bytes, "{}", text.len());
+        assert_eq!(
+            brief_with(&store, &role, &format!("topic:{}", root.id)).text(),
+            text
+        );
+
+        let commitments = part(&one, "Commitments");
+        let shown = commitments.matches("\n- C-").count();
+        assert!(shown > 0);
+        assert_eq!(left_out(commitments, "commitments left out"), 200 - shown);
+        let lessons = part(&one, "Lessons for this subject");
+        let shown = lessons.matches("\n- L-").count();
+        assert_eq!(left_out(lessons, "matched lessons left out"), 200 - shown);
+        assert_eq!(one.lessons_applied.len(), shown);
+        assert_eq!(one.lessons_left_out.len(), 200 - shown);
+        let subject = part(&one, "Subject");
+        let shown = subject.matches("### P-").count();
+        assert!(subject.contains(&format!("### P-{} note", root.id)));
+        let line = subject
+            .lines()
+            .find(|line| line.contains("posts left out"))
+            .unwrap();
+        let count: usize = line.split(' ').next().unwrap().parse().unwrap();
+        assert_eq!(count, 500 - shown);
+        assert!(subject.trim_end().ends_with(&format!("reply 498 {filler}")));
+        let decisions = part(&one, "Decisions");
+        let tickets = decisions.matches("on t-1 by").count();
+        let repos = decisions.matches("(pending;").count();
+        let lines: Vec<&str> = decisions.trim_end().lines().rev().take(2).collect();
+        assert!(
+            lines[1].starts_with(&format!("{} decisions left out", 50 - tickets)),
+            "{decisions}"
+        );
+        assert!(
+            lines[0].starts_with(&format!("{} repo decisions left out", 50 - repos)),
+            "{decisions}"
+        );
+        assert!(tickets <= SAME_TICKET_CAP);
+    }
+
+    #[test]
+    fn matched_lessons_order_by_last_applied_then_newest_added_then_id() {
+        let (store, clock) = store();
+        let post = write(&store, PostKind::Alert, None, "subject");
+        let a = lesson(&store, &["kind:post"], "a");
+        let b = lesson(&store, &["kind:post"], "b");
+        clock.advance(Duration::from_secs(1));
+        let c = lesson(&store, &["kind:post"], "c");
+        clock.advance(Duration::from_secs(1));
+        let d = lesson(&store, &["kind:post"], "d");
+        let e = lesson(&store, &["kind:post"], "e");
+        set_applied(&store, a, 100);
+        set_applied(&store, b, 300);
+        let brief = brief(&store, &format!("post:{}", post.id));
+        assert_eq!(brief.lessons_applied, vec![b, a, d, e, c]);
+        let lessons = part(&brief, "Lessons for this subject");
+        let ids: Vec<&str> = lessons
+            .lines()
+            .filter_map(|l| l.strip_prefix("- "))
+            .collect();
+        let want: Vec<String> = [b, a, d, e, c]
+            .iter()
+            .map(|id| format!("L-{id}: "))
+            .collect();
+        for (line, want) in ids.iter().zip(&want) {
+            assert!(line.starts_with(want.as_str()), "{lessons}");
+        }
+    }
+
+    #[test]
+    fn a_park_and_a_due_subject_render_and_a_first_subject_has_no_returning_block() {
+        let (store, _) = store();
+        let new = NewTicket {
+            body: "Body.\n\nDone when:\n- [ ] the panes split\n- [ ] a test shows it\n".to_string(),
+            ..crate::store::testing::new_ticket("Split the panes", &[])
+        };
+        let t1 = store.new_ticket(&new).unwrap().id;
+        store.append_event(t1, "claim.done", &json!({})).unwrap();
+        let park = store
+            .append_event(
+                t1,
+                "parked",
+                &json!({"step": "build", "reason": "questions"}),
+            )
+            .unwrap();
+        let commitment = store
+            .add_commitment(ROLE, "ticket:t-1:closed", "file the follow-up", 30)
+            .unwrap();
+        assert_eq!(
+            store.earlier_activations(ROLE, None, Some(t1)).unwrap(),
+            vec![]
+        );
+        let text = brief(&store, &format!("park:{}", park.seq)).text();
+        assert!(text.contains("Ticket t-1 (example/widgets): Split the panes"));
+        assert!(text.contains("- [ ] the panes split\n- [ ] a test shows it"));
+        assert!(text.contains(&format!("Park E-{}", park.seq)));
+        assert!(text.contains("claim.done") && text.contains("\"reason\":\"questions\""));
+        assert!(text.contains("- parked t-1: questions"));
+        assert!(!text.contains("Earlier activations") && !text.contains("activation A-"));
+        let ask = text[text.find("## The ask").unwrap()..].to_string();
+        assert!(ask.contains(&format!("Settle the park E-{} on t-1", park.seq)));
+        let text = brief(&store, &format!("due:{}", commitment.id)).text();
+        assert!(text.contains(&format!(
+            "C-{} (open) when ticket:t-1:closed: file the follow-up",
+            commitment.id
+        )));
+        assert!(text.contains(&format!("`yard commitment done C-{}`", commitment.id)));
+    }
+}

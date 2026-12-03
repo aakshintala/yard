@@ -191,3 +191,18 @@ worker_token_days = 30
 # [roles.coordinator]
 # Open commitments the role may have at most. Default 30.
 # commitments_cap = 30
+# The charter file, relative to this file; a role needs one for a brief.
+# charter = "roles/coordinator.md"
+# model = "claude-opus-5-5"
+# effort = "medium"
+# Brief budgets in bytes, part by part (docs/design/roles.md, section 6).
+# With the 6,000 of briefs/activation.md and the 1,000 of the ask, they must
+# sum within brief_max_bytes, or config load fails.
+# charter_max_bytes = 12000
+# lessons_always_max_bytes = 8000
+# commitments_max_bytes = 8000
+# lessons_matched_max_bytes = 8000
+# subject_max_bytes = 28000
+# decisions_max_bytes = 6000
+# factory_max_bytes = 4000
+# brief_max_bytes = 81920

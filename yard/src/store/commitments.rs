@@ -568,6 +568,7 @@ impl Store {
                 commitment.trigger
             ),
             topic: None,
+            decision: None,
         })?;
         self.conn.execute(
             "UPDATE commitments SET state = ?2, fired_at = ?3, fired_post = ?4 WHERE id = ?1",

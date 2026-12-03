@@ -46,7 +46,15 @@ pub fn brief_files() -> Vec<String> {
         JobKind::Verify,
     ];
     let mut files: Vec<String> = kinds.iter().map(|kind| format!("{kind}.md")).collect();
-    files.extend([REPAIR_BRIEF, MERGE_BRIEF, TASK_QUESTIONS_BRIEF].map(str::to_string));
+    files.extend(
+        [
+            REPAIR_BRIEF,
+            MERGE_BRIEF,
+            TASK_QUESTIONS_BRIEF,
+            crate::brief::PREAMBLE_FILE,
+        ]
+        .map(str::to_string),
+    );
     files
 }
 

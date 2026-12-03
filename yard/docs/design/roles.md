@@ -537,7 +537,7 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 | 4 | Open and fired commitments | 8,000 (`commitments_max_bytes`) | 2,000 | No | Fired first, then those on the subject's ticket or topic, then by id. Whole commitments to the budget, then "<n> commitments left out; `yard commitment list --role <r>`" |
 | 5 | Matched lessons | 8,000 (`lessons_matched_max_bytes`) | 2,000 | No | Section 2c |
 | 6 | Subject, returning-subject block included | 28,000 (`subject_max_bytes`) | 7,000 | No | The returning-subject block first; then the first post or event and the newest ones, with the middle replaced by "<n> posts left out; `yard read --topic <id>`" |
-| 7 | Decisions | 6,000 (`decisions_max_bytes`) | 1,500 | No | Same-ticket `ticket` decisions newest first, then live `repo` decisions of the subject's repo newest first (section 3, part 7), each `repo` entry with its document and document ticket. Each entry cut at 400 bytes. Whole entries to the budget, then "<n> decisions left out; `yard read --decisions --ticket <id>`" and "<n> repo decisions left out; `yard read --decisions --repo <r>`", each only when its count is not zero |
+| 7 | Decisions | 6,000 (`decisions_max_bytes`) | 1,500 | No | The 10 newest same-ticket `ticket` decisions, then the 5 newest on tickets joined to it by a blocker edge, then live `repo` decisions of the subject's repo newest first (section 3, part 7), each `repo` entry with its document and document ticket. A replaced decision is left out. Each entry cut at 400 bytes. Whole entries to the budget, then "<n> decisions left out; `yard read --decisions --ticket <id>`" and "<n> repo decisions left out; `yard read --decisions --repo <r>`", each only when its count is not zero. Each count is every live decision that qualified for its groups and is not shown, whether a cap or the budget cut it |
 | 8 | The factory now | 4,000 (`factory_max_bytes`) | 1,000 | No | In the order of section 3, part 8. Whole lines to the budget, then "<n> lines left out; `yard status`" |
 | 9 | The ask | 1,000, fixed | 250 | No | Fixed template per subject kind |
 | | Total | 81,000, within `brief_max_bytes` 81,920 | 20,250 | | |
@@ -702,7 +702,8 @@ Done when:
 - [ ] Test: briefs for two different subjects of one role share their first `stable_bytes` bytes exactly, and differ after; adding a commitment or a matched lesson does not change the stable part; adding an `always` lesson does.
 - [ ] Test: with 200 open commitments, 200 matching lessons, a topic of 500 posts, 50 decisions on the ticket and 50 live `repo` decisions in its repo, every part stays within its budget, each cut part ends with its "left out" line and the right count, and the brief stays within `brief_max_bytes`. The same store gives the same bytes twice.
 - [ ] Test: matched lessons order by `last_applied_at` newest first, never-applied after by newest added, then id.
-- [ ] Test: a park on a ticket with two earlier ended activations carries both rows and the newest final text, cut at 1,500 bytes; the stable part is unchanged.
+- [ ] Part 7's "<n> decisions left out" counts every live decision that qualified for the same-ticket and joined groups and is not shown, whether a cap (10, 5) or the budget cut it.
+- [ ] R4 adds no `activations` table. The returning-subject block and part 8's last 10 activations read through one store function that returns nothing until R5; a test covers the empty case.
 
 Depends on: R1, R2.
 
@@ -718,6 +719,8 @@ Done when:
 - [ ] `yard activation list|show|start|stop` exist.
 - [ ] `yard topic attach|detach` exist with the rules of section 8; a test shows a reply in an attached topic starts no activation, and one after the heartbeat goes stale does.
 - [ ] A fired commitment now also starts a `due` activation.
+- [ ] The store function behind the returning-subject block and part 8's last 10 activations (R4) reads `activations`. Test: a park on a ticket with two earlier ended activations carries both rows and the newest final text, cut at 1,500 bytes; the stable part is unchanged.
+- [ ] Each activation records its brief's `stable_bytes` and `stable_hash`; a test shows two activations of one role on different subjects record the same ones.
 - [ ] End-to-end tests on fakes: a topic opened to the role starts an activation whose fake job replies and closes it, and the row ends `settled`; a `note` from `owner` starts a `post` activation whose reply settles it.
 
 Depends on: R4, R3, worker W1.

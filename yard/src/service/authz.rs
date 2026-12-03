@@ -231,6 +231,12 @@ pub fn authorize(actor: &Actor, command: &Command, facts: &dyn Facts) -> Result<
             _ if role => Ok(()),
             _ => refuse("mark a miss"),
         },
+        // A read of what a role's activation would be told.
+        Command::Activation { .. } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("print an activation brief"),
+        },
         Command::Session { .. } => match who {
             Admin => Ok(()),
             _ => refuse("record a session's usage: only admin does"),

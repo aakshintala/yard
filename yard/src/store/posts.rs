@@ -69,6 +69,10 @@ pub struct Post {
     /// it had before topics.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub topic: Option<i64>,
+    /// A decision's reach, document and what it replaces; none on posts of
+    /// other kinds. In JSON its fields sit beside the post's.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<super::reach::Reach>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,19 +223,24 @@ pub(super) fn check_sender(name: &str) -> Result<(), StoreError> {
     }
 }
 
-pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic";
+pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic, reach, repo, doc, doc_ticket, replaces";
+
+/// How many columns [`COLUMNS`] names, so a query may select more after.
+pub(super) const COLUMN_COUNT: usize = 14;
 
 pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
+    let kind: PostKind = parsed(row, 4)?;
     Ok(Post {
         id: row.get(0)?,
         at: Timestamp(row.get(1)?),
         sender: row.get(2)?,
         addressee: row.get(3)?,
-        kind: parsed(row, 4)?,
+        kind,
         ticket: row.get::<_, Option<i64>>(5)?.map(TicketId),
         reply_to: row.get(6)?,
         body: row.get(7)?,
         topic: row.get(8)?,
+        decision: super::reach::row_reach(row, 9, kind == PostKind::Decision)?,
     })
 }
 
@@ -243,6 +252,18 @@ impl Store {
     /// party to the topic, or one with an addressee other than the other
     /// party. A `closed` post is written by [`Store::close_topic`] only.
     pub fn new_post(&self, new: &NewPost) -> Result<Post, StoreError> {
+        self.new_post_reaching(new, None)
+    }
+
+    /// [`Store::new_post`], with a decision's reach (section 2b of
+    /// `docs/design/roles.md`) checked and, for a `repo` decision with no
+    /// document ticket, the ticket filed, all in the post's transaction.
+    /// A decision given none has reach `ticket`.
+    pub fn new_post_reaching(
+        &self,
+        new: &NewPost,
+        asked: Option<&super::reach::NewReach>,
+    ) -> Result<Post, StoreError> {
         check_sender(&new.sender)?;
         if let Some(addressee) = &new.addressee
             && addressee != "all"
@@ -302,6 +323,12 @@ impl Store {
                 (addressee, None)
             }
         };
+        let reach = match new.kind {
+            PostKind::Decision => Some(self.check_reach(new, asked)?),
+            _ if asked.is_some() => return Err(StoreError::ReachNotDecision),
+            _ => None,
+        };
+
         let post = self.insert_post(Post {
             id: 0,
             at: self.now(),
@@ -312,7 +339,9 @@ impl Store {
             reply_to: new.reply_to,
             body: new.body.clone(),
             topic,
+            decision: reach,
         })?;
+        let post = self.file_doc_ticket(post)?;
         self.fire_on_post(&post)?;
         if let Some(tx) = tx {
             tx.commit()?;
@@ -350,6 +379,7 @@ impl Store {
             reply_to: Some(id),
             body: text.unwrap_or_default().to_string(),
             topic: Some(root.id),
+            decision: None,
         })?;
         self.fire_on_post(&post)?;
         if let Some(tx) = tx {
@@ -389,7 +419,8 @@ impl Store {
         let roots: Vec<Post> = self
             .conn
             .prepare(
-                "SELECT r.id, r.at, r.sender, r.addressee, r.kind, r.ticket, r.reply_to, r.body, r.topic
+                "SELECT r.id, r.at, r.sender, r.addressee, r.kind, r.ticket, r.reply_to, r.body, r.topic,
+                        r.reach, r.repo, r.doc, r.doc_ticket, r.replaces
                  FROM posts r
                  WHERE r.kind IN ('question', 'note')
                    AND ?2 = NOT EXISTS (SELECT 1 FROM posts c
@@ -444,9 +475,11 @@ impl Store {
 
     /// Insert `post`, ignoring its id, and return it with the id given.
     pub(super) fn insert_post(&self, post: Post) -> Result<Post, StoreError> {
+        let decision = post.decision.as_ref();
         let id: i64 = self.conn.query_row(
-            "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id",
+            "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic,
+                                reach, repo, doc, doc_ticket, replaces)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) RETURNING id",
             params![
                 post.at.0,
                 post.sender,
@@ -455,7 +488,12 @@ impl Store {
                 post.ticket.map(|ticket| ticket.0),
                 post.reply_to,
                 post.body,
-                post.topic
+                post.topic,
+                decision.map(|reach| reach.reach.word()),
+                decision.and_then(|reach| reach.repo.as_deref()),
+                decision.and_then(|reach| reach.doc.as_deref()),
+                decision.and_then(|reach| reach.doc_ticket.map(|ticket| ticket.0)),
+                decision.and_then(|reach| reach.replaces)
             ],
             |row| row.get(0),
         )?;
@@ -490,7 +528,8 @@ impl Store {
             false => filter.kind.map(PostKind::word),
         };
         let mut statement = self.conn.prepare(
-            "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic
+            "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic,
+                    p.reach, p.repo, p.doc, p.doc_ticket, p.replaces
              FROM posts p
              WHERE (p.addressee = ?1 OR p.addressee = 'all') AND p.id > ?2
                AND (?3 IS NULL OR p.kind = ?3)

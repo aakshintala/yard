@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use super::tickets::{at, json_of, rebuilt, ticket_n};
 use super::*;
-use crate::store::{CommitmentState, DecisionKind, LessonKind, NewLesson, NewPost, PostKind};
+use crate::store::{
+    CommitmentState, DecisionKind, LessonKind, NewLesson, NewPost, NewReach, PostKind, ReachKind,
+};
 use crate::types::TicketId;
 
 fn write(
@@ -39,6 +41,10 @@ fn set(world: &World, ms: i64, role: &str, doing: &str, waiting: &[&str]) {
         .unwrap();
 }
 
+fn surveyor_repo_decisions(world: &World) -> Value {
+    json_of(world, "/api/roles/surveyor")["repo_decisions"].clone()
+}
+
 #[test]
 fn role_reads_rebuild_the_fixtures() {
     let world = world("roles", Duration::from_secs(5));
@@ -46,6 +52,54 @@ fn role_reads_rebuild_the_fixtures() {
     let t39 = ticket_n(&world, 39, "example/yard", "Base runs", "", None);
     let t56 = ticket_n(&world, 56, "example/fiber", "Tab order", "", None);
     let t58 = ticket_n(&world, 58, "example/fiber", "Status bar", "", None);
+    // Flywheel's repo decisions, posted yesterday: one whose document
+    // ticket closed unmerged (lapsed), one pending, one recorded (not
+    // shown).
+    let t54 = ticket_n(&world, 59, "example/yard", "Worker doc", "", None);
+    let t55 = ticket_n(&world, 60, "example/yard", "Contracts doc", "", None);
+    let repo_decision = |ms, doc: &str, doc_ticket, text: &str| {
+        at(&world, ms);
+        let asked = NewReach {
+            reach: Some(ReachKind::Repo),
+            repo: Some("example/yard".to_string()),
+            doc: Some(doc.to_string()),
+            doc_ticket: Some(doc_ticket),
+            replaces: None,
+            repos: vec!["example/yard".to_string()],
+        };
+        let new = NewPost {
+            sender: "flywheel".to_string(),
+            addressee: Some("all".to_string()),
+            kind: PostKind::Decision,
+            ticket: None,
+            reply_to: None,
+            body: text.to_string(),
+        };
+        world.store.new_post_reaching(&new, Some(&asked)).unwrap();
+    };
+    repo_decision(
+        1_796_130_000_000,
+        "docs/design/worker.md",
+        t54,
+        "A worker never writes to the store directly; it goes through yardd.",
+    );
+    repo_decision(
+        1_796_130_600_000,
+        "docs/contracts.md",
+        t39,
+        "The store crate does not depend on the conductor.",
+    );
+    repo_decision(
+        1_796_131_000_000,
+        "docs/contracts.md",
+        t55,
+        "A migration file is named by its UTC time.",
+    );
+    world.store.close_ticket(t54).unwrap();
+    world
+        .store
+        .append_event(t55, "merge.done", &json!({"commit": "abc"}))
+        .unwrap();
     let team = |ticket, text, by: Option<&str>| {
         world
             .store
@@ -352,6 +406,12 @@ fn role_reads_rebuild_the_fixtures() {
     );
     assert_eq!(flywheel["lessons_changed_7d"], 4);
     assert_eq!(ids(&flywheel["commitments"]), ["C-1", "C-2"]);
+    let repo = &flywheel["repo_decisions"];
+    assert_eq!(repo.as_array().unwrap().len(), 2, "{repo}");
+    assert_eq!(repo[0]["state"], "lapsed");
+    assert_eq!(repo[0]["doc_ticket"], "t-59");
+    assert_eq!(repo[1]["state"], "pending");
+    assert_eq!(surveyor_repo_decisions(&world), json!([]));
     assert_eq!(flywheel["commitments"][1]["state"], "fired");
     assert_eq!(
         flywheel["commitments"][1]["fired_at"],
@@ -384,6 +444,7 @@ fn a_role_with_no_status_has_nulls_and_an_unknown_role_is_404() {
             "lessons": [],
             "lessons_changed_7d": 0,
             "commitments": [],
+            "repo_decisions": [],
         })
     );
     for path in [
