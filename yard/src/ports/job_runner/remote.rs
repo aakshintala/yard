@@ -190,6 +190,8 @@ impl Connection {
 #[derive(Default)]
 pub struct Workers {
     by_host: Mutex<HashMap<String, Arc<Connection>>>,
+    /// Signalled when a connection is inserted.
+    connected: Condvar,
 }
 
 impl Workers {
@@ -208,7 +210,29 @@ impl Workers {
             return false;
         }
         by_host.insert(connection.host.clone(), connection);
+        self.connected.notify_all();
         true
+    }
+
+    /// Wait up to `timeout` for a live connection to `host`: `true` once one
+    /// is there.
+    fn wait_connected(&self, host: &str, timeout: Duration) -> bool {
+        let until = Instant::now() + timeout;
+        let mut by_host = self.lock();
+        loop {
+            if by_host.get(host).is_some_and(|c| c.alive()) {
+                return true;
+            }
+            let now = Instant::now();
+            if now >= until {
+                return false;
+            }
+            by_host = self
+                .connected
+                .wait_timeout(by_host, until - now)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
     }
 
     /// Drop `connection`, if it is still its host's.
@@ -290,10 +314,10 @@ impl JobRunner for RemoteJobRunner {
 
     /// `finished` ends the wait; a job that ended before this connection was
     /// made is asked for with `result`. While no worker is connected this
-    /// waits out `timeout` and returns `None`.
+    /// waits out `timeout`, or until one connects, and returns `None`.
     fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
         let Some(connection) = self.workers.get(&self.host) else {
-            std::thread::sleep(timeout.min(Duration::from_secs(1)));
+            self.workers.wait_connected(&self.host, timeout);
             return Ok(None);
         };
         match connection.ended(&job.0) {
@@ -301,7 +325,7 @@ impl JobRunner for RemoteJobRunner {
             Ok(None) => {}
             // The connection dropped under the call: wait for the next one.
             Err(_) if !connection.alive() => {
-                std::thread::sleep(timeout.min(Duration::from_secs(1)));
+                self.workers.wait_connected(&self.host, timeout);
                 return Ok(None);
             }
             Err(error) => return Err(error),
