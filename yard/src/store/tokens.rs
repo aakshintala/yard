@@ -6,6 +6,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{Store, StoreError};
+use crate::config::DEFAULT_ROLES;
 use crate::types::{TicketId, Timestamp};
 
 /// A token's row, without its hash.
@@ -175,6 +176,11 @@ impl Store {
         else {
             return Ok(false);
         };
+        // Records carry a role's bare name (D-55-1).
+        let identity = identity
+            .strip_prefix("role:")
+            .unwrap_or(&identity)
+            .to_string();
         let replaced = tx
             .query_row(
                 &format!(
@@ -227,9 +233,23 @@ impl Store {
         let tx = self.transaction()?;
         let now = self.now();
         let (filter, value): (&str, Option<rusqlite::types::Value>) = match which {
-            Revoke::Id(id) => ("AND id = ?3", Some((*id).into())),
-            Revoke::Identity(identity) => ("AND identity = ?3", Some(identity.to_string().into())),
-            Revoke::All => ("AND ?3 IS NULL", None),
+            Revoke::Id(id) => ("AND id = ?3 AND ?4 IS NULL", Some((*id).into())),
+            // A row of a built-in role may carry the bare name (D-55-1): both
+            // spellings name the one identity.
+            Revoke::Identity(identity) => (
+                "AND (identity = ?3 OR identity = ?4)",
+                Some(identity.to_string().into()),
+            ),
+            Revoke::All => ("AND ?3 IS NULL AND ?4 IS NULL", None),
+        };
+        let legacy = match which {
+            Revoke::Identity(identity) => match identity.strip_prefix("role:") {
+                Some(role) => DEFAULT_ROLES.contains(&role).then(|| role.to_string()),
+                None => DEFAULT_ROLES
+                    .contains(identity)
+                    .then(|| format!("role:{identity}")),
+            },
+            _ => None,
         };
         let mut statement = tx.prepare(&format!(
             "UPDATE tokens SET revoked_at = ?1, revoked_by = ?2
@@ -237,7 +257,7 @@ impl Store {
              RETURNING {COLUMNS}"
         ))?;
         let revoked: Vec<Token> = statement
-            .query_map(params![now.0, actor, value], token_from)?
+            .query_map(params![now.0, actor, value, legacy], token_from)?
             .collect::<Result<_, _>>()?;
         drop(statement);
         for token in &revoked {

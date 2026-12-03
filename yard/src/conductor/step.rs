@@ -64,6 +64,9 @@ pub enum Wait {
     /// GitHub rate limited a call and asked for a wait longer than the adapter
     /// sleeps. Run the pass again after this long.
     RateLimited(std::time::Duration),
+    /// The worker of the named host is not connected. Like a rate limit, it
+    /// does not count toward `pass_failed`.
+    HostDown(String),
     /// Another pass over the ticket holds its pass lock on this host.
     PassRunning,
     /// CI was asked to rerun the failed jobs, and the PR still shows the

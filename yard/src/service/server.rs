@@ -184,15 +184,24 @@ impl Server {
                 let looked_up = Store::open_configured(&self.config, self.clock.clone())
                     .map_err(CliError::from)
                     .and_then(|store| {
-                        Ok(actor::resolve(&store, Some(token), peer, actor::own_uid())?)
+                        Ok(actor::resolve(
+                            &store,
+                            &self.config,
+                            Some(token),
+                            peer,
+                            actor::own_uid(),
+                        )?)
                     });
                 match looked_up {
                     Ok(caller) => caller,
                     // Opening the store takes the write lock. Under `off` and
                     // `warn` a busy store must not stop a command that does
-                    // not need it, so run it as it would run with no token.
+                    // not need it, so run it as it would run with no token. A
+                    // role token is the exception: the store says whether its
+                    // role has left the config, so it is not run unchecked.
                     Err(error)
                         if !matches!(request.command, Command::Token { .. })
+                            && !token.starts_with("yard_role_")
                             && self.config.identity.enforce != Enforce::On =>
                     {
                         eprintln!("yardd: the token was not checked: {error}");
@@ -205,7 +214,7 @@ impl Server {
         let name = caller.actor.name();
         let word = command_word(&request.command);
         eprintln!("yardd: {word} from {name}");
-        if caller.token == Presented::Bad {
+        if caller.token.is_rejected() {
             eprintln!("yardd: {word} from {name} carried a token that is not valid");
         }
         Ok(caller)
@@ -221,11 +230,13 @@ impl Server {
         let word = command_word(command);
         // A token that is missing from the store, expired, revoked or bound
         // to another uid: one answer, with no detail about which.
-        if caller.token == Presented::Bad && (on || authz::always_applied(command)) {
+        if caller.token == Presented::Retired
+            || (caller.token == Presented::Bad && (on || authz::always_applied(command)))
+        {
             return Err(CliError::Service("unauthorized".to_string()));
         }
         let refusals = [
-            authz::authorize(&caller.actor, command, &StoreFacts(self)).err(),
+            authz::authorize(&caller.actor, command, &StoreFacts(self), &self.config).err(),
             claimed_name(command)
                 .filter(|claimed| *claimed != name)
                 .map(|claimed| {
@@ -258,7 +269,7 @@ impl Server {
         match &request.command {
             Command::Token { command } => {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
-                token_command(command, caller, &store, &self.config.identity)
+                token_command(command, caller, &store, &self.config)
             }
             Command::Owner { command } => {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
@@ -343,7 +354,7 @@ impl Server {
                 // a record that changed since `admit` refuses it.
                 let enforced = self.config.identity.enforce == Enforce::On;
                 let guard = || match enforced {
-                    true => authz::authorize(&caller.actor, command, &store)
+                    true => authz::authorize(&caller.actor, command, &store, &self.config)
                         .map_err(|refusal| refusal.to_string()),
                     false => Ok(()),
                 };

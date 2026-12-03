@@ -401,7 +401,7 @@ fn a_role_with_no_status_has_nulls_and_an_unknown_role_is_404() {
 const TWO_ROLES: &str = "\n[roles.coordinator]\n\n[roles.design]\n";
 
 #[test]
-fn the_roles_are_the_configs_roles_tables() {
+fn the_roles_are_the_built_ins_and_the_configs_roles_tables() {
     let world = world_config("roles-config", TWO_ROLES);
     let names: Vec<Value> = json_of(&world, "/api/roles")["roles"]
         .as_array()
@@ -409,9 +409,18 @@ fn the_roles_are_the_configs_roles_tables() {
         .iter()
         .map(|role| role["name"].clone())
         .collect();
-    assert_eq!(names, [json!("coordinator"), json!("design")]);
+    assert_eq!(
+        names,
+        [
+            json!("coordinator"),
+            json!("design"),
+            json!("surveyor"),
+            json!("flywheel"),
+            json!("switchyard")
+        ]
+    );
     assert_eq!(status(&get(world.addr, "/api/roles/coordinator")), "200");
-    assert_eq!(status(&get(world.addr, "/api/roles/surveyor")), "404");
+    assert_eq!(status(&get(world.addr, "/api/roles/surveyor")), "200");
 }
 
 #[test]
