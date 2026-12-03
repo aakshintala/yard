@@ -86,9 +86,11 @@ Three reasons get more than a taker:
 How a job says it. The briefs that end with a `STATUS:` line (`build.md`, `fix.md`, `merge.md`, `check-repair.md`, `diagnose.md`) gain, word for word:
 
 > If the host or a tool stopped you and the change is not the cause (a command killed for memory, a full disk, a service that is down, a missing program), end with `STATUS: BLOCKED environment: <what failed, with the command and its last error line>`.
-> If a permission guard refused a command you need, do not try another way to run it. End with `STATUS: BLOCKED denied: <the exact command>`.
+> If a permission guard refused a command you need, do not try another way to run it. End with `STATUS: BLOCKED denied: <the exact command> | cwd: <the directory it ran in> | refused by: <the refusal line, word for word>`.
 
-The conductor reads the first word after `BLOCKED`: `environment:` or `denied:` gives the `blocked` result of that kind, with the rest of the line as `text` or `command`. Any other `STATUS: BLOCKED` line is a failed job, as today.
+The conductor reads the first word after `BLOCKED`: `environment:` or `denied:` gives the `blocked` result of that kind, with the rest of the line as `text`, or split at ` | ` into `command`, `cwd` and `refused`. Any other `STATUS: BLOCKED` line is a failed job, as today.
+
+What the conductor adds. The taker should not have to ask, so the park's `seen` also carries what yard already knows: the host, the job's id, its harness and model, the worktree path, the head and the job log's path. An `environment` park adds a reading of the host taken when it parks: available memory, free swap, and free disk on the worktree's filesystem. A build killed for memory prints no error of its own, and the reading is then the only evidence.
 
 When the owner is the taker. A `workflow_edit` park with no grant holder, and any park moved to `owner`, has its topic on the console like every topic the owner owes. Two console writes end it, both signed (identities.md section 4):
 
@@ -160,10 +162,12 @@ Saving work after each job. A commit that exists on one host only is lost when t
 | Uncommitted work | A job that ends with a dirty worktree and no commit by the conductor (a failed or stopped job) has its files saved too: the conductor writes the worktree's tree, untracked files included and ignored files left out, as one commit on top of the head, through a temporary index, and pushes that. The worktree, its index and the branch do not move |
 | Starting from a saved commit | A job on another host checks out the last real commit and lays the saved tree over it as uncommitted changes, so the lane sees what the last job left |
 | The branch | Pushed at the push step only, after the local check, as today. CI runs once per checked head |
-| Who reads the saved ref | A job that starts on another host, and the re-rooting of worker.md section 7, both of which take the newer of the branch and the saved ref |
+| Who reads the saved ref | A job that starts on another host, and the re-rooting of worker.md section 7. A clone does not bring such a ref, so the runner fetches `refs/yard/wip/<branch>` by name. It starts from the saved head when that descends from the branch's head, and from the branch's head otherwise: ancestry decides, not dates |
+| A save that fails | Is not a job failure. The conductor appends `wip.failed` with git's error and the ticket goes on; its work is then on one host only, and a move to another host parks `environment` saying so. One known cause: an App token without the `workflows` permission is refused any push whose commits touch `.github/workflows/`, to any ref |
+| Who can read it | Anyone who can read the repo, as with a pushed branch. A saved head can hold half-finished work |
 | Removed | With the remote branch, after merge or close |
 
-UNVERIFIED: that the agents App's token may push to a ref under `refs/yard/`, and that no workflow trigger fires for it. P5 tests both on the scratch repo before the rule is relied on.
+UNVERIFIED: that an installation token with `contents` write may push to a ref under `refs/yard/`, and that no workflow starts for it. No ruleset can target such a ref, and a workflow whose `push` trigger filters on `branches` cannot match it; a workflow with a bare `on: push` is the open case. P5 settles both by hand on the scratch repo before the rule is relied on: push a saved ref with the token, list it with `git/matching-refs/yard/wip/`, and find no run for its commit.
 
 A ticket that can run only on some hosts is not a park: it carries the `host:<name>` mark from the start, set by whoever files it or by flywheel.
 
@@ -261,8 +265,8 @@ Depends on: P1; roles.md R2 for decision posts with `--replaces`.
 
 Done when:
 - [ ] `yard note` exists as section 3 gives it; a replaced note is left out of later briefs. `yard ticket mark` and `yard ticket block` are the existing commands.
-- [ ] The five briefs carry section 2's text, and the two `STATUS: BLOCKED` forms parse to `blocked`; any other `STATUS: BLOCKED` line is `job_failed` as today.
-- [ ] After every job the conductor pushes the head to `refs/yard/wip/<branch>`; a failed or stopped job's dirty worktree is saved as one commit on top of the head without moving the worktree, its index or the branch, and a job on another host starts with those files uncommitted; the branch itself is pushed only at the push step. After merge or close the ref is deleted with the branch.
+- [ ] The five briefs carry section 2's text, and the two `STATUS: BLOCKED` forms parse to `blocked`; any other `STATUS: BLOCKED` line is `job_failed` as today. An `environment` park's `seen` holds the host reading and the job log's path; a `denied` park's holds `command`, `cwd` and `refused`.
+- [ ] After every job the conductor pushes the head to `refs/yard/wip/<branch>`; a failed or stopped job's dirty worktree is saved as one commit on top of the head without moving the worktree, its index or the branch, and a job on another host starts with those files uncommitted; a failed save appends `wip.failed` and fails no job; the runner fetches the saved ref by name and uses it only when it descends from the branch's head; the branch itself is pushed only at the push step. After merge or close the ref is deleted with the branch.
 - [ ] A job result with `blocked` parks `environment` or `denied` to switchyard with no fix round and no check; `ci_missing` carries its cause in `seen`, and a conflicting PR parks `merge_conflict` in its place.
 - [ ] `[parks] absent_minutes` applies while the taker has no running activation and no connected waiter.
 - [ ] `GET /api/rounds` returns `park_moves[]`.

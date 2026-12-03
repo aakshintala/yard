@@ -27,7 +27,9 @@ The rule: a merge of main keeps the branch's reviews only when the conductor can
 
 So the cost falls only on merges that had conflicts or hand edits, and the review reads tens of lines, not the branch.
 
-UNVERIFIED: that `git merge-tree --write-tree` gives the same tree as the worktree merge the conductor ran, for every merge driver and attribute a repo sets. Where it does not, a clean merge is judged not clean and costs one small review, never the reverse.
+Where the two can differ. `git merge-tree` never uses rerere, and before git 2.40 it did not read `merge.*` config, so merge drivers could differ. Every known difference judges a clean merge not clean and costs one small review, never the reverse. The worker's startup check requires git 2.40 or later, and the conductor passes no strategy option to its merge.
+
+What this test is not. A merge that is clean by this test is clean as text only. A merge that breaks behaviour with no conflict is caught by the local check and CI on the merged head, as today.
 
 ## 2. A review that is lost with its last message
 
@@ -71,7 +73,7 @@ Each is filed by the coordinator.
 ### H1. A merge of main that is not clean gets a review
 
 Done when:
-- [ ] `Git` gains a call that merges two commits in memory and returns the tree or the conflicted files.
+- [ ] `Git` gains a call that merges two commits in memory and returns the tree or the conflicted files. The worker's startup check fails on a git older than 2.40.
 - [ ] A head that is a merge of main and not clean by section 1 appends `merge.resolved` and runs one review of the resolution, on a family other than the author's, before the merge step; a clean one behaves as today.
 - [ ] `briefs/review-merge.md` exists with section 1's text, and its diff holds only the files `merge.resolved` names.
 - [ ] Tests on `position` and a temp repo: a clean merge of main starts no review; a conflict resolved by the merge-repair job starts one; a hand merge with an edit to a file that did not conflict starts one, and the edit is in its diff; after any merge of main the record's head is the merge commit before the next step starts.
