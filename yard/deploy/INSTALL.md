@@ -124,6 +124,7 @@ Build, then:
 ```sh
 sudo systemctl stop yardd
 sudo install -m 755 target/release/yard target/release/yardd /usr/local/bin/
+sudo install -d -m 755 /usr/local/share/yard/briefs
 sudo install -m 644 briefs/*.md /usr/local/share/yard/briefs/
 sudo install -m 644 deploy/yardd.service /etc/systemd/system/
 sudo systemctl daemon-reload

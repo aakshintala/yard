@@ -41,3 +41,22 @@ fn the_upgrade_steps_install_the_unit_and_reload_systemd() {
     assert!(upgrade.contains("deploy/yardd.service /etc/systemd/system/"));
     assert!(upgrade.contains("systemctl daemon-reload"));
 }
+
+/// An installation from before the briefs directory existed has none: the
+/// upgrade stops the service, so a failed copy would leave it stopped.
+#[test]
+fn the_upgrade_creates_the_briefs_directory_before_it_copies_into_it() {
+    let text =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/INSTALL.md"))
+            .unwrap();
+    let upgrade = text
+        .split("\n## ")
+        .find(|section| section.starts_with("Upgrade"))
+        .expect("INSTALL.md has an Upgrade section");
+    let make = upgrade.find("install -d -m 755 /usr/local/share/yard/briefs");
+    let copy = upgrade.find("briefs/*.md /usr/local/share/yard/briefs/");
+    assert!(
+        make.is_some() && make < copy,
+        "Upgrade does not create the briefs directory first"
+    );
+}
