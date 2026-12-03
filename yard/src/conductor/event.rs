@@ -102,13 +102,24 @@ pub enum Event {
     MergeRepairStarted { main: CommitSha, files: Vec<String> },
     /// The fix job `job` finished the merge of `main`: `commit`, a merge
     /// commit of the head before and `main` with no marker left in `files`,
-    /// is the new head. The reviews before it no longer count.
+    /// is the new head. The reviews before it still count: the review of
+    /// the resolution `merge.resolved` asks for reads what the job wrote.
     #[serde(rename = "merge.repaired")]
     MergeRepaired {
         job: JobId,
         commit: CommitSha,
         main: CommitSha,
         files: Vec<String>,
+    },
+    /// `commit`, a merge of main, is not the merge git makes of its two
+    /// parents: the merge conflicted in `conflicted`, and the merge commit's
+    /// content differs from git's own merge in `differs`. One review of the
+    /// resolution runs before the merge step.
+    #[serde(rename = "merge.resolved")]
+    MergeResolved {
+        commit: CommitSha,
+        conflicted: Vec<String>,
+        differs: Vec<String>,
     },
     /// CI failed on the pushed head and main had commits the branch lacked,
     /// so main was merged before any rerun was asked: `commit` is the new

@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use super::{Git, MergeMain, Worktree};
+use super::{Git, MergeMain, MergeTree, Resolution, Worktree};
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
 
@@ -38,6 +38,9 @@ pub struct FakeGit {
     /// Merges of main whose tree a role changed by hand: git's own merge of
     /// the parents gives another tree.
     by_hand: RefCell<Vec<CommitSha>>,
+    /// Each merge a job finished from a conflict, with the files that
+    /// conflicted.
+    conflicted: RefCell<HashMap<CommitSha, Vec<String>>>,
 }
 
 /// What the job sent a conflicted merge leaves in the worktree, seen at the
@@ -74,6 +77,7 @@ impl FakeGit {
             merges: RefCell::new(HashMap::new()),
             markers: RefCell::new(Vec::new()),
             by_hand: RefCell::new(Vec::new()),
+            conflicted: RefCell::new(HashMap::new()),
         }
     }
 
@@ -198,6 +202,46 @@ impl Git for FakeGit {
         Ok(located(ticket))
     }
 
+    /// Clean, with no tree: a fake has none.
+    fn merge_tree(
+        &self,
+        _worktree: &Worktree,
+        _ours: &CommitSha,
+        _theirs: &CommitSha,
+    ) -> Result<MergeTree, PortError> {
+        Ok(MergeTree {
+            tree: String::new(),
+            conflicted: Vec::new(),
+        })
+    }
+
+    /// A merge a job finished from a conflict names its conflicted files; a
+    /// merge resolved by hand differs in `by-hand`. Any other commit is clean.
+    fn resolution(
+        &self,
+        _worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Option<Resolution>, PortError> {
+        let conflicted = self.conflicted.borrow().get(commit).cloned();
+        let by_hand = self.by_hand.borrow().contains(commit);
+        let (conflicted, differs) = match (conflicted, by_hand) {
+            (Some(files), _) => (files.clone(), files),
+            (None, true) => (Vec::new(), vec!["by-hand".to_string()]),
+            (None, false) => return Ok(None),
+        };
+        let diff = format!("(the fake diff of {commit})");
+        let subjects = differs
+            .iter()
+            .map(|file| (file.clone(), Vec::new()))
+            .collect();
+        Ok(Some(Resolution {
+            conflicted,
+            differs,
+            diff,
+            subjects,
+        }))
+    }
+
     fn changed_paths(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {
         Ok(self.changed_paths.borrow().clone())
     }
@@ -216,6 +260,9 @@ impl Git for FakeGit {
             self.merges
                 .borrow_mut()
                 .insert(merge.clone(), vec![head, main]);
+            self.conflicted
+                .borrow_mut()
+                .insert(merge.clone(), paths.clone());
             *self.head.borrow_mut() = Some(merge);
             *self.merging.borrow_mut() = None;
             if repair == FakeRepair::Markers {

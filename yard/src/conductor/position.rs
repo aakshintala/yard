@@ -94,6 +94,9 @@ pub struct Facts {
     pub merge_repairs: u32,
     /// The head is a merge of main a fix job finished: the repair named.
     pub repaired_merge: Option<MergeRepair>,
+    /// A merge of main git does not reproduce whose resolution no review has
+    /// read yet: the merge step waits on that review.
+    pub resolution: Option<MergeResolved>,
     pub acknowledged: bool,
     pub merged: bool,
     /// The merge commit, when the conductor merged.
@@ -152,6 +155,14 @@ pub struct MergeRepair {
     pub files: Vec<String>,
     /// The fix job, once it finished the merge.
     pub job: Option<JobId>,
+}
+
+/// A merge of main whose resolution is to be reviewed (`merge.resolved`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeResolved {
+    pub commit: CommitSha,
+    pub conflicted: Vec<String>,
+    pub differs: Vec<String>,
 }
 
 /// How many conflicting merges of main per ticket go to a fix job before a
@@ -307,8 +318,8 @@ impl Facts {
                         job: None,
                     });
                 }
-                // A model wrote this merge and no review has read it: the
-                // reviews run again on it.
+                // A model wrote this merge: its `merge.resolved` sends the
+                // resolution to a review of its own (D-52-1).
                 Event::MergeRepaired {
                     job,
                     commit,
@@ -324,7 +335,18 @@ impl Facts {
                         files: files.clone(),
                         job: Some(*job),
                     });
-                    facts.reviewed.clear();
+                }
+                // The reviews stand; the resolution's own review runs.
+                Event::MergeResolved {
+                    commit,
+                    conflicted,
+                    differs,
+                } => {
+                    facts.resolution = Some(MergeResolved {
+                        commit: commit.clone(),
+                        conflicted: conflicted.clone(),
+                        differs: differs.clone(),
+                    });
                 }
                 // A CI failure's merge: the lane's last build or fix answers
                 // for the merged tree, with one repair of its own.
@@ -366,6 +388,9 @@ impl Facts {
                     }
                 }
                 Event::Reviewed { findings, kind, .. } => {
+                    if *kind == ReviewKind::Merge {
+                        facts.resolution = None;
+                    }
                     facts.reviewed.push(*kind);
                     facts.open_findings.extend(findings.iter().copied());
                 }
@@ -657,7 +682,9 @@ pub(super) fn next_step(kind: TicketKind, facts: &Facts) -> Step {
         Step::OpenPr
     } else if facts.ci_passed != facts.head {
         Step::WaitCi
-    } else if !REVIEWS.iter().all(|kind| facts.reviewed.contains(kind)) {
+    } else if !REVIEWS.iter().all(|kind| facts.reviewed.contains(kind))
+        || facts.resolution.is_some()
+    {
         Step::Review
     } else if facts.fix_unverified {
         // A fix is verified before anything merges, even when a role settled
@@ -1663,8 +1690,19 @@ mod tests {
         ]
     }
 
+    /// `merge.resolved` for `commit`: git's own merge of its parents
+    /// conflicted in `conflicted` and differs from it in `differs`.
+    fn resolved(commit: &str, conflicted: &[&str], differs: &[&str]) -> Event {
+        let list = |files: &[&str]| files.iter().map(|file| file.to_string()).collect();
+        Event::MergeResolved {
+            commit: sha(commit),
+            conflicted: list(conflicted),
+            differs: list(differs),
+        }
+    }
+
     #[test]
-    fn a_merge_repair_runs_whatever_the_pr_shows_and_its_merge_is_reviewed_again() {
+    fn a_merge_repair_runs_whatever_the_pr_shows_and_its_resolution_is_reviewed() {
         let mut events = up_to_review(&[]);
         let [started, repaired] = <[Event; 2]>::try_from(repaired_merge("r1")).unwrap();
         events.push(started);
@@ -1678,11 +1716,49 @@ mod tests {
         assert_eq!(facts.merge_repairs, 1);
 
         events.push(repaired);
+        events.push(resolved("r1", &["src/lib.rs"], &["src/lib.rs"]));
+        // The merge commit is the head before the next step starts.
+        assert_eq!(Facts::fold(&events).head, Some(sha("r1")));
         assert_eq!(at(&events, None), Position::Run(Step::Check));
         events.extend(shipped("r1"));
-        assert_eq!(at(&events, None), Position::Run(Step::Review));
+        let green = pr_read("r1", PrState::Open, &[CheckState::Passed]);
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Review));
         // Not a clean merge: the cap on those is untouched.
         assert_eq!(Facts::fold(&events).main_merges, 0);
+        // The code and behaviour reviews stand (D-52-1): one review of the
+        // resolution, and the merge step follows.
+        events.push(review(ReviewKind::Merge, &[]));
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
+    }
+
+    #[test]
+    fn a_clean_merge_of_main_starts_no_review_and_its_commit_is_the_head() {
+        let mut events = up_to_review(&[]);
+        events.push(Event::MainMerged { commit: sha("m1") });
+        assert_eq!(Facts::fold(&events).head, Some(sha("m1")));
+        assert_eq!(at(&events, None), Position::Run(Step::Check));
+        events.extend(shipped("m1"));
+        let green = pr_read("m1", PrState::Open, &[CheckState::Passed]);
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
+    }
+
+    #[test]
+    fn a_merge_of_main_edited_by_hand_gets_a_resolution_review_whose_findings_are_fixed() {
+        for event in [
+            Event::MainMerged { commit: sha("h1") },
+            Event::MainMergedBeforeRerun { commit: sha("h1") },
+        ] {
+            let mut events = up_to_review(&[]);
+            events.push(event);
+            events.push(resolved("h1", &[], &["src/other.rs"]));
+            assert_eq!(Facts::fold(&events).head, Some(sha("h1")));
+            assert_eq!(at(&events, None), Position::Run(Step::Check));
+            events.extend(shipped("h1"));
+            let green = pr_read("h1", PrState::Open, &[CheckState::Passed]);
+            assert_eq!(at(&events, Some(&green)), Position::Run(Step::Review));
+            events.push(review(ReviewKind::Merge, &[7]));
+            assert_eq!(at(&events, Some(&green)), Position::Run(Step::Fix));
+        }
     }
 
     #[test]
