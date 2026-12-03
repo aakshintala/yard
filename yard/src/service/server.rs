@@ -163,7 +163,9 @@ impl Server {
         let on = self.config.identity.enforce == Enforce::On;
         let name = caller.actor.name();
         let word = command_word(command);
-        if on && caller.token == Presented::Bad {
+        // A token that is missing from the store, expired, revoked or bound
+        // to another uid: one answer, with no detail about which.
+        if caller.token == Presented::Bad && (on || authz::always_applied(command)) {
             return Err(CliError::Service("unauthorized".to_string()));
         }
         let refusals = [

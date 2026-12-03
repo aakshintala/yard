@@ -25,6 +25,7 @@ What the stage 1 modules promise each other. `spec.md` says why; this page says 
 | `src/worker/` | `yard worker` and its messages with `yardd` (`protocol.rs`) | The worker protocol; `docs/design/worker.md` |
 | `src/service/`, `src/dispatcher.rs`, `src/bin/yardd.rs` | `yardd`: the socket server, the dispatcher, the build cap and merge hold around a pass, backups | Scheduling, caps, brakes, the CLI's socket |
 | `src/service/actor.rs`, `src/service/tokens.rs` | The actor per request (peer uid, token), token format and hash; `yard token` | Who is asking (design: `docs/design/identities.md`) |
+| `src/service/authz.rs` | `authorize`: what each identity may do, by the design's table | A new command's row, or a change to who may run one |
 | `tests/end_to_end.rs` | One ticket through the conductor on fakes | A case for new conductor behaviour |
 
 One ticket owns one row. A ticket that needs another row's file adds to it and changes nothing that is there.
@@ -136,6 +137,7 @@ Every model job's brief is the ticket's title and body, then an `## Amendments` 
 - Build, fix and check jobs take a build slot; diagnose, review, verify and questions do not. A start that finds every slot taken waits at most half the lease, then ends the pass as a wait. A job found again by key after a restart holds a slot only when the runner still has it (#20).
 - A pass that ends in an error is retried after the wait; the third error in a row parks the ticket with `pass_failed`. A `PassRunning` error neither counts nor resets the count. The count is in memory, and `yardd` appends the park without the claim (#32).
 - Each request resolves an actor: a peer on yardd's own uid is `admin`; otherwise a live token's identity, its `bind_uid` matching the peer; otherwise `uid:<n>`. `yard token issue`, `list` and `revoke` are admin only and `rotate` acts on the token presented, under every `enforce` value; a bad token is `unauthorized` for `yard token` and logged for every other command, which runs as before. Claims carry `gen`, from a store-wide counter, never reused.
+- `authz::authorize(actor, command, facts)` is the one place that says what an identity may do: the table in section 1 of `docs/design/identities.md`. Under `enforce = "on"` yardd applies its refusals, refuses a request from another uid with no valid token, and refuses a `--by` or `--from` that is not the actor's name; under `off` and `warn` it logs them and the command runs, except `yard token`, whose row always holds. Where `--by` is absent yardd fills `by` from the actor, under every value. `on` fails to load while `[service] host` has no `worker_token`: yardd would run jobs and checks as its own children, which are admin. A `--direct` write carries `by: "direct:<uid>"`, whatever `--by` says.
 - The socket mode is 0660. The server refuses any request that names a path; a body file goes over the socket as stdin. `yard run` through `yardd` goes through the dispatcher's admission and runs as `run@<host>` (#20). Backups are `VACUUM INTO` every `backup_secs`, keeping the newest `backup_keep` (#20).
 
 ## Console

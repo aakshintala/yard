@@ -207,7 +207,8 @@ pub enum Command {
     Close {
         /// The topic's root, or any post in it.
         id: i64,
-        /// Who closes it: the root's author or recipient.
+        /// Who closes it: the root's author or recipient. Checked against the caller's token: it must
+        /// be the caller's own name.
         #[arg(long)]
         by: String,
         /// Why it closes.
@@ -2187,14 +2188,61 @@ esac
                 "ticket", "new", "--repo", "r", "--title", "t", "--kind", "epic",
             ],
             &["ticket", "close", "t-1"],
-            &["ticket", "close", "t-1", "--note", "x"],
             &["ticket", "block", "t-1"],
             &["claim", "t-1", "--holder", "lane-a"],
-            &["ack", "t-1"],
             &["post"],
         ] {
             let args = ["yard", "--config", "unused.toml"].iter().chain(args);
             assert!(Cli::try_parse_from(args).is_err());
+        }
+    }
+
+    #[test]
+    fn by_is_optional_and_still_parses() {
+        for args in [
+            &["ack", "t-1"][..],
+            &["unpark", "t-1"],
+            &["answer", "t-1", "--text", "A"],
+            &["settle", "t-1", "3", "--text", "R"],
+            &["ticket", "close", "t-1", "--note", "x"],
+            &["ticket", "tier", "t-1", "deep"],
+        ] {
+            let base = ["yard", "--config", "unused.toml"];
+            let mut bare = Cli::try_parse_from(base.iter().chain(args)).unwrap();
+            assert_eq!(by_of(&mut bare.command), Some(&mut None), "{args:?}");
+            let given = base.iter().chain(args).chain(&["--by", "surveyor"]);
+            let mut given = Cli::try_parse_from(given).unwrap();
+            let by = Some("surveyor".to_string());
+            assert_eq!(by_of(&mut given.command), Some(&mut by.clone()));
+            // yardd fills an absent name and keeps a given one; --direct
+            // overwrites either.
+            set_by(&mut bare.command, "flywheel", false);
+            set_by(&mut given.command, "flywheel", false);
+            assert_eq!(by_of(&mut bare.command).unwrap().as_deref(), Some("flywheel"));
+            assert_eq!(by_of(&mut given.command), Some(&mut by.clone()));
+            set_by(&mut given.command, "direct:7", true);
+            assert_eq!(by_of(&mut given.command).unwrap().as_deref(), Some("direct:7"));
+        }
+        // A command with no `by` is left alone.
+        let mut list = Cli::try_parse_from(["yard", "--config", "c", "ticket", "list"]).unwrap();
+        assert!(by_of(&mut list.command).is_none());
+    }
+
+    #[test]
+    fn the_help_of_every_by_says_it_is_checked_against_the_token() {
+        use clap::CommandFactory;
+        let mut root = Cli::command();
+        let ticket = |root: &mut clap::Command, name: &str| {
+            let ticket = root.find_subcommand_mut("ticket").unwrap();
+            ticket.find_subcommand_mut(name).unwrap().render_long_help().to_string()
+        };
+        let mut helps = vec![ticket(&mut root, "close"), ticket(&mut root, "tier")];
+        for name in ["ack", "unpark", "answer", "settle", "close"] {
+            let command = root.find_subcommand_mut(name).unwrap();
+            helps.push(command.render_long_help().to_string());
+        }
+        for help in helps {
+            assert!(help.contains("Checked against the caller's token"), "{help}");
         }
     }
 
