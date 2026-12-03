@@ -5307,6 +5307,19 @@ fn hand_pushed(world: &World, state: CheckState) -> (TicketId, CommitSha) {
 }
 
 #[test]
+fn a_head_moved_park_handed_to_another_taker_is_still_adopted() {
+    let world = World::new();
+    let (ticket, _) = hand_pushed(&world, CheckState::Pending);
+    world
+        .store
+        .move_park(ticket, "flywheel", "surveyor", "yours", || Ok(()))
+        .unwrap();
+    assert_eq!(world.record(ticket).last().unwrap(), "park.moved");
+    world.git.leave_unchanged_for(2);
+    assert_eq!(adopt(&world, ticket).unwrap(), ["head.adopted", "unparked"]);
+}
+
+#[test]
 fn a_review_left_behind_on_the_old_head_is_not_recorded_on_an_adopted_head() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
