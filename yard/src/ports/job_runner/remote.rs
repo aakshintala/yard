@@ -98,26 +98,23 @@ impl Connection {
         self.lock_pending().insert(id, sent);
         if !self.alive() {
             self.lock_pending().remove(&id);
-            return Err(self.gone(port));
+            return Err(self.gone());
         }
-        if let Err(error) = self.send(&make(id)) {
+        // A write that fails means the connection is broken.
+        if self.send(&make(id)).is_err() {
             self.lock_pending().remove(&id);
-            return Err(match error {
-                PortError::Failed { message, .. } => PortError::Failed { port, message },
-                other => other,
-            });
+            return Err(self.gone());
         }
         match received.recv() {
             Ok(Message::Error { error, .. }) => Err(error.into_port(port)),
             Ok(reply) => Ok(reply),
-            Err(_) => Err(self.gone(port)),
+            Err(_) => Err(self.gone()),
         }
     }
 
-    fn gone(&self, port: &'static str) -> PortError {
-        PortError::Failed {
-            port,
-            message: format!("the worker for {} is not connected", self.host),
+    fn gone(&self) -> PortError {
+        PortError::HostDown {
+            host: self.host.clone(),
         }
     }
 
@@ -259,7 +256,9 @@ impl RemoteJobRunner {
     fn connection(&self) -> Result<Arc<Connection>, PortError> {
         self.workers
             .get(&self.host)
-            .ok_or_else(|| failed(format!("the worker for {} is not connected", self.host)))
+            .ok_or_else(|| PortError::HostDown {
+                host: self.host.clone(),
+            })
     }
 }
 

@@ -207,3 +207,9 @@ worker_token_days = 30
 # [roles.coordinator]
 # Open commitments the role may have at most. Default 30.
 # commitments_cap = 30
+# Grants beyond the shared set (docs/design/identities.md, section 1):
+# close, tier, block, run, pause, settle, models, workflows, cancel, caps,
+# caps_lower, cache. Any other name fails the load. For surveyor, flywheel
+# and switchyard they add to the column's defaults; may_not takes one away.
+# may = ["settle"]
+# may_not = []

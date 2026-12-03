@@ -8,7 +8,7 @@ use std::time::Duration;
 use ring::digest::{SHA256, digest};
 use ring::rand::{SecureRandom, SystemRandom};
 
-use super::actor::{Actor, Caller, Presented};
+use super::actor::{Actor, Caller};
 use crate::cli::{CliError, Output, OwnerCommand};
 use crate::store::Store;
 use crate::types::Timestamp;
@@ -54,7 +54,7 @@ pub fn owner_command(
     caller: &Caller,
     store: &Store,
 ) -> Result<Output, CliError> {
-    if caller.token == Presented::Bad {
+    if caller.token.is_rejected() {
         return Err(CliError::Service("unauthorized".to_string()));
     }
     if caller.actor != Actor::Admin {
@@ -120,6 +120,7 @@ pub fn owner_command(
 mod tests {
     use std::sync::Arc;
 
+    use super::super::actor::Presented;
     use super::*;
     use crate::ports::clock::fake::FakeClock;
 

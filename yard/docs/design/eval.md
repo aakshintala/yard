@@ -34,10 +34,11 @@ Why mirrors and not forks: an account cannot fork its own repo, and a pull reque
 | CI | Enable Actions. The product repo's PR checks run on hosted runners and read no secrets or repo variables. Workflows that are not PR checks and need secrets (release, scheduled jobs) are disabled on the mirror. A pair's ticket starts in neither arm until the checks that run on the first push have finished on both of its mirrors, and the script has found a saved build cache under the same key on both, so both arms start warm alike. A mirror whose first checks failed or saved no cache is a setup bug before any ticket has run: it is fixed or remade, and counts as no dropped ticket |
 | Required checks | The script copies the product repo's base-branch ruleset to each mirror: rulesets do not come with a push. The one script of the old tools that names the ruleset by id reads the mirror's id from config; the rest read required checks by branch |
 | Yard's Apps | The agents App and the reviewer App are installed on the `yard` arm's mirrors only |
-| Issues | Each mirror gets one issue, its pair's ticket, from the frozen text of section 4. It is the first thing created there, so it is number 1 in both mirrors of the pair. Nothing else is created on a mirror before its ticket runs: an issue or a PR takes a number that a reset of the git history does not give back |
+| Issues | Each mirror gets one open issue, its pair's ticket, from the frozen text of section 4. It is created straight after the closed placeholders of the next row, so it carries the pair's number in both mirrors of the pair. Nothing else is created on a mirror before its ticket runs: an issue or a PR takes a number that a reset of the git history does not give back |
 | Clones | Each arm works from its own clone of each of its mirrors, under its own worktree root. The `old` arm has one run directory per mirror, since its tools assume one repo per run directory. No eval worktree is cut from a clone of the real repo |
-| Branch names | Every eval branch starts `eval-<pair>-`. Every mirror's ticket is issue 1, so without the pair a branch name would repeat across mirrors in one worktree root, and without the prefix it could carry the name of an old branch of the real repo |
-| After | The mirrors are archived when the report is written. Nothing is carried back to the real repo by the eval; a ticket's fix lands there later through whichever system is in use |
+| Branch names | Every eval branch starts `eval-<pair>-`, so no branch can carry the name of an old branch of the real repo |
+| Issue numbers | Pair `NN`'s ticket is issue `NN` on both of its mirrors. The mirror script first files and closes `NN` minus 1 placeholder issues, each with the title `placeholder` and an empty body, the same on both mirrors. The old tools name a lane's session and its inbox by issue number alone, on a host and not in a run directory, so ten tickets with the same issue number would share one session name and one inbox: one live lane would make the others look live, and a ruling for one pair would reach all ten. The 10 pairs are 01 to 10, the reserves' pairs 11 to 14, the smoke pair 20; no lane inbox below 100 exists on either host from the real repo. The first pull request on a mirror is then `NN` plus 1 in both arms. Rejected: a namespace setting in the old tools for session names and inboxes; it changes four scripts the eval is meant to measure unchanged |
+| After | The mirrors are archived when the report is written. Before that, the run's evidence is copied under `eval/<run>/` in yard's repo: both arms' squashed diffs, the judge's inputs and scores, the ruling log, and each ticket's CI results and layer A rows, so every link in the report resolves without a mirror. A run's mirrors are deleted once its report is accepted, and not before. Deletion is the owner's step: it needs a credential that deletes repos, which no script or role of the eval holds. During a run nothing is deleted (section 8). Nothing is carried back to the real repo by the eval; a ticket's fix lands there later through whichever system is in use |
 
 UNVERIFIED: that the product repo's CI passes on a mirror at the pinned commit with no change. E2 checks it on a smoke pair, two more mirrors made the same way that carry no ticket of the 10 and are archived after.
 
@@ -211,14 +212,14 @@ In the old tools' repo, not yard's. Done when:
 
 - [ ] Every place that names the product repo reads one setting instead, with the product repo as its default, so each run directory works against its own mirror; the brief templates take the repo's name and checkout path as values.
 - [ ] A ticket started with the setting pointing at a scratch repo opens its PR, reads its rulings and merges there, and makes no call to the product repo.
-- [ ] A wrapper runs the lane check once per run directory, each with its own repo setting, and prints one list with the pair on every line. It gives one combined inbox whose entries are named by pair and ticket: every mirror's ticket is issue 1, so a name by ticket alone collides. It prints a line only for a mirror with a live lane or a line that is not live, and prints the summary lines once. The lane check and the shared library are otherwise unchanged.
+- [ ] A wrapper runs the lane check once per run directory, each with its own repo setting, and prints one list with the pair on every line. It gives one combined inbox whose entries are named by pair; a pair's ticket number is its pair number (section 3), so the lanes' own inboxes and session names do not collide. It prints a line only for a mirror with a live lane or a line that is not live, and prints the summary lines once. The lane check and the shared library are otherwise unchanged.
 - [ ] The guard that limits which repos a lane's GitHub calls may reach is not changed by this ticket. Adding a repo to it widens a permission and is done apart, by the owner.
 
 ### E2. The mirrors
 
 Done when:
 
-- [ ] One script makes a pair of mirrors as section 3 gives, and one archives a pair. No mirror is deleted. A test shows a mirror made from a clone holding later commits, other branches and tags has one ref and no commit past the pinned one.
+- [ ] One script makes a pair of mirrors as section 3 gives, and one archives a pair. Neither script can delete a mirror. A test shows pair 07's first open issue is number 7 on both mirrors, after six closed placeholders. The placeholders are filed before any other issue or pull request on a mirror, and the script that files a pair's ticket fails as a setup fault unless issue `NN` is open on both mirrors and carries the ticket's title. A test shows a mirror made from a clone holding later commits, other branches and tags has one ref and no commit past the pinned one.
 - [ ] On the smoke pair, CI is green at the pinned commit with the same required checks as the product repo.
 - [ ] Each of the `yard` arm's mirrors is a configured repo of yardd with one-model lists per step and tier; `yard doctor` passes for each.
 - [ ] The `old` arm's clones and worktree root exist, and E1's setting names each ticket's mirror.
@@ -241,7 +242,7 @@ Done when:
 
 - [ ] The pool with each issue's size, every seed tried, the 10 drawn and each stratum's two reserves in order are in a file in `eval/`, with the check of each reserve against section 4's rules; the triage role has written each issue's frozen text.
 - [ ] The 10 and the reserves are marked blocked on the product repo with a comment naming the eval; E5 ends by removing the mark.
-- [ ] Each pair's issue is number 1 on both of its mirrors.
+- [ ] Each pair's issue carries the pair's number on both of its mirrors.
 
 ### E5. The run
 
@@ -256,4 +257,5 @@ Done when:
 
 - [ ] The report of section 9 is merged under `docs/`, with both judges' scores, and names which of the four results holds.
 - [ ] move.md is amended as section 10 gives.
-- [ ] Every mirror is archived.
+- [ ] The evidence section 3 lists is merged under `eval/<run>/`, and a test follows every link in the report to a file in the repo, none to a mirror.
+- [ ] Every mirror is archived. The report's last section lists the mirrors to delete once it is accepted.
