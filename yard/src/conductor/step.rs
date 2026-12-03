@@ -122,6 +122,9 @@ pub enum ParkReason {
     /// A finding the last two verifies in a row left open: a third fix on the
     /// same brief will not close it, so a role decides.
     FindingStuck,
+    /// The host or a tool stopped a job, not the change. The repo's
+    /// `environment_hints` that match `seen` are added to it.
+    Environment,
 }
 
 /// The short report the conductor writes when it stops a ticket: the step,

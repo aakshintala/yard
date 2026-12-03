@@ -12,7 +12,7 @@ use super::position::{
     Position, REVIEWS, failed_checks, next_step, place, stuck_seen,
 };
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
-use crate::config::touches_deep;
+use crate::config::{EnvironmentHint, environment_hints, touches_deep};
 use crate::dispatcher::UNPARKED;
 use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Resolution, Worktree};
@@ -48,6 +48,9 @@ pub struct Config {
     pub ci_start: Duration,
     /// The checks every head gets: one GitHub lists no check for is pending.
     pub required_checks: Vec<String>,
+    /// The repo's `environment_hints`, added to the `seen` of an `environment`
+    /// park whose text they match.
+    pub environment_hints: Vec<EnvironmentHint>,
 }
 
 pub struct Conductor<'a> {
@@ -300,6 +303,12 @@ impl Conductor<'_> {
                     }
                     Err(Halt::Error(error)) => return Err(error),
                 },
+            };
+            let outcome = match outcome {
+                Outcome::Park(report) => {
+                    Outcome::Park(with_hints(&self.config.environment_hints, report))
+                }
+                outcome => outcome,
             };
             // When a settle landed since the record was read, place again.
             if let Outcome::Park(report) = &outcome
@@ -2466,6 +2475,21 @@ fn preexisting_ticket(from: &Ticket, finding: &Finding) -> NewTicket {
     filed(from, format!("Pre-existing: {first}"), body)
 }
 
+/// An `environment` park with the hints matching its `seen` added to it, one
+/// line each, in config order. A hint already in `seen` is not added again,
+/// so a pass that finds the park in the record leaves it as it is.
+fn with_hints(hints: &[EnvironmentHint], mut report: ParkReport) -> ParkReport {
+    if report.reason != ParkReason::Environment {
+        return report;
+    }
+    for hint in environment_hints(hints, &report.seen) {
+        if !report.seen.lines().any(|line| line == hint) {
+            report.seen = format!("{}\n{hint}", report.seen);
+        }
+    }
+    report
+}
+
 fn unusable(step: Step, kind: JobKind, result: JobResult) -> Halt {
     Halt::Park(ParkReport {
         step,
@@ -2526,6 +2550,37 @@ mod tests {
         let brief = with_diagnosis("Fix it".to_string(), &facts);
         let _ = std::fs::remove_file(&path);
         assert!(brief.contains("the cause is the widget"), "{brief}");
+    }
+
+    #[test]
+    fn an_environment_park_gets_the_matching_hints_in_config_order_once() {
+        let hint = |pattern: &str, hint: &str| EnvironmentHint {
+            pattern: pattern.to_string(),
+            hint: hint.to_string(),
+        };
+        let hints = [
+            hint("from_session", "run it with FIBER_NO_SESSION=1"),
+            hint("FROM_SESSION", "not matched: the pattern is case-sensitive"),
+            hint("disk", "free space under /tmp"),
+        ];
+        let park = |reason, seen: &str| ParkReport {
+            step: Step::Build,
+            reason,
+            seen: seen.to_string(),
+            logs: Vec::new(),
+        };
+        let seen = "the test refuses from_session on a full disk";
+
+        let hinted = with_hints(&hints, park(ParkReason::Environment, seen));
+        assert_eq!(
+            hinted.seen,
+            format!("{seen}\nrun it with FIBER_NO_SESSION=1\nfree space under /tmp")
+        );
+        // The park read back from the record is not hinted twice.
+        assert_eq!(with_hints(&hints, hinted.clone()), hinted);
+        // Only an `environment` park is hinted.
+        let other = park(ParkReason::JobFailed, seen);
+        assert_eq!(with_hints(&hints, other.clone()), other);
     }
 
     /// A process spawned while a pass holds its lock has a copy of the lock

@@ -82,6 +82,7 @@ impl World {
                 deep_paths: Vec::new(),
                 ci_start: CI_START,
                 required_checks: Vec::new(),
+                environment_hints: Vec::new(),
             },
         }
     }
@@ -4614,6 +4615,7 @@ fn run_with_deep_paths(world: &World, ticket: TicketId, deep_paths: &[&str]) -> 
             deep_paths: deep_paths.iter().map(|path| path.to_string()).collect(),
             ci_start: CI_START,
             required_checks: Vec::new(),
+            environment_hints: Vec::new(),
         },
     };
     conductor.run(ticket).unwrap()

@@ -451,16 +451,16 @@ impl Repo {
     pub fn default_ci_start() -> Duration {
         Duration::from_secs(60 * u64::from(DEFAULT_CI_START_MINUTES))
     }
+}
 
-    /// The hints whose `pattern` is a case-sensitive substring of an
-    /// `environment` park's text, in config order.
-    pub fn environment_hints(&self, text: &str) -> Vec<&str> {
-        self.environment_hints
-            .iter()
-            .filter(|hint| text.contains(&hint.pattern))
-            .map(|hint| hint.hint.as_str())
-            .collect()
-    }
+/// The hints whose `pattern` is a case-sensitive substring of an
+/// `environment` park's text, in config order.
+pub fn environment_hints<'a>(hints: &'a [EnvironmentHint], text: &str) -> Vec<&'a str> {
+    hints
+        .iter()
+        .filter(|hint| text.contains(&hint.pattern))
+        .map(|hint| hint.hint.as_str())
+        .collect()
 }
 
 /// Whether any of `paths` is under one of `deep_paths`. A prefix matches
@@ -1127,11 +1127,17 @@ mod tests {
         let config = Config::parse(&text, Path::new("")).unwrap();
         let repo = &config.repos["example/widgets"];
         assert_eq!(
-            repo.environment_hints("test refuses from_session; disk full"),
+            environment_hints(
+                &repo.environment_hints,
+                "test refuses from_session; disk full"
+            ),
             ["first", "second", "third"]
         );
-        assert_eq!(repo.environment_hints("a new session"), ["third"]);
-        assert!(repo.environment_hints("FROM_SESSION").is_empty());
+        assert_eq!(
+            environment_hints(&repo.environment_hints, "a new session"),
+            ["third"]
+        );
+        assert!(environment_hints(&repo.environment_hints, "FROM_SESSION").is_empty());
 
         let unset = Config::parse(&testing::text("yard.db"), Path::new("")).unwrap();
         assert!(unset.repos["example/widgets"].environment_hints.is_empty());
