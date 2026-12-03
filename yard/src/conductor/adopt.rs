@@ -84,7 +84,9 @@ pub fn adopt(
             Err(other) => Err(other.to_string()),
         }
     };
-    Ok(store.append_events_if(ticket, unchanged, &[adopted, unparked])?)
+    Ok(store.append_events_if(ticket, |rows| {
+        unchanged(rows).map(|()| vec![adopted, unparked])
+    })?)
 }
 
 /// Whether the record's last row, past any `park.moved`, is a `head_moved`

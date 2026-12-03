@@ -71,21 +71,22 @@ impl Store {
     /// Record `by`'s decision on `ticket` and append `events` after it, in
     /// one transaction: `yard answer` records the answer with
     /// `questions.answered` and `unparked`, and `yard unpark --note` the
-    /// note with `unparked`. `check` reads the ticket's record
-    /// inside the transaction; when it refuses, nothing is written.
+    /// note with `unparked`. `events` reads the ticket's record inside
+    /// the transaction and returns the events to append; when it refuses,
+    /// nothing is written.
     pub fn record_answer(
         &self,
         ticket: TicketId,
         by: &str,
         sentence: &str,
-        check: impl FnOnce(&[EventRow]) -> Result<(), String>,
-        events: &[(String, Value)],
+        events: impl FnOnce(&[EventRow]) -> Result<Vec<(String, Value)>, String>,
     ) -> Result<Decision, StoreError> {
         let tx = self.transaction()?;
-        check(&self.events(ticket)?).map_err(|reason| StoreError::Refused { ticket, reason })?;
+        let events = events(&self.events(ticket)?)
+            .map_err(|reason| StoreError::Refused { ticket, reason })?;
         let decision =
             self.insert_decision(ticket, DecisionKind::Role, sentence, None, Some(by), None)?;
-        for (name, payload) in events {
+        for (name, payload) in &events {
             self.append_event(ticket, name, payload)?;
         }
         tx.commit()?;

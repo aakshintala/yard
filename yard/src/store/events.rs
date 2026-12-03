@@ -130,18 +130,19 @@ impl Store {
         })
     }
 
-    /// Append `events` to a ticket's record in one transaction, after `check`
-    /// reads the record inside it. When `check` refuses, nothing is written
-    /// and the call fails with [`StoreError::Refused`]. For a role's write
-    /// that depends on the record, made without the claim (`yard adopt`).
+    /// Append the events `decide` returns to a ticket's record in one
+    /// transaction; `decide` reads the record inside it. When `decide`
+    /// refuses, nothing is written and the call fails with
+    /// [`StoreError::Refused`]. For a role's write that depends on the
+    /// record, made without the claim (`yard adopt`, `yard unpark`).
     pub fn append_events_if(
         &self,
         ticket: TicketId,
-        check: impl FnOnce(&[EventRow]) -> Result<(), String>,
-        events: &[(String, Value)],
+        decide: impl FnOnce(&[EventRow]) -> Result<Vec<(String, Value)>, String>,
     ) -> Result<Vec<EventRow>, StoreError> {
         let tx = self.transaction()?;
-        check(&self.events(ticket)?).map_err(|reason| StoreError::Refused { ticket, reason })?;
+        let events = decide(&self.events(ticket)?)
+            .map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = events
             .iter()
             .map(|(name, payload)| self.append_event(ticket, name, payload))

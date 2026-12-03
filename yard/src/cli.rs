@@ -1082,15 +1082,18 @@ pub fn execute_store_guarded(
             note_file,
         } => {
             let by = named(by)?;
-            let payload = json!({ "by": by });
-            let name = crate::dispatcher::UNPARKED;
+            let events = |rows: &[EventRow]| {
+                guard()?;
+                unpark_events(rows, by).map_err(|error| error.to_string())
+            };
             let note = match (note, note_file.as_deref()) {
                 (Some(note), _) => note.clone(),
                 (None, Some(path)) => read_text(path, stdin)?,
                 (None, None) => {
-                    let row = store.append_event_checked(*ticket, name, &payload, guard)?;
-                    let text = event_line(&row);
-                    return Output::new(row, text);
+                    let rows = store.append_events_if(*ticket, events)?;
+                    let text = rows.iter().map(event_line).collect::<Vec<_>>().join("\n");
+                    // The value stays the `unparked` row, which is always last.
+                    return Output::new(rows.last(), text);
                 }
             };
             // The limit is on the text as given, whitespace included.
@@ -1103,8 +1106,7 @@ pub fn execute_store_guarded(
             if note.is_empty() {
                 return Err(CliError::Service("the note is blank".to_string()));
             }
-            let unparked = (name.to_string(), payload);
-            let decision = store.record_answer(*ticket, by, note, |_| guard(), &[unparked])?;
+            let decision = store.record_answer(*ticket, by, note, events)?;
             let text = format!("{} recorded; {ticket} may run again", decision.name());
             Output::new(decision, text)
         }
@@ -1149,13 +1151,9 @@ pub fn execute_store_guarded(
             };
             let answered = Event::QuestionsAnswered { by: by.to_string() }.to_row()?;
             let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
-            let decision = store.record_answer(
-                *ticket,
-                by,
-                answer.trim(),
-                parked_on_questions,
-                &[answered, unparked],
-            )?;
+            let decision = store.record_answer(*ticket, by, answer.trim(), |rows| {
+                parked_on_questions(rows).map(|()| vec![answered, unparked])
+            })?;
             let text = format!("{} recorded; {ticket} may run again", decision.name());
             Output::new(decision, text)
         }
@@ -1208,6 +1206,22 @@ pub fn execute_store_guarded(
             Output::new(decision, text)
         }
     }
+}
+
+/// What `yard unpark` by `by` appends: `unparked`, and before it
+/// `rounds.acknowledged` by the same actor when the last record is a
+/// `round_limit` park. Unparking that park is the acknowledgement.
+fn unpark_events(rows: &[EventRow], by: &str) -> Result<Vec<(String, Value)>, serde_json::Error> {
+    let round_limit = matches!(
+        crate::store::last_record(rows).map(Event::from_row),
+        Some(Ok(Event::Parked(report))) if report.reason == ParkReason::RoundLimit
+    );
+    let acknowledged = Event::RoundsAcknowledged { by: by.to_string() };
+    let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
+    Ok(match round_limit {
+        true => vec![acknowledged.to_row()?, unparked],
+        false => vec![unparked],
+    })
 }
 
 /// The longest note `yard unpark --note` takes, in characters.
@@ -2090,6 +2104,59 @@ mod tests {
         let record = world.store.events(TicketId(1)).unwrap();
         assert!(record.iter().any(|event| event.name == "merge.done"));
         assert!(!record.iter().any(|event| event.name == "unparked"));
+    }
+
+    /// An unpark of a `round_limit` park acknowledges the round first, by the
+    /// unparking actor, owner included: the next pass runs round 6 instead of
+    /// parking `round_limit` again.
+    #[test]
+    fn unparking_a_round_limit_park_acknowledges_the_round() {
+        let cases: [&[&str]; 2] = [
+            &["unpark", "t-1", "--by", "owner"],
+            &[
+                "unpark",
+                "t-1",
+                "--by",
+                "flywheel",
+                "--note",
+                "Fix the loop bound.",
+            ],
+        ];
+        for (n, unpark) in cases.into_iter().enumerate() {
+            let (world, _) = parked_on_round_limit(&format!("unpark-acks-{n}"), &["off by one"]);
+            world.yard(unpark).unwrap();
+            let by = unpark[3];
+            let record = world.store.events(TicketId(1)).unwrap();
+            let tail: Vec<(&str, &Value)> = record[record.len() - 2..]
+                .iter()
+                .map(|event| (event.name.as_str(), &event.payload))
+                .collect();
+            assert_eq!(
+                tail,
+                [
+                    ("rounds.acknowledged", &json!({ "by": by })),
+                    ("unparked", &json!({ "by": by })),
+                ]
+            );
+
+            let next = world
+                .yard(&["run", "t-1", "--host", "lane-host", "--holder", "lane-a"])
+                .unwrap();
+            assert_ne!(next.code, EXIT_PARK, "{by}: {}", next.text);
+            let record = world.store.events(TicketId(1)).unwrap();
+            let parks = record.iter().filter(|e| e.name == "parked").count();
+            assert_eq!(parks, 1, "{by}");
+        }
+    }
+
+    /// An unpark of any other park appends `unparked` alone.
+    #[test]
+    fn unparking_another_park_acknowledges_nothing() {
+        let world = parked_on_failed("unpark-no-ack", JobKind::Build);
+        world.yard(&["unpark", "t-1", "--by", "flywheel"]).unwrap();
+        let record = world.store.events(TicketId(1)).unwrap();
+        assert!(!record.iter().any(|e| e.name == "rounds.acknowledged"));
+        assert_eq!(record.last().unwrap().name, "unparked");
     }
 
     /// Settling one of two open findings leaves the `round_limit` park the
