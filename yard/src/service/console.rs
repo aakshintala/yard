@@ -56,6 +56,7 @@ const TEST_WRITE: &str = "/api/test/write";
 
 const ENROL: &str = include_str!("../../console/enrol.html");
 const ENROL_JS: &str = include_str!("../../console/enrol.js");
+const ORIGIN_JS: &str = include_str!("../../console/origin.js");
 
 pub struct Console {
     pub config: Config,
@@ -353,6 +354,7 @@ impl Console {
             "/app.css" => Answer::asset("text/css; charset=utf-8", APP_CSS),
             "/enrol" => Answer::asset("text/html; charset=utf-8", ENROL),
             "/enrol.js" => Answer::asset("text/javascript; charset=utf-8", ENROL_JS),
+            "/origin.js" => Answer::asset("text/javascript; charset=utf-8", ORIGIN_JS),
             "/api/system" => match self.system() {
                 Ok(value) => Answer::json(200, &value),
                 Err(error) => {
@@ -509,6 +511,19 @@ impl Console {
                 json!({ "repo": name, "state": state, "note": null })
             })
             .collect();
+        let passkeys: Vec<Value> = store
+            .owner_credentials()?
+            .iter()
+            .rev()
+            .map(|credential| {
+                json!({
+                    "label": credential.label,
+                    "kind": passkey::kind(&credential.passkey),
+                    "created_at": credential.created_at.0,
+                    "last_used_at": credential.last_used_at.map(|at| at.0),
+                })
+            })
+            .collect();
         Ok(json!({
             "hosts": hosts,
             "launching": {
@@ -523,6 +538,7 @@ impl Console {
                 "nightly_at": null,
                 "nightly_ok": null,
             },
+            "passkeys": passkeys,
         }))
     }
 }

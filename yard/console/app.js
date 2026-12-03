@@ -45,6 +45,7 @@ async function load(name) {
     return !same;
   }
 }
+const PASSKEY_KIND = { built_in: "Built into this kind of device", separate: "Separate key or another device", unknown: "Not recorded" };
 const TAB_SOURCE = { needs: "needs-you", tickets: "tickets", roles: "roles", activity: "activity", system: "system" };
 /* The endpoints behind the open detail view; the first is its main one. */
 function detailSources() {
@@ -348,6 +349,10 @@ const SCREENS = {
         <div class="meta">${esc(q.reset)}</div></div>`).join("") : `<div class="row meta">Not known.</div>`}</div>
       <h2 class="sec">Store</h2><div class="list"><div class="row"><div class="l1"><span class="title">Last backup</span><span>${d.backup.last_at ? `${hm(d.backup.last_at)} to ${esc(d.backup.target)}` : "none yet"}</span></div>
         <div class="meta">${d.backup.nightly_at ? `Nightly push ${hm(d.backup.nightly_at)}, ${d.backup.nightly_ok ? "done" : "failed"}` : "No nightly push yet"}</div></div></div>
+      <h2 class="sec">Passkeys</h2><div class="list">${(d.passkeys || []).length ? d.passkeys.map(k => `
+        <div class="row"><div class="l1"><span class="title">${esc(k.label)}</span><span class="meta">${k.last_used_at ? `used ${hm(k.last_used_at)}` : "not used yet"}</span></div>
+        <div class="meta">${PASSKEY_KIND[k.kind] || PASSKEY_KIND.unknown}</div></div>`).join("") + `
+        <div class="row"><a class="btn" href="enrol">Add another passkey</a></div>` : `<div class="row meta">None registered. Run <code>yard owner enroll</code> on the yardd host, then open <a href="enrol">Register a passkey</a>.</div>`}</div>
       <h2 class="sec">Actions</h2>
       ${[["pause", "Pause launching"], ["resume", "Resume launching"], ["restart-role", "Restart a role"], ["restart-workers", "Restart yardd's workers"], ["stop-lane", "Stop a lane"]].map(([k, l]) =>
         `<button type="button" class="btn ${k === "stop-lane" || k === "restart-workers" ? "danger" : ""}" data-action="${k}" ${(k === "pause" && !on) || (k === "resume" && on) ? "disabled" : ""}>${l}</button>`).join("")}

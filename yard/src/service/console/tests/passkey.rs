@@ -941,3 +941,64 @@ fn the_relying_party_needs_a_secure_origin_that_matches_its_id() {
     let error = relying_party(&never).err().unwrap();
     assert!(error.contains("session_days"), "{error}");
 }
+
+#[test]
+fn system_lists_live_passkeys_newest_first_with_their_kind() {
+    let (world, _phone) = enrolled("system-passkeys");
+    let key = Authenticator::new(9);
+    code(&world, "fghij-67890", "key");
+    let answer = enrol(world.addr, &key, "fghij-67890");
+    assert_eq!(status(&answer), "200", "{answer}");
+    let passkeys = json_body(&get(world.addr, "/api/system"))["passkeys"].clone();
+    let labels: Vec<&str> = passkeys
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["key", "phone"]);
+    // The browser reported `internal` among the transports.
+    assert_eq!(passkeys[1]["kind"], "built_in");
+    assert_eq!(passkeys[1]["created_at"], world.store.now().0);
+    assert!(passkeys[1]["last_used_at"].is_i64(), "{passkeys}");
+    assert!(passkeys[0]["last_used_at"].is_null());
+
+    let id = world.store.owner_credentials().unwrap()[1].id;
+    world.store.revoke_owner_credential(id, "admin").unwrap();
+    let passkeys = json_body(&get(world.addr, "/api/system"))["passkeys"].clone();
+    assert_eq!(passkeys.as_array().unwrap().len(), 1);
+    assert_eq!(passkeys[0]["label"], "phone");
+}
+
+#[test]
+fn a_passkeys_kind_follows_its_stored_transports() {
+    let kind = |transports: &str| {
+        super::super::passkey::kind(&format!(r#"{{"cred":{{"transports":{transports}}}}}"#))
+    };
+    assert_eq!(kind(r#"["internal","hybrid"]"#), "built_in");
+    assert_eq!(kind(r#"["hybrid"]"#), "separate");
+    assert_eq!(kind(r#"["usb","nfc"]"#), "separate");
+    assert_eq!(kind("[]"), "unknown");
+    assert_eq!(kind("null"), "unknown");
+    assert_eq!(super::super::passkey::kind("{}"), "unknown");
+}
+
+#[test]
+fn the_origin_read_needs_no_session_and_names_the_configured_origin() {
+    let world = world_with_passkeys("origin");
+    let answer = get(world.addr, "/auth/origin");
+    assert_eq!(status(&answer), "200", "{answer}");
+    assert_eq!(json_body(&answer), json!({ "origin": origin(world.addr) }));
+    assert_eq!(status(&post(world.addr, "/auth/origin", &json!({}))), "405");
+    let other = send(
+        world.addr,
+        b"GET /auth/origin HTTP/1.1\r\nHost: attacker.example\r\n\r\n",
+    );
+    assert_eq!(status(&other), "421");
+
+    let bare = super::world("origin-unset", std::time::Duration::from_secs(5));
+    assert_eq!(
+        json_body(&get(bare.addr, "/auth/origin")),
+        json!({ "origin": null })
+    );
+}

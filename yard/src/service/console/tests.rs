@@ -150,6 +150,7 @@ fn the_page_and_its_files_are_served_with_their_types() {
         ("/", "text/html; charset=utf-8", INDEX),
         ("/app.js", "text/javascript; charset=utf-8", APP_JS),
         ("/app.css", "text/css; charset=utf-8", APP_CSS),
+        ("/origin.js", "text/javascript; charset=utf-8", ORIGIN_JS),
     ] {
         let answer = get(world.addr, path);
         assert_eq!(status(&answer), "200", "{path}");
@@ -169,6 +170,11 @@ fn the_page_and_its_files_are_served_with_their_types() {
     );
     assert_eq!(body(&head), "");
     assert_eq!(status(&get(world.addr, "/fixtures/system.json")), "404");
+    // Both pages load the notice that sends a loopback reader to the origin.
+    for page in [INDEX, ENROL] {
+        assert!(page.contains(r#"<script src="origin.js"></script>"#));
+        assert!(page.contains(r#"id="origin-notice""#));
+    }
 }
 
 #[test]

@@ -74,6 +74,19 @@ pub fn relying_party(console: &config::Console) -> Result<Option<Webauthn>, Stri
         })
 }
 
+/// What kind of authenticator holds a stored passkey, from the transports
+/// it reported at enrolment: `built_in` when they include `internal`,
+/// `separate` for any others (a phone over `hybrid` included), `unknown`
+/// when none are stored.
+pub fn kind(passkey: &str) -> &'static str {
+    let passkey: Value = serde_json::from_str(passkey).unwrap_or(Value::Null);
+    match passkey["cred"]["transports"].as_array() {
+        Some(transports) if transports.iter().any(|t| t == "internal") => "built_in",
+        Some(transports) if !transports.is_empty() => "separate",
+        _ => "unknown",
+    }
+}
+
 /// SHA-256, as hex, of the request an assertion is for: its method, its
 /// target and its body, byte for byte.
 pub fn action_hash(method: &str, target: &str, body: &[u8]) -> String {
@@ -332,9 +345,12 @@ impl Console {
         })
     }
 
-    /// The `/auth/` routes: `enrol/options`, `enrol`, `login/options`,
-    /// `login`, `logout` and `challenge`.
+    /// The `/auth/` routes: `origin`, read by `GET`; and `enrol/options`,
+    /// `enrol`, `login/options`, `login`, `logout` and `challenge`.
     pub(super) fn auth(&self, route: &str, request: &super::Request<'_>) -> Answer {
+        if route == "origin" {
+            return self.origin(request.method);
+        }
         const ROUTES: [&str; 6] = [
             "enrol/options",
             "enrol",
@@ -379,6 +395,25 @@ impl Console {
             Ok(value) => Answer::json(200, &value),
             Err(refusal) => refusal.answer(),
         }
+    }
+
+    /// `GET /auth/origin`: `[console] origin`, or null, so a page opened at
+    /// another address can say where passkeys work. Needs no session.
+    fn origin(&self, method: &str) -> Answer {
+        if method != "GET" && method != "HEAD" {
+            let mut answer = Answer::error(405, true);
+            answer.allow = Some("GET, HEAD");
+            return answer;
+        }
+        let origin = self
+            .config
+            .console
+            .as_ref()
+            .and_then(|c| c.origin.as_deref());
+        let origin = origin.map(|origin| {
+            config::canonical_origin(origin).map_or(origin.to_string(), |(origin, _)| origin)
+        });
+        Answer::json(200, &json!({ "origin": origin }))
     }
 
     /// `{"code"}`: the options the browser creates the passkey with.
@@ -426,7 +461,15 @@ impl Console {
             return Err(Refusal::new(409, "that passkey is already registered"));
         }
         // The counter the new credential starts at, as the library keeps it.
-        let passkey = serde_json::to_value(&passkey)?;
+        let mut passkey = serde_json::to_value(&passkey)?;
+        // The library keeps the transports only from an attestation it
+        // checks, and a passkey sends none; keep what the browser reported,
+        // a hint the System page shows and no security property.
+        if passkey["cred"]["transports"].is_null()
+            && let Some(transports) = &created.response.transports
+        {
+            passkey["cred"]["transports"] = serde_json::to_value(transports)?;
+        }
         let sign_count = passkey["cred"]["counter"]
             .as_u64()
             .and_then(|count| u32::try_from(count).ok())

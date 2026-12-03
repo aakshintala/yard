@@ -698,6 +698,44 @@ test("on a phone the list and tab bar under an open detail are inert", async () 
   assert.equal(page.el("nav.tabs").inert, false);
 });
 
+test("System lists each passkey with its kind in words and offers another", () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const system = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures", "system.json"), "utf8"));
+  system.passkeys.push({ label: "old", kind: "unknown", created_at: 1, last_used_at: null });
+  const html = page.run(`SCREENS.system(${JSON.stringify(system)})`);
+  for (const words of ["Built into this kind of device", "Separate key or another device", "Not recorded"]) assert.ok(html.includes(words), words);
+  assert.match(html, /<a class="btn" href="enrol">Add another passkey<\/a>/);
+  const none = page.run(`SCREENS.system(${JSON.stringify({ ...system, passkeys: [] })})`);
+  assert.ok(!none.includes("Add another passkey"));
+  assert.match(none, /yard owner enroll/);
+});
+
+test("the origin notice shows only on a loopback page whose origin is another host", async () => {
+  const notice = { hidden: true, textContent: "", children: [], append(c) { this.children.push(c); } };
+  const run = (href, origin) => {
+    const ctx = vm.createContext({
+      URL, location: { href },
+      document: { querySelector: () => notice, createElement: () => ({}) },
+      fetch: async () => ({ ok: true, json: async () => ({ origin }) })
+    });
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "origin.js"), "utf8"), ctx);
+    return ctx;
+  };
+  const ctx = run("http://localhost:7878/", "https://box.tail.ts.net");
+  const where = (href, origin) => vm.runInContext(`elsewhere(${JSON.stringify(href)}, ${JSON.stringify(origin)})`, ctx);
+  assert.equal(where("http://localhost:7878/enrol", "https://box.tail.ts.net"), "https://box.tail.ts.net/enrol");
+  assert.equal(where("http://127.0.0.1:7878/#system", "https://box.tail.ts.net"), "https://box.tail.ts.net/#system");
+  assert.equal(where("http://[::1]:7878/", "https://box.tail.ts.net"), "https://box.tail.ts.net/");
+  assert.equal(where("http://localhost:7878/", "http://localhost:7878"), null);
+  assert.equal(where("http://localhost:7878/", null), null);
+  assert.equal(where("https://box.tail.ts.net/", "https://box.tail.ts.net"), null);
+  await tick();
+  assert.equal(notice.hidden, false);
+  assert.match(notice.textContent, /Passkeys work only at the console's own address/);
+  assert.equal(notice.children[0].href, "https://box.tail.ts.net/");
+  assert.equal(notice.children[0].textContent, "https://box.tail.ts.net");
+});
+
 (async () => {
   let failed = 0;
   for (const [name, fn] of cases) {

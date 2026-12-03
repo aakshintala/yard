@@ -58,5 +58,19 @@
     "target": "second disk",
     "nightly_at": 1796180400000,
     "nightly_ok": true
-  }
+  },
+  "passkeys": [
+    {
+      "label": "laptop",
+      "kind": "separate",
+      "created_at": 1796200000000,
+      "last_used_at": null
+    },
+    {
+      "label": "phone",
+      "kind": "built_in",
+      "created_at": 1795900000000,
+      "last_used_at": 1796219000000
+    }
+  ]
 }

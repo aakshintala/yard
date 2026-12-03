@@ -236,3 +236,4 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; margin-top: 10p
   dialog.sheet { max-width: 520px; margin: auto; border-radius: 14px; }
   .toast { bottom: 24px; }
 }
+#origin-notice { margin: 8px 12px; }
