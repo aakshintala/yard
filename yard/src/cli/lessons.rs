@@ -100,8 +100,8 @@ pub enum SessionCommand {
         wall_ms: i64,
         #[arg(long)]
         turns: i64,
-        /// Who records it.
-        #[arg(long)]
+        /// Who records it; admin when not given.
+        #[arg(long, default_value = "admin")]
         by: String,
     },
 }

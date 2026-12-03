@@ -2772,11 +2772,11 @@ esac
                 "5",
                 "--turns",
                 turns,
-                "--by",
-                "admin",
             ])
         };
-        record("10").unwrap();
+        // The command of section 6, with no --by, records as admin.
+        let first = record("10").unwrap();
+        assert_eq!(first.value["recorded_by"], "admin");
         let again = record("11").unwrap();
         assert_eq!(again.value["turns"], 11);
         assert_eq!(

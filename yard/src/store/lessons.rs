@@ -433,41 +433,15 @@ impl Store {
         always_max_bytes: usize,
     ) -> Result<Lesson, StoreError> {
         self.check_evidence(&new.evidence)?;
-        if scopes == [Scope::Always] {
-            let mut set: Vec<Lesson> = self
+        let always = |store: &Store| -> Result<usize, StoreError> {
+            let set: Vec<Lesson> = store
                 .live_lessons(&new.role)?
                 .into_iter()
                 .filter(|lesson| lesson.always())
                 .collect();
-            let size = render_always(&set).len();
-            set.retain(|lesson| Some(lesson.id) != replaced.map(|old| old.id));
-            set.push(Lesson {
-                id: i64::MAX,
-                role: new.role.clone(),
-                kind: new.kind,
-                scopes: vec!["always".to_string()],
-                text: new.text.clone(),
-                evidence: new.evidence.clone(),
-                created_at: self.now(),
-                created_by: new.role.clone(),
-                activation: None,
-                last_applied_at: None,
-                last_applied_activation: None,
-                replaces: None,
-                retired_at: None,
-                retired_by: None,
-                retired_why: None,
-                retired_evidence: None,
-            });
-            let with = render_always(&set).len();
-            if with > always_max_bytes {
-                return Err(StoreError::AlwaysBudget {
-                    max: always_max_bytes,
-                    size,
-                    with,
-                });
-            }
-        }
+            Ok(render_always(&set).len())
+        };
+        let size = always(self)?;
         let id: i64 = self.conn.query_row(
             "INSERT INTO lessons (role, kind, text, evidence, created_at, created_by, replaces)
              VALUES (?1, ?2, ?3, ?4, ?5, ?1, ?6) RETURNING id",
@@ -489,6 +463,19 @@ impl Store {
         }
         if let Some(old) = replaced {
             self.retire(old, &format!("replaced by L-{id}"), None)?;
+        }
+        // Measured on the rows as written, so the new lesson's line has its
+        // real id. A refusal returns before the caller commits, so the
+        // transaction rolls back and nothing is written.
+        if scopes == [Scope::Always] {
+            let with = always(self)?;
+            if with > always_max_bytes {
+                return Err(StoreError::AlwaysBudget {
+                    max: always_max_bytes,
+                    size,
+                    with,
+                });
+            }
         }
         self.lesson(id)
     }
@@ -609,7 +596,12 @@ impl Store {
             (
                 lesson.last_applied_at.is_none(),
                 std::cmp::Reverse(lesson.last_applied_at),
-                std::cmp::Reverse(lesson.created_at),
+                // Creation time orders only the never-applied ones.
+                std::cmp::Reverse(
+                    lesson
+                        .last_applied_at
+                        .map_or(lesson.created_at, |_| Timestamp(0)),
+                ),
                 lesson.id,
             )
         });
@@ -885,7 +877,10 @@ mod tests {
         let size = render_always(std::slice::from_ref(&first)).len();
         let before = snapshot(&store);
         let error = store
-            .add_lesson(&fact(&["always"], "a much longer second lesson"), 60)
+            .add_lesson(
+                &fact(&["always"], "a much longer second lesson than fits"),
+                60,
+            )
             .unwrap_err();
         assert!(matches!(error, StoreError::AlwaysBudget { max: 60, .. }));
         let message = error.to_string();
@@ -896,7 +891,10 @@ mod tests {
 
         // A scoped lesson is not counted; rescoping it to always is.
         let scoped = store
-            .add_lesson(&fact(&["tool:gh"], "a much longer second lesson"), 60)
+            .add_lesson(
+                &fact(&["tool:gh"], "a much longer second lesson than fits"),
+                60,
+            )
             .unwrap();
         let before = snapshot(&store);
         let error = store
@@ -909,6 +907,41 @@ mod tests {
         let mut replace = fact(&["always"], "first, said again");
         replace.replaces = Some(first.id);
         store.add_lesson(&replace, 60).unwrap();
+    }
+
+    #[test]
+    fn the_always_budget_counts_the_new_lesson_with_its_real_id() {
+        let (store, _) = store();
+        note(&store, None, "x");
+        // Exactly the rendered size of the set with this lesson as L-1.
+        let budget = "### fact\n- L-1: fits exactly\n".len();
+        store
+            .add_lesson(&fact(&["always"], "fits exactly"), budget)
+            .unwrap();
+    }
+
+    #[test]
+    fn applied_lessons_tied_on_last_applied_go_by_id_not_by_creation() {
+        let (store, clock) = store();
+        let post = note(&store, None, "x");
+        let first = store
+            .add_lesson(&fact(&["kind:post"], "older"), BUDGET)
+            .unwrap();
+        clock.advance(Duration::from_secs(1));
+        let second = store
+            .add_lesson(&fact(&["kind:post"], "newer"), BUDGET)
+            .unwrap();
+        store
+            .conn
+            .execute("UPDATE lessons SET last_applied_at = 500", [])
+            .unwrap();
+        let subject = Subject {
+            kind: SubjectKind::Post,
+            id: Some(post),
+        };
+        let matched = store.matched_lessons("flywheel", subject, BUDGET).unwrap();
+        let ids: Vec<i64> = matched.kept.iter().map(|lesson| lesson.id).collect();
+        assert_eq!(ids, [first.id, second.id]);
     }
 
     #[test]
