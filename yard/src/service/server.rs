@@ -15,7 +15,8 @@ use super::authz::{self, Facts};
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    CliError, Command, Output, Pace, TicketCommand, execute_store, outcome, set_by, wait_output,
+    CliError, Command, Output, Pace, TicketCommand, execute_store_guarded, outcome, set_by,
+    wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -112,6 +113,11 @@ impl Server {
             // The record names the actor, never a name the caller typed.
             let mut request = request.clone();
             set_by(&mut request.command, &caller.actor.name(), false);
+            if let Command::Claim { holder, .. } = &mut request.command
+                && holder.is_none()
+            {
+                *holder = authz::claim_holder(&caller.actor);
+            }
             self.execute(&request, &caller, gone)
         });
         match result {
@@ -260,7 +266,16 @@ impl Server {
             }
             command => {
                 let store = Store::open(&self.config.database, self.clock.clone())?;
-                execute_store(command, &store, &mut request.stdin.as_bytes())
+                // The table's answer can depend on the ticket's record and
+                // claim. The write asks again inside its own transaction, so
+                // a record that changed since `admit` refuses it.
+                let enforced = self.config.identity.enforce == Enforce::On;
+                let guard = || match enforced {
+                    true => authz::authorize(&caller.actor, command, &store)
+                        .map_err(|refusal| refusal.to_string()),
+                    false => Ok(()),
+                };
+                execute_store_guarded(command, &store, &mut request.stdin.as_bytes(), &guard)
             }
         }
     }

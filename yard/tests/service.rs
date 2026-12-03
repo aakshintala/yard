@@ -1805,3 +1805,203 @@ fn a_question_whose_body_is_not_the_question_object_is_refused_and_nothing_writt
     assert_eq!(post("note", "Tier?").unwrap().text, "1");
     assert_eq!(post("question", &question("Tier?")).unwrap().text, "2");
 }
+
+/// A clock that plays another writer: on one chosen reading it tries, once
+/// and without waiting, to record a spend stop on t-1 from its own
+/// connection.
+struct Racing {
+    inner: Arc<FakeClock>,
+    database: PathBuf,
+    calls: AtomicU32,
+    fire_at: AtomicU32,
+    /// Whether the other writer's stop was written.
+    landed: AtomicBool,
+}
+
+impl yard::ports::clock::Clock for Racing {
+    fn now(&self) -> Timestamp {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if call == self.fire_at.load(Ordering::SeqCst) {
+            let other = rusqlite::Connection::open(&self.database).unwrap();
+            other.busy_timeout(Duration::ZERO).unwrap();
+            let stop = other.execute(
+                "INSERT INTO events (ticket_id, name, payload, at)
+                 VALUES (1, 'spend.stopped', '{}', 0)",
+                [],
+            );
+            self.landed.store(stop.is_ok(), Ordering::SeqCst);
+        }
+        self.inner.now()
+    }
+}
+
+/// The table check and the write are one transaction: a spend stop that
+/// another writer records after yardd admitted a lane's unpark either comes
+/// after the unpark or refuses it. It never sits under the lane's `unparked`.
+#[test]
+fn under_on_a_brake_recorded_while_a_lane_unparks_is_never_lifted() {
+    let world = enforcing("on-unpark-race", "on");
+    let a = world.ticket("a", TicketKind::Task);
+    let lane = lane_token(&world, a);
+    let clock = Arc::new(Racing {
+        inner: world.clock.clone(),
+        database: world.config().database.clone(),
+        calls: AtomicU32::new(0),
+        fire_at: AtomicU32::new(0),
+        landed: AtomicBool::new(false),
+    });
+    let server = Server {
+        clock: clock.clone(),
+        ..world.server()
+    };
+    let cli = Cli::try_parse_from(["yard", "--config", "c", "unpark", "t-1"]).unwrap();
+    let request = Request {
+        command: cli.command,
+        stdin: String::new(),
+        token: Some(lane),
+    };
+    // Count the clock readings of one unpark: the last is the event's time,
+    // read after the table check.
+    park(&world, a, "job_failed");
+    let response = server.answer_from(&request, own() + 3);
+    assert!(matches!(response, Response::Ok(_)), "{response:?}");
+    let readings = clock.calls.swap(0, Ordering::SeqCst);
+    assert!(readings > 0);
+
+    // The same unpark, with the other writer arriving at that last reading.
+    park(&world, a, "job_failed");
+    clock.fire_at.store(readings, Ordering::SeqCst);
+    let response = server.answer_from(&request, own() + 3);
+    assert_eq!(clock.calls.load(Ordering::SeqCst), readings);
+    let names: Vec<String> = world
+        .store
+        .events(a)
+        .unwrap()
+        .into_iter()
+        .map(|event| event.name)
+        .collect();
+    let lifted = names.ends_with(&["spend.stopped".to_string(), "unparked".to_string()]);
+    assert!(!lifted, "{names:?}");
+    if clock.landed.load(Ordering::SeqCst) {
+        assert!(matches!(response, Response::Error(_)), "{response:?}");
+    }
+}
+
+#[test]
+fn a_checked_write_checks_inside_its_transaction_and_writes_nothing_when_refused() {
+    let world = World::new("checked-writes");
+    let a = world.ticket("a", TicketKind::Task);
+    world
+        .store
+        .claim(a, "run@lane-host", Duration::from_secs(60))
+        .unwrap();
+    // While the check runs, no other connection can write.
+    let locked = || {
+        let other = rusqlite::Connection::open(&world.config().database).unwrap();
+        other.busy_timeout(Duration::ZERO).unwrap();
+        let written = other.execute("DELETE FROM claims", []);
+        assert!(written.is_err(), "another writer got in during the check");
+        Ok(())
+    };
+    let payload = json!({"by": "x"});
+    let store = &world.store;
+    store
+        .append_event_checked(a, "unparked", &payload, locked)
+        .unwrap();
+    assert_eq!(world.last_event(a), "unparked");
+    let no = || Err("no".to_string());
+    let refused = store.append_event_checked(a, "unparked", &payload, no);
+    assert_eq!(refused.unwrap_err().to_string(), "no");
+    let refused = store.request_close_checked(a, "close.requested", &payload, no);
+    assert_eq!(refused.unwrap_err().to_string(), "no");
+    assert_eq!(store.events(a).unwrap().len(), 1);
+    assert!(store.is_claimed(a).unwrap());
+    store
+        .request_close_checked(a, "close.requested", &payload, locked)
+        .unwrap();
+    assert_eq!(world.last_event(a), "close.requested");
+    assert!(!store.is_claimed(a).unwrap());
+}
+
+/// A worker's close is checked against the claim and the record in the
+/// transaction that writes it.
+#[test]
+fn under_on_a_worker_closes_only_a_merged_ticket_its_host_holds() {
+    let world = enforcing("on-worker-close", "on");
+    let a = world.ticket("a", TicketKind::Task);
+    let worker = issued(ask_as(
+        &world,
+        &["token", "issue", "--identity", "worker:lane-host"],
+        own(),
+        None,
+    ));
+    let close = |world: &World| {
+        let args = ["ticket", "close", "t-1", "--note", "merged"];
+        ask_as(world, &args, own() + 4, Some(&worker))
+    };
+    let lease = Duration::from_secs(60);
+    world.store.claim(a, "run@lane-host", lease).unwrap();
+    assert!(refusal(close(&world)).contains("unless it holds its claim and the PR merged"));
+    let merged = json!({"pr": 1, "commit": "c0ffee"});
+    world.store.append_event(a, "merge.done", &merged).unwrap();
+    let closed = close(&world);
+    assert!(matches!(closed, Response::Ok(_)), "{closed:?}");
+    assert_eq!(
+        last_by(&world, a),
+        ("close.requested".into(), "worker:lane-host".into())
+    );
+}
+
+#[test]
+fn under_on_a_worker_claims_as_its_host_and_names_no_holder() {
+    let world = enforcing("on-worker-claim", "on");
+    let a = world.ticket("a", TicketKind::Task);
+    let worker = issued(ask_as(
+        &world,
+        &["token", "issue", "--identity", "worker:lane-host"],
+        own(),
+        None,
+    ));
+    let ask = |args: &[&str]| ask_as(&world, args, own() + 4, Some(&worker));
+    for holder in ["run@lane-host", "run@elsewhere", "flywheel"] {
+        let args = ["claim", "t-1", "--holder", holder, "--lease-secs", "60"];
+        let error = refusal(ask(&args));
+        assert!(error.contains("--holder is admin only"), "{error}");
+    }
+    assert!(!world.store.is_claimed(a).unwrap());
+    let claimed = ask(&["claim", "t-1", "--lease-secs", "60"]);
+    assert!(matches!(claimed, Response::Ok(_)), "{claimed:?}");
+    let holder = world.store.live_holder(a).unwrap();
+    assert_eq!(holder.as_deref(), Some("run@lane-host"));
+    // Admin names one, and has to.
+    world.ticket("b", TicketKind::Task);
+    let bare = ask_as(&world, &["claim", "t-2", "--lease-secs", "60"], own(), None);
+    assert!(refusal(bare).contains("give --holder"));
+    let args = ["claim", "t-2", "--holder", "lane-a", "--lease-secs", "60"];
+    assert!(matches!(
+        ask_as(&world, &args, own(), None),
+        Response::Ok(_)
+    ));
+}
+
+#[test]
+fn under_on_a_worker_files_a_bug_and_no_other_ticket() {
+    let world = enforcing("on-worker-new", "on");
+    let worker = issued(ask_as(
+        &world,
+        &["token", "issue", "--identity", "worker:lane-host"],
+        own(),
+        None,
+    ));
+    let new = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
+    for kind in ["task", "sweep"] {
+        let args: Vec<&str> = new.iter().copied().chain(["--kind", kind]).collect();
+        let error = refusal(ask_as(&world, &args, own() + 4, Some(&worker)));
+        assert!(error.contains("flake and host tickets only"), "{error}");
+    }
+    assert!(world.store.list_tickets().unwrap().is_empty());
+    let args: Vec<&str> = new.iter().copied().chain(["--kind", "bug"]).collect();
+    let filed = ask_as(&world, &args, own() + 4, Some(&worker));
+    assert!(matches!(filed, Response::Ok(_)), "{filed:?}");
+    assert_eq!(world.store.list_tickets().unwrap().len(), 1);
+}

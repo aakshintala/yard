@@ -4,7 +4,7 @@
 use super::actor::Actor;
 use crate::cli::{Command, TicketCommand, TokenCommand};
 use crate::conductor::{Event, ParkReason};
-use crate::store::{Store, StoreError};
+use crate::store::{Store, StoreError, TicketKind};
 use crate::types::TicketId;
 
 /// Why a request is refused.
@@ -107,8 +107,22 @@ pub fn authorize(actor: &Actor, command: &Command, facts: &dyn Facts) -> Result<
     match command {
         Command::Ticket { command } => match command {
             TicketCommand::Show { .. } | TicketCommand::List | TicketCommand::Ready => Ok(()),
-            TicketCommand::New(_) => match who {
+            TicketCommand::New(new) => match who {
                 Owner | ReviewWorker => refuse("create a ticket"),
+                // A flake or host ticket, as the conductor files them: a
+                // public bug with nothing else set.
+                Worker(_)
+                    if new.kind != TicketKind::Bug
+                        || new.tier.is_some()
+                        || new.internal
+                        || new.github_issue.is_some()
+                        || !new.blocked_by.is_empty() =>
+                {
+                    refuse(
+                        "create this ticket: a worker files flake and host tickets only, \
+                         --kind bug with no tier, issue, blocker or --internal",
+                    )
+                }
                 _ => Ok(()),
             },
             TicketCommand::Close { ticket, .. } => match who {
@@ -135,8 +149,9 @@ pub fn authorize(actor: &Actor, command: &Command, facts: &dyn Facts) -> Result<
         Command::Events { .. } | Command::Status { .. } => Ok(()),
         Command::Claim { holder, .. } => match who {
             Admin => Ok(()),
-            Worker(host) if *holder == super::holder(host) => Ok(()),
-            Worker(_) => refuse("claim for a holder other than its own host's"),
+            Worker(_) if holder.is_some() => refuse("name a holder: --holder is admin only"),
+            // yardd fills the holder: see [`claim_holder`].
+            Worker(_) => Ok(()),
             _ => refuse("claim a ticket"),
         },
         Command::Run { ticket, holder, .. } => match who {
@@ -191,6 +206,15 @@ pub fn authorize(actor: &Actor, command: &Command, facts: &dyn Facts) -> Result<
             (TokenCommand::Rotate, _) | (_, Admin) => Ok(()),
             _ => Err(Refusal("only admin manages tokens".to_string())),
         },
+    }
+}
+
+/// The holder of a claim `actor` takes with no `--holder`: a lane-host
+/// worker's is always `run@<host>` for its own host. Anyone else names one.
+pub fn claim_holder(actor: &Actor) -> Option<String> {
+    match who(actor)? {
+        Who::Worker(host) => Some(super::holder(host)),
+        _ => None,
     }
 }
 
@@ -305,6 +329,14 @@ mod tests {
         row(
             &["ticket", "new", "--repo", "o/r", "--title", "T"],
             &facts,
+            "-yyyyy---",
+        );
+        // A flake or host ticket: the one shape a worker may file.
+        row(
+            &[
+                "ticket", "new", "--repo", "o/r", "--title", "T", "--kind", "bug",
+            ],
+            &facts,
             "-yyyyyy--",
         );
         row(
@@ -323,11 +355,7 @@ mod tests {
             &facts,
             "-yyy-----",
         );
-        row(
-            &["claim", "t-1", "--holder", "run@mac", "--lease-secs", "60"],
-            &facts,
-            "-y----y--",
-        );
+        row(&["claim", "t-1", "--lease-secs", "60"], &facts, "-y----y--");
         row(&["run", "t-1"], &facts, "-y-y-yy--");
         row(&["ack", "t-1"], &facts, "-yyyy----");
         row(&["unpark", "t-1"], &facts, "yyyyyy---");
@@ -421,13 +449,44 @@ mod tests {
     }
 
     #[test]
-    fn a_holder_is_named_only_by_admin_or_by_a_worker_claiming_for_its_host() {
+    fn a_worker_files_only_what_the_conductor_would() {
+        let worker = Actor::Identity("worker:mac".to_string());
+        let new = ["ticket", "new", "--repo", "o/r", "--title", "T"];
+        for extra in [
+            &[][..],
+            &["--kind", "task"],
+            &["--kind", "sweep"],
+            &["--kind", "bug", "--tier", "small"],
+            &["--kind", "bug", "--internal"],
+            &["--kind", "bug", "--github-issue", "7"],
+            &["--kind", "bug", "--blocked-by", "t-2"],
+        ] {
+            let args: Vec<&str> = new.iter().chain(extra).copied().collect();
+            let refused = authorize(&worker, &command(&args), &holding());
+            assert!(refused.is_err(), "{extra:?}");
+            // A lane files any of them.
+            let lane = Actor::Identity("lane:t-1".to_string());
+            assert_eq!(authorize(&lane, &command(&args), &holding()), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_holder_is_named_only_by_admin() {
         let facts = holding();
-        row(
-            &["claim", "t-1", "--holder", "lane-a", "--lease-secs", "60"],
-            &facts,
-            "-y-------",
-        );
+        for holder in ["lane-a", "run@mac"] {
+            row(
+                &["claim", "t-1", "--holder", holder, "--lease-secs", "60"],
+                &facts,
+                "-y-------",
+            );
+        }
+        // A worker's holder is its own host's; nobody else gets one.
+        let name = |name: &str| claim_holder(&Actor::Identity(name.to_string()));
+        assert_eq!(name("worker:mac").as_deref(), Some("run@mac"));
+        for other in ["worker:review", "lane:t-1", "flywheel"] {
+            assert_eq!(name(other), None);
+        }
+        assert_eq!(claim_holder(&Actor::Admin), None);
         row(&["run", "t-1", "--holder", "run@mac"], &facts, "-y-------");
     }
 

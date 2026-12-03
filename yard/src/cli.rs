@@ -65,9 +65,10 @@ pub enum Command {
     Claim {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
-        /// Who is taking the ticket.
+        /// Who is taking the ticket. Admin only: a worker gives none, and its
+        /// claim is held as `run@<host>` for its own host.
         #[arg(long)]
-        holder: String,
+        holder: Option<String>,
         /// How long the claim lasts unless renewed, in seconds.
         #[arg(long)]
         lease_secs: u64,
@@ -682,13 +683,33 @@ pub fn execute_store(
     store: &Store,
     stdin: &mut dyn Read,
 ) -> Result<Output, CliError> {
+    execute_store_guarded(command, store, stdin, &|| Ok(()))
+}
+
+/// A check a write repeats inside its own transaction: yardd's table check,
+/// for the rows that read the store.
+pub type Guard<'a> = &'a dyn Fn() -> Result<(), String>;
+
+/// [`execute_store`] for yardd. `unpark` and `ticket close`, whose rows in
+/// the identities table depend on the ticket's record and claim, run `guard`
+/// in the transaction that writes, so a record that changed after yardd
+/// admitted the request refuses it.
+pub fn execute_store_guarded(
+    command: &Command,
+    store: &Store,
+    stdin: &mut dyn Read,
+    guard: Guard<'_>,
+) -> Result<Output, CliError> {
     match command {
-        Command::Ticket { command } => ticket_command(command, store, stdin),
+        Command::Ticket { command } => ticket_command(command, store, stdin, guard),
         Command::Claim {
             ticket,
             holder,
             lease_secs,
         } => {
+            let holder = holder
+                .as_deref()
+                .ok_or_else(|| CliError::Usage("give --holder".to_string()))?;
             let claim = store.claim(*ticket, holder, Duration::from_secs(*lease_secs))?;
             let text = format!(
                 "{} claimed by {} until {}",
@@ -804,7 +825,8 @@ pub fn execute_store(
         Command::Unpark { ticket, by } => {
             let by = named(by)?;
             let payload = json!({ "by": by });
-            let row = store.append_event(*ticket, crate::dispatcher::UNPARKED, &payload)?;
+            let name = crate::dispatcher::UNPARKED;
+            let row = store.append_event_checked(*ticket, name, &payload, guard)?;
             let text = event_line(&row);
             Output::new(row, text)
         }
@@ -1098,6 +1120,7 @@ fn ticket_command(
     command: &TicketCommand,
     store: &Store,
     stdin: &mut dyn Read,
+    guard: Guard<'_>,
 ) -> Result<Output, CliError> {
     match command {
         TicketCommand::New(new) => {
@@ -1132,7 +1155,7 @@ fn ticket_command(
                 by: named(by)?.to_string(),
             };
             let (name, payload) = event.to_row()?;
-            let row = store.request_close(*ticket, &name, &payload)?;
+            let row = store.request_close_checked(*ticket, &name, &payload, guard)?;
             let text = format!("{ticket} close requested; the next `yard run {ticket}` closes it");
             Output::new(row, text)
         }
@@ -1846,7 +1869,7 @@ mod tests {
         let jobs = During {
             jobs: &world.jobs,
             during: std::cell::RefCell::new(Some(Box::new(|| {
-                ticket_command(&close, &world.store, &mut "".as_bytes()).unwrap();
+                ticket_command(&close, &world.store, &mut "".as_bytes(), &|| Ok(())).unwrap();
             }))),
         };
         let env = Env {
@@ -1935,7 +1958,7 @@ mod tests {
         let jobs = During {
             jobs: &world.jobs,
             during: std::cell::RefCell::new(Some(Box::new(|| {
-                ticket_command(&close, &world.store, &mut "".as_bytes()).unwrap();
+                ticket_command(&close, &world.store, &mut "".as_bytes(), &|| Ok(())).unwrap();
                 *second.borrow_mut() = Some(pass(&world, &world.jobs));
             }))),
         };
