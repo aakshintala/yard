@@ -7,8 +7,8 @@
 
 use crate::config::{ASK_MAX_BYTES, PREAMBLE_MAX_BYTES, Role};
 use crate::store::{
-    Commitment, CommitmentState, EarlierActivation, Lesson, Post, RepoDecision, Store, StoreError,
-    Subject, SubjectKind, render_always,
+    ALWAYS_HEADING, Commitment, CommitmentState, Decision, EarlierActivation, Lesson, Matched,
+    Post, RepoDecision, Store, StoreError, Subject, SubjectKind, always_part_len, render_always,
 };
 use crate::types::{TicketId, Timestamp};
 
@@ -24,6 +24,9 @@ const DECISION_ENTRY_MAX: usize = 400;
 /// newest one's final text.
 const EARLIER_CAP: usize = 5;
 const FINAL_TEXT_MAX: usize = 1500;
+/// A parked ticket's title is cut at this many bytes, so it cannot push the
+/// park report out of the subject.
+const TITLE_MAX: usize = 200;
 /// The ticket events a `park` subject lists.
 const EVENTS_CAP: usize = 40;
 /// The role's activations part 8 lists.
@@ -107,7 +110,9 @@ pub fn build(
     parts.push(hold(commitments(store, name, role, &about)?));
     // The subject first: a `tool:` lesson matches the subject as rendered.
     let subject_part = hold(subject_part(store, name, role, subject, &about)?);
-    let (lessons, applied, left_out) = matched(store, name, role, subject, &subject_part.text)?;
+    let (lessons, cut) = matched(store, name, role, subject, &subject_part.text)?;
+    let ids = |lessons: &[Lesson]| lessons.iter().map(|lesson| lesson.id).collect();
+    let (applied, left_out) = (ids(&cut.kept), ids(&cut.left_out));
     parts.push(hold(lessons));
     parts.push(subject_part);
     parts.push(hold(decisions(store, role, &about)?));
@@ -250,10 +255,10 @@ fn always(store: &Store, name: &str, role: &Role) -> Result<Part, BriefError> {
     let mut sorted = lessons.clone();
     sorted.sort_by_key(|lesson| (lesson.kind, lesson.id));
     // Whole lessons in render order to the budget.
-    let head = heading("Lessons, always");
+    let head = ALWAYS_HEADING.to_string();
     let mut kept: Vec<Lesson> = Vec::new();
     // When the whole set fits there is no footer to reserve room for.
-    let complete = head.len() + render_always(&sorted).len() < role.lessons_always_max_bytes;
+    let complete = always_part_len(&sorted) <= role.lessons_always_max_bytes;
     for (index, lesson) in sorted.iter().enumerate() {
         if complete {
             kept = sorted.clone();
@@ -337,13 +342,18 @@ fn commitments(store: &Store, name: &str, role: &Role, about: &About) -> Result<
     .0)
 }
 
+/// The matched lessons of `subject` as part 5 cuts them: the same set, order
+/// and cut for the brief and for `yard lesson list --subject`. `rendered` is
+/// the subject part as the brief shows it, which a `tool:` scope matches
+/// against. The `Matched` it returns counts the part's bytes, heading and
+/// left-out line included.
 fn matched(
     store: &Store,
     name: &str,
     role: &Role,
     subject: Subject,
     rendered: &str,
-) -> Result<(Part, Vec<i64>, Vec<i64>), BriefError> {
+) -> Result<(Part, Matched), BriefError> {
     let all = store.matched_lessons_in(name, subject, rendered)?.kept;
     let entries: Vec<String> = all.iter().map(Lesson::line).collect();
     let left_out = |n| {
@@ -358,8 +368,31 @@ fn matched(
         "None.\n",
         left_out,
     );
-    let ids = |lessons: &[Lesson]| lessons.iter().map(|lesson| lesson.id).collect();
-    Ok((part, ids(&all[..kept]), ids(&all[kept..])))
+    let mut all = all;
+    let left_out = all.split_off(kept);
+    let cut = Matched {
+        kept: all,
+        left_out,
+        bytes: part.text.len(),
+        budget: part.budget,
+    };
+    Ok((part, cut))
+}
+
+/// What `yard lesson list --role <r> --subject <s>` shows: the lessons the
+/// brief of `role` for `subject` carries in part 5 and those its budget cuts.
+pub fn matched_lessons(
+    store: &Store,
+    name: &str,
+    role: &Role,
+    subject: Subject,
+) -> Result<Matched, BriefError> {
+    if subject.kind == SubjectKind::Improve {
+        return Ok(store.matched_lessons(name, subject, role.lessons_matched_max_bytes)?);
+    }
+    let about = about(store, subject)?;
+    let rendered = hold(subject_part(store, name, role, subject, &about)?);
+    Ok(matched(store, name, role, subject, &rendered.text)?.1)
 }
 
 fn when(at: Timestamp) -> String {
@@ -473,7 +506,9 @@ fn subject_part(
             let lead_with = |done_when: &str| {
                 format!(
                     "Ticket {} ({}): {}\n\nDone when:\n{done_when}\n\n{report}",
-                    ticket.id, ticket.repo, ticket.title
+                    ticket.id,
+                    ticket.repo,
+                    cut(&ticket.title, TITLE_MAX)
                 )
             };
             let done_when = match done_when.is_empty() {
@@ -513,17 +548,30 @@ fn subject_part(
         }
         SubjectKind::Due => {
             let commitment = store.commitment(id)?;
-            let mut lead = format!(
-                "{} ({}) when {}: {}\n\n",
-                commitment.name(),
-                crate::cli::word(&commitment.state).unwrap_or_default(),
-                commitment.trigger,
-                commitment.text
+            // The commitment and what matched it each keep a quarter of the
+            // budget, so a long text cannot cut the match away.
+            let mut lead = cut(
+                &format!(
+                    "{} ({}) when {}: {}",
+                    commitment.name(),
+                    crate::cli::word(&commitment.state).unwrap_or_default(),
+                    commitment.trigger,
+                    commitment.text.trim_end()
+                ),
+                budget / 4,
             );
+            lead.push_str("\n\n");
             if let Some(post) = commitment.fired_post {
-                lead += &format!("What matched, P-{post}:\n{}\n\n", store.post(post)?.body);
+                // The due post opens with the commitment's text, shown
+                // above: what follows it is the trigger and the match.
+                let body = store.post(post)?.body;
+                let own = format!("{}: {}\n", commitment.name(), commitment.text);
+                let rest = body.strip_prefix(&own).unwrap_or(&body);
+                let matched = format!("What matched, P-{post}:\n{rest}");
+                lead += &cut(matched.trim_end(), budget / 4);
+                lead.push_str("\n\n");
             }
-            (cut(&lead, budget / 2), Vec::new(), String::new())
+            (lead, Vec::new(), String::new())
         }
         SubjectKind::Improve => return Err(BriefError::Improve),
     };
@@ -596,7 +644,13 @@ fn ticket_entries(store: &Store, ticket: TicketId) -> Result<Vec<Entry>, StoreEr
         })
         .collect();
     let times = store.decision_times(ticket)?;
-    for decision in store.decisions(ticket)? {
+    // A team decision no second role has ratified is a proposal, not yet a
+    // ruling (spec 4.8): it is not shown, so it cannot displace one that is.
+    for decision in store
+        .decisions(ticket)?
+        .into_iter()
+        .filter(Decision::settled)
+    {
         let at = times.get(&decision.n).copied().unwrap_or(Timestamp(0));
         let by = decision.decided_by.as_deref().unwrap_or("-");
         let doc = decision
@@ -618,11 +672,27 @@ fn ticket_entries(store: &Store, ticket: TicketId) -> Result<Vec<Entry>, StoreEr
     Ok(entries)
 }
 
-/// Every live decision on `ticket`, newest first, one uncut line each: what
-/// part 7's "decisions left out" line sends a role to read.
+/// The live decisions of `ticket` and those of the tickets joined to it by a
+/// blocker edge, each group newest first: what part 7's same-ticket and
+/// joined groups draw from.
+fn ticket_groups(store: &Store, ticket: TicketId) -> Result<(Vec<Entry>, Vec<Entry>), StoreError> {
+    let same = ticket_entries(store, ticket)?;
+    let mut joined = Vec::new();
+    for other in store.joined_tickets(ticket)? {
+        joined.extend(ticket_entries(store, other)?);
+    }
+    joined.sort_by_key(|entry| std::cmp::Reverse(entry.at));
+    Ok((same, joined))
+}
+
+/// Every live decision on `ticket`, newest first, then those on the tickets
+/// joined to it, newest first, one uncut line each: what part 7's
+/// "decisions left out" line sends a role to read.
 pub fn ticket_decision_lines(store: &Store, ticket: TicketId) -> Result<Vec<String>, StoreError> {
-    Ok(ticket_entries(store, ticket)?
+    let (same, joined) = ticket_groups(store, ticket)?;
+    Ok(same
         .into_iter()
+        .chain(joined)
         .map(|entry| entry.text)
         .collect())
 }
@@ -660,18 +730,13 @@ fn decisions(store: &Store, role: &Role, about: &About) -> Result<Part, BriefErr
     let mut ticket_total = 0;
     let mut entries: Vec<(bool, String)> = Vec::new();
     if let Some(ticket) = about.ticket {
-        let same = ticket_entries(store, ticket)?;
+        let (same, joined) = ticket_groups(store, ticket)?;
         ticket_total += same.len();
         entries.extend(
             same.iter()
                 .take(SAME_TICKET_CAP)
                 .map(|e| (false, line(&e.text))),
         );
-        let mut joined = Vec::new();
-        for other in store.joined_tickets(ticket)? {
-            joined.extend(ticket_entries(store, other)?);
-        }
-        joined.sort_by_key(|entry| std::cmp::Reverse(entry.at));
         ticket_total += joined.len();
         entries.extend(
             joined
@@ -1548,5 +1613,184 @@ mod tests {
             text.contains("host mac: lanes 1 of 2, builds 1 of 2"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn lesson_list_for_a_subject_shows_the_brief_set_and_cut() {
+        let (store, _) = store();
+        let t1 = ticket(&store, "subject", &[]).id;
+        let gh = lesson(&store, &["tool:gh"], "gh needs --repo");
+        for n in 0..30 {
+            lesson(
+                &store,
+                &["kind:park"],
+                &format!("park lesson {n} {}", "p".repeat(100)),
+            );
+        }
+        // Only an earlier event names gh: the brief matches the subject as
+        // rendered, and so must the command.
+        store
+            .append_event(t1, "wait_ci.done", &json!({"note": "ran gh pr checks"}))
+            .unwrap();
+        let park = store
+            .append_event(t1, "parked", &json!({"reason": "questions"}))
+            .unwrap();
+        let role = Role {
+            lessons_matched_max_bytes: 1_500,
+            ..Role::default()
+        };
+        let subject = format!("park:{}", park.seq);
+        let built = brief_with(&store, &role, &subject);
+        assert!(built.lessons_applied.contains(&gh));
+        let listed =
+            matched_lessons(&store, ROLE, &role, Subject::parse(&subject).unwrap()).unwrap();
+        let ids = |lessons: &[Lesson]| lessons.iter().map(|lesson| lesson.id).collect::<Vec<_>>();
+        assert_eq!(ids(&listed.kept), built.lessons_applied);
+        assert_eq!(ids(&listed.left_out), built.lessons_left_out);
+        assert!(!listed.left_out.is_empty());
+        assert_eq!(listed.bytes, part(&built, "Lessons for this subject").len());
+    }
+
+    #[test]
+    fn the_ticket_reader_returns_the_joined_group_and_hides_unratified_team_decisions() {
+        let (store, clock) = store();
+        let t1 = ticket(&store, "subject", &[]).id;
+        let t2 = ticket(&store, "joined", &[t1]).id;
+        for n in 0..12 {
+            clock.advance(Duration::from_secs(1));
+            decide(&store, Some(t1), &format!("SAME {n}"), NewReach::default());
+            decide(
+                &store,
+                Some(t2),
+                &format!("JOINED {n}"),
+                NewReach::default(),
+            );
+        }
+        for n in 0..12 {
+            store
+                .record_decision(
+                    t1,
+                    DecisionKind::Team,
+                    &format!("PROPOSED {n}"),
+                    None,
+                    Some("surveyor"),
+                    None,
+                )
+                .unwrap();
+        }
+        store
+            .record_decision(
+                t1,
+                DecisionKind::Team,
+                "RATIFIED one",
+                None,
+                Some("surveyor"),
+                Some("flywheel"),
+            )
+            .unwrap();
+        let subject = write(&store, PostKind::Note, Some(t1), "What now?");
+        let built = brief(&store, &format!("topic:{}", subject.id));
+        let decisions = part(&built, "Decisions");
+        assert!(!decisions.contains("PROPOSED"), "{decisions}");
+        assert!(decisions.contains("RATIFIED one"), "{decisions}");
+        let lines = ticket_decision_lines(&store, t1).unwrap();
+        assert!(lines.iter().all(|line| !line.contains("PROPOSED")));
+        assert_eq!(
+            lines.iter().filter(|line| line.contains("JOINED")).count(),
+            12
+        );
+        let shown = decisions
+            .lines()
+            .filter(|line| line.starts_with("- "))
+            .count();
+        assert_eq!(
+            left_out(decisions, "decisions left out"),
+            lines.len() - shown
+        );
+    }
+
+    #[test]
+    fn the_fit_left_out_line_always_fits_across_a_digit_boundary() {
+        for count in [10, 11, 100] {
+            for size in [20, 37, 58] {
+                for budget in 200..1_400 {
+                    let entries: Vec<String> = (0..count)
+                        .map(|n| format!("{n:<w$}\n", w = size + n % 3))
+                        .collect();
+                    let left_out = |n| format!("{n} things left out; `yard list --role x`\n");
+                    let (part, _) = fit("Things", &entries, budget, "None.\n", left_out);
+                    let floor = heading("Things").len() + 1 + left_out(count).len();
+                    if budget >= floor {
+                        assert!(part.text.len() <= budget, "{count} {size} {budget}");
+                        assert!(
+                            part.text.ends_with("`\n\n")
+                                || part.text.ends_with("\n\n")
+                                || !part.text.contains("left out")
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_park_on_a_ticket_with_a_huge_title_keeps_its_report_and_events() {
+        let (store, _) = store();
+        let new = NewTicket {
+            body: "Body.\n\nDone when:\n- [ ] it works\n".to_string(),
+            ..crate::store::testing::new_ticket(&"T".repeat(40_000), &[])
+        };
+        let t1 = store.new_ticket(&new).unwrap().id;
+        store.append_event(t1, "claim.done", &json!({})).unwrap();
+        let park = store
+            .append_event(t1, "parked", &json!({"reason": "questions"}))
+            .unwrap();
+        let built = brief(&store, &format!("park:{}", park.seq));
+        let subject = part(&built, "Subject");
+        assert!(subject.len() <= 28_000);
+        assert!(subject.contains("\"reason\":\"questions\""), "{subject}");
+        assert!(subject.contains("claim.done"), "{subject}");
+        assert!(subject.contains("- [ ] it works"));
+    }
+
+    #[test]
+    fn a_fired_commitment_with_a_long_text_still_shows_what_matched() {
+        let (store, _) = store();
+        let t1 = ticket(&store, "subject", &[]).id;
+        let text = "x".repeat(40_000);
+        let commitment = store
+            .add_commitment(ROLE, "ticket:t-1:merged", &text, 30)
+            .ok();
+        let commitment = match commitment {
+            Some(commitment) => commitment,
+            None => store
+                .add_commitment(
+                    ROLE,
+                    "ticket:t-1:merged",
+                    &"x".repeat(crate::store::TEXT_MAX_BYTES),
+                    30,
+                )
+                .unwrap(),
+        };
+        store
+            .append_event(t1, "merge.done", &json!({"pr": 1, "commit": "c"}))
+            .unwrap();
+        let fired = store.commitment(commitment.id).unwrap();
+        assert!(fired.fired_post.is_some());
+        let built = brief(&store, &format!("due:{}", commitment.id));
+        let subject = part(&built, "Subject");
+        assert!(subject.contains("What matched"), "{subject}");
+        assert!(subject.contains("event: merge.done"), "{subject}");
+    }
+
+    #[test]
+    fn a_post_subject_with_no_ticket_that_is_a_repo_decision_matches_repo_lessons() {
+        let (store, _) = store();
+        let rule = lesson(&store, &["repo:example/widgets"], "widgets use fixtures");
+        let other = lesson(&store, &["repo:example/other"], "other uses mocks");
+        let post = decide(&store, None, "No cross-crate deps.", repo_rule(REPO));
+        let built = brief(&store, &format!("post:{}", post.id));
+        assert!(built.lessons_applied.contains(&rule));
+        assert!(!built.lessons_applied.contains(&other));
     }
 }

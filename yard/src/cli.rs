@@ -3564,7 +3564,7 @@ esac
             "flywheel".to_string(),
             crate::config::Role {
                 lessons_always_max_bytes: 40,
-                lessons_matched_max_bytes: 60,
+                lessons_matched_max_bytes: 150,
                 ..crate::config::Role::default()
             },
         );
@@ -3598,7 +3598,8 @@ esac
             added.text,
             "L-1\tflywheel\tquirk\ttool:gh\tP-1\t-\tlive\tgh pages at 30"
         );
-        add("fact", &["ticket:1"], "t-1 is slow to build, wait it out").unwrap();
+        let slow = format!("t-1 is slow to build, wait it out {}", "w".repeat(100));
+        add("fact", &["ticket:1"], &slow).unwrap();
         add("fact", &["kind:park"], "parks are not this subject").unwrap();
         for (kind, scopes, text, refusal) in [
             ("fact", &["file:x"][..], "x", "not a scope"),
@@ -3661,8 +3662,8 @@ esac
         }
 
         // The subject is the note: tool and ticket match, kind:park does not.
-        // Both were added at one time, so they go by id, and the budget of 60
-        // bytes keeps the first.
+        // Both were added at one time, so they go by id, and the budget of
+        // 150 bytes for the part, as the brief cuts it, keeps the first.
         let subject = format!("post:{}", note.value["id"]);
         let matched = world
             .yard(&[
@@ -3678,7 +3679,8 @@ esac
         assert_eq!(lines.len(), 3, "{}", matched.text);
         assert!(lines[0].starts_with("L-1\t"), "{}", matched.text);
         assert!(
-            lines[1].starts_with("cut at 22 of 60 bytes: 1 matched lessons left out"),
+            lines[1].starts_with("cut at ")
+                && lines[1].contains(" of 150 bytes: 1 matched lessons left out"),
             "{}",
             matched.text
         );

@@ -284,7 +284,7 @@ How "applied" is recorded: when an activation moves to `running`, in the same tr
 
 #### Rules
 
-- `add` with scope `always`, and `rescope` to `always`, are refused when the rendered `always` set would exceed `lessons_always_max_bytes`. The error names `lessons_always_max_bytes`, its value and the set's current size.
+- `add` with scope `always`, and `rescope` to `always`, are refused when part 3 as the brief renders it, its heading and closing newline included, would exceed `lessons_always_max_bytes`. The error names `lessons_always_max_bytes`, its value and the set's current size.
 - Lessons are never edited. `--replaces <id>` and `rescope` write a new row and retire the old one in the same transaction. Each is refused unless the old lesson is live and the role's own, so two activations changing one lesson cannot both succeed.
 - A `command` lesson whose text holds no code span is refused.
 
@@ -304,7 +304,7 @@ A lesson cut every time is never applied, so it stays at the bottom of the order
 | `yard lesson add --role <r> --kind command\|quirk\|fact --scope <s> [--scope <s>...] --evidence <id> --text <s> [--replaces <id>]` | Adds a lesson |
 | `yard lesson rescope <id> --scope <s> [--scope <s>...] --evidence <id>` | Replaces it with the same text under the new scope |
 | `yard lesson retire <id> --why <s> [--evidence <id>]` | Retires one with no replacement |
-| `yard lesson list [--role <r>] [--subject <kind>:<id>] [--history]` | Live lessons by id, with scope, evidence and last applied. `--subject` shows the lessons that match it and where the cut falls; `--history` adds retired ones |
+| `yard lesson list [--role <r>] [--subject <kind>:<id>] [--history]` | Live lessons by id, with scope, evidence and last applied. `--subject` shows the lessons the role's brief for that subject carries in part 5, matched against the subject as the brief renders it, and where the same cut falls; `--history` adds retired ones |
 
 Rejected: a count cap on lessons. A full cap forces retiring a true lesson to add another, and the cost of a lesson is its bytes in the briefs it reaches, which the byte budgets bound.
 Rejected: every lesson in the stable part. The cached prefix would grow with each lesson, and every activation would pay for lessons about other repos and tools.
@@ -440,7 +440,7 @@ Commands:
 | `yard activation start --role <r> --subject <kind>:<id>` | Starts one by hand (admin or owner) |
 | `yard activation stop <id>` | Cancels its job; end reason `timeout` |
 | `yard activation cost [--role <r>] [--days <n>]` | The per-day table of section 6 |
-| `yard read --decisions --ticket <id>` | Every live decision on the ticket, newest first, one line each: the list a brief's "decisions left out" line names |
+| `yard read --decisions --ticket <id>` | Every live decision on the ticket, newest first, then every live decision on the tickets joined to it by a blocker edge, newest first, one line each: the list a brief's "decisions left out" line names, so the count that line gives can be read back whole |
 | `yard read --decisions --repo <owner/name>` | Every live `repo` decision of the repo, newest first, one line each: the list a brief's "repo decisions left out" line names |
 
 ## 4. The self-improvement run
@@ -539,7 +539,7 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 | 4 | Open and fired commitments | 8,000 (`commitments_max_bytes`) | 2,000 | No | Fired first, then those on the subject's ticket or topic, then by id. Whole commitments to the budget, then "<n> commitments left out; `yard commitment list --role <r>`" |
 | 5 | Matched lessons | 8,000 (`lessons_matched_max_bytes`) | 2,000 | No | Section 2c |
 | 6 | Subject, returning-subject block included | 28,000 (`subject_max_bytes`) | 7,000 | No | The returning-subject block first; then, when the posts or events do not all fit, the first (at most half of what is left) and the newest ones, with the middle replaced by "<n> posts left out; `yard read --topic <id>`" |
-| 7 | Decisions | 6,000 (`decisions_max_bytes`) | 1,500 | No | The 10 newest same-ticket `ticket` decisions, then the 5 newest on tickets joined to it by a blocker edge, then live `repo` decisions of the subject's repo newest first (section 3, part 7), each `repo` entry with its document and document ticket. A replaced decision is left out. Each entry cut at 400 bytes. Whole entries to the budget, then "<n> decisions left out; `yard read --decisions --ticket <id>`" and "<n> repo decisions left out; `yard read --decisions --repo <r>`", each only when its count is not zero. Each count is every live decision that qualified for its groups and is not shown, whether a cap or the budget cut it |
+| 7 | Decisions | 6,000 (`decisions_max_bytes`) | 1,500 | No | The 10 newest same-ticket `ticket` decisions, then the 5 newest on tickets joined to it by a blocker edge, then live `repo` decisions of the subject's repo newest first (section 3, part 7), each `repo` entry with its document and document ticket. A replaced decision is left out, and so is a team decision no second role has ratified: it is a proposal, not yet a ruling, and cannot displace one that is. Each entry cut at 400 bytes. Whole entries to the budget, then "<n> decisions left out; `yard read --decisions --ticket <id>`" and "<n> repo decisions left out; `yard read --decisions --repo <r>`", each only when its count is not zero. Each count is every live decision that qualified for its groups and is not shown, whether a cap or the budget cut it |
 | 8 | The factory now | 4,000 (`factory_max_bytes`) | 1,000 | No | In the order of section 3, part 8. Whole lines to the budget, then "<n> lines left out; `yard status`" |
 | 9 | The ask | 1,000, fixed | 250 | No | Fixed template per subject kind |
 | | Total | 81,000, within `brief_max_bytes` 81,920 | 20,250 | | |
@@ -706,7 +706,7 @@ Done when:
 - [ ] Test: briefs for two different subjects of one role share their first `stable_bytes` bytes exactly, and differ after; adding a commitment or a matched lesson does not change the stable part; adding an `always` lesson does.
 - [ ] Test: with 200 open commitments, 200 matching lessons, a topic of 500 posts, 50 decisions on the ticket and 50 live `repo` decisions in its repo, every part stays within its budget, each cut part ends with its "left out" line and the right count, and the brief stays within `brief_max_bytes`. The same store gives the same bytes twice.
 - [ ] Test: matched lessons order by `last_applied_at` newest first, never-applied after by newest added, then id.
-- [ ] Part 7's "<n> decisions left out" counts every live decision that qualified for the same-ticket and joined groups and is not shown, whether a cap (10, 5) or the budget cut it.
+- [ ] Part 7's "<n> decisions left out" counts every live decision that qualified for the same-ticket and joined groups and is not shown, whether a cap (10, 5) or the budget cut it. `yard read --decisions --ticket <id>` returns both groups, so the count can be read back; a team decision with no second role's ratification is in neither.
 - [ ] R4 adds no `activations` table. The returning-subject block and part 8's last 10 activations read through one store function that returns nothing until R5; a test covers the empty case.
 
 Depends on: R1, R2.

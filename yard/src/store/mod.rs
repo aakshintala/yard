@@ -46,7 +46,8 @@ pub use events::EventRow;
 pub use experiment::{Miss, MissKind, SessionDay};
 pub use github_calls::GithubCall;
 pub use lessons::{
-    Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject, SubjectKind, render_always,
+    ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
+    SubjectKind, always_part_len, render_always,
 };
 pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerAnswer, OwnerCredential, Session};
 pub use posts::{NewPost, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic};
@@ -196,8 +197,8 @@ pub enum StoreError {
         owner: String,
     },
     #[error(
-        "lessons_always_max_bytes is {max}: the always lessons are {size} bytes now and would be \
-         {with} bytes with this one; retire or narrow one first"
+        "lessons_always_max_bytes is {max}: the always part of a brief is {size} bytes now and \
+         would be {with} bytes with this one; retire or narrow one first"
     )]
     AlwaysBudget {
         max: usize,
