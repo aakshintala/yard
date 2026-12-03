@@ -73,7 +73,7 @@ fn default_commitments_cap() -> u32 {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Identity {
-    #[serde(default, deserialize_with = "enforce_not_on_yet")]
+    #[serde(default)]
     pub enforce: Enforce,
     #[serde(default = "default_role_token_days")]
     pub role_token_days: u32,
@@ -93,8 +93,9 @@ impl Default for Identity {
 
 /// How far yardd holds an actor to what it may do. `off`: every request
 /// runs as before tokens. `warn`: the same, and a `--by` or `--holder` that
-/// differs from the actor is logged. `on`: refused at load until the rules
-/// it would enforce exist.
+/// differs from the actor, and every request the table would refuse, is
+/// logged. `on`: those are refused. `on` is a config error while yardd runs
+/// jobs or checks as its own children, which makes them admin.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Enforce {
@@ -102,18 +103,6 @@ pub enum Enforce {
     Off,
     Warn,
     On,
-}
-
-fn enforce_not_on_yet<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Enforce, D::Error> {
-    use serde::de::Error;
-    match Enforce::deserialize(deserializer)? {
-        Enforce::On => Err(D::Error::custom(
-            "enforce = \"on\" is not supported yet: use \"off\" or \"warn\"",
-        )),
-        enforce => Ok(enforce),
-    }
 }
 
 fn default_role_token_days() -> u32 {
@@ -140,14 +129,76 @@ pub struct Console {
     /// The address it listens on. Loopback only until the console has sign-in.
     #[serde(deserialize_with = "loopback")]
     pub listen: std::net::SocketAddr,
-    /// The WebAuthn relying party id of the owner's passkeys: the console's
-    /// host name. Set with `origin`; absent, the console takes no writes.
+    /// Optional: the origin a proxy serves the console under, such as
+    /// `https://box.example.ts.net`. Its host is accepted in `Host`, and it
+    /// in `Origin`, beside the listen address and `localhost`.
+    #[serde(default, deserialize_with = "origin")]
+    pub origin: Option<String>,
+    /// The WebAuthn relying party id of the owner's passkeys: the host of
+    /// `origin`, or a parent domain of it. It needs `origin`, which must
+    /// then be `https`, or `http` on `localhost`; `yardd` checks both at
+    /// start. Absent, the console takes no writes.
     #[serde(default)]
     pub rp_id: Option<String>,
-    /// The origin the owner's browser opens the console at, such as
-    /// `https://box.example.ts.net`. `yardd` checks both at start.
-    #[serde(default)]
-    pub origin: Option<String>,
+}
+
+/// An origin is a scheme, `http` or `https`, and a host with an optional
+/// port: no path, query or user.
+fn origin<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    use serde::de::Error;
+    let text = String::deserialize(deserializer)?;
+    match canonical_origin(&text) {
+        Some(_) => Ok(Some(text)),
+        None => Err(D::Error::custom(format!(
+            "console origin {text:?} is not a scheme and host such as https://box.example.ts.net"
+        ))),
+    }
+}
+
+/// An origin as a browser writes it, and its `host[:port]` as a browser
+/// sends it in `Host`: lower case, without the scheme's default port. `None`
+/// when `text` is not `http` or `https`, a host name or bracketed IPv6
+/// address, and an optional port from 1 to 65535.
+pub fn canonical_origin(text: &str) -> Option<(String, String)> {
+    let text = text.to_ascii_lowercase();
+    let (scheme, authority) = text.split_once("://")?;
+    let default = match scheme {
+        "http" => 80,
+        "https" => 443,
+        _ => return None,
+    };
+    let (name, port) = match authority.strip_prefix('[') {
+        Some(rest) => {
+            // A browser writes an IPv6 address in its shortest form.
+            let (ip, after) = rest.split_once(']')?;
+            let ip: std::net::Ipv6Addr = ip.parse().ok()?;
+            (format!("[{ip}]"), after)
+        }
+        None => {
+            let at = authority.find(':').unwrap_or(authority.len());
+            let name = &authority[..at];
+            // Dot-separated labels of letters, digits and inner hyphens.
+            let label = |label: &str| {
+                (1..=63).contains(&label.len())
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            };
+            if !name.split('.').all(label) {
+                return None;
+            }
+            (name.to_string(), &authority[at..])
+        }
+    };
+    let host = match port {
+        "" => name,
+        _ => match port.strip_prefix(':')?.parse::<u16>().ok()? {
+            0 => return None,
+            port if port == default => name,
+            port => format!("{name}:{port}"),
+        },
+    };
+    Some((format!("{scheme}://{host}"), host))
 }
 
 /// The console has no sign-in yet, so it must not be reachable off the host.
@@ -452,6 +503,18 @@ impl Config {
                  its worker has nowhere to connect"
             )));
         }
+        let in_process = config
+            .hosts
+            .get(&config.service.host)
+            .is_none_or(|host| host.worker_token.is_none());
+        if config.identity.enforce == Enforce::On && in_process {
+            return Err(serde::de::Error::custom(format!(
+                "[identity] enforce = \"on\" while yardd runs jobs and checks as its own \
+                 children, which makes them admin: give host {} a worker_token, or use \
+                 \"off\" or \"warn\"",
+                config.service.host
+            )));
+        }
         if let Some(path) = &mut config.client.token_file {
             resolve(path);
         }
@@ -658,8 +721,6 @@ mod tests {
         let warn = with("[identity]\nenforce = \"warn\"\nrole_token_days = 7\n").unwrap();
         assert_eq!(warn.identity.enforce, Enforce::Warn);
         assert_eq!(warn.identity.role_token_days, 7);
-        let on = with("[identity]\nenforce = \"on\"\n").unwrap_err();
-        assert!(on.to_string().contains("not supported yet"), "{on}");
         for bad in [
             "enforce = \"strict\"",
             "enforce = \"Off\"",
@@ -672,6 +733,25 @@ mod tests {
             client.client.token_file,
             Some(PathBuf::from("etc/surveyor.token"))
         );
+    }
+
+    #[test]
+    fn an_origin_is_written_as_a_browser_writes_it() {
+        for (text, origin, host) in [
+            (
+                "https://Box.example:443",
+                "https://box.example",
+                "box.example",
+            ),
+            ("http://box:80", "http://box", "box"),
+            ("https://box:80", "https://box:80", "box:80"),
+            ("http://box:8080", "http://box:8080", "box:8080"),
+            ("http://[::1]:7878", "http://[::1]:7878", "[::1]:7878"),
+            ("https://[0:0:0:0:0:0:0:1]:443", "https://[::1]", "[::1]"),
+        ] {
+            let want = Some((origin.to_string(), host.to_string()));
+            assert_eq!(canonical_origin(text), want, "{text}");
+        }
     }
 
     #[test]
@@ -695,6 +775,80 @@ mod tests {
         }
         let junk = format!("{text}\n[console]\nlisten = \"localhost\"\n");
         assert!(Config::parse(&junk, Path::new("")).is_err());
+
+        let origin = format!("{on}origin = \"https://Box.example.ts.net\"\n");
+        let console = Config::parse(&origin, Path::new(""))
+            .unwrap()
+            .console
+            .unwrap();
+        assert_eq!(
+            console.origin.as_deref(),
+            Some("https://Box.example.ts.net")
+        );
+        for bad in [
+            "box.example",
+            "https://",
+            "https://box/x",
+            "ftp://box",
+            "https://:443",
+            "https://box:abc",
+            "https://box:99999",
+            "https://box:0",
+            "https://box:",
+            "https://u@box",
+            "https://[nothost]",
+            "https://box:1:2",
+            "https://..",
+            "https://box..example",
+            "https://-box",
+            "https://box-.example",
+            "https://box.",
+        ] {
+            let bad = format!("{on}origin = \"{bad}\"\n");
+            let error = Config::parse(&bad, Path::new("")).unwrap_err();
+            assert!(
+                error.to_string().contains("is not a scheme and host"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn enforce_on_is_refused_while_yardd_runs_jobs_in_process() {
+        let on = testing::text("yard.db").replacen("enforce = \"off\"", "enforce = \"on\"", 1);
+        assert!(on.contains("enforce = \"on\""));
+        let error = Config::parse(&on, Path::new("etc")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("while yardd runs jobs and checks as its own children"),
+            "{error}"
+        );
+        // The same through `load`, which is what yardd and the CLI call.
+        let dir = std::env::temp_dir().join(format!("yard-enforce-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("yard.toml");
+        std::fs::write(&path, &on).unwrap();
+        assert!(matches!(
+            Config::load(&path),
+            Err(ConfigError::Parse { .. })
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Its jobs in a worker: `on` loads.
+        let worker = on
+            .replacen(
+                "builds = 1\n",
+                "builds = 1\nworker_token = \"keys/lane.token\"\n",
+                1,
+            )
+            .replacen(
+                "[service]\n",
+                "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
+                1,
+            );
+        let config = Config::parse(&worker, Path::new("etc")).unwrap();
+        assert_eq!(config.identity.enforce, Enforce::On);
     }
 
     #[test]

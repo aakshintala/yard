@@ -64,14 +64,14 @@ impl From<serde_json::Error> for Refusal {
     }
 }
 
-/// The relying party the config names: `None` when it names none. `origin`
+/// The relying party the config names: `None` without `rp_id`. `origin`
 /// must be `https`, or `http` on `localhost`, the two places a browser offers
 /// WebAuthn, and `rp_id` must be its host or a parent domain of it.
 pub fn relying_party(console: &config::Console) -> Result<Option<Webauthn>, String> {
     let (rp_id, origin) = match (&console.rp_id, &console.origin) {
-        (None, None) => return Ok(None),
+        (None, _) => return Ok(None),
         (Some(rp_id), Some(origin)) => (rp_id, origin),
-        _ => return Err("[console] rp_id and origin go together: set both or neither".into()),
+        (Some(_), None) => return Err("[console] rp_id needs [console] origin".into()),
     };
     let url = Url::parse(origin).map_err(|error| format!("[console] origin {origin}: {error}"))?;
     let secure =

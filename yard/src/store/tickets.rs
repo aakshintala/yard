@@ -228,7 +228,20 @@ impl Store {
         name: &str,
         payload: &Value,
     ) -> Result<EventRow, StoreError> {
+        self.request_close_checked(id, name, payload, || Ok(()))
+    }
+
+    /// [`Store::request_close`] after `check`, which reads inside the same
+    /// transaction; when it refuses, nothing is written.
+    pub fn request_close_checked(
+        &self,
+        id: TicketId,
+        name: &str,
+        payload: &Value,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<EventRow, StoreError> {
         let tx = self.transaction()?;
+        check().map_err(|reason| StoreError::Refused { ticket: id, reason })?;
         if self.ticket(id)?.state == TicketState::Closed {
             return Err(StoreError::Closed(id));
         }

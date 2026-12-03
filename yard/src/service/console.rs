@@ -8,13 +8,21 @@
 //! `Connection: close`. `GET` and `HEAD` read. Every other method under
 //! `/api/` is a write and runs only past [`Console::guard`], which wants the
 //! owner's passkey assertion over that request ([`passkey`]).
+//!
+//! A request must name the console in `Host`: the listen address,
+//! `localhost` on its port, or the host of `[console] origin`; anything else
+//! gets 421, so a page that rebinds its DNS name to this address reads
+//! nothing. Any other method also needs `Origin` to be one of those, over
+//! `http` or, for the configured origin, as given; else 403. A client has
+//! [`Console::timeout`] to send its whole request, then as long again to
+//! read the whole answer, however it spaces its bytes.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -49,7 +57,8 @@ pub struct Console {
     pub config: Config,
     pub clock: Arc<dyn Clock>,
     pub shared: Arc<Shared>,
-    /// How long a client may take to send its request, and to read the answer.
+    /// How long a client may take to send its whole request, and then to
+    /// read the whole answer.
     pub timeout: Duration,
 }
 
@@ -100,6 +109,7 @@ fn reason(status: u16) -> &'static str {
         409 => "Conflict",
         413 => "Content Too Large",
         415 => "Unsupported Media Type",
+        421 => "Misdirected Request",
         431 => "Request Header Fields Too Large",
         503 => "Service Unavailable",
         _ => "Internal Server Error",
@@ -118,6 +128,8 @@ enum Incoming {
         start: Vec<u8>,
         /// The body's bytes still to read.
         rest: usize,
+        host: Option<String>,
+        origin: Option<String>,
     },
     /// Answer with this status and close; the flag is whether the request
     /// was a `HEAD`, which gets no body.
@@ -129,6 +141,15 @@ enum Incoming {
 impl Console {
     /// Answer connections until the listener fails.
     pub fn serve(self, listener: TcpListener) {
+        let listen = match listener.local_addr() {
+            Ok(listen) => listen,
+            Err(error) => {
+                eprintln!("yardd: console listener: {error}");
+                return;
+            }
+        };
+        let origin = self.config.console.as_ref().and_then(|c| c.origin.clone());
+        let names = Arc::new(Names::new(listen, origin.as_deref()));
         let console = Arc::new(self);
         let open = Arc::new(AtomicUsize::new(0));
         for stream in listener.incoming() {
@@ -143,21 +164,18 @@ impl Console {
                 open.fetch_sub(1, Ordering::SeqCst);
                 continue;
             }
-            let (console, open) = (console.clone(), open.clone());
+            let (console, open, names) = (console.clone(), open.clone(), names.clone());
             std::thread::spawn(move || {
-                console.connection(stream);
+                console.connection(&stream, &names);
                 open.fetch_sub(1, Ordering::SeqCst);
             });
         }
     }
 
-    fn connection(&self, mut stream: TcpStream) {
-        let timeout = Some(self.timeout);
-        if stream.set_read_timeout(timeout).is_err() || stream.set_write_timeout(timeout).is_err() {
-            return;
-        }
-        let (method, target, content_type, assertion, mut body, rest) =
-            match read_request(&mut stream) {
+    fn connection(&self, stream: &TcpStream, names: &Names) {
+        let mut request = Timed::new(stream, self.timeout);
+        let (method, target, content_type, assertion, mut body, rest, host, origin) =
+            match read_request(&mut request) {
                 Incoming::Request {
                     method,
                     target,
@@ -165,30 +183,56 @@ impl Console {
                     assertion,
                     start,
                     rest,
-                } => (method, target, content_type, assertion, start, rest),
+                    host,
+                    origin,
+                } => (
+                    method,
+                    target,
+                    content_type,
+                    assertion,
+                    start,
+                    rest,
+                    host,
+                    origin,
+                ),
                 Incoming::Refuse(status, head_only) => {
                     // The path may not be known, so every refusal is `no-store`.
-                    let _ = write(&mut stream, &Answer::error(status, true), head_only, true);
+                    let mut answer = Timed::new(stream, self.timeout);
+                    let _ = write(&mut answer, &Answer::error(status, true), head_only, true);
                     return;
                 }
                 Incoming::Drop => return,
             };
         // Read the whole body, also when no endpoint takes it, so closing
         // does not reset the connection before the client reads the answer.
-        if (&stream).take(rest as u64).read_to_end(&mut body).is_err() {
+        if (&mut request)
+            .take(rest as u64)
+            .read_to_end(&mut body)
+            .is_err()
+        {
             return;
         }
         let path = target.split(['?', '#']).next().unwrap_or("");
         let api = path.starts_with("/api/") || path.starts_with("/auth/");
-        let answer = self.route(
-            &method,
-            path,
-            &target,
-            content_type.as_deref(),
-            assertion.as_deref(),
-            &body,
-        );
-        let _ = write(&mut stream, &answer, method == "HEAD", api);
+        let answer = if !host.is_some_and(|host| names.hosts.contains(&host)) {
+            Answer::error(421, api)
+        } else if method != "GET"
+            && method != "HEAD"
+            && !origin.is_some_and(|origin| names.origins.contains(&origin))
+        {
+            Answer::error(403, api)
+        } else {
+            self.route(
+                &method,
+                path,
+                &target,
+                content_type.as_deref(),
+                assertion.as_deref(),
+                &body,
+            )
+        };
+        let mut out = Timed::new(stream, self.timeout);
+        let _ = write(&mut out, &answer, method == "HEAD", api);
     }
 
     fn route(
@@ -366,8 +410,72 @@ fn newest_backup(dir: &Path) -> Option<Timestamp> {
         .map(Timestamp)
 }
 
+/// The names a request may give the console: `host[:port]` for `Host`, and
+/// `scheme://host[:port]` for `Origin`, all lower case.
+struct Names {
+    hosts: Vec<String>,
+    origins: Vec<String>,
+}
+
+impl Names {
+    fn new(listen: SocketAddr, origin: Option<&str>) -> Names {
+        let mut hosts = vec![listen.to_string(), format!("localhost:{}", listen.port())];
+        let mut origins: Vec<String> = hosts.iter().map(|host| format!("http://{host}")).collect();
+        if let Some((origin, host)) = origin.and_then(crate::config::canonical_origin) {
+            hosts.push(host);
+            origins.push(origin);
+        }
+        Names { hosts, origins }
+    }
+}
+
+/// A connection's stream that fails with `TimedOut` once its deadline
+/// passes, so a client that spaces its bytes cannot outlast it.
+struct Timed<'a> {
+    stream: &'a TcpStream,
+    until: Instant,
+}
+
+impl<'a> Timed<'a> {
+    fn new(stream: &'a TcpStream, timeout: Duration) -> Timed<'a> {
+        Timed {
+            stream,
+            until: Instant::now() + timeout,
+        }
+    }
+
+    fn left(&self) -> std::io::Result<Option<Duration>> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        match left.is_zero() {
+            true => Err(std::io::ErrorKind::TimedOut.into()),
+            false => Ok(Some(left)),
+        }
+    }
+}
+
+impl Read for Timed<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.stream.set_read_timeout(self.left()?)?;
+        let mut stream = self.stream;
+        stream.read(buf)
+    }
+}
+
+impl Write for Timed<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.stream.set_write_timeout(self.left()?)?;
+        let mut stream = self.stream;
+        stream.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let mut stream = self.stream;
+        stream.flush()
+    }
+}
+
 /// Read the request line and headers, and the body's length.
-fn read_request(stream: &mut TcpStream) -> Incoming {
+fn read_request(stream: &mut impl Read) -> Incoming {
     let mut head = Vec::new();
     let mut byte = [0u8; 1024];
     let end = loop {
@@ -404,6 +512,7 @@ fn read_request(stream: &mut TcpStream) -> Incoming {
     let mut body = 0usize;
     let mut content_type = None;
     let mut assertion = None;
+    let (mut host, mut origin) = (None, None);
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             return refuse(400, &head);
@@ -421,6 +530,15 @@ fn read_request(stream: &mut TcpStream) -> Incoming {
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
             // The app sends a length, so no chunked reader.
             return refuse(400, &head);
+        } else if name.eq_ignore_ascii_case("host") || name.eq_ignore_ascii_case("origin") {
+            let slot = match name.eq_ignore_ascii_case("host") {
+                true => &mut host,
+                false => &mut origin,
+            };
+            // Two of either leave which one counts to the reader: refuse.
+            if slot.replace(value.to_ascii_lowercase()).is_some() {
+                return refuse(400, &head);
+            }
         }
     }
     if body > MAX_BODY {
@@ -435,6 +553,8 @@ fn read_request(stream: &mut TcpStream) -> Incoming {
         assertion,
         start,
         rest: body.saturating_sub(already),
+        host,
+        origin,
     }
 }
 
@@ -449,7 +569,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 fn write(
-    stream: &mut TcpStream,
+    stream: &mut impl Write,
     answer: &Answer,
     head_only: bool,
     api: bool,

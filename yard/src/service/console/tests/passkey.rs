@@ -134,8 +134,9 @@ fn request(
 ) -> String {
     let assertion = assertion.map_or(String::new(), |a| format!("X-Yard-Assertion: {a}\r\n"));
     let text = format!(
-        "{method} {path} HTTP/1.1\r\nContent-Type: application/json\r\n{assertion}\
+        "{method} {path} HTTP/1.1\r\nOrigin: {}\r\nContent-Type: application/json\r\n{assertion}\
          Content-Length: {}\r\n\r\n{body}",
+        origin(addr),
         body.len()
     );
     send(addr, text.as_bytes())
@@ -530,8 +531,9 @@ fn the_auth_routes_take_json_posts_only_and_cap_waiting_challenges() {
     assert_eq!(header(&get_it, "allow"), Some("POST"));
     assert_eq!(status(&get(world.addr, "/auth/nothing")), "404");
     let form = format!(
-        "POST /auth/challenge HTTP/1.1\r\nContent-Type: text/plain\r\n\
+        "POST /auth/challenge HTTP/1.1\r\nOrigin: {}\r\nContent-Type: text/plain\r\n\
          Content-Length: {}\r\n\r\n{asked}",
+        origin(world.addr),
         asked.len()
     );
     assert_eq!(status(&send(world.addr, form.as_bytes())), "415");
@@ -603,6 +605,8 @@ fn the_relying_party_needs_a_secure_origin_that_matches_its_id() {
         origin: origin.map(str::to_string),
     };
     assert!(relying_party(&console(None, None)).unwrap().is_none());
+    let no_passkeys = console(None, Some("https://box.example.ts.net"));
+    assert!(relying_party(&no_passkeys).unwrap().is_none());
     for (rp_id, origin) in [
         ("localhost", "http://localhost:7878"),
         ("box.example.ts.net", "https://box.example.ts.net"),
@@ -612,8 +616,7 @@ fn the_relying_party_needs_a_secure_origin_that_matches_its_id() {
         assert!(built.unwrap().is_some(), "{rp_id} {origin}");
     }
     for (rp_id, origin, why) in [
-        (Some("localhost"), None, "go together"),
-        (None, Some("https://box.example.ts.net"), "go together"),
+        (Some("localhost"), None, "needs [console] origin"),
         (
             Some("box.example.ts.net"),
             Some("http://box.example.ts.net"),

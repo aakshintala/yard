@@ -154,6 +154,18 @@ impl Store {
         Ok(claim)
     }
 
+    /// The holder of the ticket's live claim, when it has one.
+    pub fn live_holder(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT holder FROM claims WHERE ticket_id = ?1 AND expires_at > ?2",
+                params![ticket.0, self.now().0],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Whether anyone holds a live claim on the ticket.
     pub fn is_claimed(&self, ticket: TicketId) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(

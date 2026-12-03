@@ -1,0 +1,602 @@
+//! What each identity may do: the table in section 1 of
+//! `docs/design/identities.md`, as one function.
+
+use super::actor::Actor;
+use crate::cli::{Command, CommitmentCommand, TicketCommand, TokenCommand};
+use crate::conductor::{Event, ParkReason};
+use crate::store::{Store, StoreError};
+use crate::types::TicketId;
+
+/// Why a request is refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct Refusal(pub String);
+
+/// What the table needs from the store, read only for the rows that ask.
+pub trait Facts {
+    /// The holder of the ticket's live claim.
+    fn holder(&self, ticket: TicketId) -> Result<Option<String>, StoreError>;
+    /// The reason of the park that is the ticket's last record.
+    fn last_park(&self, ticket: TicketId) -> Result<Option<ParkReason>, StoreError>;
+    /// Whether the ticket's record shows its PR merged.
+    fn merged(&self, ticket: TicketId) -> Result<bool, StoreError>;
+}
+
+impl Facts for Store {
+    fn holder(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+        self.live_holder(ticket)
+    }
+
+    fn last_park(&self, ticket: TicketId) -> Result<Option<ParkReason>, StoreError> {
+        Ok(match self.events(ticket)?.last().map(Event::from_row) {
+            Some(Ok(Event::Parked(report))) => Some(report.reason),
+            _ => None,
+        })
+    }
+
+    fn merged(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        let merged = |row| matches!(Event::from_row(row), Ok(Event::Merged { .. }));
+        Ok(self.events(ticket)?.iter().any(merged))
+    }
+}
+
+/// The park reasons a lane may lift on its own ticket. The rest are brakes
+/// or role decisions.
+const LANE_UNPARKS: [ParkReason; 5] = [
+    ParkReason::JobFailed,
+    ParkReason::MergeConflict,
+    ParkReason::CiFailed,
+    ParkReason::HeadMoved,
+    ParkReason::PassFailed,
+];
+
+/// A column of the table.
+enum Who<'a> {
+    Owner,
+    Admin,
+    Surveyor,
+    Flywheel,
+    Switchyard,
+    /// A lane, and the ticket its token was issued for.
+    Lane(TicketId),
+    /// A lane-host worker, and its host.
+    Worker(&'a str),
+    ReviewWorker,
+}
+
+fn who(actor: &Actor) -> Option<Who<'_>> {
+    let name = match actor {
+        Actor::Owner => return Some(Who::Owner),
+        Actor::Admin => return Some(Who::Admin),
+        Actor::Uid(_) => return None,
+        Actor::Identity(name) => name.as_str(),
+    };
+    match name {
+        "surveyor" => Some(Who::Surveyor),
+        "flywheel" => Some(Who::Flywheel),
+        "switchyard" => Some(Who::Switchyard),
+        "worker:review" => Some(Who::ReviewWorker),
+        _ => match (name.strip_prefix("lane:"), name.strip_prefix("worker:")) {
+            (Some(ticket), _) => ticket.parse().ok().map(Who::Lane),
+            (_, Some(host)) => Some(Who::Worker(host)),
+            _ => None,
+        },
+    }
+}
+
+/// Whether `actor` may run `command`, by the table. `facts` is read only
+/// for the rows that depend on a claim or on the ticket's record.
+pub fn authorize(actor: &Actor, command: &Command, facts: &dyn Facts) -> Result<(), Refusal> {
+    use Who::{Admin, Flywheel, Lane, Owner, ReviewWorker, Surveyor, Switchyard, Worker};
+    let name = actor.name();
+    let refuse = |why: &str| Err(Refusal(format!("{name} may not {why}")));
+    let Some(who) = who(actor) else {
+        return refuse("ask yardd for anything: it has no valid token");
+    };
+    let check = |fact: Result<bool, StoreError>, why: &str| match fact {
+        Ok(true) => Ok(()),
+        Ok(false) => refuse(why),
+        Err(error) => Err(Refusal(format!("{name} could not be checked: {error}"))),
+    };
+    // A worker's `held`: the live claim is its own host's.
+    let held = |host: &str, ticket: TicketId| {
+        let own = super::holder(host);
+        facts.holder(ticket).map(|holder| holder == Some(own))
+    };
+    let role = matches!(who, Surveyor | Flywheel | Switchyard);
+    match command {
+        Command::Ticket { command } => match command {
+            TicketCommand::Show { .. } | TicketCommand::List | TicketCommand::Ready => Ok(()),
+            // The table gives a worker flake and host tickets. Those are
+            // filed by the conductor's pass inside yardd
+            // (`Store::file_once`), once per test, under the claim; this
+            // command cannot say what a ticket is for, so a worker gets none.
+            TicketCommand::New(_) => match who {
+                Owner | ReviewWorker => refuse("create a ticket"),
+                Worker(_) => refuse(
+                    "create a ticket: yardd files flake and host tickets itself, in the \
+                     conductor's pass",
+                ),
+                _ => Ok(()),
+            },
+            TicketCommand::Close { ticket, .. } => match who {
+                Admin | Surveyor => Ok(()),
+                Worker(host) => {
+                    let after_merge =
+                        held(host, *ticket).and_then(|held| Ok(held && facts.merged(*ticket)?));
+                    check(
+                        after_merge,
+                        "close a ticket unless it holds its claim and the PR merged",
+                    )
+                }
+                _ => refuse("close a ticket"),
+            },
+            TicketCommand::Tier { .. } => match who {
+                Admin | Surveyor | Flywheel => Ok(()),
+                _ => refuse("set a ticket's tier"),
+            },
+            TicketCommand::Block { .. } | TicketCommand::Unblock { .. } => match who {
+                Admin | Surveyor | Flywheel => Ok(()),
+                _ => refuse("block or unblock a ticket"),
+            },
+        },
+        Command::Events { .. } | Command::Status { .. } => Ok(()),
+        Command::Claim { holder, .. } => match who {
+            Admin => Ok(()),
+            Worker(_) if holder.is_some() => refuse("name a holder: --holder is admin only"),
+            // yardd fills the holder: see [`claim_holder`].
+            Worker(_) => Ok(()),
+            _ => refuse("claim a ticket"),
+        },
+        Command::Run { ticket, holder, .. } => match who {
+            Admin => Ok(()),
+            _ if holder.is_some() => refuse("name a holder: --holder is admin only"),
+            Flywheel => Ok(()),
+            Lane(own) if own == *ticket => Ok(()),
+            Lane(_) => refuse("run a ticket other than its own"),
+            Worker(host) => check(held(host, *ticket), "run a ticket its host does not hold"),
+            _ => refuse("run a ticket"),
+        },
+        Command::Ack { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("acknowledge a round alert"),
+        },
+        Command::Unpark { ticket, .. } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            Lane(own) if own == *ticket => check(
+                facts
+                    .last_park(*ticket)
+                    .map(|reason| reason.is_some_and(|reason| LANE_UNPARKS.contains(&reason))),
+                "unpark its ticket: the last record is not a park a lane may lift",
+            ),
+            Lane(_) => refuse("unpark a ticket other than its own"),
+            _ => refuse("unpark a ticket"),
+        },
+        Command::Answer { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("answer a ticket's questions"),
+        },
+        Command::Settle { .. } => match who {
+            Admin | Surveyor => Ok(()),
+            _ => refuse("settle findings: only surveyor rules"),
+        },
+        Command::Pause | Command::Resume => match who {
+            Owner | Admin | Flywheel => Ok(()),
+            _ => refuse("pause or resume launching"),
+        },
+        Command::Post { .. }
+        | Command::Read { .. }
+        | Command::Wait { .. }
+        | Command::Close { .. } => match who {
+            Owner | Admin | Lane(_) => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("use the board"),
+        },
+        // Not in the table: a commitment is a role's own note of what it
+        // owes (`docs/design/roles.md`). Anyone reads them; a role or admin
+        // writes them, and `add --role` is held to the caller's name.
+        Command::Commitment { command } => match (command, who) {
+            (CommitmentCommand::List { .. }, _) | (_, Admin) => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("add, finish or drop a commitment"),
+        },
+        Command::Token { command } => match (command, who) {
+            // Rotate acts on the token the request carries, whoever holds it.
+            (TokenCommand::Rotate, _) | (_, Admin) => Ok(()),
+            _ => Err(Refusal("only admin manages tokens".to_string())),
+        },
+        // Enrolling and revoking the owner's passkeys (section 4).
+        Command::Owner { .. } => match who {
+            Admin => Ok(()),
+            _ => Err(Refusal(
+                "only admin manages the owner's passkeys".to_string(),
+            )),
+        },
+    }
+}
+
+/// The holder of a claim `actor` takes with no `--holder`: a lane-host
+/// worker's is always `run@<host>` for its own host. Anyone else names one.
+pub fn claim_holder(actor: &Actor) -> Option<String> {
+    match who(actor)? {
+        Who::Worker(host) => Some(super::holder(host)),
+        _ => None,
+    }
+}
+
+/// Whether the design added `command`: its row holds under every `enforce`
+/// value. Every other command had a `warn` period.
+pub fn always_applied(command: &Command) -> bool {
+    matches!(command, Command::Token { .. } | Command::Owner { .. })
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+    use crate::cli::Cli;
+
+    /// The store's answers, fixed: the claim's holder, the last park and
+    /// whether the PR merged, the same for every ticket.
+    #[derive(Default)]
+    struct Fixed {
+        holder: Option<&'static str>,
+        park: Option<ParkReason>,
+        merged: bool,
+        broken: bool,
+    }
+
+    impl Fixed {
+        fn get<T>(&self, value: T) -> Result<T, StoreError> {
+            match self.broken {
+                true => Err(StoreError::NoTicket(TicketId(1))),
+                false => Ok(value),
+            }
+        }
+    }
+
+    impl Facts for Fixed {
+        fn holder(&self, _: TicketId) -> Result<Option<String>, StoreError> {
+            self.get(self.holder.map(str::to_string))
+        }
+        fn last_park(&self, _: TicketId) -> Result<Option<ParkReason>, StoreError> {
+            self.get(self.park)
+        }
+        fn merged(&self, _: TicketId) -> Result<bool, StoreError> {
+            self.get(self.merged)
+        }
+    }
+
+    fn command(args: &[&str]) -> Command {
+        let args = ["yard", "--config", "c"].iter().chain(args);
+        Cli::try_parse_from(args).unwrap().command
+    }
+
+    /// The table's columns, in its order, and one actor no column covers.
+    fn actors() -> Vec<Actor> {
+        let identity = |name: &str| Actor::Identity(name.to_string());
+        vec![
+            Actor::Owner,
+            Actor::Admin,
+            identity("surveyor"),
+            identity("flywheel"),
+            identity("switchyard"),
+            identity("lane:t-1"),
+            identity("worker:mac"),
+            identity("worker:review"),
+            Actor::Uid(501),
+        ]
+    }
+
+    /// Assert one row: `allowed` holds a `y` for each column that may run
+    /// `args`, in the order of [`actors`].
+    fn row(args: &[&str], facts: &Fixed, allowed: &str) {
+        let command = command(args);
+        let seen: String = actors()
+            .iter()
+            .map(|actor| match authorize(actor, &command, facts) {
+                Ok(()) => 'y',
+                Err(_) => '-',
+            })
+            .collect();
+        assert_eq!(
+            seen, allowed,
+            "{args:?}: owner admin surveyor flywheel switchyard lane worker review uid"
+        );
+    }
+
+    /// Facts under which a lane's and a worker's conditions hold for t-1.
+    fn holding() -> Fixed {
+        Fixed {
+            holder: Some("run@mac"),
+            park: Some(ParkReason::CiFailed),
+            merged: true,
+            broken: false,
+        }
+    }
+
+    #[test]
+    fn every_row_of_the_table_for_every_column() {
+        let facts = holding();
+        //                                              oasfslwru
+        row(&["ticket", "show", "t-1"], &facts, "yyyyyyyy-");
+        row(&["ticket", "list"], &facts, "yyyyyyyy-");
+        row(&["ticket", "ready"], &facts, "yyyyyyyy-");
+        row(&["events", "t-1"], &facts, "yyyyyyyy-");
+        row(&["status"], &facts, "yyyyyyyy-");
+        // Setting a role's status line: the caller's name is checked against
+        // `--role` outside the table, like `--by`.
+        row(
+            &["status", "--role", "surveyor", "--doing", "D"],
+            &facts,
+            "yyyyyyyy-",
+        );
+        row(
+            &["ticket", "new", "--repo", "o/r", "--title", "T"],
+            &facts,
+            "-yyyyy---",
+        );
+        // A worker files none, whatever its shape.
+        row(
+            &[
+                "ticket", "new", "--repo", "o/r", "--title", "T", "--kind", "bug",
+            ],
+            &facts,
+            "-yyyyy---",
+        );
+        row(
+            &["ticket", "close", "t-1", "--note", "split"],
+            &facts,
+            "-yy---y--",
+        );
+        row(&["ticket", "tier", "t-1", "deep"], &facts, "-yyy-----");
+        row(
+            &["ticket", "block", "t-1", "--by", "t-2"],
+            &facts,
+            "-yyy-----",
+        );
+        row(
+            &["ticket", "unblock", "t-1", "--by", "t-2"],
+            &facts,
+            "-yyy-----",
+        );
+        row(&["claim", "t-1", "--lease-secs", "60"], &facts, "-y----y--");
+        row(&["run", "t-1"], &facts, "-y-y-yy--");
+        row(&["ack", "t-1"], &facts, "-yyyy----");
+        row(&["unpark", "t-1"], &facts, "yyyyyy---");
+        row(&["answer", "t-1", "--text", "A"], &facts, "-yyyy----");
+        row(&["settle", "t-1", "3", "--text", "R"], &facts, "-yy------");
+        row(&["pause"], &facts, "yy-y-----");
+        row(&["resume"], &facts, "yy-y-----");
+        row(
+            &[
+                "post", "--from", "x", "--to", "all", "--kind", "note", "--text", "T",
+            ],
+            &facts,
+            "yyyyyy---",
+        );
+        row(&["read", "--for", "x"], &facts, "yyyyyy---");
+        row(&["wait", "--for", "x", "--after", "0"], &facts, "yyyyyy---");
+        row(&["close", "1", "--by", "x"], &facts, "yyyyyy---");
+        row(
+            &["token", "issue", "--identity", "surveyor"],
+            &facts,
+            "-y-------",
+        );
+        row(&["commitment", "list"], &facts, "yyyyyyyy-");
+        row(
+            &[
+                "commitment",
+                "add",
+                "--role",
+                "surveyor",
+                "--when",
+                "ticket:1:closed",
+                "--then",
+                "T",
+            ],
+            &facts,
+            "-yyyy----",
+        );
+        row(&["commitment", "done", "C-1"], &facts, "-yyyy----");
+        row(
+            &["commitment", "drop", "C-1", "--why", "W"],
+            &facts,
+            "-yyyy----",
+        );
+        row(&["token", "list"], &facts, "-y-------");
+        row(&["token", "revoke", "--all"], &facts, "-y-------");
+    }
+
+    #[test]
+    fn rotate_is_for_whoever_carries_a_token_but_not_for_no_one() {
+        let rotate = command(&["token", "rotate"]);
+        let lane = Actor::Identity("lane:t-1".to_string());
+        assert_eq!(authorize(&lane, &rotate, &holding()), Ok(()));
+        assert!(authorize(&Actor::Uid(501), &rotate, &holding()).is_err());
+    }
+
+    #[test]
+    fn a_lane_acts_only_on_its_own_ticket() {
+        let facts = holding();
+        row(&["run", "t-2"], &facts, "-y-y--y--");
+        row(&["unpark", "t-2"], &facts, "yyyyy----");
+    }
+
+    #[test]
+    fn a_lane_unparks_only_the_parks_that_are_not_brakes() {
+        let lane = Actor::Identity("lane:t-1".to_string());
+        let unpark = command(&["unpark", "t-1"]);
+        let with = |park| Fixed {
+            park,
+            ..Fixed::default()
+        };
+        for reason in LANE_UNPARKS {
+            assert_eq!(authorize(&lane, &unpark, &with(Some(reason))), Ok(()));
+        }
+        for reason in [
+            ParkReason::RoundLimit,
+            ParkReason::Questions,
+            ParkReason::Surveyor,
+            ParkReason::CiMissing,
+            ParkReason::PrClosed,
+            ParkReason::NoProgress,
+        ] {
+            let refused = authorize(&lane, &unpark, &with(Some(reason)));
+            assert!(refused.is_err(), "{reason:?}");
+        }
+        // No park at the end of the record: a spend stop, or nothing to lift.
+        assert!(authorize(&lane, &unpark, &with(None)).is_err());
+    }
+
+    #[test]
+    fn a_worker_acts_only_on_tickets_its_host_holds() {
+        let worker = Actor::Identity("worker:mac".to_string());
+        let run = command(&["run", "t-1"]);
+        let close = command(&["ticket", "close", "t-1", "--note", "split"]);
+        let facts = |holder, merged| Fixed {
+            holder,
+            merged,
+            ..Fixed::default()
+        };
+        assert_eq!(
+            authorize(&worker, &run, &facts(Some("run@mac"), false)),
+            Ok(())
+        );
+        assert!(authorize(&worker, &run, &facts(Some("run@box"), false)).is_err());
+        assert!(authorize(&worker, &run, &facts(None, false)).is_err());
+        // Close: held, and after the merge only.
+        assert_eq!(
+            authorize(&worker, &close, &facts(Some("run@mac"), true)),
+            Ok(())
+        );
+        assert!(authorize(&worker, &close, &facts(Some("run@mac"), false)).is_err());
+        assert!(authorize(&worker, &close, &facts(Some("run@box"), true)).is_err());
+    }
+
+    #[test]
+    fn a_worker_files_no_ticket_through_the_command() {
+        let worker = Actor::Identity("worker:mac".to_string());
+        let new = ["ticket", "new", "--repo", "o/r", "--title", "T"];
+        for extra in [
+            &[][..],
+            &["--kind", "bug"],
+            &["--kind", "task"],
+            &["--kind", "sweep"],
+            &["--kind", "bug", "--tier", "small"],
+            &["--kind", "bug", "--internal"],
+            &["--kind", "bug", "--github-issue", "7"],
+            &["--kind", "bug", "--blocked-by", "t-2"],
+        ] {
+            let args: Vec<&str> = new.iter().chain(extra).copied().collect();
+            let refused = authorize(&worker, &command(&args), &holding());
+            assert!(refused.is_err(), "{extra:?}");
+            // A lane files any of them.
+            let lane = Actor::Identity("lane:t-1".to_string());
+            assert_eq!(authorize(&lane, &command(&args), &holding()), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_holder_is_named_only_by_admin() {
+        let facts = holding();
+        for holder in ["lane-a", "run@mac"] {
+            row(
+                &["claim", "t-1", "--holder", holder, "--lease-secs", "60"],
+                &facts,
+                "-y-------",
+            );
+        }
+        // A worker's holder is its own host's; nobody else gets one.
+        let name = |name: &str| claim_holder(&Actor::Identity(name.to_string()));
+        assert_eq!(name("worker:mac").as_deref(), Some("run@mac"));
+        for other in ["worker:review", "lane:t-1", "flywheel"] {
+            assert_eq!(name(other), None);
+        }
+        assert_eq!(claim_holder(&Actor::Admin), None);
+        row(&["run", "t-1", "--holder", "run@mac"], &facts, "-y-------");
+    }
+
+    #[test]
+    fn a_fact_that_cannot_be_read_refuses() {
+        let broken = Fixed {
+            broken: true,
+            ..holding()
+        };
+        let lane = Actor::Identity("lane:t-1".to_string());
+        let worker = Actor::Identity("worker:mac".to_string());
+        assert!(authorize(&lane, &command(&["unpark", "t-1"]), &broken).is_err());
+        assert!(authorize(&worker, &command(&["run", "t-1"]), &broken).is_err());
+        // A row that needs no fact reads none.
+        assert_eq!(
+            authorize(&Actor::Admin, &command(&["run", "t-1"]), &broken),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn an_identity_no_column_covers_is_refused() {
+        for name in ["lane:nonsense", "nobody"] {
+            let actor = Actor::Identity(name.to_string());
+            assert!(authorize(&actor, &command(&["status"]), &holding()).is_err());
+        }
+    }
+
+    #[test]
+    fn the_store_answers_from_the_claim_and_the_record() {
+        use crate::conductor::{ParkReport, Step};
+        use crate::ports::clock::fake::FakeClock;
+        use crate::store::NewTicket;
+        use crate::types::{Tier, Timestamp};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+        let store = Store::in_memory(clock.clone()).unwrap();
+        let ticket = store
+            .new_ticket(&NewTicket {
+                github_issue: None,
+                repo: "o/r".to_string(),
+                title: "T".to_string(),
+                body: String::new(),
+                kind: crate::store::TicketKind::Task,
+                internal: true,
+                blocked_by: Vec::new(),
+                tier: Tier::default(),
+            })
+            .unwrap()
+            .id;
+        assert_eq!(Facts::holder(&store, ticket).unwrap(), None);
+        assert_eq!(store.last_park(ticket).unwrap(), None);
+        assert!(!store.merged(ticket).unwrap());
+
+        store
+            .claim(ticket, "run@mac", Duration::from_secs(60))
+            .unwrap();
+        assert_eq!(
+            Facts::holder(&store, ticket).unwrap().as_deref(),
+            Some("run@mac")
+        );
+        let park = Event::Parked(ParkReport {
+            step: Step::WaitCi,
+            reason: ParkReason::CiFailed,
+            seen: String::new(),
+            logs: Vec::new(),
+        });
+        let (name, payload) = park.to_row().unwrap();
+        store.append_event(ticket, &name, &payload).unwrap();
+        assert_eq!(store.last_park(ticket).unwrap(), Some(ParkReason::CiFailed));
+        // An unpark after the park: the park is no longer the last record.
+        store
+            .append_event(ticket, crate::dispatcher::UNPARKED, &serde_json::json!({}))
+            .unwrap();
+        assert_eq!(store.last_park(ticket).unwrap(), None);
+        // The lease runs out: nobody holds the ticket.
+        clock.advance(Duration::from_secs(61));
+        assert_eq!(Facts::holder(&store, ticket).unwrap(), None);
+    }
+}
