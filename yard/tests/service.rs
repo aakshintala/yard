@@ -775,6 +775,23 @@ fn pause_stops_launching_until_resume() {
 }
 
 #[test]
+fn pause_holds_its_reason_until_resume() {
+    let world = World::new("pause-reason");
+    let paused = world.ask(&["pause", "--reason", "box upgrade"]);
+    assert_eq!(paused.value["pause_reason"], "box upgrade");
+    assert!(
+        paused.text.starts_with("launching: paused: box upgrade"),
+        "{}",
+        paused.text
+    );
+    let resumed = world.ask(&["resume"]);
+    assert_eq!(resumed.value["pause_reason"], serde_json::Value::Null);
+    let long = "x".repeat(201);
+    let refused = ask_as(&world, &["pause", "--reason", &long], own(), None);
+    assert!(matches!(refused, Response::Error(_)));
+}
+
+#[test]
 fn red_main_stops_new_launches_and_holds_merges() {
     let mut world = World::new("red");
     world.pending_ci();

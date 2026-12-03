@@ -17,7 +17,8 @@
   ],
   "launching": {
     "on": true,
-    "paused_by": null
+    "paused_by": null,
+    "reason": null
   },
   "mains": [
     {

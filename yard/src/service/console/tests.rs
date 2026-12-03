@@ -25,29 +25,37 @@ impl Drop for World {
 }
 
 fn world(name: &str, timeout: Duration) -> World {
-    world_at(name, timeout, None, false, "")
+    world_at(name, timeout, None, None, "")
 }
 
 /// A world whose config ends with `more`, such as `[roles.<name>]` tables.
 fn world_config(name: &str, more: &str) -> World {
-    world_at(name, Duration::from_secs(5), None, false, more)
+    world_at(name, Duration::from_secs(5), None, None, more)
 }
 
 /// A world whose config has `[console] origin`.
 fn world_with(name: &str, timeout: Duration, origin: Option<&str>) -> World {
-    world_at(name, timeout, origin, false, "")
+    world_at(name, timeout, origin, None, "")
 }
 
-/// A world whose console is a WebAuthn relying party on `localhost`.
+/// A world whose console is a WebAuthn relying party on `localhost`, with
+/// `[console] signed_writes` on: ticket 8's tiers.
 fn world_with_passkeys(name: &str) -> World {
-    world_at(name, Duration::from_secs(5), None, true, "")
+    world_with_signed_writes(name, true)
+}
+
+/// A world whose console is a WebAuthn relying party on `localhost`, with
+/// `[console] signed_writes` as given.
+fn world_with_signed_writes(name: &str, signed_writes: bool) -> World {
+    world_at(name, Duration::from_secs(5), None, Some(signed_writes), "")
 }
 
 fn world_at(
     name: &str,
     timeout: Duration,
     origin: Option<&str>,
-    passkeys: bool,
+    // `Some(signed_writes)` for a console that is a relying party.
+    passkeys: Option<bool>,
     more: &str,
 ) -> World {
     let dir = std::env::temp_dir().join(format!("yard-console-{}-{name}", std::process::id()));
@@ -60,6 +68,7 @@ fn world_at(
         origin: Some(origin.to_string()),
         rp_id: None,
         session_days: 7,
+        signed_writes: false,
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -67,12 +76,13 @@ fn world_at(
     let shared = Arc::new(Shared::new(1));
     let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = listener.local_addr().unwrap();
-    if passkeys {
+    if let Some(signed_writes) = passkeys {
         config.console = Some(crate::config::Console {
             listen: addr,
             rp_id: Some("localhost".to_string()),
             origin: Some(format!("http://localhost:{}", addr.port())),
             session_days: 7,
+            signed_writes,
         });
     }
     let console = Console {
@@ -267,7 +277,7 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
     );
     assert_eq!(
         value["launching"],
-        json!({"on": false, "paused_by": "owner"})
+        json!({"on": false, "paused_by": "owner", "reason": null})
     );
     assert_eq!(
         value["mains"],

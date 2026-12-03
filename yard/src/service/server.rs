@@ -317,12 +317,19 @@ impl Server {
             Command::Adopt { ticket, by, note } => {
                 adopted(&self.lanes.adopt(*ticket, named(by)?, note)?)
             }
-            Command::Pause => {
-                self.shared.lock().paused = true;
+            Command::Pause { reason } => {
+                let reason = super::pause_reason(reason.as_deref()).map_err(CliError::Usage)?;
+                let mut state = self.shared.lock();
+                state.paused = true;
+                state.pause_reason = reason;
+                drop(state);
                 self.status()
             }
             Command::Resume => {
-                self.shared.lock().paused = false;
+                let mut state = self.shared.lock();
+                state.paused = false;
+                state.pause_reason = None;
+                drop(state);
                 self.status()
             }
             Command::Status { role: None, .. } => self.status(),
@@ -394,6 +401,7 @@ pub fn status(
     let value = json!({
         "host": config.service.host,
         "paused": state.paused,
+        "pause_reason": state.pause_reason,
         "red": state.red,
         "running": state.running,
         "parked": parked,
@@ -406,9 +414,10 @@ pub fn status(
         "builds": {"in_use": slots.in_use(), "cap": slots.cap()},
         "jobs_without_tokens": tokenless,
     });
-    let mut text = match state.paused {
-        true => "launching: paused".to_string(),
-        false => "launching: on".to_string(),
+    let mut text = match (state.paused, &state.pause_reason) {
+        (true, Some(reason)) => format!("launching: paused: {reason}"),
+        (true, None) => "launching: paused".to_string(),
+        (false, _) => "launching: on".to_string(),
     };
     let list = |items: Vec<String>| match items.is_empty() {
         true => "none".to_string(),
@@ -509,7 +518,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Ack { .. }
         | Command::Adopt { .. }
         | Command::Park { .. }
-        | Command::Pause
+        | Command::Pause { .. }
         | Command::Resume
         | Command::Status { .. }
         | Command::Read { .. }

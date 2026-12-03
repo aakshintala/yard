@@ -102,6 +102,7 @@ fn a_complete_install_passes_every_check() {
         "example/widgets check: test",
         "example/widgets check_tests: cd",
         "example/widgets check_tests: true",
+        "[console] signed_writes = false",
     ] {
         assert!(names.contains(&name), "{name} not checked: {names:?}");
     }

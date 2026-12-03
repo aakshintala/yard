@@ -86,10 +86,12 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) refr
 
 /* ---------- writes ---------- */
 /* Writes come in two tiers (identities.md section 4). A reply, a close, a note and an answer to a question without
-   keep_list go out on the session cookie alone. A keep-list answer and every action button also carry a passkey
-   assertion over exactly that request: yardd issues a challenge for the method, path and body to this session, the
-   device signs it after checking who holds it, and yardd runs the write only if the assertion matches (design: Passkey).
-   A write refused with sign_in signs in with the passkey, which sets the session cookie, and is sent once more. */
+   keep_list go out on the session cookie alone. A keep-list answer and every action button are one-use: yardd issues a
+   challenge for the method, path and body to this session, and runs the write once. Its answer says whether it wants
+   the passkey ("assertion": true, with [console] signed_writes on): then the device signs the challenge and the write
+   carries the assertion; else the write carries the challenge's id. The page keeps no copy of the setting.
+   A write refused with sign_in signs in with the passkey, which sets the session cookie, and is sent once more. A 409
+   confirm lists why the action needs the owner's word; once given, it is sent again with "confirm": true. */
 const why = (j, r) => j.detail || j.error || "HTTP " + r.status;
 async function postJSON(path, body) {
   const r = await fetch(new URL(path, location.href), { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body) });
@@ -106,29 +108,37 @@ async function signIn() {
   if (!r.ok) throw new Error(why(j, r));
 }
 const needsSignIn = (r, j) => r.status === 401 && j.error === "sign_in";
-/* The assertion for one write, or null when this browser has no live session. */
-async function assertion(path, body) {
+/* The header that makes one write one-use, or null when this browser has no live session. */
+async function oneUse(path, body) {
   const [r, j] = await postJSON("auth/challenge", { method: "POST", path, body });
   if (needsSignIn(r, j)) return null;
   if (!r.ok) throw new Error(why(j, r));
-  return btoa(JSON.stringify(await passkey(j.publicKey)));
+  if (j.assertion !== true) return { "X-Yard-Challenge": j.id };
+  return { "X-Yard-Assertion": btoa(JSON.stringify(await passkey(j.publicKey))) };
 }
 /* Resolves to yardd's reply when it accepted the write, else false. */
 async function send(path, body, done, signed) {
   if (FIXTURES) { toast("fixtures: nothing was sent"); return false; }
   try {
-    const url = new URL(`api/${path}`, location.href), text = JSON.stringify(body);
+    const url = new URL(`api/${path}`, location.href);
+    let text = JSON.stringify(body);
     for (let tried = false; ; tried = true) {
       const headers = { "Content-Type": "application/json", Accept: "application/json" };
       if (signed) {
-        const a = await assertion(url.pathname + url.search, text);
-        if (a === null && !tried) { await signIn(); continue; }
-        if (a === null) throw new Error("not signed in");
-        headers["X-Yard-Assertion"] = a;
+        const h = await oneUse(url.pathname + url.search, text);
+        if (h === null && !tried) { await signIn(); continue; }
+        if (h === null) throw new Error("not signed in");
+        Object.assign(headers, h);
       }
       const r = await fetch(url, { method: "POST", headers, body: text });
       const j = await r.json().catch(() => ({}));
       if (needsSignIn(r, j) && !tried) { await signIn(); continue; }
+      if (r.status === 409 && j.error === "confirm" && !body.confirm) {
+        if (!confirm([].concat(j.detail || []).join("\n") + "\n\nGo ahead anyway?")) { toast("Not sent"); return false; }
+        body = { ...body, confirm: true };
+        text = JSON.stringify(body);
+        continue;
+      }
       if (!r.ok || !j.ok) { toast(`Not sent: ${why(j, r)}`); return false; }
       toast(j.text || done);
       refresh();
