@@ -883,6 +883,94 @@ mod tests {
         }
     }
 
+    /// Each pass ends with the next scripted error and records its run with
+    /// the outcome the conductor stores for it.
+    struct Scripted {
+        database: PathBuf,
+        clock: Arc<crate::ports::clock::fake::FakeClock>,
+        errors: Mutex<Vec<ConductorError>>,
+    }
+
+    impl Lanes for Scripted {
+        fn pass(&self, id: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            let store = Store::open(&self.database, self.clock.clone()).unwrap();
+            let run = store.start_run(id, "test-host").unwrap();
+            let result = Err(self.errors.lock().unwrap().remove(0));
+            store
+                .end_run(run, crate::conductor::run_outcome(&result))
+                .unwrap();
+            self.clock.advance(Duration::from_millis(1));
+            result
+        }
+
+        fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
+            Ok(true)
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+    }
+
+    /// An error, a claim lost to a close request, a restart, then an error
+    /// while closing: two errors, so no park, and the close can run again.
+    #[test]
+    fn a_lost_claim_between_errors_does_not_count_toward_a_park_across_a_restart() {
+        let config = config("claim-lost-restart");
+        let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+            1_000_000,
+        )));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        let failed = || {
+            ConductorError::Port(PortError::Failed {
+                port: "git",
+                message: "cannot lock ref".to_string(),
+            })
+        };
+        let lost = ConductorError::Store(StoreError::ClaimLost {
+            ticket: id,
+            holder: "run@h".to_string(),
+        });
+        let lanes = Scripted {
+            database: config.database.clone(),
+            clock: clock.clone(),
+            errors: Mutex::new(vec![failed(), lost, failed()]),
+        };
+        let dyn_clock: Arc<dyn Clock> = clock.clone();
+        let run = |shared: &Shared| {
+            shared.lock().running.insert(id);
+            assert!(pass(&lanes, shared, &dyn_clock, &config, id).is_err());
+        };
+
+        let before = Shared::new(1);
+        run(&before);
+        let close = json!({"reason": "duplicate", "by": "flywheel"});
+        store.append_event(id, "close.requested", &close).unwrap();
+        run(&before);
+        // yardd restarts: its count is gone, the stored runs are not.
+        let after = Shared::new(1);
+        run(&after);
+
+        assert!(reasons(&store, id).is_empty());
+        assert_eq!(
+            store.events(id).unwrap().pop().unwrap().name,
+            "close.requested"
+        );
+        let outcomes: Vec<_> = store
+            .runs(id)
+            .unwrap()
+            .into_iter()
+            .map(|run| run.outcome.unwrap())
+            .collect();
+        assert_eq!(outcomes, ["error", "claim_lost", "error"]);
+    }
+
     /// Every pass records a run that ends in an error, as the conductor does.
     struct Erring {
         database: PathBuf,

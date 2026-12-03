@@ -102,6 +102,17 @@ impl ConductorError {
     }
 }
 
+/// The outcome a pass's run is stored with: the report's, `claim_lost` when
+/// the pass lost its claim, which is not the pass failing and counts toward
+/// no error streak, else `error`.
+pub fn run_outcome(result: &Result<Report, ConductorError>) -> &'static str {
+    match result {
+        Ok(report) => report.outcome.name(),
+        Err(error) if error.claim_lost() => "claim_lost",
+        Err(_) => "error",
+    }
+}
+
 /// Why a step did not finish: a park or a wait is an outcome, an error is not.
 enum Halt {
     Park(ParkReport),
@@ -189,13 +200,7 @@ impl Conductor<'_> {
         // A job whose outcome was never written stays unfinished: the next
         // pass adopts it.
         self.store.forget_job_end();
-        let outcome = match &result {
-            Ok(report) => report.outcome.name(),
-            // Not this pass failing: the run counts toward no error streak.
-            Err(error) if error.claim_lost() => "claim_lost",
-            Err(_) => "error",
-        };
-        self.store.end_run(run, outcome)?;
+        self.store.end_run(run, run_outcome(&result))?;
         result
     }
 
