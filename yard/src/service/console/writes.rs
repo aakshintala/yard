@@ -1,7 +1,9 @@
 //! The topic writes of the console API: reply, close, answer and note
 //! (`docs/design/console-api.md`, Write endpoints). Each is a post from
 //! `owner` made through the same store calls as `yard post` and
-//! `yard close`, so the board's rules are checked in one place.
+//! `yard close`, so the board's rules are checked in one place. Retract
+//! takes back an owner answer a role recorded from its session
+//! (`docs/design/identities.md`, section 4a).
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -17,6 +19,8 @@ pub enum Target {
     Close(String),
     Answer(String),
     Note(String),
+    /// `POST /api/decisions/{id}/retract`: `id` is the decision's name.
+    Retract(String),
 }
 
 impl Target {
@@ -33,19 +37,22 @@ impl Target {
             ("topics", "close") => Some(Target::Close(id)),
             ("questions", "answer") => Some(Target::Answer(id)),
             ("roles", "notes") => Some(Target::Note(id)),
+            ("decisions", "retract") => Some(Target::Retract(id)),
             _ => None,
         }
     }
 }
 
 /// Why a request was refused, as a status and the reason the app shows:
-/// `error`, and for a tier refusal (`sign_in`, `assertion_required`) the
-/// code in `error` and the reason in `detail`.
+/// `error`, and for a refusal the app acts on by its code (`sign_in`,
+/// `assertion_required`, `challenge_required`, `confirm`) the code in
+/// `error` and the reason in `detail`: a string, or for `confirm` one
+/// string per reason.
 #[derive(Debug)]
 pub struct Refusal {
     pub status: u16,
     pub error: String,
-    pub detail: Option<String>,
+    pub detail: Option<Value>,
 }
 
 impl Refusal {
@@ -62,14 +69,24 @@ impl Refusal {
         Refusal {
             status,
             error: code.to_string(),
-            detail: Some(detail.to_string()),
+            detail: Some(json!(detail)),
+        }
+    }
+
+    /// 409 `confirm`: the action needs the owner to confirm, for each of
+    /// `reasons`; it is sent again with `"confirm": true`.
+    pub fn confirm(reasons: Vec<String>) -> Refusal {
+        Refusal {
+            status: 409,
+            error: "confirm".to_string(),
+            detail: Some(json!(reasons)),
         }
     }
 
     pub fn answer(&self) -> super::Answer {
         let mut value = json!({ "ok": false, "error": self.error });
         if let Some(detail) = &self.detail {
-            value["detail"] = json!(detail);
+            value["detail"] = detail.clone();
         }
         super::Answer::json(self.status, &value)
     }
@@ -110,6 +127,10 @@ struct Close {
     #[serde(default)]
     text: String,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Nothing {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -221,6 +242,24 @@ pub fn run(
                 "topic": post.id,
             });
             Ok((reply, Some(post.id)))
+        }
+        Target::Retract(name) => {
+            let Nothing {} = parse(body)?;
+            let retraction = store
+                .retract_decision(name, OWNER)
+                .map_err(|error| match error {
+                    StoreError::OwnerSaid(reason) if reason.starts_with("no decision") => {
+                        Refusal::new(404, reason)
+                    }
+                    StoreError::OwnerSaid(reason) => Refusal::new(409, reason),
+                    error => error.into(),
+                })?;
+            let reply = json!({
+                "ok": true,
+                "text": format!("{name} retracted"),
+                "reparked": retraction.reparked,
+            });
+            Ok((reply, None))
         }
     }
 }

@@ -23,13 +23,13 @@ use super::owner::owner_command;
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    CliError, Command, CommitmentCommand, JobCommand, LessonCommand, Output, Pace, ParkCommand,
-    SessionCommand, TicketCommand, adopted, execute_store_guarded, named, outcome, set_by,
-    stop_jobs, wait_output,
+    CliError, Command, CommitmentCommand, DecisionCommand, JobCommand, LessonCommand, Output, Pace,
+    ParkCommand, SessionCommand, TicketCommand, adopted, execute_store_guarded, named, outcome,
+    set_by, stop_jobs, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
-use crate::dispatcher::{admit, parked, pass};
+use crate::dispatcher::{admit, caps, held_and_running, lanes_in_use, parked, pass};
 use crate::ports::clock::Clock;
 use crate::ports::github::live::{GhToken, TokenCache};
 use crate::store::{Store, StoreError};
@@ -326,12 +326,19 @@ impl Server {
             Command::Adopt { ticket, by, note } => {
                 adopted(&self.lanes.adopt(*ticket, named(by)?, note)?)
             }
-            Command::Pause => {
-                self.shared.lock().paused = true;
+            Command::Pause { reason } => {
+                let reason = super::pause_reason(reason.as_deref()).map_err(CliError::Usage)?;
+                let mut state = self.shared.lock();
+                state.paused = true;
+                state.pause_reason = reason;
+                drop(state);
                 self.status()
             }
             Command::Resume => {
-                self.shared.lock().paused = false;
+                let mut state = self.shared.lock();
+                state.paused = false;
+                state.pause_reason = None;
+                drop(state);
                 self.status()
             }
             Command::Status { role: None, .. } => self.status(),
@@ -462,15 +469,18 @@ pub fn status(
     shared: &Shared,
 ) -> Result<(Value, String), StoreError> {
     let store = Store::open_configured(config, clock.clone())?;
-    let held = store.held_by(&holder(&config.service.host))?;
+    let (held, running) = held_and_running(&store, shared, &config.service.host)?;
     let parked = parked(&store, &held)?;
     let parks = store.parks()?;
     let state = shared.lock().clone();
+    let lanes = lanes_in_use(&store, &held, &running, None)?;
+    let lane_cap = caps(&store, config)?.lanes;
     let slots = &shared.slots;
     let tokenless = store.jobs_without_tokens()?;
     let value = json!({
         "host": config.service.host,
         "paused": state.paused,
+        "pause_reason": state.pause_reason,
         "red": state.red,
         "running": state.running,
         "parked": parked,
@@ -480,13 +490,15 @@ pub fn status(
             "taker": park.taker,
             "since": park.since,
         })).collect::<Vec<_>>(),
+        "lanes": {"in_use": lanes.taking.len(), "cap": lane_cap},
         "builds": {"in_use": slots.in_use(), "cap": slots.cap()},
         "keys": state.keys,
         "jobs_without_tokens": tokenless,
     });
-    let mut text = match state.paused {
-        true => "launching: paused".to_string(),
-        false => "launching: on".to_string(),
+    let mut text = match (state.paused, &state.pause_reason) {
+        (true, Some(reason)) => format!("launching: paused: {reason}"),
+        (true, None) => "launching: paused".to_string(),
+        (false, _) => "launching: on".to_string(),
     };
     let list = |items: Vec<String>| match items.is_empty() {
         true => "none".to_string(),
@@ -497,6 +509,7 @@ pub fn status(
     text += &format!("\nrunning: {}", list(running));
     let parked = parked.iter().map(ToString::to_string).collect();
     text += &format!("\nparked: {}", list(parked));
+    text += &format!("\nlanes: {} of {lane_cap}", lanes.taking.len());
     text += &format!("\nbuilds: {} of {}", slots.in_use(), slots.cap());
     for (step, count) in &tokenless {
         text += &format!("\njobs_without_tokens: {step}\t{count}");
@@ -581,13 +594,14 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "note_file"),
         Command::Claim { .. }
+        | Command::Decision { .. }
         | Command::Settle { .. }
         | Command::Run { .. }
         | Command::Events { .. }
         | Command::Ack { .. }
         | Command::Adopt { .. }
         | Command::Park { .. }
-        | Command::Pause
+        | Command::Pause { .. }
         | Command::Resume
         | Command::Status { .. }
         | Command::Read { .. }
@@ -627,6 +641,9 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Adopt { by, .. }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
+        | Command::Decision {
+            command: DecisionCommand::Record { by, .. },
+        }
         | Command::Job {
             command: JobCommand::Stop { by, .. },
         }

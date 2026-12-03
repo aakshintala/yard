@@ -23,11 +23,18 @@ const BACKFILLED: &str = "parked before parks had takers";
 /// The same line once the taker has been set from the config.
 const ROUTED: &str = "parked before parks had takers; taker set from the config";
 
-/// The last record of a ticket that is not `park.moved`: a move changes who
-/// takes a park, not what the ticket last did, so a check that the last
-/// record is a given park looks past it.
+/// Whether a record only annotates what the ticket last did: a move changes
+/// who takes a park, and a retraction (`decision.retracted`) withdraws an
+/// owner answer; neither is the ticket doing anything.
+pub fn is_annotation(name: &str) -> bool {
+    name == PARK_MOVED || name == super::DECISION_RETRACTED
+}
+
+/// The last record of a ticket that is not `park.moved` or
+/// `decision.retracted`, so a check that the last record is a given park
+/// looks past them.
 pub fn last_record(rows: &[EventRow]) -> Option<&EventRow> {
-    rows.iter().rev().find(|row| row.name != PARK_MOVED)
+    rows.iter().rev().find(|row| !is_annotation(&row.name))
 }
 
 /// What the default table needs from config: the roles in config order, the

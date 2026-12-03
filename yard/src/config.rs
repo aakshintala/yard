@@ -231,6 +231,11 @@ pub struct Console {
     /// Days a sign-in lasts before the owner signs in again.
     #[serde(default = "session_days")]
     pub session_days: u32,
+    /// Whether a keep-list answer, `pause`, `resume` and each action button
+    /// need a fresh passkey assertion (identities.md section 4). Off, they
+    /// run on the session and a one-use challenge.
+    #[serde(default)]
+    pub signed_writes: bool,
 }
 
 fn session_days() -> u32 {
