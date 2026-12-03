@@ -148,6 +148,9 @@ pub enum Event {
     /// the fix job's final text is: the verify is given it. `findings` are the
     /// ones the fix was sent; a later check repair is sent the same, though a
     /// verify has closed them since. Absent in older records: the open ones.
+    /// `unclaimed` are those of `findings` the report shows no
+    /// `F-<id>: FIXED` line for: the verify is shown them first. Nothing
+    /// parks on them.
     #[serde(rename = "fix.done")]
     Fixed {
         job: JobId,
@@ -157,6 +160,8 @@ pub enum Event {
         report: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         findings: Vec<FindingId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unclaimed: Vec<FindingId>,
     },
     #[serde(rename = "verify.done")]
     Verified {
@@ -308,6 +313,7 @@ mod tests {
             round: 1,
             report: None,
             findings: Vec::new(),
+            unclaimed: Vec::new(),
         };
         let (name, payload) = event.to_row().unwrap();
         assert_eq!(name, "fix.done");
