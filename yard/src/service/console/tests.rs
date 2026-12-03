@@ -288,6 +288,61 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
     assert_eq!(value["backup"]["nightly_at"], Value::Null);
 }
 
+/// `recorded_answers` lists the owner answers recorded in session in the
+/// last 30 days by when they were recorded, newest first, retracted ones
+/// marked; one recorded 31 days ago is gone.
+#[test]
+fn api_system_lists_the_answers_recorded_in_the_last_30_days() {
+    let world = world("system-answers", Duration::from_secs(5));
+    let day = 86_400_000;
+    let id = crate::store::testing::ticket(&world.store, "one", &[]).id;
+    let record = |at: i64, text: &str, said_at: i64| {
+        world.clock.step(Timestamp(at * day));
+        world
+            .store
+            .record_owner_said(&crate::store::OwnerSaid {
+                ticket: Some(id),
+                topic: None,
+                text,
+                recorded_by: "surveyor",
+                said_at: Timestamp(said_at * day),
+            })
+            .unwrap()
+    };
+    record(100, "Too old.", 100);
+    let live = record(102, "Ship it.", 60);
+    let gone = record(130, "Not that.", 130);
+    world.store.retract_decision(&gone.name(), "owner").unwrap();
+    world.clock.step(Timestamp(131 * day));
+
+    let answer = get(world.addr, "/api/system");
+    assert_eq!(status(&answer), "200");
+    let value: Value = serde_json::from_str(body(&answer)).unwrap();
+    assert_eq!(
+        value["recorded_answers"],
+        json!([
+            {
+                "decision": gone.name(),
+                "text": "Not that.",
+                "role": "surveyor",
+                "said_at": 130 * day,
+                "recorded_at": 130 * day,
+                "topic": null,
+                "retracted": true,
+            },
+            {
+                "decision": live.name(),
+                "text": "Ship it.",
+                "role": "surveyor",
+                "said_at": 60 * day,
+                "recorded_at": 102 * day,
+                "topic": null,
+                "retracted": false,
+            },
+        ])
+    );
+}
+
 /// `lanes_busy` is the lane cap's count: a parked hold and an unparked one
 /// not yet run take no lane, and `lanes_held_parked` counts them.
 #[test]
