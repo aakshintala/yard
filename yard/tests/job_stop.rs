@@ -429,3 +429,69 @@ fn a_stop_is_recorded_when_the_loop_reaches_the_job() {
         vec![(first.key, vec![]), (second.key, vec![first.id]),]
     );
 }
+
+/// A job that ends between its successful stop and the write gets no
+/// `job.stopped`, and the command does not report it stopped.
+#[test]
+fn a_job_that_ends_before_its_stop_is_recorded_is_not_reported_stopped() {
+    let world = World::new("ended");
+    let ticket = world.ticket();
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let first = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let second = world.store.new_job(run, ticket, JobKind::Review).unwrap();
+    let by = Some("admin".to_string());
+
+    let output = stop_jobs(&world.store, ticket, &by, &|key| {
+        if key == first.key {
+            world
+                .store
+                .finish_job(first.id, JobState::Succeeded, "", None)
+                .unwrap();
+        }
+        Ok(())
+    })
+    .unwrap();
+
+    let text = output.text;
+    assert!(
+        text.contains("ended before its stop was recorded"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("stopped review job {}", second.id)),
+        "{text}"
+    );
+    assert!(
+        !text.contains(&format!("stopped build job {}", first.id)),
+        "{text}"
+    );
+    let recorded: Vec<_> = world
+        .events(ticket)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::JobStopped { job, .. } => Some(job),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(recorded, vec![second.id]);
+
+    // With no job left to take a stop, the command fails.
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let only = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let ended = |key: &str| {
+        if key == only.key {
+            world
+                .store
+                .finish_job(only.id, JobState::Succeeded, "", None)
+                .unwrap();
+        }
+        Ok(())
+    };
+    let _ = world
+        .store
+        .finish_job(second.id, JobState::Succeeded, "", None);
+    let error = stop_jobs(&world.store, ticket, &by, &ended)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("has no job running"), "{error}");
+}
