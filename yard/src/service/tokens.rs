@@ -126,7 +126,7 @@ pub fn token_command(
                 Some(old.id),
             )?;
             Ok(Output {
-                value: json!({"token": token, "issued": row, "revoked": old.id}),
+                value: json!({"token": token, "issued": row, "replaces": old.id}),
                 text: token,
                 code: 0,
                 raw: false,
@@ -143,7 +143,8 @@ fn default_days(kind: Kind, identity: &Identity) -> u32 {
 }
 
 /// Make a token and store its hash: a fresh issue, or with `replaces` a
-/// rotate, which is refused when `replaces` was already revoked.
+/// rotate, which is refused when `replaces` was already revoked. A rotate
+/// leaves `replaces` live until the new token is first used.
 #[allow(clippy::too_many_arguments)]
 fn mint(
     store: &Store,

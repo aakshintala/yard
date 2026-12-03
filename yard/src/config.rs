@@ -41,6 +41,31 @@ pub struct Config {
     /// Optional: the console over HTTP. Absent, `yardd` opens no TCP port.
     #[serde(default)]
     pub console: Option<Console>,
+    /// Per-role settings, by role name. A role with no table takes the
+    /// defaults.
+    #[serde(default)]
+    pub roles: BTreeMap<String, Role>,
+}
+
+/// One role's settings (`docs/design/roles.md`, section 1).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Role {
+    /// Open commitments the role may have at most.
+    #[serde(default = "default_commitments_cap")]
+    pub commitments_cap: u32,
+}
+
+impl Default for Role {
+    fn default() -> Role {
+        Role {
+            commitments_cap: default_commitments_cap(),
+        }
+    }
+}
+
+fn default_commitments_cap() -> u32 {
+    30
 }
 
 /// Who is asking: whether yardd enforces what an actor may do, and the
@@ -361,6 +386,11 @@ pub enum ConfigError {
 }
 
 impl Config {
+    /// The settings of role `name`: its table, or the defaults.
+    pub fn role(&self, name: &str) -> Role {
+        self.roles.get(name).cloned().unwrap_or_default()
+    }
+
     /// Read and check the config file.
     pub fn load(path: &Path) -> Result<Config, ConfigError> {
         let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
