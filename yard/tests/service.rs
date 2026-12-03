@@ -3129,8 +3129,10 @@ fn a_connection_over_the_cap_gets_an_error_and_an_idle_one_is_closed() {
     let socket = world.config().service.socket.clone();
     let listener = yard::service::bind(&socket).unwrap();
     // Long enough that every idle connection is still open when the one over
-    // the cap is accepted, even on a loaded host.
-    let timeout = Duration::from_secs(5);
+    // the cap is accepted, even on a loaded host, and short enough that a
+    // server closing after much longer than it fails the bound of ten times it
+    // below.
+    let timeout = Duration::from_secs(2);
     let server = Server {
         request_timeout: timeout,
         ..world.server()
@@ -3172,7 +3174,8 @@ fn a_connection_over_the_cap_gets_an_error_and_an_idle_one_is_closed() {
         Response::Ok(output) => panic!("answered: {output:?}"),
     }
     // Each idle one is answered with an error once its time is up. The read
-    // ends at yardd's close; its timeout only ends a hang.
+    // ends at yardd's close, which must come within ten times the configured
+    // timeout: the read's own timeout is that bound, not a tighter clock.
     let mut first = idle.into_iter().next().unwrap();
     first.set_read_timeout(Some(timeout * 10)).unwrap();
     let mut answer = String::new();
