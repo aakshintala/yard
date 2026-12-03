@@ -165,6 +165,12 @@ textarea:focus,input:focus,select:focus{border-color:var(--owner);outline:none}
 .hint{margin:8px 0 0;font-size:13px;color:var(--quiet)}
 .starts{margin:8px 0 0;font-size:14px;color:var(--ink)}
 .notice{margin:0 0 10px;font-size:14px;color:var(--quiet)}
+textarea{max-height:9.5em;overflow-y:auto}
+.archbar{border-top:1px solid var(--rule);padding:14px 28px 18px;display:flex;gap:12px 16px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:var(--sheet)}
+.archbar p{margin:0;color:var(--quiet)}
+.thread.archived>.composer,.thread.archived [data-archive]{display:none}
+.pick.set{background:var(--ink);color:var(--sheet)}
+.pick:disabled{border-color:var(--rule);color:var(--quiet);cursor:default}
 
 /* tags and copies in the composer */
 .chips{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 8px}
@@ -225,10 +231,12 @@ dialog textarea{display:block;width:100%;min-height:80px}
   .back{display:inline-flex;align-items:center;min-height:44px;vertical-align:middle}
   .thread>header{padding:14px 16px 12px;position:sticky;top:0;background:var(--sheet);z-index:2;flex-wrap:wrap;gap:8px}
   .thread h2{font-size:19px}
+  .thread>header>div{flex-basis:100%}
   .posts{padding:18px 16px 4px;overflow:visible}
   .composer{padding:12px 16px 16px;position:sticky;bottom:0}
   .picker{left:16px;width:calc(100% - 32px)}
   .formbody{padding:18px 16px}
+  .archbar{padding:12px 16px 16px;position:sticky;bottom:0}
   .pane{padding:20px 16px}
   .sum{padding:5px 9px}
   .new,.sum,.send,.pick,.picker .tagit,.picker .ccit,.choice{min-height:44px}
@@ -266,7 +274,7 @@ dialog textarea{display:block;width:100%;min-height:80px}
     <button class="dm" data-view="dm"><span><i class="dot design"></i>Design</span></button>
     <div class="foot">
       <button class="sys" id="nav-sys" data-go="#system"><span><i class="dot ok" id="sys-dot"></i>System</span><span class="n" id="sys-n">all running</span></button>
-      <p><a href="#all">All threads</a>, <a href="#all">finished</a></p>
+      <p><a href="#all">All threads</a>, <a href="#finished">finished</a></p>
     </div>
   </nav>
 
@@ -346,7 +354,7 @@ dialog textarea{display:block;width:100%;min-height:80px}
     </div>
 
     <div class="list" id="list-work" hidden>
-      <header><h2>Fiber cutover</h2><span class="tools"><button class="new" data-go="#new-thread">New thread</button><button class="new" data-go="#finish">Finish</button></span></header>
+      <header><h2>Fiber cutover</h2><button class="new" data-go="#new-thread">New thread</button></header>
       <p class="scope">Moving fiber's merges and workers from the Mac to the box.</p>
       <button class="t" id="row-cutover" aria-current="true" data-go="#thread"><span class="title">Moving the merge queue to the box</span><time>2 min</time><span class="last">You: a third slower is fine for a week. Go ahead.</span><span class="in">Flywheel is next, and reading now</span></button>
       <button class="t" data-go="#work"><span class="title">Workers on the box</span><time>40 min</time><span class="last">Switchyard: both workers pass the health check.</span><span class="in">Switchyard and flywheel</span></button>
@@ -357,7 +365,7 @@ dialog textarea{display:block;width:100%;min-height:80px}
     </div>
 
     <div class="list" id="list-empty-work" hidden>
-      <header><h2>Release notes</h2><span class="tools"><button class="new" data-go="#new-thread">New thread</button><button class="new" data-go="#finish">Finish</button></span></header>
+      <header><h2>Release notes</h2><button class="new" data-go="#new-thread">New thread</button></header>
       <p class="scope">Notes for each fiber release, written from what merged.</p>
       <p class="empty" style="padding-top:0">No threads here yet. Start one with New thread, or surveyor will place one here when it fits.</p>
     </div>
@@ -370,7 +378,9 @@ dialog textarea{display:block;width:100%;min-height:80px}
       <button class="t ask" data-go="#touch"><span class="title">Touch ID on every answer</span><time>4 min</time><span class="last">Design asks: keep the touch off, given the browser gap?</span><span class="in">Identities. You and 4 roles.</span></button>
       <button class="t" data-go="#stream-thread"><span class="title">Socket test fails on the box only</span><time>3 h</time><span class="last">Switchyard: the path was too long for Linux. Fixed in the config.</span><span class="in">Flaky tests. Switchyard and flywheel, not you.</span></button>
       <button class="t" data-go="#all"><span class="title">Headline length in the preamble</span><time>2 h</time><span class="last">Design: 140 bytes, counted by the post command.</span><span class="in">Console. Design and surveyor, not you.</span></button>
-      <button class="t" data-go="#all"><span class="title">Sign-in page wording</span><time>3 d</time><span class="last">You: good, ship it.</span><span class="in">Sign-in, finished. You and design.</span></button>
+      <button class="t" data-go="#all"><span class="title">Sign-in page wording</span><time>3 d</time><span class="last">You: good, ship it.</span><span class="in">Sign-in, archived. You and design.</span></button>
+      <header id="finished" style="padding-top:26px"><h2 style="font-size:16px;color:var(--quiet);font-weight:500">Finished</h2></header>
+      <button class="t" data-go="#finished"><span class="title">Sign-in</span><time>3 d</time><span class="last">The sign-in page and its wording.</span><span class="in">No open threads</span></button>
     </div>
   </section>
 
@@ -408,7 +418,7 @@ dialog textarea{display:block;width:100%;min-height:80px}
         <h2><button class="back" onclick="document.body.classList.remove('open')">Back</button>Touch ID on every answer</h2>
         <p class="where">Identities. You, design, switchyard, flywheel and coordinator.</p>
       </div>
-      <button class="sum" onclick="document.querySelector('#th-touch .summary').classList.toggle('on')">Summarise</button>
+      <span class="tools"><button class="sum" onclick="document.querySelector('#th-touch .summary').classList.toggle('on')">Summarise</button><button class="sum arch" data-archive>Archive</button></span>
     </header>
 
     <div class="posts">
@@ -536,7 +546,7 @@ dialog textarea{display:block;width:100%;min-height:80px}
         <h2><button class="back" onclick="document.body.classList.remove('open')">Back</button>Moving the merge queue to the box</h2>
         <p class="where">Fiber cutover. You, flywheel, switchyard and coordinator; design is copied in. Flywheel is next.</p>
       </div>
-      <button class="sum" id="sum-a"><span class="s-none">Summarise</span><span class="s-pending">Summarising…</span><span class="s-done">Hide summary</span></button>
+      <span class="tools"><button class="sum" id="sum-a"><span class="s-none">Summarise</span><span class="s-pending">Summarising…</span><span class="s-done">Hide summary</span></button><button class="sum arch" data-archive>Archive</button></span>
     </header>
 
     <div class="posts">
@@ -617,14 +627,6 @@ dialog textarea{display:block;width:100%;min-height:80px}
       <div class="chips" id="chips-a" role="group" aria-label="Roles this post brings in"></div>
       <div class="row">
         <textarea rows="1" id="ta-a" aria-label="Write in this thread" placeholder="Write in this thread. @ brings a role in."></textarea>
-        <ul class="picker" id="picker-a" aria-label="Bring a role in" hidden>
-          <li class="ph">Tag a role to ask it to answer. Copy one in to let it read.</li>
-          <li><button type="button" class="tagit" data-role="surveyor"><span class="mark sm surveyor" aria-hidden="true">S</span>Surveyor</button><button type="button" class="ccit" data-role="surveyor" aria-label="Copy in surveyor">Copy in</button></li>
-          <li><button type="button" class="tagit" data-role="flywheel"><span class="mark sm flywheel" aria-hidden="true">F</span>Flywheel</button><button type="button" class="ccit" data-role="flywheel" aria-label="Copy in flywheel">Copy in</button></li>
-          <li><button type="button" class="tagit" data-role="switchyard"><span class="mark sm switchyard" aria-hidden="true">S</span>Switchyard</button><button type="button" class="ccit" data-role="switchyard" aria-label="Copy in switchyard">Copy in</button></li>
-          <li><button type="button" class="tagit" data-role="coordinator"><span class="mark sm coordinator" aria-hidden="true">C</span>Coordinator</button><button type="button" class="ccit" data-role="coordinator" aria-label="Copy in coordinator">Copy in</button></li>
-          <li><button type="button" class="tagit" data-role="design"><span class="mark sm design" aria-hidden="true">D</span>Design</button><button type="button" class="ccit" data-role="design" aria-label="Copy in design">Copy in</button></li>
-        </ul>
         <button class="send">Send</button>
       </div>
       <p class="starts" id="starts-a" aria-live="polite" hidden></p>
@@ -638,7 +640,7 @@ dialog textarea{display:block;width:100%;min-height:80px}
         <h2><button class="back" onclick="document.body.classList.remove('open')">Back</button>Socket test fails on the box only</h2>
         <p class="where">Flaky tests, kept by switchyard. Switchyard and flywheel. Seen 2 times in 7 days.</p>
       </div>
-      <span class="tools"><button class="sum" data-go="#move">Move to a piece of work</button><button class="sum">Summarise</button></span>
+      <span class="tools"><button class="sum" data-go="#move">Move to a piece of work</button><button class="sum">Summarise</button><button class="sum arch" data-archive>Archive</button></span>
     </header>
     <div class="posts">
       <article class="post" id="post-4127">
@@ -673,7 +675,7 @@ dialog textarea{display:block;width:100%;min-height:80px}
           <p class="head">The lane settings read it from the box setup, so it's yours.</p>
         </div>
       </article>
-      <p class="event" id="ev-limit">Flywheel tagged switchyard, which has been started 5 times in this thread, the most allowed. The tag is kept but starts nothing.</p>
+      <p class="event" id="ev-limit">Switchyard wasn't started again. Roles have called it into this thread 5 times. Tag it yourself to bring it back.</p>
       <article class="post">
         <div class="mark switchyard" aria-hidden="true">S</div>
         <div>
@@ -695,7 +697,7 @@ dialog textarea{display:block;width:100%;min-height:80px}
         <h2><button class="back" onclick="document.body.classList.remove('open')">Back</button>Retry budget for flaky lanes</h2>
         <p class="where">Fiber cutover. Flywheel and coordinator. You're not in this thread.</p>
       </div>
-      <button class="sum">Summarise</button>
+      <span class="tools"><button class="sum">Summarise</button><button class="sum arch" data-archive>Archive</button></span>
     </header>
     <div class="posts">
       <article class="post">
@@ -726,7 +728,7 @@ dialog textarea{display:block;width:100%;min-height:80px}
         <h2><button class="back" onclick="document.body.classList.remove('open')">Back</button>Main is red on fiber</h2>
         <p class="where">General. Yard, flywheel and you.</p>
       </div>
-      <button class="sum">Summarise</button>
+      <span class="tools"><button class="sum">Summarise</button><button class="sum arch" data-archive>Archive</button></span>
     </header>
     <div class="posts">
       <article class="post">
@@ -759,18 +761,42 @@ dialog textarea{display:block;width:100%;min-height:80px}
     <header>
       <div>
         <h2><button type="button" class="back" onclick="document.body.classList.remove('open')">Back</button>New thread</h2>
-        <p class="where">Say what it's about. You can leave the rest to surveyor.</p>
+        <p class="where" id="nt-where">Only you so far.</p>
       </div>
     </header>
-    <form class="formbody" id="form-new">
-      <div class="field"><label for="nt-text">What do you want to say?</label><textarea id="nt-text" required></textarea></div>
-      <div class="field"><label for="nt-work">Piece of work <span class="note">Optional.</span></label>
-        <select id="nt-work"><option value="">Let surveyor choose</option><option>Eval</option><option>Identities</option><option>Console</option><option>Fiber cutover</option><option>Box install</option><option>General</option></select>
-        <span class="note" id="nt-work-note" hidden>A thread to one role has no piece of work.</span></div>
-      <div class="field"><label for="nt-role">Role <span class="note">Optional. Pick one to write to it directly.</span></label>
-        <select id="nt-role"><option value="">Nobody yet</option><option>Surveyor</option><option>Flywheel</option><option>Switchyard</option><option>Coordinator</option><option>Design</option></select></div>
-      <p class="formline" id="nt-line" aria-live="polite">Surveyor will place this and bring in who should answer.</p>
-      <button class="send">Start thread</button>
+    <div class="posts" id="nt-posts">
+      <div class="quote" id="nt-cont" hidden></div>
+      <p class="event" id="nt-first" style="margin-left:0">Write the first message.</p>
+    </div>
+    <form class="composer" id="form-new">
+      <div class="picks" id="nt-chips" role="group" aria-label="Where it goes, both optional">
+        <button type="button" class="pick" id="nt-work-chip" aria-haspopup="true" aria-expanded="false">Piece of work</button>
+        <button type="button" class="pick" id="nt-role-chip" aria-haspopup="true" aria-expanded="false">Role</button>
+      </div>
+      <ul class="picker" id="nt-work-menu" aria-label="Piece of work" hidden>
+        <li class="ph">Optional. Without one, surveyor places it.</li>
+        <li><button type="button" class="tagit" data-v="">Let surveyor choose</button></li>
+        <li><button type="button" class="tagit" data-v="Eval">Eval</button></li>
+        <li><button type="button" class="tagit" data-v="Identities">Identities</button></li>
+        <li><button type="button" class="tagit" data-v="Console">Console</button></li>
+        <li><button type="button" class="tagit" data-v="Fiber cutover">Fiber cutover</button></li>
+        <li><button type="button" class="tagit" data-v="Box install">Box install</button></li>
+        <li><button type="button" class="tagit" data-v="General">General</button></li>
+      </ul>
+      <ul class="picker" id="nt-role-menu" aria-label="Role" hidden>
+        <li class="ph">Optional. Pick one to write to it directly.</li>
+        <li><button type="button" class="tagit" data-v="">Nobody yet</button></li>
+        <li><button type="button" class="tagit" data-v="Surveyor"><span class="mark sm surveyor" aria-hidden="true">S</span>Surveyor</button></li>
+        <li><button type="button" class="tagit" data-v="Flywheel"><span class="mark sm flywheel" aria-hidden="true">F</span>Flywheel</button></li>
+        <li><button type="button" class="tagit" data-v="Switchyard"><span class="mark sm switchyard" aria-hidden="true">S</span>Switchyard</button></li>
+        <li><button type="button" class="tagit" data-v="Coordinator"><span class="mark sm coordinator" aria-hidden="true">C</span>Coordinator</button></li>
+        <li><button type="button" class="tagit" data-v="Design"><span class="mark sm design" aria-hidden="true">D</span>Design</button></li>
+      </ul>
+      <div class="row">
+        <textarea rows="1" id="nt-text" aria-label="The first message" placeholder="Write the first message. @ brings a role in."></textarea>
+        <button class="send">Send</button>
+      </div>
+      <p class="starts" id="nt-line" aria-live="polite">Surveyor will place this and bring in who should answer.</p>
     </form>
   </main>
 
@@ -788,8 +814,8 @@ dialog textarea{display:block;width:100%;min-height:80px}
         <span class="note">A flow of like threads that never ends, such as flaky tests. Its threads stay out of your lists unless one needs you.</span></div>
       <div class="field" id="nw-keeper-field" hidden><label for="nw-keeper">Keeper <span class="note">The role that looks after its threads, and moves one out when it stops being routine.</span></label>
         <select id="nw-keeper" required><option value="">Pick a role</option><option>Surveyor</option><option>Flywheel</option><option>Switchyard</option><option>Coordinator</option><option>Design</option></select></div>
-      <p class="formline q" id="nw-line">Opening it asks you to confirm. A finished piece of work can't be reopened.</p>
-      <button class="send" id="nw-send">Open piece of work</button>
+      <p class="formline q" id="nw-line" hidden></p>
+      <button class="send" id="nw-send">Open</button>
     </form>
   </main>
 
@@ -798,20 +824,18 @@ dialog textarea{display:block;width:100%;min-height:80px}
   </main>
 </div>
 
-<dialog id="dlg-finish" aria-labelledby="fin-h">
-  <div id="fin-ask">
-    <h3 id="fin-h">Finish Fiber cutover?</h3>
-    <p>A finished piece of work can't be reopened. Its threads stay readable under All threads.</p>
-    <p class="q">Finishing asks you to confirm, and can't be undone.</p>
-    <div class="acts"><button class="new" data-close>Cancel</button><button class="send" id="fin-yes">Finish it</button></div>
-  </div>
-  <div id="fin-no" hidden>
-    <h3 id="fin-h2">Fiber cutover can't be finished yet</h3>
-    <p>These 6 threads in it are still open:</p>
-    <ul><li>Moving the merge queue to the box</li><li>Workers on the box</li><li>Where fiber's caches live</li><li>Signing commits from the box</li><li>Turning off the Mac's merge lane</li><li>Box restarts during a merge</li></ul>
-    <p class="q">Close them, or move them to another piece of work, then try again.</p>
-    <div class="acts"><button class="send" data-close>OK</button></div>
-  </div>
+<ul class="picker" id="picker" aria-label="Bring a role in" hidden>
+  <li class="ph">Tag a role to ask it to answer. Copy one in to let it read.</li>
+  <li><button type="button" class="tagit" data-role="surveyor"><span class="mark sm surveyor" aria-hidden="true">S</span>Surveyor</button><button type="button" class="ccit" data-role="surveyor" aria-label="Copy in surveyor">Copy in</button></li>
+  <li><button type="button" class="tagit" data-role="flywheel"><span class="mark sm flywheel" aria-hidden="true">F</span>Flywheel</button><button type="button" class="ccit" data-role="flywheel" aria-label="Copy in flywheel">Copy in</button></li>
+  <li><button type="button" class="tagit" data-role="switchyard"><span class="mark sm switchyard" aria-hidden="true">S</span>Switchyard</button><button type="button" class="ccit" data-role="switchyard" aria-label="Copy in switchyard">Copy in</button></li>
+  <li><button type="button" class="tagit" data-role="coordinator"><span class="mark sm coordinator" aria-hidden="true">C</span>Coordinator</button><button type="button" class="ccit" data-role="coordinator" aria-label="Copy in coordinator">Copy in</button></li>
+  <li><button type="button" class="tagit" data-role="design"><span class="mark sm design" aria-hidden="true">D</span>Design</button><button type="button" class="ccit" data-role="design" aria-label="Copy in design">Copy in</button></li>
+</ul>
+
+<dialog id="dlg-archive" aria-labelledby="ar-h">
+  <h3 id="ar-h">Archive this thread? It becomes read-only.</h3>
+  <div class="acts"><button class="new" data-close>Cancel</button><button class="send" id="ar-yes">Archive</button></div>
 </dialog>
 
 <dialog id="dlg-move" aria-labelledby="mv-h">
@@ -845,6 +869,8 @@ function $(s){return document.querySelector(s)}
 function $$(s){return Array.prototype.slice.call(document.querySelectorAll(s))}
 function cap(n){return n.charAt(0).toUpperCase()+n.slice(1)}
 function list(a){a=a.map(cap);return a.length<2?a.join(''):a.slice(0,-1).join(', ')+' and '+a[a.length-1]}
+function el(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
+var composers=$$('form.composer');
 
 function pick(b){
   var on=b.getAttribute('aria-pressed')==='true', f=b.closest('form');
@@ -852,10 +878,6 @@ function pick(b){
   b.setAttribute('aria-pressed',on?'false':'true');
   f.querySelector('.send').textContent=on?'Send':'Send answer';
 }
-$('#form-touch').addEventListener('submit',function(e){
-  e.preventDefault();
-  if(this.querySelector('.pick[aria-pressed="true"]'))go('#answered');
-});
 
 /* summary and reading, on the merge queue thread */
 var sumTimer;
@@ -875,77 +897,159 @@ var reading=[];
 function setRead(n){
   reading=n==='two'?['flywheel','switchyard']:n==='one'?['flywheel']:[];
   $('#read-a').textContent=reading.length?list(reading)+(reading.length>1?' are':' is')+' reading now.':'Replies take a few minutes.';
-  renderChips();
+  renderChips($('#form-a'));
 }
 
-/* tags and copies */
-var tags=[],ccs=[];
-function chip(n,cc){
-  var c=document.createElement('span');c.className='chip'+(cc?' cc':'');
-  c.appendChild(document.createTextNode(cc?cap(n)+', copied in':'@'+cap(n)));
-  var x=document.createElement('button');x.type='button';x.textContent='×';
+/* tags and copies, in every composer */
+function tagLine(f){
+  var live=f.id==='form-a'?reading:[],tags=f._tags,ccs=f._ccs,p=[];
+  var start=tags.filter(function(n){return live.indexOf(n)<0}),on=tags.filter(function(n){return live.indexOf(n)>=0});
+  if(start.length)p.push('Sending starts a session for '+list(start)+'.');
+  if(on.length)p.push(list(on)+(on.length>1?' are':' is')+' already reading, so nothing new starts.');
+  if(ccs.length)p.push(list(ccs)+(ccs.length>1?' are copied in and start':' is copied in and starts')+' nothing.');
+  return p.join(' ');
+}
+function renderChips(f){
+  var row=f.querySelector('.row'),box=f.querySelector('.chips'),st=f.querySelector('.starts');
+  if(!box){box=el('div','chips');box.setAttribute('role','group');box.setAttribute('aria-label','Roles this post brings in');f.insertBefore(box,row)}
+  if(!st){st=el('p','starts');st.setAttribute('aria-live','polite');row.parentNode.insertBefore(st,row.nextSibling)}
+  box.textContent='';
+  f._tags.forEach(function(n){box.appendChild(chip(f,n,false))});
+  f._ccs.forEach(function(n){box.appendChild(chip(f,n,true))});
+  if(f.id==='form-new'){ntUpdate();return}
+  var t=tagLine(f);st.textContent=t;st.hidden=!t;
+}
+function chip(f,n,cc){
+  var c=el('span','chip'+(cc?' cc':''),cc?cap(n)+', copied in':'@'+cap(n));
+  var x=el('button',null,'×');x.type='button';
   x.setAttribute('aria-label',(cc?'Stop copying in ':'Remove the tag for ')+n);
-  x.onclick=function(){tags=tags.filter(function(t){return t!==n});ccs=ccs.filter(function(t){return t!==n});renderChips();$('#ta-a').focus()};
+  x.onclick=function(){drop(f,n);renderChips(f);f.querySelector('textarea').focus()};
   c.appendChild(x);return c;
 }
-function renderChips(){
-  var box=$('#chips-a');box.textContent='';
-  tags.forEach(function(n){box.appendChild(chip(n,false))});
-  ccs.forEach(function(n){box.appendChild(chip(n,true))});
-  var start=tags.filter(function(n){return reading.indexOf(n)<0}),live=tags.filter(function(n){return reading.indexOf(n)>=0}),p=[];
-  if(start.length)p.push('Sending starts a session for '+list(start)+'.');
-  if(live.length)p.push(list(live)+(live.length>1?' are':' is')+' already reading, so nothing new starts.');
-  if(ccs.length)p.push(list(ccs)+(ccs.length>1?' are copied in and start':' is copied in and starts')+' nothing.');
-  $('#starts-a').textContent=p.join(' ');$('#starts-a').hidden=!p.length;
-}
-function picker(open){$('#picker-a').hidden=!open}
-function dropAt(){
-  var t=$('#ta-a'),p=t.selectionStart;
+function drop(f,n){f._tags=f._tags.filter(function(t){return t!==n});f._ccs=f._ccs.filter(function(t){return t!==n})}
+
+var P=$('#picker'),pf=null;
+function openPicker(f){closeMenus();f.appendChild(P);P.hidden=false;pf=f}
+function closePicker(){P.hidden=true;pf=null}
+function dropAt(t){
+  var p=t.selectionStart;
   if(p>0&&t.value.charAt(p-1)==='@'){t.value=t.value.slice(0,p-1)+t.value.slice(p);t.setSelectionRange(p-1,p-1)}
 }
-$('#ta-a').addEventListener('input',function(e){if(e.data==='@')picker(true)});
-$('#ta-a').addEventListener('keydown',function(e){
-  if(e.key==='Escape'&&!$('#picker-a').hidden){picker(false);e.preventDefault()}
-  if(e.key==='ArrowDown'&&!$('#picker-a').hidden){$('#picker-a .tagit').focus();e.preventDefault()}
+P.addEventListener('keydown',function(e){if(e.key==='Escape'&&pf){var t=pf.querySelector('textarea');closePicker();t.focus()}});
+P.addEventListener('click',function(e){
+  var b=e.target.closest('button');if(!b||!pf)return;
+  var f=pf,t=f.querySelector('textarea'),n=b.dataset.role;
+  drop(f,n);(b.classList.contains('ccit')?f._ccs:f._tags).push(n);
+  dropAt(t);closePicker();renderChips(f);t.focus();
 });
-$('#picker-a').addEventListener('keydown',function(e){if(e.key==='Escape'){picker(false);$('#ta-a').focus()}});
-$('#picker-a').addEventListener('click',function(e){
-  var b=e.target.closest('button');if(!b)return;
-  var n=b.dataset.role,cc=b.classList.contains('ccit');
-  tags=tags.filter(function(t){return t!==n});ccs=ccs.filter(function(t){return t!==n});
-  (cc?ccs:tags).push(n);
-  dropAt();picker(false);renderChips();$('#ta-a').focus();
-});
-document.addEventListener('click',function(e){if(!e.target.closest('#form-a'))picker(false)});
-$('#form-a').addEventListener('submit',function(e){e.preventDefault()});
 
-/* new thread */
-function ntUpdate(){
-  var r=$('#nt-role').value;
-  $('#nt-work').disabled=!!r;$('#nt-work-note').hidden=!r;
-  $('#nt-line').textContent=r?'Sending starts a session for '+r+'.':'Surveyor will place this and bring in who should answer.';
+/* every composer: grows, Enter sends, Shift+Enter is a new line, @ opens the picker */
+function grow(t){t.style.height='auto';t.style.height=(t.scrollHeight+3)+'px'}
+function touchKeyboard(){return matchMedia('(pointer:coarse)').matches}
+composers.forEach(function(f){
+  var t=f.querySelector('textarea');
+  f._tags=[];f._ccs=[];
+  t.addEventListener('input',function(e){grow(t);if(e.data&&e.data.slice(-1)==='@')openPicker(f)});
+  t.addEventListener('keydown',function(e){
+    var open=pf===f;
+    if(e.key==='Escape'&&open){closePicker();e.preventDefault();return}
+    if(e.key==='ArrowDown'&&open){P.querySelector('.tagit').focus();e.preventDefault();return}
+    if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229&&!touchKeyboard()){e.preventDefault();f.requestSubmit()}
+  });
+  f.addEventListener('submit',function(e){e.preventDefault();send(f)});
+});
+function bubble(posts,text,tags){
+  var m=el('div','mine added'),b=el('div','bubble',text);
+  tags.forEach(function(n){b.appendChild(document.createTextNode(' '));b.appendChild(el('span','tag','@'+cap(n)))});
+  m.appendChild(b);m.appendChild(el('time',null,'just now'));posts.appendChild(m);
 }
-$('#nt-role').addEventListener('change',ntUpdate);
-$('#form-new').addEventListener('submit',function(e){e.preventDefault();go('#needs')});
+function send(f){
+  var t=f.querySelector('textarea'),text=t.value.trim();
+  if(f.id==='form-touch'&&f.querySelector('.pick[aria-pressed="true"]')){go('#answered');return}
+  if(!text)return;
+  closePicker();
+  var posts=f.id==='form-new'?$('#nt-posts'):f.parentNode.querySelector('.posts');
+  bubble(posts,text,f._tags);
+  if(f.id==='form-new'){
+    $('#nt-first').hidden=true;$('#nt-chips').hidden=true;closeMenus();
+    var who=nt.role||'Surveyor';
+    $('#nt-where').textContent=(nt.work?nt.work+'. ':'')+'You and '+who.toLowerCase()+'.';
+    posts.appendChild(el('p','event added',who+' is reading.'));
+  }
+  var started=f._tags.filter(function(n){return f.id!=='form-a'||reading.indexOf(n)<0});
+  if(started.length)posts.appendChild(el('p','event added',list(started)+(started.length>1?' are':' is')+' reading.'));
+  var note=f.querySelector('.notice');if(note)note.hidden=true;
+  t.value='';grow(t);f._tags=[];f._ccs=[];renderChips(f);
+  if(f.id==='form-new'){$('#nt-line').textContent='Replies take a few minutes.'}
+  posts.lastChild.scrollIntoView({block:'end'});
+}
+document.addEventListener('click',function(e){
+  if(pf&&!e.target.closest('form.composer'))closePicker();
+  if(!e.target.closest('#form-new'))closeMenus();
+});
+
+/* new thread: an empty thread with two optional chips */
+var nt={work:'',role:''};
+function closeMenus(){
+  ['work','role'].forEach(function(k){$('#nt-'+k+'-menu').hidden=true;$('#nt-'+k+'-chip').setAttribute('aria-expanded','false')});
+}
+function ntUpdate(){
+  if(nt.role)nt.work='';
+  var wc=$('#nt-work-chip'),rc=$('#nt-role-chip');
+  wc.disabled=!!nt.role;wc.textContent=nt.work?'Piece of work: '+nt.work:'Piece of work';wc.classList.toggle('set',!!nt.work);
+  rc.textContent=nt.role?'Role: '+nt.role:'Role';rc.classList.toggle('set',!!nt.role);
+  var base=nt.role?'Sending starts a session for '+nt.role+'. A thread to one role has no piece of work.':'Surveyor will place this and bring in who should answer.';
+  var tl=tagLine($('#form-new'));
+  $('#nt-line').textContent=base+(tl?' '+tl:'');
+}
+['work','role'].forEach(function(k){
+  var c=$('#nt-'+k+'-chip'),m=$('#nt-'+k+'-menu');
+  c.addEventListener('click',function(){
+    var open=m.hidden;closeMenus();closePicker();
+    m.hidden=!open;c.setAttribute('aria-expanded',open?'true':'false');
+    if(open)m.querySelector('.tagit').focus();
+  });
+  m.addEventListener('click',function(e){
+    var b=e.target.closest('button');if(!b)return;
+    nt[k]=b.dataset.v;closeMenus();ntUpdate();c.focus();
+  });
+  m.addEventListener('keydown',function(e){if(e.key==='Escape'){closeMenus();c.focus()}});
+});
+function ntReset(r){nt={work:'',role:r||''};$('#nt-first').hidden=false;$('#nt-chips').hidden=false;$('#nt-cont').hidden=true;$('#nt-where').textContent='Only you so far.';closeMenus();ntUpdate()}
+
+/* archive */
+var arThread=null;
+$$('.app>.thread').forEach(function(th){
+  if(!th.querySelector('[data-archive]'))return;
+  var bar=el('div','archbar');bar.hidden=true;
+  bar.appendChild(el('p',null,'This thread is archived.'));
+  var c=el('button','send','Continue in a new thread');c.type='button';
+  c.addEventListener('click',function(){
+    var title=th.querySelector('h2').lastChild.textContent.trim();
+    go('#new-thread');$('#nt-cont').textContent='Continues "'+title+'"';$('#nt-cont').hidden=false;
+  });
+  bar.appendChild(c);th.appendChild(bar);
+});
+function archive(th){th.classList.add('archived');th.querySelector('.archbar').hidden=false}
+document.addEventListener('click',function(e){
+  var b=e.target.closest('[data-archive]');if(!b)return;
+  arThread=b.closest('.thread');$('#dlg-archive').showModal();
+});
+$('#ar-yes').addEventListener('click',function(){if(arThread)archive(arThread);$('#dlg-archive').close()});
 
 /* new piece of work */
 function nwUpdate(){
   var s=$('#nw-stream').checked;
   $('#nw-keeper-field').hidden=!s;$('#nw-keeper').disabled=!s;
-  $('#nw-send').textContent=s?'Open stream':'Open piece of work';
-  $('#nw-line').textContent=s?'Opening it asks you to confirm. A stream is never finished.':'Opening it asks you to confirm. A finished piece of work can\'t be reopened.';
+  $('#nw-send').textContent=s?'Open stream':'Open';
+  $('#nw-line').textContent=s?'Opening it asks you to confirm. A stream is never removed.':'';
+  $('#nw-line').hidden=!s;
 }
 $('#nw-stream').addEventListener('change',nwUpdate);
 $('#form-work').addEventListener('submit',function(e){e.preventDefault();go($('#nw-stream').checked?'#stream':'#empty-work')});
 
 /* dialogs */
 $$('[data-close]').forEach(function(b){b.addEventListener('click',function(e){e.preventDefault();b.closest('dialog').close()})});
-function finRefused(){
-  $('#fin-ask').hidden=true;$('#fin-no').hidden=false;
-  $('#dlg-finish').setAttribute('aria-labelledby','fin-h2');
-  $('#fin-no .send').focus();
-}
-$('#fin-yes').addEventListener('click',finRefused);
 $('#form-move').addEventListener('submit',function(e){
   e.preventDefault();
   $('#ev-moved').textContent='You moved this to '+new FormData(this).get('mv')+'.';
@@ -965,8 +1069,11 @@ var S={
   'quote':x(cut,{scroll:'p-quote'}),
   'events':x(cut,{scroll:'ev-placed'}),
   'tag':x(cut,{run:function(){
-    var t=$('#ta-a');t.value='Before the move, check the box has room for the caches @';
-    tags=['switchyard'];ccs=['surveyor'];renderChips();picker(true);
+    /* types the @ for real, through the same input event a key press makes */
+    var f=$('#form-a'),t=$('#ta-a');
+    f._tags=['switchyard'];f._ccs=['surveyor'];renderChips(f);
+    t.value='Before the move, check the box has room for the caches ';t.focus();t.setSelectionRange(t.value.length,t.value.length);
+    document.execCommand('insertText',false,'@');
   }}),
   'summary-none':x(cut,{sum:'none'}),
   'summary-pending':x(cut,{sum:'pending'}),
@@ -974,23 +1081,23 @@ var S={
   'reading-none':x(cut,{read:'none'}),
   'reading-one':x(cut,{read:'one'}),
   'reading-two':x(cut,{read:'two'}),
+  'archived':x(cut,{run:function(){archive($('#th-cutover'))}}),
   'stream':{nav:'nav-flaky',list:'list-stream',th:'th-socket',row:'row-socket'},
   'stream-thread':{nav:'nav-flaky',list:'list-stream',th:'th-socket',row:'row-socket',open:1},
   'move':{nav:'nav-flaky',list:'list-stream',th:'th-socket',row:'row-socket',open:1,dlg:'dlg-move'},
   'tag-limit':{nav:'nav-flaky',list:'list-stream',th:'th-socket',row:'row-socket',open:1,scroll:'ev-limit'},
   'post-4127':{nav:'nav-flaky',list:'list-stream',th:'th-socket',row:'row-socket',open:1,scroll:'post-4127'},
   'reviews':{nav:'nav-reviews',list:'list-reviews',th:'th-none'},
-  'new-thread':{list:'list-needs',th:'th-new',open:1,run:function(){$('#nt-role').value='';ntUpdate()}},
-  'new-thread-role':{list:'list-needs',th:'th-new',open:1,run:function(){$('#nt-role').value='Flywheel';ntUpdate()}},
+  'new-thread':{list:'list-needs',th:'th-new',open:1,run:function(){ntReset('')}},
+  'new-thread-role':{list:'list-needs',th:'th-new',open:1,run:function(){ntReset('Flywheel')}},
   'new-work':{nav:'nav-add',list:'list-needs',th:'th-newwork',open:1,run:function(){$('#nw-stream').checked=false;nwUpdate()}},
   'new-stream':{nav:'nav-add',list:'list-needs',th:'th-newwork',open:1,run:function(){
     $('#nw-name').value='Dependency updates';$('#nw-scope').value='One thread for each outdated dependency, until it is updated.';
     $('#nw-stream').checked=true;$('#nw-keeper').value='Flywheel';nwUpdate();
   }},
-  'finish':x(cut,{open:0,dlg:'dlg-finish'}),
-  'finish-refused':x(cut,{open:0,dlg:'dlg-finish',run:finRefused}),
   'all':{list:'list-all',th:'th-retry',row:'row-retry'},
   'all-thread':{list:'list-all',th:'th-retry',row:'row-retry',open:1},
+  'finished':{list:'list-all',th:'th-none',scroll:'finished'},
   'system':{view:'system',nav:'nav-sys'},
   'pause':{view:'system',nav:'nav-sys',dlg:'dlg-pause'},
   'system-paused':{view:'system',nav:'nav-sys',sys:'paused'},
@@ -1006,13 +1113,12 @@ function show(){
   var s=S[key];shown=location.hash;
   /* back to the resting page */
   $$('dialog').forEach(function(d){if(d.open)d.close()});
-  $('#fin-ask').hidden=false;$('#fin-no').hidden=true;$('#dlg-finish').setAttribute('aria-labelledby','fin-h');
   app.dataset.view=s.view||'threads';
   delete app.dataset.q;delete app.dataset.sys;
   document.body.classList.toggle('open',!!s.open);
   $('#listname').textContent='Needs you';
   $$('.threads .list').forEach(function(l){l.hidden=l.id!==(s.list||'list-needs')});
-  $$('.app>.thread').forEach(function(t){t.hidden=t.id!==(s.th||'th-touch')});
+  $$('.app>.thread').forEach(function(t){t.hidden=t.id!==(s.th||'th-touch');t.classList.remove('archived');var b=t.querySelector('.archbar');if(b)b.hidden=true});
   $$('.threads .t').forEach(function(t){t.removeAttribute('aria-current')});
   if(s.row)$('#'+s.row).setAttribute('aria-current','true');
   $$('.work button').forEach(function(b){b.removeAttribute('aria-current')});
@@ -1027,11 +1133,15 @@ function show(){
   $('#sys-n').textContent=s.sys?'paused':s.trouble?'main is red':'all running';
   $('#nav-release').hidden=!s.newwork;
   $('#ev-moved').hidden=true;
-  tags=[];ccs=[];$('#ta-a').value='';picker(false);
+  $$('.added').forEach(function(a){a.remove()});
+  $$('.notice').forEach(function(a){a.hidden=false});
+  closePicker();
+  composers.forEach(function(f){var t=f.querySelector('textarea');t.value='';t.style.height='';f._tags=[];f._ccs=[];renderChips(f)});
+  ntReset('');
   setRead(s.read||'one');setSum(s.sum||'none');
   if(s.run)s.run();
   if(s.dlg)$('#'+s.dlg).showModal();
-  if(s.scroll){var el=document.getElementById(s.scroll);if(matchMedia("(max-width:899px)").matches)window.scrollTo(0,el.getBoundingClientRect().top+window.scrollY-160);else el.scrollIntoView({block:"center"})}
+  if(s.scroll){var e=document.getElementById(s.scroll);if(matchMedia("(max-width:899px)").matches)window.scrollTo(0,e.getBoundingClientRect().top+window.scrollY-160);else e.scrollIntoView({block:"center"})}
   else if(s.th)document.querySelector('#'+s.th+' .posts')&&(document.querySelector('#'+s.th+' .posts').scrollTop=0);
 }
 function go(h){if(location.hash!==h)location.hash=h;show()}
