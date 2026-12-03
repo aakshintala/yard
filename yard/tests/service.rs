@@ -21,7 +21,7 @@ use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{JobKind, JobOutput, JobRunner, JobSpec, JobState};
 use yard::service::server::{Request, Response, Server};
 use yard::service::{Lanes, Ports, ServiceError, Shared, run_pass};
-use yard::store::{Caps, NewTicket, Store, TicketKind};
+use yard::store::{Caps, Cause, NewTicket, Store, TicketKind};
 use yard::types::{TicketId, Tier, Timestamp};
 
 /// Passes over the fakes. One pass at a time: each holds the fakes.
@@ -34,6 +34,8 @@ struct FakeLanes {
     green: AtomicBool,
     /// How many passes from now end in an error before reaching the conductor.
     errors: AtomicU32,
+    /// How many stops of a ticket's jobs from now fail before listing them.
+    stop_errors: AtomicU32,
 }
 
 impl Lanes for FakeLanes {
@@ -65,11 +67,20 @@ impl Lanes for FakeLanes {
         }
     }
 
-    fn stop_jobs(&self, ticket: TicketId, shared: &Shared) -> Result<(), ServiceError> {
+    fn stop_jobs(
+        &self,
+        ticket: TicketId,
+        keys: Option<&[String]>,
+        shared: &Shared,
+    ) -> Result<(), ServiceError> {
+        if self.stop_errors.load(Ordering::SeqCst) > 0 {
+            self.stop_errors.fetch_sub(1, Ordering::SeqCst);
+            return Err(ServiceError::UnknownHost("database is busy".to_string()));
+        }
         let store = Store::open(&self.config.database, self.clock.clone())?;
         let jobs = self.jobs.lock().unwrap();
         let host = &self.config.service.host;
-        yard::service::stop_jobs(&store, host, &shared.slots, &*jobs, ticket)
+        yard::service::stop_jobs(&store, host, shared, &*jobs, ticket, keys)
     }
 
     fn stop_job(&self, _ticket: TicketId, key: &str) -> Result<(), ConductorError> {
@@ -151,6 +162,7 @@ impl World {
             git: Mutex::new(FakeGit::new()),
             green: AtomicBool::new(true),
             errors: AtomicU32::new(0),
+            stop_errors: AtomicU32::new(0),
         });
         let shared = Arc::new(Shared::new(1));
         let dispatcher =
@@ -610,7 +622,10 @@ fn settle_closes_findings_held_for_surveyor_with_a_ruling() {
     {
         let jobs = world.lanes.jobs.lock().unwrap();
         let review = JobOutput::Review {
-            findings: vec!["UNDECIDED: does a full widget refuse a fifth item?".to_string()],
+            findings: vec![(
+                "UNDECIDED: does a full widget refuse a fifth item?".to_string(),
+                Cause::Implementation,
+            )],
         };
         jobs.script(JobKind::Review, JobState::Succeeded, review);
         let verify = JobOutput::Verify {
@@ -733,6 +748,24 @@ fn a_sweep_keeps_its_repo_to_itself() {
 }
 
 #[test]
+fn a_sweep_does_not_start_beside_a_lane_in_its_repo() {
+    let mut world = World::new("sweep-after");
+    world.pending_ci();
+    let task = world.ticket("task", TicketKind::Task);
+    assert_eq!(world.tick(), [task]);
+    let sweep = world.ticket("sweep", TicketKind::Sweep);
+    // The task waits on its CI and keeps its lane: the sweep does not start.
+    assert_eq!(world.tick(), []);
+    assert!(
+        !world
+            .store
+            .held_by("run@lane-host")
+            .unwrap()
+            .contains(&sweep)
+    );
+}
+
+#[test]
 fn the_spend_brake_stops_a_ticket_at_three_times_the_median() {
     let mut world = World::new("brake");
     let spent = |id: TicketId, tokens: u64| {
@@ -756,8 +789,11 @@ fn the_spend_brake_stops_a_ticket_at_three_times_the_median() {
     }
     let costly = world.ticket("costly", TicketKind::Task);
     spent(costly, 301);
+    // Exactly three times the median is not past it: this one launches.
+    let boundary = world.ticket("boundary", TicketKind::Task);
+    spent(boundary, 300);
 
-    assert_eq!(world.tick(), []);
+    assert_eq!(world.tick(), [boundary]);
     let events = world.store.events(costly).unwrap();
     let stop = events.last().unwrap();
     assert_eq!(stop.name, "spend.stopped");
@@ -836,6 +872,38 @@ fn backups_are_made_on_schedule_and_the_oldest_are_deleted() {
     let dir = &world.config().service.backup_dir;
     let copy = Store::open(&dir.join("yard-8260000.db"), world.clock.clone()).unwrap();
     assert_eq!(copy.list_tickets().unwrap().len(), 1);
+}
+
+#[test]
+fn backup_keep_keeps_the_newest_copies_from_before_a_migration() {
+    let mut world = World::with("backup-before", |text| {
+        text.replacen("backup_keep = 24", "backup_keep = 2", 1)
+    });
+    let dir = world.config().service.backup_dir.clone();
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in [
+        "yard-before-202612010000_a-20261201T000000Z.db",
+        "yard-before-202612010000_a-20261202T000000Z.db",
+        "yard-before-202612020000_b-20261203T000000Z.db",
+        "yard-before-user_version_13.db",
+    ] {
+        std::fs::write(dir.join(name), "").unwrap();
+    }
+    world.tick();
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "yard-1000000.db",
+            "yard-before-202612010000_a-20261202T000000Z.db",
+            "yard-before-202612020000_b-20261203T000000Z.db",
+            "yard-before-user_version_13.db",
+        ]
+    );
 }
 
 #[test]
@@ -1119,11 +1187,15 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
         .store
         .finish_job(done.id, JobState::Succeeded, "log", None)
         .unwrap();
-    world.store.new_job(there, a, JobKind::Check).unwrap();
+    // Running on another host: this host's runner cannot find it, and a
+    // restart here must leave it unfinished.
+    let far = world.store.new_job(there, a, JobKind::Check).unwrap();
 
     let shared = Shared::new(1);
-    yard::service::reserve_unfinished(&world.store, "lane-host", &shared.slots, &*jobs).unwrap();
+    yard::service::reserve_unfinished(&world.store, "lane-host", &shared, &*jobs).unwrap();
     assert_eq!(shared.slots.in_use(), 1);
+    let rows = world.store.jobs(a).unwrap();
+    assert_eq!(rows.iter().find(|j| j.id == far.id).unwrap().state, None);
 }
 
 #[test]
@@ -1135,7 +1207,7 @@ fn a_restart_stops_and_ends_an_unfinished_row_the_runner_cannot_find() {
     let jobs = world.lanes.jobs.lock().unwrap();
 
     let shared = Shared::new(1);
-    yard::service::reserve_unfinished(&world.store, "lane-host", &shared.slots, &*jobs).unwrap();
+    yard::service::reserve_unfinished(&world.store, "lane-host", &shared, &*jobs).unwrap();
 
     // The supervisor may yet arrive, so the runner is told to stop the key
     // before anything is admitted; the row is ended and holds no slot.
@@ -1221,6 +1293,26 @@ fn a_stop_that_fails_after_a_park_is_tried_again_on_the_next_tick() {
 }
 
 #[test]
+fn a_stop_that_fails_before_listing_the_jobs_is_tried_again_on_the_next_tick() {
+    let mut world = World::new("park-listing-retry");
+    let a = world.ticket("a", TicketKind::Task);
+    let key = world.running_build(a);
+    world.lanes.stop_errors.store(1, Ordering::SeqCst);
+    world.lanes.errors.store(MAX_ERRORS, Ordering::SeqCst);
+    for _ in 0..MAX_ERRORS {
+        assert_eq!(world.tick(), [a]);
+        world.clock.advance(WAIT);
+    }
+    assert_eq!(world.last_event(a), "parked");
+    assert_eq!(world.shared.slots.in_use(), 1);
+    assert!(world.shared.lock().unlisted.contains(&a));
+
+    assert_eq!(world.tick(), []);
+    world.assert_stopped(a, &key);
+    assert!(world.shared.lock().unlisted.is_empty());
+}
+
+#[test]
 fn the_spend_brake_at_launch_stops_the_ticket_s_running_build_and_frees_its_slot() {
     let mut world = World::new("brake-frees");
     let spent = |id: TicketId, tokens: u64| {
@@ -1274,10 +1366,109 @@ fn a_restart_stops_and_ends_a_parked_ticket_s_build_instead_of_reserving_it() {
     let shared = Shared::new(1);
     let jobs = world.lanes.jobs.lock().unwrap();
     assert!(jobs.find(&key).unwrap().is_some());
-    yard::service::reserve_unfinished(&world.store, "lane-host", &shared.slots, &*jobs).unwrap();
+    yard::service::reserve_unfinished(&world.store, "lane-host", &shared, &*jobs).unwrap();
     assert_eq!(shared.slots.in_use(), 0);
     assert!(jobs.stopped().contains(&key));
     assert_eq!(world.store.unfinished_jobs(a).unwrap(), []);
+}
+
+/// yardd restarts with `ticket`'s unfinished build on this host whose stop
+/// fails: startup completes, the build keeps its slot and its ticket is
+/// unstopped; the next tick stops it, ends it and frees the slot.
+fn a_failed_stop_at_restart_is_tried_again_on_the_next_tick(mut world: World, ticket: TicketId) {
+    let run = world.store.start_run(ticket, "lane-host").unwrap();
+    let build = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let jobs = world.lanes.jobs.lock().unwrap();
+    jobs.fail_next_stop();
+    yard::service::reserve_unfinished(&world.store, "lane-host", &world.shared, &*jobs).unwrap();
+    assert!(jobs.stopped().is_empty());
+    drop(jobs);
+    assert_eq!(world.shared.slots.in_use(), 1);
+    assert!(world.shared.lock().unstopped.values().any(|t| *t == ticket));
+    assert_eq!(world.store.unfinished_jobs(ticket).unwrap().len(), 1);
+
+    world.tick();
+    world.assert_stopped(ticket, &build.key);
+    assert!(world.shared.lock().unstopped.is_empty());
+}
+
+#[test]
+fn a_restart_whose_stop_of_a_stopped_ticket_s_job_fails_carries_on() {
+    let world = World::new("recover-stop-fails");
+    let a = world.ticket("a", TicketKind::Task);
+    world
+        .store
+        .append_event(
+            a,
+            "parked",
+            &json!({"step": "build", "reason": "pass_failed", "seen": "", "logs": []}),
+        )
+        .unwrap();
+    a_failed_stop_at_restart_is_tried_again_on_the_next_tick(world, a);
+}
+
+#[test]
+fn a_restart_whose_stop_of_a_job_the_runner_cannot_find_fails_carries_on() {
+    let world = World::new("recover-lost-stop-fails");
+    let a = world.ticket("a", TicketKind::Task);
+    a_failed_stop_at_restart_is_tried_again_on_the_next_tick(world, a);
+}
+
+/// A restart reserved a slot for a build whose stop failed; the next
+/// reservation (a worker host retries it) stops it, which frees that slot.
+#[test]
+fn a_retried_reservation_frees_the_slot_a_failed_stop_kept() {
+    let world = World::new("recover-retry-frees");
+    let a = world.ticket("a", TicketKind::Task);
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    let build = world.store.new_job(run, a, JobKind::Build).unwrap();
+    let jobs = world.lanes.jobs.lock().unwrap();
+    jobs.fail_next_stop();
+    yard::service::reserve_unfinished(&world.store, "lane-host", &world.shared, &*jobs).unwrap();
+    assert_eq!(world.shared.slots.in_use(), 1);
+
+    yard::service::reserve_unfinished(&world.store, "lane-host", &world.shared, &*jobs).unwrap();
+    assert!(jobs.stopped().contains(&build.key));
+    assert_eq!(world.shared.slots.in_use(), 0);
+    assert!(world.shared.lock().unstopped.is_empty());
+    assert_eq!(world.store.unfinished_jobs(a).unwrap(), []);
+}
+
+/// A tick stops again only the job whose stop failed, not the ticket's
+/// other jobs, and not while the host's worker has yet to register.
+#[test]
+fn a_tick_stops_again_only_the_job_whose_stop_failed() {
+    let mut world = World::new("unstopped-one-job");
+    let a = world.ticket("a", TicketKind::Task);
+    world
+        .store
+        .claim(a, "run@lane-host", Duration::from_secs(3600))
+        .unwrap();
+    let healthy = world.running_build(a);
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    let lost = world.store.new_job(run, a, JobKind::Build).unwrap();
+    {
+        let jobs = world.lanes.jobs.lock().unwrap();
+        jobs.fail_next_stop();
+        yard::service::reserve_unfinished(&world.store, "lane-host", &world.shared, &*jobs)
+            .unwrap();
+    }
+    assert_eq!(world.shared.slots.in_use(), 2);
+    world.shared.lock().paused = true;
+    world.shared.lock().awaiting.insert("lane-host".to_string());
+
+    world.tick();
+    assert!(world.lanes.jobs.lock().unwrap().stopped().is_empty());
+    assert_eq!(world.shared.slots.in_use(), 2);
+
+    world.shared.lock().awaiting.clear();
+    world.tick();
+    let stopped = world.lanes.jobs.lock().unwrap().stopped();
+    assert!(stopped.contains(&lost.key));
+    assert!(!stopped.contains(&healthy));
+    assert_eq!(world.shared.slots.in_use(), 1);
+    assert!(world.shared.lock().unstopped.is_empty());
+    assert_eq!(world.store.unfinished_jobs(a).unwrap().len(), 1);
 }
 
 #[test]
@@ -2207,7 +2398,10 @@ fn under_on_settle_is_surveyors_and_carries_its_name() {
     {
         let jobs = world.lanes.jobs.lock().unwrap();
         let review = JobOutput::Review {
-            findings: vec!["UNDECIDED: does a full widget refuse a fifth item?".to_string()],
+            findings: vec![(
+                "UNDECIDED: does a full widget refuse a fifth item?".to_string(),
+                Cause::Implementation,
+            )],
         };
         jobs.script(JobKind::Review, JobState::Succeeded, review);
         let verify = JobOutput::Verify {
@@ -2390,21 +2584,6 @@ fn a_question_whose_body_is_not_the_question_object_is_refused_and_nothing_writt
     assert_eq!(post("question", &question("Tier?")).unwrap().text, "2");
 }
 
-/// Send `bytes` to `socket` and return the one line yardd answers.
-fn send_raw(socket: &Path, bytes: &[u8]) -> String {
-    use std::io::{BufRead, Write};
-    let mut client = std::os::unix::net::UnixStream::connect(socket).unwrap();
-    client
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
-    client.write_all(bytes).unwrap();
-    let mut line = String::new();
-    std::io::BufReader::new(client)
-        .read_line(&mut line)
-        .unwrap();
-    line
-}
-
 #[test]
 fn a_request_over_the_limit_gets_an_error_and_is_not_buffered() {
     use std::io::{BufRead, Write};
@@ -2449,12 +2628,38 @@ fn a_connection_over_the_cap_gets_an_error_and_an_idle_one_is_closed() {
     let socket = world.config().service.socket.clone();
     let listener = yard::service::bind(&socket).unwrap();
     let server = world.server();
-    std::thread::spawn(move || server.serve(listener));
+    // A slow CI host may not schedule yardd's accept loop for seconds: start
+    // it late so the queue is full for longer than any fixed wait.
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        server.serve(listener)
+    });
 
     let idle: Vec<_> = (0..MAX_CONNECTIONS)
         .map(|_| std::os::unix::net::UnixStream::connect(&socket).unwrap())
         .collect();
-    let line = send_raw(&socket, b"");
+    // macOS's listen backlog is 128: until yardd accepts one of the idle
+    // connections, the queue is full and the kernel refuses the next connect.
+    // Retry until yardd is accepting; the deadline only ends a hang. The idle
+    // ones live REQUEST_TIMEOUT from their accept, so this connect still
+    // lands over the cap.
+    let waited = std::time::Instant::now();
+    let over = loop {
+        match std::os::unix::net::UnixStream::connect(&socket) {
+            Ok(stream) => break stream,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ConnectionRefused
+                    && waited.elapsed() < Duration::from_secs(60) =>
+            {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            Err(e) => panic!("connecting over the cap: {e}"),
+        }
+    };
+    over.set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(over), &mut line).unwrap();
     match serde_json::from_str::<Response>(&line).unwrap() {
         Response::Error(error) => assert!(error.contains("connections open"), "{error}"),
         Response::Ok(output) => panic!("answered: {output:?}"),

@@ -23,7 +23,7 @@ use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
     JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, MergeConflict,
 };
-use yard::store::{NewTicket, Store, StoreError, TicketKind, TicketState};
+use yard::store::{Cause, NewTicket, Store, StoreError, TicketKind, TicketState};
 use yard::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, TicketId, Tier, Timestamp};
 
 const REPO: &str = "example/widgets";
@@ -259,7 +259,7 @@ fn a_review_finding_is_fixed_and_verified_before_the_merge() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     let finding = "The widget drops its fourth item without an error.";
     let review = JobOutput::Review {
-        findings: vec![finding.to_string()],
+        findings: vec![(finding.to_string(), Cause::TestGap)],
     };
     world
         .jobs
@@ -314,8 +314,22 @@ fn a_review_finding_is_fixed_and_verified_before_the_merge() {
         assert_eq!(spec.findings.len(), 1, "{kind}");
         let body = &spec.findings[0].body;
         assert_eq!(body.lines().next(), Some(finding), "{kind}");
+        assert_eq!(spec.findings[0].cause, Cause::TestGap, "{kind}");
     }
     assert_eq!(world.store.open_findings(ticket).unwrap(), Vec::new());
+    // `review.done` gives each finding's cause in the order of its ids.
+    let reviews: Vec<_> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "review.done")
+        .map(|event| event.payload["causes"].clone())
+        .collect();
+    assert_eq!(
+        reviews,
+        [serde_json::json!(["test_gap"]), serde_json::json!([])]
+    );
 
     // The review status went on the fixed commit, the one that merged.
     assert_eq!(
@@ -692,7 +706,10 @@ fn rounds_alert_from_round_4_and_round_6_waits_for_an_acknowledgement() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
-        findings: vec!["The widget drops its fourth item.".to_string()],
+        findings: vec![(
+            "The widget drops its fourth item.".to_string(),
+            Cause::Implementation,
+        )],
     };
     world
         .jobs
@@ -838,8 +855,14 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let findings = vec![
-        "The widget drops its fourth item.".to_string(),
-        "The widget leaks its handle.".to_string(),
+        (
+            "The widget drops its fourth item.".to_string(),
+            Cause::Implementation,
+        ),
+        (
+            "The widget leaks its handle.".to_string(),
+            Cause::Implementation,
+        ),
     ];
     let review = JobOutput::Review { findings };
     world
@@ -980,7 +1003,10 @@ fn claim_lost(result: Result<Report, ConductorError>) -> bool {
 }
 
 fn one_finding(world: &World) {
-    let findings = vec!["The widget drops its fourth item.".to_string()];
+    let findings = vec![(
+        "The widget drops its fourth item.".to_string(),
+        Cause::Implementation,
+    )];
     let review = JobOutput::Review { findings };
     world
         .jobs
@@ -2305,7 +2331,7 @@ fn a_check_failed_on_a_merge_before_a_rerun_sends_the_fix_the_findings_it_was_se
     let world = World::new();
     let finding = "The widget drops its fourth item without an error.";
     let review = JobOutput::Review {
-        findings: vec![finding.to_string()],
+        findings: vec![(finding.to_string(), Cause::Implementation)],
     };
     world
         .jobs
@@ -2365,6 +2391,42 @@ fn a_test_that_passes_on_rerun_is_recorded_and_its_second_sighting_files_one_fla
     assert_eq!(filed.title, format!("Flaky test: {flaky}"));
     assert_eq!(filed.kind, TicketKind::Bug);
     assert_eq!(filed.state, TicketState::Open);
+}
+
+/// A rerun's tests are sighted on the commit it ran on, and only there: CI
+/// green first time on a later fix commit sights nothing.
+#[test]
+fn ci_green_on_a_fix_after_a_rerun_sights_no_flake() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let review = JobOutput::Review {
+        findings: vec![(
+            "src/widget.rs:9: a fifth item is dropped".to_string(),
+            Cause::Implementation,
+        )],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    world
+        .github
+        .set_failed_tests(&sha("c1"), &["widgets::holds_three"]);
+    rerun_then(&world, ticket, 1, "c1", CheckState::Passed);
+    // The rerun passes, the review finds something, the fix pushes c2.
+    world.run(ticket);
+    let green = FakeGitHub::snapshot(&sha("c2"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+
+    assert_eq!(world.run(ticket), done());
+
+    let events = world.store.events(ticket).unwrap();
+    assert!(events.iter().any(|e| e.name == "fix.done"));
+    let seen: Vec<_> = events
+        .iter()
+        .filter(|e| e.name == "flake.seen")
+        .map(|e| e.payload["commit"].clone())
+        .collect();
+    assert_eq!(seen, ["c1"]);
 }
 
 /// GitHub accepted the rerun and the pass died before `wait_ci.rerun`. The
@@ -2685,7 +2747,7 @@ fn a_check_failed_after_a_fix_round_sends_the_fix_back_with_its_findings() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     let finding = "The widget drops its fourth item without an error.";
     let review = JobOutput::Review {
-        findings: vec![finding.to_string()],
+        findings: vec![(finding.to_string(), Cause::Implementation)],
     };
     world
         .jobs
@@ -2744,6 +2806,28 @@ fn a_check_that_fails_again_after_its_repair_parks() {
     let failures = record.iter().filter(|name| *name == "check.failed");
     assert_eq!(failures.count(), 1);
     assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
+}
+
+/// A check that fails after its repair with no test named, as a compile
+/// error does, parks too: no named test means no host failure to blame.
+#[test]
+fn a_check_that_fails_with_no_test_named_after_its_repair_parks() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let first = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, first);
+    let second = local_failure(&[], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, second);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::Check);
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    let record = world.record(ticket);
+    assert!(!record.contains(&"check.done".to_string()), "{record:?}");
+    let tickets = world.store.list_tickets().unwrap();
+    assert_eq!(tickets.len(), 1, "no ticket is filed");
 }
 
 #[test]
@@ -3034,7 +3118,7 @@ fn a_behaviour_finding_blocks_and_the_scoped_verify_may_add_one_from_the_fix_dif
     let ticket = world.ticket(TicketKind::Task, &[]);
     let finding = "src/widget.rs:9: a fifth item is dropped silently";
     let review = JobOutput::Review {
-        findings: vec![finding.to_string()],
+        findings: vec![(finding.to_string(), Cause::Implementation)],
     };
     world
         .jobs
@@ -3078,7 +3162,7 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
     let ticket = world.ticket(TicketKind::Task, &[]);
     let finding = "UNDECIDED: does a full widget refuse or drop a fifth item?";
     let review = JobOutput::Review {
-        findings: vec![finding.to_string()],
+        findings: vec![(finding.to_string(), Cause::Implementation)],
     };
     world
         .jobs
@@ -3118,6 +3202,45 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
     assert_eq!(world.store.open_findings(ticket).unwrap(), Vec::new());
 }
 
+/// Finding A is held for surveyor and B stays open: the next fix is sent B
+/// alone, since A waits on surveyor, not on a fix.
+#[test]
+fn a_finding_held_for_surveyor_is_not_sent_to_the_next_fix() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let review = JobOutput::Review {
+        findings: vec![
+            (
+                "UNDECIDED: does a full widget refuse or drop a fifth item?".to_string(),
+                Cause::Implementation,
+            ),
+            (
+                "src/widget.rs:9: the handle leaks".to_string(),
+                Cause::Implementation,
+            ),
+        ],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    let held = JobOutput::Verify {
+        open: vec![FindingId(1), FindingId(2)],
+        new: Vec::new(),
+        surveyor: vec![FindingId(1)],
+        preexisting: Vec::new(),
+    };
+    world
+        .jobs
+        .script(JobKind::Verify, JobState::Succeeded, held);
+
+    drive(&world, ticket);
+
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert!(fixes.len() >= 2, "{:?}", world.record(ticket));
+    let sent: Vec<FindingId> = fixes[1].findings.iter().map(|f| f.id).collect();
+    assert_eq!(sent, [FindingId(2)]);
+}
+
 /// Finding A is held for surveyor and B is not. A verify sent both is left
 /// running (its pass died); surveyor settles A meanwhile; the verify then
 /// answers `open: [A], surveyor: [A]`. Settlement is final: A stays closed,
@@ -3128,8 +3251,14 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
         findings: vec![
-            "UNDECIDED: does a full widget refuse a fifth item?".to_string(),
-            "src/widget.rs:9: off by one".to_string(),
+            (
+                "UNDECIDED: does a full widget refuse a fifth item?".to_string(),
+                Cause::Implementation,
+            ),
+            (
+                "src/widget.rs:9: off by one".to_string(),
+                Cause::Implementation,
+            ),
         ],
     };
     world
@@ -3196,7 +3325,10 @@ fn a_fix_that_changes_nothing_keeps_the_head_and_the_verify_gets_its_report() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
-        findings: vec!["src/widget.rs:9: a fifth item is dropped".to_string()],
+        findings: vec![(
+            "src/widget.rs:9: a fifth item is dropped".to_string(),
+            Cause::Implementation,
+        )],
     };
     world
         .jobs
@@ -3250,7 +3382,7 @@ fn fix_with_report(report: &str) -> (serde_json::Value, JobSpec) {
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
         findings: ["a.rs:1: one", "b.rs:2: two", "c.rs:3: three"]
-            .map(String::from)
+            .map(|text| (text.to_string(), Cause::Implementation))
             .to_vec(),
     };
     world
@@ -3324,7 +3456,10 @@ fn a_fix_committed_before_the_pass_died_is_pushed_and_verified() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
-        findings: vec!["src/widget.rs:9: a fifth item is dropped".to_string()],
+        findings: vec![(
+            "src/widget.rs:9: a fifth item is dropped".to_string(),
+            Cause::Implementation,
+        )],
     };
     world
         .jobs
@@ -3356,6 +3491,36 @@ fn a_fix_committed_before_the_pass_died_is_pushed_and_verified() {
     assert!(!verify.brief.contains("The fix changed no file"));
 }
 
+/// A pass that dies after the build job's commit and before `build.done`
+/// leaves nothing to commit. The resumed pass takes the head from the
+/// worktree rather than committing again, which live git refuses.
+#[test]
+fn a_build_committed_before_the_pass_died_is_pushed() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    // The first build job ends without `build.done`: the pass stops there.
+    world
+        .jobs
+        .script(JobKind::Build, JobState::Failed, JobOutput::None);
+    let died = drive(&world, ticket);
+    assert!(matches!(died, Outcome::Park(_)), "{died:?}");
+    assert!(!world.record(ticket).contains(&"build.done".to_string()));
+
+    // The build commit exists in the worktree; the resumed pass finds
+    // nothing to commit.
+    world
+        .git
+        .commit(&world.worktree(ticket), "the build job's own commit")
+        .unwrap();
+    world.git.leave_unchanged();
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let events = world.store.events(ticket).unwrap();
+    let built = events.iter().find(|e| e.name == "build.done").unwrap();
+    assert_eq!(built.payload["commit"], "c1");
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+}
+
 /// A behaviour finding the verify judges older than this change closes, and
 /// a ticket is filed for it in the same transaction as `verify.done`.
 #[test]
@@ -3363,7 +3528,10 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
-        findings: vec!["the widget crashes on an empty list".to_string()],
+        findings: vec![(
+            "the widget crashes on an empty list".to_string(),
+            Cause::Implementation,
+        )],
     };
     world
         .jobs
@@ -4639,6 +4807,46 @@ fn a_restart_after_the_retry_is_recorded_starts_it_and_goes_on() {
 }
 
 #[test]
+fn a_refusal_retried_on_one_commit_is_retried_again_on_a_later_commit() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let finding = "src/widget.rs:9: a fifth item is dropped silently";
+    let review = JobOutput::Review {
+        findings: vec![(finding.to_string(), Cause::Implementation)],
+    };
+    world
+        .jobs
+        .script(JobKind::Behaviour, JobState::Succeeded, review);
+    // The first verify adds a finding, so a second fix runs on the first
+    // fix's commit.
+    let first = JobOutput::Verify {
+        open: Vec::new(),
+        new: vec!["src/widget.rs:12: the fix leaks the handle".to_string()],
+        surveyor: Vec::new(),
+        preexisting: Vec::new(),
+    };
+    world
+        .jobs
+        .script(JobKind::Verify, JobState::Succeeded, first);
+    // Each fix is refused once, and its retry passes.
+    refused(&world, JobKind::Fix);
+    world
+        .jobs
+        .script(JobKind::Fix, JobState::Succeeded, JobOutput::None);
+    refused(&world, JobKind::Fix);
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    assert_eq!(count(&world, JobKind::Fix), 4);
+    let retries = retries(&world, ticket);
+    assert_eq!(retries.len(), 2, "{retries:?}");
+    assert!(retries.iter().all(|retry| retry["kind"] == "fix"));
+    assert_ne!(retries[0]["commit"], retries[1]["commit"]);
+    assert_eq!(retries[1]["commit"], "c2");
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+}
+
+#[test]
 fn each_job_kind_gets_its_own_retry_on_a_commit() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -5222,7 +5430,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
     // The review of c3 finds a new blocking defect.
     let blocking = "src/widget.rs:4: the hand repair drops the fifth item";
     let review = JobOutput::Review {
-        findings: vec![blocking.to_string()],
+        findings: vec![(blocking.to_string(), Cause::Implementation)],
     };
     world
         .jobs

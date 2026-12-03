@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::PortError;
-use crate::store::{Finding, TicketKind};
+use crate::store::{Cause, Finding, TicketKind};
 use crate::types::{FindingId, TicketId, Tier};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -126,9 +126,10 @@ pub struct JobResult {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum JobOutput {
     None,
-    /// A review: one entry per finding. No findings means it approves.
+    /// A review: one entry per finding, its text and cause. No findings
+    /// means it approves.
     Review {
-        findings: Vec<String>,
+        findings: Vec<(String, Cause)>,
     },
     /// A verify: the findings that are still open; new findings the fix
     /// diff itself introduced; of the open ones, the `UNDECIDED` ones whose

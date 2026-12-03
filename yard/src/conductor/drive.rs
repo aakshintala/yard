@@ -980,6 +980,7 @@ impl Conductor<'_> {
                 };
                 // The findings and `review.done` go in together, so the record
                 // never shows a review without the findings that block it.
+                let causes = findings.iter().map(|(_, cause)| *cause).collect();
                 let event = |review, findings: &[FindingId]| {
                     let (commit, findings) = (commit.clone(), findings.to_vec());
                     Event::Reviewed {
@@ -988,6 +989,7 @@ impl Conductor<'_> {
                         commit,
                         findings,
                         kind,
+                        causes,
                     }
                     .to_row()
                 };

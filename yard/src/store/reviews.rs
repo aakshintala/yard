@@ -30,6 +30,40 @@ pub enum FindingState {
     Closed,
 }
 
+/// Why a finding exists. Stored in `findings.cause`; NULL there, from a
+/// finding recorded before the column, reads as [`Cause::Implementation`].
+/// A review may give only [`Cause::REVIEW`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cause {
+    /// The change is wrong.
+    #[default]
+    Implementation,
+    /// A fix round broke it.
+    Regression,
+    /// The ticket or a design document does not settle it.
+    SpecGap,
+    /// The code is right; a test is missing or would pass on broken code.
+    TestGap,
+    /// The host or a tool failed, not the change.
+    Environment,
+    /// The defect predates the change.
+    Older,
+    /// The reviewer is wrong; a role settled it.
+    Disputed,
+}
+
+impl Cause {
+    /// The causes a review may give a finding.
+    pub const REVIEW: [Cause; 3] = [Cause::Implementation, Cause::SpecGap, Cause::TestGap];
+}
+
+impl std::fmt::Display for Cause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.serialize(f)
+    }
+}
+
 /// What a scoped verify answered, as [`Store::record_verify`] records it.
 #[derive(Debug, Clone, Copy)]
 pub struct Verdict<'a> {
@@ -53,10 +87,21 @@ pub struct Finding {
     pub review: ReviewId,
     pub body: String,
     pub state: FindingState,
+    /// NULL in the store reads as [`Cause::Implementation`].
+    pub cause: Cause,
+}
+
+/// The cause in column `index`: NULL reads as [`Cause::Implementation`].
+fn cause(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Cause> {
+    match row.get_ref(index)? {
+        rusqlite::types::ValueRef::Null => Ok(Cause::Implementation),
+        _ => parsed(row, index),
+    }
 }
 
 impl Store {
-    /// Record a review of `commit`, one open finding per entry of `findings`,
+    /// Record a review of `commit`, one open finding per entry of `findings`
+    /// with its cause,
     /// and the event `event` builds from their ids: one transaction under the
     /// claim, so the record never shows a review without its findings or
     /// findings without their review. A review with no findings approves.
@@ -66,7 +111,7 @@ impl Store {
         kind: ReviewKind,
         commit: &CommitSha,
         job: JobId,
-        findings: &[String],
+        findings: &[(String, Cause)],
         event: impl FnOnce(ReviewId, &[FindingId]) -> Result<(String, Value), serde_json::Error>,
     ) -> Result<(ReviewId, Vec<FindingId>), StoreError> {
         let open = text(&FindingState::Open)?;
@@ -79,11 +124,11 @@ impl Store {
                 |row| row.get(0),
             )?;
             let mut ids = Vec::with_capacity(findings.len());
-            for body in findings {
+            for (body, cause) in findings {
                 let id = self.conn.query_row(
-                    "INSERT INTO findings (review_id, body, state) VALUES (?1, ?2, ?3)
-                     RETURNING id",
-                    params![review, body, open],
+                    "INSERT INTO findings (review_id, body, state, cause)
+                     VALUES (?1, ?2, ?3, ?4) RETURNING id",
+                    params![review, body, open, text(cause)?],
                     |row| row.get(0),
                 )?;
                 ids.push(FindingId(id));
@@ -97,7 +142,7 @@ impl Store {
     /// A ticket's open findings, oldest first.
     pub fn open_findings(&self, ticket: TicketId) -> Result<Vec<Finding>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT findings.id, review_id, body, state
+            "SELECT findings.id, review_id, body, state, cause
              FROM findings JOIN reviews ON reviews.id = findings.review_id
              WHERE reviews.ticket_id = ?1 AND state = ?2 ORDER BY findings.id",
         )?;
@@ -108,6 +153,7 @@ impl Store {
                     review: ReviewId(row.get(1)?),
                     body: row.get(2)?,
                     state: parsed(row, 3)?,
+                    cause: cause(row, 4)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -122,7 +168,7 @@ impl Store {
         ids: &[FindingId],
     ) -> Result<Vec<Finding>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT findings.id, review_id, body, state
+            "SELECT findings.id, review_id, body, state, cause
              FROM findings JOIN reviews ON reviews.id = findings.review_id
              WHERE reviews.ticket_id = ?1 ORDER BY findings.id",
         )?;
@@ -133,6 +179,7 @@ impl Store {
                     review: ReviewId(row.get(1)?),
                     body: row.get(2)?,
                     state: parsed(row, 3)?,
+                    cause: cause(row, 4)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -321,6 +368,14 @@ mod tests {
         }
     }
 
+    /// Findings that each give the cause `implementation`.
+    fn causeless(texts: &[&str]) -> Vec<(String, Cause)> {
+        texts
+            .iter()
+            .map(|text| (text.to_string(), Cause::Implementation))
+            .collect()
+    }
+
     fn reviewed(review: ReviewId, findings: &[FindingId]) -> serde_json::Result<(String, Value)> {
         let payload = json!({"review": review, "findings": findings});
         Ok(("review.done".to_string(), payload))
@@ -334,7 +389,10 @@ mod tests {
         let run = store.start_run(id, "test-host").unwrap();
         let job = store.new_job(run, id, JobKind::Review).unwrap().id;
         let commit = CommitSha("c1".to_string());
-        let bodies = ["off by one".to_string(), "missing test".to_string()];
+        let bodies = [
+            ("off by one".to_string(), Cause::Implementation),
+            ("missing test".to_string(), Cause::TestGap),
+        ];
         store.claim(id, "lane-a", LEASE).unwrap();
         store.claim(other, "lane-a", LEASE).unwrap();
 
@@ -383,6 +441,7 @@ mod tests {
                 review,
                 body: "missing test".to_string(),
                 state: FindingState::Open,
+                cause: Cause::TestGap,
             }
         );
         // The verify's new finding is open and its event carries the id.
@@ -408,6 +467,114 @@ mod tests {
         assert_eq!(store.events(id).unwrap().len(), 3);
     }
 
+    /// Each finding keeps the cause its review gave it; a finding with no
+    /// cause, as a verify's new finding has until verifies give causes,
+    /// reads as `implementation`.
+    #[test]
+    fn a_review_records_each_findings_cause() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Review).unwrap().id;
+        let commit = CommitSha("c1".to_string());
+        let bodies = [
+            ("a.rs:1: wrong".to_string(), Cause::Implementation),
+            ("which flag?".to_string(), Cause::SpecGap),
+        ];
+        store.claim(id, "lane-a", LEASE).unwrap();
+        let (_, findings) = store
+            .record_review(held(id), ReviewKind::Code, &commit, job, &bodies, reviewed)
+            .unwrap();
+        let causes: Vec<Option<String>> = findings
+            .iter()
+            .map(|finding| {
+                store
+                    .conn
+                    .query_row(
+                        "SELECT cause FROM findings WHERE id = ?1",
+                        params![finding.0],
+                        |row| row.get(0),
+                    )
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(
+            causes,
+            [
+                Some("implementation".to_string()),
+                Some("spec_gap".to_string())
+            ]
+        );
+        let read: Vec<Cause> = store
+            .findings_named(id, &findings)
+            .unwrap()
+            .iter()
+            .map(|finding| finding.cause)
+            .collect();
+        assert_eq!(read, [Cause::Implementation, Cause::SpecGap]);
+
+        let new = ["fix leaks a handle".to_string()];
+        let verdict = Verdict {
+            commit: &commit,
+            job,
+            sent: &findings,
+            open: &findings,
+            surveyor: &[],
+            new: &new,
+            preexisting: &[],
+        };
+        let added = store.record_verify(held(id), verdict, verified).unwrap();
+        let stored: Option<String> = store
+            .conn
+            .query_row(
+                "SELECT cause FROM findings WHERE id = ?1",
+                params![added[0].0],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, None);
+        let open = store.open_findings(id).unwrap();
+        assert_eq!(open[2].cause, Cause::Implementation);
+    }
+
+    /// The column refuses a word that is not a cause.
+    #[test]
+    fn the_cause_column_holds_only_causes() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Review).unwrap().id;
+        store.claim(id, "lane-a", LEASE).unwrap();
+        let (_, findings) = store
+            .record_review(
+                held(id),
+                ReviewKind::Code,
+                &CommitSha("c1".to_string()),
+                job,
+                &causeless(&["a.rs:1: wrong"]),
+                reviewed,
+            )
+            .unwrap();
+        let set = |cause: &str| {
+            store.conn.execute(
+                "UPDATE findings SET cause = ?2 WHERE id = ?1",
+                params![findings[0].0, cause],
+            )
+        };
+        for cause in [
+            "implementation",
+            "regression",
+            "spec_gap",
+            "test_gap",
+            "environment",
+            "older",
+            "disputed",
+        ] {
+            set(cause).unwrap();
+        }
+        assert!(set("mixed").is_err());
+    }
+
     fn verified(open: &[FindingId], surveyor: &[FindingId]) -> serde_json::Result<(String, Value)> {
         let payload = json!({"open": open, "surveyor": surveyor});
         Ok(("verify.done".to_string(), payload))
@@ -422,7 +589,7 @@ mod tests {
         let run = store.start_run(id, "test-host").unwrap();
         let job = store.new_job(run, id, JobKind::Review).unwrap().id;
         let commit = CommitSha("c1".to_string());
-        let bodies = ["UNDECIDED: flag name".to_string(), "off by one".to_string()];
+        let bodies = causeless(&["UNDECIDED: flag name", "off by one"]);
         store.claim(id, "lane-a", LEASE).unwrap();
         let (_, findings) = store
             .record_review(held(id), ReviewKind::Code, &commit, job, &bodies, reviewed)
@@ -432,6 +599,8 @@ mod tests {
             .settle_findings(id, &[a], "findings.settled", &json!({}))
             .unwrap();
 
+        // Nor file a pre-existing ticket for it: its settlement is final.
+        let filed = [(a, new_ticket("Pre-existing: flag name", &[]))];
         let verdict = Verdict {
             commit: &commit,
             job,
@@ -439,7 +608,7 @@ mod tests {
             open: &[a],
             surveyor: &[a],
             new: &[],
-            preexisting: &[],
+            preexisting: &filed,
         };
         store.record_verify(held(id), verdict, verified).unwrap();
 
@@ -447,6 +616,46 @@ mod tests {
         let events = store.events(id).unwrap();
         let last = &events.last().unwrap().payload;
         assert_eq!(last, &json!({"open": [], "surveyor": []}));
+        assert!(!events.iter().any(|e| e.name == "finding.filed"));
+        assert_eq!(store.list_tickets().unwrap().len(), 1);
+    }
+
+    /// A verify that names a finding both open and pre-existing keeps it
+    /// open and files nothing: an open finding still blocks this change.
+    #[test]
+    fn a_finding_left_open_is_not_filed_as_preexisting() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Review).unwrap().id;
+        let commit = CommitSha("c1".to_string());
+        let bodies = [("old crash".to_string(), Cause::Implementation)];
+        store.claim(id, "lane-a", LEASE).unwrap();
+        let (_, findings) = store
+            .record_review(held(id), ReviewKind::Code, &commit, job, &bodies, reviewed)
+            .unwrap();
+        let filed = [(findings[0], new_ticket("Pre-existing: old crash", &[]))];
+        let verdict = Verdict {
+            commit: &commit,
+            job,
+            sent: &findings,
+            open: &findings,
+            surveyor: &[],
+            new: &[],
+            preexisting: &filed,
+        };
+        store.record_verify(held(id), verdict, verified).unwrap();
+
+        let open: Vec<FindingId> = store
+            .open_findings(id)
+            .unwrap()
+            .iter()
+            .map(|f| f.id)
+            .collect();
+        assert_eq!(open, findings);
+        let events = store.events(id).unwrap();
+        assert!(!events.iter().any(|e| e.name == "finding.filed"));
+        assert_eq!(store.list_tickets().unwrap().len(), 1);
     }
 
     /// A finding the verify says was there before this change closes, and
@@ -458,7 +667,7 @@ mod tests {
         let run = store.start_run(id, "test-host").unwrap();
         let job = store.new_job(run, id, JobKind::Review).unwrap().id;
         let commit = CommitSha("c1".to_string());
-        let bodies = ["old crash".to_string(), "new bug".to_string()];
+        let bodies = causeless(&["old crash", "new bug"]);
         store.claim(id, "lane-a", LEASE).unwrap();
         let (_, findings) = store
             .record_review(
@@ -512,7 +721,7 @@ mod tests {
         let run = store.start_run(id, "test-host").unwrap();
         let job = store.new_job(run, id, JobKind::Review).unwrap().id;
         let commit = CommitSha("c1".to_string());
-        let bodies = ["off by one".to_string()];
+        let bodies = causeless(&["off by one"]);
         store.claim(id, "lane-a", LEASE).unwrap();
 
         // The event cannot be built: no review and no finding is left behind.

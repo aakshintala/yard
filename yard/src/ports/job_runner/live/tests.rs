@@ -24,7 +24,7 @@ use std::thread;
 
 use super::*;
 use crate::ports::job_runner::MergeConflict;
-use crate::store::{Finding, FindingState, TicketKind};
+use crate::store::{Cause, Finding, FindingState, TicketKind};
 use crate::types::{CommitSha, ReviewId, TicketId, Tier};
 
 const FAKE_DELEGATE: &str = r#"#!/bin/sh
@@ -217,6 +217,7 @@ impl Setup {
             review: ReviewId(1),
             body: "The widget drops its fourth item.".to_string(),
             state: FindingState::Open,
+            cause: Cause::TestGap,
         };
         JobSpec {
             ticket: TicketId(3),
@@ -296,7 +297,9 @@ fn run_git(dir: &Path, args: &[&str]) -> String {
 fn a_review_job_runs_through_delegate_and_its_findings_block_is_parsed() {
     let setup = Setup::new("review");
     let runner = setup.runner();
-    let text = "Looked at it.\n\n```yard-review\n{\"findings\": [\"a.rs:1: wrong\"]}\n```\n";
+    let text = "Looked at it.\n\n```yard-review\n{\"findings\": [\
+        {\"text\": \"a.rs:1: wrong\", \"cause\": \"implementation\"}, \
+        {\"text\": \"a.rs:2: untested\", \"cause\": \"test_gap\"}]}\n```\n";
     let text = setup.record("DONE", text);
 
     let job = runner
@@ -313,7 +316,10 @@ fn a_review_job_runs_through_delegate_and_its_findings_block_is_parsed() {
     let watched = fs::read_to_string(setup.bin("watch.args")).unwrap();
     assert_eq!(watched, "watch job-1 --timeout 60\n");
     let result = runner.result(&job).unwrap();
-    let findings = vec!["a.rs:1: wrong".to_string()];
+    let findings = vec![
+        ("a.rs:1: wrong".to_string(), Cause::Implementation),
+        ("a.rs:2: untested".to_string(), Cause::TestGap),
+    ];
     assert_eq!(result.output, JobOutput::Review { findings });
     assert_eq!(result.tokens, Some(1200));
     assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
@@ -357,7 +363,7 @@ fn a_verify_job_lists_the_findings_in_its_prompt_and_returns_the_open_ids() {
         }
     );
     let prompt = fs::read_to_string(setup.root.join("state/t-3-verify-1-1/prompt.md")).unwrap();
-    assert!(prompt.contains("- [7] The widget drops its fourth item.\n"));
+    assert!(prompt.contains("- [7] (test_gap) The widget drops its fourth item.\n"));
 }
 
 #[test]
@@ -385,6 +391,11 @@ fn a_review_whose_output_does_not_parse_fails_with_the_raw_text_kept() {
         "No findings, looks good.",
         "```yard-review\n{\"findings\": \"none\"}\n```",
         "```yard-review\n{\"findings\": [], \"approve\": true}\n```",
+        // A bare string, a missing cause, or a cause a review may not give.
+        "```yard-review\n{\"findings\": [\"a.rs:1: wrong\"]}\n```",
+        "```yard-review\n{\"findings\": [{\"text\": \"a.rs:1: wrong\"}]}\n```",
+        "```yard-review\n{\"findings\": [{\"text\": \"a.rs:1\", \"cause\": \"older\"}]}\n```",
+        "```yard-review\n{\"findings\": [{\"text\": \"a.rs:1\", \"cause\": \"environment\"}]}\n```",
     ] {
         let setup = Setup::new("unparseable");
         let runner = setup.runner();
@@ -1292,10 +1303,10 @@ fn only_a_single_block_at_the_end_of_the_output_is_accepted() {
         // An empty example, then a different conclusion.
         "The form is:\n```yard-review\n{\"findings\": []}\n```\nBut a.rs:1 is wrong.",
         // An example, then the real block.
-        "```yard-review\n{\"findings\": []}\n```\n```yard-review\n{\"findings\": [\"a.rs:1\"]}\n```",
+        "```yard-review\n{\"findings\": []}\n```\n```yard-review\n{\"findings\": []}\n```",
         "```yard-review\n{\"findings\": []}\n```\n```text\nmore\n```",
         // Two blocks, then the status line.
-        "```yard-review\n{\"findings\": []}\n```\n```yard-review\n{\"findings\": [\"a.rs:1\"]}\n```\n\nSTATUS: DONE",
+        "```yard-review\n{\"findings\": []}\n```\n```yard-review\n{\"findings\": []}\n```\n\nSTATUS: DONE",
         // Text after the status line.
         "```yard-review\n{\"findings\": []}\n```\n\nSTATUS: DONE\nBut a.rs:1 is wrong.",
         // Two status lines, text before the status line, or a status line
@@ -1559,7 +1570,8 @@ fn stopping_a_job_no_supervisor_has_locked_keeps_a_late_one_from_running_it() {
 fn a_review_that_ends_with_concerns_succeeded() {
     let setup = Setup::new("review-concerns");
     let runner = setup.runner();
-    let text = "```yard-review\n{\"findings\": [\"a.rs:1: wrong\"]}\n```\n";
+    let text = "```yard-review\n{\"findings\": [{\"text\": \"a.rs:1: wrong\", \
+        \"cause\": \"implementation\"}]}\n```\n";
     setup.record("DONE_WITH_CONCERNS", text);
 
     let job = runner
@@ -2362,4 +2374,24 @@ fn a_model_job_whose_delegate_run_hangs_past_its_timeout_is_killed_and_fails() {
     assert_eq!(fs::read_to_string(exit).unwrap(), "timeout");
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
     assert!(log.contains("ran past its timeout of 60 s"), "{log}");
+}
+
+/// A reviewer now reports an unsettled behaviour as a `spec_gap` finding with
+/// no `UNDECIDED:` prefix. Until RR4 the fix and verify briefs treat it as an
+/// undecided finding, so a fix proposes a doc line and a verify holds a
+/// user-visible one for surveyor.
+#[test]
+fn the_fix_and_verify_briefs_treat_a_spec_gap_finding_as_undecided() {
+    for name in ["fix.md", "verify.md"] {
+        let brief = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("briefs")
+                .join(name),
+        )
+        .unwrap();
+        assert!(
+            brief.contains("UNDECIDED") && brief.contains("`spec_gap`"),
+            "{name}"
+        );
+    }
 }

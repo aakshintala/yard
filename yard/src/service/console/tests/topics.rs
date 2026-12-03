@@ -129,6 +129,7 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
         commit: sha("c"),
         findings: findings.iter().copied().map(FindingId).collect(),
         kind,
+        causes: Vec::new(),
     };
     let mut events = vec![
         Event::Claimed {

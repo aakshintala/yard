@@ -578,7 +578,7 @@ run)
 watch)
   case "$2" in
   job-q) text='```yard-questions\n{\"questions\": []}\n```\nSTATUS: DONE' ;;
-  job-r) text='```yard-review\n{\"findings\": [\"P2 widget.txt: the widget is plain\"]}\n```\nSTATUS: DONE' ;;
+  job-r) text='```yard-review\n{\"findings\": [{\"text\": \"P2 widget.txt: the widget is plain\", \"cause\": \"implementation\"}]}\n```\nSTATUS: DONE' ;;
   job-f) text='[1] refuted: the fix report says plain is the spec\n[2] refuted: the fix report says plain is the spec\nSTATUS: DONE' ;;
   job-v) text='```yard-verify\n{\"open\": [], \"new\": [], \"surveyor\": [], \"preexisting\": []}\n```\nSTATUS: DONE' ;;
   *) text='Built.\n\nSTATUS: DONE' ;;
