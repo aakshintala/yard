@@ -1,0 +1,16 @@
+{
+  "source": "gh api -X POST repos/<this repo>/pulls for a branch with an open PR; owner and branch replaced",
+  "status": 422,
+  "body": {
+    "message": "Validation Failed",
+    "errors": [
+      {
+        "resource": "PullRequest",
+        "code": "custom",
+        "message": "A pull request already exists for example:yard/t-1."
+      }
+    ],
+    "documentation_url": "https://docs.github.com/rest/pulls/pulls#create-a-pull-request",
+    "status": "422"
+  }
+}
