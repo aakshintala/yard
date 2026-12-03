@@ -1107,6 +1107,54 @@ mod tests {
     }
 
     #[test]
+    fn git_reaches_the_helper_with_its_config_from_a_clean_environment() {
+        let mut sandbox = Sandbox::new();
+        let config = sandbox.root.join("yard.toml");
+        sandbox.git.credential_config = Some(config.clone());
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        // A `yard` that records its arguments and answers like the helper.
+        let bin = sandbox.root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let args = sandbox.root.join("args");
+        let script = bin.join("yard");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$@\" >{}\nprintf 'username=x-access-token\\npassword=tok\\n'\n",
+                args.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        // The environment of a check: no `YARD_CONFIG`, no `$HOME` config.
+        let mut fill = std::process::Command::new("git")
+            .args(["credential", "fill"])
+            .current_dir(&worktree.path)
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(
+            &mut fill.stdin.take().unwrap(),
+            b"protocol=https\nhost=github.com\npath=example/widgets.git\n\n",
+        )
+        .unwrap();
+        let out = fill.wait_with_output().unwrap();
+        let out = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.contains("password=tok"), "{out}");
+        assert_eq!(
+            fs::read_to_string(&args).unwrap(),
+            format!("--config\n{}\ncredential\nget\n", config.display())
+        );
+    }
+
+    #[test]
     fn the_credential_helper_is_given_its_config_and_is_set_again_on_a_reused_worktree() {
         let mut sandbox = Sandbox::new();
         sandbox.git.credential_config = Some(PathBuf::from("/etc/it's/yard.toml"));
