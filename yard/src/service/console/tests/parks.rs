@@ -237,7 +237,10 @@ fn a_press_on_a_park_topic_that_is_no_longer_open_is_409_and_writes_nothing() {
     let (status, value) = signed(&world, &phone, &unpark, &body);
     assert_eq!(status, "409", "{value}");
     let path = format!("/api/tickets/{id}/park-move");
-    let body = format!(r#"{{"to": "surveyor", "why": "mine", "topic": {}}}"#, shown.id);
+    let body = format!(
+        r#"{{"to": "surveyor", "why": "mine", "topic": {}}}"#,
+        shown.id
+    );
     let (status, value) = signed(&world, &phone, &path, &body);
     assert_eq!(status, "409", "{value}");
     assert_eq!(names(&world, id), before, "nothing written");

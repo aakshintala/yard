@@ -2692,7 +2692,10 @@ mod tests {
             .filter(|spec| spec.kind == JobKind::Review)
             .collect();
         let brief = &builds.last().unwrap().brief;
-        assert!(brief.contains(&format!("- D-1-1 (owner): {NOTE}")), "{brief}");
+        assert!(
+            brief.contains(&format!("- D-1-1 (owner): {NOTE}")),
+            "{brief}"
+        );
     }
 
     /// A body that fails to set pushes nothing: a push with no `push.done`
