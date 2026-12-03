@@ -447,16 +447,20 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
             ),
             Step::Merge => match trusted(Step::Merge, pr) {
                 Ok(snapshot) if snapshot.conflicting => merge_main(Step::Merge, facts),
-                Ok(snapshot)
-                    if snapshot.behind
-                        && facts.refused.as_ref().map(|(commit, _)| commit)
-                            == facts.pushed.as_ref() =>
-                {
-                    Position::Run(Step::MergeMain)
-                }
                 // Checks can go red, or be created, after `wait_ci.done`:
-                // the merge judges them again as the CI wait does.
-                Ok(snapshot) => judge_checks(Step::Merge, facts, snapshot),
+                // the merge judges them again as the CI wait does, before a
+                // branch behind main merges it, since a stale `behind` goes
+                // on to merge.
+                Ok(snapshot) => match judge_checks(Step::Merge, facts, snapshot) {
+                    Position::Run(Step::Merge)
+                        if snapshot.behind
+                            && facts.refused.as_ref().map(|(commit, _)| commit)
+                                == facts.pushed.as_ref() =>
+                    {
+                        Position::Run(Step::MergeMain)
+                    }
+                    position => position,
+                },
                 Err(wait) => wait,
             },
             Step::Questions if facts.questions_asked => park(
@@ -1256,6 +1260,23 @@ mod tests {
         assert_eq!(at(&events, Some(&behind)), Position::Run(Step::MergeMain));
         let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
+
+        // Behind after a refusal, the checks are judged first.
+        let behind_with = |state| match pr_read("c1", PrState::Open, &[state]) {
+            PrRead::Ready(snapshot) => PrRead::Ready(PrSnapshot {
+                behind: true,
+                ..snapshot
+            }),
+            other => other,
+        };
+        let failed = behind_with(CheckState::Failed);
+        assert_eq!(at(&events, Some(&failed)), Position::Run(Step::RerunCi));
+        let pending = behind_with(CheckState::Pending);
+        let waits = Position::Wait {
+            step: Step::Merge,
+            on: Wait::ChecksPending,
+        };
+        assert_eq!(at(&events, Some(&pending)), waits);
     }
 
     fn conflicting() -> PrRead {
