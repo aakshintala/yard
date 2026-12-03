@@ -475,11 +475,13 @@ mod tests {
         let dir = PathBuf::from(format!("/tmp/yard-bind-{}-long", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // sun_path holds 108 bytes with its terminating NUL.
+        // sun_path holds 108 bytes on Linux and 104 on macOS, its
+        // terminating NUL included.
+        let longest = if cfg!(target_os = "linux") { 107 } else { 103 };
         let name = "yardd.sock";
-        let pad = 107 - dir.as_os_str().len() - 2 - name.len();
+        let pad = longest - dir.as_os_str().len() - 2 - name.len();
         let socket = dir.join("d".repeat(pad)).join(name);
-        assert_eq!(socket.as_os_str().len(), 107);
+        assert_eq!(socket.as_os_str().len(), longest);
         let _listener = bind(&socket).unwrap();
         std::os::unix::net::UnixStream::connect(&socket).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
