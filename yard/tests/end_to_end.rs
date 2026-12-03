@@ -4585,6 +4585,70 @@ fn a_build_job_that_ended_with_no_done_event_is_taken_and_not_run_again() {
     assert_eq!(built.payload["commit"], "B");
 }
 
+#[test]
+fn a_build_that_changes_nothing_on_a_fresh_branch_parks_nothing_built() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let text: Vec<String> = (1..=25).map(|n| format!("line {n}")).collect();
+    world.jobs.script_text(
+        JobKind::Build,
+        JobState::Succeeded,
+        JobOutput::None,
+        &text.join("\n"),
+    );
+    world.git.leave_unchanged();
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+
+    assert_eq!(report.step, Step::Build);
+    assert_eq!(report.reason, ParkReason::NothingBuilt);
+    assert_eq!(report.seen, text[5..].join("\n"));
+    assert_eq!(report.logs.len(), 1);
+    let record = world.record(ticket);
+    assert!(!record.contains(&"build.done".to_string()), "{record:?}");
+    assert_eq!(record.last().map(String::as_str), Some("parked"));
+    assert!(world.git.pushed().is_empty());
+}
+
+#[test]
+fn unparking_a_nothing_built_park_runs_a_new_build_job() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.leave_unchanged();
+    assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+
+    world
+        .store
+        .append_event(ticket, "unparked", &serde_json::json!({"by": "surveyor"}))
+        .unwrap();
+    world.git.leave_unchanged();
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+
+    assert_eq!(report.reason, ParkReason::NothingBuilt);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
+}
+
+#[test]
+fn a_build_that_changes_nothing_on_a_branch_with_a_commit_records_that_head() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    // A role's commit, already on the branch when the build job runs.
+    world.git.set_head(sha("B"));
+    world.git.leave_unchanged();
+
+    world.run(ticket);
+
+    let events = world.store.events(ticket).unwrap();
+    let built = events.iter().find(|e| e.name == "build.done").unwrap();
+    assert_eq!(built.payload["commit"], "B");
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+}
+
 /// A ticket waiting on CI at the pushed c1, whose PR then shows `head`, a
 /// commit the record never pushed and not an ancestor of c1: the next pass
 /// parks it `head_moved`. The worktree is clean.

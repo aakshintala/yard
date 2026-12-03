@@ -652,6 +652,9 @@ impl Worker {
                 GitCall::ChangedPaths { worktree } => {
                     json(serde_json::to_value(git.changed_paths(&worktree)?))
                 }
+                GitCall::AheadOfMain { worktree } => {
+                    json(serde_json::to_value(git.ahead_of_main(&worktree)?))
+                }
                 GitCall::IsAncestor {
                     worktree,
                     ancestor,

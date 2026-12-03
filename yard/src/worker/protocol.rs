@@ -124,6 +124,9 @@ pub enum GitCall {
     ChangedPaths {
         worktree: Worktree,
     },
+    AheadOfMain {
+        worktree: Worktree,
+    },
     IsAncestor {
         worktree: Worktree,
         ancestor: CommitSha,
@@ -152,6 +155,7 @@ impl GitCall {
             | GitCall::ConflictMarkers { worktree, .. }
             | GitCall::IsMainMerge { worktree, .. }
             | GitCall::ChangedPaths { worktree }
+            | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }
             | GitCall::RemoveWorktree { .. }

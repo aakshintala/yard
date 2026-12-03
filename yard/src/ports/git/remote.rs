@@ -145,6 +145,10 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::ChangedPaths { worktree })
     }
 
+    fn ahead_of_main(&self, worktree: &Worktree) -> Result<bool, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::AheadOfMain { worktree })
+    }
+
     fn is_ancestor(
         &self,
         worktree: &Worktree,

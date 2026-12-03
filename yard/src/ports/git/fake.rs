@@ -313,6 +313,11 @@ impl Git for FakeGit {
         Ok(self.main_merges.borrow().get(commit) == Some(onto))
     }
 
+    /// The base is main; any commit made on the branch is not.
+    fn ahead_of_main(&self, _worktree: &Worktree) -> Result<bool, PortError> {
+        Ok(self.branch_head().0 != BASE)
+    }
+
     fn is_ancestor(
         &self,
         _worktree: &Worktree,

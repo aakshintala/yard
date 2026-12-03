@@ -111,6 +111,9 @@ pub enum ParkReason {
     ///
     /// [`NO_PROGRESS`]: super::position::NO_PROGRESS
     NoProgress,
+    /// A build job left the branch with no commit main lacks: nothing to
+    /// push or review.
+    NothingBuilt,
 }
 
 /// The short report the conductor writes when it stops a ticket: the step,
