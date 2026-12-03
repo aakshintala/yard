@@ -10,6 +10,9 @@ Type=simple
 User=yard
 Group=yard
 Environment=YARD_CONFIG=/etc/yard/yard.toml
+# /run/yard holds the socket: group yard may enter it, nobody else.
+RuntimeDirectory=yard
+RuntimeDirectoryMode=0750
 ExecStart=/usr/local/bin/yardd
 Restart=on-failure
 RestartSec=5

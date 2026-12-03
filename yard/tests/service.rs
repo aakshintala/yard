@@ -61,6 +61,22 @@ impl Lanes for FakeLanes {
     fn main_green(&self, _repo: &str) -> Result<bool, ConductorError> {
         Ok(self.green.load(Ordering::SeqCst))
     }
+
+    fn stop_job(&self, _ticket: TicketId, key: &str) -> Result<(), ConductorError> {
+        Ok(self.jobs.lock().unwrap().stop(key)?)
+    }
+
+    fn adopt(
+        &self,
+        ticket: TicketId,
+        by: &str,
+        note: &str,
+    ) -> Result<Vec<yard::store::EventRow>, ConductorError> {
+        let store = Store::open(&self.config.database, self.clock.clone())?;
+        let github = self.github.lock().unwrap();
+        let git = self.git.lock().unwrap();
+        yard::conductor::adopt(&store, &*git, &*github, ticket, by, note)
+    }
 }
 
 struct World {
@@ -209,6 +225,30 @@ fn passes_launch_up_to_the_lane_cap_and_waits_run_again_later() {
     };
     world.store.set_caps("lane-host", caps).unwrap();
     assert_eq!(world.tick(), [c]);
+}
+
+/// #181: `yard job stop` records who stopped each running job of the
+/// ticket, then stops it through the host's runner.
+#[test]
+fn job_stop_records_the_stop_then_stops_the_tickets_running_job() {
+    let world = World::new("job-stop");
+    let a = world.ticket("a", TicketKind::Task);
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    let job = world.store.new_job(run, a, JobKind::Build).unwrap();
+
+    let stopped = world.ask(&["job", "stop", "t-1"]);
+
+    assert!(
+        stopped.text.starts_with("stopped build job"),
+        "{}",
+        stopped.text
+    );
+    let events = world.store.events(a).unwrap();
+    let last = events.last().unwrap();
+    assert_eq!(last.name, "job.stopped");
+    assert_eq!(last.payload["job"], job.id.0);
+    assert_eq!(last.payload["by"], "admin");
+    assert_eq!(world.lanes.jobs.lock().unwrap().stopped(), [job.key]);
 }
 
 #[test]
@@ -2285,6 +2325,14 @@ fn the_socket_refuses_an_ack_by_owner() {
 fn the_socket_refuses_an_unpark_by_owner() {
     refused_as_owner("unpark", &["unpark", "t-1", "--by", "owner"], |world| {
         park(world, TicketId(1), "job_failed");
+    });
+}
+
+#[test]
+fn the_socket_refuses_an_adopt_by_owner() {
+    let args = ["adopt", "t-1", "--by", "owner", "--note", "fixed by hand"];
+    refused_as_owner("adopt", &args, |world| {
+        park(world, TicketId(1), "head_moved");
     });
 }
 

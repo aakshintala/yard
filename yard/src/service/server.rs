@@ -23,8 +23,8 @@ use super::owner::owner_command;
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    CliError, Command, CommitmentCommand, LessonCommand, Output, Pace, SessionCommand,
-    TicketCommand, execute_store_guarded, outcome, set_by, wait_output,
+    CliError, Command, CommitmentCommand, JobCommand, LessonCommand, Output, Pace, SessionCommand,
+    TicketCommand, adopted, execute_store_guarded, named, outcome, set_by, stop_jobs, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -295,6 +295,9 @@ impl Server {
                 )?;
                 outcome(&report)
             }
+            Command::Adopt { ticket, by, note } => {
+                adopted(&self.lanes.adopt(*ticket, named(by)?, note)?)
+            }
             Command::Pause => {
                 self.shared.lock().paused = true;
                 self.status()
@@ -304,6 +307,14 @@ impl Server {
                 self.status()
             }
             Command::Status { role: None, .. } => self.status(),
+            Command::Job {
+                command: JobCommand::Stop { ticket, by },
+            } => {
+                let store = Store::open(&self.config.database, self.clock.clone())?;
+                stop_jobs(&store, *ticket, by, &|key| {
+                    self.lanes.stop_job(*ticket, key)
+                })
+            }
             Command::Wait {
                 for_name,
                 after,
@@ -415,6 +426,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Events { .. }
         | Command::Ack { .. }
         | Command::Unpark { .. }
+        | Command::Adopt { .. }
         | Command::Pause
         | Command::Resume
         | Command::Status { .. }
@@ -426,7 +438,8 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Commitment { .. }
         | Command::Lesson { .. }
         | Command::Miss { .. }
-        | Command::Session { .. } => None,
+        | Command::Session { .. }
+        | Command::Job { .. } => None,
     }
 }
 
@@ -440,7 +453,7 @@ fn command_word(command: &Command) -> String {
 }
 
 /// The actor a command names by argument, when it names one: `--by` on
-/// `ack`, `unpark`, `answer`, `settle`, `close`, `ticket close` and
+/// `ack`, `unpark`, `adopt`, `answer`, `settle`, `close`, `ticket close` and
 /// `ticket tier`, `--from` on `post`, `--role` on `status`,
 /// `commitment add` and `lesson add`, and `--by` on `miss` and
 /// `session record`. A `--holder` is not the caller's name: the table
@@ -449,8 +462,12 @@ fn claimed_name(command: &Command) -> Option<&str> {
     match command {
         Command::Ack { by, .. }
         | Command::Unpark { by, .. }
+        | Command::Adopt { by, .. }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
+        | Command::Job {
+            command: JobCommand::Stop { by, .. },
+        }
         | Command::Ticket {
             command: TicketCommand::Close { by, .. } | TicketCommand::Tier { by, .. },
         } => by.as_deref(),

@@ -96,14 +96,15 @@ One table per moved role. A role with no `[roles.<name>]` table, or with `activa
 | `lessons_matched_max_bytes` | `8000` | Budget for the rendered matched lessons, part 5 |
 | `commitments_cap` | `30` | Open commitments at most |
 | `commitments_max_bytes` | `8000` | Budget for the rendered commitments, part 4 |
-| `subject_max_bytes` | `32000` | Budget for the subject, part 6 |
-| `decisions_max_bytes` | `6000` | Budget for decisions, part 7: same-ticket decisions, then live `repo` decisions (section 2b) |
+| `subject_max_bytes` | `28000` | Budget for the subject, part 6 |
+| `decisions_max_bytes` | `6000` | Budget for decisions, part 7: same-ticket decisions, those on joined tickets, then live `repo` decisions (section 2b) |
+| `factory_max_bytes` | `4000` | Budget for the factory's state, part 8 |
 | `parks` | `[]` | Park reasons that start an activation for this role, such as `["round_limit", "spend.stopped", "no_progress", "pass_failed"]` |
-| `wake_on` | `[]` | Standing triggers (section 2), owner-set, such as `["ticket:*:new"]` |
+| `wake_on` | `[]` | Standing triggers (section 2) set in config, such as `["ticket:*:new"]`. A role adds its own with a repeating commitment |
 | `max_parallel` | `2` | Activations of this role running at once |
 | `activation_max_minutes` | `30` | An activation running longer is stopped, end reason `timeout` |
-| `max_tokens_per_day` | none | Past it, `yardd` starts no activation for the role and posts an alert to `owner` |
-| `resume_within_secs` | `3300` | A reply resumes the earlier session only when it ended less than this ago; `0` never resumes |
+| `max_tokens_per_day` | none | Past it, `yardd` starts no activation for the role and posts an alert to `owner`. Required before the role may hold a repeating commitment |
+| `resume_max_tokens` | `40000` | A reply resumes the earlier session unless that session's last turn read more than this many tokens of context; `0` never resumes |
 | `improve_every_hours` | `24` | The self-improvement run (section 4); `0` turns it off |
 | `brief_max_bytes` | `81920` | Hard cap on a brief (section 6) |
 | `improve_brief_max_bytes` | `131072` | Hard cap on a self-improvement run's brief (section 4) |
@@ -128,15 +129,21 @@ Trigger forms. Each names something `yardd` already records.
 | `ticket:<id>:merged` | `merge.done` on the ticket |
 | `ticket:<id>:parked` | The next `parked` on the ticket |
 | `ticket:<id>:parked:<reason>` | The next `parked` with that reason |
-| `ticket:*:new` | A new ticket (standing triggers in `wake_on` only) |
+| `ticket:*:new` | A new ticket (repeating commitments and `wake_on` only) |
 | `post:<kind>` | The next post of that kind addressed to the role or `all` |
 | `post:<kind>:<ticket id>` | The same, about that ticket |
 | `topic:<id>:closed` | The `closed` post of that topic (issue #66) |
 | `at:<YYYY-MM-DDTHH:MMZ>` | That time, on the dispatcher's tick |
 | `in:<n>m`, `in:<n>h`, `in:<n>d` | Stored as `at:` at add time |
+| `every:<n>h`, `every:<n>d` | Each `n` hours or days from add time (repeating commitments only); at least 1 hour |
 
 Rules:
-- A commitment fires once. A standing wake is config (`wake_on`), not a commitment, so a role cannot raise its own wake rate.
+- A commitment fires once, unless it was added with `--repeat`. A repeating commitment is a standing wake the role sets for itself: it takes a trigger with `*` for the ticket (`ticket:*:new`, `ticket:*:parked:<reason>`), `post:<kind>` or `every:`, fires each time the trigger matches, and stays open until the role runs `drop`. `post:due` is refused as a repeating trigger, and no post `yardd` writes when a commitment fires is matched against commitments, so a fire cannot fire another. A fire leaves the commitment `open`, not `fired`, so the 24-hour missed rule below does not apply to it. Four limits hold a role's wake rate:
+  - `yard commitment add --repeat` is refused for a role with no `max_tokens_per_day`. The owner sets that number; it caps what the role's wakes can spend.
+  - `every:` is at least one hour, so a role cannot rebuild a polling loop (Evidence: 34% of the scheduling role's calls were polls).
+  - A role holds at most 10 repeating commitments. The eleventh `add` is refused, naming them.
+  - Each one shows on the role sheet with its fire count and tokens, and the self-improvement run sees the same with the count of fires that ended with no write (section 4), and drops the ones that do nothing.
+- Rejected: standing wakes in config only. It kept the wake rate with the owner, but the daily budget already caps the spend, and a role that cannot schedule itself waits on the owner for each change.
 - A ticket or post trigger fires in the same transaction as the write that matches it. The match runs inside the store call that appends the event or the post, so no write is missed and none fires twice.
 - `add` is refused when the trigger can no longer happen: the ticket is closed, the topic is closed, or the time is past. The error names the reason, so the role acts now instead.
 - When a ticket closes, each open commitment with a trigger on that ticket other than `closed` fires anyway, with the line "ticket closed before <trigger>". Nothing is left waiting on a ticket that is gone.
@@ -154,6 +161,8 @@ Table `commitments`:
 | `fire_at` | Ms, for `at:` triggers; NULL otherwise |
 | `text` | What to do, at most 400 bytes |
 | `state` | `open`, `fired`, `done`, `dropped` |
+| `repeat` | 1 when added with `--repeat`, else 0. A repeating commitment stays `open` through its fires |
+| `fires` | How many times it has fired |
 | `created_at`, `created_by` | Ms; the actor |
 | `activation` | Activation that added it, or NULL |
 | `fired_at`, `fired_post` | Ms; the `due` post |
@@ -163,7 +172,7 @@ Commands:
 
 | Command | Effect |
 |---|---|
-| `yard commitment add --role <r> --when <trigger> --then <text>` | Adds an open commitment. Refused at `commitments_cap` |
+| `yard commitment add --role <r> --when <trigger> --then <text> [--repeat]` | Adds an open commitment. Refused at `commitments_cap`. With `--repeat` it fires on every match and is stored with `repeat` 1, under the limits above |
 | `yard commitment list [--role <r>] [--state open\|fired\|all]` | Lists them, oldest first |
 | `yard commitment done <id> [--text <s>]` | Marks it done |
 | `yard commitment drop <id> --why <s>` | Marks it dropped |
@@ -184,10 +193,10 @@ A ruling on one ticket, such as "this crate may not depend on that one", is ofte
 A `repo` decision is not finished until its document says it. The document is the lasting record: lanes, reviewers and later activations read documents, not old decisions.
 
 `yard post --kind decision --to <r> [--ticket <id>] [--reach ticket|repo] [--repo <owner/name>] [--doc <path>] [--doc-ticket <id>] [--replaces <post>]`:
-- `--reach repo` requires `--doc`: the document the rule belongs in, as a path from the repo root, such as `docs/contracts.md`. An absolute path or one containing `..` is refused. `--doc`, `--doc-ticket` and `--replaces` are refused on a `ticket` decision.
+- `--reach repo` requires `--doc`: the document the rule belongs in, as a path from the repo root, such as `docs/contracts.md`. An absolute path or one containing `..` is refused. `--doc` and `--doc-ticket` are refused on a `ticket` decision.
 - The repo is `--repo`, or else the ticket's repo. The post is refused when there is neither, when the two differ, or when the repo is not configured.
 - The document change. `--doc-ticket <id>` names the open ticket in that repo whose PR makes the change; the subject's own ticket qualifies when its PR edits the document. Without it, `yardd` files a ticket in the repo in the same transaction as the post: title "Record decision P-<id> in <doc>", body the decision's text and the document, done-when "`<doc>` states the rule of P-<id>". A ticket that is closed, or in another repo, is refused.
-- `--replaces <post>` names an earlier live `repo` decision in the same repo that this one supersedes, such as one whose document ticket closed unmerged. It is refused unless that decision is live.
+- `--replaces <post>` names an earlier live `repo` decision in the same repo that this one supersedes, such as one whose document ticket closed unmerged. It is refused unless that decision is live. On a `ticket` decision it names an earlier `ticket` decision on the same ticket: a reading that was corrected, or a note that was wrong. The replaced one is left out of every later brief, the lanes' Amendments included, so nobody reads both and has to work out which stands.
 - `yard answer` and `yard settle` record `ticket` decisions only. A ruling given there that binds other tickets is followed by a `repo` decision post.
 
 Columns added to `posts`. All are NULL on posts of other kinds, and `reach` NULL on a decision from before the migration reads as `ticket`:
@@ -198,7 +207,7 @@ Columns added to `posts`. All are NULL on posts of other kinds, and `reach` NULL
 | `repo` | `owner/name`; `repo` decisions only |
 | `doc` | The document's path; `repo` decisions only |
 | `doc_ticket` | The ticket whose PR changes the document, filed or named; `repo` decisions only |
-| `replaces` | The `repo` decision this one supersedes, or NULL |
+| `replaces` | The decision this one supersedes, or NULL |
 
 A `repo` decision's state is derived from the store, not stored:
 
@@ -222,6 +231,8 @@ A lesson is one short operational fact the role learned. Most lessons re-learned
 | `command` | An exact command form to copy, in one code span | `` `yard wait --for <role>` sleeps until a post to the role arrives; do not loop on `yard read` `` |
 | `quirk` | How a tool, shell, guard or model name behaves | "`zsh` expands `?` in an unquoted URL; quote every URL" |
 | `fact` | Anything else | "a `pass_failed` park after a `yardd` restart clears with `yard unpark`; do not file a ticket" |
+
+Any activation of the role may add one, not only the self-improvement run, and it is in the next brief whose scope it matches. A quirk that stops three lanes in an afternoon is learned on the first and applied to the second. The daily run merges and prunes what the day added.
 
 There is no count cap. A lesson costs bytes in a brief, and only the lessons whose scope matches an activation reach its brief.
 
@@ -307,7 +318,7 @@ Rejected: retrieving lessons by similarity to the subject. It needs an embedding
 |---|---|
 | `lessons[]`: `id`, `kind`, `scope[]`, `text`, `evidence`, `created_at`, `last_applied_at`, `replaces` | Live lessons |
 | `lessons_changed_7d` | Lessons added, rescoped or retired in 7 days |
-| `commitments[]`: `id`, `trigger`, `text`, `state`, `fired_at` | Open and fired commitments |
+| `commitments[]`: `id`, `trigger`, `text`, `state`, `fired_at`, `repeat`, `fires`, `tokens` | Open and fired commitments. `tokens` is the sum, over the activations its fires started, of `tokens_in`, `cache_read`, `cache_write` and `tokens_out`. The sheet shows a repeating one with its fire count and tokens |
 | `repo_decisions[]`: `id`, `repo`, `doc`, `doc_ticket`, `state` (`pending` or `lapsed`), `text`, `at` | The role's live `repo` decisions (section 2b), whose document change has not merged, oldest first. The sheet marks a `lapsed` one |
 | `activations[]` | Section 6 |
 
@@ -337,12 +348,13 @@ A `note` from `owner` wakes the role (spec 4.8), and it is how the owner asks fo
 4. The open and fired commitments.
 5. The live lessons whose scope matches the subject (section 2c).
 6. The subject: a topic's posts in order; a post; a ticket's title, done-when list, last 40 events and park report; a fired commitment and what matched it. For a returning subject, also the block in "A returning subject".
-7. Decisions: first the 10 newest `ticket` decision posts and `decisions` rows that name the same ticket; then the live `repo` decisions (section 2b) of the subject's repo, by any role, newest first. A `repo` decision appears only in the second group, whatever ticket it names, so one that is `recorded` or `replaced` is in neither. The subject's repo is its ticket's repo, or, for a `post` subject with no ticket, the post's `repo`. A subject with neither gets no decisions.
-8. The ask: what settles this subject.
+7. Decisions: first the 10 newest `ticket` decision posts and `decisions` rows that name the same ticket, a replaced one left out; then the 5 newest on tickets joined to it by a blocker edge in either direction, since a ruling on a shared cause binds the tickets around it; then the live `repo` decisions (section 2b) of the subject's repo, by any role, newest first. A `repo` decision appears only in the second group, whatever ticket it names, so one that is `recorded` or `replaced` is in neither. The subject's repo is its ticket's repo, or, for a `post` subject with no ticket, the post's `repo`. A subject with neither gets no decisions.
+8. The factory now, one line each: tickets running, with step and host; parked tickets, with reason, taker and age; open wait conditions (parks.md); each repo's main, with any failed check named; each host's caps and what is in use; blocker edges on the subject's ticket; and the role's last 10 activations, with subject and how each ended. A long session carried this in its head, and wrongly at times: it launched a ticket that was already running. A fresh activation has none of it unless the brief says it.
+9. The ask: what settles this subject.
 
 ### A returning subject
 
-About half of all subjects come back after other work, hours later (Evidence). That is past the cache lifetime, so a returning subject almost always gets a fresh activation with a full brief, not a resumed session. The brief carries what the earlier activations on the subject left:
+About half of all subjects come back after other work, hours later (Evidence). A reply in a topic the role was waiting on resumes the earlier session (Resume, below). Every other return, such as a new park on the same ticket or a commitment coming due, gets a fresh activation with a full brief. That brief carries what the earlier activations on the subject left:
 
 | Item | Cap |
 |---|---|
@@ -353,7 +365,7 @@ About half of all subjects come back after other work, hours later (Evidence). T
 
 A subject is the same when its kind and id match, or, for a `park` or `due` subject, when the ticket matches. The block is part of the subject, so it does not touch the stable part.
 
-Rejected: resuming every returning subject. Past the cache lifetime the resumed context is written to the cache whole, at the measured 116k to 167k tokens.
+Rejected: resuming a long session's whole context. The measured 116k to 167k tokens per late return came from sessions that held days of work. An activation's session holds one brief and a few turns, and `resume_max_tokens` stops one from growing into the other.
 
 ### What an activation posts
 
@@ -373,7 +385,7 @@ The session ends when its process exits. The preamble tells it to stop once the 
 
 | End reason | When |
 |---|---|
-| `settled` | The topic is closed, the post answered or ratified, the note answered by a post that replies to it, the ticket unparked or closed, the commitment done or dropped, the self-improvement run's report written |
+| `settled` | The topic is closed, the post answered or ratified, the note answered by a post that replies to it, the ticket unparked or closed, the commitment done or dropped, the self-improvement run's report written; for a fire of a repeating commitment, the session exited without `timeout` or `failed`, since the commitment itself stays open |
 | `waiting` | The subject is a topic and the other party owes the next post |
 | `unsettled` | Neither |
 | `timeout` | Stopped at `activation_max_minutes` |
@@ -384,10 +396,14 @@ An `unsettled`, `timeout` or `failed` activation is started once more, fresh, wi
 ### Resume
 
 A reply in a topic whose last activation ended `waiting` starts a new activation row with `resumes` set.
-- When that earlier activation ended less than `resume_within_secs` ago and its job can be resumed, the job is `delegate resume <job> <prompt>` and the prompt is the posts since.
-- Otherwise it is a fresh session with a full brief.
+- When that earlier activation's job can be resumed and its last turn read at most `resume_max_tokens` of context, the job is `delegate resume <job> <prompt>` and the prompt is the posts since, however long ago the activation ended.
+- Otherwise it is a fresh session with a full brief, which carries the earlier activation's final text (A returning subject, above).
 
-Reason: past the cache lifetime, a resumed session writes its whole context to the cache again, which is what the long session pays now. A fresh brief is capped; a resumed context is not. Resume covers quick back-and-forth within one sitting; the common returning subject arrives later and takes the fresh path above.
+Reason: the role keeps its train of thought across a wait, whether the reply takes ten minutes or five hours. A resumed activation's context is its brief plus the turns of earlier activations on the same topic, about 25k to 40k tokens for one or two exchanges; past the cache lifetime that is written to the cache again, which costs about what a fresh brief does. The cap is what keeps a topic with dozens of replies from becoming the long session this design removes: such a topic starts fresh once its context passes twice a brief.
+
+Rejected: resuming only within 55 minutes of the earlier activation's end, to stay inside the cache lifetime. It saved the cache write on a late reply and lost the earlier session's working state on every one. Rejected: never resuming, which re-reads a brief on each reply of a quick exchange.
+
+UNVERIFIED: the 25k to 40k figure. `yard activation cost` reports context per turn for resumed activations (section 6); the cap moves on that.
 
 ### Only writes outlive an activation
 
@@ -400,7 +416,7 @@ Table `activations`:
 | `id` | Row id; shown as `A-<id>` |
 | `role` | The role |
 | `subject_kind`, `subject_id`, `ticket` | Section 3 |
-| `resumes` | Activation this one resumed, or NULL |
+| `resumes` | The earlier activation on the same subject that ended `waiting` and that this one follows, or NULL. Set whether the harness session was resumed or, over `resume_max_tokens` or with a job that cannot be resumed, a fresh one was started; `resumed` (0 or 1) says which |
 | `state` | `queued`, `running`, `ended` |
 | `end_reason` | As above |
 | `key`, `handle` | The job runner's key (`activation:<role>:<id>`) and handle |
@@ -445,7 +461,8 @@ For the period since the last run. Each input has a byte budget. Items are rende
 | Retries: each activation that ended `unsettled`, `timeout` or `failed`, its restart and whether that settled, with the first 600 bytes of each final text | Newest first | 12,000 |
 | Refused `yard` commands on the role's subjects, grouped by error text, with a count and the activation ids | Largest count first | 8,000 |
 | Cost: activations and tokens by subject kind and end reason; median and 90th percentile tokens per activation by subject kind, against the previous period; the 10 costliest activations with subject, tokens and `brief_bytes` | Fixed | 6,000 |
-| Every other activation: one line of subject, ticket, end reason and tokens | Newest first | 10,000 |
+| Every other activation: one line of subject, ticket, end reason and tokens | Newest first | 8,000 |
+| Repeating commitments (section 2a): each with its id, trigger, when added, fires in the period, tokens of the activations those fires started, and how many of them made no write | Most no-write fires first | 2,000 |
 | Commitments added, fired, done, dropped, and fired but not done | Fired but not done first, then newest first | 6,000 |
 | Cross-subject: questions and alerts sent by or to the role; pairs of no-ticket decisions made by activations of the role whose run times overlapped (section 5); pairs of `repo` decisions by the role in the period that name the same `--doc` in the same repo | Overlapping pairs, then same-document pairs, then newest first | 14,000 |
 | Reach: the role's live `repo` decisions (section 2b), each with its document ticket's state; then pairs of the role's `ticket` decisions in the period, on different tickets, whose texts share a run of 8 or more words after lowercasing and dropping punctuation (section 5, "What the guard does not prevent") | `lapsed` first, then oldest first; then pairs, newest first | 4,000 |
@@ -465,6 +482,7 @@ It may write:
 | Lesson changes: add, rescope, retire | `yard lesson add`, `yard lesson rescope`, `yard lesson retire` | Each with `--evidence`: the post, event or miss that shows the need |
 | A ticket against yard or a tool, when the root cause is a defect | `yard ticket new` | `yardd` records the activation on the ticket and labels it `improve`, so the console and `yard ticket list` show it came from this run. A defect is not a lesson (section 2c) |
 | Commitments: add, drop, and close out ones fired and not done | `yard commitment add`, `yard commitment drop`, `yard commitment done` | |
+| A miss on one of the role's own posts | `yard miss` | Recorded with the role as `by` (section 9) |
 | A proposed charter edit | A topic opened to `owner` (issue #66) | The body holds the reason, the evidence ids and the exact change as a unified diff against the charter file. The owner applies it by editing the file |
 | A decision that should have had reach `repo`, or a `lapsed` one | A topic opened to `owner` | The body names the decisions and the document. The run may not decide, so a role or the owner posts the `repo` decision |
 | One report, at most 4,000 bytes, addressed to the role itself | `yard post --kind report --to <role>` | Lists every write of the run, with its id and why. It is the next run's input |
@@ -518,9 +536,10 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 | 3 | `always` lessons | 8,000 (`lessons_always_max_bytes`) | 2,000 | Yes | Section 2c |
 | 4 | Open and fired commitments | 8,000 (`commitments_max_bytes`) | 2,000 | No | Fired first, then those on the subject's ticket or topic, then by id. Whole commitments to the budget, then "<n> commitments left out; `yard commitment list --role <r>`" |
 | 5 | Matched lessons | 8,000 (`lessons_matched_max_bytes`) | 2,000 | No | Section 2c |
-| 6 | Subject, returning-subject block included | 32,000 (`subject_max_bytes`) | 8,000 | No | The returning-subject block first; then the first post or event and the newest ones, with the middle replaced by "<n> posts left out; `yard read --topic <id>`" |
+| 6 | Subject, returning-subject block included | 28,000 (`subject_max_bytes`) | 7,000 | No | The returning-subject block first; then the first post or event and the newest ones, with the middle replaced by "<n> posts left out; `yard read --topic <id>`" |
 | 7 | Decisions | 6,000 (`decisions_max_bytes`) | 1,500 | No | Same-ticket `ticket` decisions newest first, then live `repo` decisions of the subject's repo newest first (section 3, part 7), each `repo` entry with its document and document ticket. Each entry cut at 400 bytes. Whole entries to the budget, then "<n> decisions left out; `yard read --decisions --ticket <id>`" and "<n> repo decisions left out; `yard read --decisions --repo <r>`", each only when its count is not zero |
-| 8 | The ask | 1,000, fixed | 250 | No | Fixed template per subject kind |
+| 8 | The factory now | 4,000 (`factory_max_bytes`) | 1,000 | No | In the order of section 3, part 8. Whole lines to the budget, then "<n> lines left out; `yard status`" |
+| 9 | The ask | 1,000, fixed | 250 | No | Fixed template per subject kind |
 | | Total | 81,000, within `brief_max_bytes` 81,920 | 20,250 | | |
 
 Against the evidence. The measured long sessions re-read 116k to 167k tokens on every turn. A full brief is at most about 20k tokens, a sixth to an eighth of that. A subject takes a median of 1 wake or 3 turns, so an activation's context grows little past its brief. The budgets stay: raising them buys context the evidence does not show a need for, and every byte of brief is paid on every turn of every activation.
@@ -543,6 +562,7 @@ A long session's usage, for the comparison of section 9, is kept in table `sessi
 | `days[].activations` | Count |
 | `days[].tokens_in`, `cache_read`, `cache_write`, `tokens_out` | Sums |
 | `days[].wall_ms` | Sum |
+| `days[].misses_by_role`, `days[].misses_by_others` | Misses (section 9) marked that day against the role's posts, by the role itself and by anyone else |
 | `days[].session` | The `session_days` row for that day, same fields plus `turns`, or `null` |
 | `rows[]` | Each activation: `id`, `subject`, `ticket`, `end_reason`, `resumed` (bool), `started_at`, the five usage fields, `stable_hash` (first 8 hex) |
 
@@ -580,65 +600,53 @@ A topic is one thing whether it takes two replies or a design session of hours. 
 
 ## 9. Experiment
 
-The first role moved is the build coordinator: the session that today files yard's tickets, answers parked questions, reads diffs and rebuilds `yardd`. Its role name is `coordinator` (Open question 1).
+The first role moved is the build coordinator: the session that today files yard's tickets, answers parked questions, reads diffs and rebuilds `yardd`. Its role name is `coordinator` (Decided, 1).
 
 Steps:
-1. R1 and R2 land. The long session uses commitments and lessons for 7 days. Each day's usage is measured from its transcript and recorded with `yard session record` (section 6), which R2 delivers. Misses are marked with `yard miss`.
-2. R3 to R6 land. The coordinator moves to activations for 7 days. The long session is stopped.
-3. R7 and R8 land during or after the week, as needed.
-4. Compare the activation week with the baseline.
+1. R1 and R2 land. The long session uses commitments and lessons for 1 day. Each day's usage is measured from its transcript and recorded with `yard session record` (section 6), which R2 delivers. Misses are marked with `yard miss`.
+2. R3 to R6, R8 and R9 land. The coordinator moves to activations for 3 days. The long session is stopped. When a cost measure misses its pass mark after day 1, the experiment stops there and the long session returns.
+3. R7 lands before or during the 3 days.
+4. Compare the 3 days with the baseline, per day.
 
-The baseline. For usage and status, the baseline is the build coordinator's column in Evidence: 23 hours, scaled to a day where a measure is per day. For misses, reply time and price-weighted usage, which the evidence did not measure, the baseline is step 1's week.
+Why 1 and 3: the roles run all day, every day, and one day of 39 to 59 subjects settles cost. A missed commitment takes 24 hours to count, and the self-improvement run's first changes act on day 2, so the activation side needs days 2 and 3 to show either. The baseline needs only one day because Evidence already holds four measured windows of long sessions.
 
-`yard miss <post-id> --kind context|commitment --why <s>` (owner, admin or another role) adds a row to table `misses` (`id`, `post_id`, `kind`, `by`, `why`, `at`). It works on any post, so both weeks are marked the same way.
+The baseline. For usage and status, the baseline is the build coordinator's column in Evidence: 23 hours, scaled to a day where a measure is per day. For misses, reply time and price-weighted usage, which the evidence did not measure, the baseline is step 1's day.
+
+`yard miss <post-id> --kind context|commitment --why <s>` adds a row to table `misses` (`id`, `post_id`, `kind`, `by`, `why`, `at`). Anyone who notices a miss marks it: the owner, admin, another role, or the role itself, which looks for its own in the self-improvement run (section 4). `by` records who, and every count of misses is reported in two parts, marked by the role itself and marked by others, so a role's own marking can be checked against what others saw. It works on any post, so both sides of the experiment are marked the same way.
 
 Measures:
 
-| Measure | Baseline | Source in the activation week | Keeps the model when |
+| Measure | Baseline | Source in the activation days | Keeps the model when |
 |---|---|---|---|
 | Cache-read tokens per day | 124M in 23 hours, about 129M a day | `yard activation cost` | At most half the baseline |
-| Price-weighted tokens per day, and quota share | Step 1's week, from `session_days` | `yard activation cost`; quota reading | At most the baseline |
+| Price-weighted tokens per day, and quota share | Step 1's day, from `session_days` | `yard activation cost`; quota reading | At most the baseline |
 | Model turns per day | 829 in 23 hours | Turns summed over the activation logs | At most half the baseline |
 | Context read per turn | ~150k tokens | Input plus cache-read tokens over turns, per activation | Median under 40k |
 | Compactions | 5 in 23 hours | Activation logs | None |
 | Tool calls a service could make with no model | 57% of 715 | The same classifier over the activation logs | Under 15% |
 | Unprompted status messages | 171 in 23 hours; ~40% only restated console state | `note` posts from activations with no `reply_to`, per day | Under 10 a day |
-| Questions answered wrongly for lack of context | Step 1's week | `misses` with kind `context` | At most the baseline |
-| Commitments missed | Step 1's week | `misses` with kind `commitment`, plus commitments `fired` more than 24 hours without `done` or `drop` | At most the baseline |
-| Time from a post to the role's reply | Step 1's week | Posts | Median not more than double the baseline |
-| Lesson churn | None | Lessons added, rescoped plus retired per week | Churn falls in the second half of the week |
+| Questions answered wrongly for lack of context | Step 1's day | `misses` with kind `context` | At most the baseline |
+| Commitments missed | Step 1's day | `misses` with kind `commitment`, plus commitments `fired` more than 24 hours without `done` or `drop` | At most the baseline |
+| Time from a post to the role's reply | Step 1's day | Posts | Median not more than double the baseline |
+| Lesson churn | None | Lessons added, rescoped plus retired per day | Day 3 at most day 2 |
 | Matched lessons left out | None | Activations with a non-empty `lessons_left_out` | Under 5% of activations |
 | Unsettled activations | None | `end_reason` | Under 10% of activations |
 | Stable-prefix changes | None | Distinct `stable_hash` per day | Few per day |
 
-Subjects per day (39 to 59) and the share resumed after other work (45%) are not pass marks. They are checked in the activation week to confirm the load was comparable.
+Subjects per day (39 to 59) and the share resumed after other work (45%) are not pass marks. They are checked in the activation days to confirm the load was comparable.
 
-## Open questions
+## Decided
 
-1. The build coordinator's role name and identity.
-   - A: `coordinator`, a fourth role in yard config with its own token. B: reuse `switchyard`.
-   - Recommendation: A. Reusing a name mixes two roles' records in the comparison.
-2. Resume policy.
-   - A: resume only within `resume_within_secs` (default 3300, under a 1-hour cache). B: always resume. C: never resume.
-   - Recommendation: A. B pays a full cache write on late replies; C re-reads a brief on quick back-and-forth. About half of subjects return hours later (Evidence), so most returns take the fresh path under A as under C.
-3. A subject left unsettled.
-   - A: one fresh restart, then an alert to the owner. B: alert at once. C: leave it for the self-improvement run.
-   - Recommendation: A. B alerts on a harness hiccup; C leaves a parked ticket a day.
-4. Standing wakes, such as "every new ticket".
-   - A: owner-set `wake_on` in config. B: commitments a role may mark repeating.
-   - Recommendation: A. A role setting its own wakes sets its own spend.
-5. Who marks misses.
-   - A: `yard miss` by the owner, admin or another role; a console write later. B: the role reports its own in the self-improvement run.
-   - Recommendation: A. A role does not see what it lacked.
-6. Self-improvement run cadence.
-   - A: every 24 hours. B: every 12 hours. C: weekly.
-   - Recommendation: A, then tune on lesson churn, retries and missed commitments.
-7. Who may change lessons.
-   - A: the role only; the owner asks by note. B: a console button to retire a lesson.
-   - Recommendation: A. Spec 4.8 keeps the buttons a fixed set.
-8. Experiment length.
-   - A: 7 days each side. B: 14 days each side.
-   - Recommendation: A, extended to B if the counts of misses are under 3 on both sides.
+Each choice this design left open, what was chosen and what was rejected.
+
+1. The build coordinator's role name. Chosen: `coordinator`, a role of its own in config with its own token. Rejected: reusing `switchyard`, which mixes two roles' records in the comparison.
+2. Resume. Chosen: a reply always resumes the waiting session, up to `resume_max_tokens` of context (section 3, Resume). Rejected: resume only within 55 minutes; never resume.
+3. A subject left unsettled. Chosen: one fresh restart, then an alert to the owner. Rejected: an alert at once, which fires on a harness hiccup. Rejected: leaving it for the self-improvement run, which leaves a parked ticket a day.
+4. Standing wakes. Chosen: a role sets its own with repeating commitments, under a daily token budget and three other limits (section 2a). Rejected: config only.
+5. Who marks misses. Chosen: anyone, the role itself included, with `by` recorded and the two sources reported apart (section 9). Rejected: others only, which loses the misses only the role can see in its own record. Rejected: the role only, which loses what it could not see it lacked.
+6. Self-improvement run. Chosen: every 24 hours. Rejected: every 12 hours, at twice the cost on thinner evidence; weekly, which lets a wrong lesson live a week.
+7. Who may change lessons. Chosen: the role only; the owner asks by note, and the note is the evidence the role records. Rejected: a console button to retire a lesson. It is one more signed write, and the role does not learn why.
+8. Experiment length. Chosen: 1 day of baseline and 3 days of activations (section 9). Rejected: 7 or 14 days each side, which is a month before the other roles can move. Rejected: 1 day each side, which measures cost and nothing the daily run or a 24-hour miss can show.
 
 ## Tickets
 
@@ -687,7 +695,8 @@ Done when:
 - [ ] A migration adds `reach`, `repo`, `doc`, `doc_ticket` and `replaces` to `posts` (section 2b); contracts.md lists them.
 - [ ] `yard post --kind decision` takes `--reach`, `--repo`, `--doc`, `--doc-ticket` and `--replaces` with the rules of section 2b. A `repo` decision with no `--doc-ticket` files the document ticket in the post's transaction; a test shows a refused post files no ticket.
 - [ ] `GET /api/roles/{name}` returns `repo_decisions` (section 2, "What the owner sees"), with the fixture and the role sheet showing a `lapsed` one.
-- [ ] Test: part 7 carries the same-ticket decisions, then the live `repo` decisions of the subject's repo newest first; a decision whose document ticket gets `merge.done`, or that is replaced, leaves it; a `lapsed` one stays; a `repo` decision of another repo is absent. A `repo` decision that names the subject's ticket is not in the same-ticket group, and is absent once its document ticket has `merge.done`. A `post` subject with no ticket whose post is a `repo` decision gets that repo's live `repo` decisions.
+- [ ] Part 8 renders the factory's state within `factory_max_bytes`; a `ticket` decision takes `--replaces` and the replaced one leaves every brief.
+- [ ] Test: part 7 carries the same-ticket decisions, then those on tickets joined by a blocker edge, then the live `repo` decisions of the subject's repo newest first; a decision whose document ticket gets `merge.done`, or that is replaced, leaves it; a `lapsed` one stays; a `repo` decision of another repo is absent. A `repo` decision that names the subject's ticket is not in the same-ticket group, and is absent once its document ticket has `merge.done`. A `post` subject with no ticket whose post is a `repo` decision gets that repo's live `repo` decisions.
 - [ ] `briefs/activation.md` exists, under 6,000 bytes by test, and states what an activation posts and that it posts no status (section 3).
 - [ ] `yard activation brief --role <r> --subject <kind>:<id>` prints the brief in the parts, order and cuts of section 6, for subject kinds `topic`, `post`, `park` and `due`, with the matched lessons of section 2c and, for a returning subject, the block of section 3 "A returning subject". It records nothing.
 - [ ] Test: briefs for two different subjects of one role share their first `stable_bytes` bytes exactly, and differ after; adding a commitment or a matched lesson does not change the stable part; adding an `always` lesson does.
@@ -726,10 +735,10 @@ Depends on: R5, R2.
 ### R7. Resume and the decision guard
 
 Done when:
-- [ ] A reply in a topic whose last activation ended `waiting` within `resume_within_secs` resumes through `delegate resume` with the posts since; otherwise a fresh activation; `resumes` is set either way.
+- [ ] A reply in a topic whose last activation ended `waiting` resumes through `delegate resume` with the posts since, unless that activation's last turn read more than `resume_max_tokens` or its job cannot be resumed; then a fresh activation; `resumes` is set either way.
 - [ ] `seen_at` is set at brief time and moved by `yard read --decisions`; `yard post --kind decision`, `yard answer` and `yard settle` from an activation are refused when the role recorded a decision on the same ticket after `seen_at`, listing them.
 - [ ] `yard read --decisions --repo <r>` exists; every form of `yard read --decisions` prints the `repo` decisions recorded after `seen_at` in any repo, marked new. A `repo` decision from an activation is refused when any role recorded a `repo` decision in that repo after `seen_at` (section 5).
-- [ ] Tests: resume inside and outside the window; the refused decision succeeds after the read; a `repo` decision is refused after another role's `repo` decision in the same repo and allowed after one in another repo; a `yard read --decisions --ticket <id>` shows the other role's `repo` decision and the retry then succeeds.
+- [ ] Tests: a reply 5 hours later resumes; one whose earlier activation read past `resume_max_tokens` starts fresh with the earlier final text in its brief; the refused decision succeeds after the read; a `repo` decision is refused after another role's `repo` decision in the same repo and allowed after one in another repo; a `yard read --decisions --ticket <id>` shows the other role's `repo` decision and the retry then succeeds.
 
 Depends on: R5.
 
@@ -741,10 +750,23 @@ Done when:
 - [ ] `briefs/improve.md` exists and states the inputs, the writes allowed, the evidence rule, that a defect becomes a ticket and not a lesson, and that a charter change is only proposed.
 - [ ] Every `improve_every_hours`, `yardd` starts one `improve` activation per moved role, with the inputs, order, budgets and "left out" lines of section 4.
 - [ ] Test: a period with 300 activations, 100 refusals, 60 owner notes and 200 lessons gives an `improve` brief within `improve_brief_max_bytes`, each input within its budget, with the right "left out" counts.
+- [ ] The inputs include the role's repeating commitments, each with its fire count, tokens and fires that ended with no write; and the role may run `yard miss` on its own posts, recorded with itself as `by`.
 - [ ] The inputs include the role's live `repo` decisions, same-document pairs of `repo` decisions and the recurring `ticket` decisions of section 4, input "Reach".
 - [ ] Test: two owner notes with the same text in the 7-day window both appear; overlapping no-ticket decisions of the role are listed; two `repo` decisions naming the same document are listed as a pair; two `ticket` decisions on different tickets sharing 8 words are listed and two sharing 7 are not.
 - [ ] A ticket filed by an `improve` activation records the activation and shows the label `improve` in `yard ticket list` and on the console.
 - [ ] Under identities enforcement, the `improve` token permits only the writes of section 4; a test shows `unpark` refused, a topic to `owner` allowed and a topic to another role refused.
 - [ ] Its report post is the next run's input.
 
-Depends on: R5, R2, issue #66 (topics).
+Depends on: R5, R2, R9, issue #66 (topics).
+
+### R9. Repeating commitments
+
+Done when:
+- [ ] `yard commitment add --repeat` takes the triggers of section 2a, `every:<n>h|d` included, and is refused for a role with no `max_tokens_per_day`, for `every:` under one hour, and past 10 repeating commitments per role, each error naming the limit.
+- [ ] A repeating commitment fires on every match, writes a `due` post each time and stays `open` until `drop`; `post:due` is refused as its trigger and a `due` post matches no commitment; an activation started by a fire ends `settled` unless it timed out or failed; `every:` fires on the dispatcher's tick and survives a restart of `yardd` without a double fire.
+- [ ] The role sheet and `GET /api/roles/{name}` list repeating commitments with fire count and tokens of the activations they started.
+- [ ] `yard miss` accepts the role's own token on its own posts; `GET /api/roles/{name}/activations` returns `misses_by_role` and `misses_by_others` per day, and the System tab and `yard activation cost` show both columns.
+- [ ] `commitments` has `repeat` and `fires`; `GET /api/roles/{name}` returns `repeat`, `fires` and `tokens` for each commitment and the role sheet shows them.
+- [ ] Tests on the fake clock: an `every:1h` commitment fires three times in three hours and once after a restart that spans a tick; the eleventh `add --repeat` is refused; a role with no budget is refused.
+
+Depends on: R3, R5.

@@ -163,7 +163,7 @@ pub fn authorize(actor: &Actor, command: &Command, facts: &dyn Facts) -> Result<
             _ if role => Ok(()),
             _ => refuse("acknowledge a round alert"),
         },
-        Command::Unpark { ticket, .. } => match who {
+        Command::Unpark { ticket, .. } | Command::Adopt { ticket, .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             Lane(own) if own == *ticket => check(
@@ -183,6 +183,11 @@ pub fn authorize(actor: &Actor, command: &Command, facts: &dyn Facts) -> Result<
         Command::Settle { .. } => match who {
             Admin | Surveyor => Ok(()),
             _ => refuse("settle findings: only surveyor rules"),
+        },
+        // The CLI equivalent of the console's "stop a lane" button.
+        Command::Job { .. } => match who {
+            Owner | Admin => Ok(()),
+            _ => refuse("stop a ticket's jobs"),
         },
         Command::Pause | Command::Resume => match who {
             Owner | Admin | Flywheel => Ok(()),
@@ -248,7 +253,10 @@ pub fn claim_holder(actor: &Actor) -> Option<String> {
 /// Whether the design added `command`: its row holds under every `enforce`
 /// value. Every other command had a `warn` period.
 pub fn always_applied(command: &Command) -> bool {
-    matches!(command, Command::Token { .. } | Command::Owner { .. })
+    matches!(
+        command,
+        Command::Token { .. } | Command::Owner { .. } | Command::Job { .. }
+    )
 }
 
 #[cfg(test)]
@@ -390,6 +398,8 @@ mod tests {
         row(&["settle", "t-1", "3", "--text", "R"], &facts, "-yy------");
         row(&["pause"], &facts, "yy-y-----");
         row(&["resume"], &facts, "yy-y-----");
+        row(&["job", "stop", "t-1"], &facts, "yy-------");
+        assert!(always_applied(&command(&["job", "stop", "t-1"])));
         row(
             &[
                 "post", "--from", "x", "--to", "all", "--kind", "note", "--text", "T",

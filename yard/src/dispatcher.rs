@@ -652,6 +652,15 @@ mod tests {
         fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
             Ok(true)
         }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
     }
 
     /// A clock that notes, each time it is read, whether the ticket counts
@@ -760,6 +769,15 @@ mod tests {
 
         fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
             Ok(true)
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
         }
     }
 
@@ -907,6 +925,15 @@ mod tests {
         fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
             Ok(self.green.load(std::sync::atomic::Ordering::SeqCst))
         }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
     }
 
     #[test]
@@ -961,6 +988,15 @@ mod tests {
 
         fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
             Ok(true)
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
         }
     }
 
@@ -1125,6 +1161,15 @@ mod tests {
                     std::thread::park();
                 },
             }
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
         }
     }
 
