@@ -16,7 +16,7 @@ Three things stand in the way:
 
 ## 1. Can one host carry the load
 
-Local checks per ticket: one after the build, one per fix round, and one each time main is merged in before a rerun. Yard's first 14 merged tickets averaged 1.4 fix rounds, so about 2.5 checks a ticket is the planning figure.
+Local checks per ticket: one after the build, one per fix round, and one each time main is merged in before a rerun. The narrower builds that jobs run in their own sessions come on top (section 3) and are not in the figure. Yard's first 14 merged tickets averaged 1.4 fix rounds, so about 2.5 checks a ticket is the planning figure.
 
 Tickets a day that `B` build slots can check, when a check takes `T` minutes and slots are busy all day: `B × 1440 / (2.5 × T)`.
 
@@ -75,7 +75,13 @@ A Rust repo sets `check_env = ["CARGO_TARGET_DIR={cache}/target-{slot}"]`. Yard 
 | The base run | After a failed check, the base branch is checked out to one worktree per repo, `<worktrees>/.base/<owner>/<name>`, reused across runs, and built in the same slot's directory under `base_timeout_secs` (#184, D17) |
 | Cleaning | `yard cache clear --repo <r> [--host <h>]` removes the directories while no check of the repo runs on that host. `yard status` reports free space on each host's lanes disk |
 
-A model job that builds inside its own session does not hold a slot, so it does not get `{slot}`; it builds in its worktree as today. Briefs for a repo with a slow build tell the job to leave the full check to the conductor.
+A model job also builds: a build or fix job runs the narrowest tests for its change, and a merge-repair job runs the full check, each inside its own session. Today those builds hold no slot and use the worktree's own build directory, so on a large workspace each is a compile from nothing that the build cap does not count. They go through a slot too:
+
+| Rule | Detail |
+|---|---|
+| The command | `yard slot run -- <command>`, on the job's PATH. It waits for a build slot on the job's host, runs the command with the repo's `check_env` filled for that slot, and frees the slot when the command ends or after `check_timeout_secs` |
+| The briefs | Every brief that tells a job to build or test tells it to do so through `yard slot run` |
+| Without it | A job that runs its build tool directly still works, in its worktree's own directory, outside the cap. `yard slot run` is the fast path, not a fence. The System tab counts builds started each way (section 6), so a brief that is ignored shows |
 
 Rejected: one shared build directory per repo. Two checks at once would wait on its lock, which makes every extra build slot worthless. Rejected: a build directory per lane, kept warm. With a dozen lanes it is a dozen copies of the largest thing on the disk.
 
@@ -129,6 +135,7 @@ A check's own thread count is the repo's business: it sets `CARGO_BUILD_JOBS` or
 | `slot_busy_pct` | Share of the time the host's build slots were held |
 | `slot_wait_minutes` | Median and 90th percentile time a check waited for a slot |
 | `cache_suspect` | Section 3's count |
+| `job_builds` | Builds jobs ran through `yard slot run`, and their slot minutes, so section 1's arithmetic can count them |
 
 `slot_busy_pct` above 80 with `slot_wait_minutes` rising is the sign the host is the limit, and section 1's table says what one more slot or a shorter check buys.
 
@@ -168,7 +175,8 @@ Done when:
 - [ ] A check is given its slot's number; `{slot}` and `{cache}` are filled in `check_env`; `check.started` carries `slot`.
 - [ ] The base run uses `<worktrees>/.base/<owner>/<name>`, reused, in the failed check's slot, under `base_timeout_secs`.
 - [ ] `yard cache clear` exists and is refused while a check of that repo runs on that host; `yard status` shows free space on each host's lanes disk.
-- [ ] Tests on the fake runner: two checks at once get different `{slot}` values and a later check reuses one; two failed checks in a row reuse one base worktree.
+- [ ] `yard slot run -- <command>` takes a slot on the caller's host with the lane's token, fills `check_env`, and frees the slot at exit or timeout, also when the caller dies; the build, fix and merge briefs name it.
+- [ ] Tests on the fake runner: two checks at once get different `{slot}` values and a later check reuses one; `yard slot run` waits while every slot is held and its slot is freed when its caller is killed; two failed checks in a row reuse one base worktree.
 
 ### S4. Required checks and main's checks
 
