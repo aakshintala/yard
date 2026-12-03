@@ -108,6 +108,11 @@ pub struct Facts {
     /// The model jobs started once more because they never reached a model:
     /// each kind, the head it ran on, and the rule that matched.
     pub retried: Vec<(JobKind, Option<CommitSha>, String)>,
+    /// The jobs `yard job stop` stopped, and who stopped each.
+    pub stopped: Vec<(JobId, String)>,
+    /// Who stopped a job last, when no park or unpark has followed: the
+    /// ticket parks next, whatever its job's end recorded meanwhile.
+    pub stop_pending: Option<String>,
 }
 
 /// A failed local check waiting on its repair job.
@@ -154,8 +159,11 @@ impl Facts {
         let mut facts = Facts::default();
         for event in events {
             match event {
-                Event::Parked(_) => {}
-                Event::Unparked { .. } => facts.repeated = None,
+                Event::Parked(_) => facts.stop_pending = None,
+                Event::Unparked { .. } => {
+                    facts.repeated = None;
+                    facts.stop_pending = None;
+                }
                 _ => match &mut facts.repeated {
                     Some((last, count)) if last == event => *count += 1,
                     _ => facts.repeated = Some((event.clone(), 1)),
@@ -369,6 +377,10 @@ impl Facts {
                 Event::JobRetried {
                     kind, commit, rule, ..
                 } => facts.retried.push((*kind, commit.clone(), rule.clone())),
+                Event::JobStopped { job, by } => {
+                    facts.stopped.push((*job, by.clone()));
+                    facts.stop_pending = Some(by.clone());
+                }
                 // A conflict park hands the branch to a role or lane agent:
                 // what happens after it is not the mechanical merges the cap
                 // counts, so the count starts again.
@@ -439,6 +451,12 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
         )
     } else if facts.merged || state == Some(PrState::Merged) || facts.close_reason.is_some() {
         Position::Run(Step::AfterMerge)
+    } else if let Some(by) = &facts.stop_pending {
+        park(
+            next_step(kind, facts),
+            ParkReason::JobFailed,
+            format!("a job was stopped by {by}"),
+        )
     } else if let Some(PrRead::Moved { seen, pushed }) = pr {
         head_moved(next_step(kind, facts), seen, pushed)
     } else if facts.merge_repair.is_some() {
@@ -1685,6 +1703,33 @@ mod tests {
         let facts = Facts::fold(&events);
         assert_eq!(facts.fix_base, Some(sha("c1")));
         assert_eq!(at(&events, None), Position::Run(Step::Verify));
+    }
+
+    /// Review finding (#181): a stop that lands after the conductor read the
+    /// record, while its job's end is being written, still parks: the next
+    /// position parks on it until a park or an unpark follows.
+    #[test]
+    fn a_stop_followed_by_no_park_parks_until_a_park_or_an_unpark() {
+        let mut events = checked_c1();
+        events.push(Event::JobStopped {
+            job: JobId(7),
+            by: "admin".to_string(),
+        });
+        events.push(Event::Pushed { commit: sha("c1") });
+        let Position::Park(report) = at(&events, None) else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.reason, ParkReason::JobFailed);
+        assert_eq!(report.seen, "a job was stopped by admin");
+
+        let mut parked = events.clone();
+        parked.push(Event::Parked(report));
+        assert_eq!(at(&parked, None), Position::Run(Step::OpenPr));
+
+        events.push(Event::Unparked {
+            by: "admin".to_string(),
+        });
+        assert_eq!(at(&events, None), Position::Run(Step::OpenPr));
     }
 
     #[test]

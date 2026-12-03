@@ -132,6 +132,16 @@ pub trait Lanes: Send + Sync {
         Ok(())
     }
 
+    /// Stop the ticket's job started under `key` on this host, through the
+    /// runner its passes use, and return once it no longer runs.
+    fn stop_job(&self, ticket: TicketId, key: &str) -> Result<(), ConductorError> {
+        let _ = ticket;
+        Err(ConductorError::Port(PortError::Failed {
+            port: "job_runner",
+            message: format!("this yardd runs no jobs, so cannot stop {key}"),
+        }))
+    }
+
     /// `yard adopt`: [`crate::conductor::adopt`] with this host's git and
     /// GitHub for the ticket's repo.
     fn adopt(
@@ -282,22 +292,6 @@ pub struct LiveLanes {
     pub workers: Arc<Workers>,
 }
 
-impl LiveLanes {
-    /// The host's job runner: its worker's when it has a `worker_token`,
-    /// else this process's.
-    fn jobs(&self, live: LiveJobRunner) -> Box<dyn JobRunner> {
-        let host = &self.config.service.host;
-        match self.config.hosts.get(host) {
-            Some(caps) if caps.worker_token.is_some() => Box::new(RemoteJobRunner {
-                workers: self.workers.clone(),
-                host: host.clone(),
-                policy: live,
-            }),
-            _ => Box::new(live),
-        }
-    }
-}
-
 impl Lanes for LiveLanes {
     fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
         let store = Store::open(&self.config.database, Arc::new(SystemClock))?;
@@ -360,6 +354,34 @@ impl Lanes for LiveLanes {
         let live = live_ports(&self.config, &self.yard, Some(&repo))?;
         crate::conductor::adopt(&store, &live.git, &live.github, ticket, by, note)
     }
+
+    fn stop_job(&self, ticket: TicketId, key: &str) -> Result<(), ConductorError> {
+        let store = Store::open(&self.config.database, Arc::new(SystemClock))?;
+        let repo = store.ticket(ticket)?.repo;
+        let live = live_ports(&self.config, &self.yard, Some(&repo))?;
+        Ok(self.jobs(live.jobs).stop(key)?)
+    }
+}
+
+impl LiveLanes {
+    /// The host's job runner: its worker's when it has a `worker_token`,
+    /// otherwise `live`, in this process.
+    fn jobs(&self, live: LiveJobRunner) -> Box<dyn JobRunner> {
+        let host = &self.config.service.host;
+        let remote = self
+            .config
+            .hosts
+            .get(host)
+            .is_some_and(|host| host.worker_token.is_some());
+        match remote {
+            true => Box::new(RemoteJobRunner {
+                workers: self.workers.clone(),
+                host: host.clone(),
+                policy: live,
+            }),
+            false => Box::new(live),
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -395,6 +417,8 @@ pub enum ServiceError {
     WorkerToken(String),
     #[error("the yard binary: {0}")]
     Exe(std::io::Error),
+    #[error("this install cannot run a ticket (see `yard doctor`):\n{0}")]
+    Install(String),
 }
 
 /// Bind the CLI's socket. A socket file nobody answers on is left from a
@@ -479,6 +503,15 @@ fn bind_new(path: &Path) -> Result<UnixListener, ServiceError> {
     }
 }
 
+/// Refuse to start where a pass could not run: a directory yardd writes
+/// that it cannot, or a brief it cannot read.
+fn check_install(config: &Config) -> Result<(), ServiceError> {
+    match crate::cli::doctor::failures(&crate::cli::doctor::start_checks(config)) {
+        Some(failures) => Err(ServiceError::Install(failures)),
+        None => Ok(()),
+    }
+}
+
 /// The build cap the config gives `host`, before any set in the store.
 fn configured_build_cap(config: &Config) -> Result<u32, ServiceError> {
     let host = &config.service.host;
@@ -506,6 +539,7 @@ struct Args {
 pub fn main() -> Result<(), ServiceError> {
     let args = Args::parse();
     let config = Config::load(&args.config)?;
+    check_install(&config)?;
     workers::check_tokens(&config).map_err(ServiceError::WorkerToken)?;
     let yard = std::env::current_exe().map_err(ServiceError::Exe)?;
     let shared = Arc::new(Shared::new(configured_build_cap(&config)?));
@@ -576,6 +610,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn yardd_will_not_start_without_its_briefs() {
+        let dir = temp_dir("briefs");
+        let text = crate::config::testing::text("yard.db");
+        let config = Config::parse(&text, &dir).unwrap();
+        let error = check_install(&config).unwrap_err().to_string();
+        assert!(error.contains("[jobs] briefs review.md: "), "{error}");
+        let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let text = text.replacen("\"briefs\"", &format!("{briefs:?}"), 1);
+        let config = Config::parse(&text, &dir).unwrap();
+        assert!(check_install(&config).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

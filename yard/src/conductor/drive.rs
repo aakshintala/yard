@@ -584,7 +584,8 @@ impl Conductor<'_> {
                     repair: None,
                     conflict: None,
                 };
-                let (job, state, result, _) = self.run_job(run, &spec, Some(&commit), false)?;
+                let (job, state, result, _) =
+                    self.run_job(step, run, &spec, Some(&commit), false)?;
                 // A commit made while the check ran was not checked.
                 if self.worktree_moved(ticket.id, worktree, &commit)? {
                     return Ok(());
@@ -1346,7 +1347,7 @@ impl Conductor<'_> {
                 };
                 let (job, state, result) = loop {
                     let (job, state, result, retried) =
-                        self.run_job(run, &spec, Some(main), true)?;
+                        self.run_job(Step::MergeMain, run, &spec, Some(main), true)?;
                     if !retried {
                         break (job, state, result);
                     }
@@ -1627,7 +1628,7 @@ impl Conductor<'_> {
     ) -> Result<(JobId, JobResult), Halt> {
         let kind = spec.kind;
         loop {
-            let (job, state, result, retried) = self.run_job(run, spec, on, true)?;
+            let (job, state, result, retried) = self.run_job(step, run, spec, on, true)?;
             if state == JobState::Succeeded {
                 return Ok((job, result));
             }
@@ -1663,6 +1664,9 @@ impl Conductor<'_> {
     /// adopted: it checked that commit, not this one, so it is stopped, ended
     /// as discarded, and a fresh check starts.
     ///
+    /// A job that `job.stopped` names parks at `step` with `job_failed`,
+    /// however it ended and whatever `retry` says.
+    ///
     /// With `retry`, a failed job that never reached a model, of a kind not
     /// yet retried on this head, ends in the same transaction that appends
     /// `job.retried`, and the last field is `true`: the caller starts it once
@@ -1676,6 +1680,7 @@ impl Conductor<'_> {
     /// another.
     fn run_job(
         &self,
+        step: Step,
         run: RunId,
         spec: &JobSpec,
         on: Option<&CommitSha>,
@@ -1734,6 +1739,19 @@ impl Conductor<'_> {
             }
         };
         let result = self.jobs.result(&handle)?;
+        // A job `yard job stop` stopped parks, with no retry or check repair,
+        // also when it ended well before the stop reached it.
+        let stopped = Facts::fold(&self.events(spec.ticket)?).stopped;
+        if let Some((_, by)) = stopped.into_iter().find(|(stopped, _)| *stopped == job) {
+            self.store
+                .end_job_with_next_write(spec.ticket, job, state, &result.log, result.tokens);
+            return Err(Halt::Park(ParkReport {
+                step,
+                reason: ParkReason::JobFailed,
+                seen: format!("the {kind} job was stopped by {by}"),
+                logs: vec![result.log],
+            }));
+        }
         let ended = (state, result.log.as_str(), result.tokens);
         let retried = match retry {
             true => self.retried(spec, job, state, &result.log)?,

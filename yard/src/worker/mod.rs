@@ -136,6 +136,7 @@ impl WorkerConfig {
             check_tmp: self.check_tmp.clone(),
             check_env: Vec::new(),
             check_timeout: Duration::ZERO,
+            job_timeout: None,
         }
     }
 }
