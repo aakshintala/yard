@@ -1104,7 +1104,13 @@ pub fn execute_store_guarded(
                 let payload = json!({ "by": by, "ruling": decision.name() });
                 vec![(crate::dispatcher::UNPARKED.to_string(), payload)]
             };
-            let decision = store.record_answer(*ticket, by, note, |_| guard(), unparked)?;
+            // Unparking a `round_limit` park acknowledges the round first.
+            let before = |rows: &[EventRow]| {
+                guard()?;
+                crate::store::round_limit_acknowledgement(rows, by)
+                    .map_err(|error| error.to_string())
+            };
+            let decision = store.record_answer(*ticket, by, note, before, unparked)?;
             let text = format!("{} recorded; {ticket} may run again", decision.name());
             Output::new(decision, text)
         }
@@ -1149,10 +1155,13 @@ pub fn execute_store_guarded(
             };
             let answered = Event::QuestionsAnswered { by: by.to_string() }.to_row()?;
             let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
-            let decision =
-                store.record_answer(*ticket, by, answer.trim(), parked_on_questions, |_| {
-                    vec![answered, unparked]
-                })?;
+            let decision = store.record_answer(
+                *ticket,
+                by,
+                answer.trim(),
+                |rows| parked_on_questions(rows).map(|()| Vec::new()),
+                |_| vec![answered, unparked],
+            )?;
             let text = format!("{} recorded; {ticket} may run again", decision.name());
             Output::new(decision, text)
         }
@@ -2116,6 +2125,107 @@ mod tests {
         assert!(!record.iter().any(|event| event.name == "unparked"));
     }
 
+    /// An unpark of a `round_limit` park acknowledges the round first, by the
+    /// unparking actor, owner included: the next pass runs round 6 instead of
+    /// parking `round_limit` again.
+    #[test]
+    fn unparking_a_round_limit_park_acknowledges_the_round() {
+        // The note's decision is the `unparked` ruling.
+        let cases: [(&[&str], Value); 2] = [
+            (
+                &["unpark", "t-1", "--by", "owner"],
+                json!({ "by": "owner" }),
+            ),
+            (
+                &[
+                    "unpark",
+                    "t-1",
+                    "--by",
+                    "flywheel",
+                    "--note",
+                    "Fix the loop bound.",
+                ],
+                json!({ "by": "flywheel", "ruling": "D-1-1" }),
+            ),
+        ];
+        for (n, (unpark, unparked)) in cases.into_iter().enumerate() {
+            let (world, _) = parked_on_round_limit(&format!("unpark-acks-{n}"), &["off by one"]);
+            world.yard(unpark).unwrap();
+            let by = unpark[3];
+            let record = world.store.events(TicketId(1)).unwrap();
+            let tail: Vec<(&str, &Value)> = record[record.len() - 2..]
+                .iter()
+                .map(|event| (event.name.as_str(), &event.payload))
+                .collect();
+            assert_eq!(
+                tail,
+                [
+                    ("rounds.acknowledged", &json!({ "by": by })),
+                    ("unparked", &unparked),
+                ]
+            );
+
+            let next = world
+                .yard(&["run", "t-1", "--host", "lane-host", "--holder", "lane-a"])
+                .unwrap();
+            assert_ne!(next.code, EXIT_PARK, "{by}: {}", next.text);
+            let record = world.store.events(TicketId(1)).unwrap();
+            let parks = record.iter().filter(|e| e.name == "parked").count();
+            assert_eq!(parks, 1, "{by}");
+        }
+    }
+
+    /// A tier change after a `round_limit` park leaves the ticket stopped, so
+    /// the unpark still releases that park and acknowledges the round: the
+    /// next pass does not park `round_limit` again.
+    #[test]
+    fn a_tier_change_after_a_round_limit_park_does_not_hide_it_from_the_unpark() {
+        let unparks: [&[&str]; 2] = [
+            &["unpark", "t-1", "--by", "flywheel"],
+            &[
+                "unpark",
+                "t-1",
+                "--by",
+                "flywheel",
+                "--note",
+                "Fix the bound.",
+            ],
+        ];
+        for (n, unpark) in unparks.into_iter().enumerate() {
+            let (world, _) =
+                parked_on_round_limit(&format!("tier-then-unpark-{n}"), &["off by one"]);
+            world
+                .yard(&["ticket", "tier", "t-1", "deep", "--by", "surveyor"])
+                .unwrap();
+            world.yard(unpark).unwrap();
+            let record = world.store.events(TicketId(1)).unwrap();
+            let names: Vec<&str> = record[record.len() - 3..]
+                .iter()
+                .map(|event| event.name.as_str())
+                .collect();
+            assert_eq!(
+                names,
+                ["tier.set", "rounds.acknowledged", "unparked"],
+                "{n}"
+            );
+
+            let next = world
+                .yard(&["run", "t-1", "--host", "lane-host", "--holder", "lane-a"])
+                .unwrap();
+            assert_ne!(next.code, EXIT_PARK, "{n}: {}", next.text);
+        }
+    }
+
+    /// An unpark of any other park appends `unparked` alone.
+    #[test]
+    fn unparking_another_park_acknowledges_nothing() {
+        let world = parked_on_failed("unpark-no-ack", JobKind::Build);
+        world.yard(&["unpark", "t-1", "--by", "flywheel"]).unwrap();
+        let record = world.store.events(TicketId(1)).unwrap();
+        assert!(!record.iter().any(|e| e.name == "rounds.acknowledged"));
+        assert_eq!(record.last().unwrap().name, "unparked");
+    }
+
     /// Settling one of two open findings leaves the `round_limit` park the
     /// last record: the ticket stays parked.
     #[test]
@@ -2204,15 +2314,11 @@ mod tests {
         assert!(!record.iter().any(|event| event.name == "unparked"));
     }
 
-    /// A bare unpark of a `round_limit` park no role acknowledged parks
-    /// again at once; one with a note runs one fix with the note in its
-    /// brief, and `unparked` names the note's decision.
+    /// An unpark of a `round_limit` park with a note runs one fix with the
+    /// note in its brief, and `unparked` names the note's decision.
     #[test]
     fn a_noted_unpark_of_a_round_limit_park_runs_one_fix_with_the_note() {
         let (world, _) = parked_on_round_limit("noted-round", &["off by one"]);
-        world.yard(&["unpark", "t-1", "--by", "flywheel"]).unwrap();
-        let again = drive(&world);
-        assert_eq!(again.value["report"]["reason"], "round_limit");
         let fixes = || {
             let started = world.jobs.started().into_iter();
             started

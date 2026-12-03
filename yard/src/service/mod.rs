@@ -674,6 +674,8 @@ pub fn main() -> Result<(), ServiceError> {
         clock,
         lanes,
         shared,
+        request_timeout: server::REQUEST_TIMEOUT,
+        response_timeout: server::RESPONSE_TIMEOUT,
     };
     server.serve(listener);
     Ok(())
