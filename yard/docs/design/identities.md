@@ -254,6 +254,10 @@ Rejected: answers only through the console. It moves the owner to another tool i
   - lane: `contents` read, for its ticket's repo. A job fetches; it does not push, open a PR or comment. The conductor does every GitHub write (contracts.md), so repo code running in a job holds nothing that can write to GitHub.
   - review worker: `contents` read, for the repo of a ticket `yardd` sent it.
   - neither: `administration`, `workflows`, `statuses` write.
+  - admin: any configured repo, the conductor's permission set, never `workflows` (D-61-1).
+- `yard gh-token` prints the bare token; with `--json` it prints `{token, expires_at}`. The socket and HTTP command answers that JSON. `expires_at` is the ISO 8601 UTC string GitHub gives (D-61-1).
+- `worker:review` is refused `gh-token` until ticket 6 records what was sent to it (D-61-1).
+- The config load does not read a `key_credential`. `yardd` reads it at startup and refuses to start when `$CREDENTIALS_DIRECTORY` is unset or the file is missing. `yard doctor` asks `yardd` which keys it loaded; with `yardd` down it says it cannot check and that systemd loads the key (D-61-1).
 - `yard credential` is a git credential helper that calls `gh-token` for the remote's repo, so a long lane never holds a stale token. Git sends a helper no URL path by default, so the worker sets `credential.https://github.com.helper = !yard credential` and `credential.https://github.com.useHttpPath = true` in each worktree. The helper answers only `protocol=https`, `host=github.com` and a `path` of `<owner>/<name>` or `<owner>/<name>.git` naming a configured repo; for anything else it prints nothing, so git falls through and gets no token. `gh` gets `GH_TOKEN="$(yard gh-token --repo owner/name)"`.
 - The reviewer key never leaves `yardd` and has no command. `yardd` posts `yard/review` on a commit when the store shows the reviews on that ticket recorded on that exact head with no open finding, counting only `review.done` and `verify.done` records whose actor is `worker:review`. The actor is resolved from the review worker's token, which only `yard-review` holds; no job, lane or lane-host worker can read it (section 3). This rule and the review worker land together (ticket 6), and the rule turns on only through `yard review trust-on` (migration step 7); until then `yard/review` is posted as today.
 - Every `gh-token` call goes to `github_calls` with the actor.
@@ -361,6 +365,7 @@ Done when:
 - `yard credential` speaks git's credential helper protocol (`get` only; `store` and `erase` do nothing) using `gh-token`. It answers only `protocol=https`, `host=github.com` and a path naming a configured repo; the launch sets `credential.https://github.com.helper` and `useHttpPath = true` in each worktree. Tests: a request with no path, another host, or an unconfigured repo gets no output.
 - The conductor's GitHub adapter takes a token source: the key (in `yardd`) or `gh-token` (in a worker). The `yard/review` path is unchanged.
 - `deploy/systemd/yardd.service` has `User=yard` and both `LoadCredential=` lines.
+- D-61-1: admin's `gh-token` takes any configured repo with the conductor's permission set, never `workflows`; the CLI prints the bare token and `--json` prints `{token, expires_at}`, as the socket and HTTP command answer; `worker:review` is refused until ticket 6; `yardd`, not the config load, reads a `key_credential`, at startup, and `yard doctor` asks `yardd` which keys it loaded.
 
 Depends on: 2.
 

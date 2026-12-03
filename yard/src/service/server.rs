@@ -257,6 +257,7 @@ impl Server {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
                 owner_command(command, caller, &store)
             }
+            Command::GhToken { repo } => gh_token(&self.config, &caller.actor, repo),
             Command::Run {
                 ticket,
                 host: asked,
@@ -359,6 +360,7 @@ impl Server {
             "running": state.running,
             "parked": parked,
             "builds": {"in_use": slots.in_use(), "cap": slots.cap()},
+            "keys": state.keys,
         });
         let mut text = match state.paused {
             true => "launching: paused".to_string(),
@@ -381,6 +383,32 @@ impl Server {
             raw: false,
         })
     }
+}
+
+/// `yard gh-token`: a 1-hour token of the agents App for `repo` alone, with
+/// the permissions [`authz::gh_token_permissions`] gives `actor`. Its
+/// GitHub calls are logged with the actor. The text is the bare token; the
+/// value is `{token, expires_at}`.
+pub fn gh_token(config: &Config, actor: &actor::Actor, repo: &str) -> Result<Output, CliError> {
+    let name = actor.name();
+    if !config.repos.contains_key(repo) {
+        return Err(CliError::Service(format!(
+            "{repo} is not a repo yard serves"
+        )));
+    }
+    let permissions = authz::gh_token_permissions(actor)
+        .ok_or_else(|| CliError::Service(format!("{name} may not get a GitHub token")))?;
+    let base = &config.repos[repo].base_branch;
+    let github = crate::cli::live_github(config, base)?.with_actor(name);
+    let issued = github
+        .scoped_token(repo, &permissions)
+        .map_err(|error| CliError::Service(error.to_string()))?;
+    Ok(Output {
+        value: serde_json::to_value(&issued)?,
+        text: issued.token,
+        code: 0,
+        raw: false,
+    })
 }
 
 /// Refuse a command that names `owner` as the actor it writes as, from
@@ -449,7 +477,9 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Lesson { .. }
         | Command::Miss { .. }
         | Command::Session { .. }
-        | Command::Job { .. } => None,
+        | Command::Job { .. }
+        | Command::GhToken { .. }
+        | Command::Credential { .. } => None,
     }
 }
 
@@ -518,6 +548,10 @@ impl Facts for StoreFacts<'_> {
 
     fn merged(&self, ticket: TicketId) -> Result<bool, StoreError> {
         self.store()?.merged(ticket)
+    }
+
+    fn repo(&self, ticket: TicketId) -> Result<String, StoreError> {
+        Facts::repo(&self.store()?, ticket)
     }
 }
 
@@ -599,6 +633,58 @@ pub fn ask(socket: &Path, request: &Request) -> Result<Output, CliError> {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn gh_token_answers_a_scoped_token_and_logs_its_calls_with_the_actor() {
+        use crate::ports::github::live::stub::{Stub, reply};
+        use crate::ports::github::live::tests::key_file;
+        let stub = Stub::start(vec![
+            reply(
+                "GET /repos/example/widgets/installation",
+                200,
+                r#"{"id": 42, "app_slug": "agents"}"#,
+            ),
+            reply(
+                "POST /app/installations/42/access_tokens",
+                201,
+                r#"{"token": "ghs_1", "expires_at": "2026-12-01T13:00:00Z"}"#,
+            ),
+        ]);
+        let dir = std::env::temp_dir().join(format!("yard-gh-token-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = key_file("server-gh-token");
+        let text = crate::config::testing::text("yard.db")
+            .replacen(
+                "api = \"https://api.github.com\"",
+                &format!("api = {:?}", stub.url),
+                1,
+            )
+            .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1);
+        let config = Config::parse(&text, &dir).unwrap();
+        let lane = actor::Actor::Identity("lane:t-1".to_string());
+
+        let output = gh_token(&config, &lane, "example/widgets").unwrap();
+
+        assert_eq!(output.text, "ghs_1");
+        assert_eq!(
+            output.value,
+            json!({ "token": "ghs_1", "expires_at": "2026-12-01T13:00:00Z" })
+        );
+        let sent: serde_json::Value = serde_json::from_str(&stub.sent()[1].body).unwrap();
+        assert_eq!(sent["permissions"], json!({ "contents": "read" }));
+        assert_eq!(sent["repositories"], json!(["widgets"]));
+        let store =
+            Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
+        let calls = store.github_calls(crate::types::Timestamp(0)).unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(
+            calls
+                .iter()
+                .all(|(_, call)| call.actor.as_deref() == Some("lane:t-1"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_post_names_its_sender_so_warn_logs_a_mismatch() {

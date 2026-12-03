@@ -19,13 +19,16 @@ pub struct GithubCall {
     pub remaining: Option<i64>,
     /// The ticket the call was made for; `None` for a call made for none.
     pub ticket: Option<TicketId>,
+    /// Who the call was made for: the caller of `yard gh-token`. `None` for
+    /// a call the conductor made.
+    pub actor: Option<String>,
 }
 
 impl Store {
     pub fn record_github_call(&self, call: &GithubCall) -> Result<(), StoreError> {
         self.conn.execute(
-            "INSERT INTO github_calls (at, app, method, route, status, remaining, ticket)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO github_calls (at, app, method, route, status, remaining, ticket, actor)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 self.now().0,
                 call.app,
@@ -33,7 +36,8 @@ impl Store {
                 call.route,
                 call.status,
                 call.remaining,
-                call.ticket.map(|ticket| ticket.0)
+                call.ticket.map(|ticket| ticket.0),
+                call.actor
             ],
         )?;
         Ok(())
@@ -45,7 +49,7 @@ impl Store {
         since: Timestamp,
     ) -> Result<Vec<(Timestamp, GithubCall)>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT at, app, method, route, status, remaining, ticket FROM github_calls
+            "SELECT at, app, method, route, status, remaining, ticket, actor FROM github_calls
              WHERE at >= ?1 ORDER BY id",
         )?;
         let rows = statement.query_map([since.0], |row| {
@@ -58,6 +62,7 @@ impl Store {
                     status: row.get(4)?,
                     remaining: row.get(5)?,
                     ticket: row.get::<_, Option<i64>>(6)?.map(TicketId),
+                    actor: row.get(7)?,
                 },
             ))
         })?;
@@ -81,6 +86,7 @@ mod tests {
             status,
             remaining: status.map(|_| 4_999),
             ticket: None,
+            actor: None,
         }
     }
 

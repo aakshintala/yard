@@ -62,25 +62,29 @@ fn harness(stub: &Stub, test: &str) -> Harness {
     harness_on(stub, test, store, clock)
 }
 
+/// The adapter's config against `stub`, with `key_path` as both Apps' key.
+fn live_config(stub: &Stub, key_path: PathBuf) -> LiveConfig {
+    LiveConfig {
+        api: stub.url.clone(),
+        base_branch: "main".to_string(),
+        agents: TokenSource::Key(AppConfig {
+            app_id: AGENTS_APP,
+            key_path: Ok(key_path.clone()),
+        }),
+        reviewer: AppConfig {
+            app_id: REVIEWER_APP,
+            key_path: Ok(key_path),
+        },
+    }
+}
+
 /// A harness on `store` and its clock, for a test whose stub moves the clock.
 fn harness_on(stub: &Stub, test: &str, store: Store, clock: Arc<FakeClock>) -> Harness {
     let store = Rc::new(store);
     let logger = store.clone();
     let slept = Rc::new(RefCell::new(Vec::new()));
     let sleeps = slept.clone();
-    let key_path = key_file(test);
-    let config = LiveConfig {
-        api: stub.url.clone(),
-        base_branch: "main".to_string(),
-        agents: AppConfig {
-            app_id: AGENTS_APP,
-            key_path: key_path.clone(),
-        },
-        reviewer: AppConfig {
-            app_id: REVIEWER_APP,
-            key_path,
-        },
-    };
+    let config = live_config(stub, key_file(test));
     let github = LiveGitHub::new(
         config,
         clock.clone(),
@@ -1141,7 +1145,7 @@ fn a_call_log_that_cannot_be_written_does_not_fail_the_call_and_is_reported_once
     let warned = Rc::new(RefCell::new(Vec::new()));
     let warnings = warned.clone();
     let github = LiveGitHub::new(
-        h.github.config.clone(),
+        live_config(&stub, key_file("log-down")),
         h.clock.clone(),
         Box::new(|_| Err(StoreError::NoTicket(TicketId(1)))),
     )
@@ -1575,4 +1579,98 @@ fn base_ci_is_red_only_once_every_check_on_the_base_branch_finished() {
     let answers: Vec<BaseCi> = (0..5).map(|_| h.github.base_ci(REPO).unwrap()).collect();
     use BaseCi::{Green, Pending, Red};
     assert_eq!(answers, [Green, Pending, Pending, Pending, Red]);
+}
+
+#[test]
+fn a_scoped_token_names_its_one_repo_and_permissions_and_is_logged_with_the_actor() {
+    let stub = Stub::start(vec![installation(), token(1), token(2)]);
+    let (store, clock) = store();
+    let store = Rc::new(store);
+    let logger = store.clone();
+    let github = LiveGitHub::new(
+        live_config(&stub, key_file("scoped")),
+        clock,
+        Box::new(move |call| logger.record_github_call(call)),
+    )
+    .with_actor("lane:t-1".to_string());
+    let permissions = serde_json::json!({ "contents": "read" });
+
+    let issued = github.scoped_token(REPO, &permissions).unwrap();
+    // Never cached: each call makes a new one.
+    let again = github.scoped_token(REPO, &permissions).unwrap();
+
+    assert_eq!(
+        issued,
+        GhToken {
+            token: "tok-1".to_string(),
+            expires_at: "2026-12-01T13:00:00Z".to_string(),
+        }
+    );
+    assert_eq!(again.token, "tok-2");
+    let sent: Value = serde_json::from_str(&stub.sent()[1].body).unwrap();
+    assert_eq!(
+        sent,
+        serde_json::json!({ "repositories": ["widgets"], "permissions": { "contents": "read" } })
+    );
+    let calls = store.github_calls(Timestamp(0)).unwrap();
+    assert_eq!(calls.len(), 3);
+    assert!(
+        calls
+            .iter()
+            .all(|(_, call)| call.actor.as_deref() == Some("lane:t-1"))
+    );
+}
+
+#[test]
+fn a_worker_s_adapter_takes_its_agents_tokens_from_gh_token_and_signs_nothing() {
+    let comments = "GET /repos/example/widgets/issues/9/comments?per_page=100&page=1";
+    let stub = Stub::start(vec![
+        reply(
+            comments,
+            200,
+            &format!(r#"[{{"id": 1, "body": "{MARKER}", "user": {{"login": "agents[bot]"}}}}]"#),
+        ),
+        reply(comments, 200, "[]"),
+        reply(
+            "POST /repos/example/widgets/issues/9/comments",
+            201,
+            r#"{"id": 3}"#,
+        ),
+    ]);
+    let (store, clock) = store();
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let fetched = asked.clone();
+    let mut config = live_config(&stub, key_file("gh-token"));
+    config.agents = TokenSource::GhToken {
+        fetch: Box::new(move |repo| {
+            fetched.borrow_mut().push(repo.to_string());
+            Ok(GhToken {
+                token: "ghs_from_yardd".to_string(),
+                expires_at: "2026-12-01T13:00:00Z".to_string(),
+            })
+        }),
+        login: "agents[bot]".to_string(),
+    };
+    let github = LiveGitHub::new(
+        config,
+        clock,
+        Box::new(move |call| store.record_github_call(call)),
+    );
+
+    // The App's own comment carries the marker: nothing is posted.
+    github
+        .post_resolution(REPO, IssueNumber(9), MARKER, "Resolved by #7.")
+        .unwrap();
+    github
+        .post_resolution(REPO, IssueNumber(9), MARKER, "Resolved by #7.")
+        .unwrap();
+
+    let sent = stub.sent();
+    assert_eq!(sent.len(), 3, "{:?}", stub.lines());
+    assert!(
+        sent.iter()
+            .all(|sent| sent.authorization == "Bearer ghs_from_yardd")
+    );
+    // Cached like a token the key made.
+    assert_eq!(*asked.borrow(), [REPO]);
 }

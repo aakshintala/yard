@@ -346,3 +346,28 @@ fn jobs_path_is_read_and_reaches_the_job_runner() {
     assert_eq!(live.jobs.path(), None);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_key_credential_is_checked_by_asking_yardd() {
+    let app = crate::config::App {
+        app_id: 1,
+        key_path: None,
+        key_credential: Some("agents.pem".to_string()),
+    };
+    let loaded = key_check("agents", &app, &|| Ok(vec!["agents".to_string()]));
+    assert_eq!(loaded.name, "[github.agents] key_credential");
+    assert_eq!((loaded.problem, loaded.note), (None, None));
+
+    let missing = key_check("agents", &app, &|| Ok(vec!["reviewer".to_string()]));
+    assert!(missing.problem.unwrap().contains("did not load"));
+
+    let down = key_check(
+        "agents",
+        &app,
+        &|| Err("yardd is not answering".to_string()),
+    );
+    assert_eq!(down.problem, None);
+    let note = down.note.unwrap();
+    assert!(note.contains("cannot check"), "{note}");
+    assert!(note.contains("systemd loads the key"), "{note}");
+}

@@ -16,7 +16,7 @@ use crate::config::{Config, ConfigError};
 use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
-use crate::ports::github::live::{self as live_github, AppConfig, LiveGitHub};
+use crate::ports::github::live::{self as live_github, AppConfig, LiveGitHub, TokenSource};
 use crate::ports::github::{GitHub, PrWait};
 use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
 use crate::ports::job_runner::{JobKind, JobRunner};
@@ -327,6 +327,21 @@ pub enum Command {
         #[command(subcommand)]
         command: JobCommand,
     },
+    /// A 1-hour token of the agents App for one repo, limited to what the
+    /// caller may do. Prints the token; `--json` prints `{token,
+    /// expires_at}`. yardd only.
+    GhToken {
+        /// The repo, `owner/name`, as the config names it.
+        #[arg(long)]
+        repo: String,
+    },
+    /// git's credential helper: answers `get` for a GitHub repo the config
+    /// names with a token from `gh-token`, and nothing else. `store` and
+    /// `erase` do nothing.
+    Credential {
+        /// What git asks: `get`, `store` or `erase`.
+        action: String,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -628,6 +643,26 @@ pub struct Env<'a> {
 /// `--direct` by opening the store and wiring the live adapters here.
 pub fn run(cli: &Cli) -> Result<Output, CliError> {
     check_arguments(&cli.command)?;
+    // git runs the helper; it reads git's request and asks yardd itself.
+    if let Command::Credential { action } = &cli.command {
+        let config = Config::load(&cli.config)?;
+        let mut input = String::new();
+        std::io::stdin()
+            .read_to_string(&mut input)
+            .map_err(|error| CliError::Usage(format!("reading git's request: {error}")))?;
+        let token = token(&config)?;
+        let gh_token = |repo: &str| {
+            let request = Request {
+                command: Command::GhToken {
+                    repo: repo.to_string(),
+                },
+                stdin: String::new(),
+                token: token.clone(),
+            };
+            Ok(server::ask(&config.service.socket, &request)?.text)
+        };
+        return credential(action, &input, &config, &gh_token);
+    }
     if cli.direct {
         let yard = std::env::current_exe().map_err(CliError::Exe)?;
         return run_live(cli, &yard);
@@ -653,6 +688,49 @@ fn token(config: &Config) -> Result<Option<String>, CliError> {
     let text = std::fs::read_to_string(path)
         .map_err(|error| CliError::Usage(format!("token file {}: {error}", path.display())))?;
     Ok(Some(text.trim().to_string()).filter(|token| !token.is_empty()))
+}
+
+/// git's credential helper protocol (`gitcredentials(7)`): for `get` with
+/// `protocol=https`, `host=github.com` and a `path` of `owner/name` or
+/// `owner/name.git` naming a repo in the config, a token from `gh_token`.
+/// Anything else, and `store` and `erase`, get no output, so git falls
+/// through and gets no token.
+pub fn credential(
+    action: &str,
+    input: &str,
+    config: &Config,
+    gh_token: &dyn Fn(&str) -> Result<String, CliError>,
+) -> Result<Output, CliError> {
+    let nothing = Output {
+        value: serde_json::Value::Null,
+        text: String::new(),
+        code: 0,
+        raw: true,
+    };
+    if action != "get" {
+        return Ok(nothing);
+    }
+    let field = |key: &str| {
+        input
+            .lines()
+            .take_while(|line| !line.is_empty())
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+    };
+    if field("protocol") != Some("https") || field("host") != Some("github.com") {
+        return Ok(nothing);
+    }
+    let Some(path) = field("path") else {
+        return Ok(nothing);
+    };
+    let repo = path.strip_suffix(".git").unwrap_or(path);
+    if !config.repos.contains_key(repo) {
+        return Ok(nothing);
+    }
+    let token = gh_token(repo)?;
+    Ok(Output {
+        text: format!("username=x-access-token\npassword={token}\n"),
+        ..nothing
+    })
 }
 
 /// Refuse the arguments that are wrong on their face, before the config or
@@ -766,22 +844,7 @@ pub fn live_ports(
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
-    // The call log writes through its own connection to the same database.
-    let log = Store::open_configured(config, Arc::new(SystemClock))?;
-    let app = |app: &crate::config::App| AppConfig {
-        app_id: app.app_id,
-        key_path: app.key_path.clone(),
-    };
-    let github = LiveGitHub::new(
-        live_github::LiveConfig {
-            api: config.github.api.clone(),
-            base_branch: repo.base_branch.clone(),
-            agents: app(&config.github.agents),
-            reviewer: app(&config.github.reviewer),
-        },
-        Arc::new(SystemClock),
-        Box::new(move |call| log.record_github_call(call)),
-    );
+    let github = live_github(config, &repo.base_branch)?;
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
         yard: yard.to_path_buf(),
         delegate: config.jobs.delegate.clone(),
@@ -800,6 +863,27 @@ pub fn live_ports(
         job_timeout: Some(config.job_timeout()),
     });
     Ok(LivePorts { git, github, jobs })
+}
+
+/// The GitHub adapter with both App keys, opening PRs against
+/// `base_branch`. Calls are logged through a connection of their own to the
+/// same database.
+pub fn live_github(config: &Config, base_branch: &str) -> Result<LiveGitHub, StoreError> {
+    let log = Store::open_configured(config, Arc::new(SystemClock))?;
+    let app = |app: &crate::config::App| AppConfig {
+        app_id: app.app_id,
+        key_path: app.key_file(),
+    };
+    Ok(LiveGitHub::new(
+        live_github::LiveConfig {
+            api: config.github.api.clone(),
+            base_branch: base_branch.to_string(),
+            agents: TokenSource::Key(app(&config.github.agents)),
+            reviewer: app(&config.github.reviewer),
+        },
+        Arc::new(SystemClock),
+        Box::new(move |call| log.record_github_call(call)),
+    ))
 }
 
 /// The model of each model job kind at each review tier. The kinds that take
@@ -925,6 +1009,10 @@ pub fn execute_store_guarded(
         Command::Status { .. } => Err(CliError::NeedsService("status")),
         Command::Token { .. } => Err(CliError::NeedsService("token")),
         Command::Owner { .. } => Err(CliError::NeedsService("owner")),
+        Command::GhToken { .. } => Err(CliError::NeedsService("gh-token")),
+        Command::Credential { .. } => Err(CliError::Usage(
+            "credential is git's helper and runs in the client".to_string(),
+        )),
         Command::Post {
             from,
             to,
@@ -2932,6 +3020,45 @@ esac
             "POST /repos/example/widgets/pulls" => reply("", 201, pull),
             other => reply("", 404, &format!("unexpected `{other}`")),
         }
+    }
+
+    #[test]
+    fn the_credential_helper_answers_only_get_for_a_configured_github_repo() {
+        let config = Config::parse(&testing::text("yard.db"), Path::new("etc")).unwrap();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let gh_token = |repo: &str| {
+            asked.borrow_mut().push(repo.to_string());
+            Ok("ghs_1".to_string())
+        };
+        let answer =
+            |action: &str, input: &str| credential(action, input, &config, &gh_token).unwrap().text;
+        let request = "protocol=https\nhost=github.com\npath=example/widgets.git\n\n";
+        assert_eq!(
+            answer("get", request),
+            "username=x-access-token\npassword=ghs_1\n"
+        );
+        assert_eq!(
+            answer(
+                "get",
+                "protocol=https\nhost=github.com\npath=example/widgets\n"
+            ),
+            "username=x-access-token\npassword=ghs_1\n"
+        );
+        for input in [
+            // No path: git sends none unless useHttpPath is set.
+            "protocol=https\nhost=github.com\n",
+            "protocol=https\nhost=gitlab.com\npath=example/widgets.git\n",
+            "protocol=http\nhost=github.com\npath=example/widgets.git\n",
+            "protocol=https\nhost=github.com\npath=example/other.git\n",
+            "protocol=https\nhost=github.com\npath=example/widgets/extra\n",
+            // A field after the blank line ending the request is not read.
+            "protocol=https\nhost=github.com\n\npath=example/widgets\n",
+        ] {
+            assert_eq!(answer("get", input), "", "{input}");
+        }
+        assert_eq!(answer("store", request), "");
+        assert_eq!(answer("erase", request), "");
+        assert_eq!(*asked.borrow(), ["example/widgets", "example/widgets"]);
     }
 
     #[test]

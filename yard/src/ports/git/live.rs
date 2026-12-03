@@ -426,6 +426,9 @@ fn real(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// The git config key of the credential helper for GitHub.
+const CREDENTIAL_HELPER: &str = "credential.https://github.com.helper";
+
 impl Git for LiveGit {
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
         let relative = repo_path(repo)?;
@@ -469,6 +472,18 @@ impl Git for LiveGit {
             ]);
         }
         self.git(&clone, &add)?;
+        // git asks yardd for each GitHub token, so a lane holds none that
+        // outlives it (identities.md, section 5). The settings are the
+        // worktree's own: the clone's config is every lane's.
+        self.git(&clone, &["config", "extensions.worktreeConfig", "true"])?;
+        // The empty value drops any helper set before this one.
+        for (key, value) in [
+            (CREDENTIAL_HELPER, ""),
+            (CREDENTIAL_HELPER, "!yard credential"),
+            ("credential.https://github.com.useHttpPath", "true"),
+        ] {
+            self.git(&path, &["config", "--worktree", "--add", key, value])?;
+        }
         Ok(Worktree { path, branch })
     }
 
@@ -894,6 +909,39 @@ mod tests {
             sandbox.remote_head("main")
         );
         assert!(path.join("README").exists());
+    }
+
+    #[test]
+    fn a_fresh_worktree_asks_yard_for_github_credentials_and_its_clone_does_not() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let helpers = |dir: &Path| {
+            sandbox.run(
+                dir,
+                &[
+                    "config",
+                    "-z",
+                    "--get-all",
+                    "credential.https://github.com.helper",
+                ],
+            )
+        };
+        // The empty helper first, which drops any set before it.
+        assert_eq!(helpers(&worktree.path), "\0!yard credential\0");
+        assert_eq!(
+            sandbox.run(
+                &worktree.path,
+                &[
+                    "config",
+                    "--get",
+                    "credential.https://github.com.useHttpPath"
+                ]
+            ),
+            "true"
+        );
+        let clone = sandbox.git.clones.join(REPO);
+        let listed = sandbox.run(&clone, &["config", "--local", "--list"]);
+        assert!(!listed.contains("credential."), "{listed}");
     }
 
     #[test]

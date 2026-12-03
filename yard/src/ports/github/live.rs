@@ -18,8 +18,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ureq::http::{Request, Response};
 
@@ -55,17 +55,54 @@ const TOKEN_LIFE: Duration = Duration::from_secs(50 * 60);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
     pub app_id: u64,
-    pub key_path: PathBuf,
+    /// The key file, or why there is none (`key_credential` with no
+    /// `$CREDENTIALS_DIRECTORY`): a call that needs it fails with this.
+    pub key_path: Result<PathBuf, String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// An installation token as GitHub made it: what `yard gh-token` answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GhToken {
+    pub token: String,
+    /// When it stops working: the ISO 8601 UTC time GitHub gives.
+    pub expires_at: String,
+}
+
+/// Asks `yardd` for a token on a repo: `yard gh-token` over the socket.
+pub type FetchToken = Box<dyn Fn(&str) -> Result<GhToken, PortError>>;
+
+/// Where the agents App's installation tokens come from.
+pub enum TokenSource {
+    /// The App's key, in `yardd`: a JWT signed with it buys each token.
+    Key(AppConfig),
+    /// `yard gh-token`, in a worker, which holds no key. `login` is the
+    /// login the App's own comments carry (`<slug>[bot]`): finding it needs
+    /// the key.
+    GhToken {
+        fetch: FetchToken,
+        login: String,
+    },
+}
+
+impl std::fmt::Debug for TokenSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TokenSource::Key(app) => f.debug_tuple("Key").field(app).finish(),
+            TokenSource::GhToken { login, .. } => {
+                f.debug_struct("GhToken").field("login", login).finish()
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
 pub struct LiveConfig {
     /// The API root, `https://api.github.com` for github.com.
     pub api: String,
     /// The branch PRs are opened against.
     pub base_branch: String,
     /// Opens, reads and merges PRs.
-    pub agents: AppConfig,
+    pub agents: TokenSource,
     /// Posts the review status and nothing else.
     pub reviewer: AppConfig,
 }
@@ -113,6 +150,8 @@ pub struct LiveGitHub {
     sleep: Box<dyn Fn(Duration)>,
     /// The ticket calls are made for now, set by `ForTicket`.
     ticket: Cell<Option<TicketId>>,
+    /// Who the calls are made for, set by [`LiveGitHub::with_actor`].
+    actor: Option<String>,
     /// Installation ids by App and repo; they do not change.
     installations: RefCell<HashMap<(App, String), Installation>>,
     tokens: RefCell<HashMap<(App, String), Token>>,
@@ -201,6 +240,7 @@ impl LiveGitHub {
             warn: Box::new(|message| eprintln!("{message}")),
             sleep: Box::new(std::thread::sleep),
             ticket: Cell::new(None),
+            actor: None,
             installations: RefCell::new(HashMap::new()),
             tokens: RefCell::new(HashMap::new()),
         }
@@ -209,6 +249,12 @@ impl LiveGitHub {
     /// Replace how a rate-limit wait is slept, so a test need not wait.
     pub fn with_sleep(mut self, sleep: Box<dyn Fn(Duration)>) -> LiveGitHub {
         self.sleep = sleep;
+        self
+    }
+
+    /// Log every call as made for `actor`: the caller of `yard gh-token`.
+    pub fn with_actor(mut self, actor: String) -> LiveGitHub {
+        self.actor = Some(actor);
         self
     }
 
@@ -516,6 +562,9 @@ impl LiveGitHub {
     /// The login `app`'s own comments carry on `repo`. Known once a call as
     /// `app` on `repo` has made its token.
     fn login(&self, app: App, repo: &str) -> Result<String, PortError> {
+        if let (App::Agents, TokenSource::GhToken { login, .. }) = (app, &self.config.agents) {
+            return Ok(login.clone());
+        }
         let found = self
             .installations
             .borrow()
@@ -530,10 +579,14 @@ impl LiveGitHub {
         }
     }
 
-    fn app(&self, app: App) -> &AppConfig {
-        match app {
-            App::Agents => &self.config.agents,
-            App::Reviewer => &self.config.reviewer,
+    /// The key of `app`. The agents App has none in a worker.
+    fn app(&self, app: App) -> Result<&AppConfig, PortError> {
+        match (app, &self.config.agents) {
+            (App::Agents, TokenSource::Key(config)) => Ok(config),
+            (App::Agents, TokenSource::GhToken { .. }) => Err(failed(
+                "the agents App's key is in yardd, not here".to_string(),
+            )),
+            (App::Reviewer, _) => Ok(&self.config.reviewer),
         }
     }
 
@@ -569,8 +622,12 @@ impl LiveGitHub {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Answer, PortError> {
-        let config = self.app(app);
-        let sign = || auth::jwt(config.app_id, &config.key_path, self.clock.as_ref());
+        let config = self.app(app)?;
+        let key_path = config
+            .key_path
+            .as_ref()
+            .map_err(|why| failed(format!("the key for App {}: {why}", config.app_id)))?;
+        let sign = || auth::jwt(config.app_id, key_path, self.clock.as_ref());
         let answer = self.send(app, &sign()?, method, route, path, body)?;
         if answer.status != 401 {
             return Ok(answer);
@@ -588,53 +645,10 @@ impl LiveGitHub {
         {
             return Ok(token.value.clone());
         }
-        let cached = self.installations.borrow().get(&key).cloned();
-        let installation = match cached {
-            Some(installation) => installation,
-            None => {
-                #[derive(Deserialize)]
-                struct Found {
-                    id: i64,
-                    app_slug: String,
-                }
-                let what = format!("find the {} App's installation on {repo}", app.name());
-                let answer = self
-                    .send_as_app(
-                        app,
-                        "GET",
-                        "/repos/{owner}/{repo}/installation",
-                        &format!("/repos/{repo}/installation"),
-                        None,
-                    )?
-                    .expect_ok(&what)?;
-                let found = answer.json::<Found>(&what)?;
-                Installation {
-                    id: found.id,
-                    login: format!("{}[bot]", found.app_slug),
-                }
-            }
+        let value = match (app, &self.config.agents) {
+            (App::Agents, TokenSource::GhToken { fetch, .. }) => fetch(repo)?.token,
+            _ => self.access_token(app, repo, None)?.token,
         };
-        let installation_id = installation.id;
-        self.installations
-            .borrow_mut()
-            .insert(key.clone(), installation);
-
-        #[derive(Deserialize)]
-        struct AccessToken {
-            token: String,
-        }
-        let name = repo.rsplit('/').next().unwrap_or(repo);
-        let what = format!("make a token for the {} App", app.name());
-        let answer = self
-            .send_as_app(
-                app,
-                "POST",
-                "/app/installations/{installation_id}/access_tokens",
-                &format!("/app/installations/{installation_id}/access_tokens"),
-                Some(&json!({ "repositories": [name] })),
-            )?
-            .expect_ok(&what)?;
-        let value = answer.json::<AccessToken>(&what)?.token;
         self.tokens.borrow_mut().insert(
             key,
             Token {
@@ -643,6 +657,71 @@ impl LiveGitHub {
             },
         );
         Ok(value)
+    }
+
+    /// A new token of the agents App on `repo` alone with `permissions`,
+    /// never cached: what `yard gh-token` hands out. Needs the key.
+    pub fn scoped_token(&self, repo: &str, permissions: &Value) -> Result<GhToken, PortError> {
+        self.access_token(App::Agents, repo, Some(permissions))
+    }
+
+    /// The App's installation on `repo`, found once with a JWT.
+    fn installation(&self, app: App, repo: &str) -> Result<Installation, PortError> {
+        let key = (app, repo.to_string());
+        if let Some(installation) = self.installations.borrow().get(&key).cloned() {
+            return Ok(installation);
+        }
+        #[derive(Deserialize)]
+        struct Found {
+            id: i64,
+            app_slug: String,
+        }
+        let what = format!("find the {} App's installation on {repo}", app.name());
+        let answer = self
+            .send_as_app(
+                app,
+                "GET",
+                "/repos/{owner}/{repo}/installation",
+                &format!("/repos/{repo}/installation"),
+                None,
+            )?
+            .expect_ok(&what)?;
+        let found = answer.json::<Found>(&what)?;
+        let installation = Installation {
+            id: found.id,
+            login: format!("{}[bot]", found.app_slug),
+        };
+        self.installations
+            .borrow_mut()
+            .insert(key, installation.clone());
+        Ok(installation)
+    }
+
+    /// A new installation token for `app` on `repo` alone, with
+    /// `permissions` when given and the installation's own otherwise.
+    fn access_token(
+        &self,
+        app: App,
+        repo: &str,
+        permissions: Option<&Value>,
+    ) -> Result<GhToken, PortError> {
+        let installation_id = self.installation(app, repo)?.id;
+        let name = repo.rsplit('/').next().unwrap_or(repo);
+        let mut body = json!({ "repositories": [name] });
+        if let Some(permissions) = permissions {
+            body["permissions"] = permissions.clone();
+        }
+        let what = format!("make a token for the {} App", app.name());
+        let answer = self
+            .send_as_app(
+                app,
+                "POST",
+                "/app/installations/{installation_id}/access_tokens",
+                &format!("/app/installations/{installation_id}/access_tokens"),
+                Some(&body),
+            )?
+            .expect_ok(&what)?;
+        answer.json::<GhToken>(&what)
     }
 
     /// Send one request, log it, and retry while GitHub says to wait.
@@ -669,6 +748,7 @@ impl LiveGitHub {
                 status: sent.status,
                 remaining: sent.remaining,
                 ticket: self.ticket.get(),
+                actor: self.actor.clone(),
             });
             let (answer, wait) = sent.result?;
             if answer.status >= 500 {
