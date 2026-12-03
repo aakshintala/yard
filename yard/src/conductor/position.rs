@@ -130,6 +130,10 @@ pub struct Facts {
     /// Who stopped a job last, when no park or unpark has followed: the
     /// ticket parks next, whatever its job's end recorded meanwhile.
     pub stop_pending: Option<String>,
+    /// The last park was a check repair that changed nothing: the park
+    /// carries the failed check's log. Its unpark spends that round's repair
+    /// and drops the failure, so the check runs again on the same head.
+    pub repair_unchanged: bool,
 }
 
 /// A failed local check waiting on its repair job.
@@ -482,12 +486,24 @@ impl Facts {
                         ParkReason::FindingStuck,
                     ];
                     facts.held_park = counted.contains(&report.reason).then_some(report.reason);
+                    facts.repair_unchanged = report.step == Step::Check
+                        && report.reason == ParkReason::JobFailed
+                        && facts
+                            .check_failed
+                            .as_ref()
+                            .is_some_and(|failure| report.logs.contains(&failure.log));
                     if report.reason == ParkReason::MergeConflict {
                         facts.merge_repair = None;
                     }
                 }
                 Event::Unparked { .. } => {
                     facts.lost.clear();
+                    // A repair that changed nothing is not started again:
+                    // the check reruns, and a second failure parks.
+                    if std::mem::take(&mut facts.repair_unchanged) {
+                        facts.check_failed = None;
+                        facts.repaired = true;
+                    }
                     match facts.held_park.take() {
                         Some(ParkReason::MergeConflict) => facts.main_merges = 0,
                         Some(ParkReason::MergeRefused) => facts.merge_refusals = 0,

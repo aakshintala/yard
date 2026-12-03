@@ -1452,7 +1452,7 @@ impl Conductor<'_> {
     /// Start the job that made the head again, with its brief and the failed
     /// check, and record its commit as `check.repaired`. A repair that leaves
     /// the head where it was parks: nothing is recorded and the check is not
-    /// run again. A pass that died while the job ran waits on that job, and one
+    /// run again until an unpark, which reruns it with no repair. A pass that died while the job ran waits on that job, and one
     /// that died after it finished takes its commit. A head that no build or
     /// fix job made, with no repair job started, is not sent back: it is
     /// recorded as moved and the check runs on it.
@@ -1534,8 +1534,10 @@ impl Conductor<'_> {
             false => self.git.current_head(worktree)?,
         };
         if commit == failure.commit {
-            // The job is spent: a run after an unpark starts a new one. It
-            // ends with the park, so a pass that dies first adopts it again.
+            // The job is spent: it ends with the park, so a pass that dies
+            // first adopts it again. The park carries the failed check's log,
+            // which is how the fold knows its unpark reruns the check with
+            // no second repair.
             self.store
                 .end_job_with_next_write(ticket.id, job, JobState::Failed, &log, tokens);
             return Err(Halt::Park(ParkReport {
