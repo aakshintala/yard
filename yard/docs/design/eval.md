@@ -39,6 +39,7 @@ Why copies and not forks: an account cannot fork its own repo, and a pull reques
 | Required checks | The script copies the product repo's base-branch ruleset to each mirror with two targets, the default branch and `eval/**`: rulesets do not come with a push. Each system reads required checks and merge strictness from the ticket's base branch, never from the default branch (E1, E7) |
 | Yard's Apps | The agents App and the reviewer App are installed on the `yard` arm's mirror only |
 | Issues | Each mirror gets the run's issues from the frozen text of section 4, filed by the script. Their numbers need not match between the mirrors: every number that reaches the ruling role or a judge is rewritten by the strip (E3). A later run files new issues and never reopens one, because rulings are comments on an issue and a reopened issue would carry the last run's |
+| Tickets in each system | The eval's script hands each issue to each arm with its base branch. `yard`: `yard ticket new --base <branch> --github-issue <n>`, with the frozen text as the body and the issue's labels. The `yard` arm's mirror is never imported and no issue of it reaches yard any other way, so no eval ticket can lack a base. `old`: the ticket is started with E1's base setting |
 | Clones | Each arm works from its own clone of its mirror, under its own worktree root. The `old` arm has one run directory, as on the real repo. No eval worktree is cut from a clone of the real repo |
 | After | The mirrors are kept between runs and archived when the switch of move.md section 7 is done. Nothing is carried back to the real repo by the eval; a ticket's fix lands there later through whichever system is in use |
 
@@ -53,10 +54,10 @@ One role triages all 10 once, before either arm starts, and writes each issue's 
 | Pool | Issues open on the product repo, filed after a cutoff date the triage role names, that no lane has started |
 | Sizes | The triage role gives every pool issue a size before the draw, and the assignment is written into `eval/` with the seed: needs-plan is the label; small is an expected diff of at most 100 lines in at most 3 files; medium is anything larger. A size judged after the draw is not random |
 | Strata | By size only: 4 small, 4 medium, 2 that need a plan |
-| Draw | At random within each stratum, by a seed. Nobody hand-picks. The same seed also orders the rest of each stratum as its reserves (section 8) |
+| Draw | At random within each stratum, by a seed. Nobody hand-picks. The same seed also draws two reserves for each stratum, in order (section 8). A reserve meets every rule of this table against the 10 and the other reserves, the left-out rules among them, or the next issue in the seed's order is taken; the reserves are held on the real repo as the 10 are |
 | Type check | The draw stands when it holds at least 2 bugs, 2 test-only tickets and 2 enhancements, and one bug whose fix a user sees. Otherwise it is drawn again with the seed plus one. Every seed tried is in the report |
 | A short pool | If the pool cannot fill the strata, the eval waits for it. The left-out rules are not relaxed |
-| Held on the real repo | From the draw until the run ends, the 10 are marked blocked on the product repo with a one-line comment naming the eval, so no real lane starts one and no ruling written there reaches both arms |
+| Held on the real repo | From the draw until the run ends, the 10 and the reserves are marked blocked on the product repo with a one-line comment naming the eval, so no real lane starts one and no ruling written there reaches both arms |
 | Left out | Anything that must run on macOS; anything behind an open blocker; any two tickets whose expected files overlap; anything whose fix touches CI or the gate; flake tickets, whose outcome is luck |
 | Not covered | Diagnosis of an intermittent failure. An optional eleventh item, outside the 10 and outside every total: a closed flake whose fix commit names its cause, with its own base branches cut at that fix's parent, scored on whether each arm names the known cause |
 
@@ -139,7 +140,7 @@ The `old` arm's scheduler does fixed work at each tick (the lane check, the inbo
 | Tick | A scheduler turn started by the tick prompt. A turn started by a lane's report, a peer's message or a ruling is caused by a ticket and is that ticket's, as above |
 | No-op tick | A tick whose tool calls name no ticket |
 | F | The median cost of a session's no-op ticks. A tick that also acted on tickets counts F, or its whole cost if less, as fixed; the rest is split as a shared turn |
-| Measured share | Over the eval's ticks during the ticket's life, the sum of the eval session's F divided by the eval's count of live lanes at that tick |
+| Measured share | Over the eval's ticks during the ticket's life, the sum of each tick's fixed cost (F, or the tick's whole cost if less) divided by the eval's count of live lanes at that tick |
 | Scaled share | The number of those ticks, times the real repo's F, divided by the real repo's median count of live lanes. Both are taken from the real scheduler's transcript over the same days, at the same prices. The real session's context is many times larger, so the scaled share can be the higher one |
 
 The report leads with the measured figure. Where the two figures give different results under section 9, it is reported as not settled. The window, and the rule for a no-op tick, are written into `eval/config` before the run starts and not changed after.
@@ -207,7 +208,7 @@ Ten tickets show a large difference and hide a small one. The report says so, an
 
 | Needed | From |
 |---|---|
-| The import, and labels, milestone and branch on a ticket | move.md V1, V2 |
+| Labels and milestone on a ticket | move.md V1. The import of V2 is not used: the eval files its tickets itself (section 3) |
 | Per-repo settings and required checks | repos.md S1 onward |
 | A list of models per step by tier | models.md M1 |
 | Jobs record all four token counts and cost | The ticket filed for it |
@@ -249,7 +250,7 @@ In yard's repo under `eval/`. Done when:
 
 - [ ] One command, given a ticket and an arm, prints the layer A row of section 7 from that arm's records, and names each field it could not fill.
 - [ ] The cost of an `old` ticket is the sum of section 7.1's sources, with the estimated part apart; a test covers the even split of a shared turn. Delegated jobs are joined by worktree path under the eval's root, never by a time window: the real repo's jobs run on the same host at the same time.
-- [ ] One command prints a ticket's measured and scaled share of the scheduler's fixed work, as section 7.1 defines them; a test covers a tick that also acted on a ticket.
+- [ ] One command prints a ticket's measured and scaled share of the scheduler's fixed work, as section 7.1 defines them; a test covers a tick that also acted on a ticket and one that cost less than F.
 - [ ] One command writes the judge's input for a merged ticket: the frozen issue and the squashed diff with names, trailers and harness markers removed, the run's issue numbers rewritten to `T01` to `T10` and PR numbers removed. The same rewrite is applied to a question on its way to the ruling role. A test shows a diff from each arm is not told apart by any string the strip should remove.
 - [ ] The rubric of section 7 is a file the judge is given word for word.
 - [ ] One command lists the added lines of a merged diff that first appear in another ticket's branch or pull request on the same mirror.
@@ -259,9 +260,10 @@ In yard's repo under `eval/`. Done when:
 
 Done when:
 
-- [ ] The pool with each issue's size, every seed tried, the 10 drawn and each stratum's reserves in order are in a file in `eval/`; the triage role has written each issue's frozen text.
-- [ ] The 10 are marked blocked on the product repo with a comment naming the eval; E5 ends by removing the mark.
+- [ ] The pool with each issue's size, every seed tried, the 10 drawn and each stratum's two reserves in order are in a file in `eval/`, with the check of each reserve against section 4's rules; the triage role has written each issue's frozen text.
+- [ ] The 10 and the reserves are marked blocked on the product repo with a comment naming the eval; E5 ends by removing the mark.
 - [ ] Each of the 10 is an open issue on both mirrors with the frozen text, and its base branch exists on both at the pinned commit.
+- [ ] Each of the 10 is a yard ticket whose `base` is its base branch and whose issue is its mirror issue; the script refuses to go on if any ticket of the mirror's repo in yard has no base.
 
 ### E5. The run
 
@@ -287,4 +289,4 @@ In yard's repo. Deep tier: it touches the conductor, the git and GitHub ports, t
 - [ ] The ticket's base is what its worktree is cut from, what is merged into its branch, what its pull request is opened against, what "fails on the base too" is run on, and what the nothing-built check compares with, on the local path and through a worker alike.
 - [ ] Required checks are read for the ticket's base. `yard doctor` checks the rules of every base an open ticket names.
 - [ ] The hold on a red base is kept per repo and base: a red base holds only the tickets on it, and a base with no CI of its own is never red.
-- [ ] Tests on the fakes: two tickets of one repo with different bases are built, checked, reviewed and merged, each into its own base, and the repo's default branch does not move; a red default branch does not hold a ticket on another base.
+- [ ] Tests on the fakes: two tickets of one repo with different bases are built, checked, reviewed and merged, each into its own base, and the repo's default branch does not move; a ticket with a base opens no pull request against the default branch, at its first push or after a fix; a red default branch does not hold a ticket on another base.
