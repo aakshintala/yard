@@ -87,8 +87,9 @@ pub struct State {
     /// launches there.
     #[serde(skip)]
     pub awaiting: BTreeSet<String>,
-    /// Tickets yardd stopped whose jobs it could not stop: tried again each
-    /// tick while the ticket stays stopped.
+    /// Tickets with a job whose stop failed: each job keeps its build slot
+    /// and is stopped again on every tick until it stops, whatever the
+    /// ticket's state. No pass over the ticket starts meanwhile.
     #[serde(skip)]
     pub unstopped: BTreeSet<TicketId>,
 }
@@ -232,26 +233,38 @@ pub fn run_pass(
 /// A row whose ticket is stopped (a park or a spend stop with no release
 /// after it) holds no slot either: no pass waits on it, so the slot would
 /// never free. It is stopped and ended, as [`stop_jobs`] does.
+///
+/// A stop that fails does not end startup: it is logged, the job keeps its
+/// build slot, and its ticket goes into `unstopped`, so the dispatcher stops
+/// it again on every tick until it stops. An error from `find` still ends
+/// the call: a live job must never go without its slot.
 pub fn reserve_unfinished(
     store: &Store,
     host: &str,
-    slots: &BuildSlots,
+    shared: &Shared,
     jobs: &dyn JobRunner,
 ) -> Result<(), ServiceError> {
+    let slots = &shared.slots;
     for job in store.unfinished_jobs_on(host)? {
-        if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
-            jobs.stop(&job.key)?;
-            store.end_job_unfenced(&job.key, STOPPED)?;
+        let ended = if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
+            STOPPED
         } else if let Some(handle) = jobs.find(&job.key)? {
             if gate::takes_a_slot(job.kind) {
                 slots.reserve(&job.key, Some(&handle));
             }
+            continue;
         } else {
-            jobs.stop(&job.key)?;
-            store.end_job_unfenced(
-                &job.key,
-                "not started: yardd restarted before the job began",
-            )?;
+            "not started: yardd restarted before the job began"
+        };
+        match jobs.stop(&job.key) {
+            Ok(()) => store.end_job_unfenced(&job.key, ended)?,
+            Err(error) => {
+                eprintln!("yardd: stopping {}'s job {}: {error}", job.ticket, job.key);
+                if gate::takes_a_slot(job.kind) {
+                    slots.reserve(&job.key, None);
+                }
+                shared.lock().unstopped.insert(job.ticket);
+            }
         }
     }
     Ok(())
@@ -554,7 +567,7 @@ pub fn main() -> Result<(), ServiceError> {
         }
         None => {
             let live = live_ports(&config, &yard, None)?;
-            reserve_unfinished(&store, host, &shared.slots, &live.jobs)?;
+            reserve_unfinished(&store, host, &shared, &live.jobs)?;
         }
     }
     drop(store);

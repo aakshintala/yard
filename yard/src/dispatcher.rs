@@ -11,8 +11,9 @@
 //! - A ticket whose close was requested starts as a ready ticket does, even
 //!   with open blockers: the close runs whatever blocks the ticket.
 //!
-//! None runs while a pass over it is running, nor while a park or a spend
-//! stop has no unpark or close request after it. [`admit`] holds
+//! None runs while a pass over it is running, while a job of it whose stop
+//! failed has not stopped, nor while a park or a spend stop has no unpark or
+//! close request after it. [`admit`] holds
 //! these checks, and `yard run` through `yardd` goes through it too.
 //!
 //! A pass that ends in an error is not a park: the ticket runs again after
@@ -158,27 +159,14 @@ impl Dispatcher {
         }
     }
 
-    /// Try again to stop the jobs of each ticket whose stop failed, while it
-    /// stays stopped and no pass over it runs. A release lets a pass take the
-    /// jobs over, so the ticket is dropped from the list then.
+    /// Try again to stop the jobs of each ticket whose stop failed, whatever
+    /// the ticket's state, unless a pass over it runs. Each job keeps its
+    /// build slot until its stop succeeds.
     fn stop_again(&self) {
         let unstopped = self.shared.lock().unstopped.clone();
         for id in unstopped {
-            let still = self
-                .store
-                .events(id)
-                .map(|events| stopped(&events).is_some());
-            let mut state = self.shared.lock();
-            match still {
-                Ok(true) if state.running.insert(id) => {
-                    drop(state);
-                    stop_jobs(&*self.lanes, &self.shared, id);
-                }
-                Ok(true) => {}
-                Ok(false) => {
-                    state.unstopped.remove(&id);
-                }
-                Err(error) => eprintln!("yardd: reading {id}'s record: {error}"),
+            if self.shared.lock().running.insert(id) {
+                stop_jobs(&*self.lanes, &self.shared, id);
             }
         }
     }
@@ -461,13 +449,16 @@ pub fn parked(store: &Store, held: &[TicketId]) -> Result<Vec<TicketId>, StoreEr
 }
 
 /// Why `state` alone refuses a pass over `id`: launching is paused, one
-/// runs, or the host's worker has not registered.
+/// runs, a job of it has not stopped, or the host's worker has not
+/// registered.
 fn refused(state: &State, config: &Config, id: TicketId) -> Option<String> {
     let host = &config.service.host;
     if state.paused {
         Some("launching is paused: yard resume lets passes start".to_string())
     } else if state.running.contains(&id) {
         Some(format!("a pass over {id} is running"))
+    } else if state.unstopped.contains(&id) {
+        Some(format!("a job of {id} has not stopped yet"))
     } else if state.awaiting.contains(host) {
         Some(format!(
             "the worker for {host} has not registered since yardd started"
