@@ -101,6 +101,9 @@ pub struct State {
     /// starts meanwhile.
     #[serde(skip)]
     pub unlisted: BTreeSet<TicketId>,
+    /// The Apps whose key yardd found at startup: `agents`, `reviewer`.
+    /// `yard doctor` reads them from the status.
+    pub keys: Vec<String>,
     /// The `NoModel` wait each ticket's last pass ended in, so it is told to
     /// the operator once, not on every pass.
     #[serde(skip)]
@@ -484,6 +487,8 @@ pub enum ServiceError {
     },
     #[error("{0}")]
     WorkerToken(String),
+    #[error("{0}")]
+    Key(String),
     #[error("the yard binary: {0}")]
     Exe(std::io::Error),
     #[error("this install cannot run a ticket (see `yard doctor`):\n{0}")]
@@ -574,6 +579,36 @@ fn bind_new(path: &Path) -> Result<UnixListener, ServiceError> {
 
 /// Refuse to start where a pass could not run: a directory yardd writes
 /// that it cannot, or a brief it cannot read.
+/// Read each App's key once, so a `key_credential` that systemd did not
+/// load stops yardd at startup instead of failing the first pass. The key
+/// is dropped at once: it is read again for each signature. Returns the
+/// Apps whose key was read.
+fn load_keys(config: &Config) -> Result<Vec<String>, String> {
+    let dir = std::env::var_os("CREDENTIALS_DIRECTORY").map(PathBuf::from);
+    load_keys_in(config, dir.as_deref())
+}
+
+/// [`load_keys`] with `dir` as `$CREDENTIALS_DIRECTORY`.
+fn load_keys_in(config: &Config, dir: Option<&Path>) -> Result<Vec<String>, String> {
+    let mut loaded = Vec::new();
+    for (name, app) in [
+        ("agents", &config.github.agents),
+        ("reviewer", &config.github.reviewer),
+    ] {
+        if app.key_credential.is_none() {
+            continue;
+        }
+        let path = app
+            .key_file_in(dir)
+            .map_err(|why| format!("[github.{name}] {why}"))?;
+        std::fs::read(&path)
+            .map(drop)
+            .map_err(|error| format!("[github.{name}] key {}: {error}", path.display()))?;
+        loaded.push(name.to_string());
+    }
+    Ok(loaded)
+}
+
 fn check_install(config: &Config) -> Result<(), ServiceError> {
     match crate::cli::doctor::failures(&crate::cli::doctor::start_checks(config)) {
         Some(failures) => Err(ServiceError::Install(failures)),
@@ -609,9 +644,11 @@ pub fn main() -> Result<(), ServiceError> {
     let args = Args::parse();
     let config = Config::load(&args.config)?;
     check_install(&config)?;
+    let keys = load_keys(&config).map_err(ServiceError::Key)?;
     workers::check_tokens(&config).map_err(ServiceError::WorkerToken)?;
     let yard = std::env::current_exe().map_err(ServiceError::Exe)?;
     let shared = Arc::new(Shared::new(configured_build_cap(&config)?));
+    shared.lock().keys = keys;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let store = Store::open_configured(&config, clock.clone())?;
     // A host whose jobs run in a worker is reserved once its worker first
@@ -682,6 +719,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn yardd_will_not_start_without_a_key_credential_systemd_loaded() {
+        let dir = temp_dir("credentials");
+        let text = crate::config::testing::text("yard.db").replacen(
+            "key_path = \"keys/agents.pem\"",
+            "key_credential = \"agents.pem\"",
+            1,
+        );
+        let config = Config::parse(&text, &dir).unwrap();
+        let unset = load_keys_in(&config, None).unwrap_err();
+        assert!(unset.contains("$CREDENTIALS_DIRECTORY is unset"), "{unset}");
+        let missing = load_keys_in(&config, Some(&dir)).unwrap_err();
+        assert!(missing.contains("[github.agents] key "), "{missing}");
+        std::fs::write(dir.join("agents.pem"), "key").unwrap();
+        assert_eq!(load_keys_in(&config, Some(&dir)).unwrap(), ["agents"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
