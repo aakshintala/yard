@@ -184,7 +184,7 @@ The spec's order is a trial beside the old tools, then the switch. Two systems m
 |---|---|
 | The fence | A label, `yard`. The old tools refuse an issue that carries it; yard, with `only_label = "yard"`, imports and polls only those. The label goes on before the import and is the single thing both sides read |
 | Where the old tools check | At their choke points, not in each launcher: the command that starts a ticket, the command that starts a job, the command that merges, and the query that lists what is ready. Measured on the first repo's tools: about 25 lines. Triage is a reader too: the role that moves process labels leaves a labelled issue's labels alone, or two systems write one state |
-| What goes in | Small ready bugs and docs tickets: no plan needed, Linux only, no test that must start the product's own sessions, no check that runs only on the base branch |
+| What goes in | Only an issue no lane of the old tools has started: the fence stops a start and a merge, not a job of a lane already running, so labelling work in flight would leave two systems on it until its merge was refused. Among those, small ready bugs and docs tickets: no plan needed, Linux only, no test that must start the product's own sessions, no check that runs only on the base branch |
 | What stays out until proven | Flake and diagnosis tickets (they need `yard job cancel` and host marks), anything marked for the Mac |
 | Sending one back | `yard ticket return <ticket> --why <text>`: closes the ticket in yard without closing its issue, removes the label, and writes the ticket's parks, decisions and notes as one comment on the issue so the old tools' roles can read them. The branch stays |
 | When to send back | Two parks for a tooling reason (`ci_missing`, `environment`, `denied`) on one ticket; the saved head and the PR head disagreeing; a ruling made on GitHub that yard did not pick up by the next step. Each is also filed as a yard bug |
@@ -207,7 +207,7 @@ One evening. Every step is a command somebody runs; the order matters.
 |---|---|---|
 | 0 | The go. The trial's bars and the preconditions holding make the switch possible, not due: the roles report that they hold, and the evening is chosen by the person the product answers to. There is no calendar date | Owner |
 | 1 | The preconditions below hold | Coordinator checks |
-| 2 | Turn the old tools off for the repo: a marker their start, job and merge commands read and refuse on, the same places as the trial's fence. It goes first, because a scheduled tick of the old tools fills any slot the drain frees | Tooling role |
+| 2 | Turn the old tools off for the repo: a marker their start, job and merge commands read and refuse on, the same places as the trial's fence. For the first repo's tools the marker is a label defined in the repo, `yard-off`: the repo is off while the label exists, it is one source every host reads, creating it and deleting it are one action each, and a read that fails for any other reason refuses. It goes first, because a scheduled tick of the old tools fills any slot the drain frees | Tooling role |
 | 3 | Drain. Park every running lane with its reason, or let it merge. A park here pushes the lane's branch in the same act: a commit that exists only in a worktree is lost otherwise. About 30 minutes for parks; 4 to 8 hours to let most merge | Scheduler role |
 | 4 | Write the what-it-waits-on file for every parked ticket, first line `for: <role>` (a role's name or `owner`), second line `round: <n>` when fix rounds were used | Scheduler role |
 | 5 | `yard import github <repo> --parks <dir> --dry-run`; the three roles read it and fix labels or files until it is right | Roles |
@@ -239,7 +239,7 @@ For 14 days after the switch the old tools stay installed and untouched.
 | 1 | Pause yard's launches for the repo and let running jobs end or cancel them |
 | 2 | `yard export github <repo>`: for each open ticket, push its saved head to its branch, and write its parks, decisions and notes as one issue comment, as `yard ticket return` does. Put back a process label: the one the issue carried at import (the ticket records it as `imported_label`) when the ticket's state is still what that label mapped to, and otherwise the label `[repos."<owner>/<name>".export] state` gives for the state it has now. That table is one label per state, because the import map is many to one (two labels both mean ready) and cannot be read backwards. Write each blocker edge into the comment as "blocked on #N", and each decision made in yard in the form `ruling_pattern` matches, so the old tools find both |
 | 2a | What an export does not restore: the old tools' review verdicts and file claims. A fresh review run and a fresh claim at launch replace them. State files the old tools keep on a host are rebuilt by their own takeover step |
-| 3 | Remove the marker file. The old tools read issues, labels and branches, as before |
+| 3 | Remove the marker (for the first repo's tools, delete the `yard-off` label). The old tools read issues, labels and branches, as before |
 
 What a back-out loses: yard's event history for those tickets stays in the store and is not on GitHub; a ticket filed in yard as `internal` has no issue and must be filed by hand.
 
