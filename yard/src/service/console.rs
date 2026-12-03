@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 
 use super::{Shared, holder};
 use crate::config::Config;
-use crate::dispatcher::lanes_in_use;
+use crate::dispatcher::{held_and_running, lanes_in_use};
 use crate::ports::clock::Clock;
 use crate::store::{Caps, Store};
 use crate::types::{TicketId, Timestamp};
@@ -491,11 +491,11 @@ impl Console {
             };
             // Only the service host runs passes here; another host's lanes
             // are its claims as the cap counts them.
-            let running = match name == service_host {
-                true => state.running.clone(),
-                false => Default::default(),
+            let (held, running) = match name == service_host {
+                true => held_and_running(&store, &self.shared, name)?,
+                false => (store.held_by(&holder(name))?, Default::default()),
             };
-            let lanes = lanes_in_use(&store, &store.held_by(&holder(name))?, &running, None)?;
+            let lanes = lanes_in_use(&store, &held, &running, None)?;
             hosts.push(json!({
                 "name": name,
                 "lanes": caps.lanes,

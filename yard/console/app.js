@@ -335,7 +335,7 @@ const SCREENS = {
     const on = d.launching.on;
     const mainTag = { green: "green", red: "red", running: "amber" };
     return `<h2 class="sec">Hosts and lanes</h2><div class="list">${d.hosts.map(h => `
-      <div class="row"><div class="l1"><span class="title">${esc(h.name)}</span><span class="meta">${h.lanes_busy} of ${h.lanes} lanes busy${h.lanes_held_parked ? ` · ${h.lanes_held_parked} parked, holding no lane` : ""} · ${h.builds_busy} of ${h.builds} build slots busy</span></div>
+      <div class="row"><div class="l1"><span class="title">${esc(h.name)}</span><span class="meta">${h.lanes_busy} of ${h.lanes} lanes busy${h.lanes_held_parked ? ` · ${h.lanes_held_parked} held, taking no lane` : ""} · ${h.builds_busy} of ${h.builds} build slots busy</span></div>
       <div class="meta" style="margin-top:6px">Lanes</div>${slots(h.lanes, h.lanes_busy)}
       <div class="meta" style="margin-top:6px">Build slots</div>${slots(h.builds, h.builds_busy)}</div>`).join("")}</div>
       <h2 class="sec">Launching and main</h2><div class="list">

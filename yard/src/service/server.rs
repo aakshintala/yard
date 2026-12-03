@@ -29,7 +29,7 @@ use crate::cli::{
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
-use crate::dispatcher::{admit, caps, lanes_in_use, parked, pass};
+use crate::dispatcher::{admit, caps, held_and_running, lanes_in_use, parked, pass};
 use crate::ports::clock::Clock;
 use crate::store::{Store, StoreError};
 use crate::types::TicketId;
@@ -385,11 +385,11 @@ pub fn status(
     shared: &Shared,
 ) -> Result<(Value, String), StoreError> {
     let store = Store::open_configured(config, clock.clone())?;
-    let held = store.held_by(&holder(&config.service.host))?;
+    let (held, running) = held_and_running(&store, shared, &config.service.host)?;
     let parked = parked(&store, &held)?;
     let parks = store.parks()?;
     let state = shared.lock().clone();
-    let lanes = lanes_in_use(&store, &held, &state.running, None)?;
+    let lanes = lanes_in_use(&store, &held, &running, None)?;
     let lane_cap = caps(&store, config)?.lanes;
     let slots = &shared.slots;
     let tokenless = store.jobs_without_tokens()?;
