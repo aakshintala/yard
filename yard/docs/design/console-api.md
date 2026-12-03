@@ -288,7 +288,7 @@ Done when:
 
 ### 5. Role sheets
 
-Built (#93).
+Built (#101).
 
 Done when:
 - [ ] A migration adds role status: `doing`, `since`, `waiting`, set by a new `yard status --role <name> --doing <s> [--waiting <s>]...`.
