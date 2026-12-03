@@ -2346,8 +2346,12 @@ fn enforcing(name: &str, enforce: &str) -> World {
             1,
         )
     });
-    // The host's worker is connected, so passes launch there; its jobs run
-    // in the fake runner.
+    connect_worker(world)
+}
+
+/// Connects the service host's worker, so passes launch there; its jobs run
+/// in the fake runner. Admission refuses a worker host with none.
+fn connect_worker(world: World) -> World {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let host = &world.config().service.host;
@@ -2567,7 +2571,7 @@ fn under_on_settle_is_surveyors_and_carries_its_name() {
 /// [`enforcing`] under `on`, with `tables` added to the config.
 fn enforcing_with(name: &str, tables: &str) -> World {
     let tables = tables.to_string();
-    World::with(name, move |text| {
+    let world = World::with(name, move |text| {
         let text = text.replacen("enforce = \"off\"", "enforce = \"on\"", 1);
         let text = text
             .replacen(
@@ -2581,7 +2585,8 @@ fn enforcing_with(name: &str, tables: &str) -> World {
                 1,
             );
         text + &tables
-    })
+    });
+    connect_worker(world)
 }
 
 #[test]
