@@ -395,8 +395,13 @@ fn a_review_whose_output_does_not_parse_fails_with_the_raw_text_kept() {
             runner.wait_for(&job, MINUTE).unwrap(),
             Some(JobState::Failed)
         );
+        // Done with no block that parses: the conductor's `no_block` retry.
         let result = runner.result(&job).unwrap();
-        assert_eq!(result.output, JobOutput::None);
+        assert!(
+            matches!(result.output, JobOutput::NoBlock { .. }),
+            "{:?}",
+            result.output
+        );
         assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
     }
 }
@@ -2337,4 +2342,49 @@ fn a_model_job_whose_delegate_run_hangs_past_its_timeout_is_killed_and_fails() {
     assert_eq!(fs::read_to_string(exit).unwrap(), "timeout");
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
     assert!(log.contains("ran past its timeout of 60 s"), "{log}");
+}
+
+/// H2: a job that ended done with no block, or one that does not parse,
+/// failed only in delivering it, and its result says so. A block that parses
+/// but names a finding not sent, or one twice, or a status other than done,
+/// is an ordinary failure.
+#[test]
+fn a_done_job_with_no_block_fails_with_the_parse_error() {
+    let setup = Setup::new("no-block");
+    let runner = setup.runner();
+    setup.record("DONE", "I read the diff and found nothing.\n");
+
+    let job = runner
+        .start("t-3-review-1-1", &setup.spec(JobKind::Review))
+        .unwrap();
+    wait_for_file(&setup.root.join("state/t-3-review-1-1/exit"));
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let JobOutput::NoBlock { error } = runner.result(&job).unwrap().output else {
+        panic!("expected no block");
+    };
+    assert!(error.contains("yard-review"), "{error}");
+
+    let record = |status: &str, text: &str| serde_json::json!({ "status": status, "result": { "text": text } });
+    let sent = [FindingId(7)];
+    let malformed = record("DONE", "```yard-review\n{\"findings\": \"one\"}\n```\n");
+    let error = no_block(JobKind::Review, Some(&malformed), &sent).unwrap();
+    assert!(error.contains("does not parse"), "{error}");
+    let lost = serde_json::json!({ "status": "DONE" });
+    assert!(no_block(JobKind::Verify, Some(&lost), &sent).is_some());
+
+    let blocked = record("BLOCKED", "no block");
+    assert_eq!(no_block(JobKind::Review, Some(&blocked), &sent), None);
+    let unsent = record("DONE", "```yard-verify\n{\"open\": [9]}\n```\n");
+    assert_eq!(no_block(JobKind::Verify, Some(&unsent), &sent), None);
+    let twice = record("DONE", "```yard-verify\n{\"open\": [7, 7]}\n```\n");
+    assert_eq!(no_block(JobKind::Verify, Some(&twice), &sent), None);
+    assert_eq!(
+        record_state(JobKind::Verify, Some(&twice), &sent),
+        JobState::Failed
+    );
+    let build = record("DONE", "no block");
+    assert_eq!(no_block(JobKind::Build, Some(&build), &sent), None);
 }

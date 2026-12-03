@@ -25,7 +25,7 @@ use crate::ports::job_runner::{
     MergeConflict,
 };
 use crate::store::{
-    DecisionKind, EventRow, Finding, Held, NewTicket, ReviewKind, Store, StoreError, Ticket,
+    DecisionKind, EventRow, Finding, Held, Job, NewTicket, ReviewKind, Store, StoreError, Ticket,
     TicketKind, Verdict,
 };
 use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
@@ -1832,22 +1832,43 @@ impl Conductor<'_> {
                 continue;
             }
             let facts = Facts::fold(&self.events(spec.ticket)?);
+            let mut logs = vec![result.log];
             let retried = facts
                 .retried
                 .into_iter()
-                .find(|(k, c, _)| *k == kind && *c == facts.head);
-            let seen = match retried {
-                Some((_, _, rule)) => format!(
+                .filter(|(k, c, _)| *k == kind && *c == facts.head)
+                .map(|(_, _, rule)| rule)
+                .collect::<Vec<_>>();
+            let no_block = match retried.iter().any(|rule| rule == NO_BLOCK) {
+                true => self.no_block_retried(spec)?,
+                false => None,
+            };
+            let seen = match (&result.output, no_block, retried.first()) {
+                (JobOutput::NoBlock { error }, Some(first), _) => {
+                    let text = std::fs::read_to_string(&first).unwrap_or_default();
+                    let tail = tail(&text, NO_BLOCK_SEEN);
+                    logs.push(first);
+                    format!(
+                        "the {kind} job failed its parse twice, retried once ({NO_BLOCK}): \
+                         {error}. The first job's last message, its last {NO_BLOCK_SEEN} \
+                         bytes:\n\n{tail}"
+                    )
+                }
+                (_, Some(_), _) => format!(
+                    "the {kind} job failed, retried once after its first run's output failed \
+                     its parse ({NO_BLOCK})"
+                ),
+                (_, None, Some(rule)) => format!(
                     "the {kind} job failed, retried once after its first run never reached a \
                      model ({rule})"
                 ),
-                None => format!("the {kind} job failed"),
+                (_, None, None) => format!("the {kind} job failed"),
             };
             return Err(Halt::Park(ParkReport {
                 step,
                 reason: ParkReason::JobFailed,
                 seen,
-                logs: vec![result.log],
+                logs,
             }));
         }
     }
@@ -1914,7 +1935,7 @@ impl Conductor<'_> {
                             self.store
                                 .set_job_model(job.id, &model.model, &model.family)?;
                         }
-                        self.jobs.start(&job.key, spec)?
+                        self.start_or_resume(spec, &job)?
                     }
                 };
                 self.store.set_job_handle(job.id, &handle.0)?;
@@ -1950,7 +1971,7 @@ impl Conductor<'_> {
         }
         let ended = (state, result.log.as_str(), result.tokens);
         let retried = match retry {
-            true => self.retried(spec, job, state, &result.log)?,
+            true => self.retried(spec, job, state, &result)?,
             false => None,
         };
         match &retried {
@@ -1969,29 +1990,37 @@ impl Conductor<'_> {
         Ok((job, state, result, retried.is_some()))
     }
 
-    /// The `job.retried` event for a job that ended in `state` with its final
-    /// text at `log`: `None` unless it failed without reaching a model and
-    /// its kind has had no retry on this head.
+    /// The `job.retried` event for a job that ended in `state` with `result`:
+    /// `None` unless it failed without reaching a model, or failed only in
+    /// delivering its block ([`JobOutput::NoBlock`], rule `no_block`), and its
+    /// kind has had no retry under that rule on this head. Each rule counts
+    /// its own retry.
     fn retried(
         &self,
         spec: &JobSpec,
         job: JobId,
         state: JobState,
-        log: &str,
+        result: &JobResult,
     ) -> Result<Option<Event>, Halt> {
         if state != JobState::Failed {
             return Ok(None);
         }
-        let text = std::fs::read_to_string(log).unwrap_or_default();
-        let Some(rule) = never_reached_model(state, &text) else {
-            return Ok(None);
+        let rule = match &result.output {
+            JobOutput::NoBlock { .. } => NO_BLOCK,
+            _ => {
+                let text = std::fs::read_to_string(&result.log).unwrap_or_default();
+                let Some(rule) = never_reached_model(state, &text) else {
+                    return Ok(None);
+                };
+                rule
+            }
         };
         let facts = Facts::fold(&self.events(spec.ticket)?);
         let kind = spec.kind;
         if facts
             .retried
             .iter()
-            .any(|(k, c, _)| *k == kind && *c == facts.head)
+            .any(|(k, c, r)| *k == kind && *c == facts.head && r == rule)
         {
             return Ok(None);
         }
@@ -2002,6 +2031,85 @@ impl Conductor<'_> {
             commit: facts.head,
         }))
     }
+
+    /// Start `job`, or, when it is the `no_block` retry of a job the runner
+    /// can resume, resume that job's session with [`NO_BLOCK_ASK`]. A resume
+    /// that cannot start falls back to a fresh start: still the one retry.
+    fn start_or_resume(&self, spec: &JobSpec, job: &Job) -> Result<JobHandle, Halt> {
+        let from = self
+            .store
+            .jobs(spec.ticket)?
+            .into_iter()
+            .rev()
+            .find(|earlier| earlier.kind == spec.kind && earlier.id < job.id);
+        let resumable = match from {
+            Some(from) if self.retried_for_no_block(spec.ticket, from.id)? => {
+                from.handle.map(JobHandle)
+            }
+            _ => None,
+        };
+        if let Some(from) = resumable.filter(|from| self.jobs.can_resume(from)) {
+            match self.jobs.resume(&job.key, &from, spec, NO_BLOCK_ASK) {
+                Ok(handle) => return Ok(handle),
+                Err(PortError::Failed { .. } | PortError::NotImplemented { .. }) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(self.jobs.start(&job.key, spec)?)
+    }
+
+    /// Whether `job` ended with a `job.retried` under rule `no_block`.
+    fn retried_for_no_block(&self, ticket: TicketId, job: JobId) -> Result<bool, Halt> {
+        Ok(self.events(ticket)?.iter().any(|event| {
+            matches!(event, Event::JobRetried { job: id, rule, .. } if *id == job && rule == NO_BLOCK)
+        }))
+    }
+
+    /// The log of the job of `spec`'s kind whose `no_block` retry is recorded
+    /// on the present head, when there is one.
+    fn no_block_retried(&self, spec: &JobSpec) -> Result<Option<String>, Halt> {
+        let facts = Facts::fold(&self.events(spec.ticket)?);
+        let first = self
+            .events(spec.ticket)?
+            .into_iter()
+            .find_map(|event| match event {
+                Event::JobRetried {
+                    job,
+                    kind,
+                    rule,
+                    commit,
+                } if kind == spec.kind && rule == NO_BLOCK && commit == facts.head => Some(job),
+                _ => None,
+            });
+        let Some(first) = first else {
+            return Ok(None);
+        };
+        let jobs = self.store.jobs(spec.ticket)?;
+        Ok(jobs
+            .into_iter()
+            .find(|job| job.id == first)
+            .map(|job| job.log.unwrap_or_default()))
+    }
+}
+
+/// The retry rule for a job that ended done but whose last message held no
+/// block, or one that did not parse.
+const NO_BLOCK: &str = "no_block";
+
+/// What a `no_block` retry that resumes the job's session asks of it.
+const NO_BLOCK_ASK: &str = "Your last message did not end with the one block the brief asks \
+for; reply with that block and the `STATUS:` line only.";
+
+/// How many bytes of the first job's last message a `no_block` park shows.
+const NO_BLOCK_SEEN: usize = 2000;
+
+/// The last `bytes` bytes of `text` at most, starting on a char boundary.
+fn tail(text: &str, bytes: usize) -> &str {
+    let mut start = text.len().saturating_sub(bytes);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    &text[start..]
 }
 
 /// A test on a failed job's final text.

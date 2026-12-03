@@ -5458,3 +5458,127 @@ fn an_unpark_after_a_merge_git_reproduces_keeps_the_reviews() {
     assert_eq!(first, "wait_ci.merged_main");
     assert_eq!(reviews, 0);
 }
+
+const NO_BLOCK_TEXT: &str = "I read the diff and the findings are below.\nSTATUS: DONE\n";
+
+/// The next `kind` job ends done with a last message that holds no block.
+fn no_block(world: &World, kind: JobKind) {
+    let output = JobOutput::NoBlock {
+        error: "the last message does not end with one `yard-review` block".to_string(),
+    };
+    world
+        .jobs
+        .script_text(kind, JobState::Failed, output, NO_BLOCK_TEXT);
+}
+
+/// The findings of each `review.done` of `kind`, oldest first.
+fn reviewed(world: &World, ticket: TicketId) -> Vec<serde_json::Value> {
+    let events = world.store.events(ticket).unwrap();
+    events
+        .into_iter()
+        .filter(|event| event.name == "review.done" && event.payload["kind"] == "code")
+        .map(|event| event.payload)
+        .collect()
+}
+
+#[test]
+fn a_review_with_no_block_runs_once_more_and_its_retry_s_findings_are_recorded() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    no_block(&world, JobKind::Review);
+    let findings = JobOutput::Review {
+        findings: vec!["src/widget.rs:1: wrong".to_string()],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, findings);
+
+    // Its finding goes to a fix, whose new head waits on CI.
+    let outcome = world.run(ticket).outcome;
+    assert!(!matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+
+    let retries = retries(&world, ticket);
+    assert_eq!(retries.len(), 1);
+    assert_eq!(retries[0]["rule"], "no_block");
+    assert_eq!(retries[0]["kind"], "review");
+    let jobs = world.store.jobs(ticket).unwrap();
+    let reviews: Vec<_> = jobs
+        .iter()
+        .filter(|job| job.kind == JobKind::Review)
+        .collect();
+    assert_eq!(retries[0]["job"], reviews[0].id.0);
+    // The retry's review, with its one finding, is the first one recorded.
+    let first = &reviewed(&world, ticket)[0];
+    assert_eq!(first["job"], reviews[1].id.0);
+    assert_eq!(first["findings"].as_array().unwrap().len(), 1);
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+    // The fake runner cannot resume: the retry started fresh.
+    assert!(world.jobs.resumed().is_empty());
+}
+
+#[test]
+fn two_reviews_with_no_block_park_once_with_the_first_job_s_last_message() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    no_block(&world, JobKind::Review);
+    no_block(&world, JobKind::Review);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::Review);
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert!(report.seen.contains("retried once"), "{}", report.seen);
+    assert!(report.seen.contains("no_block"), "{}", report.seen);
+    assert!(report.seen.contains("yard-review"), "{}", report.seen);
+    assert!(report.seen.contains(NO_BLOCK_TEXT), "{}", report.seen);
+    assert_eq!(count(&world, JobKind::Review), 2);
+    assert_eq!(retries(&world, ticket).len(), 1);
+    let parks = world.record(ticket);
+    assert_eq!(parks.iter().filter(|name| *name == "parked").count(), 1);
+}
+
+#[test]
+fn a_runner_that_can_resume_resumes_the_first_review_with_the_short_ask() {
+    let world = World::new();
+    world.jobs.resumable();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    no_block(&world, JobKind::Review);
+
+    assert_eq!(world.run(ticket), done());
+
+    let jobs = world.store.jobs(ticket).unwrap();
+    let first = jobs.iter().find(|job| job.kind == JobKind::Review).unwrap();
+    let resumed = world.jobs.resumed();
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(Some(&resumed[0].0.0), first.handle.as_ref());
+    assert!(
+        resumed[0].1.contains("did not end with the one block"),
+        "{}",
+        resumed[0].1
+    );
+    assert!(
+        resumed[0].1.contains("`STATUS:` line only"),
+        "{}",
+        resumed[0].1
+    );
+    assert_eq!(count(&world, JobKind::Review), 2);
+    assert_eq!(retries(&world, ticket).len(), 1);
+}
+
+#[test]
+fn a_no_block_retry_is_counted_apart_from_a_refusal() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    refused(&world, JobKind::Review);
+    no_block(&world, JobKind::Review);
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(count(&world, JobKind::Review), 3);
+    let rules: Vec<_> = retries(&world, ticket)
+        .iter()
+        .map(|retry| retry["rule"].clone())
+        .collect();
+    assert_eq!(rules, ["hub_rejected_prompt", "no_block"]);
+}

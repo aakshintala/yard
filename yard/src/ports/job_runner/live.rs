@@ -1295,43 +1295,112 @@ struct QuestionsBlock {
     questions: Vec<String>,
 }
 
+/// Why a job's text gave no output.
+#[derive(Debug, PartialEq, Eq)]
+enum Unparsed {
+    /// No block, or a block that does not parse: what was wrong.
+    NoBlock(String),
+    /// A block that parses but cannot be used: a finding the job was not
+    /// sent, or one named twice.
+    Invalid,
+}
+
 /// The output a kind of job ends with, or `None` when its text does not hold
 /// one that parses. A verify job may only name findings it was `sent`.
 fn parse_output(kind: JobKind, text: &str, sent: &[FindingId]) -> Option<JobOutput> {
+    parse(kind, text, sent).ok()
+}
+
+/// The JSON of the block tagged `tag` in `text`, decoded, or why not.
+fn decode<T: serde::de::DeserializeOwned>(text: &str, tag: &str) -> Result<T, Unparsed> {
+    let body = block(text, tag).ok_or_else(|| {
+        Unparsed::NoBlock(format!(
+            "the last message does not end with one `{tag}` block"
+        ))
+    })?;
+    serde_json::from_str(body)
+        .map_err(|error| Unparsed::NoBlock(format!("the `{tag}` block does not parse: {error}")))
+}
+
+/// Whether `ids` names no finding twice.
+fn distinct(ids: &[FindingId]) -> bool {
+    let set: std::collections::HashSet<_> = ids.iter().collect();
+    set.len() == ids.len()
+}
+
+/// [`parse_output`], saying why there is no output.
+fn parse(kind: JobKind, text: &str, sent: &[FindingId]) -> Result<JobOutput, Unparsed> {
     match kind {
         JobKind::Review | JobKind::Behaviour => {
-            let parsed: ReviewBlock = serde_json::from_str(block(text, REVIEW_BLOCK)?).ok()?;
-            Some(JobOutput::Review {
+            let parsed: ReviewBlock = decode(text, REVIEW_BLOCK)?;
+            Ok(JobOutput::Review {
                 findings: parsed.findings,
             })
         }
         JobKind::Verify => {
-            let parsed: VerifyBlock = serde_json::from_str(block(text, VERIFY_BLOCK)?).ok()?;
+            let parsed: VerifyBlock = decode(text, VERIFY_BLOCK)?;
             let open: Vec<FindingId> = parsed.open.into_iter().map(FindingId).collect();
             let surveyor: Vec<FindingId> = parsed.surveyor.into_iter().map(FindingId).collect();
             let preexisting: Vec<FindingId> =
                 parsed.preexisting.into_iter().map(FindingId).collect();
             let known = open.iter().chain(&preexisting).all(|id| sent.contains(id));
+            let once = distinct(&open) && distinct(&surveyor) && distinct(&preexisting);
             // A finding held for surveyor stays open until surveyor settles it.
             let held = surveyor.iter().all(|id| open.contains(id));
             // A pre-existing finding closes here, so it cannot stay open too.
             let apart = !preexisting.iter().any(|id| open.contains(id));
-            (known && held && apart).then_some(JobOutput::Verify {
-                open,
-                new: parsed.new,
-                surveyor,
-                preexisting,
-            })
+            match known && once && held && apart {
+                true => Ok(JobOutput::Verify {
+                    open,
+                    new: parsed.new,
+                    surveyor,
+                    preexisting,
+                }),
+                false => Err(Unparsed::Invalid),
+            }
         }
         JobKind::Questions => {
-            let block = block(text, QUESTIONS_BLOCK)?;
-            let parsed: QuestionsBlock = serde_json::from_str(block).ok()?;
-            Some(JobOutput::Questions {
+            let parsed: QuestionsBlock = decode(text, QUESTIONS_BLOCK)?;
+            Ok(JobOutput::Questions {
                 questions: parsed.questions,
             })
         }
-        _ => Some(JobOutput::None),
+        _ => Ok(JobOutput::None),
     }
+}
+
+/// Whether a job of `kind` answers with a block.
+fn answers_with_block(kind: JobKind) -> bool {
+    matches!(
+        kind,
+        JobKind::Review | JobKind::Behaviour | JobKind::Verify | JobKind::Questions
+    )
+}
+
+/// Why a job of `kind` that ended with `record` failed only in delivering
+/// its block: it says `DONE` or `DONE_WITH_CONCERNS` and its token count is
+/// well formed, but its final text is missing, holds no block, or holds one
+/// that does not parse. `None` for anything else.
+fn no_block(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> Option<String> {
+    let record = record?;
+    if !answers_with_block(kind) || !done(record) || tokens(record).is_err() {
+        return None;
+    }
+    match text(record) {
+        None => Some("the job has no last message".to_string()),
+        Some(text) => match parse(kind, text, sent) {
+            Err(Unparsed::NoBlock(error)) => Some(error),
+            _ => None,
+        },
+    }
+}
+
+/// Whether the record says `DONE` or `DONE_WITH_CONCERNS`.
+fn done(record: &Value) -> bool {
+    matches!(
+        record.pointer(STATUS).and_then(Value::as_str),
+        Some("DONE" | "DONE_WITH_CONCERNS")
+    )
 }
 
 /// The record's final text, when it has one that is a string.
@@ -1361,12 +1430,8 @@ fn record_state(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> Jo
     let Some(record) = record else {
         return JobState::Failed;
     };
-    let done = matches!(
-        record.pointer(STATUS).and_then(Value::as_str),
-        Some("DONE" | "DONE_WITH_CONCERNS")
-    );
     let output = text(record).and_then(|text| parse_output(kind, text, sent));
-    match done && output.is_some() && tokens(record).is_ok() {
+    match done(record) && output.is_some() && tokens(record).is_ok() {
         true => JobState::Succeeded,
         false => JobState::Failed,
     }
@@ -1536,6 +1601,9 @@ impl JobRunner for LiveJobRunner {
             JobState::Succeeded if timed_out.is_none() => record
                 .and_then(text)
                 .and_then(|t| parse_output(kind, t, &sent)),
+            JobState::Failed if timed_out.is_none() => {
+                no_block(kind, record, &sent).map(|error| JobOutput::NoBlock { error })
+            }
             _ => None,
         };
         Ok(JobResult {
