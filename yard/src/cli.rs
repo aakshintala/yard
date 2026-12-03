@@ -19,7 +19,7 @@ use crate::ports::git::live::LiveGit;
 use crate::ports::github::live::{self as live_github, AppConfig, LiveGitHub};
 use crate::ports::github::{GitHub, PrWait};
 use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
-use crate::ports::job_runner::{JobKind, JobRunner};
+use crate::ports::job_runner::{JobKind, JobRunner, JobState};
 use crate::service::server::{self, Request};
 use crate::store::{
     Commitment, CommitmentState, EventRow, NewPost, NewTicket, Post, PostFilter, PostKind,
@@ -1210,8 +1210,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
 /// failure is returned once all were tried. Each event is written when the
 /// loop reaches its job, so a process that dies mid-loop leaves the later
 /// jobs unfinished in the record. A job that ends before its event lands gets
-/// none, and the output says its pass goes on; when no job took a stop, the
-/// command fails as it does with no job running.
+/// none: the output names it and the command fails.
 pub fn stop_jobs(
     store: &Store,
     ticket: TicketId,
@@ -1226,6 +1225,7 @@ pub fn stop_jobs(
     let mut lines = Vec::new();
     let mut stopped = Vec::new();
     let mut failed = None;
+    let mut ended = false;
     for job in &jobs {
         if let Err(error) = stop(&job.key) {
             failed.get_or_insert(error);
@@ -1245,20 +1245,28 @@ pub fn stop_jobs(
             ));
             stopped.push(job);
         } else {
+            let result = match store
+                .jobs(ticket)?
+                .iter()
+                .find(|row| row.id == job.id)
+                .and_then(|row| row.state)
+            {
+                Some(JobState::Succeeded) => "succeeded",
+                Some(JobState::Failed) => "failed",
+                None => "unknown",
+            };
             lines.push(format!(
-                "{} job {} of {ticket} ended before its stop was recorded; its pass goes on",
-                job.kind, job.id
+                "job {} had already ended ({result}); not stopped",
+                job.id
             ));
+            ended = true;
         }
     }
     if let Some(error) = failed {
         return Err(error.into());
     }
-    if stopped.is_empty() {
-        return Err(CliError::Service(format!(
-            "{ticket} has no job running: {}",
-            lines.join("; ")
-        )));
+    if ended {
+        return Err(CliError::Service(lines.join("\n")));
     }
     Output::new(stopped, lines.join("\n"))
 }
