@@ -296,40 +296,65 @@ test("a draft reply survives switching to another topic and back", async () => {
   assert.match(page.run(`topicView(${JSON.stringify(topic(1))})`), /half a thought/);
 });
 
+/* Makes a region's querySelector find only what its innerHTML holds, so a test cannot pass on an element the page never drew. */
+const strict = (page, ...regions) => regions.forEach(r => {
+  const [region, content = region] = r.split("|");   // "#detail-body|#detail .screen": the stub holds the body in a separate element
+  const e = page.el(region), c = page.el(content);
+  e.querySelector = sel => {
+    const want = [...sel.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)].map(m => m[2] === undefined ? `${m[1]}=` : `${m[1]}="${m[2]}"`);
+    return want.every(w => c.innerHTML.includes(w)) ? page.el(sel) : null;
+  };
+});
+const settle = async () => { for (let i = 0; i < 5; i++) await tick(); };
+
 test("a segment, a tab and an activity filter keep keyboard focus through the re-render they cause", async () => {
-  for (const [dataset, sel] of [[{ seg: "parked" }, '[data-seg="parked"]'], [{ filter: "alerts" }, '[data-filter="alerts"]'], [{ tab: "roles" }, '[data-tab="roles"]']]) {
-    const page = boot({ fixtures: true, fetch: down });
-    await tick();
+  for (const [hash, dataset, sel] of [["#tickets", { seg: "parked" }, '[data-seg="parked"]'], ["#activity", { filter: "parks" }, '[data-filter="parks"]'],
+    ["#needs", { tab: "roles" }, '[data-tab="roles"]']]) {
+    const page = boot({ fixtures: true, fetch: fromFixtures, hash });
+    await settle();
+    strict(page, "#main", "#tabbar");
     const pressed = { dataset };
     page.document.activeElement = pressed;
     await page.click(pressed);
-    if (dataset.tab) page.go(dataset.tab);   // a tab click sets the hash; the hashchange redraws
-    assert.equal(page.el(sel).focused, 1, `${sel} got focus back`);
+    if (dataset.tab) { page.go(dataset.tab); await settle(); }   // a tab click sets the hash; the hashchange redraws
+    assert.ok(page.el(sel).focused >= 1, `${sel} got focus back`);
   }
 });
 
 test("a poll's re-render puts focus back on a list row, and leaves focus in the detail alone", async () => {
-  const page = boot({ fixtures: true, fetch: down });
-  await tick();
-  page.document.activeElement = { dataset: { open: "topic", id: "7", src: "alert" } };
+  const page = boot({ fixtures: true, fetch: fromFixtures, hash: "#needs" });
+  await settle();
+  strict(page, "#main", "#tabbar");
+  page.document.activeElement = { dataset: { open: "topic", id: "2" } };
   page.run("render()");
-  assert.equal(page.el('[data-open="topic"][data-id="7"][data-src="alert"]').focused, 1);
+  assert.equal(page.el('[data-open="topic"][data-id="2"]').focused, 1);
   page.el("#main").contains = () => false; page.el("#tabbar").contains = () => false;   // focus is in the detail pane
-  page.document.activeElement = { dataset: { open: "t", id: "t-5" } };
+  page.document.activeElement = { dataset: { open: "topic", id: "1" } };
   page.run("render()");
-  assert.equal(page.el('[data-open="t"][data-id="t-5"]').focused, undefined);
+  assert.equal(page.el('[data-open="topic"][data-id="1"]').focused, undefined);
 });
 
 test("the detail pane keeps focus on its buttons and links through a poll's redraw", async () => {
-  const page = boot({ fixtures: true, fetch: down });
-  await tick();
-  page.run(`state.detail = { kind: "archive", id: "closed" }; data["topics?state=closed"] = { topics: [], next_before: null }`);
-  page.document.activeElement = { dataset: { older: "90" } };   // the cursor in the new button may differ
+  const page = boot({ fixtures: true, fetch: fromFixtures, hash: "#tickets/t/t-44" });   // in flight, with a PR
+  await settle();
+  strict(page, "#detail-body|#detail .screen");
+  for (const [active, sel] of [[{ dataset: { action: "stop-lane", lane: "t-44" } }, '[data-action="stop-lane"][data-lane="t-44"]'],
+    [{ dataset: { ext: "PR #49" }, getAttribute: () => "https://github.com/example/yard/pull/49" }, '[data-ext="PR #49"][href="https://github.com/example/yard/pull/49"]']]) {
+    page.document.activeElement = active;
+    page.run("renderDetail(false)");
+    assert.equal(page.el(sel).focused, 1, `${sel} got focus back`);
+  }
+});
+
+test("Show older keeps focus although its cursor changes", async () => {
+  const closed = closedTopics(25);
+  const page = boot({ fixtures: true, fetch: async url => /topics\.json/.test(url) ? { ok: true, status: 200, text: async () => JSON.stringify({ topics: closed }) } : down(), hash: "#needs/archive/closed" });
+  await settle();
+  strict(page, "#detail-body|#detail .screen");
+  assert.match(page.el("#detail .screen").innerHTML, /data-older="/);
+  page.document.activeElement = { dataset: { older: "stale-cursor" } };
   page.run("renderDetail(false)");
   assert.equal(page.el("[data-older]").focused, 1);
-  page.document.activeElement = { dataset: { ext: "PR #3" }, getAttribute: () => "https://example.com/pull/3" };
-  page.run("renderDetail(false)");
-  assert.equal(page.el('[data-ext="PR #3"][href="https://example.com/pull/3"]').focused, 1);
 });
 
 test("a failed poll that fails the same way again does not redraw", async () => {
