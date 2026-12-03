@@ -718,6 +718,80 @@ impl Drop for Lane {
     }
 }
 
+/// Two `ended` calls, each with a runner of its own, find a failed check and
+/// both start its base run. A `post-checkout` hook makes `git worktree add`
+/// slow and logs where it starts and ends. One add runs, and the base run
+/// starts only after it ends.
+#[test]
+fn concurrent_ended_calls_on_a_failed_check_add_the_base_checkout_once_and_run_after_it() {
+    let dir = temp_dir("base-once");
+    seed_repo(&dir);
+    let worker = Arc::new(Worker::new(worker_config(&dir, "127.0.0.1:1", RIGHT)).unwrap());
+    let clone = worker.config.clones.join("example/widgets");
+    let worktree = worker.config.worktrees.join("example/widgets/t-1");
+    fs::create_dir_all(worktree.parent().unwrap()).unwrap();
+    git(
+        &clone,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "yard/t-1",
+            worktree.to_str().unwrap(),
+            "origin/main",
+        ],
+    );
+    let log = dir.join("order.log");
+    let hook = clone.join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let text = format!("#!/bin/sh\necho add-start >> {log:?}\nsleep 1\necho add-end >> {log:?}\n");
+    fs::write(&hook, text).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&hook, mode).unwrap();
+    let script = dir.join("check.sh");
+    let text = format!(
+        "if [ \"$(git rev-parse --abbrev-ref HEAD)\" = HEAD ]; then echo base >> {log:?}; fi\n\
+         echo 'test widgets::a ... FAILED'\nexit 101\n"
+    );
+    fs::write(&script, text).unwrap();
+    let command = format!("sh {script:?}");
+    let mut order = check_order(&worktree);
+    order.check = Some(CheckOrder {
+        check: command.clone(),
+        check_tests: Some(command),
+        base_branch: "main".to_string(),
+        check_timeout_ms: 60_000,
+        check_env: Vec::new(),
+    });
+
+    let key = "t-1-check-1000-1";
+    // No connection is live, so the launch is for number 0.
+    worker.launch(0, key, &order).unwrap();
+    wait_until("the check to end", || {
+        worker.config.state.join(key).join("exit").exists()
+    });
+    // Each call finds the failure and starts the base run; the second comes
+    // while the first's add is under way.
+    let call = |worker: &Arc<Worker>| {
+        let worker = worker.clone();
+        std::thread::spawn(move || worker.ended(key).map(|ended| ended.map(|e| e.state)))
+    };
+    let first = call(&worker);
+    wait_until("the base checkout to be added", || log.exists());
+    let second = call(&worker);
+    for ended in [first, second] {
+        ended.join().unwrap().unwrap();
+    }
+    wait_until("the base run to log", || {
+        fs::read_to_string(&log).is_ok_and(|text| text.lines().count() >= 3)
+    });
+    let lines = fs::read_to_string(&log).unwrap();
+    let lines: Vec<&str> = lines.lines().collect();
+    assert_eq!(lines, ["add-start", "add-end", "base"]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
     let lane = Lane::new("e2e", "test -f widget.txt");
