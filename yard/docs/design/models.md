@@ -1,0 +1,178 @@
+# Models: a list per step, picked by quota
+
+Status: proposal, 2026-12-03. Items marked UNVERIFIED are claims nobody has checked.
+
+## The problem
+
+| Fact | Where |
+|---|---|
+| Spec 4.4 says the conductor "picks each job's model from the model ladder and quota headroom at launch" | spec.md |
+| Config names one model per step, and one per review tier. Nothing reads quota | `[models]`, `GET /api/system` returns `quota: []` |
+| A job whose provider is out of quota fails at its first step and parks `job_failed` | contracts.md, Conductor |
+
+Yard runs on subscriptions with weekly and hourly limits, across several providers. When one runs out, every ticket whose next step names a model of that provider parks, one park each, until a role notices and edits the config. parks.md calls that shape a wait: it clears with no change to the ticket.
+
+The project that yard is sized for paces its lanes by quota today, by hand: the lowest-priced model that covers the job and still has headroom, read from a quota feed when the job is placed.
+
+## What this design sets
+
+1. Each step names an ordered list of models, not one (section 1).
+2. `yardd` keeps a reading of each provider's quota, from a feed when there is one and from what jobs report when there is not (section 2).
+3. A job takes the first model on its list that the rules allow (section 3).
+4. When no model on the list is allowed, the ticket waits. Nothing parks (section 4).
+
+## 1. A list per step
+
+Every place config names a model takes a list. A single table, as today, is a list of one, so existing configs load unchanged.
+
+```toml
+[models]
+build = [
+  { model = "<model-a>", family = "a", provider = "p1" },
+  { model = "<model-b>", family = "b", provider = "p2" },
+]
+
+[models.review]
+normal = [
+  { model = "<model-c>", family = "b", provider = "p2" },
+  { model = "<model-d>", family = "c", provider = "p3" },
+]
+```
+
+| Key on an entry | Meaning |
+|---|---|
+| `model`, `effort`, `family` | As today |
+| `provider` | The subscription the model draws on: the name the quota reading uses. Required once `[quota]` is configured or any list has more than one entry |
+| `quota_key` | Optional. A limit inside the provider that applies to this model alone, when the provider has one |
+
+The order is the preference: the first entry is the model wanted when quota is no object. A role's `model` (roles.md section 1) takes the same list form.
+
+Config load fails when a review, behaviour or verify list has no entry of a family other than every family on the build and fix lists: such a config could reach a review nobody may run.
+
+## 2. The quota reading
+
+`yardd` holds one reading per provider:
+
+| Field | Meaning |
+|---|---|
+| `status` | `healthy`, `warning`, `critical`, `depleted`, or `unknown` |
+| `left` | Percent left on the tightest limit, when known |
+| `resets_at` | When that limit resets, when known |
+| `at`, `source` | When the reading was taken, and `feed` or `job` |
+
+Two sources:
+
+| Source | How |
+|---|---|
+| A feed | `[quota] feed = "<url>"`: a local HTTP endpoint that returns, per provider, a status and its limits with percent left and reset time. `yardd` reads it at most once a minute, and only while a job is about to start. A worker may relay one instead (`worker.toml` `quota_feed`), in its heartbeat, for a host where `yardd` cannot reach the feed. The status is the feed's own: it knows the pace, so 40 percent left on the last day of a week is healthy and 40 percent left on the first is not |
+| A job | A job that fails with a provider's limit message (the patterns that already decide a job "never reached a model", contracts.md) sets that provider to `depleted` until the reset time the message gives, or for `[quota] backoff_minutes` (default 30) when it gives none |
+
+Rules for a reading:
+- A feed reading older than `[quota] max_age_minutes` (default 30) is `unknown`. So is a provider the feed does not list, or lists as unavailable.
+- `unknown` is not empty. An unknown provider may be used; it is tried after the ones known to have room.
+- A `job` reading of `depleted` wins over a newer feed reading until its time passes: the provider refused a job, whatever the feed says.
+
+Readings are stored, so `GET /api/system` `quota[]` is filled (console-api.md ticket 9) and a restart does not forget a provider that refused.
+
+Without a feed the design still works, on the second source alone: the first job to hit a limit moves every later job to the next model.
+
+## 3. Picking
+
+When a job is about to start, `yardd` walks the step's list in order and takes the first entry that passes every row:
+
+| Rule | Detail |
+|---|---|
+| Family, for a review, behaviour or verify job | Not a family recorded on the ticket's build and fix jobs (contracts.md, Reviews). Unchanged |
+| Family, for a fix job | The family of the ticket's build job, when the list has a usable entry of it. A fix by a second family widens the set the reviews must avoid, so it is the last resort, not the second choice |
+| Quota | The provider's status, and the entry's `quota_key` when set, is `healthy` or `warning`. `critical` passes only for a ticket already in flight: finish what is started before starting more. `depleted` never passes. `unknown` passes |
+| Floor | `[quota.providers.<name>] min_left` (default none): the entry is skipped while the reading's `left` is known and below it. For a provider someone wants kept in reserve |
+| Order among those that pass | List order, with `unknown` entries after the known ones |
+
+The pick is recorded on the job's row (`model`, `family`, `provider`, as today plus `provider`) and as `job.model_picked` with the entries passed over and why. A pick that is not the first entry is a fallback, and section 5 counts them.
+
+A job that fails on a limit is started again on the next entry that passes, recorded as `job.retried` with `rule` `quota`. It does not use up the one retry a job that never reached a model gets, and it is bounded by the list's length.
+
+Not changed: a job that fails for any other reason parks `job_failed`, with no step up the list (#2). Quota moves a job along the list; failure does not. Rejected: one rung up after a failed job. The evidence behind #2 was that a stronger model seldom fixes what stopped a weaker one, and it hides the cause from the role that takes the park.
+
+Rejected: an allowance per PR, such as one review on a reserved model. It is a second budget to keep and explain; `min_left` on the provider does the same job with one number.
+
+Rejected: picking by price across the whole list each time. The list's order already states the preference, and a config's author can see what will run.
+
+## 4. When nothing on the list may run
+
+| Case | What happens |
+|---|---|
+| No entry passes, for a ticket in flight | The pass ends as a wait on `quota:<step>` (parks.md section 1). No park, no `pass_failed` count, no lane held past the wait |
+| No entry passes for `build`, for a ticket not yet launched | The dispatcher does not launch it. Lanes stay free |
+| The alert | One `alert` to flywheel when a `quota:<step>` condition has been open `[waits] alert_after_minutes`, naming the providers, their status and reset times, and how many tickets wait. A clearing `note` when it ends |
+| A review with no family left | The same wait. Its alert says which families the ticket's author jobs used, since the cure may be a list entry, not time |
+
+Yard spends only what the configured subscriptions hold. It never turns on a provider's paid overage and never falls back to a pay-per-token key; a list entry that would do either is the config author's choice, made where the owner can read it.
+
+## 5. What to measure
+
+`GET /api/system` gains, per provider over 7 days:
+
+| Field | Meaning |
+|---|---|
+| `quota[]` | The current reading: `name`, `status`, `left`, `reset`, `source`, `at` |
+| `picks` | Jobs started, and how many were fallbacks |
+| `tokens` | Tokens those jobs used |
+| `limit_failures` | Jobs that failed on a limit: each is a reading the feed should have given |
+| `waited_minutes` | Time `quota:<step>` conditions were open, per step |
+
+`limit_failures` near zero with a feed, and `waited_minutes` near zero, mean the lists are long enough. Fallback picks that fail review more often than first picks mean a list's second entry is too weak for its step; the rounds report (review-rounds.md) gains the picked model per round so that can be read.
+
+UNVERIFIED:
+- That each harness's limit message can be told from its other failures, and gives a reset time. The existing "never reached a model" patterns cover some.
+- That a quota feed is reachable from the host `yardd` runs on, or from a worker that is always up.
+- That one provider reading fits every login: lanes on two hosts may draw on one subscription or two.
+
+## Contract changes
+
+| Where | Change |
+|---|---|
+| contracts.md Config | `[models]` entries are lists; `provider`, `quota_key`; `[quota]` `feed`, `max_age_minutes`, `backoff_minutes`; `[quota.providers.<name>] min_left`; `worker.toml` `quota_feed` |
+| contracts.md Events | New `job.model_picked` (`job`, `model`, `provider`, `skipped[]` of `model` and `why`); `job.retried` `rule` gains `quota` |
+| contracts.md Conductor | A job failed on a limit is started on the next entry; no entry is a wait, not a park |
+| parks.md section 1 | Wait condition `quota:<step>`, alert to flywheel |
+| spec.md 4.4 | "picks each job's model from the model ladder and quota headroom" becomes: from the step's list, by the rules of this document |
+| console-api.md | `quota[]` gains `status`, `source`, `at`; the per-provider measures of section 5 |
+
+## Tickets
+
+Each is filed by the coordinator.
+
+### M1. A list of models per step
+
+Done when:
+- [ ] Every `[models]` key and a role's `model` take a list or a single table; `provider` and `quota_key` load; a review list with no family outside the author lists fails config load.
+- [ ] A job takes the first entry the family rules allow, and a fix prefers the build's family; `job.model_picked` is appended and the job's row records `provider`.
+- [ ] Tests: a single-table config behaves as today; a review skips an entry of the build's family and takes the next; a fix takes the build's family when it is second on the list.
+
+### M2. Readings from jobs, and the quota wait
+
+Depends on: M1; parks.md P2.
+
+Done when:
+- [ ] A job that fails with a limit message sets its provider `depleted` until the stated reset or `backoff_minutes`; readings are stored and survive a restart.
+- [ ] That job is started on the next passing entry as `job.retried` with `rule` `quota`, outside the one-retry count.
+- [ ] With no passing entry the pass waits on `quota:<step>`, an unlaunched ticket is not launched, and the alert and clearing note follow section 4.
+- [ ] Tests on the fake runner and clock: a limit failure moves the next job to the second entry; with one entry, twenty tickets give one alert and no park, and run again after the backoff.
+
+### M3. Readings from a feed
+
+Depends on: M2.
+
+Done when:
+- [ ] `[quota] feed` is read at most once a minute before a job starts; a worker with `quota_feed` relays readings in its heartbeat; stale or missing readings are `unknown`.
+- [ ] Picking follows section 3's quota and floor rows; a `job` reading of `depleted` outlasts a newer feed reading until its time.
+- [ ] Tests on a fake feed: `depleted` skips an entry; `critical` is used by a ticket in flight and not to launch one; `unknown` is tried after a known entry; an entry under `min_left` is skipped.
+
+### M4. Quota on the System tab
+
+Depends on: M2.
+
+Done when:
+- [ ] `GET /api/system` returns `quota[]` and the measures of section 5, and the System tab shows them; `GET /api/rounds` carries the picked model per round.
+- [ ] Test: a store with known picks, fallbacks and limit failures gives the expected figures.
