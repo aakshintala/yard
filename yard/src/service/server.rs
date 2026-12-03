@@ -841,7 +841,15 @@ mod tests {
         let surveyor = actor::Actor::Identity("surveyor".to_string());
         let lane = actor::Actor::Identity("lane:t-1".to_string());
 
-        assert!(gh_token(&config, &surveyor, "example/widgets", &TokenCache::default()).is_err());
+        assert!(
+            gh_token(
+                &config,
+                &surveyor,
+                "example/widgets",
+                &TokenCache::default()
+            )
+            .is_err()
+        );
         assert!(gh_token(&config, &lane, "example/unknown", &TokenCache::default()).is_err());
 
         let store =
