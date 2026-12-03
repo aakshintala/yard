@@ -219,7 +219,7 @@ In the old tools' repo, not yard's. Done when:
 
 Done when:
 
-- [ ] One script makes a pair of mirrors as section 3 gives, and one archives a pair. Neither script can delete a mirror. A test shows pair 07's first open issue is number 7 on both mirrors, after six closed placeholders. A test shows a mirror made from a clone holding later commits, other branches and tags has one ref and no commit past the pinned one.
+- [ ] One script makes a pair of mirrors as section 3 gives, and one archives a pair. Neither script can delete a mirror. A test shows pair 07's first open issue is number 7 on both mirrors, after six closed placeholders. The placeholders are filed before any other issue or pull request on a mirror, and the script that files a pair's ticket fails as a setup fault unless issue `NN` is open on both mirrors and carries the ticket's title. A test shows a mirror made from a clone holding later commits, other branches and tags has one ref and no commit past the pinned one.
 - [ ] On the smoke pair, CI is green at the pinned commit with the same required checks as the product repo.
 - [ ] Each of the `yard` arm's mirrors is a configured repo of yardd with one-model lists per step and tier; `yard doctor` passes for each.
 - [ ] The `old` arm's clones and worktree root exist, and E1's setting names each ticket's mirror.
