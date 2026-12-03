@@ -236,6 +236,7 @@ Fixture: `fixtures/system.json`.
 | `quota[].left` | integer | Percent left | not stored yet |
 | `quota[].reset` | string | When it resets, in words | not stored yet |
 | `backup.last_at` | ms or null | Newest `VACUUM INTO` copy | the backup directory's newest file |
+| `recorded_answers[]` | list | Each answer a role recorded in the owner's name in the last 30 days, newest first, at most 200: `decision` (id), `text` (the quoted words), `role`, `said_at` (ms), `recorded_at` (ms), `topic` (id or null), `retracted` (bool) | `decisions` (identities.md section 4a) |
 | `backup.target` | string | Where copies go, in words (no path) | configuration |
 | `backup.nightly_at` | ms or null | Last nightly push | not stored yet |
 | `backup.nightly_ok` | bool or null | Whether it worked | not stored yet |
@@ -684,7 +685,7 @@ Depends on 18, and like it is built against fixtures. Done when:
 - [ ] System shows the cards listed, the paused state and `lanes_held_parked`, and Pause asks for a reason.
 - [ ] Empty lists say what is true in one line ("Nothing needs you.", "No threads here yet.", "Nothing between you and <role> yet."), and an empty piece of work offers "New thread".
 - [ ] `lanes_held_parked` over zero reads "<n> tickets are waiting on someone and still holding a worker."
-- [ ] System has "Answers recorded for you": each answer a role recorded in the owner's name in the last 30 days, newest first, with the quoted words, who recorded it, when it was said, and "Not what I said", which calls `POST /api/decisions/{id}/retract` after a confirm (identities.md section 4a). Where the answer's subject is a thread, the same line shows in that thread as an event. None of them counts as needing the owner.
+- [ ] System has "Answers recorded for you", from `recorded_answers[]` on `GET /api/system`: each answer a role recorded in the owner's name in the last 30 days, newest first, with the quoted words, who recorded it, when it was said, and "Not what I said", which calls `POST /api/decisions/{id}/retract` after a confirm (identities.md section 4a). Where the answer's subject is a thread, the same line shows in that thread as an event. None of them counts as needing the owner.
 - [ ] "All threads" lists every topic, those of finished pieces of work included, read-only until the owner writes.
 
 ### 20. Sign-in page fixes
