@@ -158,7 +158,9 @@ impl Store {
         key: &str,
         log: &str,
     ) -> Result<(), StoreError> {
-        self.while_held(held, || self.end_unstarted(key, log, None, &Usage::default()))
+        self.while_held(held, || {
+            self.end_unstarted(key, log, None, &Usage::default())
+        })
     }
 
     /// End the unfinished job under `key` as [`Store::end_unstarted_job`]

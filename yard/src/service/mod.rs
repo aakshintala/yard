@@ -37,9 +37,9 @@ use crate::ports::git::Git;
 use crate::ports::git::remote::RemoteGit;
 use crate::ports::github::live::TokenCache;
 use crate::ports::github::{BaseCi, GitHub};
-use crate::ports::job_runner::{JobHandle, JobRunner, Usage};
 use crate::ports::job_runner::live::LiveJobRunner;
 use crate::ports::job_runner::remote::{RemoteJobRunner, Workers};
+use crate::ports::job_runner::{JobHandle, JobRunner, Usage};
 use crate::store::{EventRow, Store, StoreError, UnfinishedJob};
 use crate::types::TicketId;
 
