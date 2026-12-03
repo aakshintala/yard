@@ -683,6 +683,7 @@ impl World {
             state,
             checks,
             conflicting: self.rng.chance(8),
+            behind: self.rng.chance(8),
         }))
     }
 
@@ -930,6 +931,13 @@ impl World {
                     surveyor,
                 }
             }
+            // GitHub refuses a merge now and then (405): the step is tried
+            // again, up to the cap.
+            Step::Merge if self.rng.chance(10) => Event::MergeRefused {
+                commit: pushed,
+                message: "Base branch was modified".to_string(),
+                count: facts.merge_refusals + 1,
+            },
             Step::Merge => Event::Merged {
                 pr: facts.pr.unwrap_or(PrNumber(5)),
                 commit: sha("merge"),
@@ -1029,7 +1037,7 @@ fn any_event(rng: &mut Rng) -> Event {
     let finding = FindingId(rng.below(4) as i64);
     let job = JobId(rng.below(4) as i64);
     let by = "flywheel".to_string();
-    match rng.below(40) {
+    match rng.below(41) {
         0 => Event::Claimed {
             holder: "lane-a".to_string(),
             worktree: worktree(),
@@ -1143,6 +1151,7 @@ fn any_event(rng: &mut Rng) -> Event {
             rng.pick(&[Step::WaitCi, Step::Merge, Step::Fix]),
             rng.pick(&[
                 ParkReason::MergeConflict,
+                ParkReason::MergeRefused,
                 ParkReason::CiFailed,
                 ParkReason::JobFailed,
             ]),
@@ -1160,6 +1169,11 @@ fn any_event(rng: &mut Rng) -> Event {
             files: vec!["a".to_string()],
         },
         37 => Event::MainMergedBeforeRerun { commit },
+        38 => Event::MergeRefused {
+            commit,
+            message: "Base branch was modified".to_string(),
+            count: rng.below(6) as u32,
+        },
         _ => Event::Other {
             name: "board.posted".to_string(),
             payload: json!({ "thread": rng.below(2) }),
@@ -1271,6 +1285,7 @@ fn green(head: &str) -> PrRead {
             run: None,
         }],
         conflicting: false,
+        behind: false,
     })
 }
 

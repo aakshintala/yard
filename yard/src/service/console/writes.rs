@@ -8,7 +8,6 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::topics::OWNER;
-use crate::service::actor::Kind;
 use crate::store::{NewPost, PostKind, QuestionBody, Store, StoreError};
 
 /// A write endpoint, with the id or name its path carries, unparsed.
@@ -109,7 +108,7 @@ fn post_id(id: &str) -> Result<i64, Refusal> {
 }
 
 /// Make the write `target` names with `body`; the value is the reply.
-pub fn run(store: &Store, target: &Target, body: &[u8]) -> Result<Value, Refusal> {
+pub fn run(store: &Store, roles: &[&str], target: &Target, body: &[u8]) -> Result<Value, Refusal> {
     match target {
         Target::Reply(id) => {
             let Text { text } = parse(body)?;
@@ -170,7 +169,7 @@ pub fn run(store: &Store, target: &Target, body: &[u8]) -> Result<Value, Refusal
         }
         Target::Note(name) => {
             let Text { text } = parse(body)?;
-            if Kind::of(name) != Some(Kind::Role) {
+            if !roles.contains(&name.as_str()) {
                 return Err(Refusal::new(404, format!("no role is named {name}")));
             }
             let post = store.new_post(&NewPost {
