@@ -131,7 +131,8 @@ impl BuildSlots {
         Ok(())
     }
 
-    fn free_key(&self, key: &str) {
+    /// Free the slot `key` holds, and any handle tied to it.
+    pub fn free_key(&self, key: &str) {
         let mut taken = self.lock();
         taken.handles.retain(|_, held| held != key);
         if taken.keys.remove(key) {
