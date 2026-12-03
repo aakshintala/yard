@@ -277,7 +277,7 @@ Tickets that cannot run as designed:
 | A loaded repeat run for a flake | `yard slot run`, and `yard job cancel` to stop it (repos.md, parks.md) |
 | A check that runs only on the base branch | `main_checks` (repos.md section 4) |
 
-`yard ticket mark <ticket> not-harness:<name>`: every job of the ticket, its reviews and verifies included, skips each list entry whose provider is that harness, by the rules of models.md section 3; with no entry left, the ticket waits and the wait names the mark. It is a mark like `host:`, set by a role. `yard ticket mark --clear not-harness:<name> --all <repo>` removes it from every ticket of a repo, for the day the cause is fixed.
+`yard ticket mark <ticket> not-harness:<name>`: every job of the ticket, its reviews and verifies included, skips each list entry whose `harness` is that name (models.md section 1), by the rules of models.md section 3; a name no entry carries is refused. With no entry left, the ticket waits and the wait names the mark. It is a mark like `host:`, set by a role. `yard ticket mark --clear not-harness:<name> --all <repo>` removes it from every ticket of a repo, for the day the cause is fixed.
 
 Nobody knows in advance which tickets need it: the need shows when a test refuses to start. So a repo's config can name the fix where an `environment` park's text matches:
 
@@ -287,7 +287,7 @@ pattern = "from_session"
 hint = "This test will not start inside the product's own session. Set the mark not-harness:<name> and unpark."
 ```
 
-The hint is added to the park's `seen`. The taker sets the mark and unparks; the ticket does not go back to the old tools.
+`pattern` is matched as a case-sensitive substring of the park's text. The hint is added to the park's `seen`. The taker sets the mark and unparks; the ticket does not go back to the old tools. The mark arrives with V4c; until then the taker moves the ticket by hand.
 
 ## Open
 
@@ -332,13 +332,19 @@ Done when:
 - [ ] Closed issues and all comments are stored and indexed by the import; `yard archive search` and `show` work; nothing in the archive is offered by the dispatcher.
 - [ ] Tests: a ruling id in a closed issue's comment is found by search.
 
-### V4. Docs named in briefs; the harness mark
+### V4. Docs named in briefs; environment hints
 
 Done when:
 - [ ] `[repos."<owner>/<name>".docs]` loads and `{{docs}}` is filled as section 9 gives it, in every brief that has `{{brief}}`.
-- [ ] `not-harness:<name>` is a mark; every job on a marked ticket, reviews and verifies included, skips that harness's entries and waits when none is left; `--clear ... --all <repo>` removes it from every ticket of the repo.
 - [ ] An `environment` park whose text matches an `environment_hints` pattern carries the hint in `seen`.
 - [ ] Tests: a ticket with an area label gets that label's docs; a fix whose diff touches a mapped path gets that path's docs; a missing file is left out.
+
+### V4c. The harness mark
+
+Depends on: identities marks ticket, parks P2.
+
+Done when:
+- [ ] `not-harness:<name>` is a mark; every job on a marked ticket, reviews and verifies included, skips that harness's entries and waits when none is left; `--clear ... --all <repo>` removes it from every ticket of the repo.
 
 ### V5. Issues in, tickets out
 
