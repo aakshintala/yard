@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{Held, Store, StoreError, parsed, text};
-use crate::ports::job_runner::{JobKind, JobState};
+use crate::ports::job_runner::{JobKind, JobState, Usage};
 use crate::types::{CommitSha, JobId, RunId, TicketId, Timestamp};
 
 /// One conductor invocation on a ticket.
@@ -36,7 +36,11 @@ pub struct Job {
     pub state: Option<JobState>,
     /// Where the job's log or report is.
     pub log: Option<String>,
+    /// Input plus output tokens.
     pub tokens: Option<i64>,
+    /// Every count and the cost the job's record gave; unknown for a job
+    /// recorded before they were kept.
+    pub usage: Usage,
     /// The model the job ran on and its family, recorded when it starts.
     /// Empty for a check.
     pub model: Option<String>,
@@ -48,6 +52,86 @@ pub struct Job {
     pub ended_at: Option<Timestamp>,
 }
 
+/// What a ticket's jobs used, as the sum of the values they recorded. A
+/// figure is partial when fewer than `jobs` gave it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Spent {
+    /// The jobs that ran a model and ended: every job but a check.
+    pub jobs: usize,
+    pub cost_usd: f64,
+    /// How many of `jobs` gave a cost.
+    pub cost_jobs: usize,
+    /// How much of `cost_usd` is the runner's estimate.
+    pub estimated_usd: f64,
+    /// Input, output, cache read and cache write, in that order.
+    pub tokens: Vec<TokenSum>,
+}
+
+/// One kind of token, summed over the jobs that gave it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TokenSum {
+    /// `input`, `output`, `cache_read` or `cache_write`.
+    pub kind: &'static str,
+    pub total: u64,
+    pub jobs: usize,
+}
+
+impl Spent {
+    pub fn of(jobs: &[Job]) -> Spent {
+        let ended: Vec<&Usage> = jobs
+            .iter()
+            .filter(|job| job.kind != JobKind::Check && job.state.is_some())
+            .map(|job| &job.usage)
+            .collect();
+        let sum = |kind, field: fn(&Usage) -> Option<u64>| {
+            let given: Vec<u64> = ended.iter().filter_map(|usage| field(usage)).collect();
+            TokenSum {
+                kind,
+                total: given.iter().fold(0, |sum, n| sum.saturating_add(*n)),
+                jobs: given.len(),
+            }
+        };
+        let costs = ended
+            .iter()
+            .filter_map(|usage| Some((usage.cost_usd?, usage.cost_estimated)));
+        Spent {
+            jobs: ended.len(),
+            cost_usd: costs.clone().map(|(cost, _)| cost).sum(),
+            cost_jobs: costs.clone().count(),
+            estimated_usd: costs
+                .filter(|(_, estimated)| *estimated == Some(true))
+                .map(|(cost, _)| cost)
+                .sum(),
+            tokens: vec![
+                sum("input", |usage| usage.input_tokens),
+                sum("output", |usage| usage.output_tokens),
+                sum("cache_read", |usage| usage.cache_read_tokens),
+                sum("cache_write", |usage| usage.cache_write_tokens),
+            ],
+        }
+    }
+
+    /// One line: the cost, then the tokens by kind, each marked with the job
+    /// count behind it when some jobs did not give it.
+    pub fn line(&self) -> String {
+        let of = |given: usize| match given == self.jobs {
+            true => String::new(),
+            false => format!(" ({given} of {} jobs)", self.jobs),
+        };
+        let mut line = format!("${:.2}{}", self.cost_usd, of(self.cost_jobs));
+        if self.estimated_usd > 0.0 {
+            line += &format!(", ${:.2} estimated", self.estimated_usd);
+        }
+        line += "; tokens:";
+        for (i, sum) in self.tokens.iter().enumerate() {
+            let kind = sum.kind.replace('_', " ");
+            let comma = if i == 0 { "" } else { "," };
+            line += &format!("{comma} {kind} {}{}", sum.total, of(sum.jobs));
+        }
+        line
+    }
+}
+
 /// How a job ended, held until the write that records its outcome.
 #[derive(Debug)]
 pub(super) struct JobEnd {
@@ -56,10 +140,13 @@ pub(super) struct JobEnd {
     state: JobState,
     log: String,
     tokens: Option<u64>,
+    usage: Usage,
 }
 
 const JOB_COLUMNS: &str = "jobs.id, run_id, kind, key, handle, state, log, tokens,
-                           jobs.started_at, jobs.ended_at, model, family, commit_sha";
+                           jobs.started_at, jobs.ended_at, model, family, commit_sha,
+                           input_tokens, output_tokens, cache_read_tokens,
+                           cache_write_tokens, cost_usd, cost_estimated";
 
 fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
     Ok(Job {
@@ -79,7 +166,27 @@ fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
         model: row.get(10)?,
         family: row.get(11)?,
         commit: row.get::<_, Option<String>>(12)?.map(CommitSha),
+        usage: Usage {
+            input_tokens: count(row, 13)?,
+            output_tokens: count(row, 14)?,
+            cache_read_tokens: count(row, 15)?,
+            cache_write_tokens: count(row, 16)?,
+            cost_usd: row.get(17)?,
+            cost_estimated: row.get(18)?,
+        },
     })
+}
+
+/// A count SQLite holds as a signed integer.
+fn count(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<u64>> {
+    Ok(row
+        .get::<_, Option<i64>>(index)?
+        .map(|count| u64::try_from(count).unwrap_or_default()))
+}
+
+/// A count as SQLite holds it; one past `i64::MAX` is held at the maximum.
+fn stored(count: Option<u64>) -> Option<i64> {
+    count.map(|count| i64::try_from(count).unwrap_or(i64::MAX))
 }
 
 impl Store {
@@ -188,6 +295,7 @@ impl Store {
             state: None,
             log: None,
             tokens: None,
+            usage: Usage::default(),
             model: None,
             family: None,
             commit: None,
@@ -300,7 +408,7 @@ impl Store {
         Ok(append)
     }
 
-    /// Record how a job ended.
+    /// Record how a job ended, with no usage beyond `tokens` known.
     pub fn finish_job(
         &self,
         job: JobId,
@@ -308,14 +416,35 @@ impl Store {
         log: &str,
         tokens: Option<u64>,
     ) -> Result<(), StoreError> {
+        self.finish_job_using(job, state, log, tokens, &Usage::default())
+    }
+
+    /// Record how a job ended and what it used.
+    pub fn finish_job_using(
+        &self,
+        job: JobId,
+        state: JobState,
+        log: &str,
+        tokens: Option<u64>,
+        usage: &Usage,
+    ) -> Result<(), StoreError> {
         self.conn.execute(
-            "UPDATE jobs SET state = ?2, log = ?3, tokens = ?4, ended_at = ?5 WHERE id = ?1",
+            "UPDATE jobs SET state = ?2, log = ?3, tokens = ?4, ended_at = ?5,
+                 input_tokens = ?6, output_tokens = ?7, cache_read_tokens = ?8,
+                 cache_write_tokens = ?9, cost_usd = ?10, cost_estimated = ?11
+             WHERE id = ?1",
             params![
                 job.0,
                 text(&state)?,
                 log,
-                tokens.map(|tokens| i64::try_from(tokens).unwrap_or(i64::MAX)),
-                self.now().0
+                stored(tokens),
+                self.now().0,
+                stored(usage.input_tokens),
+                stored(usage.output_tokens),
+                stored(usage.cache_read_tokens),
+                stored(usage.cache_write_tokens),
+                usage.cost_usd,
+                usage.cost_estimated,
             ],
         )?;
         Ok(())
@@ -333,7 +462,7 @@ impl Store {
         job: JobId,
         state: JobState,
         log: &str,
-        tokens: Option<u64>,
+        (tokens, usage): (Option<u64>, Usage),
     ) {
         let log = log.to_string();
         let end = JobEnd {
@@ -342,6 +471,7 @@ impl Store {
             state,
             log,
             tokens,
+            usage,
         };
         self.ending.replace(Some(end));
     }
@@ -359,7 +489,7 @@ impl Store {
         let Some(end) = ending.as_ref().filter(|end| end.ticket == ticket) else {
             return Ok(false);
         };
-        self.finish_job(end.job, end.state, &end.log, end.tokens)?;
+        self.finish_job_using(end.job, end.state, &end.log, end.tokens, &end.usage)?;
         Ok(true)
     }
 
@@ -369,11 +499,11 @@ impl Store {
         &self,
         held: Held<'_>,
         job: JobId,
-        (state, log, tokens): (JobState, &str, Option<u64>),
+        (state, log, tokens, usage): (JobState, &str, Option<u64>, &Usage),
         (name, payload): (&str, &serde_json::Value),
     ) -> Result<(), StoreError> {
         self.while_held(held, || {
-            self.finish_job(job, state, log, tokens)?;
+            self.finish_job_using(job, state, log, tokens, usage)?;
             self.append_event(held.ticket, name, payload)?;
             Ok(())
         })
@@ -486,6 +616,97 @@ mod tests {
     }
 
     #[test]
+    fn a_job_keeps_every_count_and_the_cost_its_record_gives() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let all = Usage {
+            input_tokens: Some(144),
+            output_tokens: Some(51_142),
+            cache_read_tokens: Some(9_050_561),
+            cache_write_tokens: Some(173_988),
+            cost_usd: Some(4.23),
+            cost_estimated: Some(false),
+        };
+        let some = Usage {
+            input_tokens: Some(3),
+            output_tokens: Some(4),
+            ..Usage::default()
+        };
+        for usage in [all, some] {
+            let job = store.new_job(run, id, JobKind::Build).unwrap().id;
+            let tokens = Some(usage.input_tokens.unwrap() + usage.output_tokens.unwrap());
+            store
+                .finish_job_using(job, JobState::Succeeded, "log", tokens, &usage)
+                .unwrap();
+        }
+        let jobs = store.jobs(id).unwrap();
+        assert_eq!(jobs[0].usage, all);
+        assert_eq!(jobs[0].tokens, Some(51_286));
+        // What the record lacked is unknown, not 0.
+        assert_eq!(jobs[1].usage, some);
+        assert_eq!(jobs[1].usage.cache_read_tokens, None);
+        assert_eq!(jobs[1].usage.cost_usd, None);
+        assert_eq!(jobs[1].usage.cost_estimated, None);
+    }
+
+    #[test]
+    fn a_tickets_spend_sums_what_its_jobs_gave_and_counts_the_jobs_behind_it() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let full = Usage {
+            input_tokens: Some(144),
+            output_tokens: Some(51_142),
+            cache_read_tokens: Some(9_050_561),
+            cache_write_tokens: Some(173_988),
+            cost_usd: Some(4.0),
+            cost_estimated: Some(true),
+        };
+        let bare = Usage {
+            input_tokens: Some(6),
+            output_tokens: Some(8),
+            ..Usage::default()
+        };
+        for usage in [full, bare] {
+            let job = store.new_job(run, id, JobKind::Review).unwrap().id;
+            store
+                .finish_job_using(job, JobState::Succeeded, "log", Some(1), &usage)
+                .unwrap();
+        }
+        // A check and a job still running are not counted.
+        let check = store.new_job(run, id, JobKind::Check).unwrap().id;
+        store
+            .finish_job(check, JobState::Failed, "log", None)
+            .unwrap();
+        store.new_job(run, id, JobKind::Fix).unwrap();
+
+        let spent = Spent::of(&store.jobs(id).unwrap());
+        assert_eq!(spent.jobs, 2);
+        assert_eq!((spent.cost_usd, spent.cost_jobs), (4.0, 1));
+        assert_eq!(spent.estimated_usd, 4.0);
+        let sums: Vec<_> = spent
+            .tokens
+            .iter()
+            .map(|t| (t.kind, t.total, t.jobs))
+            .collect();
+        assert_eq!(
+            sums,
+            [
+                ("input", 150, 2),
+                ("output", 51_150, 2),
+                ("cache_read", 9_050_561, 1),
+                ("cache_write", 173_988, 1)
+            ]
+        );
+        assert_eq!(
+            spent.line(),
+            "$4.00 (1 of 2 jobs), $4.00 estimated; tokens: input 150, output 51150, \
+             cache read 9050561 (1 of 2 jobs), cache write 173988 (1 of 2 jobs)"
+        );
+    }
+
+    #[test]
     fn the_author_families_are_those_recorded_on_build_and_fix_jobs() {
         let (store, _) = store();
         let id = ticket(&store, "work", &[]).id;
@@ -554,6 +775,7 @@ mod tests {
                 state: Some(JobState::Failed),
                 log: Some("logs/job-1.log".to_string()),
                 tokens: Some(1_200),
+                usage: Usage::default(),
                 model: None,
                 family: None,
                 commit: None,

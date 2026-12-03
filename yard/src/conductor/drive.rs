@@ -1509,14 +1509,14 @@ impl Conductor<'_> {
             conflict: None,
             merge_review: None,
         };
-        let (job, log, tokens) = match recovered {
+        let (job, log, spent) = match recovered {
             Some(done) => {
                 let tokens = done.tokens.and_then(|tokens| u64::try_from(tokens).ok());
-                (done.id, done.log.unwrap_or_default(), tokens)
+                (done.id, done.log.unwrap_or_default(), (tokens, done.usage))
             }
             None => {
                 let (job, result) = self.job(Step::Check, run, &spec, None)?;
-                (job, result.log, result.tokens)
+                (job, result.log, (result.tokens, result.usage))
             }
         };
         let commit = match self.git.changed(worktree)? {
@@ -1530,7 +1530,7 @@ impl Conductor<'_> {
             // The job is spent: a run after an unpark starts a new one. It
             // ends with the park, so a pass that dies first adopts it again.
             self.store
-                .end_job_with_next_write(ticket.id, job, JobState::Failed, &log, tokens);
+                .end_job_with_next_write(ticket.id, job, JobState::Failed, &log, spent);
             return Err(Halt::Park(ParkReport {
                 step: Step::Check,
                 reason: ParkReason::JobFailed,
@@ -2051,8 +2051,9 @@ impl Conductor<'_> {
         // also when it ended well before the stop reached it.
         let stopped = Facts::fold(&self.events(spec.ticket)?).stopped;
         if let Some((_, by)) = stopped.into_iter().find(|(stopped, _)| *stopped == job) {
+            let spent = (result.tokens, result.usage);
             self.store
-                .end_job_with_next_write(spec.ticket, job, state, &result.log, result.tokens);
+                .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
             return Err(Halt::Park(ParkReport {
                 step,
                 reason: ParkReason::JobFailed,
@@ -2060,7 +2061,7 @@ impl Conductor<'_> {
                 logs: vec![result.log],
             }));
         }
-        let ended = (state, result.log.as_str(), result.tokens);
+        let ended = (state, result.log.as_str(), result.tokens, &result.usage);
         let retried = match retry {
             true => self.retried(spec, job, state, &result)?,
             false => None,
@@ -2073,9 +2074,9 @@ impl Conductor<'_> {
                     .finish_job_held(held, job, ended, (&name, &payload))?;
             }
             None => {
-                let (state, log, tokens) = ended;
+                let (state, log, tokens, usage) = ended;
                 self.store
-                    .end_job_with_next_write(spec.ticket, job, state, log, tokens);
+                    .end_job_with_next_write(spec.ticket, job, state, log, (tokens, *usage));
             }
         }
         Ok((job, state, result, retried.is_some()))

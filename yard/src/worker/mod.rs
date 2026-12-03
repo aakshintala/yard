@@ -521,6 +521,7 @@ impl Worker {
             exit: exit.trim().to_string(),
             log: log.to_string(),
             tokens: result.tokens,
+            usage: result.usage,
             output: result.output,
             files,
         }))

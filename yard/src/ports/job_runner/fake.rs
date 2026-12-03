@@ -221,6 +221,7 @@ impl JobRunner for FakeJobRunner {
         Ok(JobResult {
             log: log.unwrap_or_else(|| format!("logs/{}.log", job.0)),
             tokens: Some(100),
+            usage: Default::default(),
             output,
         })
     }

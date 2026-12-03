@@ -49,7 +49,7 @@ pub use parks::{PARK_MOVED, Park, ParkRouting, last_record};
 pub use posts::{NewPost, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic};
 pub use reviews::{Cause, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
-pub use runs::{Job, Run};
+pub use runs::{Job, Run, Spent, TokenSum};
 pub use service::{MainChange, Spend, UnfinishedJob};
 pub use slots::Caps;
 pub use tickets::{NewTicket, Ticket, TicketKind, TicketState};

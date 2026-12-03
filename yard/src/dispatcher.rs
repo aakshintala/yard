@@ -745,10 +745,12 @@ fn park_failed(
 /// The median spend of merged tickets, per repo, as one pass reads it.
 pub type Medians = HashMap<String, Option<Spend>>;
 
-/// The spend brake: stop the ticket when its tokens pass [`SPEND_FACTOR`]
+/// The spend brake: stop the ticket when its spend passes [`SPEND_FACTOR`]
 /// times the median of its repo's merged tickets, by appending [`SPEND_STOPPED`].
-/// Checked at launch and before each job starts. Wall time is not spend
-/// and is not braked on. Once a role unparks a ticket the brake stopped, it
+/// Spend is cost when the ticket and every merged ticket in the median have
+/// one, estimated or not, and tokens (input plus output) otherwise; the
+/// payload's `measure` says which. Checked at launch and before each job
+/// starts. Wall time is not spend and is not braked on. Once a role unparks a ticket the brake stopped, it
 /// does not stop that ticket again.
 pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<bool, StoreError> {
     if store
@@ -767,13 +769,31 @@ pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<b
         return Ok(false);
     };
     let spend = store.spend(ticket)?;
-    if median.tokens <= 0 || spend.tokens <= SPEND_FACTOR * median.tokens {
-        return Ok(false);
-    }
-    let payload = json!({
-        "tokens": spend.tokens,
-        "median_tokens": median.tokens,
-    });
+    let payload = match (spend.cost_usd, median.cost_usd) {
+        (Some(cost), Some(median_cost)) => {
+            if median_cost <= 0.0 || cost <= SPEND_FACTOR as f64 * median_cost {
+                return Ok(false);
+            }
+            json!({
+                "measure": "cost",
+                "tokens": spend.tokens,
+                "median_tokens": median.tokens,
+                "cost_usd": cost,
+                "median_cost_usd": median_cost,
+                "estimated_share": spend.estimated_usd / cost,
+            })
+        }
+        _ => {
+            if median.tokens <= 0 || spend.tokens <= SPEND_FACTOR * median.tokens {
+                return Ok(false);
+            }
+            json!({
+                "measure": "tokens",
+                "tokens": spend.tokens,
+                "median_tokens": median.tokens,
+            })
+        }
+    };
     store.append_event(ticket, SPEND_STOPPED, &payload)?;
     Ok(true)
 }
@@ -788,7 +808,8 @@ fn sweep_conflict<'a>(ticket: &Ticket, in_flight: impl Iterator<Item = &'a Ticke
 }
 
 /// The median spend of merged tickets, measure by measure; `None` with
-/// fewer than [`MIN_MERGED`].
+/// fewer than [`MIN_MERGED`]. Its cost is `None` unless every one has a
+/// cost.
 fn median(spends: &[Spend]) -> Option<Spend> {
     if spends.len() < MIN_MERGED {
         return None;
@@ -798,9 +819,19 @@ fn median(spends: &[Spend]) -> Option<Spend> {
         values.sort_unstable();
         values[values.len() / 2]
     };
+    let cost = spends
+        .iter()
+        .map(|spend| spend.cost_usd)
+        .collect::<Option<Vec<f64>>>()
+        .map(|mut costs| {
+            costs.sort_unstable_by(f64::total_cmp);
+            costs[costs.len() / 2]
+        });
     Some(Spend {
         tokens: middle(|spend| spend.tokens),
         wall_ms: middle(|spend| spend.wall_ms),
+        cost_usd: cost,
+        estimated_usd: 0.0,
     })
 }
 
@@ -1757,7 +1788,11 @@ mod tests {
     }
 
     fn spend(tokens: i64, wall_ms: i64) -> Spend {
-        Spend { tokens, wall_ms }
+        Spend {
+            tokens,
+            wall_ms,
+            ..Spend::default()
+        }
     }
 
     #[test]

@@ -400,6 +400,7 @@ impl JobRunner for RemoteJobRunner {
         Ok(JobResult {
             log: dir.join(&ended.log).display().to_string(),
             tokens: ended.tokens,
+            usage: ended.usage,
             output,
         })
     }

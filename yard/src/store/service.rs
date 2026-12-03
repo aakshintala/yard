@@ -10,12 +10,18 @@ use super::{Held, Store, StoreError};
 use crate::ports::job_runner::{JobKind, JobState};
 use crate::types::{JobId, TicketId, Timestamp};
 
-/// What a ticket has spent so far: tokens over all its jobs, and wall clock
-/// over all its finished conductor passes, in milliseconds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+/// What a ticket has spent so far: tokens (input plus output) over all its
+/// jobs, wall clock over all its finished conductor passes, in milliseconds,
+/// and cost.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
 pub struct Spend {
     pub tokens: i64,
     pub wall_ms: i64,
+    /// The cost of its jobs, estimated or not, in USD. `None` when a job
+    /// that recorded tokens recorded no cost, so the sum would leave it out.
+    pub cost_usd: Option<f64>,
+    /// How much of `cost_usd` is the runner's estimate.
+    pub estimated_usd: f64,
 }
 
 /// A repo's main turning red or green, as `yardd` read it.
@@ -40,7 +46,25 @@ const SPEND: &str = "
     (SELECT COALESCE(SUM(jobs.tokens), 0) FROM jobs
      JOIN runs ON runs.id = jobs.run_id WHERE runs.ticket_id = tickets.id),
     (SELECT COALESCE(SUM(runs.ended_at - runs.started_at), 0) FROM runs
-     WHERE runs.ticket_id = tickets.id AND runs.ended_at IS NOT NULL)";
+     WHERE runs.ticket_id = tickets.id AND runs.ended_at IS NOT NULL),
+    (SELECT COALESCE(SUM(jobs.cost_usd), 0.0) FROM jobs
+     JOIN runs ON runs.id = jobs.run_id WHERE runs.ticket_id = tickets.id),
+    (SELECT COALESCE(SUM(jobs.cost_usd), 0.0) FROM jobs
+     JOIN runs ON runs.id = jobs.run_id
+     WHERE runs.ticket_id = tickets.id AND jobs.cost_estimated = 1),
+    (SELECT COUNT(*) FROM jobs JOIN runs ON runs.id = jobs.run_id
+     WHERE runs.ticket_id = tickets.id AND jobs.tokens IS NOT NULL
+       AND jobs.cost_usd IS NULL)";
+
+fn spend_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<Spend> {
+    let uncosted: i64 = row.get(4)?;
+    Ok(Spend {
+        tokens: row.get(0)?,
+        wall_ms: row.get(1)?,
+        cost_usd: (uncosted == 0).then(|| row.get(2)).transpose()?,
+        estimated_usd: row.get(3)?,
+    })
+}
 
 impl Store {
     /// The tickets `holder` has a live claim on, oldest first.
@@ -62,12 +86,7 @@ impl Store {
         let spend = self.conn.query_row(
             &format!("SELECT {SPEND} FROM tickets WHERE id = ?1"),
             [ticket.0],
-            |row| {
-                Ok(Spend {
-                    tokens: row.get(0)?,
-                    wall_ms: row.get(1)?,
-                })
-            },
+            spend_from,
         );
         match spend {
             Err(rusqlite::Error::QueryReturnedNoRows) => Err(StoreError::NoTicket(ticket)),
@@ -84,12 +103,7 @@ impl Store {
                  WHERE events.ticket_id = tickets.id AND events.name = 'merge.done')"
         ))?;
         let spends = statement
-            .query_map([repo], |row| {
-                Ok(Spend {
-                    tokens: row.get(0)?,
-                    wall_ms: row.get(1)?,
-                })
-            })?
+            .query_map([repo], spend_from)?
             .collect::<Result<_, _>>()?;
         Ok(spends)
     }
@@ -217,6 +231,7 @@ mod tests {
 
     use super::*;
     use crate::ports::clock::fake::FakeClock;
+    use crate::ports::job_runner::Usage;
     use crate::store::testing::{store, ticket};
     use crate::types::Timestamp;
 
@@ -317,9 +332,12 @@ mod tests {
             .append_event(merged, "merge.done", &json!({"pr": 1, "commit": "m1"}))
             .unwrap();
 
+        // A job with tokens and no cost leaves the cost unknown.
         let want = Spend {
             tokens: 100,
             wall_ms: 3_000,
+            cost_usd: None,
+            estimated_usd: 0.0,
         };
         assert_eq!(store.spend(t).unwrap(), want);
         assert_eq!(store.merged_spends("example/widgets").unwrap(), [want]);
@@ -327,6 +345,35 @@ mod tests {
             store.spend(TicketId(99)),
             Err(StoreError::NoTicket(_))
         ));
+    }
+
+    #[test]
+    fn spend_has_a_cost_once_every_job_with_tokens_has_one() {
+        let (store, _) = store();
+        let t = ticket(&store, "t", &[]).id;
+        let run = store.start_run(t, "h").unwrap();
+        let end = |cost_usd, cost_estimated| {
+            let job = store.new_job(run, t, JobKind::Build).unwrap();
+            let usage = Usage {
+                cost_usd,
+                cost_estimated,
+                ..Usage::default()
+            };
+            store
+                .finish_job_using(job.id, JobState::Succeeded, "log", Some(10), &usage)
+                .unwrap();
+        };
+        end(Some(3.0), Some(false));
+        end(Some(1.0), Some(true));
+        // A check records no tokens and does not stand in the way.
+        store.new_job(run, t, JobKind::Check).unwrap();
+        let spend = store.spend(t).unwrap();
+        assert_eq!(spend.tokens, 20);
+        assert_eq!(spend.cost_usd, Some(4.0));
+        assert_eq!(spend.estimated_usd, 1.0);
+
+        end(None, None);
+        assert_eq!(store.spend(t).unwrap().cost_usd, None);
     }
 
     #[test]

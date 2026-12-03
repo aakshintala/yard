@@ -18,7 +18,7 @@ use yard::ports::git::fake::FakeGit;
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::github::{BaseCi, CheckState};
 use yard::ports::job_runner::fake::FakeJobRunner;
-use yard::ports::job_runner::{JobKind, JobOutput, JobRunner, JobSpec, JobState};
+use yard::ports::job_runner::{JobKind, JobOutput, JobRunner, JobSpec, JobState, Usage};
 use yard::service::server::{Request, Response, Server};
 use yard::service::{Lanes, Ports, ServiceError, Shared, run_pass};
 use yard::store::{Caps, Cause, NewTicket, Store, TicketKind};
@@ -880,10 +880,64 @@ fn the_spend_brake_stops_a_ticket_at_three_times_the_median() {
     let stop = events.last().unwrap();
     assert_eq!(stop.name, "spend.stopped");
     assert_eq!(stop.payload["median_tokens"], 100);
+    // The merged tickets record no cost, so the brake counts tokens.
+    assert_eq!(stop.payload["measure"], "tokens");
+    assert!(stop.payload.get("cost_usd").is_none());
 
     // Once unparked, the brake lets it run.
     world.ask(&["unpark", "t-4", "--by", "flywheel"]);
     assert_eq!(world.tick(), [costly]);
+}
+
+#[test]
+fn the_spend_brake_counts_cost_when_every_ticket_compared_has_one() {
+    let world = World::new("brake-cost");
+    let spent = |id: TicketId, tokens: u64, cost_usd: f64, cost_estimated: bool| {
+        let run = world.store.start_run(id, "lane-host").unwrap();
+        let job = world.store.new_job(run, id, JobKind::Build).unwrap();
+        let usage = Usage {
+            cost_usd: Some(cost_usd),
+            cost_estimated: Some(cost_estimated),
+            ..Usage::default()
+        };
+        world
+            .store
+            .finish_job_using(job.id, JobState::Succeeded, "log", Some(tokens), &usage)
+            .unwrap();
+        world.store.end_run(run, "done").unwrap();
+    };
+    for title in ["m1", "m2", "m3"] {
+        let merged = world.ticket(title, TicketKind::Task);
+        spent(merged, 100, 1.0, false);
+        let merge = json!({"pr": 1, "commit": "m"});
+        world
+            .store
+            .append_event(merged, "merge.done", &merge)
+            .unwrap();
+    }
+    let brake = |id| {
+        let mut medians = yard::dispatcher::Medians::new();
+        yard::dispatcher::brake(&world.store, id, &mut medians).unwrap()
+    };
+    // Ten times the median's tokens, but cheap: cost decides.
+    let long = world.ticket("long", TicketKind::Task);
+    spent(long, 1_000, 2.0, false);
+    assert!(!brake(long));
+
+    // Few tokens, but dear, a quarter of it estimated.
+    let dear = world.ticket("dear", TicketKind::Task);
+    spent(dear, 50, 3.0, false);
+    spent(dear, 10, 1.0, true);
+    assert!(brake(dear));
+    let events = world.store.events(dear).unwrap();
+    let stop = events.last().unwrap();
+    assert_eq!(stop.name, "spend.stopped");
+    assert_eq!(stop.payload["measure"], "cost");
+    assert_eq!(stop.payload["cost_usd"], 4.0);
+    assert_eq!(stop.payload["median_cost_usd"], 1.0);
+    assert_eq!(stop.payload["estimated_share"], 0.25);
+    assert_eq!(stop.payload["tokens"], 60);
+    assert_eq!(stop.payload["median_tokens"], 100);
 }
 
 #[test]

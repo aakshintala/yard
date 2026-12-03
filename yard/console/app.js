@@ -559,6 +559,15 @@ function archiveView(v) {
   return `${topicList(v.topics.concat(older), "No closed topics yet.")}${olderButton(v.next_before)}`;
 }
 
+/* A ticket's cost and tokens by kind: sums of what its jobs recorded, each marked partial with the jobs behind it. */
+function spendCard(s) {
+  const of = n => n === s.jobs ? "" : ` (${n} of ${s.jobs} jobs)`;
+  const kinds = { input: "Input", output: "Output", cache_read: "Cache read", cache_write: "Cache write" };
+  const est = s.estimated_usd > 0 ? `, $${s.estimated_usd.toFixed(2)} estimated` : "";
+  return `<div class="card"><h3>Spend</h3><dl class="kv"><dt>Cost</dt><dd>$${s.cost_usd.toFixed(2)}${of(s.cost_jobs)}${est}</dd>
+    ${s.tokens.map(k => `<dt>${esc(kinds[k.kind] || k.kind)} tokens</dt><dd>${Number(k.total).toLocaleString("en")}${of(k.jobs)}</dd>`).join("")}</dl></div>`;
+}
+
 function ticketView(t, [openTs, closedTs]) {
   let h = `<div class="l1"><span class="id">${esc(t.id)}</span><span class="tag plain">${esc(t.repo)}</span>${t.host ? `<span class="meta">on the ${esc(t.host)}</span>` : ""}</div>
     <div class="qtitle">${esc(t.title)}</div><div class="pos ${TONE[t.tone] || ""}">${esc(t.position)}</div>`;
@@ -573,6 +582,7 @@ function ticketView(t, [openTs, closedTs]) {
   if (httpsOnly(t.issue_url)) links.push(`<a href="${esc(t.issue_url)}" target="_blank" rel="noopener noreferrer" data-ext="issue #${esc(t.issue)}">Issue #${esc(t.issue)}</a>`);
   if (links.length) h += `<div class="card"><h3>Links</h3><div class="linkrow">${links.join("")}</div></div>`;
   if (t.review) h += `<div class="card"><h3>Review</h3><p>${esc(t.review)}</p></div>`;
+  if (t.spend && t.spend.jobs) h += spendCard(t.spend);
   const who = d => d.kind === "owner" ? "owner answer" : `${esc(d.decided_by || d.kind)} decided${d.ratified_by ? `, ${esc(d.ratified_by)} ratified` : d.kind === "team" ? ", not yet ratified" : ""}`;
   h += `<div class="card"><h3>Decisions</h3>${t.decisions.length
     ? t.decisions.map(d => `<p><span class="id">${esc(d.id)}</span> ${esc(d.text)}<br><span class="meta">${who(d)}</span></p>`).join("")
