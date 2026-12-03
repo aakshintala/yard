@@ -36,7 +36,7 @@ Why mirrors and not forks: an account cannot fork its own repo, and a pull reque
 | Yard's Apps | The agents App and the reviewer App are installed on the `yard` arm's mirrors only |
 | Issues | Each mirror gets one issue, its pair's ticket, from the frozen text of section 4. It is the first thing created there, so it is number 1 in both mirrors of the pair. Nothing else is created on a mirror before its ticket runs: an issue or a PR takes a number that a reset of the git history does not give back |
 | Clones | Each arm works from its own clone of each of its mirrors, under its own worktree root and run directory. No eval worktree is cut from a clone of the real repo |
-| Branch names | Every eval branch starts `eval-`. A mirror's issues number from 1, so without the prefix an eval branch could carry the name of an old branch of the real repo |
+| Branch names | Every eval branch starts `eval-<pair>-`. Every mirror's ticket is issue 1, so without the pair a branch name would repeat across mirrors in one worktree root, and without the prefix it could carry the name of an old branch of the real repo |
 | After | The mirrors are archived when the report is written. Nothing is carried back to the real repo by the eval; a ticket's fix lands there later through whichever system is in use |
 
 UNVERIFIED: that the product repo's CI passes on a mirror at the pinned commit with no change. E2 checks it on a smoke pair, two more mirrors made the same way that carry no ticket of the 10 and are deleted after.
