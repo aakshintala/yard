@@ -47,8 +47,12 @@ One role triages all 10 once, before either arm starts, and writes each issue's 
 | Rule | Detail |
 |---|---|
 | Pool | Issues open on the product repo, filed after a cutoff date the triage role names, that no lane has started |
-| Strata | 4 small, 4 medium, 2 that need a plan. Across them: about 4 bugs, 3 test-only, 3 enhancements, at least one bug whose fix a user sees |
-| Draw | At random within each stratum, by a seed written into the report. Nobody hand-picks |
+| Sizes | The triage role gives every pool issue a size before the draw, and the assignment is written into `eval/` with the seed: needs-plan is the label; small is an expected diff of at most 100 lines in at most 3 files; medium is anything larger. A size judged after the draw is not random |
+| Strata | By size only: 4 small, 4 medium, 2 that need a plan |
+| Draw | At random within each stratum, by a seed. Nobody hand-picks |
+| Type check | The draw stands when it holds at least 2 bugs, 2 test-only tickets and 2 enhancements, and one bug whose fix a user sees. Otherwise it is drawn again with the seed plus one. Every seed tried is in the report |
+| A short pool | If the pool cannot fill the strata, the eval waits for it. The left-out rules are not relaxed |
+| Held on the real repo | From the draw until the run ends, the 10 are marked blocked on the product repo with a one-line comment naming the eval, so no real lane starts one and no ruling written there reaches both arms |
 | Left out | Anything that must run on macOS; anything behind an open blocker; any two tickets whose expected files overlap; anything whose fix touches CI or the gate; flake tickets, whose outcome is luck |
 | Not covered | Diagnosis of an intermittent failure. An optional eleventh item, outside the 10 and outside every total: a closed flake whose fix commit names its cause, with both mirrors' eleventh branch pinned at that fix's parent, scored on whether each arm names the known cause |
 
@@ -71,10 +75,11 @@ Role work is part of what is compared: the old tools spend a large share of thei
 
 | Part | Rule |
 |---|---|
-| `old` arm | A scheduler session and one orchestrator session per ticket, started for the eval from the old tools' role documents. The live sessions that run the real repo take no part |
+| `old` arm | A scheduler session and one orchestrator session per ticket, started for the eval. The live sessions that run the real repo take no part |
+| What the eval's scheduler gets | Its own run directory, its own role name for reports, its own copy of the scheduler's scripts pointed at the mirror (E1), and the scheduler's standing rules: its authority lines, its round cap, its job models as section 5 pins them, and its recipes for steering, parking and launching. Not the live scheduler's history of the real repo, which would give the `old` arm context the `yard` arm lacks |
 | `yard` arm | Roles as roles.md activations, from the charter drafts of move.md section 9. The eval is where those drafts are first tested |
-| Rulings | One ruling role serves both arms and never sees a diff from either. It rules from the question's text |
-| Replay | Every ruling goes into one log, keyed by its question. When an arm asks what is materially a question already in the log, it gets the logged answer word for word. A new question is answered fresh and marked so |
+| Rulings | One ruling role serves both arms and never sees a diff from either. It rules from the question's text, which reaches it through the eval's script with the arm, branch and session names removed (E3): the wording of a system's questions would otherwise tell it which arm is asking |
+| Replay | Every ruling goes into one log, keyed by its question. When an arm asks what is materially a question already in the log, it gets the logged answer word for word. A new question is answered fresh and marked so. The first of two like questions to be logged is the fresh one; the second is a replay even if it was asked before the answer was written |
 | Cost of a ruling | The measured cost of the fresh answer is charged to every arm that asked, replayed or not. The count of rulings asked is kept per arm |
 | Frozen memory | No wiki page, ADR or lesson is written from the eval until both arms of every pair have ended, so one arm's finding cannot reach the other through shared memory |
 | The owner | A question only the owner can answer is logged and replayed the same way |
@@ -117,17 +122,19 @@ Both arms are priced with yard's price list, from token counts, so a subscriptio
 |---|---|---|
 | `yard` | Each job's four token counts and cost; each activation's usage | None once jobs record cost |
 | `old`, delegated jobs | The old tools' cost ledger, one line per finished job, joined to the ticket by its worktree path | A job that was killed may report fewer tokens than it used, on harnesses that report usage only at the end |
-| `old`, sessions | The orchestrator's and the scheduler's session transcripts, usage per turn. A turn caused by one ticket is that ticket's; a turn that served several is split evenly among them | In-session subagents are counted only if the transcript carries their usage. UNVERIFIED |
+| `old`, sessions | The orchestrator's and the scheduler's session transcripts, usage per turn. A turn caused by one ticket is that ticket's. A turn that served several is split: its input tokens evenly, since they are mostly the shared context, and its output tokens by the count of tool calls that name each ticket | In-session subagents are counted only if the transcript carries their usage. UNVERIFIED |
 
-The report gives each arm's cost with the estimated part shown apart. A comparison that turns on the estimated part is reported as not settled.
+The report gives each arm's cost with the estimated part shown apart. The report also gives the share of the `old` arm's cost that came from split turns. A comparison that turns on the estimated part, or an `old` cost of which more than a fifth came from split turns, is reported as not settled.
 
 ## 8. Running it
 
 | Rule | Detail |
 |---|---|
-| Pairs at once | 2, so the eval's lanes do not crowd each other or the real repo's work |
+| Pairs at once | 2, which is 4 lanes |
 | Hosts | Both arms of a pair run on the same host |
-| Stopping a ticket | An arm's ticket stops when it has cost more than three times the dearer arm's median so far, or has waited 24 hours on anything but quota or a ruling. It is recorded as not merged, with the reason |
+| Slots | The eval's lanes count inside the host's existing cap on lanes. The scheduler of the real repo holds 4 slots free for the eval's length; no cap is raised |
+| Load | The host's count of running lanes is recorded when each eval lane starts, so a slow ticket can be checked against load |
+| Stopping a ticket | An arm's ticket stops when it has cost more than three times the dearer arm's median so far, or, until three pairs have ended, more than `eval/config`'s fixed cap (40 dollars to start), or has waited 24 hours on anything but quota or a ruling. It is recorded as not merged, with the reason |
 | A bug in a system | A tooling bug that stops a ticket is that arm's result for that ticket. It is filed and may be fixed, but the ticket is not run again. A bug in the eval's own setup (a mirror's CI, a script of section 9) is fixed and the pair is run again from the start, both arms |
 | The real repo | Untouched. The fence of move.md section 6 and the old tools' own guards stay as they are; the eval's sessions are configured for the mirrors only |
 
@@ -157,7 +164,7 @@ Ten tickets show a large difference and hide a small one. The report says so, an
 |---|---|
 | move.md section 6 | The bar "hands per merged ticket at or below the old tools' figure" is replaced by "the eval of eval.md has run and its report's second result holds, or the report's questions are answered". The other bars stay. The old tools' figure is still counted, as the eval's baseline |
 | move.md section 7 preconditions | A row: the eval's report |
-| move.md section 8 | The labels that stay on the product repo's issues after the switch are those that describe the issue or that CI and the repo's docs read: the type labels, the area labels, the split and mutants labels, and the triage outcomes (duplicate, invalid, wontfix, question, the release-deferral labels, the contributor labels). The workflow-state labels come off. The exact names are in the repo's own label document, which its triage role amends in the same evening |
+| move.md section 8 | The labels that stay on the product repo's issues after the switch are those that describe the issue or that CI and the repo's docs read: the type labels (the test-only label among them), the area labels, the split and mutants labels, and the triage outcomes (duplicate, invalid, wontfix, question, the release-deferral labels, the contributor labels). The workflow-state labels come off. The exact names are in the repo's own label document, which its triage role amends by a docs PR through that repo's own workflow, opened at the switch |
 
 ## 11. What must exist first
 
@@ -181,7 +188,7 @@ In the old tools' repo, not yard's. Done when:
 
 - [ ] Every place that names the product repo reads one setting instead, with the product repo as its default; the brief templates take the repo's name and checkout path as values.
 - [ ] A ticket started with the setting pointing at a scratch repo opens its PR, reads its rulings and merges there, and makes no call to the product repo.
-- [ ] The guard that limits which repos a lane's GitHub calls may reach is not changed by this ticket. Adding a repo to it widens a permission and is done apart, by whoever may.
+- [ ] The guard that limits which repos a lane's GitHub calls may reach is not changed by this ticket. Adding a repo to it widens a permission and is done apart, by the owner.
 
 ### E2. The two mirrors
 
@@ -200,12 +207,14 @@ In yard's repo under `eval/`. Done when:
 - [ ] The cost of an `old` ticket is the sum of section 7.1's sources, with the estimated part apart; a test covers the even split of a shared turn.
 - [ ] One command writes the judge's input for a merged ticket: the frozen issue and the squashed diff with names, trailers and harness markers removed. A test shows a diff from each arm is not told apart by any string the strip should remove.
 - [ ] The rubric of section 7 is a file the judge is given word for word.
+- [ ] One command passes a question to the ruling role with the arm, branch and session names removed, and writes the question, its match if any and the answer to the ruling log.
 
 ### E4. The draw and the frozen issues
 
 Done when:
 
-- [ ] The pool, the strata, the seed and the 10 drawn are in a file in `eval/`; the triage role has written each issue's frozen text.
+- [ ] The pool with each issue's size, every seed tried and the 10 drawn are in a file in `eval/`; the triage role has written each issue's frozen text.
+- [ ] The 10 are marked blocked on the product repo with a comment naming the eval; E5 ends by removing the mark.
 - [ ] The issues exist on both mirrors with the same numbers.
 
 ### E5. The run
