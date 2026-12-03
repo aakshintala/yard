@@ -58,25 +58,5 @@
     "target": "second disk",
     "nightly_at": 1796180400000,
     "nightly_ok": true
-  },
-  "recorded_answers": [
-    {
-      "decision": 412,
-      "text": "Yes, drop the per-answer touch.",
-      "role": "design",
-      "said_at": 1796217660000,
-      "recorded_at": 1796217720000,
-      "topic": 88,
-      "retracted": false
-    },
-    {
-      "decision": 397,
-      "text": "Go with the staged plan.",
-      "role": "coordinator",
-      "said_at": 1796130000000,
-      "recorded_at": 1796130300000,
-      "topic": null,
-      "retracted": true
-    }
-  ]
+  }
 }
