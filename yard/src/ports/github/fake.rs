@@ -1,8 +1,8 @@
 use std::cell::{Cell, RefCell};
 
 use super::{
-    BaseCi, Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, Rerun, Reruns,
-    ReviewStatus, RunAttempt,
+    BaseCi, Check, CheckState, FailedLog, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, Rerun,
+    Reruns, ReviewStatus, RunAttempt,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber};
@@ -28,6 +28,7 @@ pub struct FakeGitHub {
     die_after_merge: Cell<bool>,
     die_after_rerun: Cell<bool>,
     failed_tests: RefCell<Vec<(CommitSha, Vec<String>)>>,
+    failed_logs: RefCell<Vec<(CommitSha, FailedLog)>>,
     reruns: RefCell<Vec<CommitSha>>,
     extra_runs: RefCell<Vec<(CommitSha, RunAttempt, bool)>>,
     next_rerun: RefCell<Option<Rerun>>,
@@ -59,6 +60,7 @@ impl FakeGitHub {
             die_after_merge: Cell::new(false),
             die_after_rerun: Cell::new(false),
             failed_tests: RefCell::new(Vec::new()),
+            failed_logs: RefCell::new(Vec::new()),
             reruns: RefCell::new(Vec::new()),
             extra_runs: RefCell::new(Vec::new()),
             next_rerun: RefCell::new(None),
@@ -180,6 +182,15 @@ impl FakeGitHub {
     pub fn set_failed_tests(&self, commit: &CommitSha, tests: &[&str]) {
         let tests = tests.iter().map(|name| name.to_string()).collect();
         self.failed_tests.borrow_mut().push((commit.clone(), tests));
+    }
+
+    /// A failed job's log on `commit`, for [`GitHub::failed_logs`].
+    pub fn add_failed_log(&self, commit: &CommitSha, job: &str, log: &str) {
+        let log = FailedLog {
+            job: job.to_string(),
+            log: log.to_string(),
+        };
+        self.failed_logs.borrow_mut().push((commit.clone(), log));
     }
 
     /// Every commit whose failed jobs were rerun, oldest first.
@@ -450,6 +461,13 @@ impl GitHub for FakeGitHub {
         let found = tests.iter().find(|(on, _)| on == commit);
         let tests = found.map(|(_, tests)| tests.clone()).unwrap_or_default();
         Ok(Reruns { runs, tests })
+    }
+
+    /// The logs added for `commit`.
+    fn failed_logs(&self, _repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
+        let logs = self.failed_logs.borrow();
+        let on = logs.iter().filter(|(on, _)| on == commit);
+        Ok(on.map(|(_, log)| log.clone()).collect())
     }
 
     fn base_ci(&self, _repo: &str) -> Result<BaseCi, PortError> {

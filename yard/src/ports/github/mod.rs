@@ -173,6 +173,14 @@ pub struct Reruns {
     pub tests: Vec<String>,
 }
 
+/// A failed CI job and its log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedLog {
+    pub job: String,
+    /// Empty when GitHub no longer has it.
+    pub log: String,
+}
+
 /// The review status yard posts on a commit. The ruleset on `main` requires it
 /// on the exact commit being merged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,6 +268,10 @@ pub trait GitHub {
     /// nothing, so it is safe to call on a commit that has no failed run:
     /// only a run past its first attempt is reported.
     fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError>;
+
+    /// The failed jobs of the failed Actions runs on `commit`, each run at
+    /// its latest attempt, with their logs. Asks for nothing.
+    fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError>;
 
     /// CI on the head of the base branch: green when every check passed, red
     /// when all have finished and one failed, pending while any is still
@@ -362,6 +374,10 @@ impl GitHub for ForTicket<'_> {
 
     fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
         self.scoped(|github| github.past_reruns(repo, commit))
+    }
+
+    fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
+        self.scoped(|github| github.failed_logs(repo, commit))
     }
 
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {

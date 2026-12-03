@@ -24,8 +24,8 @@ use serde_json::{Value, json};
 use ureq::http::{Request, Response};
 
 use super::{
-    BaseCi, Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, Rerun, Reruns,
-    ReviewStatus, RunAttempt,
+    BaseCi, Check, CheckState, FailedLog, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, Rerun,
+    Reruns, ReviewStatus, RunAttempt,
 };
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
@@ -897,6 +897,8 @@ const ACTIONS: &str = "github-actions";
 #[derive(Deserialize)]
 struct Job {
     id: i64,
+    #[serde(default)]
+    name: String,
     status: String,
     conclusion: Option<String>,
 }
@@ -1232,6 +1234,36 @@ impl GitHub for LiveGitHub {
             }
         }
         Ok(found)
+    }
+
+    /// Lists the Actions runs on `commit`, every page, and reads the log of
+    /// each failed job of each failed run's latest attempt.
+    fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
+        let mut logs = Vec::new();
+        for run in self.ci_runs(repo, commit)? {
+            if !failed_conclusion(&run.status, run.conclusion.as_deref()) {
+                continue;
+            }
+            for job in self.jobs(repo, run.id, run.run_attempt)? {
+                if !failed_conclusion(&job.status, job.conclusion.as_deref()) {
+                    continue;
+                }
+                let answer = self.call(
+                    App::Agents,
+                    repo,
+                    "GET",
+                    "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
+                    &format!("/repos/{repo}/actions/jobs/{}/logs", job.id),
+                    None,
+                )?;
+                let log = match answer.ok() {
+                    true => answer.body,
+                    false => String::new(),
+                };
+                logs.push(FailedLog { job: job.name, log });
+            }
+        }
+        Ok(logs)
     }
 
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {

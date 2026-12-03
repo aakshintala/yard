@@ -718,6 +718,7 @@ impl World {
             if world.parked {
                 world.push(Event::Unparked {
                     by: "flywheel".to_string(),
+                    ruling: None,
                 });
             }
         };
@@ -749,6 +750,7 @@ impl World {
             ),
             6 | 7 if self.parked => self.push(Event::Unparked {
                 by: "flywheel".to_string(),
+                ruling: None,
             }),
             8 if self.rng.chance(10) => self.push(Event::CloseRequested {
                 reason: "won't do".to_string(),
@@ -1185,7 +1187,7 @@ fn any_event(rng: &mut Rng) -> Event {
             ]),
         ),
         33 => Event::RoundsAcknowledged { by },
-        34 => Event::Unparked { by },
+        34 => Event::Unparked { by, ruling: None },
         35 => Event::MergeRepairStarted {
             main: commit,
             files: vec!["a".to_string()],
@@ -1479,6 +1481,7 @@ fn the_strict_park_check_fails_on_a_job_failure_park() {
     assert!(!holds(&EVERY_PARK_HOLDS, the_fold, &events, None));
     events.push(Event::Unparked {
         by: "flywheel".to_string(),
+        ruling: None,
     });
     assert!(holds(&EVERY_PARK_HOLDS, the_fold, &events, None));
 }
@@ -1535,6 +1538,7 @@ fn a_conflict_park_holds_until_its_unpark() {
         park(Step::Merge, ParkReason::MergeConflict),
         Event::Unparked {
             by: "flywheel".to_string(),
+            ruling: None,
         },
     ]);
     for commit in ["m1", "m2"] {
@@ -1567,6 +1571,7 @@ fn the_terminal_check_fails_on_a_fold_that_moves_after_the_close() {
     });
     events.push(Event::Unparked {
         by: "flywheel".to_string(),
+        ruling: None,
     });
     assert!(holds(&AFTER_MERGE_IS_TERMINAL, the_fold, &events, None));
     assert!(!holds(

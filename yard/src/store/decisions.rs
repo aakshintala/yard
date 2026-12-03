@@ -68,10 +68,10 @@ impl Store {
         Ok(decision)
     }
 
-    /// Record `by`'s decision on `ticket` and append `events` after it, in
-    /// one transaction: `yard answer` records the answer with
-    /// `questions.answered` and `unparked`, and `yard unpark --note` the
-    /// note with `unparked`. `check` reads the ticket's record
+    /// Record `by`'s decision on `ticket` and append the events `events`
+    /// makes of it, in one transaction: `yard answer` records the answer
+    /// with `questions.answered` and `unparked`, and `yard unpark --note` the
+    /// note with `unparked` naming it. `check` reads the ticket's record
     /// inside the transaction; when it refuses, nothing is written.
     pub fn record_answer(
         &self,
@@ -79,17 +79,54 @@ impl Store {
         by: &str,
         sentence: &str,
         check: impl FnOnce(&[EventRow]) -> Result<(), String>,
-        events: &[(String, Value)],
+        events: impl FnOnce(&Decision) -> Vec<(String, Value)>,
     ) -> Result<Decision, StoreError> {
         let tx = self.transaction()?;
         check(&self.events(ticket)?).map_err(|reason| StoreError::Refused { ticket, reason })?;
         let decision =
             self.insert_decision(ticket, DecisionKind::Role, sentence, None, Some(by), None)?;
-        for (name, payload) in events {
-            self.append_event(ticket, name, payload)?;
+        for (name, payload) in events(&decision) {
+            self.append_event(ticket, &name, &payload)?;
         }
         tx.commit()?;
         Ok(decision)
+    }
+
+    /// A bare `yard unpark`: append `unparked` by `by`, with `ruling` the
+    /// newest decision recorded on `ticket` after its last `parked` was
+    /// written, when there is one, in one transaction. `check` runs inside it; when it
+    /// refuses, nothing is written.
+    pub fn unpark(
+        &self,
+        ticket: TicketId,
+        by: &str,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<EventRow, StoreError> {
+        let tx = self.transaction()?;
+        check().map_err(|reason| StoreError::Refused { ticket, reason })?;
+        let parked = self
+            .events(ticket)?
+            .into_iter()
+            .rev()
+            .find(|row| row.name == "parked");
+        let ruling = match parked {
+            Some(park) => self
+                .conn
+                .query_row(
+                    "SELECT MAX(n) FROM decisions WHERE ticket_id = ?1 AND at > ?2",
+                    params![ticket.0, park.at.0],
+                    |row| row.get::<_, Option<i64>>(0),
+                )?
+                .map(|n| format!("D-{}-{n}", ticket.0)),
+            None => None,
+        };
+        let mut payload = serde_json::json!({ "by": by });
+        if let Some(ruling) = ruling {
+            payload["ruling"] = Value::String(ruling);
+        }
+        let row = self.append_event(ticket, "unparked", &payload)?;
+        tx.commit()?;
+        Ok(row)
     }
 
     /// Insert a decision, inside the caller's transaction.
