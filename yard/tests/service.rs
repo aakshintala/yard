@@ -1069,6 +1069,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
     let jobs = world.lanes.jobs.lock().unwrap();
     let spec = JobSpec {
         ticket: a,
+        ticket_kind: TicketKind::Task,
         kind: JobKind::Build,
         worktree: PathBuf::from("w"),
         brief: String::new(),
@@ -1124,6 +1125,7 @@ impl World {
         let build = self.store.new_job(run, ticket, JobKind::Build).unwrap();
         let spec = JobSpec {
             ticket,
+            ticket_kind: TicketKind::Task,
             kind: JobKind::Build,
             worktree: PathBuf::from("w"),
             brief: String::new(),

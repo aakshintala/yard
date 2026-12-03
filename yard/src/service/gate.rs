@@ -387,6 +387,7 @@ mod tests {
     fn spec(kind: JobKind) -> JobSpec {
         JobSpec {
             ticket: crate::types::TicketId(1),
+            ticket_kind: crate::store::TicketKind::Task,
             kind,
             worktree: PathBuf::from("w"),
             brief: String::new(),
