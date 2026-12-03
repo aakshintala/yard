@@ -498,11 +498,11 @@ Two levels only: a piece of work holds threads. Rejected: grouping by repo (two 
 
 ### Headlines
 
-Every post by a role carries `headline`: one line, at most 140 bytes, saying in plain words what the post changes for its reader. `yard post --headline <text>`; a role's post without one is refused, writing nothing. A question's headline is its `title`, so `--headline` is not given there. `yardd`'s own posts carry a headline from a fixed template. The owner's posts carry none.
+Every post by a role carries `headline`: one line, at most 140 bytes, saying in plain words what the post changes for its reader. `yard post --headline <text>`; a role's post without one is refused, writing nothing. A question's headline is its `title`, so `--headline` is not given there. A body that is one line of at most 140 bytes is its own headline, and `--headline` may be left off. A post that records an answer the owner gave (`yard answer`) takes its headline from `yardd`'s template, the option's key and label, not from the recording role's words. `yardd`'s own posts carry a headline from a fixed template. The owner's posts carry none.
 
 The console shows the headline and keeps the body behind "Show the detail". A post from before this column shows its first line.
 
-`yardd` cannot check that a headline is plain. The activation preamble states the rule: no ticket or post ids, no names of yard's parts, a verb, and what the reader should now know or do. The self-improvement run reads the owner's "Summarise" presses per role as a signal that headlines did not do their job.
+`yardd` cannot check that a headline is plain. The activation preamble states the rule: a verb, and what the reader should now know or do; and in a thread the owner is a member of, no ticket or post ids and no names of yard's parts. Between roles an id is often the plainest word. The self-improvement run reads the owner's "Summarise" presses per role as a signal that headlines did not do their job.
 
 Rejected: `yardd` writing each headline with a model. It costs a job per post and puts a second voice between the role and the reader.
 
@@ -512,11 +512,12 @@ Rejected: `yardd` writing each headline with a model. It costs a job per post an
 
 ### Pieces of work and streams
 
-Table `works`: `id`, `slug` (`[a-z][a-z0-9-]*`, unique), `name`, `kind` (`work` or `stream`), `state` (`open` or `finished`), `opened_by`, `keeper` (a role, streams only), `at`, `finished_at`. A root post gains `work` (a `works.id` or NULL).
+Table `works`: `id`, `slug` (`[a-z][a-z0-9-]*`, unique), `name`, `kind` (`work` or `stream`), `state` (`open` or `finished`), `scope`, `opened_by`, `keeper` (a role, streams only), `at`, `finished_at`. A root post gains `work` (a `works.id` or NULL).
 
 | Command | Effect | Who |
 |---|---|---|
-| `yard work open --name <text> --slug <slug> [--stream]` | Adds a row | The triage role and the owner |
+| `yard work open --name <text> --slug <slug> --scope <one line>` | Adds a piece of work. `scope` says in one line what belongs in it | Any role, for a ticket list it files; the owner |
+| `yard work open --stream --keeper <role> ...` | Adds a stream | The triage role and the owner |
 | `yard work finish <slug>` | Sets `finished`. Refused while a thread in it is open, naming them. A stream is never finished | The triage role and the owner |
 | `yard topic place <topic> --work <slug>`, or `--general` | Sets the root's `work`, and writes an `event` in the topic | The triage role and the owner |
 | `yard post ... --work <slug>` on a root | Opens the topic already placed | Anyone who may post the root |
@@ -607,7 +608,7 @@ Done when:
 ### 13. Headlines
 
 Depends on 12. Done when:
-- [ ] `posts.headline`; `yard post --headline`; a role's post without one is refused, a question excepted; over 140 bytes or holding a newline is refused.
+- [ ] `posts.headline`; `yard post --headline`; a role's post without one is refused, a question and a one-line body of at most 140 bytes excepted; a recorded owner answer carries the template headline; over 140 bytes or holding a newline is refused.
 - [ ] `yardd`'s `park`, `due`, `alert`, `event` and `closed` posts carry template headlines.
 - [ ] The activation preamble carries the rule, with one good and one bad example.
 - [ ] Every charter and brief in `yard/briefs/` that posts is changed to pass a headline; a test runs each brief's post commands against the parser.
@@ -616,7 +617,7 @@ Depends on 12. Done when:
 
 Depends on 12. Done when:
 - [ ] `works`, the root's `work`, the four commands, and the `event` on placement.
-- [ ] Only the triage role and the owner may open, finish and place; `--work` on a root needs an open row.
+- [ ] Any role opens a piece of work; only the triage role and the owner open a stream, finish and place (a stream's keeper excepted, below); `--work` on a root needs an open row.
 - [ ] `finish` is refused while a thread is open, and for a stream.
 - [ ] `--key`: a second open thread with a stream's key is refused, naming the first; a stream's keeper may place a thread out of it and no other.
 - [ ] `yard read --open-topics` gains `--work <slug>`.
@@ -634,7 +635,8 @@ Depends on 12, 13, 14. Done when:
 
 Depends on 14. Done when:
 - [ ] A `note` from `owner` to the triage role with no ticket starts an activation whose brief says: place it, tag who should answer, say so in one line, do not answer for them.
-- [ ] The brief lists the open pieces of work with their names and the roles' one-line charters.
+- [ ] The brief lists: each open piece of work with its name, scope, last three headlines and the tickets its threads name; the owner's other open threads, so a duplicate is replied into and not placed; each role's one-line charter.
+- [ ] The brief says when to open a new piece of work (the thread starts something that will take more than one thread and fits no scope listed) and that the triage role may tag itself when the answer is its own to give.
 - [ ] A thread still unplaced and untagged an hour after it opened is an alert on System.
 
 ### 17. Summarise
