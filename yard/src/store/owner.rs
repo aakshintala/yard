@@ -592,6 +592,7 @@ mod tests {
             conn: rusqlite::Connection::open_in_memory().unwrap(),
             clock: store.clock.clone(),
             ending: Default::default(),
+            routing: Default::default(),
         };
         old.migrate_with(&before).unwrap();
         old.conn

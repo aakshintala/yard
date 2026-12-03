@@ -39,6 +39,7 @@ Today: a review, behaviour review or verify answers with one fenced block in its
 |---|---|
 | A parse that fails | The conductor runs the job once more, recorded as `job.retried` with `rule` `no_block`. Where the harness can resume a session, the retry resumes the same one with a short ask: "your last message did not end with the one block the brief asks for; reply with that block and the `STATUS:` line only". The review is not done again, so it costs little and cannot return different findings. Where the harness cannot resume, the same job starts fresh. It is counted apart from the other retries (models.md section 3) |
 | A second failure | Parks `job_failed`, as today. `seen` holds the parse error and the first job's last message, cut to 2,000 bytes: a block cut short by a full context says a fresh run will fail the same way |
+| What gets the retry (D-53-1) | Only a missing or malformed block gets the `no_block` retry; an unsent finding id, a finding listed twice, or a status other than DONE parks `job_failed` at once. The unit is one per kind and commit. A resume that cannot start falls back to a fresh start, still the one retry |
 | What does not change | Only the last message is read. An earlier complete block is not used: a reviewer may write a draft block and then correct it, and reading the draft would record findings it withdrew |
 
 Applies to the jobs whose output is a block: `review`, `review-behaviour`, `verify` and `questions` today, and `diagnose` from the ticket that gives it the `yard-diagnosis` block (review-rounds.md section 2a). Until then a diagnosis is free text and has no parse to fail.
@@ -78,6 +79,8 @@ Done when:
 - [ ] `briefs/review-merge.md` exists with section 1's text, and its diff holds only the files `merge.resolved` names.
 - [ ] Tests on `position` and a temp repo: a clean merge of main starts no review; a conflict resolved by the merge-repair job starts one; a hand merge with an edit to a file that did not conflict starts one, and the edit is in its diff; a conflicted file resolved as one parent's version is in the diff against the other parent; after any merge of main the record's head is the merge commit before the next step starts.
 - [ ] The brief carries the ticket's title and, per named file, the base branch's commit subjects since the merge base.
+
+Ruling D-52-1 (option A): once H1 lands, `merge.repaired` no longer clears the reviews. The resolution review replaces the full re-review, and the PR-body note says so. That review's diff is everything in which the merge commit's tree differs from what `git merge-tree --write-tree` gives, conflicted file or not, so a repair job that touched a file outside the conflict is still read.
 
 ### H2. A block job whose parse fails runs once more
 

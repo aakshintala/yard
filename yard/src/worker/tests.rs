@@ -131,6 +131,7 @@ fn check_order(lane: &Path) -> Order {
             check_env: Vec::new(),
         }),
         job_timeout_ms: None,
+        resume: None,
     }
 }
 
@@ -693,8 +694,13 @@ impl Lane {
             })
             .unwrap()
             .id;
-        let live =
-            crate::cli::live_ports(&config, &yard_binary(), Some("example/widgets")).unwrap();
+        let live = crate::cli::live_ports(
+            &config,
+            &yard_binary(),
+            Some("example/widgets"),
+            &Default::default(),
+        )
+        .unwrap();
         let git = crate::ports::git::remote::RemoteGit {
             workers: workers.clone(),
             host: "lane-host".to_string(),
@@ -1470,6 +1476,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
             log: named,
         }),
         conflict: None,
+        merge_review: None,
     };
     runner.start("t-1-build-1001-2", &spec).unwrap();
     let prompt = prompt.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -1494,4 +1501,13 @@ fn a_tombstone_syncs_every_directory_above_it_even_one_the_ticket_lock_made() {
     );
     assert_eq!(synced.last().map(PathBuf::as_path), Some(Path::new("/")));
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_worker_starts_on_git_2_40_or_later_and_refuses_an_older_one() {
+    assert!(git_new_enough("git version 2.40.0\n").is_ok());
+    assert!(git_new_enough("git version 2.50.1 (Apple Git-155)\n").is_ok());
+    assert!(git_new_enough("git version 3.0.0\n").is_ok());
+    assert!(git_new_enough("git version 2.39.5\n").is_err());
+    assert!(git_new_enough("").is_err());
 }
