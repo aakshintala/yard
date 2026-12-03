@@ -334,7 +334,9 @@ pub fn caps(store: &Store, config: &Config) -> Result<Caps, StoreError> {
 /// No pass starts while launching is paused, while one over the ticket
 /// runs, or while a park or a spend stop has no release after it. A ticket
 /// this host does not hold needs a free lane, a green main and no sweep
-/// sharing its repo. The spend brake may stop it here.
+/// sharing its repo; a held ticket whose last record is an unpark needs a
+/// free lane too. A held ticket whose last record is a park or a spend stop
+/// takes no lane. The spend brake may stop it here.
 pub fn admit(
     store: &Store,
     config: &Config,
@@ -352,24 +354,35 @@ pub fn admit(
         return Ok(Err(refused));
     }
     let ticket = store.ticket(id)?;
-    if let Some(stop) = stopped(&store.events(id)?) {
+    let events = store.events(id)?;
+    if let Some(stop) = stopped(&events) {
         return Ok(Err(format!(
             "{id} is stopped by {stop}: yard unpark it first"
         )));
     }
     let held = store.held_by(&holder(&config.service.host))?;
-    if !held.contains(&id) {
-        let running = shared.lock().running.clone();
-        let mut in_flight = Vec::new();
-        for other in held.iter().chain(&running) {
-            if !in_flight.iter().any(|known: &Ticket| known.id == *other) {
-                in_flight.push(store.ticket(*other)?);
-            }
+    let parked = parked(store, &held)?;
+    // A ticket that parked gave up its lane: unparked, it waits for one
+    // like a ticket this host does not hold.
+    let unparked = events.last().is_some_and(|event| event.name == UNPARKED);
+    let running = shared.lock().running.clone();
+    let mut in_flight = Vec::new();
+    for other in held.iter().chain(&running) {
+        if *other != id && !in_flight.iter().any(|known: &Ticket| known.id == *other) {
+            in_flight.push(store.ticket(*other)?);
         }
+    }
+    if !held.contains(&id) || unparked {
         let lanes = caps(store, config)?.lanes;
-        if in_flight.len() >= lanes as usize {
+        let in_use = in_flight
+            .iter()
+            .filter(|other| running.contains(&other.id) || !parked.contains(&other.id))
+            .count();
+        if in_use >= lanes as usize {
             return Ok(Err(format!("all {lanes} lanes on this host are taken")));
         }
+    }
+    if !held.contains(&id) {
         // Checked again under the final lock; here, so the brake below does
         // not stop a ticket that could not start anyway.
         if shared.lock().red.contains(&ticket.repo) {
@@ -397,6 +410,22 @@ pub fn admit(
     }
     state.running.insert(id);
     Ok(Ok(()))
+}
+
+/// The tickets in `held` whose last record is a park or a spend stop: they
+/// keep their claims but take no lane.
+pub fn parked(store: &Store, held: &[TicketId]) -> Result<Vec<TicketId>, StoreError> {
+    let mut parked = Vec::new();
+    for id in held {
+        let events = store.events(*id)?;
+        if events
+            .last()
+            .is_some_and(|last| STOPS.contains(&last.name.as_str()))
+        {
+            parked.push(*id);
+        }
+    }
+    Ok(parked)
 }
 
 /// Why `state` alone refuses a pass over `id`: launching is paused, one

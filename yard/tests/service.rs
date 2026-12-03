@@ -237,6 +237,45 @@ fn passes_launch_up_to_the_lane_cap_and_waits_run_again_later() {
     assert_eq!(world.tick(), [c]);
 }
 
+/// A held ticket whose last record is a park takes no lane; unparked, it
+/// waits for a free lane like a new ticket.
+#[test]
+fn parked_tickets_take_no_lane_and_an_unparked_one_waits_for_one() {
+    let mut world = World::new("parked-lanes");
+    world.pending_ci();
+    let [a, b, c, d] = ["a", "b", "c", "d"].map(|title| world.ticket(title, TicketKind::Task));
+
+    assert_eq!(world.tick(), [a, b]);
+    park(&world, a, "job_failed");
+    park(&world, b, "job_failed");
+    assert_eq!(world.store.held_by("run@lane-host").unwrap(), [a, b]);
+    assert_eq!(world.tick(), [c, d]);
+    let status = world.ask(&["status"]);
+    assert!(
+        status.text.contains("\nparked: t-1, t-2"),
+        "{}",
+        status.text
+    );
+    assert_eq!(status.value["parked"], json!(["t-1", "t-2"]));
+
+    // c and d hold both lanes: the unparked a waits.
+    world.ask(&["unpark", "t-1", "--by", "flywheel"]);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [c, d]);
+    assert_eq!(world.last_event(a), "unparked");
+
+    // c parks and frees its lane; a takes it.
+    park(&world, c, "job_failed");
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [a, d]);
+    let status = world.ask(&["status"]);
+    assert!(
+        status.text.contains("\nparked: t-2, t-3"),
+        "{}",
+        status.text
+    );
+}
+
 /// #181: `yard job stop` records who stopped each running job of the
 /// ticket, then stops it through the host's runner.
 #[test]
