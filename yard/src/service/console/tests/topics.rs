@@ -158,6 +158,7 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
             commit: sha(&commit),
             round,
             report: None,
+            findings: Vec::new(),
         });
         events.extend(checked(&commit));
         events.push(Event::Verified {
@@ -472,6 +473,7 @@ fn a_round_alert_follows_the_round_that_is_starting() {
             commit: sha("f4"),
             round: 4,
             report: None,
+            findings: Vec::new(),
         }],
     );
     // Round 4 starts: alert before its fix completes. Round 6 is stopped

@@ -4,6 +4,7 @@
 
 const FIXTURES = new URLSearchParams(location.search).get("fixtures") === "1";
 const POLL_MS = 10000;
+const FETCH_MS = 8000; // a request that has not finished by then fails, so a stalled one cannot hold the poll
 const state = { tab: "needs", tseg: "flight", afilter: "all", detail: null, src: null, seek: false };
 const data = {};   // endpoint name -> parsed JSON
 const raw = {};    // endpoint name -> response text, to skip redraws when nothing changed
@@ -25,9 +26,10 @@ function fixtureTopics(name, text) {
   const page = ts.slice(0, PAGE);
   return JSON.stringify({ topics: page, next_before: ts.length > PAGE ? page[PAGE - 1].closed_post : null });
 }
+const getJSON = url => fetch(url, { cache: "no-store", headers: { Accept: "application/json" }, signal: AbortSignal.timeout(FETCH_MS) });
 async function load(name) {
   try {
-    const r = await fetch(source(name), { cache: "no-store", headers: { Accept: "application/json" } });
+    const r = await getJSON(source(name));
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     let text = await r.text();
     if (FIXTURES && name.startsWith("topics?")) text = fixtureTopics(name, text);
@@ -37,8 +39,10 @@ async function load(name) {
     raw[name] = text; data[name] = parsed;
     return true;
   } catch (e) {
+    // A second failure with the same message changes nothing on screen: no redraw, so a poll against a down yardd leaves focus alone.
+    const same = errors[name] === e.message;
     errors[name] = e.message;
-    return true;
+    return !same;
   }
 }
 const TAB_SOURCE = { needs: "needs-you", tickets: "tickets", roles: "roles", activity: "activity", system: "system" };
@@ -63,6 +67,8 @@ async function refresh() {
       const names = new Set(["needs-you", TAB_SOURCE[state.tab]]);
       detailSources().forEach(n => names.add(n));
       const changed = await Promise.all([...names].map(load));
+      for (const n of Object.keys(errors)) if (!names.has(n)) delete errors[n];   // an endpoint no longer on screen is not polled, so its error would never clear
+      if (await syncOlder()) changed.push(true);
       if (![...names].some(n => errors[n])) updatedAt = Date.now();
       if (changed.some(Boolean)) { render(); renderDetail(false); }
       renderFoot();
@@ -79,11 +85,23 @@ setInterval(() => {
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 
 /* ---------- writes ---------- */
+/* Every write carries a passkey assertion over exactly that request: yardd issues a challenge for the method, path and body,
+   the device signs it after checking who holds it, and yardd runs the write only if the assertion matches (design: Passkey). */
+async function assertion(path, body) {
+  if (typeof PublicKeyCredential === "undefined" || !PublicKeyCredential.parseRequestOptionsFromJSON) throw new Error("this browser has no passkeys here: open the console over https");
+  const r = await fetch(new URL("auth/challenge", location.href), { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ method: "POST", path, body }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || "HTTP " + r.status);
+  const got = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(j.publicKey) });
+  return btoa(JSON.stringify(got.toJSON()));
+}
 /* Resolves to yardd's reply when it accepted the write, else false. */
 async function send(path, body, done) {
   if (FIXTURES) { toast("fixtures: nothing was sent"); return false; }
   try {
-    const r = await fetch(`api/${path}`, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body) });
+    const url = new URL(`api/${path}`, location.href), text = JSON.stringify(body);
+    const signed = await assertion(url.pathname + url.search, text);
+    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json", "X-Yard-Assertion": signed }, body: text });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.ok) { toast(`Not sent: ${j.error || "HTTP " + r.status}`); return false; }
     toast(j.text || done);
@@ -127,12 +145,14 @@ const httpsOnly = u => typeof u === "string" && u.startsWith("https://") ? u : n
 const failed = name => `<div class="list"><div class="empty">${errors[name] ? `Could not load: ${esc(errors[name])}` : "Loading…"}</div></div>`;
 
 function toast(msg) {
-  const t = $("#toast"); t.textContent = msg; t.hidden = false;
-  clearTimeout(toast.h); toast.h = setTimeout(() => { t.hidden = true; }, 2600);
+  const t = $("#toast"); t.textContent = ""; t.textContent = msg;   // always rendered: a region that appears with its text is not announced
+  clearTimeout(toast.h); toast.h = setTimeout(() => { t.textContent = ""; }, 2600);
 }
+let footErr = false;
 function renderFoot() {
   const f = $("#foot");
   const errs = Object.entries(errors);
+  if (errs.length > 0 !== footErr) { footErr = errs.length > 0; toast(footErr ? "Could not reach yardd" : "yardd is back"); }   // the footer is not a live region
   f.classList.toggle("err", errs.length > 0);
   f.textContent = errs.length
     ? `Could not reach yardd (${errs[0][1]}).${updatedAt ? ` Showing data from ${hm(updatedAt)}.` : ""}`
@@ -175,17 +195,55 @@ function subtitle() {
     case "system": return d.launching.on ? "launching on" : "launching paused";
   }
 }
+/* A rewrite of #main destroys the node the browser anchors the scroll to. Note the first row on screen before it, and put it back after. */
+const rowKey = r => `${r.dataset.id ?? ""}|${r.textContent}`;
+const rowId = r => r.dataset.id === undefined ? null : `${r.dataset.open}|${r.dataset.id}|${r.dataset.src ?? ""}`;
+const mainRows = () => [...document.querySelectorAll("#main .row")];
+/* A row is found again by its text; failing that (the poll changed it), by its place among the rows of its item,
+   when the poll left as many rows for that item as before. */
+function anchorRow() {
+  const below = $("header.top").getBoundingClientRect().bottom, rows = mainRows();
+  const i = rows.findIndex(r => r.getBoundingClientRect().bottom > below);
+  if (i < 0) return null;
+  const key = rowKey(rows[i]), id = rowId(rows[i]), kin = id === null ? [] : rows.filter(r => rowId(r) === id);
+  return {
+    key, nth: rows.slice(0, i).filter(r => rowKey(r) === key).length, top: rows[i].getBoundingClientRect().top,
+    id, idNth: kin.indexOf(rows[i]), idCount: kin.length
+  };
+}
+function holdRow(box, a) {
+  const rows = mainRows();
+  let r = rows.filter(x => rowKey(x) === a.key)[a.nth];
+  if (!r && a.id !== null) { const kin = rows.filter(x => rowId(x) === a.id); if (kin.length === a.idCount) r = kin[a.idNth]; }
+  if (r) box.scrollTop += r.getBoundingClientRect().top - a.top;
+}
+/* Keyboard focus survives a rewrite: before one, the selector of the focused element when it sits in a region about to be rewritten; after, focus the match. */
+function focusKey(regions) {
+  const a = document.activeElement;
+  if (!a || !a.dataset || !regions.some(r => r.contains(a))) return null;
+  const q = v => String(v).replace(/["\\]/g, "\\$&");
+  let sel = Object.entries(a.dataset).map(([k, v]) => k === "older" ? "[data-older]" : `[data-${k.replace(/[A-Z]/g, c => "-" + c.toLowerCase())}="${q(v)}"]`).join("");   // "Show older" carries the next cursor, which changes
+  const href = a.getAttribute && a.getAttribute("href");
+  if (href) sel += `[href="${q(href)}"]`;
+  return sel || null;
+}
+function restoreFocus(sel, regions) {
+  const n = sel && regions.map(r => r.querySelector(sel)).find(Boolean);
+  if (n) n.focus({ preventScroll: true });
+}
 function render() {
+  const regions = [$("#tabbar"), $("#main")], key = focusKey(regions);
   renderTabs();
   const title = TABS.find(t => t[0] === state.tab)[1];
   $("#screen-title").textContent = title;
   document.title = openCount() ? `(${openCount()}) Yard` : "Yard";
   $("#screen-sub").textContent = subtitle();
   const name = TAB_SOURCE[state.tab];
-  const a = document.activeElement, keep = a && a.dataset && a.dataset.open ? [a.dataset.open, a.dataset.id] : null;
+  const box = wide() ? $(".app") : document.scrollingElement, held = box && box.scrollTop > 0 ? anchorRow() : null;
   $("#main").innerHTML = data[name] ? SCREENS[state.tab](data[name]) : failed(name);
+  if (held) holdRow(box, held);
   markSelected();
-  if (keep) { const r = listRows().find(b => b.dataset.open === keep[0] && b.dataset.id === keep[1]); if (r) r.focus(); }
+  restoreFocus(key, regions);
 }
 
 /* ---------- screens ---------- */
@@ -310,7 +368,12 @@ function markSelected() {
   });
 }
 /* The phone's detail covers the page, so the page must not scroll under it; at laptop width it does not. */
-const syncLock = () => { document.body.style.overflow = state.detail && !wide() ? "hidden" : ""; };
+/* It also makes the covered list and tab bar inert: no Tab stop and no screen-reader reach under the detail. */
+function syncLock() {
+  const covered = !!state.detail && !wide();
+  document.body.style.overflow = covered ? "hidden" : "";
+  $(".app").inert = covered; $("nav.tabs").inert = covered;
+}
 window.addEventListener("resize", syncLock);
 /* The row index after a j/k step from i of n rows; from no row, j goes to the first and k to the last. */
 const step = (n, i, dir) => !n ? -1 : i < 0 ? (dir > 0 ? 0 : n - 1) : Math.max(0, Math.min(n - 1, i + dir));
@@ -320,7 +383,7 @@ function openDetail(kind, id) {
   if (!state.detail) lastFocus = document.activeElement;
   state.detail = { kind, id };
   state.src = pendingSrc || null; pendingSrc = undefined;
-  older.length = 0; older.next = undefined;
+  older.length = 0; older.next = undefined; older.start = undefined;
   renderDetail(true);
   $("#detail").hidden = false; $("#detail").scrollTop = 0;
   if (kind === "t" && state.tab === "tickets") { state.seek = true; if (data.tickets) render(); }   // render marks the row
@@ -332,7 +395,7 @@ function openDetail(kind, id) {
 function closeDetail() {
   const was = state.detail;
   state.detail = null; state.src = null;
-  $("#detail").hidden = true; document.body.style.overflow = "";
+  $("#detail").hidden = true; syncLock();   // before render: an inert row cannot take focus back
   render();
   // The list was redrawn: put focus back on the row that was open, else where it was before.
   const row = listRows().find(b => b.dataset.open === was.kind && b.dataset.id === String(was.id));
@@ -340,21 +403,53 @@ function closeDetail() {
 }
 /* Closed pages after the first, in the archive and on a ticket page, fetched by "Show older"; polling refreshes only the first. */
 const older = [];
+older.start = undefined;   // the cursor the first older page was fetched with
 const olderButton = first => { const next = older.next === undefined ? first : older.next; return next != null ? `<button type="button" class="btn" data-older="${esc(next)}">Show older</button>` : ""; };
 /* The closed-topics query behind the open archive or ticket page. */
 const closedQuery = () => state.detail.kind === "t" ? `topics?state=closed&ticket=${encodeURIComponent(state.detail.id)}` : "topics?state=closed";
+/* One page of closed topics older than `before`. */
+async function closedPage(before) {
+  const name = `${closedQuery()}&before=${encodeURIComponent(before)}`;
+  const r = await getJSON(source(name));
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const text = await r.text();
+  return JSON.parse(FIXTURES ? fixtureTopics(name, text) : text);
+}
+const olderMark = () => `${older.length}|${older.start}|${older.next}`;   // changes when loadOlder or syncOlder changes the list
 /* The next page of closed topics: true when it was added, else toasts why not. */
 async function loadOlder(before) {
-  const d = state.detail, name = `${closedQuery()}&before=${encodeURIComponent(before)}`;
+  const d = state.detail, was = olderMark();
   try {
-    const r = await fetch(source(name), { cache: "no-store", headers: { Accept: "application/json" } });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const text = await r.text();
-    const j = JSON.parse(FIXTURES ? fixtureTopics(name, text) : text);
-    if (state.detail !== d) return false;   // the owner moved on while it loaded
+    const j = await closedPage(before);
+    if (state.detail !== d || olderMark() !== was) return false;   // the owner moved on, or a sync rebuilt the list, while it loaded
+    if (!older.length) older.start = before;
     older.push(...j.topics); older.next = j.next_before;
     return true;
   } catch (e) { toast(`Could not load older topics: ${e.message}`); return false; }
+}
+/* When a topic closes, the first page's last topic drops off it and the older pages start below that topic.
+   Fetch the pages again from the first page's new cursor, down to the oldest topic held. True when the list changed. */
+async function syncOlder() {
+  const d = state.detail, first = d && (d.kind === "t" || d.kind === "archive") ? data[closedQuery()] : null;
+  if (!first || !older.length || String(first.next_before) === String(older.start)) return false;
+  const was = olderMark();
+  try {
+    const held = older.next, got = [];
+    let before = first.next_before, next = before;
+    while (before != null) {
+      const j = await closedPage(before);
+      if (state.detail !== d || olderMark() !== was) return false;   // a "Show older" landed meanwhile: the next poll starts again
+      got.push(...j.topics); next = before = j.next_before;
+      if (held != null && before != null && Number(before) <= Number(held)) break;   // reached the oldest page held
+    }
+    const onFirst = new Set(first.topics.map(t => t.id));
+    older.length = 0; older.push(...got.filter(t => !onFirst.has(t.id)));
+    older.next = next; older.start = first.next_before;
+    return true;
+  } catch (e) {   // keep the list as it is; the footer says so, and the next poll tries again
+    errors[closedQuery()] = e.message;
+    return false;
+  }
 }
 function detailLabel() {
   const d = state.detail, t = data[`topics/${d.id}`];
@@ -381,6 +476,7 @@ function renderDetail(full) {
   }
   const typing = [...document.querySelectorAll("#detail textarea")].some(t => t === document.activeElement);
   if (!full && typing && !flipped) return;
+  const regions = [$("#detail-body")], key = focusKey(regions);
   const label = detailLabel();
   const body = !v ? failed(name) : d.kind === "t" ? ticketView(v, more.map(n => data[n])) : d.kind === "r" ? roleView(v, data[more[0]])
     : d.kind === "topic" ? topicView(v) : archiveView(v);
@@ -390,6 +486,7 @@ function renderDetail(full) {
   $("#detail-title").textContent = label;
   $("#detail").setAttribute("aria-label", label);
   $("#detail .screen").innerHTML = body;
+  restoreFocus(key, regions);
 }
 
 const KIND_WORD = { question: "asked", note: "note", reply: "reply", answer: "answer", closed: "closed" };
@@ -471,7 +568,7 @@ function roleView(r, topics) {
 }
 
 /* ---------- confirm sheet ---------- */
-const PASSKEY = `<div class="pk">Passkey required</div><p class="note">The passkey step comes in a later slice; this one sends without it. The press is recorded on the board with the time and your name as owner.</p>`;
+const PASSKEY = `<div class="pk">Passkey required</div><p class="note">Your device asks for your passkey when you confirm, and yardd acts only once it has checked it. The press is recorded on the board with the time and your name as owner.</p>`;
 function openSheet(html, onConfirm, confirmLabel, plain, check) {
   const s = $("#sheet");
   $("#sheet-body").innerHTML = html + (plain ? "" : PASSKEY) + `

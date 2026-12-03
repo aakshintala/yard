@@ -8,12 +8,13 @@ const assert = require("node:assert/strict");
 const src = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
 
 /* A page whose elements are made on first use, one per selector. */
-function boot({ fixtures, fetch, hash = "", wide = false }) {
-  const els = {}, listeners = {}, winListeners = {}, store = new Map();
+function boot({ fixtures, fetch, get, hash = "", wide = false }) {
+  const els = {}, listeners = {}, winListeners = {}, store = new Map(), timeouts = [];   // timeouts: each AbortSignal.timeout asked for, to fire by hand
   let isWide = wide;
   const el = sel => els[sel] || (els[sel] = {
     sel, innerHTML: "", textContent: "", value: "", hidden: false, open: false, disabled: false, dataset: {}, style: {},
-    classList: { toggle() {} }, setAttribute() {}, focus() {}, showModal() {}, close() {}, click() { this.clicked = (this.clicked || 0) + 1; }
+    classList: { toggle() {} }, setAttribute() {}, focus() { this.focused = (this.focused || 0) + 1; }, showModal() {}, close() {}, click() { this.clicked = (this.clicked || 0) + 1; },
+    contains: () => true, querySelector: el
   });
   const document = {
     title: "", hidden: false, activeElement: null, body: { style: {} },
@@ -22,9 +23,12 @@ function boot({ fixtures, fetch, hash = "", wide = false }) {
   };
   const ctx = vm.createContext({
     document, URLSearchParams, JSON, Promise, Date, setTimeout, clearTimeout, console,
-    location: { search: fixtures ? "?fixtures=1" : "", hash },
+    location: { search: fixtures ? "?fixtures=1" : "", hash, href: "https://yard.example/" },
     window: { addEventListener: (n, f) => { winListeners[n] = f; }, scrollTo() {}, matchMedia: () => ({ matches: isWide }) },
-    setInterval() {}, fetch,
+    setInterval() {}, fetch, URL, btoa, AbortSignal: { timeout: ms => { const c = new AbortController(); timeouts.push({ ms, abort: () => c.abort(new Error("timed out")) }); return c.signal; } },
+    /* A browser with a passkey: `get` stands in for the device's prompt. */
+    PublicKeyCredential: { parseRequestOptionsFromJSON: o => o },
+    navigator: { credentials: { get: get || (async () => ({ toJSON: () => ({ id: "cred" }) })) } },
     localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) }
   });
   vm.runInContext(src, ctx);
@@ -33,7 +37,7 @@ function boot({ fixtures, fetch, hash = "", wide = false }) {
   const key = (k, mods = {}) => { const e = { key: k, prevented: false, preventDefault() { this.prevented = true; }, ...mods }; listeners.keydown(e); return e; };
   const go = h => { ctx.location.hash = h; winListeners.hashchange(); };
   const resize = w => { isWide = w; winListeners.resize(); };
-  return { el, run, click, key, go, ctx, resize, input: target => listeners.input({ target }), document, store };
+  return { el, run, click, key, go, ctx, resize, timeouts, input: target => listeners.input({ target }), document, store };
 }
 const tick = () => new Promise(r => setTimeout(r, 0));
 const down = async () => ({ ok: false, status: 404, text: async () => "", json: async () => ({}) });
@@ -128,6 +132,87 @@ test("a reply left as sent clears the box and its draft", async () => {
   await page.click({ dataset: { reply: "1" }, disabled: false });
   assert.equal(box.value, "");
   assert.equal(page.store.has("yard.draft.1"), false);
+});
+
+test("reply, close, answer and note post to yardd outside fixtures mode, each signed", async () => {
+  const sent = [], asked = [];
+  const page = boot({ fixtures: false, get: async () => ({ toJSON: () => ({ id: "cred" }) }), fetch: async (url, opt) => {
+    if (!opt || opt.method !== "POST") return down();
+    if (/auth\/challenge$/.test(String(url))) {
+      asked.push(JSON.parse(opt.body).path);
+      return { ok: true, status: 200, json: async () => ({ publicKey: { challenge: "c" } }) };
+    }
+    assert.deepEqual(JSON.parse(atob(opt.headers["X-Yard-Assertion"])), { id: "cred" });
+    sent.push([String(url).replace("https://yard.example/", ""), opt.headers["Content-Type"], JSON.parse(opt.body)]);
+    return { ok: true, status: 200, json: async () => ({ ok: true, text: "done", post: 9, topic: 9 }) };
+  } });
+  await tick();
+  page.run(`data["topics/1"] = { id: 1, state: "open", from: "surveyor", title: "t", ticket: null,
+    question: { options: [{ key: "A", label: "Yes" }] } }`);
+  const box = page.el("#reply-text");
+  Object.assign(box, { value: "hi", dataset: { draft: "1" } });
+  await page.click({ dataset: { reply: "1" }, disabled: false });
+  box.value = "last word";
+  await page.click({ dataset: { close: "1" }, disabled: false });
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  await page.click({ dataset: { answer: "1", key: "A" }, disabled: false });
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  await page.click({ dataset: { note: "flywheel" }, disabled: false });
+  page.el("#note-text").value = "look";
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  assert.deepEqual(sent, [
+    ["api/topics/1/reply", "application/json", { text: "hi" }],
+    ["api/topics/1/close", "application/json", { text: "last word" }],
+    ["api/questions/1/answer", "application/json", { option: "A" }],
+    ["api/roles/flywheel/notes", "application/json", { text: "look" }],
+  ]);
+  assert.deepEqual(asked, sent.map(([url]) => "/" + url));
+});
+
+test("a write gets a challenge for exactly that request and carries the passkey's assertion", async () => {
+  const calls = [];
+  const fetch = async (url, opt) => {
+    if (!opt || opt.method !== "POST") return down();
+    calls.push([String(url), opt]);
+    return { ok: true, status: 200, json: async () => /auth\/challenge$/.test(String(url)) ? { publicKey: { challenge: "c-1" } } : { ok: true, text: "done" } };
+  };
+  let asked;
+  const page = boot({ fixtures: false, fetch, get: async o => { asked = o; return { toJSON: () => ({ id: "cred", response: { signature: "s" } }) }; } });
+  await tick();
+  const sent = await page.run(`send("actions/stop-lane", { ticket: "t-49" }, "done")`);
+  assert.equal(sent.ok, true);
+  assert.equal(calls.length, 2);
+  const body = JSON.stringify({ ticket: "t-49" });
+  assert.equal(calls[0][0], "https://yard.example/auth/challenge");
+  assert.deepEqual(JSON.parse(calls[0][1].body), { method: "POST", path: "/api/actions/stop-lane", body });
+  assert.equal(JSON.stringify(asked), JSON.stringify({ publicKey: { challenge: "c-1" } }));
+  assert.equal(calls[1][0], "https://yard.example/api/actions/stop-lane");
+  assert.equal(calls[1][1].body, body);
+  assert.deepEqual(JSON.parse(atob(calls[1][1].headers["X-Yard-Assertion"])), { id: "cred", response: { signature: "s" } });
+});
+
+test("a write the passkey does not sign is not sent", async () => {
+  const refusals = [
+    [async () => { throw new Error("The operation was cancelled"); }, { ok: true, status: 200, json: async () => ({ publicKey: {} }) }, /Not sent: The operation was cancelled/],
+    [undefined, { ok: false, status: 409, json: async () => ({ ok: false, error: "no passkey is registered" }) }, /Not sent: no passkey is registered/]
+  ];
+  for (const [get, challenge, shown] of refusals) {
+    const posts = [];
+    const page = boot({ fixtures: false, get, fetch: async (url, opt) => { if (!opt || opt.method !== "POST") return down(); posts.push(String(url)); return challenge; } });
+    await tick();
+    assert.equal(await page.run(`send("actions/pause", {}, "done")`), false);
+    assert.deepEqual(posts, ["https://yard.example/auth/challenge"]);
+    assert.match(page.el("#toast").textContent, shown);
+  }
+});
+
+test("the confirm sheet asks for the passkey", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  page.run(`openSheet("<h3>Pause launching</h3>", () => true, "Confirm")`);
+  assert.match(page.el("#sheet-body").innerHTML, /Passkey required/);
+  assert.match(page.el("#sheet-body").innerHTML, /asks for your passkey when you confirm/);
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /later slice/);
 });
 
 test("the page title counts the topics that owe the owner", async () => {
@@ -293,6 +378,286 @@ test("a draft reply survives switching to another topic and back", async () => {
   assert.doesNotMatch(page.run(`topicView(${JSON.stringify(topic(2))})`), /half a thought/);
   page.go("needs/topic/1");
   assert.match(page.run(`topicView(${JSON.stringify(topic(1))})`), /half a thought/);
+});
+
+test("toast keeps #toast rendered: cleared before the message, never hidden, cleared when it expires", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const t = page.el("#toast"), log = [];
+  let text = "";
+  Object.defineProperty(t, "hidden", { get: () => false, set: v => log.push(`hidden=${v}`) });
+  Object.defineProperty(t, "textContent", { get: () => text, set: v => { text = v; log.push(`text=${v}`); } });
+  let expire;
+  page.ctx.setTimeout = f => { expire = f; return 1; };
+  page.run(`toast("x")`);
+  assert.deepEqual(log, ["text=", "text=x"]);
+  expire();
+  assert.deepEqual(log, ["text=", "text=x", "text="]);
+});
+
+test("the footer is not a live region; a change into or out of the error state is toasted", async () => {
+  const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+  const foot = html.match(/<div[^>]*id="foot"[^>]*>/)[0];
+  assert.doesNotMatch(foot, /role=|aria-live/);
+  assert.doesNotMatch(html.match(/<div[^>]*id="toast"[^>]*>/)[0], /\bhidden\b/);
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  page.run(`for (const k in errors) delete errors[k]; renderFoot()`);   // every fetch above failed: start from no error
+  page.el("#toast").textContent = "";
+  page.run(`renderFoot()`);
+  assert.equal(page.el("#toast").textContent, "", "no change: no toast");
+  page.run(`errors.system = "HTTP 500"; renderFoot()`);
+  assert.match(page.el("#toast").textContent, /Could not reach yardd/);
+  page.el("#toast").textContent = "";
+  page.run(`renderFoot()`);
+  assert.equal(page.el("#toast").textContent, "", "still failing: no second toast");
+  page.run(`delete errors.system; renderFoot()`);
+  assert.match(page.el("#toast").textContent, /yardd is back/);
+});
+
+test("a rewrite that adds a row above the reading position keeps the row being read where it was", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const box = { scrollTop: 500 };
+  page.document.scrollingElement = box;
+  page.el("header.top").getBoundingClientRect = () => ({ bottom: 56 });
+  // Rows are 50px tall; row n sits at 50 * n - scrollTop + 56 (the list starts under the header).
+  const rows = (ids, offset) => ids.map((id, i) => ({
+    dataset: { id }, textContent: `item ${id}`, setAttribute() {},
+    getBoundingClientRect: () => { const top = 56 + 50 * i + offset - box.scrollTop; return { top, bottom: top + 50 }; }
+  }));
+  let list = rows(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"], 0);
+  page.document.querySelectorAll = () => list;
+  const before = list[10].getBoundingClientRect().top;   // row "k" is the first row on screen
+  page.run(`data["needs-you"] = { topics: [], alerts: [] }`);
+  const main = page.el("#main");
+  Object.defineProperty(main, "innerHTML", { get: () => "", set: () => { list = rows(["new", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"], 0); } });
+  page.run("render()");
+  assert.equal(box.scrollTop, 550);
+  assert.equal(list[11].getBoundingClientRect().top, before, "row k did not move on screen");
+  // The poll also changed the text of row "k" (a reply arrived): it is found again by its item.
+  box.scrollTop = 500; list = rows(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"], 0);
+  const at = list[10].getBoundingClientRect().top;
+  Object.defineProperty(main, "innerHTML", { get: () => "", set: () => {
+    list = rows(["new", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"], 0);
+    list[11].textContent = "item k, one more reply";
+  } });
+  page.run("render()");
+  assert.equal(box.scrollTop, 550);
+  assert.equal(list[11].getBoundingClientRect().top, at, "row k did not move on screen");
+  // Two rows name one item and both changed text: the second of them is still the second.
+  const twin = ids => rows(ids, 0).map(r => (r.dataset.open = "r", r));
+  const ids = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "k", "l"];
+  box.scrollTop = 550; list = twin(ids);   // the second "k" is the first row on screen
+  list.forEach(r => { r.textContent += " (old)"; });
+  const twinAt = list[11].getBoundingClientRect().top;
+  Object.defineProperty(main, "innerHTML", { get: () => "", set: () => { list = twin(["new", ...ids]); } });
+  page.run("render()");
+  assert.equal(box.scrollTop, 600);
+  assert.equal(list[12].getBoundingClientRect().top, twinAt, "the second row k did not move on screen");
+  // A new row for the same item arrived as well: which one was being read is unknown, so nothing is held.
+  box.scrollTop = 550; list = twin(ids);
+  list.forEach(r => { r.textContent += " (old)"; });
+  Object.defineProperty(main, "innerHTML", { get: () => "", set: () => { list = twin(["k", ...ids]); } });
+  page.run("render()");
+  assert.equal(box.scrollTop, 550);
+  // At the top of the page nothing is held: the new row is in view.
+  box.scrollTop = 0; list = rows(["a", "b"], 0);
+  page.run("render()");
+  assert.equal(box.scrollTop, 0);
+});
+
+/* A fetch over fixtures/*.json for the real api/ paths; `over` maps a path to a reply (or a function), else the fixture. */
+const fixtureFetch = over => async url => {
+  const name = url.replace(/^api\//, "");
+  if (name in over) return over[name]();
+  const file = path.join(__dirname, "fixtures", name.startsWith("topics?") ? "topics.json" : `${name}.json`);
+  const body = name.startsWith("topics?") ? JSON.stringify({ topics: [], next_before: null }) : fs.readFileSync(file, "utf8");
+  return { ok: true, status: 200, text: async () => body };
+};
+
+test("leaving a detail that failed to load clears its error from the footer", async () => {
+  const page = boot({ fixtures: false, hash: "#tickets/t/t-999", fetch: fixtureFetch({ "tickets/t-999": down }) });
+  await tick(); await tick();
+  assert.match(page.el("#foot").textContent, /Could not reach/);
+  page.go("tickets");
+  for (let i = 0; i < 5; i++) await tick();
+  await page.run("refresh()");
+  assert.doesNotMatch(page.el("#foot").textContent, /Could not reach/);
+});
+
+test("a topic that closes after Show older does not drop another closed topic", async () => {
+  let closed = closedTopics(25, { ticket: null });
+  const reply = url => {
+    const q = new URLSearchParams(url.split("?")[1]);
+    const before = q.get("before");
+    const all = closed.slice().sort((a, b) => b.closed_post - a.closed_post).filter(t => !before || t.closed_post < Number(before));
+    const pg = all.slice(0, 20);
+    return { ok: true, status: 200, text: async () => JSON.stringify({ topics: pg, next_before: all.length > 20 ? pg[19].closed_post : null }) };
+  };
+  const page = boot({ fixtures: false, hash: "#needs/archive/closed", fetch: async url => /^api\/topics\?state=closed/.test(url) ? reply(url) : fixtureFetch({})(url) });
+  await tick(); await tick();
+  const first = page.run('data["topics?state=closed"]');
+  await page.click({ dataset: { older: String(first.next_before) } });
+  assert.equal(page.run("older.length"), 5);
+  closed = [...closed, ...closedTopics(1, { id: 5000, title: "newest", closed_post: 9500 })];
+  await page.run("refresh()");
+  const shown = new Set(page.run('data["topics?state=closed"].topics.concat(older).map(t => t.id)'));
+  assert.equal(shown.size, 26);
+  assert.equal(page.run('data["topics?state=closed"].topics.concat(older)').length, 26);
+});
+
+test("a fetch that never completes becomes an error in the footer", async () => {
+  const never = (url, opt) => new Promise((_, rej) => opt.signal.addEventListener("abort", () => rej(opt.signal.reason)));
+  const page = boot({ fixtures: false, fetch: never });
+  await tick();
+  assert.ok(page.timeouts.length > 0 && page.timeouts.every(t => t.ms === 8000));
+  page.timeouts.forEach(t => t.abort());
+  await tick(); await tick();
+  assert.equal(page.run('errors["needs-you"]'), "timed out");
+  assert.match(page.el("#foot").textContent, /Could not reach yardd/);
+});
+
+/* An archive of 25 closed topics served by a fake yardd; `hold` can stall the page below a cursor. */
+function archive(hold) {
+  const st = { closed: closedTopics(25, { ticket: null }), fail: false };
+  const fetch = async url => {
+    if (!/^api\/topics\?state=closed/.test(url)) return fixtureFetch({})(url);
+    const before = new URLSearchParams(url.split("?")[1]).get("before");
+    if (before && hold) await hold(before);
+    if (before && st.fail) return { ok: false, status: 500, text: async () => "" };
+    const all = st.closed.slice().sort((a, b) => b.closed_post - a.closed_post).filter(t => !before || t.closed_post < Number(before));
+    const pg = all.slice(0, 20);
+    return { ok: true, status: 200, text: async () => JSON.stringify({ topics: pg, next_before: all.length > 20 ? pg[19].closed_post : null }) };
+  };
+  return { st, fetch };
+}
+const shownClosed = page => page.run('data["topics?state=closed"].topics.concat(older).map(t => t.id)');
+
+test("a failed fetch while rebuilding the older pages shows in the footer and is retried", async () => {
+  const { st, fetch } = archive();
+  const page = boot({ fixtures: false, hash: "#needs/archive/closed", fetch });
+  await tick(); await tick();
+  await page.click({ dataset: { older: String(page.run('data["topics?state=closed"].next_before')) } });
+  st.closed = [...st.closed, ...closedTopics(1, { id: 5000, closed_post: 9500 })];
+  st.fail = true;
+  await page.run("refresh()");
+  assert.match(page.el("#foot").textContent, /Could not reach yardd/);
+  assert.equal(new Set(shownClosed(page)).size, 25);
+  st.fail = false;
+  await page.run("refresh()");
+  assert.doesNotMatch(page.el("#foot").textContent, /Could not reach/);
+  assert.equal(new Set(shownClosed(page)).size, 26);
+});
+
+test("Show older that lands while the older pages are rebuilt is not lost", async () => {
+  let release;
+  const gate = new Promise(r => { release = r; });
+  let held = 0;
+  const { st, fetch } = archive(async () => { if (++held === 2) await gate; });   // 1: the first Show older; 2: the rebuild
+  const page = boot({ fixtures: false, hash: "#needs/archive/closed", fetch });
+  await tick(); await tick();
+  st.closed = closedTopics(125, { ticket: null }).map((t, i) => ({ ...t, closed_post: 9000 - i }));   // closed_post must be unique
+  await page.run("refresh()");
+  const show = () => page.click({ dataset: { older: String(page.run("older.next === undefined ? data['topics?state=closed'].next_before : older.next")) } });
+  await show();
+  st.closed = [...st.closed, ...closedTopics(1, { id: 5000, closed_post: 9500 })];
+  const refreshing = page.run("refresh()");   // its rebuild stalls on the gate
+  while (held < 2) await tick();
+  await show(); await show();   // two more pages land during the rebuild
+  release();
+  await refreshing;
+  await page.run("refresh()");
+  const want = st.closed.slice().sort((a, b) => b.closed_post - a.closed_post).slice(0, 81).map(t => t.id);   // the new topic, 20 + 3 pages of 20
+  const got = new Set(shownClosed(page));
+  assert.deepEqual(want.filter(id => !got.has(id)), []);
+});
+
+/* Makes a region's querySelector find only a button, link or field that its innerHTML draws, so a test cannot pass on an element the page never drew. */
+const strict = (page, ...regions) => regions.forEach(r => {
+  const [region, content = region] = r.split("|");   // "#detail-body|#detail .screen": the stub holds the body in a separate element
+  const e = page.el(region), c = page.el(content);
+  e.querySelector = sel => {
+    const want = [...sel.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)].map(m => m[2] === undefined ? `${m[1]}=` : `${m[1]}="${m[2]}"`);
+    const tags = c.innerHTML.match(/<(?:button|a|textarea|input)\b[^>]*>/g) || [];   // only something that can take focus
+    return tags.some(t => want.every(w => t.includes(w))) ? page.el(sel) : null;
+  };
+});
+const settle = async () => { for (let i = 0; i < 5; i++) await tick(); };
+
+test("a segment, a tab and an activity filter keep keyboard focus through the re-render they cause", async () => {
+  for (const [hash, dataset, sel] of [["#tickets", { seg: "parked" }, '[data-seg="parked"]'], ["#activity", { filter: "parks" }, '[data-filter="parks"]'],
+    ["#needs", { tab: "roles" }, '[data-tab="roles"]']]) {
+    const page = boot({ fixtures: true, fetch: fromFixtures, hash });
+    await settle();
+    strict(page, "#main", "#tabbar");
+    const pressed = { dataset };
+    page.document.activeElement = pressed;
+    await page.click(pressed);
+    if (dataset.tab) { page.go(dataset.tab); await settle(); }   // a tab click sets the hash; the hashchange redraws
+    assert.ok(page.el(sel).focused >= 1, `${sel} got focus back`);
+  }
+});
+
+test("a poll's re-render puts focus back on a list row, and leaves focus in the detail alone", async () => {
+  const page = boot({ fixtures: true, fetch: fromFixtures, hash: "#needs" });
+  await settle();
+  strict(page, "#main", "#tabbar");
+  page.document.activeElement = { dataset: { open: "topic", id: "2" } };
+  page.run("render()");
+  assert.equal(page.el('[data-open="topic"][data-id="2"]').focused, 1);
+  page.el("#main").contains = () => false; page.el("#tabbar").contains = () => false;   // focus is in the detail pane
+  page.document.activeElement = { dataset: { open: "topic", id: "1" } };
+  page.run("render()");
+  assert.equal(page.el('[data-open="topic"][data-id="1"]').focused, undefined);
+});
+
+test("the detail pane keeps focus on its buttons and links through a poll's redraw", async () => {
+  const page = boot({ fixtures: true, fetch: fromFixtures, hash: "#tickets/t/t-44" });   // in flight, with a PR
+  await settle();
+  strict(page, "#detail-body|#detail .screen");
+  for (const [active, sel] of [[{ dataset: { action: "stop-lane", lane: "t-44" } }, '[data-action="stop-lane"][data-lane="t-44"]'],
+    [{ dataset: { ext: "PR #49" }, getAttribute: () => "https://github.com/example/yard/pull/49" }, '[data-ext="PR #49"][href="https://github.com/example/yard/pull/49"]']]) {
+    page.document.activeElement = active;
+    page.run("renderDetail(false)");
+    assert.equal(page.el(sel).focused, 1, `${sel} got focus back`);
+  }
+});
+
+test("Show older keeps focus although its cursor changes", async () => {
+  const closed = closedTopics(25);
+  const page = boot({ fixtures: true, fetch: async url => /topics\.json/.test(url) ? { ok: true, status: 200, text: async () => JSON.stringify({ topics: closed }) } : down(), hash: "#needs/archive/closed" });
+  await settle();
+  strict(page, "#detail-body|#detail .screen");
+  assert.match(page.el("#detail .screen").innerHTML, /data-older="/);
+  page.document.activeElement = { dataset: { older: "stale-cursor" } };
+  page.run("renderDetail(false)");
+  assert.equal(page.el("[data-older]").focused, 1);
+});
+
+test("a failed poll that fails the same way again does not redraw", async () => {
+  const page = boot({ fixtures: false, fetch: down });
+  await tick();
+  assert.equal(await page.run('load("needs-you")'), false);   // the boot refresh already saw HTTP 404
+  assert.equal(page.run("errors['needs-you']"), "HTTP 404");
+  page.run("delete errors['needs-you']");
+  assert.equal(await page.run('load("needs-you")'), true);    // a new message is news
+});
+
+test("on a phone the list and tab bar under an open detail are inert", async () => {
+  const page = boot({ fixtures: true, fetch: down, wide: false });
+  await tick();
+  page.go("needs/topic/1");
+  assert.equal(page.el(".app").inert, true);
+  assert.equal(page.el("nav.tabs").inert, true);
+  page.resize(true);
+  assert.equal(page.el(".app").inert, false);
+  assert.equal(page.el("nav.tabs").inert, false);
+  page.resize(false);
+  assert.equal(page.el(".app").inert, true);
+  page.go("needs");
+  assert.equal(page.el(".app").inert, false);
+  assert.equal(page.el("nav.tabs").inert, false);
 });
 
 (async () => {

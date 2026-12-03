@@ -1,18 +1,29 @@
-//! The console over HTTP: the page in `yard/console/` and its read API
+//! The console over HTTP: the page in `yard/console/` and its API
 //! (`docs/design/console-api.md`). Off unless the config has
 //! `[console] listen`, which must be a loopback address until the console
 //! has sign-in.
 //!
 //! One thread per connection, at most [`MAX_CONNECTIONS`]; a connection over
 //! the cap is closed unanswered. One request per connection, answered with
-//! `Connection: close`. Only `GET` and `HEAD` are served.
+//! `Connection: close`. `GET` and `HEAD` read. Every other method under
+//! `/api/` is a write and runs only past [`Console::guard`], which wants the
+//! owner's passkey assertion over that request ([`passkey`]); `POST` to a
+//! topic write then writes, through [`Console::write`].
+//!
+//! A request must name the console in `Host`: the listen address,
+//! `localhost` on its port, or the host of `[console] origin`; anything else
+//! gets 421, so a page that rebinds its DNS name to this address reads
+//! nothing. Any other method also needs `Origin` to be one of those, over
+//! `http` or, for the configured origin, as given; else 403. A client has
+//! [`Console::timeout`] to send its whole request, then as long again to
+//! read the whole answer, however it spaces its bytes.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -31,17 +42,26 @@ pub const MAX_BODY: usize = 64 * 1024;
 
 /// The page's own meta tag allows inline styles and data images, which the
 /// app uses; a stricter header would break it, as both policies apply.
-const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'";
+/// `frame-ancestors` works only in a header, not in the meta tag.
+const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; \
+                   frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
 
 const INDEX: &str = include_str!("../../console/index.html");
 const APP_JS: &str = include_str!("../../console/app.js");
 const APP_CSS: &str = include_str!("../../console/app.css");
+/// A write route only the tests have: it answers with the passkey's label.
+#[cfg(test)]
+const TEST_WRITE: &str = "/api/test/write";
+
+const ENROL: &str = include_str!("../../console/enrol.html");
+const ENROL_JS: &str = include_str!("../../console/enrol.js");
 
 pub struct Console {
     pub config: Config,
     pub clock: Arc<dyn Clock>,
     pub shared: Arc<Shared>,
-    /// How long a client may take to send its request, and to read the answer.
+    /// How long a client may take to send its whole request, and then to
+    /// read the whole answer.
     pub timeout: Duration,
 }
 
@@ -54,7 +74,8 @@ struct Answer {
     status: u16,
     content_type: &'static str,
     body: Vec<u8>,
-    allow: bool,
+    /// The methods a 405 names in `Allow`.
+    allow: Option<&'static str>,
 }
 
 impl Answer {
@@ -63,7 +84,7 @@ impl Answer {
             status,
             content_type,
             body: body.into(),
-            allow: false,
+            allow: None,
         }
     }
 
@@ -74,7 +95,7 @@ impl Answer {
     fn error(status: u16, api: bool) -> Answer {
         let reason = reason(status);
         match api {
-            true => Answer::json(status, &json!({ "error": reason })),
+            true => Answer::json(status, &json!({ "ok": false, "error": reason })),
             false => Answer::new(status, "text/plain; charset=utf-8", format!("{reason}\n")),
         }
     }
@@ -84,10 +105,16 @@ fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         400 => "Bad Request",
+        401 => "Unauthorized",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        403 => "Forbidden",
+        409 => "Conflict",
         413 => "Content Too Large",
+        415 => "Unsupported Media Type",
+        421 => "Misdirected Request",
         431 => "Request Header Fields Too Large",
+        503 => "Service Unavailable",
         _ => "Internal Server Error",
     }
 }
@@ -97,7 +124,15 @@ enum Incoming {
     Request {
         method: String,
         target: String,
-        body: usize,
+        content_type: Option<String>,
+        /// The `X-Yard-Assertion` header: the passkey assertion of a write.
+        assertion: Option<String>,
+        /// The body's bytes that came with the head.
+        start: Vec<u8>,
+        /// The body's bytes still to read.
+        rest: usize,
+        host: Option<String>,
+        origin: Option<String>,
     },
     /// Answer with this status and close; the flag is whether the request
     /// was a `HEAD`, which gets no body.
@@ -109,6 +144,15 @@ enum Incoming {
 impl Console {
     /// Answer connections until the listener fails.
     pub fn serve(self, listener: TcpListener) {
+        let listen = match listener.local_addr() {
+            Ok(listen) => listen,
+            Err(error) => {
+                eprintln!("yardd: console listener: {error}");
+                return;
+            }
+        };
+        let origin = self.config.console.as_ref().and_then(|c| c.origin.clone());
+        let names = Arc::new(Names::new(listen, origin.as_deref()));
         let console = Arc::new(self);
         let open = Arc::new(AtomicUsize::new(0));
         for stream in listener.incoming() {
@@ -123,57 +167,149 @@ impl Console {
                 open.fetch_sub(1, Ordering::SeqCst);
                 continue;
             }
-            let (console, open) = (console.clone(), open.clone());
-            std::thread::spawn(move || {
-                console.connection(stream);
-                open.fetch_sub(1, Ordering::SeqCst);
+            let (console, ours, names) = (console.clone(), open.clone(), names.clone());
+            // No thread for it: the connection drops, the loop goes on.
+            let spawned = std::thread::Builder::new().spawn(move || {
+                console.connection(&stream, &names);
+                ours.fetch_sub(1, Ordering::SeqCst);
             });
+            if let Err(error) = spawned {
+                open.fetch_sub(1, Ordering::SeqCst);
+                eprintln!("yardd: console connection: {error}");
+            }
         }
     }
 
-    fn connection(&self, mut stream: TcpStream) {
-        let timeout = Some(self.timeout);
-        if stream.set_read_timeout(timeout).is_err() || stream.set_write_timeout(timeout).is_err() {
+    fn connection(&self, stream: &TcpStream, names: &Names) {
+        let mut request = Timed::new(stream, self.timeout);
+        let (method, target, content_type, assertion, mut body, rest, host, origin) =
+            match read_request(&mut request) {
+                Incoming::Request {
+                    method,
+                    target,
+                    content_type,
+                    assertion,
+                    start,
+                    rest,
+                    host,
+                    origin,
+                } => (
+                    method,
+                    target,
+                    content_type,
+                    assertion,
+                    start,
+                    rest,
+                    host,
+                    origin,
+                ),
+                Incoming::Refuse(status, head_only) => {
+                    // The path may not be known, so every refusal is `no-store`.
+                    let mut answer = Timed::new(stream, self.timeout);
+                    let _ = write(&mut answer, &Answer::error(status, true), head_only, true);
+                    return;
+                }
+                Incoming::Drop => return,
+            };
+        // Read the whole body, also when no endpoint takes it, so closing
+        // does not reset the connection before the client reads the answer.
+        let length = body.len() + rest;
+        if (&mut request)
+            .take(rest as u64)
+            .read_to_end(&mut body)
+            .is_err()
+        {
             return;
         }
-        let (method, target, body) = match read_request(&mut stream) {
-            Incoming::Request {
-                method,
-                target,
-                body,
-            } => (method, target, body),
-            Incoming::Refuse(status, head_only) => {
-                // The path may not be known, so every refusal is `no-store`.
-                let _ = write(&mut stream, &Answer::error(status, true), head_only, true);
-                return;
-            }
-            Incoming::Drop => return,
-        };
-        // Read the body away, so closing does not reset the connection
-        // before the client reads the answer.
-        if std::io::copy(&mut (&stream).take(body as u64), &mut std::io::sink()).is_err() {
+        // A body cut short by the client's end of stream is no request.
+        if body.len() < length {
+            let mut answer = Timed::new(stream, self.timeout);
+            let _ = write(
+                &mut answer,
+                &Answer::error(400, true),
+                method == "HEAD",
+                true,
+            );
             return;
         }
         let path = target.split(['?', '#']).next().unwrap_or("");
-        let api = path.starts_with("/api/");
-        let answer = self.route(&method, path, &target);
-        let _ = write(&mut stream, &answer, method == "HEAD", api);
+        let api = path.starts_with("/api/") || path.starts_with("/auth/");
+        let answer = if !host.is_some_and(|host| names.hosts.contains(&host)) {
+            Answer::error(421, api)
+        } else if method != "GET"
+            && method != "HEAD"
+            && !origin.is_some_and(|origin| names.origins.contains(&origin))
+        {
+            Answer::error(403, api)
+        } else {
+            self.route(
+                &method,
+                path,
+                &target,
+                content_type.as_deref(),
+                assertion.as_deref(),
+                &body,
+            )
+        };
+        let mut out = Timed::new(stream, self.timeout);
+        let _ = write(&mut out, &answer, method == "HEAD", api);
     }
 
-    fn route(&self, method: &str, path: &str, target: &str) -> Answer {
+    fn route(
+        &self,
+        method: &str,
+        path: &str,
+        target: &str,
+        content_type: Option<&str>,
+        assertion: Option<&str>,
+        body: &[u8],
+    ) -> Answer {
         let api = path.starts_with("/api/");
+        let read = method == "GET" || method == "HEAD";
+        // Every write passes here before anything else about it is looked
+        // at: its target, its route, its content type.
+        let by = match api && !read {
+            true => match self.guard(method, target, body, assertion) {
+                Ok(by) => Some(by),
+                Err(refusal) => return refusal.answer(),
+            },
+            false => None,
+        };
         if !target.starts_with('/') || target.contains("..") {
             return Answer::error(400, api);
         }
-        if method != "GET" && method != "HEAD" {
+        if let Some(route) = path.strip_prefix("/auth/") {
+            return self.auth(method, route, content_type, body);
+        }
+        #[cfg(test)]
+        if let Some(by) = &by
+            && path == TEST_WRITE
+        {
+            return Answer::json(200, &json!({ "ok": true, "by": by.label }));
+        }
+        if let Some(write) = writes::Target::of(path) {
+            // `by` is there only for a write past the guard.
+            return match (&by, method) {
+                (Some(_), "POST") => self.write(&write, content_type, body),
+                _ => {
+                    let mut answer = Answer::error(405, true);
+                    answer.allow = Some("POST");
+                    answer
+                }
+            };
+        }
+        let _ = by;
+        if !read {
             let mut answer = Answer::error(405, api);
-            answer.allow = true;
+            answer.allow = Some("GET, HEAD");
             return answer;
         }
         match path {
             "/" => Answer::new(200, "text/html; charset=utf-8", INDEX),
             "/app.js" => Answer::new(200, "text/javascript; charset=utf-8", APP_JS),
             "/app.css" => Answer::new(200, "text/css; charset=utf-8", APP_CSS),
+            "/enrol" => Answer::new(200, "text/html; charset=utf-8", ENROL),
+            "/enrol.js" => Answer::new(200, "text/javascript; charset=utf-8", ENROL_JS),
             "/api/system" => match self.system() {
                 Ok(value) => Answer::json(200, &value),
                 Err(error) => {
@@ -214,6 +350,30 @@ impl Console {
                     Answer::error(404, api)
                 }
             }
+        }
+    }
+
+    /// Answer a topic write: every topic write comes through here, and
+    /// only past [`Console::guard`].
+    fn write(&self, target: &writes::Target, content_type: Option<&str>, body: &[u8]) -> Answer {
+        let json = content_type
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"));
+        let done = match json {
+            false => Err(writes::Refusal::new(
+                415,
+                "send the body as Content-Type: application/json",
+            )),
+            true => Store::open(&self.config.database, self.clock.clone())
+                .map_err(writes::Refusal::from)
+                .and_then(|store| writes::run(&store, target, body)),
+        };
+        match done {
+            Ok(value) => Answer::json(200, &value),
+            Err(refusal) => Answer::json(
+                refusal.status,
+                &json!({ "ok": false, "error": refusal.error }),
+            ),
         }
     }
 
@@ -305,8 +465,72 @@ fn newest_backup(dir: &Path) -> Option<Timestamp> {
         .map(Timestamp)
 }
 
+/// The names a request may give the console: `host[:port]` for `Host`, and
+/// `scheme://host[:port]` for `Origin`, all lower case.
+struct Names {
+    hosts: Vec<String>,
+    origins: Vec<String>,
+}
+
+impl Names {
+    fn new(listen: SocketAddr, origin: Option<&str>) -> Names {
+        let mut hosts = vec![listen.to_string(), format!("localhost:{}", listen.port())];
+        let mut origins: Vec<String> = hosts.iter().map(|host| format!("http://{host}")).collect();
+        if let Some((origin, host)) = origin.and_then(crate::config::canonical_origin) {
+            hosts.push(host);
+            origins.push(origin);
+        }
+        Names { hosts, origins }
+    }
+}
+
+/// A connection's stream that fails with `TimedOut` once its deadline
+/// passes, so a client that spaces its bytes cannot outlast it.
+struct Timed<'a> {
+    stream: &'a TcpStream,
+    until: Instant,
+}
+
+impl<'a> Timed<'a> {
+    fn new(stream: &'a TcpStream, timeout: Duration) -> Timed<'a> {
+        Timed {
+            stream,
+            until: Instant::now() + timeout,
+        }
+    }
+
+    fn left(&self) -> std::io::Result<Option<Duration>> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        match left.is_zero() {
+            true => Err(std::io::ErrorKind::TimedOut.into()),
+            false => Ok(Some(left)),
+        }
+    }
+}
+
+impl Read for Timed<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.stream.set_read_timeout(self.left()?)?;
+        let mut stream = self.stream;
+        stream.read(buf)
+    }
+}
+
+impl Write for Timed<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.stream.set_write_timeout(self.left()?)?;
+        let mut stream = self.stream;
+        stream.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let mut stream = self.stream;
+        stream.flush()
+    }
+}
+
 /// Read the request line and headers, and the body's length.
-fn read_request(stream: &mut TcpStream) -> Incoming {
+fn read_request(stream: &mut impl Read) -> Incoming {
     let mut head = Vec::new();
     let mut byte = [0u8; 1024];
     let end = loop {
@@ -341,6 +565,9 @@ fn read_request(stream: &mut TcpStream) -> Incoming {
         return refuse(400, &head);
     }
     let mut body = 0usize;
+    let mut content_type = None;
+    let mut assertion = None;
+    let (mut host, mut origin) = (None, None);
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             return refuse(400, &head);
@@ -351,18 +578,38 @@ fn read_request(stream: &mut TcpStream) -> Incoming {
                 Ok(length) => body = length,
                 Err(_) => return refuse(400, &head),
             }
+        } else if name.eq_ignore_ascii_case("content-type") {
+            content_type = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case(passkey::ASSERTION_HEADER) {
+            assertion = Some(value.to_string());
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            // No endpoint takes a body yet, so no chunked reader.
+            // The app sends a length, so no chunked reader.
             return refuse(400, &head);
+        } else if name.eq_ignore_ascii_case("host") || name.eq_ignore_ascii_case("origin") {
+            let slot = match name.eq_ignore_ascii_case("host") {
+                true => &mut host,
+                false => &mut origin,
+            };
+            // Two of either leave which one counts to the reader: refuse.
+            if slot.replace(value.to_ascii_lowercase()).is_some() {
+                return refuse(400, &head);
+            }
         }
     }
     if body > MAX_BODY {
         return refuse(413, &head);
     }
+    let mut start = head[end + 4..].to_vec();
+    start.truncate(body);
     Incoming::Request {
         method: method.to_string(),
         target: target.to_string(),
-        body: body.saturating_sub(already),
+        content_type,
+        assertion,
+        start,
+        rest: body.saturating_sub(already),
+        host,
+        origin,
     }
 }
 
@@ -377,14 +624,15 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 fn write(
-    stream: &mut TcpStream,
+    stream: &mut impl Write,
     answer: &Answer,
     head_only: bool,
     api: bool,
 ) -> std::io::Result<()> {
     let mut out = format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\
-         Content-Security-Policy: {CSP}\r\nX-Content-Type-Options: nosniff\r\n",
+         Content-Security-Policy: {CSP}\r\nX-Content-Type-Options: nosniff\r\n\
+         X-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n",
         answer.status,
         reason(answer.status),
         answer.content_type,
@@ -393,8 +641,8 @@ fn write(
     if api {
         out += "Cache-Control: no-store\r\n";
     }
-    if answer.allow {
-        out += "Allow: GET, HEAD\r\n";
+    if let Some(allow) = answer.allow {
+        out += &format!("Allow: {allow}\r\n");
     }
     out += "\r\n";
     stream.write_all(out.as_bytes())?;
@@ -405,9 +653,14 @@ fn write(
 }
 
 mod activity;
+mod passkey;
 mod roles;
+#[cfg(test)]
+use passkey::CHALLENGE_LIFE;
+pub use passkey::relying_party;
 mod tickets;
 mod topics;
+mod writes;
 
 #[cfg(test)]
 mod tests;

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use super::tickets::{at, json_of, rebuilt, ticket_n};
 use super::*;
-use crate::store::{DecisionKind, NewPost, PostKind};
+use crate::store::{CommitmentState, DecisionKind, LessonKind, NewLesson, NewPost, PostKind};
 use crate::types::TicketId;
 
 fn write(
@@ -197,6 +197,77 @@ fn role_reads_rebuild_the_fixtures() {
         None,
         "Next free slots: t-55, t-56 (after t-38), t-58 (after its plan)",
     );
+    // Flywheel's lessons: one replaced by a rescope, so three are live and
+    // four changed this week.
+    let lesson = |ms, kind, scopes: &[&str], evidence: &str, text: &str| {
+        at(&world, ms);
+        let new = NewLesson {
+            role: "flywheel".to_string(),
+            kind,
+            scopes: scopes.iter().map(|scope| scope.to_string()).collect(),
+            evidence: evidence.to_string(),
+            text: text.to_string(),
+            replaces: None,
+        };
+        world.store.add_lesson(&new, 8000).unwrap().id
+    };
+    lesson(
+        1_796_220_400_000,
+        LessonKind::Command,
+        &["always"],
+        "P-15",
+        "`yard wait --for flywheel` sleeps until a post arrives; do not loop on `yard read`",
+    );
+    lesson(
+        1_796_220_410_000,
+        LessonKind::Quirk,
+        &["tool:gh"],
+        "P-13",
+        "`gh pr checks` lists a check twice while its rerun runs; read the newest",
+    );
+    let scoped = lesson(
+        1_796_220_420_000,
+        LessonKind::Fact,
+        &["ticket:t-38"],
+        "P-13",
+        "a merge-conflict park on a pane split clears after main is merged by hand",
+    );
+    at(&world, 1_796_220_430_000);
+    let scopes = ["ticket:t-38".to_string(), "repo:example/fiber".to_string()];
+    world
+        .store
+        .rescope_lesson(scoped, &scopes, "P-14", 8000)
+        .unwrap();
+    // Commitments: one open, one fired by a park, one done (not shown).
+    at(&world, 1_796_220_500_000);
+    let commit = |role: &str, when: &str, then: &str| {
+        world.store.add_commitment(role, when, then, 30).unwrap()
+    };
+    commit("flywheel", "ticket:t-38:merged", "start t-56");
+    commit(
+        "flywheel",
+        "ticket:t-58:parked",
+        "ask surveyor whether the plan covers the git watcher",
+    );
+    let done = commit("surveyor", "ticket:t-39:merged", "close the base-run topic");
+    commit(
+        "surveyor",
+        "ticket:t-58:merged",
+        "file the git watcher follow-up",
+    );
+    world
+        .store
+        .close_commitment(done.id, CommitmentState::Done, None)
+        .unwrap();
+    at(&world, 1_796_220_600_000);
+    world
+        .store
+        .append_event(
+            t58,
+            "parked",
+            &json!({"step": "build", "reason": "questions", "seen": "x", "logs": []}),
+        )
+        .unwrap();
     set(
         &world,
         1_796_221_080_000,
@@ -263,7 +334,28 @@ fn role_reads_rebuild_the_fixtures() {
             "Launches resumed"
         ])
     );
+    let ids = |list: &Value| -> Vec<String> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(ids(&flywheel["lessons"]), ["L-1", "L-2", "L-4"]);
+    assert_eq!(flywheel["lessons"][2]["replaces"], "L-3");
+    assert_eq!(
+        flywheel["lessons"][2]["scope"],
+        json!(["repo:example/fiber", "ticket:t-38"])
+    );
+    assert_eq!(flywheel["lessons_changed_7d"], 4);
+    assert_eq!(ids(&flywheel["commitments"]), ["C-1", "C-2"]);
+    assert_eq!(flywheel["commitments"][1]["state"], "fired");
+    assert_eq!(
+        flywheel["commitments"][1]["fired_at"],
+        1_796_220_600_000_i64
+    );
     let surveyor = json_of(&world, "/api/roles/surveyor");
+    assert_eq!(ids(&surveyor["commitments"]), ["C-4"]);
     assert_eq!(surveyor["posts"][0]["decision"]["id"], "D-58-1");
     assert_eq!(surveyor["posts"][0]["decision"]["ratified_by"], Value::Null);
     assert_eq!(surveyor["posts"][0]["ticket"], "t-58");
@@ -280,7 +372,16 @@ fn a_role_with_no_status_has_nulls_and_an_unknown_role_is_404() {
     let sheet = json_of(&world, "/api/roles/switchyard");
     assert_eq!(
         sheet,
-        json!({"name": "switchyard", "doing": null, "since": null, "waiting": [], "posts": []})
+        json!({
+            "name": "switchyard",
+            "doing": null,
+            "since": null,
+            "waiting": [],
+            "posts": [],
+            "lessons": [],
+            "lessons_changed_7d": 0,
+            "commitments": [],
+        })
     );
     for path in [
         "/api/roles/owner",

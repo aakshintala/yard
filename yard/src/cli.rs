@@ -27,6 +27,9 @@ use crate::store::{
 };
 use crate::types::{BadTicketId, FindingId, IssueNumber, TicketId, Tier, Timestamp};
 
+mod lessons;
+pub use lessons::{LessonCommand, SessionCommand};
+
 /// Exit codes of `yard run`, one per outcome.
 pub const EXIT_DONE: u8 = 0;
 pub const EXIT_WAIT: u8 = 10;
@@ -65,9 +68,10 @@ pub enum Command {
     Claim {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
-        /// Who is taking the ticket.
+        /// Who is taking the ticket. Admin only: a worker gives none, and its
+        /// claim is held as `run@<host>` for its own host.
         #[arg(long)]
-        holder: String,
+        holder: Option<String>,
         /// How long the claim lasts unless renewed, in seconds.
         #[arg(long)]
         lease_secs: u64,
@@ -94,26 +98,29 @@ pub enum Command {
     Ack {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
-        /// The role acknowledging.
+        /// The role acknowledging. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
         #[arg(long)]
-        by: String,
+        by: Option<String>,
     },
     /// Let yardd launch a ticket whose last record is a park or a spend stop.
     Unpark {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
-        /// The role unparking it.
+        /// The role unparking it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
         #[arg(long)]
-        by: String,
+        by: Option<String>,
     },
     /// Answer the questions a ticket parked on: record the answer as a
     /// decision its briefs carry, and let it run again.
     Answer {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
-        /// The role answering.
+        /// The role answering. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
         #[arg(long)]
-        by: String,
+        by: Option<String>,
         /// The answer.
         #[arg(
             long,
@@ -131,9 +138,10 @@ pub enum Command {
     Settle {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
-        /// The role ruling.
+        /// The role ruling. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
         #[arg(long)]
-        by: String,
+        by: Option<String>,
         /// The findings settled, by id.
         #[arg(required = true)]
         findings: Vec<i64>,
@@ -204,7 +212,8 @@ pub enum Command {
     Close {
         /// The topic's root, or any post in it.
         id: i64,
-        /// Who closes it: the root's author or recipient.
+        /// Who closes it: the root's author or recipient. Checked against the caller's token: it must
+        /// be the caller's own name.
         #[arg(long)]
         by: String,
         /// Why it closes.
@@ -247,12 +256,59 @@ pub enum Command {
         #[command(subcommand)]
         command: TokenCommand,
     },
+    /// Enrol, list and revoke the owner's passkeys. Admin only.
+    Owner {
+        #[command(subcommand)]
+        command: OwnerCommand,
+    },
     /// Add, list, mark done and drop a role's commitments: "when <trigger>
     /// then <text>". yardd posts a `due` post to the role when one fires.
     Commitment {
         #[command(subcommand)]
         command: CommitmentCommand,
     },
+    /// Add, rescope, retire and list a role's lessons: short operational
+    /// facts, each scoped to the activations it reaches.
+    Lesson {
+        #[command(subcommand)]
+        command: LessonCommand,
+    },
+    /// Mark a post as a miss: an answer wrong for lack of context, or a
+    /// commitment missed.
+    Miss {
+        /// `P-<n>` or `<n>`.
+        #[arg(value_parser = lessons::parse_post)]
+        post: i64,
+        /// context or commitment.
+        #[arg(long, value_parser = ["context", "commitment"])]
+        kind: String,
+        #[arg(long)]
+        why: String,
+        /// Who marks it. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Record a long session's usage.
+    Session {
+        #[command(subcommand)]
+        command: SessionCommand,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnerCommand {
+    /// Print a one-time code, good for 10 minutes, that enrols one passkey
+    /// on the console's /enrol page.
+    Enroll {
+        /// What to call the passkey: phone, mac.
+        #[arg(long)]
+        label: String,
+    },
+    /// Print the live passkeys.
+    List,
+    /// Revoke a passkey by its id.
+    Revoke { id: i64 },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -263,8 +319,10 @@ pub enum CommitmentCommand {
         /// The role that owns it.
         #[arg(long)]
         role: String,
-        /// ticket:<id>:closed, ticket:<id>:merged, ticket:<id>:parked or
-        /// ticket:<id>:parked:<reason>.
+        /// ticket:<id>:closed, ticket:<id>:merged, ticket:<id>:parked,
+        /// ticket:<id>:parked:<reason>, post:<kind>, post:<kind>:<ticket>,
+        /// topic:<id>:closed, at:<YYYY-MM-DDTHH:MMZ> (UTC), or in:<n>m,
+        /// in:<n>h, in:<n>d (stored as at:).
         #[arg(long)]
         when: String,
         /// What to do when it fires, at most 400 bytes.
@@ -353,9 +411,10 @@ pub enum TicketCommand {
         /// Why it closes: won't-do, duplicate, split, abandoned.
         #[arg(long, value_parser = parse_note)]
         note: String,
-        /// The role deciding the close.
+        /// The role deciding the close. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
         #[arg(long)]
-        by: String,
+        by: Option<String>,
     },
     /// Set a ticket's review tier. The conductor may raise it to deep later,
     /// when the diff touches a deep path; a tier here never lowers that.
@@ -365,9 +424,10 @@ pub enum TicketCommand {
         /// small, normal or deep.
         #[arg(value_parser = parse_tier)]
         tier: Tier,
-        /// The role setting the tier.
+        /// The role setting the tier. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
         #[arg(long)]
-        by: String,
+        by: Option<String>,
     },
     /// Make a ticket wait on another. Refuses a cycle.
     Block {
@@ -612,7 +672,16 @@ fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
         jobs: &live.jobs,
         git: &live.git,
     };
-    execute(&cli.command, &env, &mut std::io::stdin())
+    // Only yardd's uid can open the database, and no token says who this is:
+    // the record names the uid, whatever `--by` says.
+    let mut command = cli.command.clone();
+    set_by(&mut command, &direct_name(), true);
+    execute(&command, &env, &mut std::io::stdin())
+}
+
+/// The name records written with `--direct` carry: `direct:<uid>`.
+pub fn direct_name() -> String {
+    format!("direct:{}", crate::service::actor::own_uid())
 }
 
 /// The live adapters for a ticket in `repo`.
@@ -729,14 +798,43 @@ pub fn execute_store(
     config: &Config,
     stdin: &mut dyn Read,
 ) -> Result<Output, CliError> {
+    execute_store_guarded(command, store, config, stdin, &|| Ok(()))
+}
+
+/// A check a write repeats inside its own transaction: yardd's table check,
+/// for the rows that read the store.
+pub type Guard<'a> = &'a dyn Fn() -> Result<(), String>;
+
+/// [`execute_store`] for yardd. `unpark` and `ticket close`, whose rows in
+/// the identities table depend on the ticket's record and claim, run `guard`
+/// in the transaction that writes, so a record that changed after yardd
+/// admitted the request refuses it.
+pub fn execute_store_guarded(
+    command: &Command,
+    store: &Store,
+    config: &Config,
+    stdin: &mut dyn Read,
+    guard: Guard<'_>,
+) -> Result<Output, CliError> {
     match command {
-        Command::Ticket { command } => ticket_command(command, store, stdin),
+        Command::Ticket { command } => ticket_command(command, store, stdin, guard),
         Command::Commitment { command } => commitment_command(command, store, config),
+        Command::Lesson { command } => lessons::lesson_command(command, store, config),
+        Command::Miss {
+            post,
+            kind,
+            why,
+            by,
+        } => lessons::miss(store, *post, kind, named(by)?, why),
+        Command::Session { command } => lessons::session_command(command, store),
         Command::Claim {
             ticket,
             holder,
             lease_secs,
         } => {
+            let holder = holder
+                .as_deref()
+                .ok_or_else(|| CliError::Usage("give --holder".to_string()))?;
             let claim = store.claim(*ticket, holder, Duration::from_secs(*lease_secs))?;
             let text = format!(
                 "{} claimed by {} until {}",
@@ -759,6 +857,7 @@ pub fn execute_store(
         }
         Command::Status { .. } => Err(CliError::NeedsService("status")),
         Command::Token { .. } => Err(CliError::NeedsService("token")),
+        Command::Owner { .. } => Err(CliError::NeedsService("owner")),
         Command::Post {
             from,
             to,
@@ -850,8 +949,10 @@ pub fn execute_store(
             &mut || false,
         ),
         Command::Unpark { ticket, by } => {
+            let by = named(by)?;
             let payload = json!({ "by": by });
-            let row = store.append_event(*ticket, crate::dispatcher::UNPARKED, &payload)?;
+            let name = crate::dispatcher::UNPARKED;
+            let row = store.append_event_checked(*ticket, name, &payload, guard)?;
             let text = event_line(&row);
             Output::new(row, text)
         }
@@ -861,7 +962,8 @@ pub fn execute_store(
             Output::new(events, text)
         }
         Command::Ack { ticket, by } => {
-            let event = Event::RoundsAcknowledged { by: by.clone() };
+            let by = named(by)?.to_string();
+            let event = Event::RoundsAcknowledged { by };
             let (name, payload) = event.to_row()?;
             let row = store.append_event(*ticket, &name, &payload)?;
             let text = event_line(&row);
@@ -873,6 +975,7 @@ pub fn execute_store(
             text,
             text_file,
         } => {
+            let by = named(by)?;
             let answer = match (text, text_file.as_deref()) {
                 (Some(text), _) => text.clone(),
                 (None, Some(path)) => read_text(path, stdin)?,
@@ -890,7 +993,7 @@ pub fn execute_store(
                     "{ticket} has no unanswered questions: its last record is not the questions park"
                 )),
             };
-            let answered = Event::QuestionsAnswered { by: by.clone() }.to_row()?;
+            let answered = Event::QuestionsAnswered { by: by.to_string() }.to_row()?;
             let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
             let decision = store.record_answer(
                 *ticket,
@@ -912,9 +1015,10 @@ pub fn execute_store(
                 return Err(CliError::Service("the ruling is blank".to_string()));
             }
             let findings: Vec<FindingId> = findings.iter().copied().map(FindingId).collect();
+            let by = named(by)?;
             let event = Event::FindingsSettled {
                 findings: findings.clone(),
-                by: by.clone(),
+                by: by.to_string(),
             };
             let settled = event.to_row()?;
             // A settle that leaves no open finding lifts a `round_limit` or
@@ -947,6 +1051,43 @@ pub fn execute_store(
             let text = format!("{} recorded; findings settled on {ticket}", decision.name());
             Output::new(decision, text)
         }
+    }
+}
+
+/// The name a record carries as `by`. yardd and `--direct` set it with
+/// [`set_by`] before a command runs, so none here is a caller that did not.
+fn named(by: &Option<String>) -> Result<&str, CliError> {
+    by.as_deref()
+        .ok_or_else(|| CliError::Usage("give --by".to_string()))
+}
+
+/// The `by` of a command whose record carries one: `ack`, `unpark`,
+/// `answer`, `settle`, `ticket close`, `ticket tier`, `miss` and
+/// `session record`.
+pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
+    match command {
+        Command::Miss { by, .. }
+        | Command::Session {
+            command: SessionCommand::Record { by, .. },
+        }
+        | Command::Ack { by, .. }
+        | Command::Unpark { by, .. }
+        | Command::Answer { by, .. }
+        | Command::Settle { by, .. }
+        | Command::Ticket {
+            command: TicketCommand::Close { by, .. } | TicketCommand::Tier { by, .. },
+        } => Some(by),
+        _ => None,
+    }
+}
+
+/// Set the `by` a command's record carries to `name`: where the caller gave
+/// none, or with `overwrite` whatever the caller gave.
+pub fn set_by(command: &mut Command, name: &str, overwrite: bool) {
+    if let Some(by) = by_of(command)
+        && (overwrite || by.is_none())
+    {
+        *by = Some(name.to_string());
     }
 }
 
@@ -1182,6 +1323,7 @@ fn ticket_command(
     command: &TicketCommand,
     store: &Store,
     stdin: &mut dyn Read,
+    guard: Guard<'_>,
 ) -> Result<Output, CliError> {
     match command {
         TicketCommand::New(new) => {
@@ -1213,14 +1355,15 @@ fn ticket_command(
         TicketCommand::Close { ticket, note, by } => {
             let event = Event::CloseRequested {
                 reason: note.clone(),
-                by: by.clone(),
+                by: named(by)?.to_string(),
             };
             let (name, payload) = event.to_row()?;
-            let row = store.request_close(*ticket, &name, &payload)?;
+            let row = store.request_close_checked(*ticket, &name, &payload, guard)?;
             let text = format!("{ticket} close requested; the next `yard run {ticket}` closes it");
             Output::new(row, text)
         }
         TicketCommand::Tier { ticket, tier, by } => {
+            let by = named(by)?;
             let row = store.set_tier(*ticket, *tier, by)?;
             let text = format!("{ticket} tier set to {tier} by {by}");
             Output::new(row, text)
@@ -2010,12 +2153,12 @@ mod tests {
         let close = TicketCommand::Close {
             ticket: TicketId(1),
             note: "Abandoned.".to_string(),
-            by: "surveyor".to_string(),
+            by: Some("surveyor".to_string()),
         };
         let jobs = During {
             jobs: &world.jobs,
             during: std::cell::RefCell::new(Some(Box::new(|| {
-                ticket_command(&close, &world.store, &mut "".as_bytes()).unwrap();
+                ticket_command(&close, &world.store, &mut "".as_bytes(), &|| Ok(())).unwrap();
             }))),
         };
         let env = Env {
@@ -2098,13 +2241,13 @@ mod tests {
         let close = TicketCommand::Close {
             ticket: TicketId(1),
             note: "Abandoned.".to_string(),
-            by: "surveyor".to_string(),
+            by: Some("surveyor".to_string()),
         };
         let second = std::cell::RefCell::new(None);
         let jobs = During {
             jobs: &world.jobs,
             during: std::cell::RefCell::new(Some(Box::new(|| {
-                ticket_command(&close, &world.store, &mut "".as_bytes()).unwrap();
+                ticket_command(&close, &world.store, &mut "".as_bytes(), &|| Ok(())).unwrap();
                 *second.borrow_mut() = Some(pass(&world, &world.jobs));
             }))),
         };
@@ -2439,14 +2582,74 @@ esac
                 "ticket", "new", "--repo", "r", "--title", "t", "--kind", "epic",
             ],
             &["ticket", "close", "t-1"],
-            &["ticket", "close", "t-1", "--note", "x"],
             &["ticket", "block", "t-1"],
             &["claim", "t-1", "--holder", "lane-a"],
-            &["ack", "t-1"],
             &["post"],
         ] {
             let args = ["yard", "--config", "unused.toml"].iter().chain(args);
             assert!(Cli::try_parse_from(args).is_err());
+        }
+    }
+
+    #[test]
+    fn by_is_optional_and_still_parses() {
+        for args in [
+            &["ack", "t-1"][..],
+            &["unpark", "t-1"],
+            &["answer", "t-1", "--text", "A"],
+            &["settle", "t-1", "3", "--text", "R"],
+            &["ticket", "close", "t-1", "--note", "x"],
+            &["ticket", "tier", "t-1", "deep"],
+        ] {
+            let base = ["yard", "--config", "unused.toml"];
+            let mut bare = Cli::try_parse_from(base.iter().chain(args)).unwrap();
+            assert_eq!(by_of(&mut bare.command), Some(&mut None), "{args:?}");
+            let given = base.iter().chain(args).chain(&["--by", "surveyor"]);
+            let mut given = Cli::try_parse_from(given).unwrap();
+            let by = Some("surveyor".to_string());
+            assert_eq!(by_of(&mut given.command), Some(&mut by.clone()));
+            // yardd fills an absent name and keeps a given one; --direct
+            // overwrites either.
+            set_by(&mut bare.command, "flywheel", false);
+            set_by(&mut given.command, "flywheel", false);
+            assert_eq!(
+                by_of(&mut bare.command).unwrap().as_deref(),
+                Some("flywheel")
+            );
+            assert_eq!(by_of(&mut given.command), Some(&mut by.clone()));
+            set_by(&mut given.command, "direct:7", true);
+            assert_eq!(
+                by_of(&mut given.command).unwrap().as_deref(),
+                Some("direct:7")
+            );
+        }
+        // A command with no `by` is left alone.
+        let mut list = Cli::try_parse_from(["yard", "--config", "c", "ticket", "list"]).unwrap();
+        assert!(by_of(&mut list.command).is_none());
+    }
+
+    #[test]
+    fn the_help_of_every_by_says_it_is_checked_against_the_token() {
+        use clap::CommandFactory;
+        let mut root = Cli::command();
+        let ticket = |root: &mut clap::Command, name: &str| {
+            let ticket = root.find_subcommand_mut("ticket").unwrap();
+            ticket
+                .find_subcommand_mut(name)
+                .unwrap()
+                .render_long_help()
+                .to_string()
+        };
+        let mut helps = vec![ticket(&mut root, "close"), ticket(&mut root, "tier")];
+        for name in ["ack", "unpark", "answer", "settle", "close"] {
+            let command = root.find_subcommand_mut(name).unwrap();
+            helps.push(command.render_long_help().to_string());
+        }
+        for help in helps {
+            assert!(
+                help.contains("Checked against the caller's token"),
+                "{help}"
+            );
         }
     }
 
@@ -2527,7 +2730,10 @@ esac
         let mut world = World::new("commitments");
         world.config.roles.insert(
             "flywheel".to_string(),
-            crate::config::Role { commitments_cap: 1 },
+            crate::config::Role {
+                commitments_cap: 1,
+                ..crate::config::Role::default()
+            },
         );
         world.new_ticket("one", &[]);
         let add = |world: &World, role: &str, when: &str| {
@@ -2606,6 +2812,283 @@ esac
         assert_eq!(all.value.as_array().unwrap().len(), 3);
         let live = world.yard(&["commitment", "list"]).unwrap();
         assert_eq!(live.value.as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn lessons_are_added_listed_by_subject_rescoped_and_retired() {
+        let mut world = World::new("lessons");
+        world.config.roles.insert(
+            "flywheel".to_string(),
+            crate::config::Role {
+                lessons_always_max_bytes: 40,
+                lessons_matched_max_bytes: 60,
+                ..crate::config::Role::default()
+            },
+        );
+        world.new_ticket("one", &[]);
+        let note = world
+            .yard(&[
+                "post",
+                "--from",
+                "owner",
+                "--to",
+                "flywheel",
+                "--kind",
+                "note",
+                "--ticket",
+                "t-1",
+                "--text",
+                "use gh here",
+            ])
+            .unwrap();
+        let post = format!("P-{}", note.value["id"]);
+        let add = |kind: &str, scopes: &[&str], text: &str| {
+            let mut args = vec!["lesson", "add", "--role", "flywheel", "--kind", kind];
+            for scope in scopes {
+                args.extend(["--scope", scope]);
+            }
+            args.extend(["--evidence", &post, "--text", text]);
+            world.yard(&args)
+        };
+        let added = add("quirk", &["tool:gh"], "gh pages at 30").unwrap();
+        assert_eq!(
+            added.text,
+            "L-1\tflywheel\tquirk\ttool:gh\tP-1\t-\tlive\tgh pages at 30"
+        );
+        add("fact", &["ticket:1"], "t-1 is slow to build, wait it out").unwrap();
+        add("fact", &["kind:park"], "parks are not this subject").unwrap();
+        for (kind, scopes, text, refusal) in [
+            ("fact", &["file:x"][..], "x", "not a scope"),
+            (
+                "fact",
+                &["always", "tool:gh"][..],
+                "x",
+                "always cannot be combined",
+            ),
+            ("command", &["tool:gh"][..], "no span", "code span"),
+            (
+                "fact",
+                &["always"][..],
+                "far too long for forty bytes of budget",
+                "lessons_always_max_bytes is 40",
+            ),
+        ] {
+            let error = add(kind, scopes, text).unwrap_err().to_string();
+            assert!(error.contains(refusal), "{error}");
+        }
+        let missing = world
+            .yard(&[
+                "lesson",
+                "add",
+                "--role",
+                "flywheel",
+                "--kind",
+                "fact",
+                "--scope",
+                "always",
+                "--evidence",
+                "E-99",
+                "--text",
+                "x",
+            ])
+            .unwrap_err();
+        assert!(missing.to_string().contains("E-99 does not exist"));
+        // --kind, --scope and --evidence are required.
+        for drop in ["--kind", "--scope", "--evidence"] {
+            let mut args = vec![
+                "yard",
+                "--config",
+                "x",
+                "lesson",
+                "add",
+                "--role",
+                "flywheel",
+                "--kind",
+                "fact",
+                "--scope",
+                "always",
+                "--evidence",
+                "P-1",
+                "--text",
+                "x",
+            ];
+            let at = args.iter().position(|arg| *arg == drop).unwrap();
+            args.drain(at..at + 2);
+            assert!(Cli::try_parse_from(args).is_err(), "{drop}");
+        }
+
+        // The subject is the note: tool and ticket match, kind:park does not.
+        // Both were added at one time, so they go by id, and the budget of 60
+        // bytes keeps the first.
+        let subject = format!("post:{}", note.value["id"]);
+        let matched = world
+            .yard(&[
+                "lesson",
+                "list",
+                "--role",
+                "flywheel",
+                "--subject",
+                &subject,
+            ])
+            .unwrap();
+        let lines: Vec<&str> = matched.text.lines().collect();
+        assert_eq!(lines.len(), 3, "{}", matched.text);
+        assert!(lines[0].starts_with("L-1\t"), "{}", matched.text);
+        assert!(
+            lines[1].starts_with("cut at 22 of 60 bytes: 1 matched lessons left out"),
+            "{}",
+            matched.text
+        );
+        assert!(lines[2].starts_with("L-2\t"), "{}", matched.text);
+        assert_eq!(matched.value["left_out"].as_array().unwrap().len(), 1);
+
+        let rescoped = world
+            .yard(&[
+                "lesson",
+                "rescope",
+                "L-1",
+                "--scope",
+                "repo:example/widgets",
+                "--evidence",
+                &post,
+            ])
+            .unwrap();
+        assert!(
+            rescoped
+                .text
+                .starts_with("L-4\tflywheel\tquirk\trepo:example/widgets")
+        );
+        assert_eq!(rescoped.value["replaces"], 1);
+        world
+            .yard(&[
+                "lesson",
+                "retire",
+                "L-3",
+                "--why",
+                "wrong",
+                "--evidence",
+                &post,
+            ])
+            .unwrap();
+        let live = world
+            .yard(&["lesson", "list", "--role", "flywheel"])
+            .unwrap();
+        let ids: Vec<&str> = live
+            .text
+            .lines()
+            .map(|line| line.split('\t').next().unwrap())
+            .collect();
+        assert_eq!(ids, ["L-2", "L-4"]);
+        let history = world.yard(&["lesson", "list", "--history"]).unwrap();
+        assert_eq!(history.value.as_array().unwrap().len(), 4);
+        assert!(
+            history
+                .text
+                .contains("L-1\tflywheel\tquirk\ttool:gh\tP-1\t-\tretired")
+        );
+    }
+
+    #[test]
+    fn a_miss_marks_a_post_and_a_session_day_is_recorded_once() {
+        let world = World::new("misses");
+        world
+            .yard(&[
+                "post", "--from", "flywheel", "--to", "owner", "--kind", "note", "--text", "x",
+            ])
+            .unwrap();
+        let miss = world
+            .yard(&[
+                "miss",
+                "P-1",
+                "--kind",
+                "context",
+                "--why",
+                "no context",
+                "--by",
+                "owner",
+            ])
+            .unwrap();
+        assert_eq!(miss.text, "M-1\tP-1\tcontext\towner\tno context");
+        assert!(
+            world
+                .yard(&[
+                    "miss", "2", "--kind", "context", "--why", "x", "--by", "owner"
+                ])
+                .is_err()
+        );
+        let record = |turns: &str| {
+            world.yard(&[
+                "session",
+                "record",
+                "--role",
+                "coordinator",
+                "--day",
+                "2026-12-01",
+                "--in",
+                "1",
+                "--cache-read",
+                "2",
+                "--cache-write",
+                "3",
+                "--out",
+                "4",
+                "--wall-ms",
+                "5",
+                "--turns",
+                turns,
+                "--by",
+                "admin",
+            ])
+        };
+        // The command of section 6 parses with no --by: yardd fills it with
+        // the caller. Run directly, it needs one.
+        let args = [
+            "yard",
+            "--config",
+            "c",
+            "session",
+            "record",
+            "--role",
+            "coordinator",
+            "--day",
+            "2026-12-01",
+            "--in",
+            "1",
+            "--cache-read",
+            "2",
+            "--cache-write",
+            "3",
+            "--out",
+            "4",
+            "--wall-ms",
+            "5",
+            "--turns",
+            "10",
+        ];
+        let mut command = Cli::try_parse_from(args).unwrap().command;
+        let env = Env {
+            store: &world.store,
+            config: &world.config,
+            github: &world.github,
+            jobs: &world.jobs,
+            git: &world.git,
+        };
+        let no_by = execute(&command, &env, &mut "".as_bytes()).unwrap_err();
+        assert!(no_by.to_string().contains("--by"), "{no_by}");
+        set_by(&mut command, "admin", false);
+        let first = execute(&command, &env, &mut "".as_bytes()).unwrap();
+        assert_eq!(first.value["recorded_by"], "admin");
+        let again = record("11").unwrap();
+        assert_eq!(again.value["turns"], 11);
+        assert_eq!(
+            world
+                .store
+                .session_day("coordinator", "2026-12-01")
+                .unwrap()
+                .unwrap()
+                .turns,
+            11
+        );
     }
 
     #[test]
