@@ -11,7 +11,13 @@ use crate::ports::job_runner::JobKind;
 use crate::store::{DecisionKind, NewPost, PostKind, ReviewKind};
 use crate::types::{CommitSha, IssueNumber, JobId, PrNumber, ReviewId, TicketId};
 
-fn ticket(world: &World, repo: &str, title: &str, body: &str, issue: Option<i64>) -> TicketId {
+pub(super) fn ticket(
+    world: &World,
+    repo: &str,
+    title: &str,
+    body: &str,
+    issue: Option<i64>,
+) -> TicketId {
     let new = NewTicket {
         github_issue: issue.map(IssueNumber),
         repo: repo.to_string(),
@@ -26,10 +32,10 @@ fn ticket(world: &World, repo: &str, title: &str, body: &str, issue: Option<i64>
 }
 
 /// A lease long enough that no test's claim runs out unless it means to.
-const LEASE: Duration = Duration::from_secs(24 * 60 * 60);
+pub(super) const LEASE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Move the fake clock forward to `ms`.
-fn at(world: &World, ms: i64) {
+pub(super) fn at(world: &World, ms: i64) {
     let gap = ms - world.store.now().0;
     world
         .clock
@@ -38,7 +44,7 @@ fn at(world: &World, ms: i64) {
 
 /// A ticket numbered `n`: the ones before it are made and closed, so no
 /// group shows them.
-fn ticket_n(
+pub(super) fn ticket_n(
     world: &World,
     n: i64,
     repo: &str,
@@ -55,14 +61,14 @@ fn ticket_n(
     id
 }
 
-fn append(world: &World, id: TicketId, events: &[Event]) {
+pub(super) fn append(world: &World, id: TicketId, events: &[Event]) {
     for event in events {
         let (name, payload) = event.to_row().unwrap();
         world.store.append_event(id, &name, &payload).unwrap();
     }
 }
 
-fn sha(text: &str) -> CommitSha {
+pub(super) fn sha(text: &str) -> CommitSha {
     CommitSha(text.repeat(40 / text.len()))
 }
 
@@ -99,21 +105,21 @@ fn to_ci(world: &World, id: TicketId, pr: i64) {
     );
 }
 
-fn json_of(world: &World, path: &str) -> Value {
+pub(super) fn json_of(world: &World, path: &str) -> Value {
     let answer = get(world.addr, path);
     assert_eq!(status(&answer), "200", "{path}: {answer}");
     assert_eq!(header(&answer, "cache-control"), Some("no-store"));
     serde_json::from_str(body(&answer)).unwrap()
 }
 
-fn fixture(name: &str) -> Value {
+pub(super) fn fixture(name: &str) -> Value {
     let path = format!("{}/console/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 /// The fixture `name` is the reply the seeded store gives. Run with
 /// `YARD_WRITE_FIXTURES=1` to write it; otherwise the file must match.
-fn rebuilt(name: &str, reply: &Value) {
+pub(super) fn rebuilt(name: &str, reply: &Value) {
     if std::env::var_os("YARD_WRITE_FIXTURES").is_some() {
         let path = format!("{}/console/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
         let text = serde_json::to_string_pretty(reply).unwrap();
@@ -258,6 +264,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
             DecisionKind::Team,
             "The timer restarts.",
             None,
+            Some("surveyor"),
             Some("flywheel"),
         )
         .unwrap();
@@ -338,7 +345,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
             "id": format!("D-{}-1", flight.0),
             "text": "The timer restarts.",
             "kind": "team",
-            "decided_by": null,
+            "decided_by": "surveyor",
             "ratified_by": "flywheel",
         }])
     );

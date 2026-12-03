@@ -44,7 +44,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::supervise::{self, LOCKED, STOPPED};
@@ -54,7 +54,7 @@ use super::{
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
 use crate::ports::github::failed_tests;
-use crate::types::{FindingId, Tier};
+use crate::types::{FindingId, TicketId, Tier};
 
 const STATUS: &str = "/status";
 const TEXT: &str = "/result/text";
@@ -142,6 +142,54 @@ pub struct LiveConfig {
     /// How long a check may run before it is killed and fails.
     pub check_timeout: Duration,
 }
+
+/// Everything policy decides about one job, resolved where the job is asked
+/// for: what [`LiveJobRunner::prepare`] returns and [`LiveJobRunner::launch`]
+/// starts. A worker launches it with no models, briefs or repo table of its
+/// own. Kept in the job dir as `order.json`, so whoever waits on the job later
+/// reads the check's settings from there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Order {
+    pub kind: JobKind,
+    pub ticket: TicketId,
+    pub worktree: PathBuf,
+    /// The ids of the findings the job is sent.
+    pub findings: Vec<i64>,
+    /// A model job's filled brief.
+    #[serde(default)]
+    pub prompt: Option<String>,
+    /// A model job's `--model` argument, effort included.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// A check's settings.
+    #[serde(default)]
+    pub check: Option<CheckOrder>,
+}
+
+/// The repo's check settings a check job runs with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckOrder {
+    pub check: String,
+    pub check_tests: Option<String>,
+    pub base_branch: String,
+    pub check_timeout_ms: u64,
+    pub check_env: Vec<String>,
+}
+
+impl LiveConfig {
+    /// This config with a check's repo settings in place of its own.
+    pub fn with_check(mut self, check: &CheckOrder) -> LiveConfig {
+        self.check = check.check.clone();
+        self.check_tests = check.check_tests.clone();
+        self.base_branch = check.base_branch.clone();
+        self.check_timeout = Duration::from_millis(check.check_timeout_ms);
+        self.check_env = check.check_env.clone();
+        self
+    }
+}
+
+/// The name of the order file in a job dir.
+pub const ORDER: &str = "order.json";
 
 pub struct LiveJobRunner {
     config: LiveConfig,
@@ -247,8 +295,14 @@ impl LiveJobRunner {
     /// Write the job's inputs once: into a temp dir beside the job dir,
     /// renamed into place whole. When another runner's rename got there
     /// first, its inputs stand and this one's are dropped.
+    #[cfg(test)]
     fn write_inputs(&self, key: &str, spec: &JobSpec) -> Result<(), PortError> {
-        self.write_dir(key, |temp| self.fill_inputs(temp, spec))
+        let order = self.prepare(spec)?;
+        self.write_order(key, &order)
+    }
+
+    fn write_order(&self, key: &str, order: &Order) -> Result<(), PortError> {
+        self.write_dir(key, |temp| fill_inputs(temp, order))
     }
 
     /// Write a job dir once: `fill` writes its files into a new temp dir
@@ -276,55 +330,25 @@ impl LiveJobRunner {
         renamed
     }
 
-    fn fill_inputs(&self, temp: &Path, spec: &JobSpec) -> Result<(), PortError> {
-        let kind_path = temp.join("kind");
-        fs::write(&kind_path, spec.kind.to_string()).map_err(io_failed(&kind_path))?;
-        let sent: Vec<i64> = spec.findings.iter().map(|finding| finding.id.0).collect();
-        let sent_path = temp.join("findings");
-        fs::write(&sent_path, serde_json::to_string(&sent).unwrap_or_default())
-            .map_err(io_failed(&sent_path))?;
-        if spec.kind == JobKind::Check {
-            let lane = spec
-                .worktree
-                .to_str()
-                .ok_or_else(|| failed(format!("{} is not UTF-8", spec.worktree.display())))?;
-            let lane_path = temp.join("worktree");
-            fs::write(&lane_path, lane).map_err(io_failed(&lane_path))?;
-        } else {
-            let name = match &spec.conflict {
-                Some(_) => MERGE_BRIEF.to_string(),
-                None => format!("{}.md", spec.kind),
-            };
-            let template = self.config.briefs.join(name);
-            let template = fs::read_to_string(&template).map_err(io_failed(&template))?;
-            let mut spec = spec.clone();
-            if let Some(failure) = &spec.repair {
-                let path = self.config.briefs.join(REPAIR_BRIEF);
-                let section = fs::read_to_string(&path).map_err(io_failed(&path))?;
-                spec.brief = format!("{}\n\n{}", spec.brief, repair_section(&section, failure));
-            }
-            let prompt = temp.join("prompt.md");
-            fs::write(&prompt, fill(&template, &spec)).map_err(io_failed(&prompt))?;
-        }
-        Ok(())
-    }
-
     /// The supervisor command for a model job: `delegate run` with the
     /// prompt in the job dir.
     fn model_command(
         &self,
         kind: JobKind,
         dir: &Path,
-        spec: &JobSpec,
+        order: &Order,
     ) -> Result<Command, PortError> {
-        let model = self.model(kind, spec.tier)?;
+        let model = order
+            .model
+            .as_deref()
+            .ok_or_else(|| failed(format!("the order for a {kind} job names no model")))?;
         let prompt = dir.join("prompt.md");
         let mut command = supervise::command(&self.config.yard, dir);
         command
             .arg("--")
             .arg(&self.config.delegate)
-            .args(["run", "--model", &model, "--cwd"])
-            .arg(&spec.worktree)
+            .args(["run", "--model", model, "--cwd"])
+            .arg(&order.worktree)
             .arg("--prompt-file")
             .arg(&prompt);
         if let Some(path) = &self.config.path {
@@ -337,6 +361,17 @@ impl LiveJobRunner {
     /// as its arguments, a clean environment and a per-job `TMPDIR` the
     /// supervisor makes and removes.
     fn check_command(&self, key: &str, dir: &Path, cwd: &Path, shell: &[String]) -> Command {
+        self.check_command_for(key, dir, cwd, shell, &self.check_order())
+    }
+
+    fn check_command_for(
+        &self,
+        key: &str,
+        dir: &Path,
+        cwd: &Path,
+        shell: &[String],
+        check: &CheckOrder,
+    ) -> Command {
         let tmp = self.config.check_tmp.join(key);
         let mut command = supervise::command(&self.config.yard, dir);
         command
@@ -345,13 +380,13 @@ impl LiveJobRunner {
             .arg("--tmp")
             .arg(&tmp)
             .arg("--timeout-ms")
-            .arg(self.config.check_timeout.as_millis().to_string())
+            .arg(check.check_timeout_ms.to_string())
             .arg("--merge-stderr");
         command.args(["--", "/bin/sh"]).args(shell);
         command.env_clear();
         let names = CHECK_ENV
             .into_iter()
-            .chain(self.config.check_env.iter().map(String::as_str));
+            .chain(check.check_env.iter().map(String::as_str));
         for name in names {
             let value = match (name, &self.config.path) {
                 ("PATH", Some(path)) => Some(path.clone()),
@@ -367,7 +402,7 @@ impl LiveJobRunner {
 
     /// Start the supervisor and return once it holds the job's lock, or
     /// another supervisor does.
-    fn launch(&self, dir: &Path, mut command: Command) -> Result<(), PortError> {
+    fn spawn_supervisor(&self, dir: &Path, mut command: Command) -> Result<(), PortError> {
         let log_path = dir.join("supervise.log");
         let log = fs::File::create(&log_path).map_err(io_failed(&log_path))?;
         let mut child = command
@@ -697,7 +732,7 @@ impl LiveJobRunner {
             let mut shell = vec!["-c".to_string(), script, "sh".to_string()];
             shell.extend(names.iter().cloned());
             let command = self.check_command(base, &dir, &checkout, &shell);
-            self.launch(&dir, command)?;
+            self.spawn_supervisor(&dir, command)?;
         }
         Ok(())
     }
@@ -711,6 +746,101 @@ impl LiveJobRunner {
         let lane = self.lane(key)?;
         self.git
             .remove_base_worktree(&lane, &self.dir(base).join("checkout"))
+    }
+
+    /// The check settings this runner's config gives.
+    fn check_order(&self) -> CheckOrder {
+        let config = &self.config;
+        CheckOrder {
+            check: config.check.clone(),
+            check_tests: config.check_tests.clone(),
+            base_branch: config.base_branch.clone(),
+            check_timeout_ms: u64::try_from(config.check_timeout.as_millis()).unwrap_or(u64::MAX),
+            check_env: config.check_env.clone(),
+        }
+    }
+
+    /// Resolve what policy decides about a job: for a model job its model,
+    /// after the cross-family rule, and its filled brief; for a check the
+    /// repo's check settings.
+    pub fn prepare(&self, spec: &JobSpec) -> Result<Order, PortError> {
+        let mut order = Order {
+            kind: spec.kind,
+            ticket: spec.ticket,
+            worktree: spec.worktree.clone(),
+            findings: spec.findings.iter().map(|finding| finding.id.0).collect(),
+            prompt: None,
+            model: None,
+            check: None,
+        };
+        if spec.kind == JobKind::Check {
+            order.check = Some(self.check_order());
+            return Ok(order);
+        }
+        order.model = Some(self.model(spec.kind, spec.tier)?);
+        self.cross_family(spec.kind, spec.tier, &spec.authors)?;
+        let name = match &spec.conflict {
+            Some(_) => MERGE_BRIEF.to_string(),
+            None => format!("{}.md", spec.kind),
+        };
+        let template = self.config.briefs.join(name);
+        let template = fs::read_to_string(&template).map_err(io_failed(&template))?;
+        let mut spec = spec.clone();
+        if let Some(failure) = &spec.repair {
+            let path = self.config.briefs.join(REPAIR_BRIEF);
+            let section = fs::read_to_string(&path).map_err(io_failed(&path))?;
+            spec.brief = format!("{}\n\n{}", spec.brief, repair_section(&section, failure));
+        }
+        order.prompt = Some(fill(&template, &spec));
+        Ok(order)
+    }
+
+    /// Start the job `order` describes under `key`: write its job dir once,
+    /// then start its supervisor. A job already started under `key` is kept.
+    pub fn launch(&self, key: &str, order: &Order) -> Result<JobHandle, PortError> {
+        check_key(key)?;
+        if let Some(started) = self.find(key)? {
+            return Ok(started);
+        }
+        let dir = self.dir(key);
+        if !dir.exists() {
+            self.write_order(key, order)?;
+        }
+        // The inputs on disk decide, whoever wrote them: the order a job dir
+        // recorded is the one that runs, so the settings the worker reads back
+        // from it to process the result are the ones the job ran with.
+        let recorded = read(&dir.join(ORDER))?;
+        let recorded: Option<Order> = recorded.and_then(|text| serde_json::from_str(&text).ok());
+        let order = recorded.as_ref().unwrap_or(order);
+        let kind = self.kind(key)?;
+        let command = match (kind, &order.check) {
+            (JobKind::Check, Some(check)) => {
+                let shell = ["-c".to_string(), check.check.clone()];
+                self.check_command_for(key, &dir, &order.worktree, &shell, check)
+            }
+            (JobKind::Check, None) => {
+                return Err(failed(format!("the order for check {key} has no check")));
+            }
+            _ => self.model_command(kind, &dir, order)?,
+        };
+        self.spawn_supervisor(&dir, command)?;
+        Ok(JobHandle(key.to_string()))
+    }
+
+    /// Leave a [`STOPPED`] tombstone under `key`, and under a check's base
+    /// key, when nothing was ever launched there, then stop it as
+    /// [`JobRunner::stop`] does: a launch handled later starts nothing.
+    pub fn tombstone(&self, key: &str, kind: JobKind) -> Result<(), PortError> {
+        check_key(key)?;
+        if !self.dir(key).is_dir() {
+            self.write_dir(key, |temp| {
+                let kind_path = temp.join("kind");
+                fs::write(&kind_path, kind.to_string()).map_err(io_failed(&kind_path))?;
+                let findings = temp.join("findings");
+                fs::write(&findings, "[]").map_err(io_failed(&findings))
+            })?;
+        }
+        self.stop(key)
     }
 
     /// Lock the job dir, if no supervisor has, with [`STOPPED`], then end the
@@ -772,6 +902,34 @@ impl LiveJobRunner {
         self.drop_base(key, &base)?;
         Ok(Some(JobState::Failed))
     }
+}
+
+/// Write a job's inputs from its order into `temp`.
+fn fill_inputs(temp: &Path, order: &Order) -> Result<(), PortError> {
+    let kind_path = temp.join("kind");
+    fs::write(&kind_path, order.kind.to_string()).map_err(io_failed(&kind_path))?;
+    let sent_path = temp.join("findings");
+    fs::write(
+        &sent_path,
+        serde_json::to_string(&order.findings).unwrap_or_default(),
+    )
+    .map_err(io_failed(&sent_path))?;
+    let order_path = temp.join(ORDER);
+    let text = serde_json::to_string(order).map_err(|e| failed(format!("an order: {e}")))?;
+    fs::write(&order_path, text).map_err(io_failed(&order_path))?;
+    if order.kind == JobKind::Check {
+        let lane = order
+            .worktree
+            .to_str()
+            .ok_or_else(|| failed(format!("{} is not UTF-8", order.worktree.display())))?;
+        let lane_path = temp.join("worktree");
+        fs::write(&lane_path, lane).map_err(io_failed(&lane_path))?;
+    } else {
+        let prompt = temp.join("prompt.md");
+        let text = order.prompt.as_deref().unwrap_or_default();
+        fs::write(&prompt, text).map_err(io_failed(&prompt))?;
+    }
+    Ok(())
 }
 
 /// The key of a failed check's base run.
@@ -1142,25 +1300,8 @@ impl JobRunner for LiveJobRunner {
         }
         // Checked on every launch, also when a dir is left from a failed start
         // with no lock: that dir may be older than the tier now set.
-        if spec.kind != JobKind::Check {
-            self.model(spec.kind, spec.tier)?;
-            self.cross_family(spec.kind, spec.tier, &spec.authors)?;
-        }
-        let dir = self.dir(key);
-        if !dir.exists() {
-            self.write_inputs(key, spec)?;
-        }
-        // The inputs on disk decide, whoever wrote them.
-        let kind = self.kind(key)?;
-        let command = match kind {
-            JobKind::Check => {
-                let shell = ["-c".to_string(), self.config.check.clone()];
-                self.check_command(key, &dir, &spec.worktree, &shell)
-            }
-            _ => self.model_command(kind, &dir, spec)?,
-        };
-        self.launch(&dir, command)?;
-        Ok(JobHandle(key.to_string()))
+        let order = self.prepare(spec)?;
+        self.launch(key, &order)
     }
 
     /// A job exists once its supervisor, or a stop, has taken the job dir's

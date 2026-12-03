@@ -44,7 +44,7 @@ button.row:active { background: var(--accent-bg); }
 .row .l1 { display: flex; gap: 8px; align-items: baseline; }
 .row .title { font-weight: 600; flex: 1; }
 .row .meta { color: var(--muted); font-size: 13px; }
-.id { font-variant-numeric: tabular-nums; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px; color: var(--muted); }
+.id { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px; color: var(--muted); }
 .tag {
   display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 7px; border-radius: 99px;
   background: var(--accent-bg); color: var(--accent); white-space: nowrap;
@@ -180,7 +180,54 @@ button[disabled] { opacity: .45; cursor: default; }
 .ptext { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 4px; }
 #reply-text { min-height: 120px; }
 
-/* laptop: a wider column, same layout */
+/* selection: the row whose item is open */
+.row[aria-current="true"] { background: var(--accent-bg); box-shadow: inset 3px 0 0 var(--accent); }
+nav.tabs .brand, nav.tabs .keyhint, #detail .none-open { display: none; }
+kbd { font: 12px ui-monospace, "SF Mono", Menlo, monospace; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; background: var(--bg); }
+dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; margin-top: 10px; }
+
+/* laptop, 900px and over: tabs in a left sidebar, the list and the open item side by side.
+   Each pane scrolls on its own; the page itself does not scroll. */
 @media (min-width: 900px) {
-  .app, nav.tabs .inner, #detail .wrap, dialog.sheet { max-width: 760px; }
+  html, body { height: 100%; overflow: hidden; }
+  body { display: grid; grid-template-columns: 184px clamp(300px, 30vw, 420px) minmax(0, 1fr); }
+  nav.tabs {
+    grid-column: 1; grid-row: 1; position: static; height: 100vh; overflow-y: auto;
+    border-top: 0; border-right: 1px solid var(--line); padding: 12px 8px; display: flex; flex-direction: column;
+  }
+  nav.tabs .brand { display: block; font-weight: 700; font-size: 17px; padding: 6px 10px 14px; }
+  nav.tabs .inner { max-width: none; margin: 0; display: flex; flex-direction: column; gap: 2px; }
+  nav.tabs button {
+    flex-direction: row; justify-content: flex-start; gap: 10px; min-height: 40px; padding: 0 10px;
+    border-radius: 8px; font-size: 14px; color: var(--text);
+  }
+  nav.tabs button:hover { background: var(--bg); }
+  nav.tabs button[aria-current="page"] { background: var(--accent-bg); color: var(--accent); }
+  nav.tabs button[aria-current="page"]::before { display: none; }
+  nav.tabs svg { width: 18px; height: 18px; }
+  .badge { position: static; margin-left: auto; text-align: center; }
+  nav.tabs .keyhint { display: block; margin: auto 10px 4px; font-size: 12px; color: var(--muted); }
+
+  .app {
+    grid-column: 2; grid-row: 1; max-width: none; margin: 0; height: 100vh; overflow-y: auto;
+    padding-bottom: 0; border-left: 0; border-right: 1px solid var(--line);
+    display: flex; flex-direction: column;
+  }
+  .app main { flex: 1; }
+  button.row:hover { background: var(--bg); }
+  .row[aria-current="true"]:hover { background: var(--accent-bg); }
+
+  #detail, #detail[hidden] {
+    display: block; position: static; grid-column: 3; grid-row: 1; height: 100vh; overflow-y: auto; z-index: auto;
+  }
+  #detail[hidden] .wrap { display: none; }
+  #detail[hidden] .none-open { display: block; color: var(--muted); padding: 18px 24px; margin: 0; }
+  #detail .wrap { max-width: none; margin: 0; }
+  #detail .back { display: none; }
+  #detail header.top { padding-left: 24px; }
+  /* a readable measure: prose near 72 characters */
+  #detail .screen { max-width: calc(72ch + 48px); padding: 8px 24px 24px; }
+
+  dialog.sheet { max-width: 520px; margin: auto; border-radius: 14px; }
+  .toast { bottom: 24px; }
 }

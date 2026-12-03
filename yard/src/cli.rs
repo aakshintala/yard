@@ -22,8 +22,8 @@ use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
 use crate::ports::job_runner::{JobKind, JobRunner};
 use crate::service::server::{self, Request};
 use crate::store::{
-    EventRow, NewPost, NewTicket, Post, PostFilter, PostKind, Store, StoreError, Ticket,
-    TicketKind, Topic,
+    EventRow, NewPost, NewTicket, Post, PostFilter, PostKind, QuestionBody, Store, StoreError,
+    Ticket, TicketKind, Topic,
 };
 use crate::types::{BadTicketId, FindingId, IssueNumber, TicketId, Tier, Timestamp};
 
@@ -229,7 +229,18 @@ pub enum Command {
     /// Let yardd launch passes again.
     Resume,
     /// Print yardd's state: paused, red mains, running passes, build slots.
-    Status,
+    /// With `--role`, set that role's status for the console instead.
+    Status {
+        /// The role whose status this sets.
+        #[arg(long, requires = "doing")]
+        role: Option<String>,
+        /// What the role is doing, in one line.
+        #[arg(long, requires = "role")]
+        doing: Option<String>,
+        /// Something the role waits on; repeat for each.
+        #[arg(long, requires = "role")]
+        waiting: Vec<String>,
+    },
     /// Issue, list, revoke and rotate tokens.
     Token {
         #[command(subcommand)]
@@ -672,7 +683,17 @@ pub fn execute_store(
         Command::Run { .. } => Err(CliError::NeedsService("run")),
         Command::Pause => Err(CliError::NeedsService("pause")),
         Command::Resume => Err(CliError::NeedsService("resume")),
-        Command::Status => Err(CliError::NeedsService("status")),
+        Command::Status {
+            role: Some(role),
+            doing,
+            waiting,
+        } => {
+            let status =
+                store.set_role_status(role, doing.as_deref().unwrap_or_default(), waiting)?;
+            let text = format!("{}: {}", status.name, status.doing);
+            Output::new(status, text)
+        }
+        Command::Status { .. } => Err(CliError::NeedsService("status")),
         Command::Token { .. } => Err(CliError::NeedsService("token")),
         Command::Post {
             from,
@@ -688,6 +709,15 @@ pub fn execute_store(
                 (None, Some(path)) => read_text(path, stdin)?,
                 (None, None) => return Err(CliError::Usage("give --text or --text-file".into())),
             };
+            if *kind == PostKind::Question {
+                QuestionBody::parse(&body).map_err(|error| {
+                    CliError::Usage(format!(
+                        "a question's body is a JSON object with topic, keep_list, title, \
+                         context, options (key, label, recommended, for, against) and \
+                         recommendation: {error}"
+                    ))
+                })?;
+            }
             let post = store.new_post(&NewPost {
                 sender: from.clone(),
                 addressee: to.clone(),
@@ -800,6 +830,7 @@ pub fn execute_store(
             let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
             let decision = store.record_answer(
                 *ticket,
+                by,
                 answer.trim(),
                 parked_on_questions,
                 &[answered, unparked],
@@ -821,7 +852,7 @@ pub fn execute_store(
                 findings: findings.clone(),
                 by: by.clone(),
             };
-            let (name, payload) = event.to_row()?;
+            let settled = event.to_row()?;
             let held = |rows: &[EventRow]| {
                 let events = rows
                     .iter()
@@ -835,8 +866,8 @@ pub fn execute_store(
                 &findings,
                 held,
                 text.trim(),
-                &name,
-                &payload,
+                by,
+                &settled,
             )?;
             let text = format!("{} recorded; findings settled on {ticket}", decision.name());
             Output::new(decision, text)
@@ -1655,6 +1686,58 @@ mod tests {
     }
 
     #[test]
+    fn status_with_a_role_sets_its_status_and_without_one_needs_yardd() {
+        let world = World::new("role-status");
+        let set = world
+            .yard(&[
+                "status",
+                "--role",
+                "flywheel",
+                "--doing",
+                "holding t-56",
+                "--waiting",
+                "CI on t-41",
+                "--waiting",
+                "t-58's plan",
+            ])
+            .unwrap();
+        assert_eq!(set.text, "flywheel: holding t-56");
+        assert_eq!(
+            set.value,
+            json!({"name": "flywheel", "doing": "holding t-56", "since": 1_000,
+                   "waiting": ["CI on t-41", "t-58's plan"]})
+        );
+        assert_eq!(
+            world
+                .store
+                .role_status("flywheel")
+                .unwrap()
+                .unwrap()
+                .waiting,
+            ["CI on t-41", "t-58's plan"]
+        );
+        let unknown = world.yard(&["status", "--role", "owner", "--doing", "x"]);
+        assert!(
+            unknown
+                .unwrap_err()
+                .to_string()
+                .contains("owner is not a role")
+        );
+        assert!(matches!(
+            world.yard(&["status"]),
+            Err(CliError::NeedsService("status"))
+        ));
+        for args in [
+            &["status", "--role", "flywheel"][..],
+            &["status", "--doing", "x"],
+            &["status", "--waiting", "x"],
+        ] {
+            let args = ["yard", "--config", "c"].iter().chain(args);
+            assert!(Cli::try_parse_from(args).is_err());
+        }
+    }
+
+    #[test]
     fn a_blank_resolution_note_is_refused() {
         for note in ["", "   ", "\n\t"] {
             let args = [
@@ -1955,7 +2038,7 @@ mod tests {
 
         let mut two = World::new("run-two-hosts");
         two.new_ticket("Work", &[]);
-        let host = two.config.hosts["lane-host"];
+        let host = two.config.hosts["lane-host"].clone();
         two.config.hosts.insert("other-host".to_string(), host);
         let error = two.yard(&["run", "t-1"]).unwrap_err();
         assert_eq!(

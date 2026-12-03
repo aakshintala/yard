@@ -1960,7 +1960,7 @@ fn a_late_supervisor_for_a_base_run_stopped_after_its_checkout_is_made_runs_noth
     runner.stop(key).unwrap();
     let shell = ["-c".to_string(), "true".to_string()];
     let late = runner.check_command(&base, &dir, &checkout, &shell);
-    runner.launch(&dir, late).unwrap();
+    runner.spawn_supervisor(&dir, late).unwrap();
 
     assert_eq!(fs::read_to_string(dir.join("lock")).unwrap(), STOPPED);
     assert!(!dir.join("stdout").exists());
@@ -1995,6 +1995,50 @@ fn a_left_behind_job_dir_is_checked_at_the_tier_it_launches_at() {
         error.to_string().contains("another model family"),
         "{error}"
     );
+}
+
+/// A start that failed before its supervisor locked leaves a job dir. The
+/// retry may carry other check settings: the recorded order runs, so the
+/// settings the worker reads back from it match what ran.
+#[test]
+fn a_retried_check_start_runs_the_order_a_failed_start_left() {
+    let setup = Setup::new("stale-order");
+    let key = "t-3-check-1-1";
+    let spec = setup.spec(JobKind::Check);
+    let mut old = setup.config();
+    old.check = "exit 1".to_string();
+    LiveJobRunner::new(old).write_inputs(key, &spec).unwrap();
+    assert!(setup.runner().find(key).unwrap().is_none());
+
+    let mut new = setup.config();
+    new.check = "exit 0".to_string();
+    let runner = LiveJobRunner::new(new);
+    let order = runner.prepare(&spec).unwrap();
+    let job = runner.launch(key, &order).unwrap();
+
+    let text = fs::read_to_string(setup.root.join("state").join(key).join(ORDER)).unwrap();
+    let kept: Order = serde_json::from_str(&text).unwrap();
+    assert_eq!(kept.check.unwrap().check, "exit 1");
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
+}
+
+/// Two runners adding a failed check's base checkout both see it missing;
+/// the second to take the clone's lock keeps the first's.
+#[test]
+fn adding_a_base_worktree_that_is_already_there_keeps_it() {
+    let setup = Setup::new("base-twice");
+    let lane = setup.repo();
+    let runner = setup.runner();
+    let checkout = setup.root.join("state/t-3-check-1-1-base/checkout");
+    runner
+        .git
+        .add_base_worktree(&lane, &checkout, "main")
+        .unwrap();
+    runner
+        .git
+        .add_base_worktree(&lane, &checkout, "main")
+        .unwrap();
+    assert!(checkout.exists());
 }
 
 #[test]

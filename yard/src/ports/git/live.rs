@@ -190,7 +190,8 @@ impl LiveGit {
 
     /// Add a detached worktree at `checkout` on the tip of `origin/<base>` as
     /// last fetched, made from the lane worktree at `lane`. Nothing is
-    /// fetched. Holds the clone's lock.
+    /// fetched. Holds the clone's lock. A `checkout` already there is kept:
+    /// whoever got the lock first made it.
     pub fn add_base_worktree(
         &self,
         lane: &Path,
@@ -198,6 +199,9 @@ impl LiveGit {
         base: &str,
     ) -> Result<(), PortError> {
         let _clone = self.lock_clone_at(lane)?;
+        if checkout.exists() {
+            return Ok(());
+        }
         let rev = format!("refs/remotes/{REMOTE}/{base}");
         let checkout = path_text(checkout)?;
         self.git(
