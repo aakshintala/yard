@@ -180,7 +180,10 @@ mod tests {
         store
             .new_enrolment("h", "phone", Timestamp(9_000), "admin")
             .unwrap();
-        let credential = store.finish_enrolment("h", "cred", "{}").unwrap().unwrap();
+        let credential = store
+            .finish_enrolment("h", "cred", "{}", 0)
+            .unwrap()
+            .unwrap();
         let list = owner_command(&OwnerCommand::List, &admin, &store).unwrap();
         assert!(list.text.contains("phone"), "{}", list.text);
         assert_eq!(list.value[0].get("passkey"), None);

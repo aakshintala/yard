@@ -201,25 +201,29 @@ impl Console {
         body: &[u8],
     ) -> Answer {
         let api = path.starts_with("/api/");
+        let read = method == "GET" || method == "HEAD";
+        // Every write passes here before anything else about it is looked
+        // at: its target, its route, its content type.
+        let by = match api && !read {
+            true => match self.guard(method, target, body, assertion) {
+                Ok(by) => Some(by),
+                Err(refusal) => return refusal.answer(),
+            },
+            false => None,
+        };
         if !target.starts_with('/') || target.contains("..") {
             return Answer::error(400, api);
         }
         if let Some(route) = path.strip_prefix("/auth/") {
             return self.auth(method, route, content_type, body);
         }
-        let read = method == "GET" || method == "HEAD";
-        if api && !read {
-            // Every write passes here before its route is looked at.
-            let by = match self.guard(method, target, body, assertion) {
-                Ok(by) => by,
-                Err(refusal) => return refusal.answer(),
-            };
-            #[cfg(test)]
-            if path == TEST_WRITE {
-                return Answer::json(200, &json!({ "ok": true, "by": by.label }));
-            }
-            let _ = by;
+        #[cfg(test)]
+        if let Some(by) = &by
+            && path == TEST_WRITE
+        {
+            return Answer::json(200, &json!({ "ok": true, "by": by.label }));
         }
+        let _ = by;
         if !read {
             let mut answer = Answer::error(405, api);
             answer.allow = Some("GET, HEAD");

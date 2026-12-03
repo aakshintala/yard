@@ -4,11 +4,14 @@
 
 -- A registered passkey. `credential_id` is base64url. `passkey` is the
 -- credential as the WebAuthn library serializes it (JSON): the COSE public
--- key, the signature counter and the backup flags.
+-- key, the signature counter and the backup flags. `sign_count` is the
+-- highest signature counter an accepted assertion carried, 0 for an
+-- authenticator that keeps none: the next one must be higher.
 CREATE TABLE owner_credentials (
     id            INTEGER PRIMARY KEY,
     credential_id TEXT    NOT NULL UNIQUE,
     passkey       TEXT    NOT NULL CHECK (json_valid(passkey)),
+    sign_count    INTEGER NOT NULL,
     label         TEXT    NOT NULL,
     created_at    INTEGER NOT NULL,
     last_used_at  INTEGER,

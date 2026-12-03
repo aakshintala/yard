@@ -395,6 +395,60 @@ fn an_assertion_that_does_not_verify_is_refused() {
 }
 
 #[test]
+fn assertions_over_challenges_issued_together_are_not_accepted_out_of_counter_order() {
+    let (world, mut phone) = enrolled("counter-order");
+    // Both challenges are issued while the stored counter is 0.
+    let ask = || {
+        let asked = json!({"method": "POST", "path": TEST_WRITE, "body": "{}"});
+        json_body(&post(world.addr, "/auth/challenge", &asked))
+    };
+    let (first, second) = (ask(), ask());
+    let write = |assertion: &str| request(world.addr, "POST", TEST_WRITE, "{}", Some(assertion));
+    phone.counter = 6;
+    let answer = write(&phone.get(&first, &origin(world.addr)));
+    assert_eq!(status(&answer), "200", "{answer}");
+    // A copy of the key, behind the phone's counter.
+    phone.counter = 5;
+    let stale = phone.get(&second, &origin(world.addr));
+    refused(&write(&stale), "did not verify");
+    let stored = world.store.owner_credentials().unwrap().remove(0);
+    assert_eq!(stored.sign_count, 6);
+    let passkey: Value = serde_json::from_str(&stored.passkey).unwrap();
+    assert_eq!(passkey["cred"]["counter"], 6);
+    // The refusal left the challenge for the real phone.
+    phone.counter = 7;
+    let answer = write(&phone.get(&second, &origin(world.addr)));
+    assert_eq!(status(&answer), "200", "{answer}");
+}
+
+#[test]
+fn concurrent_assertions_never_leave_the_stored_counter_behind_an_accepted_one() {
+    let (world, mut phone) = enrolled("counter-race");
+    let asked = json!({"method": "POST", "path": TEST_WRITE, "body": "{}"});
+    let assertions: Vec<String> = (1..=6)
+        .map(|counter| {
+            phone.counter = counter;
+            let options = json_body(&post(world.addr, "/auth/challenge", &asked));
+            phone.get(&options, &origin(world.addr))
+        })
+        .collect();
+    let addr = world.addr;
+    let answers: Vec<String> = std::thread::scope(|scope| {
+        let threads: Vec<_> = assertions
+            .iter()
+            .map(|a| scope.spawn(move || request(addr, "POST", TEST_WRITE, "{}", Some(a))))
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    // The highest counter passes whenever it arrives, and it is what stays.
+    assert_eq!(status(&answers[5]), "200", "{answers:?}");
+    let stored = world.store.owner_credentials().unwrap().remove(0);
+    assert_eq!(stored.sign_count, 6);
+    let passkey: Value = serde_json::from_str(&stored.passkey).unwrap();
+    assert_eq!(passkey["cred"]["counter"], 6);
+}
+
+#[test]
 fn two_submissions_of_one_assertion_at_once_run_the_write_once() {
     let (world, phone) = enrolled("race-write");
     let assertion = sign(world.addr, &phone, TEST_WRITE, "{}");
@@ -442,6 +496,18 @@ fn every_method_but_get_and_head_under_api_needs_an_assertion() {
             assert_eq!(header(&answer, "cache-control"), Some("no-store"));
         }
     }
+    // Nothing about the target is looked at first: `..` is 400 only once
+    // the assertion is good.
+    let dots = "/api/actions/pause?note=..";
+    assert_eq!(
+        status(&request(world.addr, "POST", dots, "{}", None)),
+        "401"
+    );
+    let signed = sign(world.addr, &phone, dots, "{}");
+    assert_eq!(
+        status(&request(world.addr, "POST", dots, "{}", Some(&signed))),
+        "400"
+    );
     // Reads need none, and neither does anything outside /api/.
     assert_eq!(status(&get(world.addr, "/api/system")), "200");
     assert_eq!(

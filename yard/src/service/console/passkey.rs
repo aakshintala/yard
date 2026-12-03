@@ -19,7 +19,7 @@ use webauthn_rs::prelude::{
 use super::{Answer, Console};
 use crate::config;
 use crate::service::owner::{code_hash, sha256_hex};
-use crate::store::{OwnerCredential, Store, StoreError};
+use crate::store::{Consumed, OwnerCredential, Store, StoreError};
 use crate::types::Timestamp;
 
 /// The request header that carries a write's assertion: the browser's
@@ -169,11 +169,20 @@ impl Console {
         let mut passkey: Passkey = serde_json::from_str(&credential.passkey)?;
         passkey.update_credential(&result);
         let passkey = serde_json::to_string(&passkey)?;
-        match store.consume_challenge(challenge, credential.id, &passkey)? {
-            true => Ok(credential),
-            false => Err(refuse(
+        // The library compared the counter with the one the challenge was
+        // issued with; the store compares it with the one it holds now.
+        match store.consume_challenge(challenge, credential.id, &passkey, result.counter())? {
+            Consumed::Done => Ok(credential),
+            Consumed::Gone => Err(refuse(
                 "the passkey challenge has expired or was used: try again",
             )),
+            Consumed::Refused => {
+                eprintln!(
+                    "yardd: console passkey: passkey {} is revoked or its counter did not go up",
+                    credential.id
+                );
+                Err(refuse("the passkey assertion did not verify"))
+            }
         }
     }
 
@@ -263,8 +272,14 @@ impl Console {
         {
             return Err(Refusal::new(409, "that passkey is already registered"));
         }
+        // The counter the new credential starts at, as the library keeps it.
+        let passkey = serde_json::to_value(&passkey)?;
+        let sign_count = passkey["cred"]["counter"]
+            .as_u64()
+            .and_then(|count| u32::try_from(count).ok())
+            .ok_or_else(|| Refusal::new(500, "Internal Server Error"))?;
         let credential = store
-            .finish_enrolment(&hash, &id, &serde_json::to_string(&passkey)?)?
+            .finish_enrolment(&hash, &id, &passkey.to_string(), sign_count)?
             .ok_or_else(dead)?;
         Ok(json!({
             "ok": true,
