@@ -4,7 +4,7 @@
 //! Unknown keys are an error, so a typo never silently falls back to a
 //! default. A relative path is read against the config file's directory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -62,6 +62,13 @@ pub struct Role {
     /// Budget for the rendered matched lessons: the rest are left out.
     #[serde(default = "default_lessons_max_bytes")]
     pub lessons_matched_max_bytes: usize,
+    /// Grants the role holds beyond the shared set (identities.md section
+    /// 1). For a built-in role they add to its column's defaults.
+    #[serde(default)]
+    pub may: Vec<Grant>,
+    /// Defaults a built-in role gives up.
+    #[serde(default)]
+    pub may_not: Vec<Grant>,
 }
 
 impl Default for Role {
@@ -70,6 +77,53 @@ impl Default for Role {
             commitments_cap: default_commitments_cap(),
             lessons_always_max_bytes: default_lessons_max_bytes(),
             lessons_matched_max_bytes: default_lessons_max_bytes(),
+            may: Vec::new(),
+            may_not: Vec::new(),
+        }
+    }
+}
+
+/// A row of the permission table that not every role holds, named by its
+/// command (identities.md section 1). An unknown name fails the config
+/// load. A grant whose command is not built yet loads and checks nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Grant {
+    /// `ticket close`.
+    Close,
+    /// `ticket tier`.
+    Tier,
+    /// `ticket block` and `unblock`.
+    Block,
+    /// `run`.
+    Run,
+    /// `pause` and `resume`.
+    Pause,
+    /// `settle`.
+    Settle,
+    /// `unpark --model` (models.md section 3).
+    Models,
+    /// A `gh-token` carrying `workflows` (section 5).
+    Workflows,
+    /// `job cancel`.
+    Cancel,
+    /// `caps`, raising or lowering.
+    Caps,
+    /// `caps`, lowering only.
+    CapsLower,
+    /// `cache clear`.
+    Cache,
+}
+
+impl Grant {
+    /// What a built-in role holds with no `may` line: its column's grants.
+    pub fn defaults(role: &str) -> &'static [Grant] {
+        use Grant::*;
+        match role {
+            "surveyor" => &[Close, Tier, Block, Settle],
+            "flywheel" => &[Tier, Block, Run, Pause, Models, Cancel, Caps, Cache],
+            "switchyard" => &[Models, Workflows, Cancel, CapsLower, Cache],
+            _ => &[],
         }
     }
 }
@@ -522,6 +576,23 @@ impl Config {
         table.cloned().unwrap_or_default()
     }
 
+    /// The grants of role `name`: a built-in's defaults plus its `may` and
+    /// less its `may_not`, or a configured role's `may`. None for a name
+    /// that is neither a built-in nor a `[roles.<name>]` table: no role.
+    pub fn grants(&self, name: &str) -> Option<BTreeSet<Grant>> {
+        let table = self.roles.as_ref().and_then(|roles| roles.get(name));
+        if table.is_none() && !DEFAULT_ROLES.contains(&name) {
+            return None;
+        }
+        let role = table.cloned().unwrap_or_default();
+        let mut grants: BTreeSet<Grant> = Grant::defaults(name).iter().copied().collect();
+        grants.extend(role.may);
+        for grant in role.may_not {
+            grants.remove(&grant);
+        }
+        Some(grants)
+    }
+
     /// Read and check the config file.
     pub fn load(path: &Path) -> Result<Config, ConfigError> {
         let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
@@ -844,6 +915,68 @@ mod tests {
         let unknown = full + "\n[roles.flywheel]\nlessons_max_bytes = 1\n";
         let error = Config::parse(&unknown, Path::new("")).unwrap_err();
         assert!(error.to_string().contains("unknown field"), "{error}");
+    }
+
+    #[test]
+    fn a_roles_grants_are_its_columns_defaults_with_may_added_and_may_not_taken() {
+        use Grant::*;
+        let full = testing::text("yard.db");
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        let grants = |config: &Config, name| -> Option<Vec<Grant>> {
+            config
+                .grants(name)
+                .map(|grants| grants.into_iter().collect())
+        };
+        assert_eq!(
+            grants(&config, "surveyor"),
+            Some(vec![Close, Tier, Block, Settle])
+        );
+        assert_eq!(
+            grants(&config, "flywheel"),
+            Some(vec![Tier, Block, Run, Pause, Models, Cancel, Caps, Cache])
+        );
+        assert_eq!(
+            grants(&config, "switchyard"),
+            Some(vec![Models, Workflows, Cancel, CapsLower, Cache])
+        );
+        assert_eq!(grants(&config, "coordinator"), None);
+        let tables = "\n[roles.coordinator]\nmay = [\"settle\", \"caps_lower\"]\n\n\
+                      [roles.flywheel]\nmay = [\"close\"]\nmay_not = [\"pause\", \"run\"]\n";
+        let config = Config::parse(&(full.clone() + tables), Path::new("")).unwrap();
+        assert_eq!(
+            grants(&config, "coordinator"),
+            Some(vec![Settle, CapsLower])
+        );
+        assert_eq!(
+            grants(&config, "flywheel"),
+            Some(vec![Close, Tier, Block, Models, Cancel, Caps, Cache])
+        );
+        // The built-ins stay roles when `[roles]` leaves them out.
+        assert_eq!(grants(&config, "surveyor").map(|g| g.len()), Some(4));
+        // A `may` line that leaves a default out does not remove it.
+        let text = full.clone() + "\n[roles.surveyor]\nmay = [\"run\"]\n";
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(
+            grants(&config, "surveyor"),
+            Some(vec![Close, Tier, Block, Run, Settle])
+        );
+    }
+
+    #[test]
+    fn an_unknown_grant_fails_the_load() {
+        let full = testing::text("yard.db");
+        for line in [
+            "may = [\"merge\"]",
+            "may_not = [\"rule\"]",
+            "may = [\"Settle\"]",
+        ] {
+            let text = format!("{full}\n[roles.coordinator]\n{line}\n");
+            let error = Config::parse(&text, Path::new("")).unwrap_err();
+            assert!(
+                error.to_string().contains("unknown variant"),
+                "{line}: {error}"
+            );
+        }
     }
 
     #[test]

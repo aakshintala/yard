@@ -7,6 +7,7 @@ use std::os::unix::net::UnixStream;
 use ring::digest::{SHA256, digest};
 use ring::rand::{SecureRandom, SystemRandom};
 
+use crate::config::{Config, DEFAULT_ROLES};
 use crate::store::{Store, StoreError, Token};
 
 /// Who a request runs as.
@@ -17,19 +18,19 @@ pub enum Actor {
     Owner,
     /// The peer runs as yardd's own uid.
     Admin,
-    /// A live token's identity: `surveyor`, `worker:mac`, `lane:t-1`.
+    /// A live token's identity: `role:surveyor`, `worker:mac`, `lane:t-1`.
     Identity(String),
     /// Another uid with no valid token. No rule counts it.
     Uid(u32),
 }
 
 impl Actor {
-    /// The name records carry.
+    /// The name records carry: a role's is its bare name.
     pub fn name(&self) -> String {
         match self {
             Actor::Owner => "owner".to_string(),
             Actor::Admin => "admin".to_string(),
-            Actor::Identity(name) => name.clone(),
+            Actor::Identity(name) => role_of(name).unwrap_or(name).to_string(),
             Actor::Uid(uid) => format!("uid:{uid}"),
         }
     }
@@ -52,20 +53,34 @@ pub struct Caller {
     pub token: Presented,
 }
 
+/// The role an identity `role:<name>` names.
+pub fn role_of(identity: &str) -> Option<&str> {
+    identity.strip_prefix("role:")
+}
+
 /// Resolve the caller: peer uid `own` is admin; otherwise a valid token's
-/// identity; otherwise `uid:<peer>`. A valid token is marked used.
+/// identity; otherwise `uid:<peer>`. A valid token is marked used. A row
+/// carrying a bare built-in role name is read as `role:<name>`; a role
+/// token whose role left `config` is not valid.
 pub fn resolve(
     store: &Store,
+    config: &Config,
     token: Option<&str>,
     peer: u32,
     own: u32,
 ) -> Result<Caller, StoreError> {
     let presented = match token {
         None => Presented::None,
-        Some(token) => match store.token_by_hash(&hash(token))? {
+        Some(token) => match store.token_by_hash(&hash(token))?.map(|mut row| {
+            if DEFAULT_ROLES.contains(&row.identity.as_str()) {
+                row.identity = format!("role:{}", row.identity);
+            }
+            row
+        }) {
             Some(row)
                 if row.live(store.now())
                     && row.bind_uid.is_none_or(|uid| uid == peer)
+                    && role_of(&row.identity).is_none_or(|role| config.grants(role).is_some())
                     && store.token_used(row.id, &format!("socket:{peer}"))? =>
             {
                 Presented::Valid(Box::new(row))
@@ -151,12 +166,21 @@ impl Kind {
     /// The kind of an identity's tokens, or None for a name no token has.
     pub fn of(identity: &str) -> Option<Kind> {
         match identity {
-            "surveyor" | "flywheel" | "switchyard" => Some(Kind::Role),
+            _ if role_of(identity).is_some_and(role_name) => Some(Kind::Role),
             _ if identity.strip_prefix("worker:").is_some_and(host_name) => Some(Kind::Worker),
             _ if identity.starts_with("lane:") => Some(Kind::Lane),
             _ => None,
         }
     }
+}
+
+/// A role name in `role:<name>`: lowercase letters, digits, `-` and `_`,
+/// as the config holds role names to.
+fn role_name(role: &str) -> bool {
+    !role.is_empty()
+        && role
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
 }
 
 /// A host name in `worker:<host>`: letters, digits, `-`, `_` and `.`.
@@ -239,10 +263,20 @@ mod tests {
     }
 
     #[test]
+    fn a_role_records_its_bare_name() {
+        let role = Actor::Identity("role:coordinator".to_string());
+        assert_eq!(role.name(), "coordinator");
+        assert_eq!(Actor::Identity("lane:t-1".to_string()).name(), "lane:t-1");
+    }
+
+    #[test]
     fn only_role_worker_and_lane_names_have_a_kind() {
         for (name, kind) in [
-            ("surveyor", Some(Kind::Role)),
-            ("switchyard", Some(Kind::Role)),
+            ("role:surveyor", Some(Kind::Role)),
+            ("role:coordinator", Some(Kind::Role)),
+            ("surveyor", None),
+            ("role:", None),
+            ("role:A b", None),
             ("worker:mac", Some(Kind::Worker)),
             ("worker:review", Some(Kind::Worker)),
             ("lane:t-1", Some(Kind::Lane)),

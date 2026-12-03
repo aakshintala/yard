@@ -177,7 +177,13 @@ impl Server {
                 let looked_up = Store::open_configured(&self.config, self.clock.clone())
                     .map_err(CliError::from)
                     .and_then(|store| {
-                        Ok(actor::resolve(&store, Some(token), peer, actor::own_uid())?)
+                        Ok(actor::resolve(
+                            &store,
+                            &self.config,
+                            Some(token),
+                            peer,
+                            actor::own_uid(),
+                        )?)
                     });
                 match looked_up {
                     Ok(caller) => caller,
@@ -218,7 +224,7 @@ impl Server {
             return Err(CliError::Service("unauthorized".to_string()));
         }
         let refusals = [
-            authz::authorize(&caller.actor, command, &StoreFacts(self)).err(),
+            authz::authorize(&caller.actor, command, &StoreFacts(self), &self.config).err(),
             claimed_name(command)
                 .filter(|claimed| *claimed != name)
                 .map(|claimed| {
@@ -251,7 +257,7 @@ impl Server {
         match &request.command {
             Command::Token { command } => {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
-                token_command(command, caller, &store, &self.config.identity)
+                token_command(command, caller, &store, &self.config)
             }
             Command::Owner { command } => {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
@@ -336,7 +342,7 @@ impl Server {
                 // a record that changed since `admit` refuses it.
                 let enforced = self.config.identity.enforce == Enforce::On;
                 let guard = || match enforced {
-                    true => authz::authorize(&caller.actor, command, &store)
+                    true => authz::authorize(&caller.actor, command, &store, &self.config)
                         .map_err(|refusal| refusal.to_string()),
                     false => Ok(()),
                 };

@@ -1807,7 +1807,7 @@ fn a_role_token_from_another_uid_is_refused() {
         "token",
         "issue",
         "--identity",
-        "surveyor",
+        "role:surveyor",
         "--bind-uid",
         &role,
     ];
@@ -1835,7 +1835,7 @@ fn a_role_token_from_another_uid_is_refused() {
     let new = &live[1];
     assert_eq!(new.replaces, Some(live[0].id));
     assert_eq!(new.bind_uid, Some(own() + 1));
-    assert_eq!(new.identity, "surveyor");
+    assert_eq!(new.identity, "role:surveyor");
     assert!(rotated.starts_with("yard_role_"));
 }
 
@@ -1935,7 +1935,14 @@ fn token_management_is_admin_only_even_with_enforcement_off() {
     assert!(error.contains("lane token"), "{error}");
     let error = refusal(ask_as(&world, &["token", "rotate"], own(), None));
     assert!(error.contains("none was sent"), "{error}");
-    for name in ["lane:t-1", "owner", "admin", "roles"] {
+    for name in [
+        "lane:t-1",
+        "owner",
+        "admin",
+        "roles",
+        "surveyor",
+        "role:coordinator",
+    ] {
         let error = refusal(ask_as(
             &world,
             &["token", "issue", "--identity", name],
@@ -1970,7 +1977,7 @@ fn a_role_token_needs_a_bound_uid() {
     let world = World::new("token-role-unbound");
     let error = refusal(ask_as(
         &world,
-        &["token", "issue", "--identity", "surveyor"],
+        &["token", "issue", "--identity", "role:surveyor"],
         own(),
         None,
     ));
@@ -2059,7 +2066,15 @@ fn role_uid() -> u32 {
 /// A role token for `role`, issued by admin and bound to [`role_uid`].
 fn role_token(world: &World, role: &str) -> String {
     let uid = role_uid().to_string();
-    let args = ["token", "issue", "--identity", role, "--bind-uid", &uid];
+    let identity = format!("role:{role}");
+    let args = [
+        "token",
+        "issue",
+        "--identity",
+        &identity,
+        "--bind-uid",
+        &uid,
+    ];
     issued(ask_as(world, &args, own(), None))
 }
 
@@ -2232,11 +2247,11 @@ fn under_on_settle_is_surveyors_and_carries_its_name() {
     for role in ["flywheel", "switchyard"] {
         let token = role_token(&world, role);
         let error = refusal(ask_as(&world, &args, role_uid(), Some(&token)));
-        assert!(error.contains("only surveyor rules"), "{error}");
+        assert!(error.contains("may not settle findings"), "{error}");
     }
     let lane = lane_token(&world, a);
     let error = refusal(ask_as(&world, &args, own() + 3, Some(&lane)));
-    assert!(error.contains("only surveyor rules"), "{error}");
+    assert!(error.contains("may not settle findings"), "{error}");
     assert_eq!(world.last_event(a), "parked");
 
     let surveyor = role_token(&world, "surveyor");
@@ -2246,6 +2261,135 @@ fn under_on_settle_is_surveyors_and_carries_its_name() {
         last_by(&world, a),
         ("findings.settled".into(), "surveyor".into())
     );
+}
+
+/// [`enforcing`] under `on`, with `tables` added to the config.
+fn enforcing_with(name: &str, tables: &str) -> World {
+    let tables = tables.to_string();
+    World::with(name, move |text| {
+        let text = text.replacen("enforce = \"off\"", "enforce = \"on\"", 1);
+        let text = text
+            .replacen(
+                "builds = 1\n",
+                "builds = 1\nworker_token = \"keys/lane.token\"\n",
+                1,
+            )
+            .replacen(
+                "[service]\n",
+                "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
+                1,
+            );
+        text + &tables
+    })
+}
+
+#[test]
+fn a_role_named_only_in_the_config_posts_and_is_refused_settle_and_close() {
+    let world = enforcing_with("on-config-role", "\n[roles.coordinator]\n");
+    let a = world.ticket("a", TicketKind::Task);
+    let token = role_token(&world, "coordinator");
+    assert!(token.starts_with("yard_role_"));
+    let post = [
+        "post",
+        "--from",
+        "coordinator",
+        "--to",
+        "all",
+        "--kind",
+        "note",
+        "--text",
+        "Hello.",
+    ];
+    let posted = ask_as(&world, &post, role_uid(), Some(&token));
+    let Response::Ok(posted) = posted else {
+        panic!("{posted:?}")
+    };
+    // Records carry the bare name; the token's identity is `role:<name>`.
+    assert_eq!(posted.value["sender"], "coordinator");
+    let settle = ["settle", "t-1", "1", "--text", "R"];
+    let error = refusal(ask_as(&world, &settle, role_uid(), Some(&token)));
+    assert!(error.contains("may not settle findings"), "{error}");
+    let close = ["ticket", "close", "t-1", "--note", "split"];
+    let error = refusal(ask_as(&world, &close, role_uid(), Some(&token)));
+    assert!(error.contains("may not close a ticket"), "{error}");
+    assert!(world.store.events(a).unwrap().is_empty());
+}
+
+#[test]
+fn a_role_granted_settle_by_the_config_settles() {
+    let mut world = enforcing_with(
+        "on-config-role-settle",
+        "\n[roles.coordinator]\nmay = [\"settle\"]\n",
+    );
+    let a = world.ticket("a", TicketKind::Task);
+    {
+        let jobs = world.lanes.jobs.lock().unwrap();
+        let review = JobOutput::Review {
+            findings: vec!["UNDECIDED: does a full widget refuse a fifth item?".to_string()],
+        };
+        jobs.script(JobKind::Review, JobState::Succeeded, review);
+        let verify = JobOutput::Verify {
+            open: vec![yard::types::FindingId(1)],
+            new: Vec::new(),
+            surveyor: vec![yard::types::FindingId(1)],
+            preexisting: Vec::new(),
+        };
+        jobs.script(JobKind::Verify, JobState::Succeeded, verify);
+    }
+    for _ in 0..10 {
+        let events = world.store.events(a).unwrap();
+        if events.last().is_some_and(|last| last.name == "parked") {
+            break;
+        }
+        world.tick();
+        world.clock.advance(WAIT);
+        world.pr_green_at_pushed_head();
+    }
+    assert_eq!(world.last_event(a), "parked");
+    let token = role_token(&world, "coordinator");
+    let close = ["ticket", "close", "t-1", "--note", "split"];
+    let error = refusal(ask_as(&world, &close, role_uid(), Some(&token)));
+    assert!(error.contains("may not close a ticket"), "{error}");
+    let settle = ["settle", "t-1", "1", "--text", "It refuses."];
+    let settled = ask_as(&world, &settle, role_uid(), Some(&token));
+    assert!(matches!(settled, Response::Ok(_)), "{settled:?}");
+    assert_eq!(
+        last_by(&world, a),
+        ("findings.settled".into(), "coordinator".into())
+    );
+}
+
+#[test]
+fn a_bare_built_in_token_row_is_its_role_and_a_role_that_left_the_config_is_unauthorized() {
+    let world = enforcing_with("on-role-rows", "\n[roles.coordinator]\n");
+    world.ticket("a", TicketKind::Task);
+    let token_row = |identity: &str, token: &str| {
+        let new = yard::store::NewToken {
+            identity: identity.to_string(),
+            hash: yard::service::actor::hash(token),
+            scope: json!({}),
+            bind_uid: Some(role_uid()),
+            ticket: None,
+            claim_gen: None,
+            expires_at: None,
+        };
+        world.store.issue_token(&new, "admin").unwrap();
+    };
+    // A row issued before roles carried `role:`.
+    token_row("surveyor", "yard_role_old_surveyor");
+    let tier = ["ticket", "tier", "t-1", "deep"];
+    let tiered = ask_as(&world, &tier, role_uid(), Some("yard_role_old_surveyor"));
+    assert!(matches!(tiered, Response::Ok(_)), "{tiered:?}");
+    assert_eq!(last_by(&world, TicketId(1)).1, "surveyor");
+    // A live token whose role is in no config.
+    token_row("role:design", "yard_role_design");
+    let listed = ask_as(
+        &world,
+        &["ticket", "list"],
+        role_uid(),
+        Some("yard_role_design"),
+    );
+    assert_eq!(refusal(listed), "unauthorized");
 }
 
 #[test]
