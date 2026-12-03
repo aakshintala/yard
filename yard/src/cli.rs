@@ -850,8 +850,12 @@ pub fn execute_store_guarded(
             doing,
             waiting,
         } => {
-            let status =
-                store.set_role_status(role, doing.as_deref().unwrap_or_default(), waiting)?;
+            let status = store.set_role_status(
+                &config.role_names(),
+                role,
+                doing.as_deref().unwrap_or_default(),
+                waiting,
+            )?;
             let text = format!("{}: {}", status.name, status.doing);
             Output::new(status, text)
         }
@@ -2102,6 +2106,22 @@ mod tests {
     }
 
     #[test]
+    fn status_takes_the_roles_the_config_names() {
+        let mut world = World::new("role-status-config");
+        let text = testing::text("yard.db") + "\n[roles.coordinator]\n\n[roles.design]\n";
+        world.config.roles = Config::parse(&text, Path::new("")).unwrap().roles;
+        let set = world.yard(&["status", "--role", "coordinator", "--doing", "x"]);
+        assert_eq!(set.unwrap().text, "coordinator: x");
+        let refused = world.yard(&["status", "--role", "surveyor", "--doing", "x"]);
+        assert!(
+            refused
+                .unwrap_err()
+                .to_string()
+                .contains("surveyor is not a role")
+        );
+    }
+
+    #[test]
     fn a_blank_resolution_note_is_refused() {
         for note in ["", "   ", "\n\t"] {
             let args = [
@@ -2729,7 +2749,7 @@ esac
     #[test]
     fn a_commitment_is_added_listed_fired_to_a_waiter_and_closed() {
         let mut world = World::new("commitments");
-        world.config.roles.insert(
+        world.config.roles.get_or_insert_default().insert(
             "flywheel".to_string(),
             crate::config::Role {
                 commitments_cap: 1,
@@ -2818,7 +2838,7 @@ esac
     #[test]
     fn lessons_are_added_listed_by_subject_rescoped_and_retired() {
         let mut world = World::new("lessons");
-        world.config.roles.insert(
+        world.config.roles.get_or_insert_default().insert(
             "flywheel".to_string(),
             crate::config::Role {
                 lessons_always_max_bytes: 40,
