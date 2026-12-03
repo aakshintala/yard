@@ -14,7 +14,7 @@ The rule this design adds: **yardd decides who is asking, from a credential, nev
 |---|---|---|---|---|
 | Owner | `owner` | The owner, on the phone or Mac | A passkey (section 4) | Console (network) only |
 | Admin | `admin` | Whoever runs as `yardd`'s Unix user: the owner over SSH with `sudo -u yard` | Socket peer uid equal to `yardd`'s own uid | Socket only |
-| Role | `surveyor`, `flywheel`, `switchyard` | The role's session on the box | Role token, bound to the role's Unix uid | Socket only |
+| Role | The bare role name: `surveyor`, `coordinator` | The role's session on the box | Role token with identity `role:<name>`, bound to the role's Unix uid | Socket only |
 | Lane | `lane:t-123` | Every job and the lane agent of one ticket's lane | Lane token, valid only while the lane's claim lives | Socket on the box; network from the Mac |
 | Lane-host worker | `worker:<host>` | The yard worker process on one lane host (spec 4.9) | Worker token | Socket on the box; network from the Mac |
 | Review worker | `worker:review` | The process on the box that asks its runner for review and verify jobs and records the results (ticket 6) | Worker token with the `review` scope | Socket |
@@ -80,7 +80,13 @@ Roles come from `[roles.<name>]` in the config, so the table's three role column
 - A lane posts nothing to the board. It asks through its job's result, which parks (parks.md section 3), so the board's refusal of a sender `lane:t-<n>` is the intended rule and the `post` row's Lane cell is read as `read` and `wait` only.
 - `workflows` is one more grant, which no column shows: a `gh-token` that carries the `workflows` permission (section 5). Switchyard holds it by default.
 
-A role named only in the config (such as `coordinator`) has the shared set and no grant until its section lists one. An unknown grant fails the config load. The config file is admin's, so adding a grant is the owner's step. Rejected: `rights = "<existing role>"`, which copies a column whose meaning is one role's name. Rejected: a full permission list per role in config; a list of every row invites a role section that silently lacks `post`.
+A role named only in the config (such as `coordinator`) has the shared set and no grant until its section lists one. An unknown grant fails the config load.
+
+Settled by D-55-1:
+1. Records, `--by` and the board carry the bare role name; `role:<name>` is the token's identity only. A token row that carries a bare built-in name is read as `role:<name>`; nothing is reissued.
+2. `may` adds to a built-in's defaults and `may_not = [...]` takes a default away. A `may` line never removes a grant by leaving it out.
+3. The grant names are `close`, `tier`, `block`, `run`, `pause`, `settle`, `models`, `workflows`, `cancel` (`job cancel`), `caps`, `caps_lower` and `cache` (`cache clear`). Defaults: surveyor `close`, `tier`, `block`, `settle`; flywheel `tier`, `block`, `run`, `pause`, `models`, `cancel`, `caps`, `cache`; switchyard `models`, `workflows`, `cancel`, `caps_lower`, `cache`. Any other name is a config error. A grant whose command is not built yet loads and is checked by nothing.
+4. `token issue` for `role:<name>` is refused when `<name>` is not a built-in and the config has no `[roles.<name>]`. A live token whose role has left the config is refused as `unauthorized`. The config file is admin's, so adding a grant is the owner's step. Rejected: `rights = "<existing role>"`, which copies a column whose meaning is one role's name. Rejected: a full permission list per role in config; a list of every row invites a role section that silently lacks `post`.
 
 ## 2. Tokens
 
@@ -93,7 +99,7 @@ A role named only in the config (such as `coordinator`) has the shared set and n
 | Column | Meaning |
 |---|---|
 | `id` | Row id |
-| `identity` | `surveyor`, `lane:t-123`, `worker:mac`, `worker:review` |
+| `identity` | `role:surveyor`, `lane:t-123`, `worker:mac`, `worker:review` |
 | `hash` | SHA-256 of the token, unique |
 | `scope` | JSON: `{"review": true}` for the review worker; empty otherwise. Permissions come from the identity and the table above, not from per-token lists |
 | `bind_uid` | Unix uid the token is accepted from over the socket; NULL accepts any uid. Set for role tokens; a role token is refused over the network |
@@ -107,7 +113,7 @@ A role named only in the config (such as `coordinator`) has the shared set and n
 
 ### Issue, scope, expiry, revocation
 
-- Role tokens: `yard token issue --identity surveyor --bind-uid <uid> --expires-days 90`, run as admin. The owner puts the printed token in the role user's token file (mode 0600).
+- Role tokens: `yard token issue --identity role:surveyor --bind-uid <uid> --expires-days 90`, run as admin. The owner puts the printed token in the role user's token file (mode 0600).
 - Worker tokens: `yard token issue --identity worker:<host> --expires-days 30`. The worker calls `yard token rotate` when less than 7 days remain; rotate stores the new token with `replaces` naming the caller's token and leaves the old one live, so a lost reply loses nothing. The new token's first use revokes the old one in the same transaction. A rotate revokes any earlier unused replacement, so at most one unused replacement is live (#98).
 - Lane tokens: issued by `yardd` only, never by a command (section 2, "A lane's token").
 - Every request looks up the hash. Missing, expired or revoked is `unauthorized`, with no detail about which. There is no cache, so revocation is immediate.

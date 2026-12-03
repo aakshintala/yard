@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::actor::{self, Actor, Caller, Kind, Presented};
 use crate::cli::{CliError, Output, TokenCommand};
-use crate::config::Identity;
+use crate::config::{Config, Identity};
 use crate::store::{NewToken, Revoke, Store, Token};
 use crate::types::Timestamp;
 
@@ -27,9 +27,10 @@ pub fn token_command(
     command: &TokenCommand,
     caller: &Caller,
     store: &Store,
-    identity: &Identity,
+    config: &Config,
 ) -> Result<Output, CliError> {
-    if caller.token == Presented::Bad {
+    let identity = &config.identity;
+    if caller.token.is_rejected() {
         return Err(unauthorized());
     }
     let actor = caller.actor.name();
@@ -46,11 +47,19 @@ pub fn token_command(
                 Some(kind @ (Kind::Role | Kind::Worker)) => kind,
                 _ => {
                     return Err(refused(&format!(
-                        "{name} cannot hold a token: use surveyor, flywheel, switchyard, \
-                         worker:<host> or worker:review"
+                        "{name} cannot hold a token: use role:<name>, worker:<host> or \
+                         worker:review"
                     )));
                 }
             };
+            if let Some(role) = actor::role_of(name)
+                && config.grants(role).is_none()
+            {
+                return Err(refused(&format!(
+                    "{name} cannot hold a token: {role} is not a built-in role and the \
+                     config has no [roles.{role}]"
+                )));
+            }
             if kind == Kind::Role && bind_uid.is_none() {
                 return Err(CliError::Usage(format!(
                     "{name} is a role token: give --bind-uid <uid>"
