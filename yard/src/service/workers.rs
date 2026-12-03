@@ -162,7 +162,12 @@ impl Listener {
                 stream: Some(clone),
             };
             let me = me.clone();
-            std::thread::spawn(move || me.connection(stream, place));
+            // No thread for it: the closure drops with its place and the
+            // connection, and the loop goes on.
+            let spawned = std::thread::Builder::new().spawn(move || me.connection(stream, place));
+            if let Err(error) = spawned {
+                eprintln!("yardd: worker connection: {error}");
+            }
         }
     }
 
