@@ -924,6 +924,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
             tests: vec!["x".to_string()],
             log: named,
         }),
+        conflict: None,
     };
     runner.start("t-1-build-1001-2", &spec).unwrap();
     let prompt = prompt.recv_timeout(Duration::from_secs(10)).unwrap();
