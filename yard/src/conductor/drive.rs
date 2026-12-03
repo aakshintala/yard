@@ -622,22 +622,25 @@ impl Conductor<'_> {
                 if self.worktree_moved(ticket.id, worktree, need(&facts.head, "a commit")?)? {
                     return Ok(());
                 }
-                let commit = self.git.push(worktree)?;
                 // An open PR's body gains the role decisions recorded since
-                // it was last set. Idempotent, so a pass that dies before the
-                // event sets it again.
+                // it was last set. It is set before the push: a body that
+                // fails to set then leaves nothing pushed, so the PR read
+                // does not find a head the record lacks. Idempotent, so a
+                // pass that dies before the event sets it again.
                 if let Some(pr) = facts.pr
                     && self.has_role_decisions(ticket.id)?
                 {
+                    let head = need(&facts.head, "a commit")?;
                     let note = facts
                         .repaired_merge
                         .as_ref()
-                        .map(|repair| merge_note(&repair.main, &repair.files, &commit));
+                        .map(|repair| merge_note(&repair.main, &repair.files, head));
                     let body = self.pr_body(ticket, note.as_deref())?;
                     self.github
                         .for_ticket(ticket.id)
                         .set_pr_body(&ticket.repo, pr, &body)?;
                 }
+                let commit = self.git.push(worktree)?;
                 Event::Pushed { commit }
             }
             Step::OpenPr => {
@@ -648,12 +651,15 @@ impl Conductor<'_> {
                     branch: need(&facts.worktree, "a worktree")?.branch.clone(),
                     head: need(&facts.pushed, "a pushed commit")?.clone(),
                     title: ticket.title.clone(),
-                    body: body.clone(),
+                    body,
                 })?;
                 // `open_pr` returns a PR already open for the branch as it is:
                 // one opened before `pr.opened` was recorded, or by hand. Its
-                // body lacks the role decisions, so set it. Idempotent.
+                // body lacks the role decisions, so set it. The decisions are
+                // read again: a note recorded since `body` was built is in
+                // the body set. Idempotent.
                 if self.has_role_decisions(ticket.id)? {
+                    let body = self.pr_body(ticket, None)?;
                     github.set_pr_body(&ticket.repo, pr, &body)?;
                 }
                 Event::PrOpened { pr }

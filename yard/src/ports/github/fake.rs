@@ -22,6 +22,8 @@ pub struct FakeGitHub {
     closed: RefCell<Vec<(IssueNumber, IssueClose)>>,
     pr_comments: RefCell<Vec<(PrNumber, String)>>,
     fail_close: Cell<bool>,
+    fail_body: Cell<bool>,
+    before_open: RefCell<Option<Box<dyn FnOnce() + Send>>>,
     merge_on_close: Cell<bool>,
     failed_tests: RefCell<Vec<(CommitSha, Vec<String>)>>,
     reruns: RefCell<Vec<CommitSha>>,
@@ -48,6 +50,8 @@ impl FakeGitHub {
             closed: RefCell::new(Vec::new()),
             pr_comments: RefCell::new(Vec::new()),
             fail_close: Cell::new(false),
+            fail_body: Cell::new(false),
+            before_open: RefCell::new(None),
             merge_on_close: Cell::new(false),
             failed_tests: RefCell::new(Vec::new()),
             reruns: RefCell::new(Vec::new()),
@@ -127,6 +131,17 @@ impl FakeGitHub {
         self.merge_on_close.set(true);
     }
 
+    /// Make the next `set_pr_body` fail, as a rate limit would.
+    pub fn fail_next_set_pr_body(&self) {
+        self.fail_body.set(true);
+    }
+
+    /// Run `act` as the next `open_pr` begins: something that happens
+    /// between a caller building the PR's request and GitHub opening it.
+    pub fn before_next_open(&self, act: impl FnOnce() + Send + 'static) {
+        self.before_open.replace(Some(Box::new(act)));
+    }
+
     pub fn fail_next_close_issue(&self) {
         self.fail_close.set(true);
     }
@@ -168,6 +183,9 @@ impl Default for FakeGitHub {
 
 impl GitHub for FakeGitHub {
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
+        if let Some(act) = self.before_open.take() {
+            act();
+        }
         let mut opened = self.opened.borrow_mut();
         let mut prs = self.prs.borrow_mut();
         // `opened` and `prs` run in step: entry n is pull request n + 1.
@@ -209,6 +227,9 @@ impl GitHub for FakeGitHub {
 
     fn set_pr_body(&self, _repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
         self.index(pr)?;
+        if self.fail_body.replace(false) {
+            return Err(failed("rate limited".to_string()));
+        }
         self.bodies.borrow_mut().push((pr, body.to_string()));
         Ok(())
     }

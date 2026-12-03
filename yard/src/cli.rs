@@ -2095,6 +2095,77 @@ mod tests {
         );
     }
 
+    /// A body that fails to set pushes nothing: a push with no `push.done`
+    /// would show the PR read a head the record lacks and park the lane.
+    #[test]
+    fn a_failed_pr_body_update_leaves_nothing_pushed_to_retry() {
+        let world = parked_on_failed("unpark-note-body-fails", JobKind::Review);
+        let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
+        world.yard(&unpark).unwrap();
+        let review = JobOutput::Review {
+            findings: vec!["off by one".to_string()],
+        };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        let pushes = world.git.pushed().len();
+        let pushed_events = |world: &World| {
+            let record = world.store.events(TicketId(1)).unwrap();
+            record.iter().filter(|e| e.name == "push.done").count()
+        };
+        let recorded = pushed_events(&world);
+
+        world.github.fail_next_set_pr_body();
+        let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
+        for _ in 0..20 {
+            if world.yard(&args).is_err() {
+                break;
+            }
+        }
+        assert_eq!(world.git.pushed().len(), pushes);
+        assert_eq!(pushed_events(&world), recorded);
+        assert!(world.github.bodies().is_empty());
+
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        assert!(world.git.pushed().len() > pushes);
+        let bodies = world.github.bodies();
+        assert!(bodies[0].1.contains(&format!("- D-1-1 (flywheel): {NOTE}")));
+    }
+
+    /// A note recorded after the PR's body was built and before GitHub opened
+    /// it is in the body set after the open.
+    #[test]
+    fn a_note_recorded_as_the_pr_opens_reaches_its_body() {
+        use crate::ports::clock::fake::FakeClock;
+        use crate::store::DecisionKind;
+
+        let world = parked_on_failed("unpark-note-race", JobKind::Build);
+        let unpark = ["unpark", "t-1", "--by", "flywheel"];
+        world.yard(&unpark).unwrap();
+        let database = world.config.database.clone();
+        world.github.before_next_open(move || {
+            let clock = Arc::new(FakeClock::new(Timestamp(2_000)));
+            let store = Store::open(&database, clock).unwrap();
+            let by = Some("flywheel");
+            let kind = DecisionKind::Role;
+            store
+                .record_decision(TicketId(1), kind, NOTE, None, by, None)
+                .unwrap();
+        });
+
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        assert!(!world.github.opened()[0].body.contains(NOTE));
+        let bodies = world.github.bodies();
+        assert!(
+            bodies
+                .iter()
+                .any(|(_, body)| body.contains(&format!("- D-1-1 (flywheel): {NOTE}"))),
+            "{bodies:?}"
+        );
+    }
+
     /// A PR already open for the branch, with no `pr.opened` recorded, gets
     /// the role decisions in its body when the PR step finds it.
     #[test]
