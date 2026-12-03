@@ -1769,6 +1769,60 @@ fn a_merge_that_wins_the_race_with_a_close_request_makes_the_ticket_merged() {
     assert_eq!(world.git.deleted_branches(), ["yard/t-1"]);
 }
 
+/// The resolution lists the owner answer that holds at merge: a session
+/// answer a later one replaced is not listed, and one a later console
+/// answer replaced gives way to the console answer.
+#[test]
+fn the_resolution_lists_only_the_owner_answer_that_holds() {
+    use yard::store::{NewPost, OwnerSaid, PostKind};
+    let world = World::new();
+    let ticket = asked_to_close_with_an_open_pr(&world, "duplicate of t-4.");
+    world.github.merge_during_next_close();
+    let said = |text: &'static str| OwnerSaid {
+        ticket: Some(ticket),
+        topic: None,
+        text,
+        recorded_by: "surveyor",
+        said_at: world.store.now(),
+    };
+    let tick = || world.clock.advance(std::time::Duration::from_millis(5));
+    world.store.record_owner_said(&said("Drop it")).unwrap();
+    tick();
+    world.store.record_owner_said(&said("Refuse it")).unwrap();
+    tick();
+    let body = r#"{"topic": "t", "keep_list": false, "title": "Refuse?", "context": [], "options": [{"key": "A", "label": "Refuse", "recommended": true, "for": [], "against": []}], "recommendation": "A."}"#;
+    let question = world
+        .store
+        .new_post(&NewPost {
+            sender: "surveyor".into(),
+            addressee: Some("owner".into()),
+            kind: PostKind::Question,
+            ticket: Some(ticket),
+            reply_to: None,
+            body: body.into(),
+        })
+        .unwrap();
+    tick();
+    world
+        .store
+        .new_post(&NewPost {
+            sender: "owner".into(),
+            addressee: None,
+            kind: PostKind::Answer,
+            ticket: None,
+            reply_to: Some(question.id),
+            body: "A. Reject it".into(),
+        })
+        .unwrap();
+
+    assert_eq!(world.run(ticket), done());
+    let notes = world.github.comments();
+    let note = &notes[0].1;
+    assert!(note.contains("A. Reject it"), "{note}");
+    assert!(!note.contains("Drop it"), "{note}");
+    assert!(!note.contains("Refuse it"), "{note}");
+}
+
 #[test]
 fn a_close_request_closes_the_open_pr_with_its_reason_then_deletes_the_branch() {
     let world = World::new();
