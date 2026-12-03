@@ -78,10 +78,7 @@ pub enum TokenSource {
     /// `yard gh-token`, in a worker, which holds no key. `login` is the
     /// login the App's own comments carry (`<slug>[bot]`): finding it needs
     /// the key.
-    GhToken {
-        fetch: FetchToken,
-        login: String,
-    },
+    GhToken { fetch: FetchToken, login: String },
 }
 
 impl std::fmt::Debug for TokenSource {
