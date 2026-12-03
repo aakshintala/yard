@@ -794,7 +794,9 @@ impl LiveJobRunner {
         if let Some(failure) = &spec.repair {
             let path = self.config.briefs.join(REPAIR_BRIEF);
             let section = fs::read_to_string(&path).map_err(io_failed(&path))?;
-            spec.brief = format!("{}\n\n{}", spec.brief, repair_section(&section, failure));
+            let output = check_output(&self.config.state, &failure.log);
+            let section = repair_section(&section, failure, &output);
+            spec.brief = format!("{}\n\n{}", spec.brief, section);
         }
         order.prompt = Some(fill(&template, &spec));
         Ok(order)
@@ -1110,23 +1112,39 @@ pub const MERGE_BRIEF: &str = "merge.md";
 /// How many lines from the end of the check's output a repair brief quotes.
 const REPAIR_LINES: usize = 200;
 
-/// The repair section: the failed tests, the last [`REPAIR_LINES`] lines of
-/// the check's output, and the path of the full log.
-fn repair_section(template: &str, failure: &CheckFailure) -> String {
+/// The repair section: the failed tests, `output` (the end of the check's
+/// output) and the path of the full log.
+fn repair_section(template: &str, failure: &CheckFailure, output: &str) -> String {
     let tests = match failure.tests.is_empty() {
         true => "- (none named: the check failed before any test, such as a compile, format or lint error)\n".to_string(),
         false => failure.tests.iter().map(|test| format!("- `{test}`\n")).collect(),
     };
-    let output = fs::read_to_string(&failure.log)
-        .map(|text| {
+    template
+        .replace("{{tests}}", &tests)
+        .replace("{{output}}", output)
+        .replace("{{log}}", &failure.log)
+}
+
+/// The last [`REPAIR_LINES`] lines of the check's log at `log`, read only
+/// when the log resolves, symlinks followed, to a file inside `state`, the
+/// job dirs. `yardd` never opens a path a worker could have named: a log
+/// anywhere else, such as a key or the store, is not read.
+fn check_output(state: &Path, log: &str) -> String {
+    let resolved = fs::canonicalize(state).and_then(|state| {
+        let log = fs::canonicalize(log)?;
+        match log.starts_with(&state) {
+            true => Ok(log),
+            false => Err(io::Error::other("it is outside yard's job dirs")),
+        }
+    });
+    resolved
+        .and_then(|log| fs::read(&log))
+        .map(|bytes| {
+            let text = String::from_utf8_lossy(&bytes);
             let lines: Vec<&str> = text.lines().collect();
             lines[lines.len().saturating_sub(REPAIR_LINES)..].join("\n")
         })
-        .unwrap_or_else(|error| format!("(the log cannot be read: {error})"));
-    template
-        .replace("{{tests}}", &tests)
-        .replace("{{output}}", &output)
-        .replace("{{log}}", &failure.log)
+        .unwrap_or_else(|error| format!("(the log cannot be read: {error})"))
 }
 
 fn fill(template: &str, spec: &JobSpec) -> String {
