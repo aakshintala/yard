@@ -21,7 +21,7 @@ use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{JobKind, JobOutput, JobRunner, JobSpec, JobState};
 use yard::service::server::{Request, Response, Server};
 use yard::service::{Lanes, Ports, ServiceError, Shared, run_pass};
-use yard::store::{Caps, NewTicket, Store, TicketKind};
+use yard::store::{Caps, Cause, NewTicket, Store, TicketKind};
 use yard::types::{TicketId, Tier, Timestamp};
 
 /// Passes over the fakes. One pass at a time: each holds the fakes.
@@ -610,7 +610,10 @@ fn settle_closes_findings_held_for_surveyor_with_a_ruling() {
     {
         let jobs = world.lanes.jobs.lock().unwrap();
         let review = JobOutput::Review {
-            findings: vec!["UNDECIDED: does a full widget refuse a fifth item?".to_string()],
+            findings: vec![(
+                "UNDECIDED: does a full widget refuse a fifth item?".to_string(),
+                Cause::Implementation,
+            )],
         };
         jobs.script(JobKind::Review, JobState::Succeeded, review);
         let verify = JobOutput::Verify {
@@ -729,6 +732,24 @@ fn a_sweep_keeps_its_repo_to_itself() {
             .held_by("run@lane-host")
             .unwrap()
             .contains(&task)
+    );
+}
+
+#[test]
+fn a_sweep_does_not_start_beside_a_lane_in_its_repo() {
+    let mut world = World::new("sweep-after");
+    world.pending_ci();
+    let task = world.ticket("task", TicketKind::Task);
+    assert_eq!(world.tick(), [task]);
+    let sweep = world.ticket("sweep", TicketKind::Sweep);
+    // The task waits on its CI and keeps its lane: the sweep does not start.
+    assert_eq!(world.tick(), []);
+    assert!(
+        !world
+            .store
+            .held_by("run@lane-host")
+            .unwrap()
+            .contains(&sweep)
     );
 }
 
@@ -2212,7 +2233,10 @@ fn under_on_settle_is_surveyors_and_carries_its_name() {
     {
         let jobs = world.lanes.jobs.lock().unwrap();
         let review = JobOutput::Review {
-            findings: vec!["UNDECIDED: does a full widget refuse a fifth item?".to_string()],
+            findings: vec![(
+                "UNDECIDED: does a full widget refuse a fifth item?".to_string(),
+                Cause::Implementation,
+            )],
         };
         jobs.script(JobKind::Review, JobState::Succeeded, review);
         let verify = JobOutput::Verify {
@@ -2395,21 +2419,6 @@ fn a_question_whose_body_is_not_the_question_object_is_refused_and_nothing_writt
     assert_eq!(post("question", &question("Tier?")).unwrap().text, "2");
 }
 
-/// Send `bytes` to `socket` and return the one line yardd answers.
-fn send_raw(socket: &Path, bytes: &[u8]) -> String {
-    use std::io::{BufRead, Write};
-    let mut client = std::os::unix::net::UnixStream::connect(socket).unwrap();
-    client
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
-    client.write_all(bytes).unwrap();
-    let mut line = String::new();
-    std::io::BufReader::new(client)
-        .read_line(&mut line)
-        .unwrap();
-    line
-}
-
 #[test]
 fn a_request_over_the_limit_gets_an_error_and_is_not_buffered() {
     use std::io::{BufRead, Write};
@@ -2454,12 +2463,38 @@ fn a_connection_over_the_cap_gets_an_error_and_an_idle_one_is_closed() {
     let socket = world.config().service.socket.clone();
     let listener = yard::service::bind(&socket).unwrap();
     let server = world.server();
-    std::thread::spawn(move || server.serve(listener));
+    // A slow CI host may not schedule yardd's accept loop for seconds: start
+    // it late so the queue is full for longer than any fixed wait.
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        server.serve(listener)
+    });
 
     let idle: Vec<_> = (0..MAX_CONNECTIONS)
         .map(|_| std::os::unix::net::UnixStream::connect(&socket).unwrap())
         .collect();
-    let line = send_raw(&socket, b"");
+    // macOS's listen backlog is 128: until yardd accepts one of the idle
+    // connections, the queue is full and the kernel refuses the next connect.
+    // Retry until yardd is accepting; the deadline only ends a hang. The idle
+    // ones live REQUEST_TIMEOUT from their accept, so this connect still
+    // lands over the cap.
+    let waited = std::time::Instant::now();
+    let over = loop {
+        match std::os::unix::net::UnixStream::connect(&socket) {
+            Ok(stream) => break stream,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ConnectionRefused
+                    && waited.elapsed() < Duration::from_secs(60) =>
+            {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            Err(e) => panic!("connecting over the cap: {e}"),
+        }
+    };
+    over.set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(over), &mut line).unwrap();
     match serde_json::from_str::<Response>(&line).unwrap() {
         Response::Error(error) => assert!(error.contains("connections open"), "{error}"),
         Response::Ok(output) => panic!("answered: {output:?}"),

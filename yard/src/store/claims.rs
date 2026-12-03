@@ -247,6 +247,20 @@ mod tests {
     }
 
     #[test]
+    fn a_claim_with_one_millisecond_left_blocks_another_holder() {
+        let (store, clock) = store();
+        let id = ticket(&store, "work", &[]).id;
+        store.claim(id, "lane-a", LEASE).unwrap();
+
+        clock.advance(LEASE - Duration::from_millis(1));
+
+        match store.claim(id, "lane-b", LEASE) {
+            Err(StoreError::AlreadyClaimed { holder, .. }) => assert_eq!(holder, "lane-a"),
+            other => panic!("expected AlreadyClaimed, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn an_expired_lease_frees_the_ticket() {
         let (store, clock) = store();
         let id = ticket(&store, "work", &[]).id;
