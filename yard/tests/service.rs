@@ -65,11 +65,16 @@ impl Lanes for FakeLanes {
         }
     }
 
-    fn stop_jobs(&self, ticket: TicketId, shared: &Shared) -> Result<(), ServiceError> {
+    fn stop_jobs(
+        &self,
+        ticket: TicketId,
+        keys: Option<&[String]>,
+        shared: &Shared,
+    ) -> Result<(), ServiceError> {
         let store = Store::open(&self.config.database, self.clock.clone())?;
         let jobs = self.jobs.lock().unwrap();
         let host = &self.config.service.host;
-        yard::service::stop_jobs(&store, host, &shared.slots, &*jobs, ticket)
+        yard::service::stop_jobs(&store, host, shared, &*jobs, ticket, keys)
     }
 
     fn stop_job(&self, _ticket: TicketId, key: &str) -> Result<(), ConductorError> {
@@ -1261,7 +1266,7 @@ fn a_failed_stop_at_restart_is_tried_again_on_the_next_tick(mut world: World, ti
     assert!(jobs.stopped().is_empty());
     drop(jobs);
     assert_eq!(world.shared.slots.in_use(), 1);
-    assert!(world.shared.lock().unstopped.contains(&ticket));
+    assert!(world.shared.lock().unstopped.values().any(|t| *t == ticket));
     assert_eq!(world.store.unfinished_jobs(ticket).unwrap().len(), 1);
 
     world.tick();
@@ -1289,6 +1294,63 @@ fn a_restart_whose_stop_of_a_job_the_runner_cannot_find_fails_carries_on() {
     let world = World::new("recover-lost-stop-fails");
     let a = world.ticket("a", TicketKind::Task);
     a_failed_stop_at_restart_is_tried_again_on_the_next_tick(world, a);
+}
+
+/// A restart reserved a slot for a build whose stop failed; the next
+/// reservation (a worker host retries it) stops it, which frees that slot.
+#[test]
+fn a_retried_reservation_frees_the_slot_a_failed_stop_kept() {
+    let world = World::new("recover-retry-frees");
+    let a = world.ticket("a", TicketKind::Task);
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    let build = world.store.new_job(run, a, JobKind::Build).unwrap();
+    let jobs = world.lanes.jobs.lock().unwrap();
+    jobs.fail_next_stop();
+    yard::service::reserve_unfinished(&world.store, "lane-host", &world.shared, &*jobs).unwrap();
+    assert_eq!(world.shared.slots.in_use(), 1);
+
+    yard::service::reserve_unfinished(&world.store, "lane-host", &world.shared, &*jobs).unwrap();
+    assert!(jobs.stopped().contains(&build.key));
+    assert_eq!(world.shared.slots.in_use(), 0);
+    assert!(world.shared.lock().unstopped.is_empty());
+    assert_eq!(world.store.unfinished_jobs(a).unwrap(), []);
+}
+
+/// A tick stops again only the job whose stop failed, not the ticket's
+/// other jobs, and not while the host's worker has yet to register.
+#[test]
+fn a_tick_stops_again_only_the_job_whose_stop_failed() {
+    let mut world = World::new("unstopped-one-job");
+    let a = world.ticket("a", TicketKind::Task);
+    world
+        .store
+        .claim(a, "run@lane-host", Duration::from_secs(3600))
+        .unwrap();
+    let healthy = world.running_build(a);
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    let lost = world.store.new_job(run, a, JobKind::Build).unwrap();
+    {
+        let jobs = world.lanes.jobs.lock().unwrap();
+        jobs.fail_next_stop();
+        yard::service::reserve_unfinished(&world.store, "lane-host", &world.shared, &*jobs)
+            .unwrap();
+    }
+    assert_eq!(world.shared.slots.in_use(), 2);
+    world.shared.lock().paused = true;
+    world.shared.lock().awaiting.insert("lane-host".to_string());
+
+    world.tick();
+    assert!(world.lanes.jobs.lock().unwrap().stopped().is_empty());
+    assert_eq!(world.shared.slots.in_use(), 2);
+
+    world.shared.lock().awaiting.clear();
+    world.tick();
+    let stopped = world.lanes.jobs.lock().unwrap().stopped();
+    assert!(stopped.contains(&lost.key));
+    assert!(!stopped.contains(&healthy));
+    assert_eq!(world.shared.slots.in_use(), 1);
+    assert!(world.shared.lock().unstopped.is_empty());
+    assert_eq!(world.store.unfinished_jobs(a).unwrap().len(), 1);
 }
 
 #[test]

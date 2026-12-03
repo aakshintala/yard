@@ -21,7 +21,7 @@
 //! `pass_failed`.
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -162,11 +162,21 @@ impl Dispatcher {
     /// Try again to stop the jobs of each ticket whose stop failed, whatever
     /// the ticket's state, unless a pass over it runs. Each job keeps its
     /// build slot until its stop succeeds.
+    /// Only the jobs whose stop failed are stopped again, and not while the
+    /// host's worker has not registered: its reservation is still deciding
+    /// which jobs hold slots.
     fn stop_again(&self) {
-        let unstopped = self.shared.lock().unstopped.clone();
-        for id in unstopped {
+        let state = self.shared.lock().clone();
+        if state.awaiting.contains(&self.config.service.host) {
+            return;
+        }
+        let mut by_ticket: BTreeMap<TicketId, Vec<String>> = BTreeMap::new();
+        for (key, id) in state.unstopped {
+            by_ticket.entry(id).or_default().push(key);
+        }
+        for (id, keys) in by_ticket {
             if self.shared.lock().running.insert(id) {
-                stop_jobs(&*self.lanes, &self.shared, id);
+                stop_jobs(&*self.lanes, &self.shared, id, Some(&keys));
             }
         }
     }
@@ -388,7 +398,7 @@ pub fn admit(
         // build slot frees. The ticket counts as running meanwhile, so no
         // pass a release lets in starts beside the stop.
         shared.lock().running.insert(id);
-        stop_jobs(lanes, shared, id);
+        stop_jobs(lanes, shared, id, None);
         return Ok(Err(format!("the spend brake stopped {id}")));
     }
     let mut state = shared.lock();
@@ -457,7 +467,7 @@ fn refused(state: &State, config: &Config, id: TicketId) -> Option<String> {
         Some("launching is paused: yard resume lets passes start".to_string())
     } else if state.running.contains(&id) {
         Some(format!("a pass over {id} is running"))
-    } else if state.unstopped.contains(&id) {
+    } else if state.unstopped.values().any(|ticket| *ticket == id) {
         Some(format!("a job of {id} has not stopped yet"))
     } else if state.awaiting.contains(host) {
         Some(format!(
@@ -586,7 +596,7 @@ pub fn pass(
             drop(state);
             // No pass waits on the ticket's jobs now: stop them so their
             // build slots free.
-            stop_jobs(lanes, shared, id);
+            stop_jobs(lanes, shared, id, None);
         }
         Err(park) => {
             state.running.remove(&id);
@@ -597,21 +607,15 @@ pub fn pass(
     result
 }
 
-/// Stop the jobs of a ticket yardd has just stopped, which counts as running
-/// until this returns, so no pass a release lets in starts beside the stop.
-/// A stop that fails leaves the ticket in `unstopped`, for the next tick to
-/// try again.
-fn stop_jobs(lanes: &dyn Lanes, shared: &Shared, id: TicketId) {
-    let stopped = lanes.stop_jobs(id, shared);
-    let mut state = shared.lock();
-    match stopped {
-        Ok(()) => state.unstopped.remove(&id),
-        Err(error) => {
-            eprintln!("yardd: stopping {id}'s jobs: {error}");
-            state.unstopped.insert(id)
-        }
-    };
-    state.running.remove(&id);
+/// Stop the jobs of a ticket yardd has just stopped, or only those under
+/// `keys`, which counts as running until this returns, so no pass a release
+/// lets in starts beside the stop. A job whose stop fails stays in
+/// `unstopped`, for the next tick to try again.
+fn stop_jobs(lanes: &dyn Lanes, shared: &Shared, id: TicketId, keys: Option<&[String]>) {
+    if let Err(error) = lanes.stop_jobs(id, keys, shared) {
+        eprintln!("yardd: stopping {id}'s jobs: {error}");
+    }
+    shared.lock().running.remove(&id);
 }
 
 /// Errors that neither count toward [`MAX_ERRORS`] nor reset the count:

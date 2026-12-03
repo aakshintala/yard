@@ -17,7 +17,7 @@ pub mod server;
 pub mod tokens;
 pub mod workers;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicUsize;
@@ -87,11 +87,11 @@ pub struct State {
     /// launches there.
     #[serde(skip)]
     pub awaiting: BTreeSet<String>,
-    /// Tickets with a job whose stop failed: each job keeps its build slot
-    /// and is stopped again on every tick until it stops, whatever the
-    /// ticket's state. No pass over the ticket starts meanwhile.
+    /// The jobs whose stop failed, by key, with their tickets: each keeps
+    /// its build slot and is stopped again on every tick until it stops,
+    /// whatever the ticket's state. No pass over the ticket starts meanwhile.
     #[serde(skip)]
-    pub unstopped: BTreeSet<TicketId>,
+    pub unstopped: BTreeMap<String, TicketId>,
 }
 
 impl Shared {
@@ -127,9 +127,14 @@ pub trait Lanes: Send + Sync {
     fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError>;
 
     /// Stop the ticket's unfinished jobs on this host through [`stop_jobs`],
-    /// after yardd stopped the ticket. Lanes that start no job of their own
-    /// have none to stop.
-    fn stop_jobs(&self, _ticket: TicketId, _shared: &Shared) -> Result<(), ServiceError> {
+    /// after yardd stopped the ticket, or only those under `keys`. Lanes
+    /// that start no job of their own have none to stop.
+    fn stop_jobs(
+        &self,
+        _ticket: TicketId,
+        _keys: Option<&[String]>,
+        _shared: &Shared,
+    ) -> Result<(), ServiceError> {
         Ok(())
     }
 
@@ -235,7 +240,7 @@ pub fn run_pass(
 /// never free. It is stopped and ended, as [`stop_jobs`] does.
 ///
 /// A stop that fails does not end startup: it is logged, the job keeps its
-/// build slot, and its ticket goes into `unstopped`, so the dispatcher stops
+/// build slot, and it goes into `unstopped`, so the dispatcher stops
 /// it again on every tick until it stops. An error from `find` still ends
 /// the call: a live job must never go without its slot.
 pub fn reserve_unfinished(
@@ -256,14 +261,17 @@ pub fn reserve_unfinished(
         } else {
             "not started: yardd restarted before the job began"
         };
-        match jobs.stop(&job.key) {
-            Ok(()) => store.end_job_unfenced(&job.key, ended)?,
+        match slots.stop(jobs, &job.key) {
+            Ok(()) => {
+                store.end_job_unfenced(&job.key, ended)?;
+                shared.lock().unstopped.remove(&job.key);
+            }
             Err(error) => {
                 eprintln!("yardd: stopping {}'s job {}: {error}", job.ticket, job.key);
                 if gate::takes_a_slot(job.kind) {
                     slots.reserve(&job.key, None);
                 }
-                shared.lock().unstopped.insert(job.ticket);
+                shared.lock().unstopped.insert(job.key, job.ticket);
             }
         }
     }
@@ -273,24 +281,51 @@ pub fn reserve_unfinished(
 /// The log of a job yardd stopped because its ticket was stopped.
 const STOPPED: &str = "stopped: yardd stopped the ticket; yard unpark lets it run";
 
-/// Stop and end every unfinished job of `ticket` on `host`, freeing each
-/// one's build slot. yardd calls this once it has stopped the ticket itself
-/// (a `pass_failed` park or a spend stop): no pass waits on those jobs until
-/// a release, so nothing else would end them or free their slots. Each is
-/// ended `failed`, unfenced, since yardd holds no claim; the next pass after
-/// a release starts the step's job afresh.
+/// Stop and end every unfinished job of `ticket` on `host`, or only those
+/// under `keys`, freeing each one's build slot. yardd calls this once it has
+/// stopped the ticket itself (a `pass_failed` park or a spend stop): no pass
+/// waits on those jobs until a release, so nothing else would end them or
+/// free their slots. Each is ended `failed`, unfenced, since yardd holds no
+/// claim; the next pass after a release starts the step's job afresh.
+///
+/// A stop that fails is logged and the job goes into `unstopped`, keeping its
+/// slot; the others are still stopped. The dispatcher calls this again with
+/// that job's key alone, so a job of an active ticket that stopped is not
+/// stopped twice. A key whose job is no longer unfinished is dropped from
+/// `unstopped` and its slot freed.
 pub fn stop_jobs(
     store: &Store,
     host: &str,
-    slots: &BuildSlots,
+    shared: &Shared,
     jobs: &dyn JobRunner,
     ticket: TicketId,
+    keys: Option<&[String]>,
 ) -> Result<(), ServiceError> {
+    let wanted = |key: &String| keys.is_none_or(|keys| keys.contains(key));
+    let mut seen = Vec::new();
     for job in store.unfinished_jobs_on(host)? {
-        if job.ticket == ticket {
-            slots.stop(jobs, &job.key)?;
-            store.end_job_unfenced(&job.key, STOPPED)?;
+        if job.ticket != ticket || !wanted(&job.key) {
+            continue;
         }
+        seen.push(job.key.clone());
+        match shared.slots.stop(jobs, &job.key) {
+            Ok(()) => {
+                store.end_job_unfenced(&job.key, STOPPED)?;
+                shared.lock().unstopped.remove(&job.key);
+            }
+            Err(error) => {
+                eprintln!("yardd: stopping {ticket}'s job {}: {error}", job.key);
+                shared.lock().unstopped.insert(job.key, ticket);
+            }
+        }
+    }
+    for key in keys
+        .unwrap_or_default()
+        .iter()
+        .filter(|key| !seen.contains(key))
+    {
+        shared.slots.free_key(key);
+        shared.lock().unstopped.remove(key);
     }
     Ok(())
 }
@@ -343,12 +378,17 @@ impl Lanes for LiveLanes {
         run_pass(ports, &self.config, shared, ticket)
     }
 
-    fn stop_jobs(&self, ticket: TicketId, shared: &Shared) -> Result<(), ServiceError> {
+    fn stop_jobs(
+        &self,
+        ticket: TicketId,
+        keys: Option<&[String]>,
+        shared: &Shared,
+    ) -> Result<(), ServiceError> {
         let store = Store::open(&self.config.database, Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
         let jobs = self.jobs(live_ports(&self.config, &self.yard, Some(&repo))?.jobs);
         let host = &self.config.service.host;
-        stop_jobs(&store, host, &shared.slots, &*jobs, ticket)
+        stop_jobs(&store, host, shared, &*jobs, ticket, keys)
     }
 
     fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {
