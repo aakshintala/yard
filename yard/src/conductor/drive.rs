@@ -532,12 +532,20 @@ impl Conductor<'_> {
                 // is this build's job, its `build.done` lost: a record from
                 // before a job ended with its event. Its work is taken, not
                 // done again.
-                let last = self
-                    .store
-                    .events(ticket.id)?
+                let events = self.store.events(ticket.id)?;
+                let last = events
                     .iter()
                     .filter_map(|row| row.payload["job"].as_i64())
                     .max();
+                // A job a `nothing_built` park named built nothing, and
+                // unparking asks for a build that can act on the guidance:
+                // that job is not taken again.
+                let spent: Vec<&str> = events
+                    .iter()
+                    .filter(|row| row.name == "parked" && row.payload["reason"] == "nothing_built")
+                    .flat_map(|row| row.payload["logs"].as_array().into_iter().flatten())
+                    .filter_map(|log| log.as_str())
+                    .collect();
                 let done = self
                     .store
                     .jobs(ticket.id)?
@@ -545,7 +553,8 @@ impl Conductor<'_> {
                     .rev()
                     .find(|job| job.kind == JobKind::Build)
                     .filter(|job| job.state == Some(JobState::Succeeded))
-                    .filter(|job| Some(job.id.0) > last);
+                    .filter(|job| Some(job.id.0) > last)
+                    .filter(|job| !spent.contains(&job.log.as_deref().unwrap_or_default()));
                 let (job, log) = match done {
                     Some(done) => (done.id, done.log.unwrap_or_default()),
                     None => {

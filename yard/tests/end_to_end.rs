@@ -4612,6 +4612,27 @@ fn a_build_that_changes_nothing_on_a_fresh_branch_parks_nothing_built() {
 }
 
 #[test]
+fn unparking_a_nothing_built_park_runs_a_new_build_job() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.leave_unchanged();
+    assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+
+    world
+        .store
+        .append_event(ticket, "unparked", &serde_json::json!({"by": "surveyor"}))
+        .unwrap();
+    world.git.leave_unchanged();
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+
+    assert_eq!(report.reason, ParkReason::NothingBuilt);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
+}
+
+#[test]
 fn a_build_that_changes_nothing_on_a_branch_with_a_commit_records_that_head() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
