@@ -241,6 +241,51 @@ fn a_parked_ticket_is_not_relaunched_until_it_is_unparked() {
     assert_eq!(world.last_event(a), "after_merge.done");
 }
 
+/// A record after the park that is not `unparked` or `close.requested`
+/// leaves it parked; a close request releases it.
+#[test]
+fn only_an_unpark_or_a_close_request_releases_a_park() {
+    let mut world = World::new("park-release");
+    let a = world.ticket("a", TicketKind::Task);
+    {
+        let jobs = world.lanes.jobs.lock().unwrap();
+        jobs.script(JobKind::Check, JobState::Failed, JobOutput::None);
+    }
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.last_event(a), "parked");
+
+    world.ask(&["ticket", "tier", "t-1", "deep", "--by", "surveyor"]);
+    assert_eq!(world.last_event(a), "tier.set");
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), []);
+
+    world.ask(&[
+        "ticket", "close", "t-1", "--note", "dup", "--by", "surveyor",
+    ]);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.last_event(a), "after_merge.done");
+}
+
+/// A close requested on a ticket with an open blocker is launched: it is in
+/// neither the held list nor the ready list.
+#[test]
+fn a_close_requested_on_a_blocked_ticket_is_launched() {
+    let mut world = World::new("close-blocked");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    let b = world.ticket("b", TicketKind::Task);
+    world.store.block(b, a).unwrap();
+    world.ask(&[
+        "ticket", "close", "t-2", "--note", "dup", "--by", "surveyor",
+    ]);
+
+    assert_eq!(world.tick(), [a, b]);
+    assert_eq!(world.last_event(b), "after_merge.done");
+    world.clock.advance(WAIT);
+    assert!(!world.tick().contains(&b));
+}
+
 /// A pass that errors runs again after the wait; the third error in a row
 /// parks the ticket with `pass_failed`. A pass that does not error resets
 /// the count.
@@ -391,8 +436,10 @@ fn settle_closes_findings_held_for_surveyor_with_a_ruling() {
     );
     assert_eq!(world.last_event(a), "findings.settled");
     assert!(world.store.decisions(a).unwrap()[0].settled());
-    // The last record is no longer the park: the ticket runs on.
+    // A settle does not release the park: only an unpark does.
     world.clock.advance(WAIT);
+    assert_eq!(world.tick(), []);
+    world.ask(&["unpark", "t-1", "--by", "surveyor"]);
     world.tick();
     assert_eq!(world.last_event(a), "after_merge.done");
 }
