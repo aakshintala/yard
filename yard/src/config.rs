@@ -127,16 +127,51 @@ pub struct Console {
 fn origin<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
     use serde::de::Error;
     let text = String::deserialize(deserializer)?;
-    let host = text
-        .strip_prefix("https://")
-        .or_else(|| text.strip_prefix("http://"))
-        .unwrap_or("");
-    match !host.is_empty() && !host.contains(['/', '?', '#', '@', ' ']) {
-        true => Ok(Some(text)),
-        false => Err(D::Error::custom(format!(
+    match canonical_origin(&text) {
+        Some(_) => Ok(Some(text)),
+        None => Err(D::Error::custom(format!(
             "console origin {text:?} is not a scheme and host such as https://box.example.ts.net"
         ))),
     }
+}
+
+/// An origin as a browser writes it, and its `host[:port]` as a browser
+/// sends it in `Host`: lower case, without the scheme's default port. `None`
+/// when `text` is not `http` or `https`, a host name or bracketed IPv6
+/// address, and an optional port from 1 to 65535.
+pub fn canonical_origin(text: &str) -> Option<(String, String)> {
+    let text = text.to_ascii_lowercase();
+    let (scheme, authority) = text.split_once("://")?;
+    let default = match scheme {
+        "http" => 80,
+        "https" => 443,
+        _ => return None,
+    };
+    let (name, port) = match authority.strip_prefix('[') {
+        Some(rest) => {
+            let (ip, after) = rest.split_once(']')?;
+            ip.parse::<std::net::Ipv6Addr>().ok()?;
+            (&authority[..ip.len() + 2], after)
+        }
+        None => {
+            let at = authority.find(':').unwrap_or(authority.len());
+            let name = &authority[..at];
+            let ok = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.';
+            if name.is_empty() || !name.chars().all(ok) {
+                return None;
+            }
+            (name, &authority[at..])
+        }
+    };
+    let host = match port {
+        "" => name.to_string(),
+        _ => match port.strip_prefix(':')?.parse::<u16>().ok()? {
+            0 => return None,
+            port if port == default => name.to_string(),
+            port => format!("{name}:{port}"),
+        },
+    };
+    Some((format!("{scheme}://{host}"), host))
 }
 
 /// The console has no sign-in yet, so it must not be reachable off the host.
@@ -659,6 +694,24 @@ mod tests {
     }
 
     #[test]
+    fn an_origin_is_written_as_a_browser_writes_it() {
+        for (text, origin, host) in [
+            (
+                "https://Box.example:443",
+                "https://box.example",
+                "box.example",
+            ),
+            ("http://box:80", "http://box", "box"),
+            ("https://box:80", "https://box:80", "box:80"),
+            ("http://box:8080", "http://box:8080", "box:8080"),
+            ("http://[::1]:7878", "http://[::1]:7878", "[::1]:7878"),
+        ] {
+            let want = Some((origin.to_string(), host.to_string()));
+            assert_eq!(canonical_origin(text), want, "{text}");
+        }
+    }
+
+    #[test]
     fn the_console_is_off_unless_listen_is_set_and_listens_on_loopback_only() {
         let text = testing::text("yard.db");
         assert_eq!(Config::parse(&text, Path::new("")).unwrap().console, None);
@@ -689,7 +742,20 @@ mod tests {
             console.origin.as_deref(),
             Some("https://Box.example.ts.net")
         );
-        for bad in ["box.example", "https://", "https://box/x", "ftp://box"] {
+        for bad in [
+            "box.example",
+            "https://",
+            "https://box/x",
+            "ftp://box",
+            "https://:443",
+            "https://box:abc",
+            "https://box:99999",
+            "https://box:0",
+            "https://box:",
+            "https://u@box",
+            "https://[nothost]",
+            "https://box:1:2",
+        ] {
             let bad = format!("{on}origin = \"{bad}\"\n");
             let error = Config::parse(&bad, Path::new("")).unwrap_err();
             assert!(

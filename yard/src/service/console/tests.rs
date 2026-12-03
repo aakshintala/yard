@@ -383,6 +383,18 @@ fn a_request_that_names_another_host_reads_nothing() {
 }
 
 #[test]
+fn a_configured_origin_matches_what_a_browser_sends_for_its_default_port() {
+    let world = world_with(
+        "default-port",
+        Duration::from_secs(5),
+        Some("https://box.example.ts.net:443"),
+    );
+    let request = b"POST /api/system HTTP/1.1\r\nHost: box.example.ts.net\r\n\
+        Origin: https://box.example.ts.net\r\nContent-Length: 2\r\n\r\n{}";
+    assert_eq!(status(&send(world.addr, request)), "405");
+}
+
+#[test]
 fn a_write_needs_the_consoles_own_origin() {
     let world = world_with(
         "origin",
@@ -426,14 +438,31 @@ fn a_client_that_sends_slowly_is_dropped_at_its_deadline() {
             let mut stream = TcpStream::connect(world.addr).unwrap();
             let stop = stop.clone();
             std::thread::spawn(move || {
-                // One byte of a head that never ends, every half a timeout.
+                // One byte of a head that never ends, every eighth of a
+                // timeout, so a per-read timeout never fires even when this
+                // thread is scheduled late.
                 while !stop.load(Ordering::SeqCst) && stream.write_all(b"x").is_ok() {
-                    std::thread::sleep(Duration::from_millis(500));
+                    std::thread::sleep(Duration::from_millis(250));
                 }
             })
         })
         .collect();
-    std::thread::sleep(Duration::from_millis(200));
+    // Every slot is held once a probe is closed unanswered; one under the
+    // cap is held open instead, and its read times out.
+    let full = Instant::now();
+    loop {
+        let mut probe = TcpStream::connect(world.addr).unwrap();
+        probe
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        if probe.read(&mut [0u8; 1]).is_ok_and(|read| read == 0) {
+            break;
+        }
+        assert!(
+            full.elapsed() < Duration::from_secs(1),
+            "the slow clients never held every slot"
+        );
+    }
     let started = Instant::now();
     let answered = loop {
         let mut stream = TcpStream::connect(world.addr).unwrap();

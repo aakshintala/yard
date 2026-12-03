@@ -348,10 +348,8 @@ impl Names {
     fn new(listen: SocketAddr, origin: Option<&str>) -> Names {
         let mut hosts = vec![listen.to_string(), format!("localhost:{}", listen.port())];
         let mut origins: Vec<String> = hosts.iter().map(|host| format!("http://{host}")).collect();
-        if let Some(origin) = origin.map(str::to_ascii_lowercase) {
-            if let Some((_, host)) = origin.split_once("://") {
-                hosts.push(host.to_string());
-            }
+        if let Some((origin, host)) = origin.and_then(crate::config::canonical_origin) {
+            hosts.push(host);
             origins.push(origin);
         }
         Names { hosts, origins }
