@@ -54,14 +54,14 @@ Commands this design adds (`token`, `gh-token`, `credential`, `owner`, `review t
 
 The unpark list leaves out `round_limit`, `spend.stopped`, `questions` and `surveyor`: those are brakes or role decisions, and a lane lifting them would defeat them.
 
-Roles come from `[roles.<name>]` in the config, so the three role columns above are one permission set, `role`, plus grants. Every configured role gets a token with identity `role:<name>` and the rights the three columns share. Two rights are granted per role, by `may` in its config section, from a closed list:
+Roles come from `[roles.<name>]` in the config, so the table's three role columns are read as one permission set, `role`, plus grants:
+- Every configured role gets a token with identity `role:<name>`.
+- The shared set is every row where all three role columns say yes.
+- A row where the three columns differ is a grant, named by its command: `close`, `tier`, `block`, `run`, `pause`, `settle`, and so on for each such row. `[roles.<name>] may` lists a role's grants.
+- `surveyor`, `flywheel` and `switchyard` hold by default the grants their columns show, so the table stays true for them with no `may` line.
+- `workflows` is one more grant, which no column shows: a `gh-token` that carries the `workflows` permission (section 5). Switchyard holds it by default.
 
-| Grant | Right | Roles that hold it by default |
-|---|---|---|
-| `settle` | The `settle` row | surveyor |
-| `workflows` | A `gh-token` that carries the `workflows` permission (section 5) | switchyard |
-
-A role named only in the config (such as `coordinator`) therefore has the shared rights and no grant until its section lists one. An unknown grant fails the config load. The config file is admin's, so adding a grant is the owner's step. Rejected: `rights = "<existing role>"`, which copies a column whose meaning is one role's name. Rejected: a full permission list per role in config; only two rights differ, and a list of every row invites a role section that silently lacks `post`.
+A role named only in the config (such as `coordinator`) has the shared set and no grant until its section lists one. An unknown grant fails the config load. The config file is admin's, so adding a grant is the owner's step. Rejected: `rights = "<existing role>"`, which copies a column whose meaning is one role's name. Rejected: a full permission list per role in config; a list of every row invites a role section that silently lacks `post`.
 
 ## 2. Tokens
 
@@ -378,8 +378,8 @@ Depends on: 2. Closes the design half of #195.
 
 Done when:
 - Every `[roles.<name>]` gets a role token, identity `role:<name>`; `Kind::of` and the permission table no longer name roles.
-- `[roles.<name>] may` takes `settle` and `workflows`; an unknown grant fails the config load; `settle` is refused for a role without the grant.
-- Tests: a role named only in the config posts with its token and is refused `settle`; with `may = ["settle"]` it settles.
+- `[roles.<name>] may` takes the grants of section 1; an unknown grant fails the config load; a granted command is refused for a role without the grant. The three built-in names keep their columns' grants by default.
+- Tests: a role named only in the config posts with its token and is refused `settle` and `ticket close`; with `may = ["settle"]` it settles; every cell of the table's three role columns still holds for `surveyor`, `flywheel` and `switchyard` with no `may` line.
 
 ### 11. Workflow edits park for a role
 
@@ -392,7 +392,7 @@ Done when:
 
 ### 12. Hosts that take only marked tickets
 
-Depends on: worker.md W7.
+Depends on: worker.md W1. worker.md W7 depends on this ticket: no ticket runs on the Mac before these rules hold.
 
 Done when:
 - `worker.toml` `only_marked`; `yard ticket mark <id> host:<name>`; a ticket's `outside` flag, set as in section 3.

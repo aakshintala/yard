@@ -131,7 +131,7 @@ Four units, all system units, so they start at boot with nobody logged in. `yard
 | `yard-worker.service` | `yard-worker` | The worker token | Talks to `yardd`, drives the conductors, and asks the runner to start each job, check and git command. Never opens a worktree file |
 | `yard-runner.service` | `yard-lane` | No token | Listens on `/run/yard/runner.sock` (0660, owner `yard-lane`, group `yard-worker`); starts what the worker asks for in a worktree, with that lane's token in the job's environment, and answers with results |
 
-The runner speaks the same messages the worker takes from `yardd` (`launch`, `cancel`, `git`, `fetch`, `result`; section 2), so the worker forwards them and adds nothing. Recovery is unchanged: supervisors are the runner's children and outlive both units.
+The runner speaks the same messages the worker takes from `yardd` (`launch`, `find`, `cancel`, `git`, `fetch`, `result`; section 2), so the worker forwards them and adds nothing. Recovery is unchanged: supervisors are the runner's children and outlive both units.
 
 Rejected: one worker process as `yard-lane`, which this section proposed first and W1 and W2 built. Repository code a job runs then shares a uid with the worker, reads its token from its file or `/proc/<pid>/environ`, registers as the worker, and can record an approving review. No host runs a repo other than yard's own until W5 has made the split.
 
@@ -153,7 +153,8 @@ CPUWeight=50
 [Unit]
 Description=yard worker
 Wants=network-online.target
-After=network-online.target yardd.service
+After=network-online.target yardd.service yard-runner.service
+Requires=yard-runner.service
 
 [Service]
 Type=simple
@@ -261,14 +262,14 @@ Done when:
 Depends on: W1 (runs best after W5).
 
 Done when:
-- `yard runner` exists and the worker forwards `launch`, `cancel`, `git`, `fetch` and `result` to it over `/run/yard/runner.sock`; the worker starts no job, check or git command itself. A test runs a job that tries to read the worker's token file and `/proc/<worker pid>/environ` and is refused by the kernel.
-- `deploy/yard-lanes.slice`, `deploy/yard-worker.service` and `deploy/yard-runner.service` exist as in section 7; `deploy/INSTALL.md` adds the `yard-worker` and `yard-lane` users, `/etc/yard/worker.toml`, the token file (owner step) and `systemctl enable --now yard-worker`.
-- On the box, after a reboot with nobody logged in, `yard status` shows the box's worker connected and a ticket runs to `check.done` with its jobs in `yard-lanes.slice` (`systemctl status yard-lanes.slice` lists them).
+- `yard runner` exists and the worker forwards `launch`, `find`, `cancel`, `git`, `fetch` and `result` to it over `/run/yard/runner.sock`; the worker starts no job, check or git command itself. A test runs a job that tries to read the worker's token file and `/proc/<worker pid>/environ` and is refused by the kernel; another restarts the worker mid-job and `find` returns the running job's handle from the runner.
+- `deploy/yard-lanes.slice`, `deploy/yard-worker.service` and `deploy/yard-runner.service` exist as in section 7; `deploy/INSTALL.md` adds the `yard-worker` and `yard-lane` users, `/etc/yard/worker.toml`, the token file (owner step) and `systemctl enable --now yard-runner yard-worker`. `yard-worker.service` has `Requires=` and `After=yard-runner.service`, so starting the worker starts the runner.
+- On the box, after a reboot with nobody logged in, both units are active, `yard status` shows the box's worker connected and a ticket runs to `check.done` with its jobs in `yard-lanes.slice` (`systemctl status yard-lanes.slice` lists them).
 - The two UNVERIFIED items in spec 4.9 about boot and fiber#4483 are tested and the spec line updated with the result.
 
 ### W7. The Mac as a second lane host
 
-Depends on: W5, W6.
+Depends on: W5, W6, and identities.md ticket 12 (a host that takes only marked tickets).
 
 Done when:
 - `[service] worker_listen` is the box's tailnet address; the Mac's worker registers with its own token.
