@@ -746,6 +746,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
         authors: Vec::new(),
         tier: Tier::Normal,
         repair: None,
+        conflict: None,
     };
     jobs.start(&build.key, &spec).unwrap();
     world.store.new_job(here, a, JobKind::Review).unwrap();

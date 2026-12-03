@@ -23,8 +23,9 @@ use std::sync::mpsc;
 use std::thread;
 
 use super::*;
+use crate::ports::job_runner::MergeConflict;
 use crate::store::{Finding, FindingState};
-use crate::types::{ReviewId, TicketId, Tier};
+use crate::types::{CommitSha, ReviewId, TicketId, Tier};
 
 const FAKE_DELEGATE: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
@@ -225,6 +226,7 @@ impl Setup {
             authors: vec!["example/builder".to_string()],
             tier: Tier::Normal,
             repair: None,
+            conflict: None,
         }
     }
 }
@@ -605,6 +607,20 @@ fn each_model_job_kind_has_a_brief_and_the_examples_in_them_parse() {
 fn the_question_brief_is_short() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/questions.md");
     let brief = fs::read_to_string(path).unwrap();
+    let words = brief.replace("{{brief}}", "").split_whitespace().count();
+    assert!(words < 120, "{words} words");
+}
+
+/// A merge repair is a rare job with one narrow instruction: its brief
+/// stays under 120 words around the ticket and names every placeholder.
+#[test]
+fn the_merge_brief_is_short_and_names_main_and_the_files() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/merge.md");
+    let brief = fs::read_to_string(path).unwrap();
+    for placeholder in ["{{brief}}", "{{main}}", "{{files}}", "{{ticket}}"] {
+        assert!(brief.contains(placeholder), "{placeholder}");
+    }
+    assert!(brief.contains("Do not delegate further."));
     let words = brief.replace("{{brief}}", "").split_whitespace().count();
     assert!(words < 120, "{words} words");
 }
@@ -1971,6 +1987,7 @@ fn a_left_behind_job_dir_is_checked_at_the_tier_it_launches_at() {
     let deep = JobSpec {
         tier: Tier::Deep,
         repair: None,
+        conflict: None,
         ..setup.spec(JobKind::Review)
     };
     let error = runner.start(key, &deep).unwrap_err();
@@ -2049,6 +2066,33 @@ fn a_repair_brief_names_the_failed_tests_and_quotes_the_last_200_lines_of_the_ch
     assert!(prompt.contains(&format!("`{}`", log.display())));
     // The section follows the ticket, inside the build brief.
     assert!(prompt.find("## The local check failed") > prompt.find("## Ticket"));
+    assert!(!prompt.contains("{{"));
+}
+
+#[test]
+fn a_fix_job_sent_a_conflicted_merge_gets_the_merge_brief_with_main_and_the_files() {
+    let setup = Setup::new("merge");
+    let spec = JobSpec {
+        conflict: Some(MergeConflict {
+            main: CommitSha("abc123".to_string()),
+            files: vec!["src/lib.rs".to_string(), "README.md".to_string()],
+        }),
+        ..setup.spec(JobKind::Fix)
+    };
+    let mut config = setup.config();
+    let builder = config.models[&(JobKind::Build, Tier::Normal)].clone();
+    config.models.insert((JobKind::Fix, Tier::Normal), builder);
+    let runner = LiveJobRunner::new(config);
+    runner.start("t-3-fix-1-1", &spec).unwrap();
+
+    let prompt = fs::read_to_string(setup.root.join("state/t-3-fix-1-1/prompt.md")).unwrap();
+    assert!(
+        prompt.contains("# Finish the merge of main into t-3"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("(abc123)"));
+    assert!(prompt.contains("- `src/lib.rs`\n- `README.md`\n"));
+    assert!(!prompt.contains("Fix review findings"));
     assert!(!prompt.contains("{{"));
 }
 

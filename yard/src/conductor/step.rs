@@ -27,10 +27,12 @@ pub enum Step {
     /// off the common path.
     RerunCi,
     /// Merge main into the branch when GitHub reports the PR conflicts with
-    /// it, at the CI wait or the merge step: off the common path, at most
-    /// [`MAIN_MERGES`] times per ticket.
+    /// it, at the CI wait or the merge step: off the common path, a clean
+    /// merge at most [`MAIN_MERGES`] times per ticket. A conflicting merge is
+    /// sent to a fix job, at most [`MERGE_REPAIRS`] times per ticket.
     ///
     /// [`MAIN_MERGES`]: super::position::MAIN_MERGES
+    /// [`MERGE_REPAIRS`]: super::position::MERGE_REPAIRS
     MergeMain,
     Review,
     Fix,

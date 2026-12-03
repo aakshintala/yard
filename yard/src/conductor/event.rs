@@ -76,6 +76,21 @@ pub enum Event {
     /// merging main into the branch made `commit`, the new head.
     #[serde(rename = "wait_ci.merged_main")]
     MainMerged { commit: CommitSha },
+    /// Merging `main` into the branch conflicted in `files` at the CI wait
+    /// or the merge step. The merge is left in progress in the worktree and
+    /// a fix job is sent to finish it: once per ticket.
+    #[serde(rename = "merge.repair_started")]
+    MergeRepairStarted { main: CommitSha, files: Vec<String> },
+    /// The fix job `job` finished the merge of `main`: `commit`, a merge
+    /// commit of the head before and `main` with no marker left in `files`,
+    /// is the new head. The reviews before it no longer count.
+    #[serde(rename = "merge.repaired")]
+    MergeRepaired {
+        job: JobId,
+        commit: CommitSha,
+        main: CommitSha,
+        files: Vec<String>,
+    },
     /// CI failed on the pushed head and main had commits the branch lacked,
     /// so main was merged before any rerun was asked: `commit` is the new
     /// head. Unlike [`Event::MainMerged`] it keeps the lane's last build or
