@@ -884,8 +884,9 @@ mod tests {
         assert!(!shared.lock().errors.contains_key(&id));
     }
 
-    /// Every pass loses its claim, as a pass waiting on a job does once a
-    /// close request drops it.
+    /// Every pass ends in the error `0` makes: a lost claim, as a pass
+    /// waiting on a job sees once a close request drops it, or another pass
+    /// over the ticket at work.
     struct Losing(fn(TicketId) -> ConductorError);
 
     impl Lanes for Losing {
@@ -945,6 +946,114 @@ mod tests {
             assert!(!shared.lock().errors.contains_key(&id), "case {n}");
             assert!(!shared.lock().running.contains(&id), "case {n}");
         }
+    }
+
+    #[test]
+    fn pass_running_errors_neither_count_nor_park() {
+        let config = config("pass-running");
+        let shared = Shared::new(1);
+        let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+            1_000_000,
+        )));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+
+        for _ in 0..MAX_ERRORS {
+            shared.lock().running.insert(id);
+            assert!(matches!(
+                pass(
+                    &Losing(ConductorError::PassRunning),
+                    &shared,
+                    &clock,
+                    &config,
+                    id
+                ),
+                Err(ConductorError::PassRunning(_))
+            ));
+        }
+        assert!(reasons(&store, id).is_empty());
+        assert!(!shared.lock().errors.contains_key(&id));
+    }
+
+    #[test]
+    fn admission_refuses_a_ticket_whose_pass_is_running() {
+        let config = config("admit-running");
+        let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+            1_000_000,
+        )));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        let shared = Shared::new(1);
+        shared.lock().running.insert(id);
+
+        let admitted = admit(
+            &store,
+            &config,
+            &Failing,
+            &shared,
+            id,
+            &mut Default::default(),
+        );
+        assert_eq!(
+            admitted.unwrap(),
+            Err(format!("a pass over {id} is running"))
+        );
+        assert!(shared.lock().running.contains(&id));
+    }
+
+    /// Every pass waits on a GitHub rate limit that asked for this long.
+    struct Limited(Duration);
+
+    impl Lanes for Limited {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            let outcome = Outcome::Wait {
+                step: Step::WaitCi,
+                on: Wait::RateLimited(self.0),
+            };
+            Ok(Report {
+                outcome,
+                alerts: Vec::new(),
+            })
+        }
+
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+    }
+
+    #[test]
+    fn a_rate_limited_ticket_waits_as_long_as_github_asked() {
+        let config = config("rate-limited");
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let id = ticket(
+            &Store::open(&config.database, clock.clone()).unwrap(),
+            "a",
+            &[],
+        )
+        .id;
+        let wait = Duration::from_secs(config.service.wait_secs);
+        let asked = wait * 10;
+        let shared = Arc::new(Shared::new(1));
+        let mut dispatcher =
+            Dispatcher::new(config.clone(), clock, Arc::new(Limited(asked)), shared).unwrap();
+
+        assert_eq!(dispatcher.tick().unwrap(), [id]);
+        dispatcher.settle();
+        fake.advance(wait);
+        assert_eq!(dispatcher.tick().unwrap(), []);
+        fake.advance(asked - wait);
+        assert_eq!(dispatcher.tick().unwrap(), [id]);
+        dispatcher.settle();
     }
 
     /// Each pass ends with the next scripted error and records its run with
@@ -1376,6 +1485,8 @@ mod tests {
         let park = parks.last().unwrap();
         assert_eq!(park.name, "parked");
         assert_eq!(park.payload["reason"], "pass_failed");
+        let seen = park.payload["seen"].as_str().unwrap();
+        assert!(seen.contains("a pass that panics"), "seen: {seen}");
         assert!(!shared.lock().running.contains(&id));
     }
 

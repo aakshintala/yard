@@ -47,7 +47,7 @@ pub use lessons::{
 pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerAnswer, OwnerCredential, Session};
 pub use parks::{PARK_MOVED, Park, ParkRouting};
 pub use posts::{NewPost, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic};
-pub use reviews::{Finding, FindingState, ReviewKind, Verdict};
+pub use reviews::{Cause, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
 pub use runs::{Job, Run};
 pub use service::{MainChange, Spend, UnfinishedJob};
