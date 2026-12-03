@@ -159,7 +159,7 @@ A floor read when a ticket is placed does not stop three link steps peaking toge
 
 | Rule | Detail |
 |---|---|
-| Memory | The runner keeps, per host, the sum of `build_mem_gb` over the builds it has running: memory promised but not yet used. A build starts only while available memory, less that sum, less the part of each running build's promise it has not yet reached, is at least its own `build_mem_gb` plus the floor. In short: available memory minus what running builds may still grow by. The read, the test and the addition to the sum happen under one lock in the runner, so two builds cannot pass on one reading. The promise is dropped when the build ends. A build that does not fit waits for its slot as if none were free |
+| Memory | Each running build holds a promise of `build_mem_gb`. A new build starts only while available memory, minus what the running builds may still grow by (each one's promise less the memory it uses now, never below zero), is at least its own `build_mem_gb` plus the floor. The read, the test and the new promise happen under one lock in the runner, so two builds cannot pass on one reading. The promise is dropped when the build ends. A build that does not fit waits for its slot as if none were free |
 | Disk | The same, with `build_free_gb` on the lanes disk, promised only to a build whose slot directory is empty or was just removed by the cap: a warm directory already holds its space |
 | Setting them | Section 6 reports each repo's peak memory per build and its build directory's size; the role that owns the host sets the two keys from those. Until they are set, `builds` alone bounds the host, as today |
 
