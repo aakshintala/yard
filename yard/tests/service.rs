@@ -2439,20 +2439,28 @@ fn a_connection_over_the_cap_gets_an_error_and_an_idle_one_is_closed() {
     let socket = world.config().service.socket.clone();
     let listener = yard::service::bind(&socket).unwrap();
     let server = world.server();
-    std::thread::spawn(move || server.serve(listener));
+    // A slow CI host may not schedule yardd's accept loop for seconds: start
+    // it late so the queue is full for longer than any fixed wait.
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        server.serve(listener)
+    });
 
     let idle: Vec<_> = (0..MAX_CONNECTIONS)
         .map(|_| std::os::unix::net::UnixStream::connect(&socket).unwrap())
         .collect();
     // macOS's listen backlog is 128: until yardd accepts one of the idle
     // connections, the queue is full and the kernel refuses the next connect.
+    // Retry until yardd is accepting; the deadline only ends a hang. The idle
+    // ones live REQUEST_TIMEOUT from their accept, so this connect still
+    // lands over the cap.
     let waited = std::time::Instant::now();
     let over = loop {
         match std::os::unix::net::UnixStream::connect(&socket) {
             Ok(stream) => break stream,
             Err(e)
                 if e.kind() == std::io::ErrorKind::ConnectionRefused
-                    && waited.elapsed() < Duration::from_secs(2) =>
+                    && waited.elapsed() < Duration::from_secs(60) =>
             {
                 std::thread::sleep(Duration::from_millis(10))
             }
