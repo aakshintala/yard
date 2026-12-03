@@ -11,7 +11,7 @@ sudo install -d -m 755 /usr/local/share/yard/briefs
 sudo install -m 644 briefs/*.md /usr/local/share/yard/briefs/
 ```
 
-yardd reads the briefs at run time and will not start without all eight.
+yardd reads the briefs at run time and will not start without all of them.
 
 ## 2. Users and the socket group
 

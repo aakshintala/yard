@@ -15,7 +15,7 @@ use clap::Parser;
 use crate::config::Config;
 use crate::ports::git::live::LiveGit;
 use crate::ports::job_runner::JobKind;
-use crate::ports::job_runner::live::REPAIR_BRIEF;
+use crate::ports::job_runner::live::{MERGE_BRIEF, REPAIR_BRIEF};
 
 /// One thing checked and what is wrong with it, if anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,8 +33,8 @@ impl Check {
     }
 }
 
-/// The brief files `prepare` reads: one per model job kind and the repair
-/// section.
+/// The brief files `prepare` reads: one per model job kind, the check
+/// repair section and the merge repair brief.
 pub fn brief_files() -> Vec<String> {
     let kinds = [
         JobKind::Diagnose,
@@ -46,7 +46,7 @@ pub fn brief_files() -> Vec<String> {
         JobKind::Verify,
     ];
     let mut files: Vec<String> = kinds.iter().map(|kind| format!("{kind}.md")).collect();
-    files.push(REPAIR_BRIEF.to_string());
+    files.extend([REPAIR_BRIEF, MERGE_BRIEF].map(str::to_string));
     files
 }
 
