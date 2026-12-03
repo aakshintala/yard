@@ -15,6 +15,8 @@ use crate::ports::github::{PrRead, PrWait};
 #[derive(Deserialize)]
 struct Fixture {
     status: u16,
+    /// Where a redirect points.
+    location: Option<String>,
     /// A JSON answer, or a string for a plain-text one such as a job log.
     body: Value,
 }
@@ -32,7 +34,11 @@ fn recorded(expect: &str, name: &str) -> Reply {
         Value::String(text) => text,
         json => json.to_string(),
     };
-    reply(expect, fixture.status, &body)
+    let reply = reply(expect, fixture.status, &body);
+    match fixture.location {
+        Some(location) => reply.header("location", &location),
+        None => reply,
+    }
 }
 
 /// The recorded installation and token every first call as an App makes.
@@ -316,6 +322,10 @@ fn rerun_reads() -> Vec<(String, &'static str)> {
         ),
         (
             "GET /repos/example/widgets/actions/jobs/143294124188/logs".to_string(),
+            "job_log_redirect.json",
+        ),
+        (
+            "GET /blob/job-logs/143294124188".to_string(),
             "job_log_failed_test.json",
         ),
     ]

@@ -1,0 +1,6 @@
+{
+  "source": "GET /actions/jobs/{id}/logs answers a redirect to the log's blob, this repo; the blob URL replaced by a path on the replay server",
+  "status": 302,
+  "location": "/blob/job-logs/143294124188",
+  "body": ""
+}
