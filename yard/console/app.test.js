@@ -350,6 +350,24 @@ test("a rewrite that adds a row above the reading position keeps the row being r
   page.run("render()");
   assert.equal(box.scrollTop, 550);
   assert.equal(list[11].getBoundingClientRect().top, before, "row k did not move on screen");
+  // The poll also changed the text of row "k" (a reply arrived): it is found again by its item.
+  box.scrollTop = 500; list = rows(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"], 0);
+  const at = list[10].getBoundingClientRect().top;
+  Object.defineProperty(main, "innerHTML", { get: () => "", set: () => {
+    list = rows(["new", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"], 0);
+    list[11].textContent = "item k, one more reply";
+  } });
+  page.run("render()");
+  assert.equal(box.scrollTop, 550);
+  assert.equal(list[11].getBoundingClientRect().top, at, "row k did not move on screen");
+  // Two rows name one item and both changed: the row cannot be told, so nothing is held.
+  box.scrollTop = 500; list = rows(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "k", "l"], 0);
+  Object.defineProperty(main, "innerHTML", { get: () => "", set: () => {
+    list = rows(["new", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "k", "l"], 0);
+    list[11].textContent = list[12].textContent = "changed";
+  } });
+  page.run("render()");
+  assert.equal(box.scrollTop, 500, "an ambiguous row is not guessed");
   // At the top of the page nothing is held: the new row is in view.
   box.scrollTop = 0; list = rows(["a", "b"], 0);
   page.run("render()");
