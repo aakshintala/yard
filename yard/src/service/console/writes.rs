@@ -46,9 +46,10 @@ impl Target {
 }
 
 /// Why a request was refused, as a status and the reason the app shows:
-/// `error`, and for a tier refusal (`sign_in`, `assertion_required`) the
-/// code in `error` and the reason in `detail`; for `confirm`, `detail` is
-/// one string per reason.
+/// `error`, and for a refusal the app acts on by its code (`sign_in`,
+/// `assertion_required`, `challenge_required`, `confirm`) the code in
+/// `error` and the reason in `detail`: a string, or for `confirm` one
+/// string per reason.
 #[derive(Debug)]
 pub struct Refusal {
     pub status: u16,
@@ -93,7 +94,7 @@ impl Refusal {
     pub fn answer(&self) -> super::Answer {
         let mut value = json!({ "ok": false, "error": self.error });
         if let Some(detail) = &self.detail {
-            value["detail"] = json!(detail);
+            value["detail"] = detail.clone();
         }
         super::Answer::json(self.status, &value)
     }

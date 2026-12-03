@@ -13,9 +13,10 @@
 *{box-sizing:border-box}
 html,body{height:100%}
 body{margin:0;background:var(--ballast);color:var(--ink);font:400 16px/1.45 "Atkinson Hyperlegible Next","Atkinson Hyperlegible",system-ui,sans-serif}
-button,textarea{font:inherit;color:inherit}
+button,textarea,input,select{font:inherit;color:inherit}
 button{cursor:pointer}
 :focus-visible{outline:3px solid var(--owner);outline-offset:2px}
+[hidden]{display:none!important}
 .app{display:grid;grid-template-columns:216px 348px minmax(0,1fr);height:100vh}
 
 /* column 1: pieces of work */
@@ -32,8 +33,11 @@ button{cursor:pointer}
 .work h2{font-size:13px;font-weight:500;color:var(--quiet);margin:16px 10px 2px}
 .work .dot{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:9px}
 .work .dot.ok{background:#2E8B57;border-radius:50%}
+.work .dot.paused{background:none;box-shadow:inset 0 0 0 2px var(--quiet);border-radius:50%}
+.work .dot.trouble{background:var(--lamp);border-radius:50%}
 .work .stream,.work .dm{font-size:15px;padding-top:6px;padding-bottom:6px}
 .work .stream{color:var(--quiet)}
+.work .add{color:var(--quiet);font-size:15px}
 .work .foot{padding-left:0;padding-right:0}
 .work .foot p{padding:0 10px}
 .work .foot p{margin:4px 0 0}
@@ -43,8 +47,10 @@ button{cursor:pointer}
 
 /* column 2: threads */
 .threads{background:#F2F4EF;border-left:1px solid var(--rule);border-right:1px solid var(--rule);overflow:auto}
-.threads header{padding:20px 18px 12px;display:flex;justify-content:space-between;align-items:center}
+.threads header{padding:20px 18px 12px;display:flex;justify-content:space-between;align-items:center;gap:8px}
 .threads h2{font-size:19px;font-weight:700;margin:0}
+.threads .tools{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.scope{margin:-6px 18px 14px;color:var(--quiet);font-size:14px;line-height:1.35}
 .new{background:none;border:1px solid var(--ink);border-radius:8px;padding:5px 12px;font-size:14px}
 .t{display:block;width:100%;text-align:left;background:none;border:0;border-top:1px solid var(--rule);padding:13px 18px 14px;position:relative}
 .t:hover{background:#E8ECE5}
@@ -61,7 +67,6 @@ button{cursor:pointer}
 .pane{display:none;background:var(--sheet);grid-column:2 / -1;overflow:auto;padding:26px 36px;border-left:1px solid var(--rule)}
 .app[data-view="system"] .threads,.app[data-view="system"] .thread,.app[data-view="dm"] .threads,.app[data-view="dm"] .thread{display:none}
 .app[data-view="system"] .pane.system,.app[data-view="dm"] .pane.direct{display:block}
-.app[data-view="stream"] .threads .normal,.app:not([data-view="stream"]) .threads .quietlist{display:none}
 .pane h2{font-size:22px;margin:0 0 4px}
 .pane .lede{color:var(--quiet);margin:0 0 26px;max-width:60ch}
 .sysgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:28px 40px;max-width:980px}
@@ -73,6 +78,11 @@ button{cursor:pointer}
 .sysgrid p{margin:0;color:var(--quiet);font-size:15px}
 .bar{height:10px;background:var(--ballast);border-radius:5px;overflow:hidden;margin:4px 0 12px}
 .bar i{display:block;height:100%;background:var(--owner)}
+.banner{background:var(--ballast);border-radius:10px;padding:14px 16px;margin:0 0 14px;max-width:980px;display:flex;gap:12px 16px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.banner p{margin:0}
+.banner .q{color:var(--quiet)}
+.held{margin:0 0 26px;max-width:980px;font-weight:700}
+.app:not([data-sys="paused"]) .if-paused,.app[data-sys="paused"] .if-running{display:none}
 .pane.direct{padding:0;display:none;flex-direction:column}
 .app[data-view="dm"] .pane.direct{display:flex}
 .pane.direct header{padding:18px 28px 14px;border-bottom:1px solid var(--rule)}
@@ -81,25 +91,33 @@ button{cursor:pointer}
 
 /* column 3: the thread */
 .thread{background:var(--sheet);display:flex;flex-direction:column;min-width:0;height:100vh}
-.thread>header{padding:18px 28px 14px;border-bottom:1px solid var(--rule);display:flex;gap:16px;align-items:flex-start;justify-content:space-between}
+.thread>header{padding:18px 28px 14px;border-bottom:1px solid var(--rule);display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start;justify-content:space-between}
 .thread h2{margin:0;font-size:22px;line-height:1.2;font-weight:700}
 .thread .where{color:var(--quiet);font-size:14px;margin:3px 0 0}
+.thread>header>div{flex:1 1 260px;min-width:0}
+.thread .tools{display:flex;gap:8px;flex:none;justify-content:flex-end;align-items:center}
 .back{display:none;background:none;border:0;padding:0 8px 0 0;font-size:16px;color:var(--owner);font-weight:700}
 .sum{background:none;border:1px solid var(--ink);border-radius:8px;padding:6px 12px;font-size:14px;white-space:nowrap}
+.sum:disabled{border-color:var(--rule);color:var(--quiet);cursor:default}
 .posts{flex:1;overflow:auto;padding:22px 28px 8px}
 .posts>*{max-width:68ch}
 .summary{display:none;background:var(--ballast);border-radius:10px;padding:14px 16px;margin:0 0 22px}
 .summary.on{display:block}
 .summary p{margin:0 0 6px}.summary p:last-child{margin:0}
 .summary .by{color:var(--quiet);font-size:13px}
+.placeholder{margin:auto;color:var(--quiet);padding:28px}
 
 .post{display:grid;grid-template-columns:30px minmax(0,1fr);column-gap:12px;margin:0 0 20px}
+.post:target{background:var(--ballast);border-radius:10px;box-shadow:0 0 0 8px var(--ballast)}
 .mark{width:30px;height:30px;border-radius:7px;color:#fff;font-weight:700;font-size:15px;display:grid;place-items:center;margin-top:2px}
-.surveyor{background:var(--surveyor)}.flywheel{background:var(--flywheel)}.switchyard{background:var(--switchyard)}.coordinator{background:var(--coordinator)}.design{background:var(--design)}
+.mark.sm{width:24px;height:24px;font-size:13px;border-radius:6px;margin:0;flex:none}
+.surveyor{background:var(--surveyor)}.flywheel{background:var(--flywheel)}.switchyard{background:var(--switchyard)}.coordinator{background:var(--coordinator)}.design{background:var(--design)}.yard{background:var(--yard)}
 .who{font-size:14px;color:var(--quiet)}
 .who b{color:var(--ink);font-weight:700}
 .head{margin:1px 0 0;font-size:18px;line-height:1.38}
+.next{margin:4px 0 0;font-size:14px;color:var(--quiet)}
 .quote{margin:4px 0 2px;padding:2px 0 2px 10px;border-left:3px solid var(--rule);color:var(--quiet);font-size:14px}
+.mine .quote{max-width:52ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:0 0 6px}
 details{margin-top:4px}
 summary{list-style:none;cursor:pointer;color:var(--owner);font-size:14px;font-weight:500;display:inline-block}
 summary::-webkit-details-marker{display:none}
@@ -108,6 +126,7 @@ details:not([open]) summary .less{display:none}
 .body{margin-top:8px;font-size:15px;color:#33423B;border-left:3px solid var(--rule);padding-left:12px}
 .body p{margin:0 0 8px}
 .body code{font:inherit;background:var(--ballast);padding:0 4px;border-radius:3px}
+.body a{color:var(--owner);font-weight:700}
 
 .mine{display:flex;flex-direction:column;align-items:flex-end;margin:0 0 20px}
 .mine .bubble{background:var(--owner);color:var(--owner-ink);border-radius:14px 14px 3px 14px;padding:10px 14px;font-size:17px;line-height:1.4;max-width:52ch}
@@ -123,17 +142,93 @@ details:not([open]) summary .less{display:none}
 .opt p{margin:0}
 .opt .pro,.opt .con{font-size:15px;color:#4A4424}
 .opt .rec{font-size:14px;font-weight:700}
+.opt .chose{display:inline-block;font-size:13px;font-weight:700;border:1.5px solid var(--ink);border-radius:6px;padding:0 6px;margin-left:6px;background:var(--sheet)}
+/* a question not for the owner, or one the owner has answered: quiet */
+.question.quiet,.app[data-q="answered"] .question.yours{background:var(--ballast);box-shadow:inset 5px 0 0 var(--rule)}
+.question.quiet .who,.app[data-q="answered"] .question.yours .who{color:var(--quiet)}
+.question.quiet .opt .pro,.question.quiet .opt .con,.app[data-q="answered"] .question.yours .opt .pro,.app[data-q="answered"] .question.yours .opt .con{color:#4D5A53}
+.question.quiet .opt:not(.chosen),.app[data-q="answered"] .question.yours .opt:not(.chosen){color:var(--quiet)}
+.question.quiet .opt:not(.chosen) .pro,.question.quiet .opt:not(.chosen) .con,.app[data-q="answered"] .question.yours .opt:not(.chosen) .pro,.app[data-q="answered"] .question.yours .opt:not(.chosen) .con{color:var(--quiet)}
+.app:not([data-q="answered"]) .if-answered,.app[data-q="answered"] .if-asked{display:none}
+.app[data-q="answered"] #row-touch{box-shadow:none}
+.app[data-q="answered"] #row-touch .last{color:var(--quiet)}
 
-.composer{border-top:1px solid var(--rule);padding:14px 28px 18px;background:var(--sheet)}
+.composer{border-top:1px solid var(--rule);padding:14px 28px 18px;background:var(--sheet);position:relative}
 .picks{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 10px;align-items:center}
 .picks span{font-size:14px;color:var(--quiet);margin-right:2px}
 .pick{background:var(--sheet);border:1.5px solid var(--ink);border-radius:8px;padding:6px 14px;font-size:15px}
 .pick[aria-pressed="true"]{background:var(--ink);color:var(--sheet)}
 .row{display:flex;gap:10px;align-items:flex-end}
 textarea{flex:1;min-width:0;resize:none;border:1.5px solid var(--rule);border-radius:10px;padding:10px 12px;background:#fff;min-height:46px;line-height:1.4}
-textarea:focus{border-color:var(--owner);outline:none}
+textarea:focus,input:focus,select:focus{border-color:var(--owner);outline:none}
 .send{background:var(--owner);color:var(--owner-ink);border:0;border-radius:10px;padding:11px 18px;font-weight:700}
 .hint{margin:8px 0 0;font-size:13px;color:var(--quiet)}
+.starts{margin:8px 0 0;font-size:14px;color:var(--ink)}
+.notice{margin:0 0 10px;font-size:14px;color:var(--quiet)}
+textarea{max-height:9.5em;overflow-y:auto}
+.archbar{border-top:1px solid var(--rule);padding:14px 28px 18px;display:flex;gap:12px 16px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:var(--sheet)}
+.archbar p{margin:0;color:var(--quiet)}
+.thread.archived>.composer,.thread.archived [data-archive]{display:none}
+.pick.set{background:var(--ink);color:var(--sheet)}
+.pick:disabled{border-color:var(--rule);color:var(--quiet);cursor:default}
+/* row and header glyphs: archive, mute */
+.ico{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:34px;height:34px;padding:0 7px;background:none;border:0;border-radius:8px;color:var(--quiet)}
+.ico:hover{color:var(--ink);background:var(--ballast)}
+.ico svg{width:20px;height:20px;flex:none}
+.ico .mt{display:none;font-size:14px}
+.ico[aria-pressed="true"]{color:var(--ink);background:var(--ballast)}
+.ico[aria-pressed="true"] .mt,.ico.un .mt{display:inline}
+.ico.un svg path:nth-child(3){display:none}
+.trow{position:relative}
+.trow .t .in{padding-right:80px}
+.rowacts{position:absolute;right:12px;bottom:6px;display:flex;gap:2px;opacity:0}
+.trow:hover .rowacts,.trow:focus-within .rowacts,.trow.hover .rowacts{opacity:1}
+.mlabel{display:inline-block;margin-left:8px;font-size:12px;font-weight:400;border:1px solid var(--rule);border-radius:5px;padding:0 5px;color:var(--quiet);vertical-align:middle}
+.trow.is-muted .t{opacity:.78}
+.trow.is-muted .t.unread .title::after{display:none}
+
+/* tags and copies in the composer */
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 8px}
+.chips:empty{display:none}
+.chip{display:inline-flex;align-items:center;gap:2px;border:1.5px solid var(--ink);border-radius:8px;padding:1px 2px 1px 10px;font-size:14px;background:var(--sheet)}
+.chip.cc{border-style:dashed}
+.chip button{background:none;border:0;border-radius:6px;padding:2px 8px;color:var(--quiet);font-size:15px;line-height:1}
+.picker{position:absolute;left:28px;bottom:calc(100% - 8px);width:min(380px,calc(100% - 56px));margin:0;padding:6px 0;list-style:none;background:var(--sheet);border:1px solid var(--rule);border-radius:12px;box-shadow:0 10px 30px rgba(28,42,36,.18);z-index:5}
+.picker .ph{padding:4px 14px 8px;font-size:13px;color:var(--quiet);border-bottom:1px solid var(--rule);margin-bottom:4px}
+.picker li{display:flex;align-items:center;gap:6px;padding:2px 8px}
+.picker .tagit{flex:1;display:flex;align-items:center;gap:10px;background:none;border:0;border-radius:8px;padding:6px 8px;text-align:left}
+.picker .tagit:hover,.picker .ccit:hover{background:var(--ballast)}
+.picker .ccit{background:none;border:1px solid var(--rule);border-radius:8px;padding:4px 10px;font-size:14px;color:var(--quiet)}
+
+/* forms */
+.formbody{flex:1;overflow:auto;padding:22px 28px}
+.formbody>*{max-width:56ch}
+.field{margin:0 0 18px}
+.field label,.field .lab{display:block;font-weight:700;font-size:15px;margin:0 0 6px}
+.field .note{display:block;font-weight:400;color:var(--quiet);font-size:14px}
+.field input[type="text"],.field select,.field textarea{display:block;width:100%;border:1.5px solid var(--rule);border-radius:10px;padding:10px 12px;background:#fff;min-height:46px}
+.field textarea{min-height:110px}
+.field select:disabled{color:var(--quiet);background:var(--ballast)}
+.field .toggle{display:flex;align-items:center;gap:12px;min-height:44px;font-weight:700;font-size:15px;cursor:pointer}
+.switch{appearance:none;-webkit-appearance:none;margin:0;width:44px;height:26px;border-radius:13px;background:var(--rule);position:relative;cursor:pointer;flex:none}
+.switch::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff}
+.switch:checked{background:var(--owner)}
+.switch:checked::after{left:21px}
+.formline{margin:0 0 16px;font-size:15px}
+.formline.q{color:var(--quiet)}
+
+/* dialogs */
+dialog{border:0;border-radius:14px;padding:22px 24px 18px;background:var(--sheet);color:var(--ink);width:min(92vw,460px);box-shadow:0 12px 40px rgba(28,42,36,.25)}
+dialog::backdrop{background:rgba(28,42,36,.35)}
+dialog h3{margin:0 0 8px;font-size:19px;line-height:1.3}
+dialog p{margin:0 0 12px}
+dialog .q{color:var(--quiet);font-size:15px}
+dialog ul{margin:0 0 12px;padding-left:20px}
+dialog textarea{display:block;width:100%;min-height:80px}
+.acts{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;margin-top:16px}
+.acts .new{padding:10px 16px;font-size:15px;border-radius:10px}
+.choice{display:flex;align-items:center;gap:12px;min-height:44px;border-top:1px solid var(--rule);cursor:pointer}
+.choice input{width:18px;height:18px;accent-color:var(--owner)}
 
 @media (max-width:1100px){
   .app{grid-template-columns:190px 300px minmax(0,1fr)}
@@ -143,17 +238,27 @@ textarea:focus{border-color:var(--owner);outline:none}
   .work{flex-direction:row;flex-wrap:nowrap;align-items:center;padding:10px 10px;gap:6px;overflow-x:auto;position:sticky;top:0;background:var(--ballast);z-index:2}
   .work h1,.work .status,.work .foot p,.work h2{display:none}
   .work .foot{margin:0;padding:0;border:0}
-  .work button{width:auto;white-space:nowrap;border:1px solid var(--rule);padding:6px 10px;font-size:15px}
+  .work button{width:auto;white-space:nowrap;border:1px solid var(--rule);padding:6px 10px;font-size:15px;min-height:44px;align-items:center}
   .threads{border:0}
   .thread{display:none;height:auto;min-height:100vh}
   body.open .work,body.open .threads{display:none}
   body.open .thread{display:flex}
-  .back{display:inline}
-  .thread>header{padding:14px 16px 12px;position:sticky;top:0;background:var(--sheet);z-index:2}
+  .back{display:inline-flex;align-items:center;min-height:44px;vertical-align:middle}
+  .thread>header{padding:14px 16px 12px;position:sticky;top:0;background:var(--sheet);z-index:2;flex-wrap:wrap;gap:8px}
   .thread h2{font-size:19px}
+  .thread>header>div{flex-basis:100%}
   .posts{padding:18px 16px 4px;overflow:visible}
   .composer{padding:12px 16px 16px;position:sticky;bottom:0}
+  .picker{left:16px;width:calc(100% - 32px)}
+  .formbody{padding:18px 16px}
+  .archbar{padding:12px 16px 16px;position:sticky;bottom:0}
+  .pane{padding:20px 16px}
   .sum{padding:5px 9px}
+  .new,.sum,.send,.pick,.picker .tagit,.picker .ccit,.choice{min-height:44px}
+  .chip button{min-width:44px;min-height:44px}
+  .rowacts{opacity:1;bottom:2px;right:6px}
+  .ico{min-width:44px;height:44px}
+  .trow .t .in{padding-right:100px}
 }
 @media (prefers-reduced-motion:no-preference){
   .t,.work button,.pick{transition:background-color .12s}
@@ -166,17 +271,19 @@ textarea:focus{border-color:var(--owner);outline:none}
   <nav class="work" aria-label="Pieces of work">
     <h1>Yard</h1>
     <p class="status">31 merged today.</p>
-    <button class="needs" aria-current="true" data-view="threads">Needs you <span class="n">2</span></button>
+    <button class="needs" id="nav-needs" aria-current="true" data-go="#needs">Needs you <span class="n" id="needs-n">2</span></button>
     <h2>Work</h2>
     <button data-view="threads">Eval <span class="n">4</span></button>
     <button data-view="threads">Identities <span class="n">3</span></button>
     <button data-view="threads">Console <span class="n">2</span></button>
-    <button data-view="threads">Fiber cutover <span class="n">6</span></button>
+    <button id="nav-cutover" data-go="#work">Fiber cutover <span class="n">6</span></button>
     <button class="waiting" data-view="threads">Box install <span class="n">waiting</span></button>
+    <button id="nav-release" data-go="#empty-work" hidden>Release notes <span class="n">0</span></button>
     <button data-view="threads">General <span class="n">1</span></button>
+    <button class="add" id="nav-add" data-go="#new-work">New piece of work</button>
     <h2>Streams</h2>
-    <button class="stream" data-view="stream">Flaky tests <span class="n">quiet</span></button>
-    <button class="stream" data-view="threads">Review findings <span class="n">quiet</span></button>
+    <button class="stream" id="nav-flaky" data-go="#stream">Flaky tests <span class="n">42</span></button>
+    <button class="stream" id="nav-reviews" data-go="#reviews">Review findings <span class="n">7</span></button>
     <h2>Direct</h2>
     <button class="dm" data-view="dm"><span><i class="dot surveyor"></i>Surveyor</span></button>
     <button class="dm" data-view="dm"><span><i class="dot flywheel"></i>Flywheel</span></button>
@@ -184,25 +291,44 @@ textarea:focus{border-color:var(--owner);outline:none}
     <button class="dm" data-view="dm"><span><i class="dot coordinator"></i>Coordinator</span><span class="n">1</span></button>
     <button class="dm" data-view="dm"><span><i class="dot design"></i>Design</span></button>
     <div class="foot">
-      <button class="sys" data-view="system"><span><i class="dot ok"></i>System</span><span class="n">all running</span></button>
-      <p><a href="#">All threads</a>, <a href="#">finished</a></p>
+      <button class="sys" id="nav-sys" data-go="#system"><span><i class="dot ok" id="sys-dot"></i>System</span><span class="n" id="sys-n">all running</span></button>
+      <p><a href="#all">All threads</a>, <a href="#finished">finished</a></p>
     </div>
   </nav>
 
   <section class="threads" aria-label="Threads">
-    <div class="quietlist">
-      <header><h2>Flaky tests</h2></header>
-      <p class="empty" style="padding-top:0">42 open. Roles handle these without you. A thread shows under Needs you only when one asks you something or main goes red.</p>
-      <button class="t"><span class="title">The benchmark test timed out twice on macOS</span><time>20 min</time><span class="last">Flywheel: quarantined it and filed the fix. Nothing blocked.</span><span class="in">Fiber</span></button>
-      <button class="t"><span class="title">Socket test fails on the box only</span><time>3 h</time><span class="last">Switchyard: the path was too long for Linux. Fixed in the config.</span><span class="in">Yard</span></button>
-    </div>
-    <div class="normal">
-    <header><h2 id="listname">Needs you</h2><button class="new">New thread</button></header>
 
-    <button class="t ask" aria-current="true" onclick="document.body.classList.add('open')">
+    <div class="list" id="list-stream" hidden>
+      <header><h2>Flaky tests</h2></header>
+      <p class="empty" style="padding-top:0">42 open, kept by switchyard. Roles handle these without you. A thread shows under Needs you only when one asks you something.</p>
+      <button class="t" data-go="#stream"><span class="title">The benchmark test timed out twice on macOS</span><time>20 min</time><span class="last">Flywheel: quarantined it and filed the fix. Nothing blocked.</span><span class="in">Fiber. Seen 2 times in 7 days.</span></button>
+      <button class="t" id="row-socket" aria-current="true" data-go="#stream-thread"><span class="title">Socket test fails on the box only</span><time>3 h</time><span class="last">Switchyard: the path was too long for Linux. Fixed in the config.</span><span class="in">Yard. Seen 2 times in 7 days.</span></button>
+      <button class="t" data-go="#stream"><span class="title">Lane restart test hangs on a slow disk</span><time>1 h</time><span class="last">Flywheel: one sighting so far. Watching it.</span><span class="in">Fiber. Seen once.</span></button>
+      <button class="t" data-go="#stream"><span class="title">Clock test fails near midnight</span><time>1 d</time><span class="last">Coordinator: fixed by pinning the time zone. Watching for a week.</span><span class="in">Yard. Seen 2 times in 7 days.</span></button>
+    </div>
+
+    <div class="list" id="list-reviews" hidden>
+      <header><h2>Review findings</h2></header>
+      <p class="empty" style="padding-top:0">7 open, kept by coordinator. One thread for each pull request. Roles handle these without you.</p>
+      <button class="t" data-go="#reviews"><span class="title">Fiber pull request 812: retry a lane once</span><time>35 min</time><span class="last">Coordinator: two findings fixed, one still open.</span><span class="in">Fiber. Found in 2 reviews.</span></button>
+      <button class="t" data-go="#reviews"><span class="title">Yard pull request 2290: summary cap</span><time>2 h</time><span class="last">Flywheel: the cap now counts a stopped job.</span><span class="in">Yard. Found in 1 review.</span></button>
+      <button class="t" data-go="#reviews"><span class="title">Switchyard pull request 341: box paths</span><time>1 d</time><span class="last">Switchyard: fixed. Waiting for the second review.</span><span class="in">Switchyard. Found in 3 reviews.</span></button>
+    </div>
+
+    <div class="list" id="list-needs">
+    <header><h2 id="listname">Needs you</h2><button class="new" data-go="#new-thread">New thread</button></header>
+
+    <button class="t ask" id="row-red" data-go="#trouble-thread">
+      <span class="title">Main is red on fiber</span>
+      <time>2 min</time>
+      <span class="last">Yard: nothing more merges into fiber until it's green.</span>
+      <span class="in">General, from yard</span>
+    </button>
+
+    <button class="t ask" id="row-touch" aria-current="true" data-go="#touch">
       <span class="title">Touch ID on every answer</span>
       <time>4 min</time>
-      <span class="last">Design asks: keep the touch off, given the browser gap?</span>
+      <span class="last"><span class="if-asked">Design asks: keep the touch off, given the browser gap?</span><span class="if-answered">Design: that's everything on my side.</span></span>
       <span class="in">Identities, 4 roles in the thread</span>
     </button>
 
@@ -213,7 +339,7 @@ textarea:focus{border-color:var(--owner);outline:none}
       <span class="in">Eval</span>
     </button>
 
-    <header style="padding-top:26px"><h2 style="font-size:16px;color:var(--quiet);font-weight:500">Yours, nothing needed</h2></header>
+    <header id="yours" style="padding-top:26px"><h2 style="font-size:16px;color:var(--quiet);font-weight:500">Yours, nothing needed</h2></header>
 
     <button class="t unread" onclick="document.body.classList.add('open')">
       <span class="title">Nothing merged for three hours</span>
@@ -236,18 +362,62 @@ textarea:focus{border-color:var(--owner);outline:none}
       <span class="in">Eval</span>
     </button>
     </div>
+
+    <div class="list" id="list-empty" hidden>
+      <header><h2>Needs you</h2><button class="new" data-go="#new-thread">New thread</button></header>
+      <p class="empty" style="padding-top:0">Nothing needs you.</p>
+      <header style="padding-top:14px"><h2 style="font-size:16px;color:var(--quiet);font-weight:500">Yours, nothing needed</h2></header>
+      <button class="t" data-go="#answered"><span class="title">Touch ID on every answer</span><time>1 h</time><span class="last">Design: that's everything on my side.</span><span class="in">Identities</span></button>
+      <button class="t" data-go="#thread"><span class="title">Moving the merge queue to the box</span><time>2 h</time><span class="last">You: a third slower is fine for a week. Go ahead.</span><span class="in">Fiber cutover</span></button>
+    </div>
+
+    <div class="list" id="list-work" hidden>
+      <header><h2>Fiber cutover</h2><button class="new" data-go="#new-thread">New thread</button></header>
+      <p class="scope">Moving fiber's merges and workers from the Mac to the box.</p>
+      <button class="t" id="row-cutover" aria-current="true" data-go="#thread"><span class="title">Moving the merge queue to the box</span><time>2 min</time><span class="last">You: a third slower is fine for a week. Go ahead.</span><span class="in">Flywheel is next, and reading now</span></button>
+      <button class="t" data-go="#work"><span class="title">Workers on the box</span><time>40 min</time><span class="last">Switchyard: both workers pass the health check.</span><span class="in">Switchyard and flywheel</span></button>
+      <button class="t" data-go="#work"><span class="title">Where fiber's caches live</span><time>1 h</time><span class="last">Coordinator: moved to the box's second disk.</span><span class="in">Coordinator</span></button>
+      <button class="t" data-go="#work"><span class="title">Signing commits from the box</span><time>3 h</time><span class="last">Flywheel: the box signs with its own key, listed in the repo.</span><span class="in">Flywheel and design</span></button>
+      <button class="t" data-go="#work"><span class="title">Turning off the Mac's merge lane</span><time>5 h</time><span class="last">Flywheel: waits until the queue has run a day on the box.</span><span class="in">Flywheel</span></button>
+      <button class="t" data-go="#work"><span class="title">Box restarts during a merge</span><time>1 d</time><span class="last">Switchyard: a merge in flight is retried once after a restart.</span><span class="in">Switchyard</span></button>
+    </div>
+
+    <div class="list" id="list-empty-work" hidden>
+      <header><h2>Release notes</h2><button class="new" data-go="#new-thread">New thread</button></header>
+      <p class="scope">Notes for each fiber release, written from what merged.</p>
+      <p class="empty" style="padding-top:0">No threads here yet. Start one with New thread, or surveyor will place one here when it fits.</p>
+    </div>
+
+    <div class="list" id="list-all" hidden>
+      <header><h2>All threads</h2><button class="new" data-go="#new-thread">New thread</button></header>
+      <p class="empty" style="padding-top:0">Every thread, yours or not, finished pieces of work included. A thread you're not in is read-only until you write in it.</p>
+      <button class="t" id="row-retry" aria-current="true" data-go="#all-thread"><span class="title">Retry budget for flaky lanes</span><time>25 min</time><span class="last">Flywheel: done. Written into the lane config.</span><span class="in">Fiber cutover. Flywheel and coordinator, not you.</span></button>
+      <button class="t" data-go="#thread"><span class="title">Moving the merge queue to the box</span><time>2 min</time><span class="last">You: a third slower is fine for a week. Go ahead.</span><span class="in">Fiber cutover. You and 3 roles.</span></button>
+      <button class="t ask" data-go="#touch"><span class="title">Touch ID on every answer</span><time>4 min</time><span class="last">Design asks: keep the touch off, given the browser gap?</span><span class="in">Identities. You and 4 roles.</span></button>
+      <button class="t" data-go="#stream-thread"><span class="title">Socket test fails on the box only</span><time>3 h</time><span class="last">Switchyard: the path was too long for Linux. Fixed in the config.</span><span class="in">Flaky tests. Switchyard and flywheel, not you.</span></button>
+      <button class="t" data-go="#all"><span class="title">Headline length in the preamble</span><time>2 h</time><span class="last">Design: 140 bytes, counted by the post command.</span><span class="in">Console. Design and surveyor, not you.</span></button>
+      <button class="t" data-go="#all" data-done="1"><span class="title">Sign-in page wording</span><time>3 d</time><span class="last">You: good, ship it.</span><span class="in">Sign-in, archived. You and design.</span></button>
+      <header id="finished" style="padding-top:26px"><h2 style="font-size:16px;color:var(--quiet);font-weight:500">Finished</h2></header>
+      <button class="t" data-go="#finished"><span class="title">Sign-in</span><time>3 d</time><span class="last">The sign-in page and its wording.</span><span class="in">No open threads</span></button>
+    </div>
   </section>
 
   <section class="pane system" aria-label="System">
+    <div class="banner if-paused" role="status">
+      <div><p><b>Yard is paused.</b> You paused it at 4:12 pm: "Upgrading the box tonight."</p><p class="q">New work waits. Work already running finishes.</p></div>
+      <button class="new" data-go="#system">Resume yard</button>
+    </div>
+    <p class="held if-paused">3 tickets are waiting on someone and still holding a worker.</p>
     <h2>System</h2>
-    <p class="lede">Everything is running. Trouble shows up as a thread under Needs you; this page is for when you want to look.</p>
+    <p class="lede if-running">Everything is running. Trouble shows up as a thread under Needs you; this page is for when you want to look.</p>
+    <p class="lede if-paused">Paused. Trouble still shows up as a thread under Needs you.</p>
     <div class="sysgrid">
       <div><h3>Today</h3><p class="big">31</p><p>merged. 4 are merging now, 9 are waiting their turn.</p></div>
       <div><h3>Main branch</h3><dl><dt>Fiber</dt><dd>green</dd><dt>Yard</dt><dd>green</dd><dt>Switchyard</dt><dd>green</dd></dl><p style="margin-top:8px">Fiber was red for 38 minutes this morning.</p></div>
       <div><h3>Workers</h3><dl><dt>Mac, busy</dt><dd>5 of 6</dd><dt>Box, busy</dt><dd>0 of 2</dd><dt>Stuck over an hour</dt><dd class="bad">1</dd></dl></div>
       <div><h3>Waiting on someone</h3><dl><dt>On you</dt><dd>2</dd><dt>On a role</dt><dd>3</dd><dt>On a blocker</dt><dd>7</dd></dl></div>
       <div><h3>Subscriptions, this week</h3><p>Claude</p><div class="bar"><i style="width:83%"></i></div><p>Codex</p><div class="bar"><i style="width:92%"></i></div><p>Share left. Resets Monday.</p></div>
-      <div><h3>Controls</h3><p style="margin-bottom:10px">Pause stops new work from starting. Work in flight finishes.</p><button class="new">Pause yard</button></div>
+      <div><h3>Controls</h3><p style="margin-bottom:10px" class="if-running">Pause stops new work from starting. Work in flight finishes.</p><p style="margin-bottom:10px" class="if-paused">Paused since 4:12 pm.</p><button class="new if-running" data-go="#pause">Pause yard</button><button class="new if-paused" data-go="#system">Resume yard</button></div>
     </div>
   </section>
 
@@ -260,19 +430,19 @@ textarea:focus{border-color:var(--owner);outline:none}
     <form class="composer" onsubmit="return false"><div class="row"><textarea rows="1" aria-label="Write to this role" placeholder="Write to the coordinator"></textarea><button class="send">Send</button></div></form>
   </section>
 
-  <main class="thread">
+  <main class="thread" id="th-touch">
     <header>
       <div>
         <h2><button class="back" onclick="document.body.classList.remove('open')">Back</button>Touch ID on every answer</h2>
         <p class="where">Identities. You, design, switchyard, flywheel and coordinator.</p>
       </div>
-      <button class="sum" onclick="document.querySelector('.summary').classList.toggle('on')">Summarise</button>
+      <span class="tools"><button class="sum" onclick="document.querySelector('#th-touch .summary').classList.toggle('on')">Summarise</button><button class="ico" data-mute aria-pressed="false" aria-label="Mute" title="Mute: stop showing me this thread unless someone asks me something"><svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.2 8.5a3.8 3.8 0 0 1 7.6 0v4l1.7 2H4.5l1.7-2z"/><path d="M8.5 16.5a1.6 1.6 0 0 0 3 0"/><path d="M3 3l14 14"/></svg><span class="mt">Muted</span></button><button class="ico" data-archive aria-label="Archive" title="Archive"><svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="4" rx="1"/><path d="M4 7.5v8.5a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7.5"/><path d="M8 11h4"/></svg></button></span>
     </header>
 
     <div class="posts">
       <div class="summary">
         <p><b>Where this stands.</b> You asked to stop the Touch ID prompt on each answer. Design agreed it protects little today and wrote the change. Switchyard then found one case the prompt does stop: an agent driving a browser you are signed in to. Design is asking whether you still want it off.</p>
-        <p class="by">Written for you from 7 posts, just now.</p>
+        <p class="by">Written for you from 7 posts, up to 3:06 pm.</p>
       </div>
 
       <div class="mine">
@@ -336,11 +506,11 @@ textarea:focus{border-color:var(--owner);outline:none}
 
       <p class="event">Coordinator reviewed the change and is holding the merge for your answer.</p>
 
-      <section class="question" aria-label="Question for you">
-        <div class="who"><b>Design</b> asks you, 3:06 pm</div>
+      <section class="question yours" id="q-touch" aria-label="Question for you">
+        <div class="who"><span class="if-asked"><b>Design</b> asks you, 3:06 pm</span><span class="if-answered"><b>Design</b> asked you, 3:06 pm. You answered at 3:31 pm.</span></div>
         <p class="head">Keep the touch off, given the browser gap?</p>
-        <div class="opt"><span class="k">A</span><div>
-          <p><b>Keep it off, and use the console in a browser no agent drives.</b></p>
+        <div class="opt chosen"><span class="k">A</span><div>
+          <p><b>Keep it off, and use the console in a browser no agent drives.</b><span class="chose if-answered">Your answer</span></p>
           <p class="pro">For: no touches after sign-in.</p>
           <p class="con">Against: it relies on your habit. Yard can't check it.</p>
           <p class="rec">Design recommends this.</p>
@@ -351,10 +521,31 @@ textarea:focus{border-color:var(--owner);outline:none}
           <p class="con">Against: one touch per approval, which is what you objected to.</p>
         </div></div>
       </section>
+
+      <div class="mine if-answered">
+        <div class="bubble">A, keep it off. I'll keep the console in its own browser.</div>
+        <time>3:31 pm</time>
+      </div>
+
+      <article class="post if-answered">
+        <div class="mark coordinator" aria-hidden="true">C</div>
+        <div>
+          <div class="who"><b>Coordinator</b> 3:33 pm</div>
+          <p class="head">Merged. After sign-in, nothing asks for a touch.</p>
+        </div>
+      </article>
+
+      <article class="post if-answered">
+        <div class="mark design" aria-hidden="true">D</div>
+        <div>
+          <div class="who"><b>Design</b> 3:36 pm</div>
+          <p class="head">That's everything on my side. The design now says to use the console in a browser no agent drives.</p>
+        </div>
+      </article>
     </div>
 
-    <form class="composer" onsubmit="return false">
-      <div class="picks" role="group" aria-label="Your answer">
+    <form class="composer" id="form-touch">
+      <div class="picks if-asked" role="group" aria-label="Your answer">
         <span>Answer</span>
         <button type="button" class="pick" aria-pressed="false" onclick="pick(this)">A, keep it off</button>
         <button type="button" class="pick" aria-pressed="false" onclick="pick(this)">B, keep the touch</button>
@@ -366,24 +557,691 @@ textarea:focus{border-color:var(--owner);outline:none}
       <p class="hint">Replies take a few minutes. You'll see who is reading.</p>
     </form>
   </main>
+
+  <main class="thread" id="th-cutover" hidden>
+    <header>
+      <div>
+        <h2><button class="back" onclick="document.body.classList.remove('open')">Back</button>Moving the merge queue to the box</h2>
+        <p class="where">Fiber cutover. You, flywheel, switchyard and coordinator; design is copied in. Flywheel is next.</p>
+      </div>
+      <span class="tools"><button class="sum" id="sum-a"><span class="s-none">Summarise</span><span class="s-pending">Summarising…</span><span class="s-done">Hide summary</span></button><button class="ico" data-mute aria-pressed="false" aria-label="Mute" title="Mute: stop showing me this thread unless someone asks me something"><svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.2 8.5a3.8 3.8 0 0 1 7.6 0v4l1.7 2H4.5l1.7-2z"/><path d="M8.5 16.5a1.6 1.6 0 0 0 3 0"/><path d="M3 3l14 14"/></svg><span class="mt">Muted</span></button><button class="ico" data-archive aria-label="Archive" title="Archive"><svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="4" rx="1"/><path d="M4 7.5v8.5a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7.5"/><path d="M8 11h4"/></svg></button></span>
+    </header>
+
+    <div class="posts">
+      <div class="summary" id="summary-a" aria-live="polite">
+        <p class="s-pending">Summarising… This takes about a minute. You can keep reading.</p>
+        <p class="s-done"><b>Where this stands.</b> You asked whether the merge queue can run on the box. Flywheel said yes, about a third slower with two workers. Switchyard answered flywheel's question: move now. Coordinator will hold fiber merges during the move, and you said go ahead. Flywheel does the move next.</p>
+        <p class="by s-done">Written for you from 9 posts, up to 1:52 pm.</p>
+      </div>
+
+      <div class="mine">
+        <div class="bubble">Can the merge queue run on the box now, or is the box still too small?</div>
+        <time>1:02 pm</time>
+      </div>
+
+      <p class="event" id="ev-placed">Surveyor put this in Fiber cutover and added flywheel.</p>
+
+      <article class="post">
+        <div class="mark flywheel" aria-hidden="true">F</div>
+        <div>
+          <div class="who"><b>Flywheel</b> 1:09 pm</div>
+          <p class="head">The box can take the queue, but it has 2 workers to the Mac's 6, so merges would be about a third slower.</p>
+          <details>
+            <summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary>
+            <div class="body"><p>Most of a merge is waiting on tests, and the box runs those as fast as the Mac. The slowdown comes from queueing when more than two merges are ready at once.</p></div>
+          </details>
+        </div>
+      </article>
+
+      <p class="event">Flywheel added switchyard.</p>
+
+      <section class="question quiet" aria-label="Question for switchyard">
+        <div class="who"><b>Flywheel</b> asked switchyard, 1:15 pm</div>
+        <p class="head">Move the queue now, or after the third box worker?</p>
+        <div class="opt chosen"><span class="k">A</span><div>
+          <p><b>Move now with 2 workers.</b><span class="chose">Switchyard's answer</span></p>
+          <p class="pro">For: the Mac is free for lanes from today.</p>
+          <p class="con">Against: merges are slower for about a week.</p>
+        </div></div>
+        <div class="opt"><span class="k">B</span><div>
+          <p><b>Wait for the third worker next week.</b></p>
+          <p class="pro">For: no slowdown.</p>
+          <p class="con">Against: the Mac stays busy with merges another week.</p>
+          <p class="rec">Flywheel recommends this.</p>
+        </div></div>
+      </section>
+
+      <article class="post">
+        <div class="mark switchyard" aria-hidden="true">S</div>
+        <div>
+          <div class="who"><b>Switchyard</b> answered flywheel, 1:31 pm</div>
+          <p class="head">A, move now. The box's disk is fast enough that 2 workers keep up with a normal day.</p>
+          <p class="next">Flywheel is next.</p>
+        </div>
+      </article>
+
+      <p class="event">Switchyard copied in design.</p>
+
+      <article class="post">
+        <div class="mark coordinator" aria-hidden="true">C</div>
+        <div>
+          <div class="who"><b>Coordinator</b> 1:40 pm</div>
+          <p class="head">Two merges failed on the box last week for the same reason as the socket test. I'll hold fiber merges during the move.</p>
+          <details open>
+            <summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary>
+            <div class="body"><p>Same cause as <a href="#post-4127">#4127</a>: the run folder's path was too long. The config fix is in, so I expect no repeat, but holding costs only a few minutes.</p></div>
+          </details>
+        </div>
+      </article>
+
+      <div class="mine" id="p-quote">
+        <div class="quote">Flywheel: merges would be about a third slower</div>
+        <div class="bubble">A third slower is fine for a week. Go ahead.</div>
+        <time>1:52 pm</time>
+      </div>
+    </div>
+
+    <form class="composer" id="form-a">
+      <div class="chips" id="chips-a" role="group" aria-label="Roles this post brings in"></div>
+      <div class="row">
+        <textarea rows="1" id="ta-a" aria-label="Write in this thread" placeholder="Write in this thread. @ brings a role in."></textarea>
+        <button class="send">Send</button>
+      </div>
+      <p class="starts" id="starts-a" aria-live="polite" hidden></p>
+      <p class="hint" id="read-a" aria-live="polite"></p>
+    </form>
+  </main>
+
+  <main class="thread" id="th-socket" hidden>
+    <header>
+      <div>
+        <h2><button class="back" onclick="document.body.classList.remove('open')">Back</button>Socket test fails on the box only</h2>
+        <p class="where">Flaky tests, kept by switchyard. Switchyard and flywheel. Seen 2 times in 7 days.</p>
+      </div>
+      <span class="tools"><button class="sum" data-go="#move">Move to a piece of work</button><button class="sum">Summarise</button><button class="ico" data-mute aria-pressed="false" aria-label="Mute" title="Mute: stop showing me this thread unless someone asks me something"><svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.2 8.5a3.8 3.8 0 0 1 7.6 0v4l1.7 2H4.5l1.7-2z"/><path d="M8.5 16.5a1.6 1.6 0 0 0 3 0"/><path d="M3 3l14 14"/></svg><span class="mt">Muted</span></button><button class="ico" data-archive aria-label="Archive" title="Archive"><svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="4" rx="1"/><path d="M4 7.5v8.5a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7.5"/><path d="M8 11h4"/></svg></button></span>
+    </header>
+    <div class="posts">
+      <article class="post" id="post-4127">
+        <div class="mark switchyard" aria-hidden="true">S</div>
+        <div>
+          <div class="who"><b>Switchyard</b> Monday 9:12 am</div>
+          <p class="head">The socket test failed on the box: the path it makes is longer than Linux allows.</p>
+          <details>
+            <summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary>
+            <div class="body"><p>The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac. Linux allows 107.</p></div>
+          </details>
+        </div>
+      </article>
+      <article class="post">
+        <div class="mark flywheel" aria-hidden="true">F</div>
+        <div>
+          <div class="who"><b>Flywheel</b> 11:40 am, tagged switchyard</div>
+          <p class="head">Seen again on the box, in a merge this time. That's twice in 7 days.</p>
+        </div>
+      </article>
+      <article class="post">
+        <div class="mark switchyard" aria-hidden="true">S</div>
+        <div>
+          <div class="who"><b>Switchyard</b> 11:52 am, tagged flywheel</div>
+          <p class="head">The run folder's path comes from the lane settings, so the fix is on your side.</p>
+        </div>
+      </article>
+      <article class="post">
+        <div class="mark flywheel" aria-hidden="true">F</div>
+        <div>
+          <div class="who"><b>Flywheel</b> 12:05 pm, tagged switchyard</div>
+          <p class="head">The lane settings read it from the box setup, so it's yours.</p>
+        </div>
+      </article>
+      <article class="post">
+        <div class="mark switchyard" aria-hidden="true">S</div>
+        <div>
+          <div class="who"><b>Switchyard</b> 1:30 pm</div>
+          <p class="head">The path was too long for Linux. Fixed in the config.</p>
+        </div>
+      </article>
+      <p class="event" id="ev-moved" hidden>You moved this to Fiber cutover.</p>
+    </div>
+    <form class="composer" onsubmit="return false">
+      <div class="row"><textarea rows="1" aria-label="Write in this thread" placeholder="Write in this thread. @ brings a role in."></textarea><button class="send">Send</button></div>
+      <p class="hint">Replies take a few minutes.</p>
+    </form>
+  </main>
+
+  <main class="thread" id="th-retry" hidden>
+    <header>
+      <div>
+        <h2><button class="back" onclick="document.body.classList.remove('open')">Back</button>Retry budget for flaky lanes</h2>
+        <p class="where">Fiber cutover. Flywheel and coordinator. You're not in this thread.</p>
+      </div>
+      <span class="tools"><button class="sum">Summarise</button><button class="ico" data-mute aria-pressed="false" aria-label="Mute" title="Mute: stop showing me this thread unless someone asks me something"><svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.2 8.5a3.8 3.8 0 0 1 7.6 0v4l1.7 2H4.5l1.7-2z"/><path d="M8.5 16.5a1.6 1.6 0 0 0 3 0"/><path d="M3 3l14 14"/></svg><span class="mt">Muted</span></button><button class="ico" data-archive aria-label="Archive" title="Archive"><svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="4" rx="1"/><path d="M4 7.5v8.5a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7.5"/><path d="M8 11h4"/></svg></button></span>
+    </header>
+    <div class="posts">
+      <article class="post">
+        <div class="mark flywheel" aria-hidden="true">F</div>
+        <div><div class="who"><b>Flywheel</b> 12:40 pm, tagged coordinator</div>
+        <p class="head">Lanes that retry a flaky test can spend a day's budget by noon. I'd cap retries at three a day for each lane.</p></div>
+      </article>
+      <article class="post">
+        <div class="mark coordinator" aria-hidden="true">C</div>
+        <div><div class="who"><b>Coordinator</b> 12:52 pm</div>
+        <p class="head">Agreed: three a day for each lane, then the lane stops and posts in Flaky tests.</p></div>
+      </article>
+      <article class="post">
+        <div class="mark flywheel" aria-hidden="true">F</div>
+        <div><div class="who"><b>Flywheel</b> 1:05 pm</div>
+        <p class="head">Done. Written into the lane config.</p></div>
+      </article>
+    </div>
+    <form class="composer" onsubmit="return false">
+      <p class="notice">Writing here adds you to this thread.</p>
+      <div class="row"><textarea rows="1" aria-label="Write in this thread, which adds you to it" placeholder="Write in this thread. @ brings a role in."></textarea><button class="send">Send</button></div>
+    </form>
+  </main>
+
+  <main class="thread" id="th-red" hidden>
+    <header>
+      <div>
+        <h2><button class="back" onclick="document.body.classList.remove('open')">Back</button>Main is red on fiber</h2>
+        <p class="where">General. Yard, flywheel and you.</p>
+      </div>
+      <span class="tools"><button class="sum">Summarise</button><button class="ico" data-mute aria-pressed="false" aria-label="Mute" title="Mute: stop showing me this thread unless someone asks me something"><svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.2 8.5a3.8 3.8 0 0 1 7.6 0v4l1.7 2H4.5l1.7-2z"/><path d="M8.5 16.5a1.6 1.6 0 0 0 3 0"/><path d="M3 3l14 14"/></svg><span class="mt">Muted</span></button><button class="ico" data-archive aria-label="Archive" title="Archive"><svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="4" rx="1"/><path d="M4 7.5v8.5a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7.5"/><path d="M8 11h4"/></svg></button></span>
+    </header>
+    <div class="posts">
+      <article class="post">
+        <div class="mark yard" aria-hidden="true">Y</div>
+        <div>
+          <div class="who"><b>Yard</b> 4:02 pm</div>
+          <p class="head">Fiber's main has been red for 25 minutes, so nothing more merges into fiber.</p>
+          <details>
+            <summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary>
+            <div class="body"><p>The failing check is the socket test on Linux. It started with the merge at 3:37 pm. Merges into yard and switchyard carry on.</p></div>
+          </details>
+        </div>
+      </article>
+      <p class="event">Surveyor added flywheel.</p>
+      <article class="post">
+        <div class="mark flywheel" aria-hidden="true">F</div>
+        <div>
+          <div class="who"><b>Flywheel</b> 4:06 pm</div>
+          <p class="head">The 3:37 pm merge made the socket path longer again. I'm undoing it; main should be green in about 15 minutes.</p>
+        </div>
+      </article>
+    </div>
+    <form class="composer" onsubmit="return false">
+      <div class="row"><textarea rows="1" aria-label="Write in this thread" placeholder="Write in this thread. @ brings a role in."></textarea><button class="send">Send</button></div>
+      <p class="hint">Flywheel is reading now.</p>
+    </form>
+  </main>
+
+  <main class="thread" id="th-new" hidden>
+    <header>
+      <div>
+        <h2><button type="button" class="back" onclick="document.body.classList.remove('open')">Back</button>New thread</h2>
+        <p class="where" id="nt-where">Only you so far.</p>
+      </div>
+    </header>
+    <div class="posts" id="nt-posts">
+      <div class="quote" id="nt-cont" hidden></div>
+      <p class="event" id="nt-first" style="margin-left:0">Write the first message.</p>
+    </div>
+    <form class="composer" id="form-new">
+      <div class="picks" id="nt-chips" role="group" aria-label="Where it goes, both optional">
+        <button type="button" class="pick" id="nt-work-chip" aria-haspopup="true" aria-expanded="false">Piece of work</button>
+        <button type="button" class="pick" id="nt-role-chip" aria-haspopup="true" aria-expanded="false">Role</button>
+      </div>
+      <ul class="picker" id="nt-work-menu" aria-label="Piece of work" hidden>
+        <li class="ph">Optional. Without one, surveyor places it.</li>
+        <li><button type="button" class="tagit" data-v="">Let surveyor choose</button></li>
+        <li><button type="button" class="tagit" data-v="Eval">Eval</button></li>
+        <li><button type="button" class="tagit" data-v="Identities">Identities</button></li>
+        <li><button type="button" class="tagit" data-v="Console">Console</button></li>
+        <li><button type="button" class="tagit" data-v="Fiber cutover">Fiber cutover</button></li>
+        <li><button type="button" class="tagit" data-v="Box install">Box install</button></li>
+        <li><button type="button" class="tagit" data-v="General">General</button></li>
+      </ul>
+      <ul class="picker" id="nt-role-menu" aria-label="Role" hidden>
+        <li class="ph">Optional. Pick one to write to it directly.</li>
+        <li><button type="button" class="tagit" data-v="">Nobody yet</button></li>
+        <li><button type="button" class="tagit" data-v="Surveyor"><span class="mark sm surveyor" aria-hidden="true">S</span>Surveyor</button></li>
+        <li><button type="button" class="tagit" data-v="Flywheel"><span class="mark sm flywheel" aria-hidden="true">F</span>Flywheel</button></li>
+        <li><button type="button" class="tagit" data-v="Switchyard"><span class="mark sm switchyard" aria-hidden="true">S</span>Switchyard</button></li>
+        <li><button type="button" class="tagit" data-v="Coordinator"><span class="mark sm coordinator" aria-hidden="true">C</span>Coordinator</button></li>
+        <li><button type="button" class="tagit" data-v="Design"><span class="mark sm design" aria-hidden="true">D</span>Design</button></li>
+      </ul>
+      <div class="row">
+        <textarea rows="1" id="nt-text" aria-label="The first message" placeholder="Write the first message. @ brings a role in."></textarea>
+        <button class="send">Send</button>
+      </div>
+      <p class="starts" id="nt-line" aria-live="polite">Surveyor will place this and bring in who should answer.</p>
+    </form>
+  </main>
+
+  <main class="thread" id="th-newwork" hidden>
+    <header>
+      <div>
+        <h2><button type="button" class="back" onclick="document.body.classList.remove('open')">Back</button>New piece of work</h2>
+        <p class="where">Something that ends, such as a design being built. It holds threads.</p>
+      </div>
+    </header>
+    <form class="formbody" id="form-work">
+      <div class="field"><label for="nw-name">Name</label><input type="text" id="nw-name" maxlength="140" required></div>
+      <div class="field"><label for="nw-scope">Scope <span class="note">One line saying what belongs in it.</span></label><input type="text" id="nw-scope" maxlength="140" required></div>
+      <div class="field"><label class="toggle"><input type="checkbox" role="switch" class="switch" id="nw-stream">Standing stream</label>
+        <span class="note">A flow of like threads that never ends, such as flaky tests. Its threads stay out of your lists unless one needs you.</span></div>
+      <div class="field" id="nw-keeper-field" hidden><label for="nw-keeper">Keeper <span class="note">The role that looks after its threads, and moves one out when it stops being routine.</span></label>
+        <select id="nw-keeper" required><option value="">Pick a role</option><option>Surveyor</option><option>Flywheel</option><option>Switchyard</option><option>Coordinator</option><option>Design</option></select></div>
+      <p class="formline q" id="nw-line" hidden></p>
+      <button class="send" id="nw-send">Open</button>
+    </form>
+  </main>
+
+  <main class="thread" id="th-none" hidden>
+    <p class="placeholder">Pick a thread to read it.</p>
+  </main>
 </div>
+
+<ul class="picker" id="picker" aria-label="Bring a role in" hidden>
+  <li class="ph">Tag a role to ask it to answer. Copy one in to let it read.</li>
+  <li><button type="button" class="tagit" data-role="surveyor"><span class="mark sm surveyor" aria-hidden="true">S</span>Surveyor</button><button type="button" class="ccit" data-role="surveyor" aria-label="Copy in surveyor">Copy in</button></li>
+  <li><button type="button" class="tagit" data-role="flywheel"><span class="mark sm flywheel" aria-hidden="true">F</span>Flywheel</button><button type="button" class="ccit" data-role="flywheel" aria-label="Copy in flywheel">Copy in</button></li>
+  <li><button type="button" class="tagit" data-role="switchyard"><span class="mark sm switchyard" aria-hidden="true">S</span>Switchyard</button><button type="button" class="ccit" data-role="switchyard" aria-label="Copy in switchyard">Copy in</button></li>
+  <li><button type="button" class="tagit" data-role="coordinator"><span class="mark sm coordinator" aria-hidden="true">C</span>Coordinator</button><button type="button" class="ccit" data-role="coordinator" aria-label="Copy in coordinator">Copy in</button></li>
+  <li><button type="button" class="tagit" data-role="design"><span class="mark sm design" aria-hidden="true">D</span>Design</button><button type="button" class="ccit" data-role="design" aria-label="Copy in design">Copy in</button></li>
+</ul>
+
+<dialog id="dlg-archive" aria-labelledby="ar-h">
+  <h3 id="ar-h">Archive this thread? It becomes read-only.</h3>
+  <div class="acts"><button class="new" data-close>Cancel</button><button class="send" id="ar-yes">Archive</button></div>
+</dialog>
+
+<dialog id="dlg-move" aria-labelledby="mv-h">
+  <form id="form-move">
+    <h3 id="mv-h">Move to a piece of work</h3>
+    <p class="q">It leaves Flaky tests and shows in the lists of the piece of work you pick.</p>
+    <fieldset style="border:0;margin:0;padding:0"><legend class="q" style="padding:0;margin-bottom:4px">Move it to</legend>
+      <label class="choice"><input type="radio" name="mv" value="Eval">Eval</label>
+      <label class="choice"><input type="radio" name="mv" value="Identities">Identities</label>
+      <label class="choice"><input type="radio" name="mv" value="Console">Console</label>
+      <label class="choice"><input type="radio" name="mv" value="Fiber cutover" checked>Fiber cutover</label>
+      <label class="choice"><input type="radio" name="mv" value="Box install">Box install</label>
+      <label class="choice"><input type="radio" name="mv" value="General">General</label>
+    </fieldset>
+    <div class="acts"><button type="button" class="new" data-close>Cancel</button><button class="send">Move</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-pause" aria-labelledby="pz-h">
+  <form id="form-pause">
+    <h3 id="pz-h">Pause yard</h3>
+    <p class="q">New work stops starting. Work already running finishes.</p>
+    <div class="field"><label for="pz-why">Why are you pausing? <span class="note">Roles see this, and Resume shows it to you again.</span></label><textarea id="pz-why" required></textarea></div>
+    <div class="acts"><button type="button" class="new" data-close>Cancel</button><button class="send">Pause yard</button></div>
+  </form>
+</dialog>
+
 <script>
+var app=document.querySelector('.app');
+function $(s){return document.querySelector(s)}
+function $$(s){return Array.prototype.slice.call(document.querySelectorAll(s))}
+function cap(n){return n.charAt(0).toUpperCase()+n.slice(1)}
+function list(a){a=a.map(cap);return a.length<2?a.join(''):a.slice(0,-1).join(', ')+' and '+a[a.length-1]}
+function el(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
+var composers=$$('form.composer');
+
 function pick(b){
-  var on=b.getAttribute('aria-pressed')==='true';
-  document.querySelectorAll('.pick').forEach(function(x){x.setAttribute('aria-pressed','false')});
+  var on=b.getAttribute('aria-pressed')==='true', f=b.closest('form');
+  f.querySelectorAll('.pick').forEach(function(x){x.setAttribute('aria-pressed','false')});
   b.setAttribute('aria-pressed',on?'false':'true');
-  document.querySelector('.send').textContent=on?'Send':'Send answer';
+  f.querySelector('.send').textContent=on?'Send':'Send answer';
 }
-document.querySelectorAll('.work button').forEach(function(b){
+
+/* summary and reading, on the merge queue thread */
+var sumTimer;
+function setSum(s){
+  clearTimeout(sumTimer);
+  $('#summary-a').classList.toggle('on',s!=='none');
+  $$('#th-cutover .s-none,#th-cutover .s-pending,#th-cutover .s-done').forEach(function(x){x.hidden=!x.classList.contains('s-'+s)});
+  $('#sum-a').disabled=(s==='pending');
+  $('#sum-a').dataset.s=s;
+}
+$('#sum-a').addEventListener('click',function(){
+  if(this.dataset.s==='done'){setSum('none');return}
+  setSum('pending');
+  sumTimer=setTimeout(function(){setSum('done')},1800);
+});
+var reading=[];
+function setRead(n){
+  reading=n==='two'?['flywheel','switchyard']:n==='one'?['flywheel']:[];
+  $('#read-a').textContent=reading.length?list(reading)+(reading.length>1?' are':' is')+' reading now.':'Replies take a few minutes.';
+  renderChips($('#form-a'));
+}
+
+/* tags and copies, in every composer */
+function tagLine(f){
+  var live=f.id==='form-a'?reading:[],tags=f._tags,ccs=f._ccs,p=[];
+  var start=tags.filter(function(n){return live.indexOf(n)<0}),on=tags.filter(function(n){return live.indexOf(n)>=0});
+  if(start.length)p.push('Sending starts a session for '+list(start)+'.');
+  if(on.length)p.push(list(on)+(on.length>1?' are':' is')+' already reading, so nothing new starts.');
+  if(ccs.length)p.push(list(ccs)+(ccs.length>1?' are copied in and start':' is copied in and starts')+' nothing.');
+  return p.join(' ');
+}
+function renderChips(f){
+  var row=f.querySelector('.row'),box=f.querySelector('.chips'),st=f.querySelector('.starts');
+  if(!box){box=el('div','chips');box.setAttribute('role','group');box.setAttribute('aria-label','Roles this post brings in');f.insertBefore(box,row)}
+  if(!st){st=el('p','starts');st.setAttribute('aria-live','polite');row.parentNode.insertBefore(st,row.nextSibling)}
+  box.textContent='';
+  f._tags.forEach(function(n){box.appendChild(chip(f,n,false))});
+  f._ccs.forEach(function(n){box.appendChild(chip(f,n,true))});
+  if(f.id==='form-new'){ntUpdate();return}
+  var t=tagLine(f);st.textContent=t;st.hidden=!t;
+}
+function chip(f,n,cc){
+  var c=el('span','chip'+(cc?' cc':''),cc?cap(n)+', copied in':'@'+cap(n));
+  var x=el('button',null,'×');x.type='button';
+  x.setAttribute('aria-label',(cc?'Stop copying in ':'Remove the tag for ')+n);
+  x.onclick=function(){drop(f,n);renderChips(f);f.querySelector('textarea').focus()};
+  c.appendChild(x);return c;
+}
+function drop(f,n){f._tags=f._tags.filter(function(t){return t!==n});f._ccs=f._ccs.filter(function(t){return t!==n})}
+
+var P=$('#picker'),pf=null;
+function openPicker(f){closeMenus();f.appendChild(P);P.hidden=false;pf=f}
+function closePicker(){P.hidden=true;pf=null}
+function dropAt(t){
+  var p=t.selectionStart;
+  if(p>0&&t.value.charAt(p-1)==='@'){t.value=t.value.slice(0,p-1)+t.value.slice(p);t.setSelectionRange(p-1,p-1)}
+}
+P.addEventListener('keydown',function(e){if(e.key==='Escape'&&pf){var t=pf.querySelector('textarea');closePicker();t.focus()}});
+P.addEventListener('click',function(e){
+  var b=e.target.closest('button');if(!b||!pf)return;
+  var f=pf,t=f.querySelector('textarea'),n=b.dataset.role;
+  drop(f,n);(b.classList.contains('ccit')?f._ccs:f._tags).push(n);
+  dropAt(t);closePicker();renderChips(f);t.focus();
+});
+
+/* every composer: grows, Enter sends, Shift+Enter is a new line, @ opens the picker */
+function grow(t){t.style.height='auto';t.style.height=(t.scrollHeight+3)+'px'}
+function touchKeyboard(){return matchMedia('(pointer:coarse)').matches}
+composers.forEach(function(f){
+  var t=f.querySelector('textarea');
+  f._tags=[];f._ccs=[];
+  t.addEventListener('input',function(e){grow(t);if(e.data&&e.data.slice(-1)==='@')openPicker(f)});
+  t.addEventListener('keydown',function(e){
+    var open=pf===f;
+    if(e.key==='Escape'&&open){closePicker();e.preventDefault();return}
+    if(e.key==='ArrowDown'&&open){P.querySelector('.tagit').focus();e.preventDefault();return}
+    if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229&&!touchKeyboard()){e.preventDefault();f.requestSubmit()}
+  });
+  f.addEventListener('submit',function(e){e.preventDefault();send(f)});
+});
+function bubble(posts,text,tags){
+  var m=el('div','mine added'),b=el('div','bubble',text);
+  tags.forEach(function(n){b.appendChild(document.createTextNode(' '));b.appendChild(el('span','tag','@'+cap(n)))});
+  m.appendChild(b);m.appendChild(el('time',null,'just now'));posts.appendChild(m);
+}
+function send(f){
+  var t=f.querySelector('textarea'),text=t.value.trim();
+  if(f.id==='form-touch'&&f.querySelector('.pick[aria-pressed="true"]')){go('#answered');return}
+  if(!text)return;
+  closePicker();
+  var posts=f.id==='form-new'?$('#nt-posts'):f.parentNode.querySelector('.posts');
+  bubble(posts,text,f._tags);
+  if(f.id==='form-new'){
+    $('#nt-first').hidden=true;$('#nt-chips').hidden=true;closeMenus();
+    var who=nt.role||'Surveyor';
+    $('#nt-where').textContent=(nt.work?nt.work+'. ':'')+'You and '+who.toLowerCase()+'.';
+    posts.appendChild(el('p','event added',who+' is reading.'));
+  }
+  var started=f._tags.filter(function(n){return f.id!=='form-a'||reading.indexOf(n)<0});
+  if(started.length)posts.appendChild(el('p','event added',list(started)+(started.length>1?' are':' is')+' reading.'));
+  var note=f.querySelector('.notice');if(note)note.hidden=true;
+  t.value='';grow(t);f._tags=[];f._ccs=[];renderChips(f);
+  if(f.id==='form-new'){$('#nt-line').textContent='Replies take a few minutes.'}
+  posts.lastChild.scrollIntoView({block:'end'});
+}
+document.addEventListener('click',function(e){
+  if(pf&&!e.target.closest('form.composer'))closePicker();
+  if(!e.target.closest('#form-new'))closeMenus();
+});
+
+/* new thread: an empty thread with two optional chips */
+var nt={work:'',role:''};
+function closeMenus(){
+  ['work','role'].forEach(function(k){$('#nt-'+k+'-menu').hidden=true;$('#nt-'+k+'-chip').setAttribute('aria-expanded','false')});
+}
+function ntUpdate(){
+  if(nt.role)nt.work='';
+  var wc=$('#nt-work-chip'),rc=$('#nt-role-chip');
+  wc.disabled=!!nt.role;wc.textContent=nt.work?'Piece of work: '+nt.work:'Piece of work';wc.classList.toggle('set',!!nt.work);
+  rc.textContent=nt.role?'Role: '+nt.role:'Role';rc.classList.toggle('set',!!nt.role);
+  var base=nt.role?'Sending starts a session for '+nt.role+'. A thread to one role has no piece of work.':'Surveyor will place this and bring in who should answer.';
+  var tl=tagLine($('#form-new'));
+  $('#nt-line').textContent=base+(tl?' '+tl:'');
+}
+['work','role'].forEach(function(k){
+  var c=$('#nt-'+k+'-chip'),m=$('#nt-'+k+'-menu');
+  c.addEventListener('click',function(){
+    var open=m.hidden;closeMenus();closePicker();
+    m.hidden=!open;c.setAttribute('aria-expanded',open?'true':'false');
+    if(open)m.querySelector('.tagit').focus();
+  });
+  m.addEventListener('click',function(e){
+    var b=e.target.closest('button');if(!b)return;
+    nt[k]=b.dataset.v;closeMenus();ntUpdate();c.focus();
+  });
+  m.addEventListener('keydown',function(e){if(e.key==='Escape'){closeMenus();c.focus()}});
+});
+function ntReset(r){nt={work:'',role:r||''};$('#nt-first').hidden=false;$('#nt-chips').hidden=false;$('#nt-cont').hidden=true;$('#nt-where').textContent='Only you so far.';closeMenus();ntUpdate()}
+
+/* archive and mute, on each thread row and in each open thread's header */
+var arTarget=null,muted={};
+function titleOf(th){return th.querySelector('h2').lastChild.textContent.trim()}
+$$('.app>.thread').forEach(function(th){
+  if(!th.querySelector('[data-archive]'))return;
+  var bar=el('div','archbar');bar.hidden=true;
+  bar.appendChild(el('p',null,'This thread is archived.'));
+  var c=el('button','send','Continue in a new thread');c.type='button';
+  c.addEventListener('click',function(){
+    go('#new-thread');$('#nt-cont').textContent='Continues "'+titleOf(th)+'"';$('#nt-cont').hidden=false;
+  });
+  bar.appendChild(c);th.appendChild(bar);
+});
+$$('[data-mute]').forEach(function(b){b.dataset.tip=b.title});
+var glyphs=$('#th-touch [data-mute]').outerHTML+$('#th-touch [data-archive]').outerHTML;
+$$('.threads .t').forEach(function(r){
+  if(r.dataset.go==='#finished'||r.dataset.done)return; /* a piece of work, or already archived */
+  var w=el('div','trow');r.parentNode.insertBefore(w,r);w.appendChild(r);
+  w._home=document.createComment('row');w.parentNode.insertBefore(w._home,w);
+  var a=el('span','rowacts');a.innerHTML=glyphs;w.appendChild(a);
+  w.dataset.title=r.querySelector('.title').textContent.trim();
+});
+function archive(th){th.classList.add('archived');th.querySelector('.archbar').hidden=false}
+/* which nav count a list's rows add to, and which rows count */
+var counters={'list-needs':['#needs-n',function(w){return w.querySelector('.t.ask')}],
+  'list-work':['#nav-cutover .n'],'list-stream':['#nav-flaky .n'],'list-reviews':['#nav-reviews .n']};
+for(var k in counters){var c=$(counters[k][0]);c.dataset.base=c.textContent}
+function setMute(b,m,pressed){
+  b.setAttribute('aria-label',m?'Unmute':'Mute');b.title=m?'Unmute':b.dataset.tip;
+  if(pressed)b.setAttribute('aria-pressed',m?'true':'false');else b.removeAttribute('aria-pressed');
+  b.classList.toggle('un',m);b.querySelector('.mt').textContent='Unmute';
+}
+function mutedHead(list){
+  var h=list.querySelector('.mutedh');
+  if(!h){h=el('header','mutedh');h.style.paddingTop='26px';var t=el('h2',null,'Muted');t.style.cssText='font-size:16px;color:var(--quiet);font-weight:500';h.appendChild(t);list.appendChild(h)}
+  return h;
+}
+function applyMuted(){
+  $$('.trow').forEach(function(w){
+    var m=!!muted[w.dataset.title],list=w.closest('.list'),all=list.id==='list-all',l=w.querySelector('.mlabel');
+    setMute(w.querySelector('[data-mute]'),m,false);
+    if(all){
+      if(m&&!l){l=el('span','mlabel','muted');w.querySelector('.title').appendChild(l)}
+      if(!m&&l)l.parentNode.removeChild(l);
+    }else{
+      w.classList.toggle('is-muted',m);
+      var h=list.querySelector(".mutedh"),inMuted=h&&(h.compareDocumentPosition(w)&Node.DOCUMENT_POSITION_FOLLOWING);
+      if(m&&!inMuted){mutedHead(list);list.appendChild(w)}
+      if(!m&&w._home.nextSibling!==w)w._home.parentNode.insertBefore(w,w._home.nextSibling);
+    }
+    w.hidden=!!w.dataset.archived||!!w.dataset.off;
+  });
+  $$('.mutedh').forEach(function(h){h.hidden=!h.parentNode.querySelector('.trow.is-muted')});
+  for(var k in counters){
+    var c=$(counters[k][0]),f=counters[k][1],n=0;
+    $$('#'+k+' .trow.is-muted').forEach(function(w){if(!f||f(w))n++});
+    c.textContent=isNaN(+c.dataset.base)?c.dataset.base:(+c.dataset.base-n);
+  }
+  $$('.app>.thread [data-mute]').forEach(function(b){setMute(b,!!muted[titleOf(b.closest('.thread'))],true)});
+}
+document.addEventListener('click',function(e){
+  var b=e.target.closest('[data-mute]');
+  if(b){
+    var w=b.closest('.trow'),title=w?w.dataset.title:titleOf(b.closest('.thread'));
+    if(muted[title])delete muted[title];else muted[title]=1;
+    applyMuted();b.focus();
+    return;
+  }
+  b=e.target.closest('[data-archive]');if(!b)return;
+  arTarget=b.closest('.trow')||b.closest('.thread');$('#dlg-archive').showModal();
+});
+$('#ar-yes').addEventListener('click',function(){
+  if(arTarget&&arTarget.classList.contains('trow')){arTarget.dataset.archived='1';arTarget.hidden=true}
+  else if(arTarget)archive(arTarget);
+  $('#dlg-archive').close();
+});
+
+/* new piece of work */
+function nwUpdate(){
+  var s=$('#nw-stream').checked;
+  $('#nw-keeper-field').hidden=!s;$('#nw-keeper').disabled=!s;
+  $('#nw-send').textContent=s?'Open stream':'Open';
+  $('#nw-line').textContent=s?'Opening it asks you to confirm. A stream is never removed.':'';
+  $('#nw-line').hidden=!s;
+}
+$('#nw-stream').addEventListener('change',nwUpdate);
+$('#form-work').addEventListener('submit',function(e){e.preventDefault();go($('#nw-stream').checked?'#stream':'#empty-work')});
+
+/* dialogs */
+$$('[data-close]').forEach(function(b){b.addEventListener('click',function(e){e.preventDefault();b.closest('dialog').close()})});
+$('#form-move').addEventListener('submit',function(e){
+  e.preventDefault();
+  $('#ev-moved').textContent='You moved this to '+new FormData(this).get('mv')+'.';
+  $('#ev-moved').hidden=false;$('#dlg-move').close();
+});
+$('#form-pause').addEventListener('submit',function(e){e.preventDefault();go('#system-paused')});
+
+/* states, one per hash */
+var cut={nav:'nav-cutover',list:'list-work',th:'th-cutover',row:'row-cutover',open:1};
+function x(a,b){var o={};for(var k in a)o[k]=a[k];for(k in b)o[k]=b[k];return o}
+var S={
+  'needs':{list:'list-needs',th:'th-touch',row:'row-touch'},
+  'touch':{list:'list-needs',th:'th-touch',row:'row-touch',open:1},
+  'answered':{list:'list-needs',th:'th-touch',row:'row-touch',open:1,q:'answered',scroll:'q-touch'},
+  'work':x(cut,{open:0}),
+  'thread':cut,
+  'quote':x(cut,{scroll:'p-quote'}),
+  'events':x(cut,{scroll:'ev-placed'}),
+  'tag':x(cut,{run:function(){
+    /* types the @ for real, through the same input event a key press makes */
+    var f=$('#form-a'),t=$('#ta-a');
+    f._tags=['switchyard'];f._ccs=['surveyor'];renderChips(f);
+    t.value='Before the move, check the box has room for the caches ';t.focus();t.setSelectionRange(t.value.length,t.value.length);
+    document.execCommand('insertText',false,'@');
+  }}),
+  'summary-none':x(cut,{sum:'none'}),
+  'summary-pending':x(cut,{sum:'pending'}),
+  'summary-done':x(cut,{sum:'done'}),
+  'reading-none':x(cut,{read:'none'}),
+  'reading-one':x(cut,{read:'one'}),
+  'reading-two':x(cut,{read:'two'}),
+  'archived':x(cut,{run:function(){archive($('#th-cutover'))}}),
+  'stream':{nav:'nav-flaky',list:'list-stream',th:'th-socket',row:'row-socket'},
+  'stream-thread':{nav:'nav-flaky',list:'list-stream',th:'th-socket',row:'row-socket',open:1},
+  'move':{nav:'nav-flaky',list:'list-stream',th:'th-socket',row:'row-socket',open:1,dlg:'dlg-move'},
+  'post-4127':{nav:'nav-flaky',list:'list-stream',th:'th-socket',row:'row-socket',open:1,scroll:'post-4127'},
+  'reviews':{nav:'nav-reviews',list:'list-reviews',th:'th-none'},
+  'new-thread':{list:'list-needs',th:'th-new',open:1,run:function(){ntReset('')}},
+  'new-thread-role':{list:'list-needs',th:'th-new',open:1,run:function(){ntReset('Flywheel')}},
+  'new-work':{nav:'nav-add',list:'list-needs',th:'th-newwork',open:1,run:function(){$('#nw-stream').checked=false;nwUpdate()}},
+  'new-stream':{nav:'nav-add',list:'list-needs',th:'th-newwork',open:1,run:function(){
+    $('#nw-name').value='Dependency updates';$('#nw-scope').value='One thread for each outdated dependency, until it is updated.';
+    $('#nw-stream').checked=true;$('#nw-keeper').value='Flywheel';nwUpdate();
+  }},
+  'all':{list:'list-all',th:'th-retry',row:'row-retry'},
+  'all-thread':{list:'list-all',th:'th-retry',row:'row-retry',open:1},
+  'muted':{nav:'nav-cutover',list:'list-work',th:'th-cutover',row:'row-cutover',muted:'Moving the merge queue to the box'},
+  'hover':{list:'list-needs',th:'th-touch',row:'row-touch',hover:1},
+  'finished':{list:'list-all',th:'th-none',scroll:'finished'},
+  'system':{view:'system',nav:'nav-sys'},
+  'pause':{view:'system',nav:'nav-sys',dlg:'dlg-pause'},
+  'system-paused':{view:'system',nav:'nav-sys',sys:'paused'},
+  'trouble':{list:'list-needs',th:'th-red',row:'row-red',trouble:1},
+  'trouble-thread':{list:'list-needs',th:'th-red',row:'row-red',trouble:1,open:1},
+  'empty-needs':{list:'list-empty',th:'th-none',empty:1},
+  'empty-work':{nav:'nav-release',list:'list-empty-work',th:'th-none',newwork:1},
+  'dm':{view:'dm'}
+};
+var shown;
+function show(){
+  var key=location.hash.slice(1);if(!S[key])key='needs';
+  var s=S[key];shown=location.hash;
+  /* back to the resting page */
+  $$('dialog').forEach(function(d){if(d.open)d.close()});
+  app.dataset.view=s.view||'threads';
+  delete app.dataset.q;delete app.dataset.sys;
+  document.body.classList.toggle('open',!!s.open);
+  $('#listname').textContent='Needs you';
+  $$('.threads .list').forEach(function(l){l.hidden=l.id!==(s.list||'list-needs')});
+  $$('.app>.thread').forEach(function(t){t.hidden=t.id!==(s.th||'th-touch');t.classList.remove('archived');var b=t.querySelector('.archbar');if(b)b.hidden=true});
+  $$('.threads .t').forEach(function(t){t.removeAttribute('aria-current')});
+  if(s.row)$('#'+s.row).setAttribute('aria-current','true');
+  $$('.work button').forEach(function(b){b.removeAttribute('aria-current')});
+  $('#'+(s.nav||'nav-needs')).setAttribute('aria-current','true');
+  if(s.q)app.dataset.q=s.q;
+  muted={};applyMuted();
+  var touch=$('#row-touch').parentNode,red=$('#row-red').parentNode,list=$('#list-needs');
+  var ref=s.q?$('#yours').nextSibling:red.nextSibling;
+  if(ref!==touch._home&&ref!==touch){list.insertBefore(touch._home,ref);list.insertBefore(touch,ref)}
+  var n=$('#needs-n');n.hidden=!!s.empty;n.dataset.base=s.trouble?'3':s.q?'1':'2';
+  if(s.sys)app.dataset.sys=s.sys;
+  $('#sys-dot').className='dot '+(s.sys?'paused':s.trouble?'trouble':'ok');
+  $('#sys-n').textContent=s.sys?'paused':s.trouble?'main is red':'all running';
+  $('#nav-release').hidden=!s.newwork;
+  $('#ev-moved').hidden=true;
+  $$('.added').forEach(function(a){a.remove()});
+  $$('.trow').forEach(function(w){delete w.dataset.archived;w.classList.remove('hover')});
+  if(s.muted)muted[s.muted]=1;
+  if(s.trouble)delete red.dataset.off;else red.dataset.off='1';
+  applyMuted();
+  if(s.hover)$('#row-touch').parentNode.classList.add('hover');
+  $$('.notice').forEach(function(a){a.hidden=false});
+  closePicker();
+  composers.forEach(function(f){var t=f.querySelector('textarea');t.value='';t.style.height='';f._tags=[];f._ccs=[];renderChips(f)});
+  ntReset('');
+  setRead(s.read||'one');setSum(s.sum||'none');
+  if(s.run)s.run();
+  if(s.dlg)$('#'+s.dlg).showModal();
+  if(s.scroll){var e=document.getElementById(s.scroll);if(matchMedia("(max-width:899px)").matches)window.scrollTo(0,e.getBoundingClientRect().top+window.scrollY-160);else e.scrollIntoView({block:"center"})}
+  else if(s.th)document.querySelector('#'+s.th+' .posts')&&(document.querySelector('#'+s.th+' .posts').scrollTop=0);
+}
+function go(h){if(location.hash!==h)location.hash=h;show()}
+window.addEventListener('hashchange',function(){if(location.hash!==shown)show()});
+document.addEventListener('click',function(e){
+  var g=e.target.closest('[data-go]');if(g){e.preventDefault();go(g.dataset.go)}
+});
+/* the pieces of work without their own sketch keep the first sketch's behaviour */
+$$('.work button[data-view]').forEach(function(b){
   b.addEventListener('click',function(){
-    document.querySelectorAll('.work button').forEach(function(x){x.removeAttribute('aria-current')});
+    var v=b.dataset.view;
+    go(v==='dm'?'#dm':'#needs');
+    $$('.work button').forEach(function(x){x.removeAttribute('aria-current')});
     b.setAttribute('aria-current','true');
-    var v=b.dataset.view, name=b.firstChild.textContent.trim()||b.textContent.trim();
-    document.querySelector('.app').dataset.view=v;
-    if(v==='threads')document.getElementById('listname').textContent=name;
-    if(v==='dm')document.getElementById('dmname').textContent=b.querySelector('span').textContent.trim();
+    if(v==='threads')$('#listname').textContent=b.firstChild.textContent.trim();
+    if(v==='dm')$('#dmname').textContent=b.querySelector('span').textContent.trim();
   });
 });
+show();
 </script>
 </body>
 </html>
