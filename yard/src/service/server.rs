@@ -31,7 +31,7 @@ use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
 use crate::dispatcher::{admit, parked, pass};
 use crate::ports::clock::Clock;
-use crate::ports::github::live::TokenCache;
+use crate::ports::github::live::{GhToken, TokenCache};
 use crate::store::{Store, StoreError};
 use crate::types::TicketId;
 
@@ -373,28 +373,59 @@ impl Server {
 
 /// `yard gh-token`: a 1-hour token of the agents App for `repo` alone, with
 /// the permissions [`authz::gh_token_permissions`] gives `actor`. Its
-/// GitHub calls are logged with the actor. The text is the bare token; the
-/// value is `{token, expires_at}`.
+/// GitHub calls are logged with the actor, and the request itself writes one
+/// `github_calls` row with the actor, the repo and how it ended, refused or
+/// not. A token whose row cannot be written is withheld. The text is the
+/// bare token; the value is `{token, expires_at}`.
 pub fn gh_token(config: &Config, actor: &actor::Actor, repo: &str) -> Result<Output, CliError> {
-    let name = actor.name();
-    if !config.repos.contains_key(repo) {
-        return Err(CliError::Service(format!(
-            "{repo} is not a repo yard serves"
-        )));
-    }
-    let permissions = authz::gh_token_permissions(actor)
-        .ok_or_else(|| CliError::Service(format!("{name} may not get a GitHub token")))?;
-    let base = &config.repos[repo].base_branch;
-    let github = crate::cli::live_github(config, base, &TokenCache::default())?.with_actor(name);
-    let issued = github
-        .scoped_token(repo, &permissions)
-        .map_err(|error| CliError::Service(error.to_string()))?;
+    let result = issue_gh_token(config, actor, repo);
+    let outcome = match &result {
+        Ok(_) => "granted",
+        Err((outcome, _)) => outcome,
+    };
+    let store = Store::open_configured(config, Arc::new(crate::ports::clock::SystemClock))?;
+    store.record_github_call(&crate::store::GithubCall {
+        app: "agents".to_string(),
+        method: "gh-token".to_string(),
+        route: repo.to_string(),
+        status: None,
+        remaining: None,
+        ticket: None,
+        actor: Some(actor.name()),
+        outcome: Some(outcome.to_string()),
+    })?;
+    let issued = result.map_err(|(_, error)| error)?;
     Ok(Output {
         value: serde_json::to_value(&issued)?,
         text: issued.token,
         code: 0,
         raw: false,
     })
+}
+
+/// The token [`gh_token`] hands out, or the outcome its row records and the
+/// error: `unconfigured`, `refused` or `github_error`.
+fn issue_gh_token(
+    config: &Config,
+    actor: &actor::Actor,
+    repo: &str,
+) -> Result<GhToken, (&'static str, CliError)> {
+    let name = actor.name();
+    let Some(served) = config.repos.get(repo) else {
+        let error = CliError::Service(format!("{repo} is not a repo yard serves"));
+        return Err(("unconfigured", error));
+    };
+    let permissions = authz::gh_token_permissions(actor).ok_or_else(|| {
+        let error = CliError::Service(format!("{name} may not get a GitHub token"));
+        ("refused", error)
+    })?;
+    let github_error = |error: CliError| ("github_error", error);
+    let github = crate::cli::live_github(config, &served.base_branch, &TokenCache::default())
+        .map_err(|error| github_error(error.into()))?
+        .with_actor(name);
+    github
+        .scoped_token(repo, &permissions)
+        .map_err(|error| github_error(CliError::Service(error.to_string())))
 }
 
 /// The `yard status` payload and its text: launching, red mains, running
@@ -750,11 +781,50 @@ mod tests {
         let store =
             Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
         let calls = store.github_calls(crate::types::Timestamp(0)).unwrap();
-        assert_eq!(calls.len(), 2);
+        assert_eq!(calls.len(), 3);
         assert!(
             calls
                 .iter()
                 .all(|(_, call)| call.actor.as_deref() == Some("lane:t-1"))
+        );
+        assert_eq!(calls[2].1.outcome.as_deref(), Some("granted"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_refused_or_unconfigured_gh_token_request_still_leaves_a_row() {
+        let dir = std::env::temp_dir().join(format!("yard-gh-refused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = crate::config::testing::text("yard.db");
+        let config = Config::parse(&text, &dir).unwrap();
+        let surveyor = actor::Actor::Identity("surveyor".to_string());
+        let lane = actor::Actor::Identity("lane:t-1".to_string());
+
+        assert!(gh_token(&config, &surveyor, "example/widgets").is_err());
+        assert!(gh_token(&config, &lane, "example/unknown").is_err());
+
+        let store =
+            Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
+        let rows: Vec<_> = store
+            .github_calls(crate::types::Timestamp(0))
+            .unwrap()
+            .into_iter()
+            .map(|(_, call)| (call.actor, call.route, call.outcome))
+            .collect();
+        let row = |actor: &str, repo: &str, outcome: &str| {
+            (
+                Some(actor.to_string()),
+                repo.to_string(),
+                Some(outcome.to_string()),
+            )
+        };
+        assert_eq!(
+            rows,
+            [
+                row("surveyor", "example/widgets", "refused"),
+                row("lane:t-1", "example/unknown", "unconfigured"),
+            ]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

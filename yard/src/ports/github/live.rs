@@ -805,6 +805,7 @@ impl LiveGitHub {
                 remaining: sent.remaining,
                 ticket: self.ticket.get(),
                 actor: self.actor.clone(),
+                outcome: None,
             });
             let (answer, wait) = sent.result?;
             if answer.status >= 500 {
