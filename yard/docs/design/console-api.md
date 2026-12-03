@@ -1,6 +1,6 @@
 # Console API
 
-Status: slices 1 to 3 below are served; the rest is a proposal, 2026-12-02. The front end in `yard/console/` reads this API, and runs today against `yard/console/fixtures/` (open `index.html?fixtures=1` from any static file server). Spec 4.7 and 4.8 say what the console is; this page says what it reads and writes, and where yardd finds each field.
+Status: slices 1 to 3 and 5 below are served; the rest is a proposal, 2026-12-02. The front end in `yard/console/` reads this API, and runs today against `yard/console/fixtures/` (open `index.html?fixtures=1` from any static file server). Spec 4.7 and 4.8 say what the console is; this page says what it reads and writes, and where yardd finds each field.
 
 ## Rules
 
@@ -142,9 +142,9 @@ Fixture: `fixtures/roles.json`.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
-| `roles[].name` | string | Role name | configuration (the three roles) |
-| `roles[].doing` | string or null | The one line the role sets | not stored yet |
-| `roles[].since` | ms or null | When it set that line | not stored yet |
+| `roles[].name` | string | Role name | the three roles, `ROLES` in `store/roles.rs` |
+| `roles[].doing` | string or null | The one line the role sets; `null` until it sets one | role_status.doing, set by `yard status --role <name> --doing <s> [--waiting <s>]...` |
+| `roles[].since` | ms or null | When it set that line; setting the same line again keeps the time | role_status.since |
 
 ### GET /api/roles/{name}
 
@@ -153,7 +153,7 @@ A role's status sheet. Fixture: `fixtures/roles/*.json`. Unknown role: 404.
 | Field | Type | Meaning | Source |
 |---|---|---|---|
 | `name`, `doing`, `since` | | As in the list | As in the list |
-| `waiting` | string[] | What it waits on, as the role wrote it | not stored yet |
+| `waiting` | string[] | What it waits on, as the role wrote it; `[]` until it sets any | role_status.waiting |
 | `posts[].id` | integer | Post id | posts.id |
 | `posts[].at` | ms | When posted | posts.at |
 | `posts[].sender` | string | The role | posts.sender |
@@ -161,8 +161,8 @@ A role's status sheet. Fixture: `fixtures/roles/*.json`. Unknown role: 404.
 | `posts[].ticket` | string or null | Ticket it is about | posts.ticket |
 | `posts[].lines` | string[] | The body, one entry per line | posts.body split on newlines |
 | `posts[].decision` | object or null | For a decision post | |
-| `posts[].decision.id` | string or null | Decision id | decisions, when the post names a ticket decision; a decision with no ticket has no id in the store (not stored yet) |
-| `posts[].decision.ratified_by` | string or null | Ratifying role | decisions.ratified_by |
+| `posts[].decision.id` | string or null | Decision id | the first `D-<ticket>-<n>` in the post's body that the decisions table holds; `null` when it names none (a decision with no ticket has no id in the store) |
+| `posts[].decision.ratified_by` | string or null | Ratifying role | decisions.ratified_by of that decision |
 | `posts[].decision.ratified_at` | ms or null | When ratified | not stored yet: decisions has no ratification time |
 
 Posts are today's posts sent by the role, of kinds `decision`, `alert` and `report`. The sheet's open topics with the owner come from `GET /api/topics?state=open&role=<name>`, each showing who owes the next post; they take the place of separate lists of questions and notes.
@@ -287,6 +287,8 @@ Done when:
 - [ ] Each write goes through the same store calls as `yard post` and `yard close`, so the board's checks are not written twice.
 
 ### 5. Role sheets
+
+Built (#101).
 
 Done when:
 - [ ] A migration adds role status: `doing`, `since`, `waiting`, set by a new `yard status --role <name> --doing <s> [--waiting <s>]...`.
