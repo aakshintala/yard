@@ -2960,6 +2960,103 @@ fn a_repair_that_changes_nothing_parks_and_the_check_is_not_run_again() {
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 1);
 }
 
+/// A check that fails, then a repair build that leaves the worktree as it
+/// was, then the park that follows and its unpark.
+fn unparked_after_a_repair_that_changed_nothing(world: &World) -> TicketId {
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    let builds = Cell::new(0);
+    let started = |kind| {
+        if kind == JobKind::Build && builds.replace(builds.get() + 1) == 1 {
+            world.git.leave_unchanged();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
+        panic!("expected a park");
+    };
+    assert!(report.seen.contains("changed nothing"), "{}", report.seen);
+    unpark(world, ticket);
+    ticket
+}
+
+#[test]
+fn unparking_after_a_repair_that_changed_nothing_checks_the_same_head_again() {
+    let world = World::new();
+    let ticket = unparked_after_a_repair_that_changed_nothing(&world);
+    let events = world.store.events(ticket).unwrap();
+    let failed = events.iter().find(|e| e.name == "check.failed").unwrap();
+    let head = failed.payload["commit"].as_str().unwrap().to_string();
+
+    world.run(ticket);
+
+    let record = world.record(ticket);
+    let unparked = record.iter().position(|name| name == "unparked").unwrap();
+    assert_eq!(record[unparked + 1], "check.done", "{record:?}");
+    assert!(
+        !record.contains(&"check.repaired".to_string()),
+        "{record:?}"
+    );
+    assert_eq!(checked(&world, ticket), [head]);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+}
+
+#[test]
+fn a_check_that_fails_again_after_that_unpark_parks_with_no_repair() {
+    let world = World::new();
+    let ticket = unparked_after_a_repair_that_changed_nothing(&world);
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+
+    assert_eq!(report.step, Step::Check);
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    let record = world.record(ticket);
+    let unparked = record.iter().position(|name| name == "unparked").unwrap();
+    assert_eq!(record[unparked + 1..], ["parked"], "{record:?}");
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+}
+
+/// The rerun after that unpark fails on tests the base fails too, with base
+/// CI green: the ticket parks, as any failed rerun does, and files no host
+/// ticket.
+#[test]
+fn a_rerun_after_that_unpark_that_fails_on_the_base_too_parks_and_files_no_host_ticket() {
+    let world = World::new();
+    let ticket = unparked_after_a_repair_that_changed_nothing(&world);
+    world.github.set_base(BaseCi::Green);
+    let output = local_failure(&["widgets::holds_three"], &["widgets::holds_three"]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+
+    assert_eq!(report.step, Step::Check);
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    let record = world.record(ticket);
+    assert!(!record.contains(&"check.done".to_string()), "{record:?}");
+    assert!(!record.contains(&"host.filed".to_string()), "{record:?}");
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
+    assert_eq!(world.store.list_tickets().unwrap().len(), 1);
+}
+
 #[test]
 fn a_failed_check_on_a_head_no_job_made_parks_with_no_repair() {
     let world = World::new();
