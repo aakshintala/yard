@@ -1,22 +1,26 @@
 //! The dispatcher: the part of `yardd` that launches conductor passes.
 //!
-//! Each tick it makes a backup when one is due, reads main's CI for every
-//! repo, then, unless launching is paused, launches a pass on its own thread
+//! Each tick it makes a backup when one is due, fires the commitments whose
+//! time has come, reads main's CI for every repo, then, unless launching is paused, launches a pass on its own thread
 //! for each ticket that may run:
 //!
 //! - A ticket this host holds the claim on (in flight, last pass ended in a
 //!   wait) runs again once its wait is over. It already holds a lane.
 //! - A ticket on the ready list starts while the host has a free lane, its
 //!   repo's main is green, and no sweep shares its repo.
+//! - A ticket whose close was requested starts as a ready ticket does, even
+//!   with open blockers: the close runs whatever blocks the ticket.
 //!
-//! Neither runs while a pass over it is running, nor while its last record
-//! is a park or a spend stop: `yard unpark` puts it back. [`admit`] holds
+//! None runs while a pass over it is running, nor while a park or a spend
+//! stop has no unpark or close request after it. [`admit`] holds
 //! these checks, and `yard run` through `yardd` goes through it too.
 //!
 //! A pass that ends in an error is not a park: the ticket runs again after
 //! the wait, and after [`MAX_ERRORS`] errors in a row it parks with
 //! `pass_failed`.
 
+use std::any::Any;
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -31,11 +35,14 @@ use crate::conductor::{
 use crate::config::Config;
 use crate::ports::clock::Clock;
 use crate::service::{Lanes, Shared, holder};
-use crate::store::{Caps, Spend, Store, StoreError, Ticket, TicketKind, TicketState};
+use crate::store::{Caps, EventRow, Spend, Store, StoreError, Ticket, TicketKind, TicketState};
 use crate::types::{TicketId, Timestamp};
 
-/// Event names that stop a ticket until a later record (`unparked`) follows.
+/// Event names that stop a ticket until one of [`RELEASES`] follows.
 pub const STOPS: [&str; 2] = ["parked", SPEND_STOPPED];
+/// Event names that release a stop: an unpark, or a close request, which
+/// must run.
+pub const RELEASES: [&str; 2] = [UNPARKED, "close.requested"];
 /// Appended when a ticket's spend passes the brake.
 pub const SPEND_STOPPED: &str = "spend.stopped";
 /// Appended by `yard unpark`: the ticket may run again.
@@ -88,12 +95,15 @@ impl Dispatcher {
         })
     }
 
-    /// Tick forever, `tick_secs` apart.
+    /// Tick forever, `tick_secs` apart. A tick that panics is logged and
+    /// the next tick runs as usual.
     pub fn run(mut self) {
         let every = Duration::from_secs(self.config.service.tick_secs);
         loop {
-            if let Err(error) = self.tick() {
-                eprintln!("yardd: dispatcher: {error}");
+            match std::panic::catch_unwind(AssertUnwindSafe(|| self.tick())) {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => eprintln!("yardd: dispatcher: {error}"),
+                Err(panic) => eprintln!("yardd: dispatcher: a tick panicked: {}", said(&*panic)),
             }
             std::thread::sleep(every);
         }
@@ -111,6 +121,9 @@ impl Dispatcher {
         self.passes.retain(|pass| !pass.is_finished());
         let now = self.clock.now();
         let backup = self.backup(now);
+        if let Err(error) = self.store.fire_due() {
+            eprintln!("yardd: firing timed commitments: {error}");
+        }
         self.read_main();
         let launched = self.launch(now);
         backup?;
@@ -148,8 +161,13 @@ impl Dispatcher {
         }
         let held = self.store.held_by(&holder(&self.config.service.host))?;
         let ready = self.store.ready_list()?;
+        // A requested close drops the claim and may have open blockers, so
+        // it can be in neither list.
+        let closes = self.store.close_requested()?;
+        // A ticket in two lists is let in once: `admit` counts it running.
         let candidates = held.iter().copied();
         let candidates = candidates.chain(ready.iter().map(|ticket| ticket.id));
+        let candidates = candidates.chain(closes);
         let mut medians = None;
         let mut launched = Vec::new();
         for id in candidates {
@@ -164,20 +182,41 @@ impl Dispatcher {
             if admit(&self.store, &self.config, &self.shared, id, &mut medians)?.is_err() {
                 continue;
             }
-            self.start(id);
-            launched.push(id);
+            if self.start(id) {
+                launched.push(id);
+            }
         }
         Ok(launched)
     }
 
-    fn start(&mut self, id: TicketId) {
+    /// Start a pass over a ticket `admit` let in, on its own thread. When
+    /// the thread cannot be made, the admission is undone and the ticket
+    /// waits as after an error.
+    fn start(&mut self, id: TicketId) -> bool {
         let (lanes, shared, clock) = (self.lanes.clone(), self.shared.clone(), self.clock.clone());
         let config = self.config.clone();
-        self.passes.push(std::thread::spawn(move || {
-            if let Err(error) = pass(&*lanes, &shared, &clock, &config, id) {
-                eprintln!("yardd: pass over {id}: {error}");
+        let spawned = std::thread::Builder::new()
+            .name(format!("pass {id}"))
+            .spawn(move || {
+                if let Err(error) = pass(&*lanes, &shared, &clock, &config, id) {
+                    eprintln!("yardd: pass over {id}: {error}");
+                }
+            });
+        match spawned {
+            Ok(pass) => {
+                self.passes.push(pass);
+                true
             }
-        }));
+            Err(error) => {
+                eprintln!("yardd: starting a pass over {id}: {error}");
+                let wait = Duration::from_secs(self.config.service.wait_secs);
+                let again = self.clock.now().plus(wait);
+                let mut state = self.shared.lock();
+                state.running.remove(&id);
+                state.not_before.insert(id, again);
+                false
+            }
+        }
     }
 
     /// Write a backup when none was made in this run of the service or the
@@ -240,9 +279,9 @@ pub fn caps(store: &Store, config: &Config) -> Result<Caps, StoreError> {
 /// nothing starts.
 ///
 /// No pass starts while launching is paused, while one over the ticket
-/// runs, or while its last record is a park or a spend stop. A ticket this
-/// host does not hold needs a free lane, a green main and no sweep sharing
-/// its repo. The spend brake may stop it here.
+/// runs, or while a park or a spend stop has no release after it. A ticket
+/// this host does not hold needs a free lane, a green main and no sweep
+/// sharing its repo. The spend brake may stop it here.
 pub fn admit(
     store: &Store,
     config: &Config,
@@ -266,14 +305,9 @@ pub fn admit(
         )));
     }
     let ticket = store.ticket(id)?;
-    let events = store.events(id)?;
-    if let Some(last) = events
-        .last()
-        .filter(|last| STOPS.contains(&last.name.as_str()))
-    {
+    if let Some(stop) = stopped(&store.events(id)?) {
         return Ok(Err(format!(
-            "{id}'s last record is {}: yard unpark it first",
-            last.name
+            "{id} is stopped by {stop}: yard unpark it first"
         )));
     }
     let held = store.held_by(&holder(&config.service.host))?;
@@ -302,6 +336,28 @@ pub fn admit(
     Ok(Ok(()))
 }
 
+/// The text a panic was raised with, when it is text.
+fn said(panic: &(dyn Any + Send)) -> &str {
+    match (panic.downcast_ref::<&str>(), panic.downcast_ref::<String>()) {
+        (Some(text), _) => text,
+        (_, Some(text)) => text,
+        _ => "no message",
+    }
+}
+
+/// The name of the last stop in `events` when no release follows it: any
+/// other record after a park (a tier change, an ack, a settle) leaves the
+/// ticket stopped.
+fn stopped(events: &[EventRow]) -> Option<&str> {
+    let at = events
+        .iter()
+        .rposition(|event| STOPS.contains(&event.name.as_str()))?;
+    let released = events[at + 1..]
+        .iter()
+        .any(|event| RELEASES.contains(&event.name.as_str()));
+    (!released).then(|| events[at].name.as_str())
+}
+
 /// Run one pass over a ticket [`admit`] let in, then stop counting it as
 /// running and note when it may run again: after the time GitHub asked for
 /// on a rate limit, after the configured wait on any other wait or an
@@ -310,6 +366,9 @@ pub fn admit(
 /// running until the park is written, and the error count clears only once
 /// it is. The count is the larger of this process's own and the ticket's
 /// stored runs that ended in an error, so a restart does not reset it.
+///
+/// A panic anywhere in the pass also stops counting the ticket as running,
+/// and it runs again after the configured wait.
 pub fn pass(
     lanes: &dyn Lanes,
     shared: &Shared,
@@ -318,6 +377,13 @@ pub fn pass(
     id: TicketId,
 ) -> Result<Report, ConductorError> {
     let wait = Duration::from_secs(config.service.wait_secs);
+    // Declared first, so it drops last: after any lock this pass holds.
+    let _unwind = Unwind {
+        shared,
+        clock,
+        id,
+        wait,
+    };
     let result = lanes.pass(id, shared);
     let stored = match &result {
         Err(ConductorError::PassRunning(_)) | Ok(_) => None,
@@ -388,6 +454,27 @@ pub fn pass(
         }
     }
     result
+}
+
+/// Undoes a pass's admission when the pass unwinds from a panic: on a
+/// normal return [`pass`] does it.
+struct Unwind<'a> {
+    shared: &'a Shared,
+    clock: &'a Arc<dyn Clock>,
+    id: TicketId,
+    wait: Duration,
+}
+
+impl Drop for Unwind<'_> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        let again = self.clock.now().plus(self.wait);
+        let mut state = self.shared.lock();
+        state.running.remove(&self.id);
+        state.not_before.insert(self.id, again);
+    }
 }
 
 /// The seq of the ticket's latest `unparked` (0 if none), and how many of its
@@ -821,6 +908,94 @@ mod tests {
         dispatcher.tick().unwrap();
         assert!(shared.lock().red.is_empty());
         assert_eq!(changes(&store), [(true, 1_000), (false, 4_000)]);
+    }
+
+    /// Every pass panics; main is green.
+    struct Panicking;
+
+    impl Lanes for Panicking {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            panic!("a pass that panics");
+        }
+
+        fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn a_pass_that_panics_stops_counting_its_ticket_as_running() {
+        let config = config("pass-panics");
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let id = ticket(
+            &Store::open(&config.database, clock.clone()).unwrap(),
+            "a",
+            &[],
+        )
+        .id;
+        let shared = Arc::new(Shared::new(1));
+        let mut dispatcher =
+            Dispatcher::new(config.clone(), clock, Arc::new(Panicking), shared.clone()).unwrap();
+
+        assert_eq!(dispatcher.tick().unwrap(), [id]);
+        dispatcher.settle();
+
+        let state = shared.lock();
+        assert!(!state.running.contains(&id));
+        let wait = Duration::from_secs(config.service.wait_secs);
+        assert_eq!(
+            state.not_before.get(&id),
+            Some(&Timestamp(1_000).plus(wait))
+        );
+    }
+
+    /// Main's first read panics, the second is green; later reads block, so
+    /// the dispatcher stops ticking once the test has what it needs.
+    struct PanicsOnce {
+        reads: std::sync::atomic::AtomicUsize,
+        second: Mutex<std::sync::mpsc::Sender<()>>,
+    }
+
+    impl Lanes for PanicsOnce {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            unreachable!("no ticket to launch")
+        }
+
+        fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
+            match self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => panic!("main's first read panics"),
+                1 => {
+                    self.second.lock().unwrap().send(()).unwrap();
+                    Ok(true)
+                }
+                _ => loop {
+                    std::thread::park();
+                },
+            }
+        }
+    }
+
+    #[test]
+    fn a_tick_that_panics_does_not_end_the_dispatcher() {
+        let mut config = config("tick-panics");
+        config.service.tick_secs = 0;
+        let clock: Arc<dyn Clock> =
+            Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let (second, read_again) = std::sync::mpsc::channel();
+        let lanes = Arc::new(PanicsOnce {
+            reads: 0.into(),
+            second: Mutex::new(second),
+        });
+        let shared = Arc::new(Shared::new(1));
+        let dispatcher = Dispatcher::new(config, clock, lanes, shared).unwrap();
+
+        let running = std::thread::spawn(move || dispatcher.run());
+
+        read_again
+            .recv_timeout(Duration::from_secs(10))
+            .expect("main read again after the panic");
+        assert!(!running.is_finished());
     }
 
     fn spend(tokens: i64, wall_ms: i64) -> Spend {

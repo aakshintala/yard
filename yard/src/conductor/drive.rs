@@ -571,7 +571,23 @@ impl Conductor<'_> {
                     return self
                         .repair_merge(ticket, run, facts, worktree, pending, brief, authors);
                 }
-                let before = self.git.current_head(worktree)?;
+                // A pass that died after the merge commit and before its
+                // event, or a role that resolved a conflict by hand, left the
+                // worktree ahead of the record: a merge of main is recorded
+                // now and the pass goes on. Any other new head is a commit by
+                // hand, which the reviews must see. Main is merged only onto
+                // the recorded head, so no merge hides such a commit.
+                let head = self.git.current_head(worktree)?;
+                let recorded = need(&facts.head, "a commit")?;
+                if recorded != &head {
+                    let event = match self.git.is_main_merge(worktree, &head, recorded)? {
+                        true => Event::MainMerged { commit: head },
+                        false => Event::WorktreeMoved { commit: head },
+                    };
+                    self.append(ticket.id, &event)?;
+                    return Ok(());
+                }
+                let before = head;
                 let seen = match self.git.merge_main(worktree)? {
                     MergeMain::Merged(_) if facts.main_merges >= MAIN_MERGES => {
                         self.git.reset(worktree, &before)?;
@@ -598,14 +614,6 @@ impl Conductor<'_> {
                         return Ok(());
                     }
                     MergeMain::UpToDate => {
-                        // A pass that died after the merge commit and before
-                        // its event left the worktree ahead of the record:
-                        // the merge is recorded now and the pass goes on.
-                        let head = self.git.current_head(worktree)?;
-                        if facts.head.as_ref() != Some(&head) {
-                            self.append(ticket.id, &Event::MainMerged { commit: head })?;
-                            return Ok(());
-                        }
                         // GitHub's view of main is ahead of the fetch, or its
                         // answer is stale: merging again would loop in this pass.
                         "GitHub reports the pull request conflicts with main, and main is \

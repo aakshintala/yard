@@ -37,8 +37,10 @@ async function load(name) {
     raw[name] = text; data[name] = parsed;
     return true;
   } catch (e) {
+    // A second failure with the same message changes nothing on screen: no redraw, so a poll against a down yardd leaves focus alone.
+    const same = errors[name] === e.message;
     errors[name] = e.message;
-    return true;
+    return !same;
   }
 }
 const TAB_SOURCE = { needs: "needs-you", tickets: "tickets", roles: "roles", activity: "activity", system: "system" };
@@ -79,11 +81,23 @@ setInterval(() => {
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 
 /* ---------- writes ---------- */
+/* Every write carries a passkey assertion over exactly that request: yardd issues a challenge for the method, path and body,
+   the device signs it after checking who holds it, and yardd runs the write only if the assertion matches (design: Passkey). */
+async function assertion(path, body) {
+  if (typeof PublicKeyCredential === "undefined" || !PublicKeyCredential.parseRequestOptionsFromJSON) throw new Error("this browser has no passkeys here: open the console over https");
+  const r = await fetch(new URL("auth/challenge", location.href), { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ method: "POST", path, body }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || "HTTP " + r.status);
+  const got = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(j.publicKey) });
+  return btoa(JSON.stringify(got.toJSON()));
+}
 /* Resolves to yardd's reply when it accepted the write, else false. */
 async function send(path, body, done) {
   if (FIXTURES) { toast("fixtures: nothing was sent"); return false; }
   try {
-    const r = await fetch(`api/${path}`, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body) });
+    const url = new URL(`api/${path}`, location.href), text = JSON.stringify(body);
+    const signed = await assertion(url.pathname + url.search, text);
+    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json", "X-Yard-Assertion": signed }, body: text });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.ok) { toast(`Not sent: ${j.error || "HTTP " + r.status}`); return false; }
     toast(j.text || done);
@@ -175,17 +189,31 @@ function subtitle() {
     case "system": return d.launching.on ? "launching on" : "launching paused";
   }
 }
+/* Keyboard focus survives a rewrite: before one, the selector of the focused element when it sits in a region about to be rewritten; after, focus the match. */
+function focusKey(regions) {
+  const a = document.activeElement;
+  if (!a || !a.dataset || !regions.some(r => r.contains(a))) return null;
+  const q = v => String(v).replace(/["\\]/g, "\\$&");
+  let sel = Object.entries(a.dataset).map(([k, v]) => k === "older" ? "[data-older]" : `[data-${k.replace(/[A-Z]/g, c => "-" + c.toLowerCase())}="${q(v)}"]`).join("");   // "Show older" carries the next cursor, which changes
+  const href = a.getAttribute && a.getAttribute("href");
+  if (href) sel += `[href="${q(href)}"]`;
+  return sel || null;
+}
+function restoreFocus(sel, regions) {
+  const n = sel && regions.map(r => r.querySelector(sel)).find(Boolean);
+  if (n) n.focus({ preventScroll: true });
+}
 function render() {
+  const regions = [$("#tabbar"), $("#main")], key = focusKey(regions);
   renderTabs();
   const title = TABS.find(t => t[0] === state.tab)[1];
   $("#screen-title").textContent = title;
   document.title = openCount() ? `(${openCount()}) Yard` : "Yard";
   $("#screen-sub").textContent = subtitle();
   const name = TAB_SOURCE[state.tab];
-  const a = document.activeElement, keep = a && a.dataset && a.dataset.open ? [a.dataset.open, a.dataset.id] : null;
   $("#main").innerHTML = data[name] ? SCREENS[state.tab](data[name]) : failed(name);
   markSelected();
-  if (keep) { const r = listRows().find(b => b.dataset.open === keep[0] && b.dataset.id === keep[1]); if (r) r.focus(); }
+  restoreFocus(key, regions);
 }
 
 /* ---------- screens ---------- */
@@ -310,7 +338,12 @@ function markSelected() {
   });
 }
 /* The phone's detail covers the page, so the page must not scroll under it; at laptop width it does not. */
-const syncLock = () => { document.body.style.overflow = state.detail && !wide() ? "hidden" : ""; };
+/* It also makes the covered list and tab bar inert: no Tab stop and no screen-reader reach under the detail. */
+function syncLock() {
+  const covered = !!state.detail && !wide();
+  document.body.style.overflow = covered ? "hidden" : "";
+  $(".app").inert = covered; $("nav.tabs").inert = covered;
+}
 window.addEventListener("resize", syncLock);
 /* The row index after a j/k step from i of n rows; from no row, j goes to the first and k to the last. */
 const step = (n, i, dir) => !n ? -1 : i < 0 ? (dir > 0 ? 0 : n - 1) : Math.max(0, Math.min(n - 1, i + dir));
@@ -332,7 +365,7 @@ function openDetail(kind, id) {
 function closeDetail() {
   const was = state.detail;
   state.detail = null; state.src = null;
-  $("#detail").hidden = true; document.body.style.overflow = "";
+  $("#detail").hidden = true; syncLock();   // before render: an inert row cannot take focus back
   render();
   // The list was redrawn: put focus back on the row that was open, else where it was before.
   const row = listRows().find(b => b.dataset.open === was.kind && b.dataset.id === String(was.id));
@@ -381,6 +414,7 @@ function renderDetail(full) {
   }
   const typing = [...document.querySelectorAll("#detail textarea")].some(t => t === document.activeElement);
   if (!full && typing && !flipped) return;
+  const regions = [$("#detail-body")], key = focusKey(regions);
   const label = detailLabel();
   const body = !v ? failed(name) : d.kind === "t" ? ticketView(v, more.map(n => data[n])) : d.kind === "r" ? roleView(v, data[more[0]])
     : d.kind === "topic" ? topicView(v) : archiveView(v);
@@ -390,6 +424,7 @@ function renderDetail(full) {
   $("#detail-title").textContent = label;
   $("#detail").setAttribute("aria-label", label);
   $("#detail .screen").innerHTML = body;
+  restoreFocus(key, regions);
 }
 
 const KIND_WORD = { question: "asked", note: "note", reply: "reply", answer: "answer", closed: "closed" };
@@ -471,7 +506,7 @@ function roleView(r, topics) {
 }
 
 /* ---------- confirm sheet ---------- */
-const PASSKEY = `<div class="pk">Passkey required</div><p class="note">The passkey step comes in a later slice; this one sends without it. The press is recorded on the board with the time and your name as owner.</p>`;
+const PASSKEY = `<div class="pk">Passkey required</div><p class="note">Your device asks for your passkey when you confirm, and yardd acts only once it has checked it. The press is recorded on the board with the time and your name as owner.</p>`;
 function openSheet(html, onConfirm, confirmLabel, plain, check) {
   const s = $("#sheet");
   $("#sheet-body").innerHTML = html + (plain ? "" : PASSKEY) + `

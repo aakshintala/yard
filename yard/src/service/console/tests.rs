@@ -23,11 +23,20 @@ impl Drop for World {
 }
 
 fn world(name: &str, timeout: Duration) -> World {
-    world_with(name, timeout, None)
+    world_at(name, timeout, None, false)
 }
 
 /// A world whose config has `[console] origin`.
 fn world_with(name: &str, timeout: Duration, origin: Option<&str>) -> World {
+    world_at(name, timeout, origin, false)
+}
+
+/// A world whose console is a WebAuthn relying party on `localhost`.
+fn world_with_passkeys(name: &str) -> World {
+    world_at(name, Duration::from_secs(5), None, true)
+}
+
+fn world_at(name: &str, timeout: Duration, origin: Option<&str>, passkeys: bool) -> World {
     let dir = std::env::temp_dir().join(format!("yard-console-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -35,6 +44,7 @@ fn world_with(name: &str, timeout: Duration, origin: Option<&str>) -> World {
     config.console = origin.map(|origin| crate::config::Console {
         listen: "127.0.0.1:7878".parse().unwrap(),
         origin: Some(origin.to_string()),
+        rp_id: None,
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -42,6 +52,13 @@ fn world_with(name: &str, timeout: Duration, origin: Option<&str>) -> World {
     let shared = Arc::new(Shared::new(1));
     let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = listener.local_addr().unwrap();
+    if passkeys {
+        config.console = Some(crate::config::Console {
+            listen: addr,
+            rp_id: Some("localhost".to_string()),
+            origin: Some(format!("http://localhost:{}", addr.port())),
+        });
+    }
     let console = Console {
         config,
         clock,
@@ -232,15 +249,14 @@ fn bad_requests_get_their_status() {
         )
         .as_bytes(),
     );
-    assert_eq!(status(&post), "405");
-    assert_eq!(header(&post, "allow"), Some("GET, HEAD"));
-    assert_eq!(
-        status(&send(
-            world.addr,
-            format!("DELETE / HTTP/1.1\r\nOrigin: http://{}\r\n\r\n", world.addr).as_bytes()
-        )),
-        "405"
+    // A write under /api/ is refused before its route is looked at.
+    assert_eq!(status(&post), "401");
+    let delete = send(
+        world.addr,
+        format!("DELETE / HTTP/1.1\r\nOrigin: http://{}\r\n\r\n", world.addr).as_bytes(),
     );
+    assert_eq!(status(&delete), "405");
+    assert_eq!(header(&delete, "allow"), Some("GET, HEAD"));
 
     // 8200 bytes and no end of the head: over 8 KiB.
     let mut long = b"GET / HTTP/1.1\r\nX-Long: ".to_vec();
@@ -391,7 +407,8 @@ fn a_configured_origin_matches_what_a_browser_sends_for_its_default_port() {
     );
     let request = b"POST /api/system HTTP/1.1\r\nHost: box.example.ts.net\r\n\
         Origin: https://box.example.ts.net\r\nContent-Length: 2\r\n\r\n{}";
-    assert_eq!(status(&send(world.addr, request)), "405");
+    // Past the origin check, to the passkey guard.
+    assert_eq!(status(&send(world.addr, request)), "401");
 }
 
 #[test]
@@ -415,15 +432,14 @@ fn a_write_needs_the_consoles_own_origin() {
     ] {
         assert_eq!(post(origin), "403", "{origin:?}");
     }
-    // A known origin gets past the check to the method, which no endpoint
-    // takes yet.
+    // A known origin gets past the check to the passkey guard.
     let port = world.addr.port();
     for origin in [
         format!("http://{}", world.addr),
         format!("http://localhost:{port}"),
         "https://box.example.ts.net".to_string(),
     ] {
-        assert_eq!(post(Some(&origin)), "405", "{origin}");
+        assert_eq!(post(Some(&origin)), "401", "{origin}");
     }
     // A read needs no `Origin`.
     assert_eq!(status(&get(world.addr, "/api/system")), "200");
@@ -488,6 +504,7 @@ fn a_client_that_sends_slowly_is_dropped_at_its_deadline() {
 }
 
 mod activity;
+mod passkey;
 mod roles;
 mod tickets;
 mod topics;

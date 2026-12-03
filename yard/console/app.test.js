@@ -8,12 +8,13 @@ const assert = require("node:assert/strict");
 const src = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
 
 /* A page whose elements are made on first use, one per selector. */
-function boot({ fixtures, fetch, hash = "", wide = false }) {
+function boot({ fixtures, fetch, get, hash = "", wide = false }) {
   const els = {}, listeners = {}, winListeners = {}, store = new Map();
   let isWide = wide;
   const el = sel => els[sel] || (els[sel] = {
     sel, innerHTML: "", textContent: "", value: "", hidden: false, open: false, disabled: false, dataset: {}, style: {},
-    classList: { toggle() {} }, setAttribute() {}, focus() {}, showModal() {}, close() {}, click() { this.clicked = (this.clicked || 0) + 1; }
+    classList: { toggle() {} }, setAttribute() {}, focus() { this.focused = (this.focused || 0) + 1; }, showModal() {}, close() {}, click() { this.clicked = (this.clicked || 0) + 1; },
+    contains: () => true, querySelector: el
   });
   const document = {
     title: "", hidden: false, activeElement: null, body: { style: {} },
@@ -22,9 +23,12 @@ function boot({ fixtures, fetch, hash = "", wide = false }) {
   };
   const ctx = vm.createContext({
     document, URLSearchParams, JSON, Promise, Date, setTimeout, clearTimeout, console,
-    location: { search: fixtures ? "?fixtures=1" : "", hash },
+    location: { search: fixtures ? "?fixtures=1" : "", hash, href: "https://yard.example/" },
     window: { addEventListener: (n, f) => { winListeners[n] = f; }, scrollTo() {}, matchMedia: () => ({ matches: isWide }) },
-    setInterval() {}, fetch,
+    setInterval() {}, fetch, URL, btoa,
+    /* A browser with a passkey: `get` stands in for the device's prompt. */
+    PublicKeyCredential: { parseRequestOptionsFromJSON: o => o },
+    navigator: { credentials: { get: get || (async () => ({ toJSON: () => ({ id: "cred" }) })) } },
     localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) }
   });
   vm.runInContext(src, ctx);
@@ -128,6 +132,52 @@ test("a reply left as sent clears the box and its draft", async () => {
   await page.click({ dataset: { reply: "1" }, disabled: false });
   assert.equal(box.value, "");
   assert.equal(page.store.has("yard.draft.1"), false);
+});
+
+test("a write gets a challenge for exactly that request and carries the passkey's assertion", async () => {
+  const calls = [];
+  const fetch = async (url, opt) => {
+    if (!opt || opt.method !== "POST") return down();
+    calls.push([String(url), opt]);
+    return { ok: true, status: 200, json: async () => /auth\/challenge$/.test(String(url)) ? { publicKey: { challenge: "c-1" } } : { ok: true, text: "done" } };
+  };
+  let asked;
+  const page = boot({ fixtures: false, fetch, get: async o => { asked = o; return { toJSON: () => ({ id: "cred", response: { signature: "s" } }) }; } });
+  await tick();
+  const sent = await page.run(`send("actions/stop-lane", { ticket: "t-49" }, "done")`);
+  assert.equal(sent.ok, true);
+  assert.equal(calls.length, 2);
+  const body = JSON.stringify({ ticket: "t-49" });
+  assert.equal(calls[0][0], "https://yard.example/auth/challenge");
+  assert.deepEqual(JSON.parse(calls[0][1].body), { method: "POST", path: "/api/actions/stop-lane", body });
+  assert.equal(JSON.stringify(asked), JSON.stringify({ publicKey: { challenge: "c-1" } }));
+  assert.equal(calls[1][0], "https://yard.example/api/actions/stop-lane");
+  assert.equal(calls[1][1].body, body);
+  assert.deepEqual(JSON.parse(atob(calls[1][1].headers["X-Yard-Assertion"])), { id: "cred", response: { signature: "s" } });
+});
+
+test("a write the passkey does not sign is not sent", async () => {
+  const refusals = [
+    [async () => { throw new Error("The operation was cancelled"); }, { ok: true, status: 200, json: async () => ({ publicKey: {} }) }, /Not sent: The operation was cancelled/],
+    [undefined, { ok: false, status: 409, json: async () => ({ ok: false, error: "no passkey is registered" }) }, /Not sent: no passkey is registered/]
+  ];
+  for (const [get, challenge, shown] of refusals) {
+    const posts = [];
+    const page = boot({ fixtures: false, get, fetch: async (url, opt) => { if (!opt || opt.method !== "POST") return down(); posts.push(String(url)); return challenge; } });
+    await tick();
+    assert.equal(await page.run(`send("actions/pause", {}, "done")`), false);
+    assert.deepEqual(posts, ["https://yard.example/auth/challenge"]);
+    assert.match(page.el("#toast").textContent, shown);
+  }
+});
+
+test("the confirm sheet asks for the passkey", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  page.run(`openSheet("<h3>Pause launching</h3>", () => true, "Confirm")`);
+  assert.match(page.el("#sheet-body").innerHTML, /Passkey required/);
+  assert.match(page.el("#sheet-body").innerHTML, /asks for your passkey when you confirm/);
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /later slice/);
 });
 
 test("the page title counts the topics that owe the owner", async () => {
@@ -293,6 +343,93 @@ test("a draft reply survives switching to another topic and back", async () => {
   assert.doesNotMatch(page.run(`topicView(${JSON.stringify(topic(2))})`), /half a thought/);
   page.go("needs/topic/1");
   assert.match(page.run(`topicView(${JSON.stringify(topic(1))})`), /half a thought/);
+});
+
+/* Makes a region's querySelector find only a button, link or field that its innerHTML draws, so a test cannot pass on an element the page never drew. */
+const strict = (page, ...regions) => regions.forEach(r => {
+  const [region, content = region] = r.split("|");   // "#detail-body|#detail .screen": the stub holds the body in a separate element
+  const e = page.el(region), c = page.el(content);
+  e.querySelector = sel => {
+    const want = [...sel.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)].map(m => m[2] === undefined ? `${m[1]}=` : `${m[1]}="${m[2]}"`);
+    const tags = c.innerHTML.match(/<(?:button|a|textarea|input)\b[^>]*>/g) || [];   // only something that can take focus
+    return tags.some(t => want.every(w => t.includes(w))) ? page.el(sel) : null;
+  };
+});
+const settle = async () => { for (let i = 0; i < 5; i++) await tick(); };
+
+test("a segment, a tab and an activity filter keep keyboard focus through the re-render they cause", async () => {
+  for (const [hash, dataset, sel] of [["#tickets", { seg: "parked" }, '[data-seg="parked"]'], ["#activity", { filter: "parks" }, '[data-filter="parks"]'],
+    ["#needs", { tab: "roles" }, '[data-tab="roles"]']]) {
+    const page = boot({ fixtures: true, fetch: fromFixtures, hash });
+    await settle();
+    strict(page, "#main", "#tabbar");
+    const pressed = { dataset };
+    page.document.activeElement = pressed;
+    await page.click(pressed);
+    if (dataset.tab) { page.go(dataset.tab); await settle(); }   // a tab click sets the hash; the hashchange redraws
+    assert.ok(page.el(sel).focused >= 1, `${sel} got focus back`);
+  }
+});
+
+test("a poll's re-render puts focus back on a list row, and leaves focus in the detail alone", async () => {
+  const page = boot({ fixtures: true, fetch: fromFixtures, hash: "#needs" });
+  await settle();
+  strict(page, "#main", "#tabbar");
+  page.document.activeElement = { dataset: { open: "topic", id: "2" } };
+  page.run("render()");
+  assert.equal(page.el('[data-open="topic"][data-id="2"]').focused, 1);
+  page.el("#main").contains = () => false; page.el("#tabbar").contains = () => false;   // focus is in the detail pane
+  page.document.activeElement = { dataset: { open: "topic", id: "1" } };
+  page.run("render()");
+  assert.equal(page.el('[data-open="topic"][data-id="1"]').focused, undefined);
+});
+
+test("the detail pane keeps focus on its buttons and links through a poll's redraw", async () => {
+  const page = boot({ fixtures: true, fetch: fromFixtures, hash: "#tickets/t/t-44" });   // in flight, with a PR
+  await settle();
+  strict(page, "#detail-body|#detail .screen");
+  for (const [active, sel] of [[{ dataset: { action: "stop-lane", lane: "t-44" } }, '[data-action="stop-lane"][data-lane="t-44"]'],
+    [{ dataset: { ext: "PR #49" }, getAttribute: () => "https://github.com/example/yard/pull/49" }, '[data-ext="PR #49"][href="https://github.com/example/yard/pull/49"]']]) {
+    page.document.activeElement = active;
+    page.run("renderDetail(false)");
+    assert.equal(page.el(sel).focused, 1, `${sel} got focus back`);
+  }
+});
+
+test("Show older keeps focus although its cursor changes", async () => {
+  const closed = closedTopics(25);
+  const page = boot({ fixtures: true, fetch: async url => /topics\.json/.test(url) ? { ok: true, status: 200, text: async () => JSON.stringify({ topics: closed }) } : down(), hash: "#needs/archive/closed" });
+  await settle();
+  strict(page, "#detail-body|#detail .screen");
+  assert.match(page.el("#detail .screen").innerHTML, /data-older="/);
+  page.document.activeElement = { dataset: { older: "stale-cursor" } };
+  page.run("renderDetail(false)");
+  assert.equal(page.el("[data-older]").focused, 1);
+});
+
+test("a failed poll that fails the same way again does not redraw", async () => {
+  const page = boot({ fixtures: false, fetch: down });
+  await tick();
+  assert.equal(await page.run('load("needs-you")'), false);   // the boot refresh already saw HTTP 404
+  assert.equal(page.run("errors['needs-you']"), "HTTP 404");
+  page.run("delete errors['needs-you']");
+  assert.equal(await page.run('load("needs-you")'), true);    // a new message is news
+});
+
+test("on a phone the list and tab bar under an open detail are inert", async () => {
+  const page = boot({ fixtures: true, fetch: down, wide: false });
+  await tick();
+  page.go("needs/topic/1");
+  assert.equal(page.el(".app").inert, true);
+  assert.equal(page.el("nav.tabs").inert, true);
+  page.resize(true);
+  assert.equal(page.el(".app").inert, false);
+  assert.equal(page.el("nav.tabs").inert, false);
+  page.resize(false);
+  assert.equal(page.el(".app").inert, true);
+  page.go("needs");
+  assert.equal(page.el(".app").inert, false);
+  assert.equal(page.el("nav.tabs").inert, false);
 });
 
 (async () => {
