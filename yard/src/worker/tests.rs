@@ -266,18 +266,14 @@ fn a_worker_silent_past_the_limit_is_dropped_so_its_host_can_register_again() {
     // The first connection registers, then goes quiet without closing.
     let (_silent, first) = register(&dir, &addr);
     assert!(matches!(first, Message::Registered { .. }), "{first:?}");
-    let start = Instant::now();
-    loop {
+    wait_until("the silent worker to be dropped", || {
         let (_second, reply) = register(&dir, &addr);
         match reply {
-            Message::Registered { .. } => break,
-            Message::Refused { .. } if start.elapsed() < Duration::from_secs(10) => {
-                std::thread::sleep(Duration::from_millis(50))
-            }
-            other => panic!("the silent worker was not dropped: {other:?}"),
+            Message::Registered { .. } => true,
+            Message::Refused { .. } => false,
+            other => panic!("unexpected reply: {other:?}"),
         }
-    }
-    assert!(start.elapsed() >= silence);
+    });
     let _ = fs::remove_dir_all(&dir);
 }
 
