@@ -213,6 +213,9 @@ impl Listener {
             connection.close();
             return;
         }
+        // Until its first `capacity` the host has no caps: close its build
+        // slots now, so a pass that applied the older caps takes none.
+        self.apply_ceiling(&host);
         let registered = Message::Registered {
             lease_secs: LEASE_SECS,
             stop: Vec::new(),
@@ -415,6 +418,29 @@ mod tests {
         let mut line = String::new();
         BufReader::new(stream).read_line(&mut line).unwrap();
         line
+    }
+
+    #[test]
+    fn a_worker_that_registers_closes_its_hosts_build_slots_until_its_capacity() {
+        let dir = std::env::temp_dir().join(format!("yard-listen-{}-slots", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = tcp.local_addr().unwrap().to_string();
+        let shared = Arc::new(Shared::new(1));
+        shared.slots("lane-host").set_cap(1);
+        let listener = Listener {
+            config: config(&dir, &addr, TOKEN),
+            yard: PathBuf::from("yard"),
+            shared: shared.clone(),
+            silence: SILENCE,
+        };
+        std::thread::spawn(move || listener.serve(tcp));
+        // The answer comes after the slots close, so the cap is 0 by now.
+        let answer = register(&addr, "lane-host", TOKEN);
+        assert!(answer.contains("registered"), "{answer}");
+        assert_eq!(shared.slots("lane-host").cap(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
