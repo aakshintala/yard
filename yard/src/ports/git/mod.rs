@@ -2,6 +2,7 @@
 
 pub mod fake;
 pub mod live;
+pub mod remote;
 
 use std::path::PathBuf;
 
@@ -18,7 +19,8 @@ pub struct Worktree {
 }
 
 /// What merging main into the branch did. Branches are never rebased.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MergeMain {
     UpToDate,
     Merged(CommitSha),
@@ -84,9 +86,20 @@ pub trait Git {
         onto: &CommitSha,
     ) -> Result<bool, PortError>;
 
+    /// Whether `commit` is a merge whose tree is the one `git merge-tree
+    /// --write-tree` gives for its two parents: a merge git makes clean, with
+    /// nothing changed by hand. A commit without exactly two parents, a
+    /// merge-tree that conflicts, and one that fails to run are not.
+    fn reproduces_merge(&self, worktree: &Worktree, commit: &CommitSha) -> Result<bool, PortError>;
+
     /// The paths the ticket's branch changes against main: the files its pull
     /// request's diff holds, whichever commits made them.
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
+
+    /// Whether the worktree's head holds a commit that main, as the clone
+    /// last fetched it (`origin/<main>`), lacks: the branch has something to
+    /// push and review. No fetch.
+    fn ahead_of_main(&self, worktree: &Worktree) -> Result<bool, PortError>;
 
     /// Whether `ancestor` is in the history of `descendant`. Fetches the
     /// ticket's branch from the remote first, so a commit someone pushed to

@@ -35,6 +35,10 @@ deep_paths = ["yard/src/conductor", "yard/src/store", "yard/src/service", "yard/
 # no check started on it before its ticket parks as `ci_missing`. The window
 # restarts at each unpark. Default 15.
 ci_start_minutes = 15
+# Optional: the checks every head gets, by check run name or status context,
+# such as those the base branch's ruleset requires. CI is green only once
+# each has passed: one GitHub has not created yet is pending. Default none.
+required_checks = ["ci"]
 
 # One table per host lanes run on.
 [hosts.lane-host]
@@ -74,9 +78,16 @@ briefs = "briefs"
 check_tmp = "tmp"
 # How long a check may run before it is killed and fails, in seconds.
 check_timeout_secs = 1800
+# Optional: how long a model job may run before it is cancelled and its
+# ticket parks with job_failed, in seconds. Default 14400 (four hours).
+job_timeout_secs = 14400
 # Optional: environment names the check inherits besides PATH, HOME, USER,
 # LANG, CARGO_HOME and RUSTUP_HOME. Default none.
 check_env = []
+# Optional: the PATH delegate and the check run with, and a bare delegate
+# is looked up on. Default yardd's own, which under systemd has neither
+# rustup's cargo nor anything outside the system directories.
+# path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
 
 # The model per model job kind, as a `delegate models` id, with an
 # optional effort (low, medium, high, xhigh or max) and the model's family.
@@ -168,6 +179,10 @@ worker_token_days = 30
 # The address must be loopback until the console has sign-in.
 # [console]
 # listen = "127.0.0.1:7878"
+# origin = "https://box.example.ts.net"
+# rp_id = "box.example.ts.net"
+# Days a passkey sign-in lasts.
+# session_days = 7
 
 # Optional: the roles, one [roles.<name>] table each. The table names are
 # the roles: the names `yard status --role` takes and the console lists.

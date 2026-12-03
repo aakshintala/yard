@@ -45,7 +45,7 @@ Yard has too few tickets for shares to mean much. What yard lacks is the record 
 | Ticket | What it adds | How this design fits |
 |---|---|---|
 | #140 | The fix job ends with one line per finding, `F-<id>: FIXED <file>:<line> <test>` or `F-<id>: NOT FIXED <why>`; `fix.done` records `unclaimed` | The verify reads those claims beside each finding's cause. A `FIXED` line with `no test:` on a `test_gap` finding is the verify's cue to keep it open. Nothing here changes #140's lines |
-| #141 | A finding two verifies in a row leave open parks with `finding_stuck` | Its `seen` lists each finding's cause after its id. The role's moves there gain one: a stuck finding whose cause the role judges `spec_gap` is answered as in section 1d. #141's counting by finding id is the identity rule of section 1b |
+| #141 | A finding two verifies in a row leave open parks with `finding_stuck` | Its `seen` lists each finding's cause after its id. The role's moves there gain one: a stuck finding whose cause the role judges `spec_gap` is answered as in section 1d. #141's counting by finding id is the identity rule of section 1b. When a round limit holds at the same time, the park is `finding_stuck` and its `seen` says the limit is reached too. |
 | #85 | A role can settle any open finding | A settle sets `disputed` (section 1c). Before #85 lands, only findings held for surveyor can be settled, so only they can become `disputed` |
 
 ## 1. A cause on each finding
@@ -58,10 +58,11 @@ Yard has too few tickets for shares to mean much. What yard lacks is the record 
 | `regression` | A fix round broke it | Verify, on each new finding it adds |
 | `spec_gap` | The ticket or a design document does not settle it | Reviewer proposes; verify confirms or changes |
 | `test_gap` | The code is right; a test is missing or would pass on broken code | Reviewer proposes; verify confirms or changes |
+| `environment` | The host or a tool failed, not the change: a loaded host, a missing setup step, a refused command | Verify. A fix or build job reports the same through its result (parks.md section 2) |
 | `older` | The defect predates the change | Verify, on each finding it lists in `preexisting` (today's `finding.filed` path) |
 | `disputed` | The reviewer is wrong; a role settled it | `yard settle` |
 
-A reviewer proposes only `implementation`, `spec_gap` or `test_gap`: the review brief already tells it to report only defects this change introduced, and it cannot know a fix round's effects. A verify may change a cause to any of `implementation`, `spec_gap`, `test_gap`, or to `older` by listing the finding in `preexisting`. Only a settle sets `disputed`, and nothing changes a cause after it. A ruling with `--not-a-gap` sets `implementation` (section 1f).
+A reviewer proposes only `implementation`, `spec_gap` or `test_gap`: the review brief already tells it to report only defects this change introduced, and it cannot know a fix round's effects. A verify may change a cause to any of `implementation`, `spec_gap`, `test_gap`, `environment`, or to `older` by listing the finding in `preexisting`. Only a settle sets `disputed`, and nothing changes a cause after it. A ruling with `--not-a-gap` sets `implementation` (section 1f).
 
 ### 1b. Identity and storage
 
@@ -71,7 +72,7 @@ Storage:
 
 | Where | What | Written by |
 |---|---|---|
-| `findings.cause` | The current cause: one of the six, or NULL for a finding recorded before this column | Migration `<stamp>_finding_causes.sql`: `ALTER TABLE findings ADD COLUMN cause TEXT CHECK (cause IS NULL OR cause IN ('implementation', 'regression', 'spec_gap', 'test_gap', 'older', 'disputed'))` |
+| `findings.cause` | The current cause: one of the seven, or NULL for a finding recorded before this column | Migration `<stamp>_finding_causes.sql`: `ALTER TABLE findings ADD COLUMN cause TEXT CHECK (cause IS NULL OR cause IN ('implementation', 'regression', 'spec_gap', 'test_gap', 'environment', 'older', 'disputed'))` |
 | `review.done` | New field `causes`: one cause per id of `findings`, in the same order | `Store::record_review`, in its transaction |
 | `verify.done` | New field `causes`: an object from finding id to cause, for every finding whose cause the verify set: those it changed, every id of `preexisting` (`older`) and every id it added (`regression`). Absent or empty when it changed none | `Store::record_verify`, in its transaction, with the column updates |
 | `findings.settled` | New field `cause`: `disputed` | `Store::settle_findings` and `settle_findings_with_ruling`, with the column update |
@@ -98,7 +99,7 @@ and "with one string per finding" becomes "with one object per finding". A findi
 
 `briefs/verify.md`: after the bullet list, add:
 
-> Each finding shows its cause after its id. When the evidence shows another cause, give it in `causes`: `implementation`, `test_gap` or `spec_gap`. Leave out a finding whose cause stands. A finding in `preexisting` takes the cause `older`; do not list it in `causes`.
+> Each finding shows its cause after its id. When the evidence shows another cause, give it in `causes`: `implementation`, `test_gap`, `spec_gap`, or `environment` when the host or a tool failed and the change did not. Leave out a finding whose cause stands. A finding in `preexisting` takes the cause `older`; do not list it in `causes`.
 
 The sentence "You may add a new finding only when it is a P1 (wrong results, a crash, lost data or a security hole) that the fix diff itself introduces. Nothing else is new." becomes:
 
@@ -136,6 +137,8 @@ The role's moves:
 | The ticket is wrong | `yard ticket close <ticket> --reason <why>` | As today; the role files the corrected ticket |
 
 `UNDECIDED:` findings. Every finding the review would have started with `UNDECIDED:` is now a `spec_gap` finding, so the doc-line path of spec 4.5 and contracts.md Reviews is not reached by new findings. A lane's proposed doc line was a ruling no role made; the `spec_gap` park replaces it with a ruling a role records. The `surveyor` field of `verify.done`, `ParkReason::Surveyor` and the `UNDECIDED:` prefix stay readable for records from before this design, and are removed in a later ticket once no open ticket holds one. Internal `spec_gap` findings park too (Decided, 1).
+
+An `environment` finding parks at once too, with reason `environment`, for the tooling role (parks.md section 2). No fix job is sent a finding the change did not cause. After the repair a plain `yard unpark` runs the verify again, which closes the finding or gives it another cause.
 
 The round alert at 4 and `round_limit` at 6 are unchanged. #141's `finding_stuck` is unchanged.
 
@@ -205,6 +208,8 @@ The gap: a ruling given on the board, as a `decision` post or a reply in a topic
 
 The fix: `yard unpark` gains `--ruling <text>` and `--doc <path>`. With `--ruling`, it records a `role` decision and appends `unparked` with `ruling` in one transaction, as `yard answer` does. It is required on a `spec_gap`, `cause_not_found` or `no_ci_job` park, where unparking means a role ruled; on other parks it is optional, since an unpark after a host repair or a merge conflict resolved by hand rules on nothing. A `decision` post stays a board record; its charter-level meaning is roles.md's, not the conductor's.
 
+A ruling that changes what the ticket asks changes the ticket. Rulings left beside an unchanged body were read by one job and missed by the next, and a filer's own done-when line can be the thing that is wrong. `yard unpark --ruling <text> --body <file>` replaces the ticket's body with the file's text in the ruling's transaction and appends `ticket.body_changed` with the old body, the ruling's decision name and `by`. Every later build, fix, review and verify brief is built from the new body, and the ruling still appears in Amendments as the reason. `--body` without `--ruling` is refused: the body of a ticket in flight changes only with a recorded reason.
+
 ### 1h. New findings each round
 
 | A scoped verify may | Cause |
@@ -270,7 +275,7 @@ The diagnosis says so with `local: false`, and `ci_job` names the CI check that 
 
 | Case | What the conductor does |
 |---|---|
-| `local: false`, `ci_job` named | Builds as usual. At the CI wait, once every check has completed with none failed, the check named `ci_job` must have completed with conclusion `success`. `skipped` and `neutral` count as not failed for the CI wait (contracts.md), but they prove nothing, so a read with no check named `ci_job`, or one whose conclusion is not `success`, parks with `no_ci_job` at `wait_ci`, `seen` `the fix's proof, CI job <ci_job>, did not succeed on <7-char sha> (<conclusion or "absent">)`. Otherwise `wait_ci.done` as today: the named job's `success` is the proof |
+| `local: false`, `ci_job` named | Builds as usual. At the CI wait, once every check has completed with none failed, the check named `ci_job` must have completed with conclusion `success`. `skipped` and `neutral` count as not failed for the CI wait (contracts.md), but they prove nothing, so a read with no check named `ci_job`, or one whose conclusion is not `success`, parks with `no_ci_job` at `wait_ci`, `seen` `the fix's proof, CI job <ci_job>, did not succeed on <7-char sha> (<conclusion or "absent">)`. Otherwise `wait_ci.done` as today: the named job's `success` is the proof. A job that runs only after merge, or only on another branch, is absent from the PR's head, so it parks here: the proof must be a job that runs on the pull request |
 | `local: false`, `ci_job` null | The repo has no job that runs where the bug shows. Parks with `no_ci_job` at `diagnose`, `seen` `reproduces only <where>; no CI job runs there` |
 
 `no_ci_job` is a new `ParkReason`. Who: the roles whose `parks` list holds it; surveyor, owner of the ticket, when none does: one of the two moves, waiving the proof, is a judgement about the ticket. Moves, each an explicit flag, never parsed from ruling text:
@@ -347,6 +352,8 @@ Each line of `contracts.md` or `spec.md` this design changes, for the ticket tha
 | contracts.md Events | `diagnose.done` | Adds `verdict`, `file`, `line`, `test`, `command`, `local`, `ci_job`, `ruled_out` | RR7 |
 | contracts.md Events | new | `diagnose.again` {`by`} | RR7 |
 | contracts.md Events, reasons | `reason` list | Adds `spec_gap`, `cause_not_found`, `no_ci_job` | RR4, RR7, RR8 |
+| contracts.md Events | `ticket.body_changed` | New: `old`, `ruling`, `by` | RR10 |
+| contracts.md Reviews | Causes | Adds `environment`; such a finding parks `environment` (parks.md) | RR10 |
 | contracts.md Reviews | "may add only a new P1 that the fix diff introduces" | "on a line the fix diff added or changed, cause `regression`; anything else goes in `elsewhere` and becomes a ticket" | RR2 |
 | contracts.md Reviews | "An `UNDECIDED` finding closes by a doc line the fix proposes..." and the `#19` line | Prefixed: "For findings recorded before finding causes:"; new findings use `spec_gap` (section 1d) | RR4 |
 | spec 4.5 | "An `UNDECIDED` row closes when the lane proposes the answer as a doc line..." | Replaced by: "A `spec_gap` finding parks for the role that filed the ticket, which rules with `yard unpark --ruling`" | RR4 |
@@ -360,7 +367,7 @@ Each choice this design left open, what was chosen and what was rejected.
 1. Internal `spec_gap` findings. Chosen: every `spec_gap` finding parks for the filer, internal or user-visible. Rejected: keeping the lane's doc-line path for findings the verify judges internal. It is cheaper on internal questions, but it keeps two paths, the `surveyor` field and the verify's user-visible judgement, and a lane's doc line is a ruling no role made.
 2. A ruling that only points at a document line that already settled the question. Chosen: `--not-a-gap` (section 1f): no miss against the question pass or the filer, one against the review, and the document must exist on the base branch. Rejected: counting it as a `spec_gap` miss. The filer did settle the question, and false misses would feed the self-improvement run. Rejected: the flag with no miss at all. A wrong cause would leave no trace, and misuse of the flag would not show.
 3. A fix round sent findings of several causes. Chosen: split it, 1/`n` of the round to each finding's cause (section 1e). Rejected: one `mixed` row. It compares with the Evidence's ten tickets, but when most rounds carry several findings it becomes the largest row and names nothing to fix.
-4. Who takes a `no_ci_job` park by default. Chosen: surveyor. Rejected: switchyard. Adding a CI job is tooling work, but waiving the proof is a judgement about the ticket, and a workflow edit cannot be pushed with a yard token under identities.md's recommended `workflows` option, so the tooling role could not finish that move alone.
+4. Who takes a `no_ci_job` park by default. Chosen: surveyor. Rejected: switchyard. Adding a CI job is tooling work, but waiving the proof is a judgement about the ticket, and surveyor can hand the job's addition to the tooling role with `yard park move` (parks.md section 3).
 5. The window for `GET /api/rounds`. Chosen: the last 7 days. Rejected: the last 50 merged tickets. At about 30 merges a day that is under two days.
 
 ## Tickets
@@ -459,3 +466,13 @@ Done when:
 - [ ] Tests: a `task` ticket's question brief holds the section and a `bug` ticket's does not; `the_question_brief_is_short` builds the assembled brief per kind and holds it under 200 words around the ticket for `task` and under 120 for `bug` and `sweep`.
 
 Depends on: nothing.
+
+### RR10. An `environment` cause, and a ruling that changes the ticket's body
+
+Depends on: RR2, RR4; parks.md P5 for the `environment` park.
+
+Done when:
+- [ ] `briefs/verify.md` carries section 1c's text with `environment`, the verify block's parser accepts it, and the `findings.cause` constraint admits it (a new migration when RR1's has shipped).
+- [ ] A verify may give a finding the cause `environment`; the position parks with `environment` before a fix job starts, and a plain `yard unpark` runs the verify again.
+- [ ] `yard unpark --ruling <text> --body <file>` replaces the body and appends `ticket.body_changed` in the ruling's transaction; `--body` without `--ruling` is refused; later briefs are built from the new body.
+- [ ] Tests on `position`: an `environment` finding parks and starts no fix; after `unparked` the verify runs. CLI: after a ruling with `--body`, the next review brief holds the new done-when lines and not the old ones.

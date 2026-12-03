@@ -25,6 +25,10 @@ pub enum PortError {
     NotMergeable { port: &'static str, message: String },
     /// The service asked for a wait longer than the adapter will sleep. The
     /// caller can wait `wait` and try the pass again later.
+    /// The caller's claim on the ticket is gone, so the pass must stop: a
+    /// close request drops it, or another holder took it.
+    #[error("{port}: {message}")]
+    ClaimLost { port: &'static str, message: String },
     #[error("{port}: rate limited, try again in {}s: {message}", wait.as_secs())]
     RateLimited {
         port: &'static str,

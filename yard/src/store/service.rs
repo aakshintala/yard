@@ -30,6 +30,7 @@ pub struct MainChange {
 /// A job that has not ended: its key, kind and handle, when one was recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnfinishedJob {
+    pub ticket: TicketId,
     pub key: String,
     pub kind: JobKind,
     pub handle: Option<String>,
@@ -96,17 +97,24 @@ impl Store {
     /// The jobs started by runs on `host` that have not ended, oldest first.
     pub fn unfinished_jobs_on(&self, host: &str) -> Result<Vec<UnfinishedJob>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT jobs.key, jobs.kind, jobs.handle FROM jobs
+            "SELECT runs.ticket_id, jobs.key, jobs.kind, jobs.handle FROM jobs
              JOIN runs ON runs.id = jobs.run_id
              WHERE runs.host = ?1 AND jobs.state IS NULL ORDER BY jobs.id",
         )?;
-        let rows: Vec<(String, String, Option<String>)> = statement
-            .query_map([host], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        let rows: Vec<(i64, String, String, Option<String>)> = statement
+            .query_map([host], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
             .collect::<Result<_, _>>()?;
         let mut jobs = Vec::new();
-        for (key, kind, handle) in rows {
+        for (ticket, key, kind, handle) in rows {
             let kind = serde_json::from_value(serde_json::Value::String(kind))?;
-            jobs.push(UnfinishedJob { key, kind, handle });
+            jobs.push(UnfinishedJob {
+                ticket: TicketId(ticket),
+                key,
+                kind,
+                handle,
+            });
         }
         Ok(jobs)
     }
@@ -137,10 +145,10 @@ impl Store {
     }
 
     /// End the unfinished job under `key` as [`Store::end_unstarted_job`]
-    /// does, with no claim to fence it. For yardd's start only, before it
-    /// serves anything: the row's ticket may hold no claim then, and nothing
-    /// else writes the row.
-    pub fn end_unstarted_job_at_startup(&self, key: &str, log: &str) -> Result<(), StoreError> {
+    /// does, with no claim to fence it. For yardd only, on a job no pass will
+    /// end: at its start, before it serves anything, and on a ticket it has
+    /// just stopped, which no pass runs until a release.
+    pub fn end_job_unfenced(&self, key: &str, log: &str) -> Result<(), StoreError> {
         self.end_unstarted(key, log)
     }
 
@@ -213,6 +221,19 @@ mod tests {
     use crate::types::Timestamp;
 
     const LEASE: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn a_claim_is_not_held_once_its_lease_has_expired() {
+        let (store, clock) = store();
+        let id = ticket(&store, "work", &[]).id;
+        store.claim(id, "lane-a", LEASE).unwrap();
+        clock.advance(LEASE - Duration::from_millis(1));
+        assert!(store.holds_claim(id, "lane-a").unwrap());
+
+        // No one else has taken it: the expired row is still there.
+        clock.advance(Duration::from_millis(1));
+        assert!(!store.holds_claim(id, "lane-a").unwrap());
+    }
 
     #[test]
     fn main_changes_are_recorded_once_each_and_survive_a_reopen() {
@@ -306,6 +327,37 @@ mod tests {
             store.spend(TicketId(99)),
             Err(StoreError::NoTicket(_))
         ));
+    }
+
+    #[test]
+    fn merged_spends_leaves_out_a_ticket_that_never_merged() {
+        let (store, _) = store();
+        let spent = |id: TicketId, tokens: u64| {
+            let run = store.start_run(id, "h").unwrap();
+            let job = store.new_job(run, id, JobKind::Build).unwrap();
+            store
+                .finish_job(job.id, JobState::Succeeded, "log", Some(tokens))
+                .unwrap();
+            store.end_run(run, "wait").unwrap();
+        };
+        let merged = ticket(&store, "merged", &[]).id;
+        spent(merged, 100);
+        store
+            .append_event(merged, "merge.done", &json!({"pr": 1, "commit": "m1"}))
+            .unwrap();
+        let open = ticket(&store, "open", &[]).id;
+        spent(open, 301);
+        store
+            .append_event(open, "spend.stopped", &json!({"median_tokens": 100}))
+            .unwrap();
+
+        let tokens: Vec<i64> = store
+            .merged_spends("example/widgets")
+            .unwrap()
+            .iter()
+            .map(|spend| spend.tokens)
+            .collect();
+        assert_eq!(tokens, [100]);
     }
 
     #[test]

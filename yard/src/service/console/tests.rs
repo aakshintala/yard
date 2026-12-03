@@ -10,6 +10,8 @@ use crate::types::Tier;
 
 struct World {
     dir: PathBuf,
+    /// The console's config, for a test that calls it directly.
+    config: Config,
     addr: SocketAddr,
     store: Store,
     shared: Arc<Shared>,
@@ -57,6 +59,7 @@ fn world_at(
         listen: "127.0.0.1:7878".parse().unwrap(),
         origin: Some(origin.to_string()),
         rp_id: None,
+        session_days: 7,
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -69,10 +72,11 @@ fn world_at(
             listen: addr,
             rp_id: Some("localhost".to_string()),
             origin: Some(format!("http://localhost:{}", addr.port())),
+            session_days: 7,
         });
     }
     let console = Console {
-        config,
+        config: config.clone(),
         clock,
         shared: shared.clone(),
         timeout,
@@ -80,6 +84,7 @@ fn world_at(
     std::thread::spawn(move || console.serve(listener));
     World {
         dir,
+        config,
         addr,
         store,
         shared,
@@ -129,6 +134,16 @@ fn body(answer: &str) -> &str {
 }
 
 #[test]
+fn only_the_console_assets_are_served_with_cache_control_no_cache() {
+    let world = world("files-cache", Duration::from_secs(5));
+    let missing = get(world.addr, "/nope");
+    assert_eq!(status(&missing), "404");
+    assert_eq!(header(&missing, "cache-control"), None);
+    let post = send(world.addr, b"POST / HTTP/1.1\r\n\r\n");
+    assert_eq!(header(&post, "cache-control"), None, "{post}");
+}
+
+#[test]
 fn the_page_and_its_files_are_served_with_their_types() {
     let world = world("files", Duration::from_secs(5));
     for (path, content_type, text) in [
@@ -144,7 +159,7 @@ fn the_page_and_its_files_are_served_with_their_types() {
         assert_eq!(header(&answer, "x-content-type-options"), Some("nosniff"));
         let csp = header(&answer, "content-security-policy").unwrap();
         assert!(csp.starts_with("default-src 'self'"), "{csp}");
-        assert_eq!(header(&answer, "cache-control"), None);
+        assert_eq!(header(&answer, "cache-control"), Some("no-cache"), "{path}");
     }
     let head = send(world.addr, b"HEAD / HTTP/1.1\r\n\r\n");
     assert_eq!(status(&head), "200");

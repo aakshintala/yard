@@ -23,12 +23,12 @@ use super::owner::owner_command;
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    CliError, Command, CommitmentCommand, LessonCommand, Output, Pace, SessionCommand,
-    TicketCommand, execute_store_guarded, outcome, set_by, wait_output,
+    CliError, Command, CommitmentCommand, JobCommand, LessonCommand, Output, Pace, SessionCommand,
+    TicketCommand, adopted, execute_store_guarded, named, outcome, set_by, stop_jobs, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
-use crate::dispatcher::{admit, pass};
+use crate::dispatcher::{admit, parked, pass};
 use crate::ports::clock::Clock;
 use crate::store::{Store, StoreError};
 use crate::types::TicketId;
@@ -174,7 +174,7 @@ impl Server {
         let caller = match &request.token {
             None => actor::resolve_without_token(peer, actor::own_uid()),
             Some(token) => {
-                let looked_up = Store::open(&self.config.database, self.clock.clone())
+                let looked_up = Store::open_configured(&self.config, self.clock.clone())
                     .map_err(CliError::from)
                     .and_then(|store| {
                         Ok(actor::resolve(&store, Some(token), peer, actor::own_uid())?)
@@ -250,11 +250,11 @@ impl Server {
         let host = &self.config.service.host;
         match &request.command {
             Command::Token { command } => {
-                let store = Store::open(&self.config.database, self.clock.clone())?;
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
                 token_command(command, caller, &store, &self.config.identity)
             }
             Command::Owner { command } => {
-                let store = Store::open(&self.config.database, self.clock.clone())?;
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
                 owner_command(command, caller, &store)
             }
             Command::Run {
@@ -276,10 +276,11 @@ impl Server {
                         holder(host)
                     )));
                 }
-                let store = Store::open(&self.config.database, self.clock.clone())?;
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
                 admit(
                     &store,
                     &self.config,
+                    &*self.lanes,
                     &self.shared,
                     *ticket,
                     &mut Default::default(),
@@ -295,6 +296,9 @@ impl Server {
                 )?;
                 outcome(&report)
             }
+            Command::Adopt { ticket, by, note } => {
+                adopted(&self.lanes.adopt(*ticket, named(by)?, note)?)
+            }
             Command::Pause => {
                 self.shared.lock().paused = true;
                 self.status()
@@ -304,13 +308,21 @@ impl Server {
                 self.status()
             }
             Command::Status { role: None, .. } => self.status(),
+            Command::Job {
+                command: JobCommand::Stop { ticket, by },
+            } => {
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                stop_jobs(&store, *ticket, by, &|key| {
+                    self.lanes.stop_job(*ticket, key)
+                })
+            }
             Command::Wait {
                 for_name,
                 after,
                 timeout,
             } => {
                 let _waiting = Waiting::begin(&self.shared.waits);
-                let store = Store::open(&self.config.database, self.clock.clone())?;
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
                 let pace = Pace {
                     clock: self.clock.as_ref(),
                     sleep: &std::thread::sleep,
@@ -318,7 +330,7 @@ impl Server {
                 wait_output(&store, &pace, for_name, *after, *timeout, gone)
             }
             command => {
-                let store = Store::open(&self.config.database, self.clock.clone())?;
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
                 // The table's answer can depend on the ticket's record and
                 // claim. The write asks again inside its own transaction, so
                 // a record that changed since `admit` refuses it.
@@ -335,6 +347,9 @@ impl Server {
     }
 
     fn status(&self) -> Result<Output, CliError> {
+        let store = Store::open_configured(&self.config, self.clock.clone())?;
+        let held = store.held_by(&holder(&self.config.service.host))?;
+        let parked = parked(&store, &held)?;
         let state = self.shared.lock().clone();
         let slots = &self.shared.slots;
         let value = json!({
@@ -342,6 +357,7 @@ impl Server {
             "paused": state.paused,
             "red": state.red,
             "running": state.running,
+            "parked": parked,
             "builds": {"in_use": slots.in_use(), "cap": slots.cap()},
         });
         let mut text = match state.paused {
@@ -355,6 +371,8 @@ impl Server {
         text += &format!("\nred main: {}", list(state.red.into_iter().collect()));
         let running = state.running.iter().map(ToString::to_string).collect();
         text += &format!("\nrunning: {}", list(running));
+        let parked = parked.iter().map(ToString::to_string).collect();
+        text += &format!("\nparked: {}", list(parked));
         text += &format!("\nbuilds: {} of {}", slots.in_use(), slots.cap());
         Ok(Output {
             value,
@@ -409,12 +427,16 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "text_file"),
+        Command::Unpark { note_file, .. } => note_file
+            .as_ref()
+            .filter(|path| path.as_os_str() != "-")
+            .map(|_| "note_file"),
         Command::Claim { .. }
         | Command::Settle { .. }
         | Command::Run { .. }
         | Command::Events { .. }
         | Command::Ack { .. }
-        | Command::Unpark { .. }
+        | Command::Adopt { .. }
         | Command::Pause
         | Command::Resume
         | Command::Status { .. }
@@ -426,7 +448,8 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Commitment { .. }
         | Command::Lesson { .. }
         | Command::Miss { .. }
-        | Command::Session { .. } => None,
+        | Command::Session { .. }
+        | Command::Job { .. } => None,
     }
 }
 
@@ -440,7 +463,7 @@ fn command_word(command: &Command) -> String {
 }
 
 /// The actor a command names by argument, when it names one: `--by` on
-/// `ack`, `unpark`, `answer`, `settle`, `close`, `ticket close` and
+/// `ack`, `unpark`, `adopt`, `answer`, `settle`, `close`, `ticket close` and
 /// `ticket tier`, `--from` on `post`, `--role` on `status`,
 /// `commitment add` and `lesson add`, and `--by` on `miss` and
 /// `session record`. A `--holder` is not the caller's name: the table
@@ -449,8 +472,12 @@ fn claimed_name(command: &Command) -> Option<&str> {
     match command {
         Command::Ack { by, .. }
         | Command::Unpark { by, .. }
+        | Command::Adopt { by, .. }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
+        | Command::Job {
+            command: JobCommand::Stop { by, .. },
+        }
         | Command::Ticket {
             command: TicketCommand::Close { by, .. } | TicketCommand::Tier { by, .. },
         } => by.as_deref(),
@@ -476,7 +503,7 @@ struct StoreFacts<'a>(&'a Server);
 
 impl StoreFacts<'_> {
     fn store(&self) -> Result<Store, StoreError> {
-        Store::open(&self.0.config.database, self.0.clock.clone())
+        Store::open_configured(&self.0.config, self.0.clock.clone())
     }
 }
 

@@ -239,8 +239,6 @@ impl Listener {
             host,
             token,
             version,
-            clones,
-            worktrees,
             ..
         } = message
         else {
@@ -263,18 +261,6 @@ impl Listener {
                 "worker version {version} is not yardd's {VERSION}"
             )));
         }
-        // Until git runs in the worker, both sides must mean the same disk.
-        let (want_clones, want_worktrees) = (&self.config.clones, &self.config.worktrees);
-        if clones != want_clones || worktrees != want_worktrees {
-            return Err(Refusal::proven(format!(
-                "the worker's clones {} and worktrees {} must equal yard.toml's clones {} \
-                 and worktrees {} until git runs in the worker",
-                clones.display(),
-                worktrees.display(),
-                want_clones.display(),
-                want_worktrees.display()
-            )));
-        }
         Ok(host.clone())
     }
 
@@ -290,14 +276,14 @@ impl Listener {
         let (shared, workers, host) = (self.shared.clone(), self.workers.clone(), host.to_string());
         std::thread::spawn(move || {
             let attempt = || -> Result<(), ServiceError> {
-                let store = Store::open(&config.database, Arc::new(SystemClock))?;
+                let store = Store::open_configured(&config, Arc::new(SystemClock))?;
                 let policy = live_ports(&config, &yard, None)?.jobs;
                 let jobs = RemoteJobRunner {
                     workers: workers.clone(),
                     host: host.clone(),
                     policy,
                 };
-                reserve_unfinished(&store, &host, &shared.slots, &jobs)
+                reserve_unfinished(&store, &host, &shared, &jobs)
             };
             let what = format!("reserving jobs on {host}");
             if retry_while(|| connection.alive(), RESERVE_RETRY, &what, attempt) {

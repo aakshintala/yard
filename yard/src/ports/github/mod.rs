@@ -20,6 +20,16 @@ pub struct OpenPr {
     pub body: String,
 }
 
+/// CI on the head of a repo's base branch. `Pending` while a check is
+/// queued or running, or none has been reported: the commit has no verdict
+/// yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BaseCi {
+    Green,
+    Red,
+    Pending,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckState {
     Pending,
@@ -62,10 +72,29 @@ pub struct PrSnapshot {
     /// GitHub reports the PR as conflicting with its base. False while
     /// GitHub is still working that out.
     pub conflicting: bool,
+    /// The commit the merge made on the base, once the PR is merged.
+    pub merge_commit: Option<CommitSha>,
     /// GitHub reports the PR's branch as behind its base (`mergeable_state`
     /// `behind`). Under a ruleset that wants branches up to date, such a PR
     /// cannot merge until main is merged into it.
     pub behind: bool,
+}
+
+impl PrSnapshot {
+    /// Count each of `required` that GitHub lists no check for as pending.
+    /// GitHub creates a check only when its job is queued, so a read can show
+    /// some of a head's checks all green before a later one exists.
+    pub fn expect(&mut self, required: &[String]) {
+        for name in required {
+            if !self.checks.iter().any(|check| &check.name == name) {
+                self.checks.push(Check {
+                    name: name.clone(),
+                    state: CheckState::Pending,
+                    run: None,
+                });
+            }
+        }
+    }
 }
 
 /// Why a PR read cannot be trusted yet.
@@ -132,6 +161,16 @@ pub enum Rerun {
     NotYet,
     /// The failed checks cannot be rerun, and why.
     Refused(String),
+}
+
+/// The reruns already made on a commit, read without asking for any.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Reruns {
+    /// The Actions runs on a later attempt than the first, each at its
+    /// latest attempt. Empty when nothing was rerun.
+    pub runs: Vec<RunAttempt>,
+    /// The failed tests the logs of those runs' first attempts name.
+    pub tests: Vec<String>,
 }
 
 /// The review status yard posts on a commit. The ruleset on `main` requires it
@@ -217,9 +256,15 @@ pub trait GitHub {
     /// attempt's failed jobs' logs; empty when no log names one.
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError>;
 
-    /// Whether every check on the head of the base branch passed. False when
-    /// any failed or is still running, or there are none.
-    fn base_ci_green(&self, repo: &str) -> Result<bool, PortError>;
+    /// The reruns already made on `commit`, whoever asked for them. Asks for
+    /// nothing, so it is safe to call on a commit that has no failed run:
+    /// only a run past its first attempt is reported.
+    fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError>;
+
+    /// CI on the head of the base branch: green when every check passed, red
+    /// when all have finished and one failed, pending while any is still
+    /// running or there are none.
+    fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError>;
 
     /// Name the ticket the next calls are made for, so the call log can count
     /// calls per ticket. `None` clears it. Only [`ForTicket`] calls this; an
@@ -315,8 +360,12 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.rerun_failed(repo, commit))
     }
 
-    fn base_ci_green(&self, repo: &str) -> Result<bool, PortError> {
-        self.scoped(|github| github.base_ci_green(repo))
+    fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
+        self.scoped(|github| github.past_reruns(repo, commit))
+    }
+
+    fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
+        self.scoped(|github| github.base_ci(repo))
     }
 }
 
@@ -350,6 +399,7 @@ mod tests {
             state: PrState::Open,
             checks,
             conflicting: false,
+            merge_commit: None,
             behind: false,
         }
     }

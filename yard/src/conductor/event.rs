@@ -8,7 +8,7 @@ use super::step::ParkReport;
 use crate::ports::git::Worktree;
 use crate::ports::github::RunAttempt;
 use crate::ports::job_runner::JobKind;
-use crate::store::{EventRow, ReviewKind};
+use crate::store::{Cause, EventRow, ReviewKind};
 use crate::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, ReviewId, TicketId, Tier};
 
 /// A step that finishes appends `<step>.done`. A name this build does not know
@@ -65,6 +65,18 @@ pub enum Event {
     WorktreeMoved { commit: CommitSha },
     #[serde(rename = "push.done")]
     Pushed { commit: CommitSha },
+    /// `by` adopted `commit`, a head pushed by hand after a `head_moved`
+    /// park, with `note` saying why. `commit` descends from `from`, the last
+    /// commit the record pushed, and is the PR's head on GitHub. It is the
+    /// pushed head from here on, made by no job: the local check, the CI
+    /// wait and the first review run on it again.
+    #[serde(rename = "head.adopted")]
+    HeadAdopted {
+        from: CommitSha,
+        commit: CommitSha,
+        by: String,
+        note: String,
+    },
     #[serde(rename = "open_pr.done")]
     PrOpened { pr: PrNumber },
     #[serde(rename = "wait_ci.done")]
@@ -130,12 +142,19 @@ pub enum Event {
         /// Absent in records from before the behaviour review: `code`.
         #[serde(default)]
         kind: ReviewKind,
+        /// One cause per entry of `findings`, in the same order. Absent in
+        /// records from before finding causes.
+        #[serde(default)]
+        causes: Vec<Cause>,
     },
     /// A fix job ended. `commit` is the new head, or the head before when
     /// the fix changed no file (it refuted every finding). `report` is where
     /// the fix job's final text is: the verify is given it. `findings` are the
     /// ones the fix was sent; a later check repair is sent the same, though a
     /// verify has closed them since. Absent in older records: the open ones.
+    /// `unclaimed` are those of `findings` the report shows no
+    /// `F-<id>: FIXED` line for: the verify is shown them first. Nothing
+    /// parks on them.
     #[serde(rename = "fix.done")]
     Fixed {
         job: JobId,
@@ -145,6 +164,8 @@ pub enum Event {
         report: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         findings: Vec<FindingId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unclaimed: Vec<FindingId>,
     },
     #[serde(rename = "verify.done")]
     Verified {
@@ -215,6 +236,11 @@ pub enum Event {
         #[serde(default)]
         commit: Option<CommitSha>,
     },
+    /// `yard job stop` stopped the job `job`, which had not ended: when it
+    /// ends, failed or not, the conductor parks with `job_failed` and no retry or
+    /// check repair. Appended by `by`, not the conductor.
+    #[serde(rename = "job.stopped")]
+    JobStopped { job: JobId, by: String },
     /// The conductor stopped. This is a record, not a state: the next pass
     /// derives the same step and tries it again.
     #[serde(rename = "parked")]
@@ -291,6 +317,7 @@ mod tests {
             round: 1,
             report: None,
             findings: Vec::new(),
+            unclaimed: Vec::new(),
         };
         let (name, payload) = event.to_row().unwrap();
         assert_eq!(name, "fix.done");

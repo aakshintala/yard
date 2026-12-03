@@ -27,6 +27,7 @@ use crate::store::{
 };
 use crate::types::{BadTicketId, FindingId, IssueNumber, TicketId, Tier, Timestamp};
 
+pub mod doctor;
 mod lessons;
 pub use lessons::{LessonCommand, SessionCommand};
 
@@ -111,6 +112,28 @@ pub enum Command {
         /// Default: the caller.
         #[arg(long)]
         by: Option<String>,
+        /// Guidance for the lane: recorded as a `role` decision the briefs
+        /// and the PR body carry. At most 2,000 characters.
+        #[arg(long, conflicts_with = "note_file")]
+        note: Option<String>,
+        /// A file holding the note, or `-` for stdin.
+        #[arg(long)]
+        note_file: Option<PathBuf>,
+    },
+    /// Adopt a head pushed by hand to a ticket parked `head_moved`: the
+    /// worktree must be clean and its head the PR's head on GitHub,
+    /// descending from the last pushed commit. The ticket runs again, with
+    /// the check, the CI wait and the first review on that head.
+    Adopt {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The role adopting the head. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+        /// Why the head was pushed by hand.
+        #[arg(long)]
+        note: String,
     },
     /// Answer the questions a ticket parked on: record the answer as a
     /// decision its briefs carry, and let it run again.
@@ -134,7 +157,7 @@ pub enum Command {
     },
     /// Settle open findings, held for surveyor or not: close them and
     /// record the ruling as a decision the briefs carry. Settling the last
-    /// open finding lifts a `round_limit` or `surveyor` park.
+    /// open finding lifts a `round_limit`, `surveyor` or `finding_stuck` park.
     Settle {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
@@ -200,12 +223,18 @@ pub enum Command {
         /// root's first line.
         #[arg(long, conflicts_with_all = ["after", "kind", "open_questions"])]
         open_topics: bool,
+        /// The owner's answers to the name's questions, oldest first: each in
+        /// the `read` format, then `signed` or `unsigned` and the label of
+        /// the passkey behind it, or `-`. Only a signed answer approves a
+        /// keep-list item.
+        #[arg(long, conflicts_with_all = ["after", "kind", "open_questions", "open_topics"])]
+        decisions: bool,
         /// One post by id, unfiltered.
-        #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics"])]
+        #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "decisions"])]
         id: Option<i64>,
         /// The topic this post is in: a line with its root, state and who
         /// owes the next post, then the root and every reply in order.
-        #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "id"])]
+        #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "decisions", "id"])]
         topic: Option<i64>,
     },
     /// Close the topic a post is in, appending a post of kind `closed`.
@@ -292,6 +321,26 @@ pub enum Command {
     Session {
         #[command(subcommand)]
         command: SessionCommand,
+    },
+    /// Stop a ticket's running jobs. yardd only.
+    Job {
+        #[command(subcommand)]
+        command: JobCommand,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobCommand {
+    /// Stop every job of the ticket that has not ended. Its pass then parks
+    /// the ticket with `job_failed`; `yard unpark` lets it run again.
+    Stop {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// Who stops it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
     },
 }
 
@@ -633,11 +682,14 @@ fn request(command: &Command) -> Result<Request, CliError> {
             command: TicketCommand::New(new),
         } => Some(&mut new.body_file),
         Command::Answer { text_file, .. } | Command::Post { text_file, .. } => Some(text_file),
+        Command::Unpark { note_file, .. } => Some(note_file),
         _ => None,
     };
+    // Only a file given becomes stdin: an unpark with no note reads none.
     if let Some(file) = file
-        && let Some(path) = file.replace(PathBuf::from("-"))
+        && let Some(path) = file.take()
     {
+        *file = Some(PathBuf::from("-"));
         stdin = match path.as_os_str() == "-" {
             true => {
                 let mut body = String::new();
@@ -659,9 +711,11 @@ fn request(command: &Command) -> Result<Request, CliError> {
 /// [`run`], with `yard` as the binary the job runner starts supervisors with.
 fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let config = Config::load(&cli.config)?;
-    let store = Store::open(&config.database, Arc::new(SystemClock))?;
+    let store = Store::open_configured(&config, Arc::new(SystemClock))?;
     let repo = match &cli.command {
-        Command::Run { ticket, .. } => Some(store.ticket(*ticket)?.repo),
+        Command::Run { ticket, .. } | Command::Adopt { ticket, .. } => {
+            Some(store.ticket(*ticket)?.repo)
+        }
         _ => None,
     };
     let live = live_ports(&config, yard, repo.as_deref())?;
@@ -708,11 +762,12 @@ pub fn live_ports(
         check_tests: None,
         deep_paths: Vec::new(),
         ci_start_minutes: crate::config::DEFAULT_CI_START_MINUTES,
+        required_checks: Vec::new(),
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
     // The call log writes through its own connection to the same database.
-    let log = Store::open(&config.database, Arc::new(SystemClock))?;
+    let log = Store::open_configured(config, Arc::new(SystemClock))?;
     let app = |app: &crate::config::App| AppConfig {
         app_id: app.app_id,
         key_path: app.key_path.clone(),
@@ -730,7 +785,7 @@ pub fn live_ports(
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
         yard: yard.to_path_buf(),
         delegate: config.jobs.delegate.clone(),
-        path: None,
+        path: config.jobs.path.clone().map(Into::into),
         state: config.jobs.state.clone(),
         briefs: config.jobs.briefs.clone(),
         models: models(&config.models),
@@ -742,6 +797,7 @@ pub fn live_ports(
         check_tmp: config.jobs.check_tmp.clone(),
         check_env: config.jobs.check_env.clone(),
         check_timeout: config.check_timeout(),
+        job_timeout: Some(config.job_timeout()),
     });
     Ok(LivePorts { git, github, jobs })
 }
@@ -786,6 +842,11 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
             host,
             holder,
         } => run_pass(*ticket, host.as_deref(), holder.as_deref(), env),
+        Command::Adopt { ticket, by, note } => {
+            let by = named(by)?;
+            let rows = conductor::adopt(env.store, env.git, env.github, *ticket, by, note)?;
+            adopted(&rows)
+        }
         command => execute_store(command, env.store, env.config, stdin),
     }
 }
@@ -827,6 +888,7 @@ pub fn execute_store_guarded(
             by,
         } => lessons::miss(store, *post, kind, named(by)?, why),
         Command::Session { command } => lessons::session_command(command, store),
+        Command::Job { .. } => Err(CliError::NeedsService("job stop")),
         Command::Claim {
             ticket,
             holder,
@@ -843,6 +905,7 @@ pub fn execute_store_guarded(
             Output::new(claim, text)
         }
         Command::Run { .. } => Err(CliError::NeedsService("run")),
+        Command::Adopt { .. } => Err(CliError::NeedsService("adopt")),
         Command::Pause => Err(CliError::NeedsService("pause")),
         Command::Resume => Err(CliError::NeedsService("resume")),
         Command::Status {
@@ -902,6 +965,7 @@ pub fn execute_store_guarded(
             kind,
             open_questions,
             open_topics,
+            decisions,
             id,
             topic,
         } => match (id, topic, for_name) {
@@ -914,6 +978,19 @@ pub fn execute_store_guarded(
                 let topic = store.topic(*id)?;
                 let text = topic_lines(&topic);
                 Output::new(topic, text)
+            }
+            (None, None, Some(name)) if *decisions => {
+                let answers = store.owner_answers(name)?;
+                let text = answers
+                    .iter()
+                    .map(|answer| {
+                        let signed = if answer.signed { "signed" } else { "unsigned" };
+                        let passkey = answer.passkey.as_deref().unwrap_or("-");
+                        format!("{}\t{signed}\t{passkey}", post_line(&answer.post))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Output::new(answers, text)
             }
             (None, None, Some(name)) if *open_topics => {
                 let topics = store.open_topics(name)?;
@@ -952,13 +1029,38 @@ pub fn execute_store_guarded(
             *timeout,
             &mut || false,
         ),
-        Command::Unpark { ticket, by } => {
+        Command::Unpark {
+            ticket,
+            by,
+            note,
+            note_file,
+        } => {
             let by = named(by)?;
             let payload = json!({ "by": by });
             let name = crate::dispatcher::UNPARKED;
-            let row = store.append_event_checked(*ticket, name, &payload, guard)?;
-            let text = event_line(&row);
-            Output::new(row, text)
+            let note = match (note, note_file.as_deref()) {
+                (Some(note), _) => note.clone(),
+                (None, Some(path)) => read_text(path, stdin)?,
+                (None, None) => {
+                    let row = store.append_event_checked(*ticket, name, &payload, guard)?;
+                    let text = event_line(&row);
+                    return Output::new(row, text);
+                }
+            };
+            // The limit is on the text as given, whitespace included.
+            if note.chars().count() > NOTE_MAX {
+                return Err(CliError::Service(format!(
+                    "the note is over {NOTE_MAX} characters"
+                )));
+            }
+            let note = note.trim();
+            if note.is_empty() {
+                return Err(CliError::Service("the note is blank".to_string()));
+            }
+            let unparked = (name.to_string(), payload);
+            let decision = store.record_answer(*ticket, by, note, |_| guard(), &[unparked])?;
+            let text = format!("{} recorded; {ticket} may run again", decision.name());
+            Output::new(decision, text)
         }
         Command::Events { ticket } => {
             let events = store.events(*ticket)?;
@@ -1025,8 +1127,8 @@ pub fn execute_store_guarded(
                 by: by.to_string(),
             };
             let settled = event.to_row()?;
-            // A settle that leaves no open finding lifts a `round_limit` or
-            // `surveyor` park: the ticket goes on from where its events put
+            // A settle that leaves no open finding lifts a `round_limit`,
+            // `surveyor` or `finding_stuck` park: the ticket goes on from where its events put
             // it. Any other stop stays the last record.
             let stop = |rows: &[EventRow], left: bool| {
                 let Some(last) = rows
@@ -1040,7 +1142,10 @@ pub fn execute_store_guarded(
                 let lifts = matches!(
                     event,
                     Event::Parked(report)
-                        if matches!(report.reason, ParkReason::RoundLimit | ParkReason::Surveyor)
+                        if matches!(
+                            report.reason,
+                            ParkReason::RoundLimit | ParkReason::Surveyor | ParkReason::FindingStuck
+                        )
                 ) && !left;
                 Ok((!lifts).then(|| (last.name.clone(), last.payload.clone())))
             };
@@ -1058,15 +1163,24 @@ pub fn execute_store_guarded(
     }
 }
 
+/// The longest note `yard unpark --note` takes, in characters.
+const NOTE_MAX: usize = 2_000;
+
+/// What `yard adopt` prints: the rows it appended.
+pub(crate) fn adopted(rows: &[EventRow]) -> Result<Output, CliError> {
+    let text = rows.iter().map(event_line).collect::<Vec<_>>().join("\n");
+    Output::new(rows, text)
+}
+
 /// The name a record carries as `by`. yardd and `--direct` set it with
 /// [`set_by`] before a command runs, so none here is a caller that did not.
-fn named(by: &Option<String>) -> Result<&str, CliError> {
+pub(crate) fn named(by: &Option<String>) -> Result<&str, CliError> {
     by.as_deref()
         .ok_or_else(|| CliError::Usage("give --by".to_string()))
 }
 
 /// The `by` of a command whose record carries one: `ack`, `unpark`,
-/// `answer`, `settle`, `ticket close`, `ticket tier`, `miss` and
+/// `adopt`, `answer`, `settle`, `ticket close`, `ticket tier`, `miss` and
 /// `session record`.
 pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
     match command {
@@ -1076,13 +1190,48 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         }
         | Command::Ack { by, .. }
         | Command::Unpark { by, .. }
+        | Command::Adopt { by, .. }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
+        | Command::Job {
+            command: JobCommand::Stop { by, .. },
+        }
         | Command::Ticket {
             command: TicketCommand::Close { by, .. } | TicketCommand::Tier { by, .. },
         } => Some(by),
         _ => None,
     }
+}
+
+/// `yard job stop`: for each job of `ticket` that has not ended, append
+/// `job.stopped`, then `stop` it by key. The event goes first, so the pass
+/// that sees the job end failed always finds it and parks.
+pub fn stop_jobs(
+    store: &Store,
+    ticket: TicketId,
+    by: &Option<String>,
+    stop: &dyn Fn(&str) -> Result<(), ConductorError>,
+) -> Result<Output, CliError> {
+    let by = named(by)?;
+    let jobs = store.unfinished_jobs(ticket)?;
+    if jobs.is_empty() {
+        return Err(CliError::Service(format!("{ticket} has no job running")));
+    }
+    let mut lines = Vec::new();
+    for job in &jobs {
+        let event = Event::JobStopped {
+            job: job.id,
+            by: by.to_string(),
+        };
+        let (name, payload) = event.to_row()?;
+        store.append_event(ticket, &name, &payload)?;
+        stop(&job.key)?;
+        lines.push(format!(
+            "stopped {} job {} of {ticket}; its pass parks it",
+            job.kind, job.id
+        ));
+    }
+    Output::new(jobs, lines.join("\n"))
 }
 
 /// Set the `by` a command's record carries to `name`: where the caller gave
@@ -1405,9 +1554,17 @@ fn run_pass(
     if !hosts.contains_key(host) {
         return Err(CliError::UnknownHost(host.to_string()));
     }
-    let (deep_paths, ci_start) = match env.config.repos.get(&repo) {
-        Some(repo) => (repo.deep_paths.clone(), repo.ci_start()),
-        None => (Vec::new(), crate::config::Repo::default_ci_start()),
+    let (deep_paths, ci_start, required_checks) = match env.config.repos.get(&repo) {
+        Some(repo) => (
+            repo.deep_paths.clone(),
+            repo.ci_start(),
+            repo.required_checks.clone(),
+        ),
+        None => (
+            Vec::new(),
+            crate::config::Repo::default_ci_start(),
+            Vec::new(),
+        ),
     };
     let conductor = Conductor {
         store: env.store,
@@ -1421,6 +1578,7 @@ fn run_pass(
             passes: env.config.jobs.state.join("passes"),
             deep_paths,
             ci_start,
+            required_checks,
         },
     };
     outcome(&conductor.run(ticket)?)
@@ -1560,6 +1718,7 @@ mod tests {
     use crate::ports::github::live::tests::key_file;
     use crate::ports::job_runner::fake::FakeJobRunner;
     use crate::ports::job_runner::{JobHandle, JobModel, JobOutput, JobResult, JobSpec, JobState};
+    use crate::store::Cause;
     use crate::types::Timestamp;
 
     /// A temp directory with a config file and its database, the fakes, and
@@ -1653,13 +1812,17 @@ mod tests {
         let run = store.start_run(ticket, "lane-host").unwrap();
         let job = store.new_job(run, ticket, JobKind::Review).unwrap().id;
         let commit = CommitSha("c1".to_string());
+        let bodies: Vec<(String, Cause)> = bodies
+            .iter()
+            .map(|body| (body.clone(), Cause::Implementation))
+            .collect();
         let (_, findings) = store
             .record_review(
                 held,
                 ReviewKind::Code,
                 &commit,
                 job,
-                bodies,
+                &bodies,
                 |review, ids| {
                     Event::Reviewed {
                         job,
@@ -1667,6 +1830,7 @@ mod tests {
                         commit: commit.clone(),
                         findings: ids.to_vec(),
                         kind: ReviewKind::Code,
+                        causes: vec![Cause::Implementation; ids.len()],
                     }
                     .to_row()
                 },
@@ -1732,21 +1896,27 @@ mod tests {
         panic!("the ticket did not stop in twenty passes");
     }
 
-    /// A ticket whose review found `bodies` and whose verifies keep every
-    /// finding open, driven to the `round_limit` park.
-    fn parked_on_round_limit(name: &str, bodies: &[&str]) -> World {
+    /// A ticket whose review found `bodies`, driven to the `round_limit`
+    /// park. Each verify closes every open finding and adds `bodies` again,
+    /// so no finding is left open twice; the last verify's open ids are
+    /// returned.
+    fn parked_on_round_limit(name: &str, bodies: &[&str]) -> (World, Vec<i64>) {
         let world = World::new(name);
         world.new_ticket("Work", &[]);
-        let findings = bodies.iter().map(|body| body.to_string()).collect();
-        let review = JobOutput::Review { findings };
+        let findings: Vec<String> = bodies.iter().map(|body| body.to_string()).collect();
+        let review = JobOutput::Review {
+            findings: findings
+                .iter()
+                .map(|body| (body.clone(), Cause::Implementation))
+                .collect(),
+        };
         world
             .jobs
             .script(JobKind::Review, JobState::Succeeded, review);
-        let open: Vec<FindingId> = (1..=bodies.len() as i64).map(FindingId).collect();
         for _ in 0..5 {
             let verify = JobOutput::Verify {
-                open: open.clone(),
-                new: Vec::new(),
+                open: Vec::new(),
+                new: findings.clone(),
                 surveyor: Vec::new(),
                 preexisting: Vec::new(),
             };
@@ -1757,18 +1927,56 @@ mod tests {
         let park = drive(&world);
         assert_eq!(park.code, EXIT_PARK);
         assert_eq!(park.value["report"]["reason"], "round_limit");
+        let count = bodies.len() as i64;
+        (world, (5 * count + 1..=6 * count).collect())
+    }
+
+    /// Two verifies that leave the review's finding open park the ticket
+    /// `finding_stuck`, and `seen` carries the finding's first stored line
+    /// after its id.
+    #[test]
+    fn a_finding_two_verifies_leave_open_parks_with_its_first_line() {
+        let world = World::new("finding-stuck");
+        world.new_ticket("Work", &[]);
+        let review = JobOutput::Review {
+            findings: vec![("off by one\nin the loop".to_string(), Cause::Implementation)],
+        };
         world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        for _ in 0..2 {
+            let verify = JobOutput::Verify {
+                open: vec![FindingId(1)],
+                new: Vec::new(),
+                surveyor: Vec::new(),
+                preexisting: Vec::new(),
+            };
+            world
+                .jobs
+                .script(JobKind::Verify, JobState::Succeeded, verify);
+        }
+        let park = drive(&world);
+        assert_eq!(park.code, EXIT_PARK);
+        let report = &park.value["report"];
+        assert_eq!(report["reason"], "finding_stuck");
+        assert_eq!(report["step"], "verify");
+        assert_eq!(
+            report["seen"],
+            "findings 2 verifies in a row left open:\n1 off by one"
+        );
+        let record = world.store.events(TicketId(1)).unwrap();
+        assert_eq!(record.last().unwrap().payload["seen"], report["seen"]);
     }
 
     /// Settling the one open finding of a ticket parked `round_limit` lifts
     /// the park with no `unpark`, and the next pass merges.
     #[test]
     fn settling_the_last_open_finding_lifts_a_round_limit_park() {
-        let world = parked_on_round_limit("settle-lifts", &["off by one"]);
+        let (world, open) = parked_on_round_limit("settle-lifts", &["off by one"]);
         let settle = [
             "settle",
             "t-1",
-            "1",
+            &open[0].to_string(),
             "--by",
             "flywheel",
             "--text",
@@ -1789,11 +1997,11 @@ mod tests {
     /// last record: the ticket stays parked.
     #[test]
     fn settling_one_of_two_open_findings_leaves_the_park() {
-        let world = parked_on_round_limit("settle-keeps", &["off by one", "typo"]);
+        let (world, open) = parked_on_round_limit("settle-keeps", &["off by one", "typo"]);
         let settle = [
             "settle",
             "t-1",
-            "1",
+            &open[0].to_string(),
             "--by",
             "flywheel",
             "--text",
@@ -1805,10 +2013,10 @@ mod tests {
         let names: Vec<&str> = record.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names[names.len() - 2..], ["findings.settled", "parked"]);
         assert_eq!(record.last().unwrap().payload["reason"], "round_limit");
-        let open = world.store.open_findings(TicketId(1)).unwrap();
+        let left = world.store.open_findings(TicketId(1)).unwrap();
         assert_eq!(
-            open.iter().map(|f| f.id).collect::<Vec<_>>(),
-            [FindingId(2)]
+            left.iter().map(|f| f.id).collect::<Vec<_>>(),
+            [FindingId(open[1])]
         );
     }
 
@@ -1850,6 +2058,266 @@ mod tests {
         store.append_event(id, &name, &payload).unwrap();
         answer().unwrap();
         assert_eq!(world.value(&["events", "t-1"])[3]["name"], "unparked");
+    }
+
+    /// A ticket whose `kind` job failed, parked `job_failed`.
+    fn parked_on_failed(name: &str, kind: JobKind) -> World {
+        let world = World::new(name);
+        world.new_ticket("Work", &[]);
+        world.jobs.script(kind, JobState::Failed, JobOutput::None);
+        let park = drive(&world);
+        assert_eq!(park.code, EXIT_PARK, "{}", park.text);
+        assert_eq!(park.value["report"]["reason"], "job_failed");
+        world
+    }
+
+    const NOTE: &str = "Keep that commit and go on.";
+
+    /// `unpark --note` records one `role` decision and one `unparked`; the
+    /// next build brief and the PR it opens carry the note.
+    #[test]
+    fn an_unpark_note_reaches_the_build_brief_and_the_pr_body() {
+        use crate::store::DecisionKind;
+
+        let world = parked_on_failed("unpark-note", JobKind::Build);
+        let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
+        let output = world.yard(&unpark).unwrap();
+        assert_eq!(output.text, "D-1-1 recorded; t-1 may run again");
+
+        let decisions = world.store.decisions(TicketId(1)).unwrap();
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].kind, DecisionKind::Role);
+        assert_eq!(decisions[0].text, NOTE);
+        assert_eq!(decisions[0].decided_by.as_deref(), Some("flywheel"));
+        let record = world.store.events(TicketId(1)).unwrap();
+        let unparks = record.iter().filter(|e| e.name == "unparked").count();
+        assert_eq!(unparks, 1);
+        assert_eq!(record.last().unwrap().name, "unparked");
+
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        let builds: Vec<_> = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Build)
+            .collect();
+        assert_eq!(builds.len(), 2);
+        assert!(!builds[0].brief.contains(NOTE));
+        assert!(
+            builds[1].brief.contains(&format!("- D-1-1: {NOTE}")),
+            "{}",
+            builds[1].brief
+        );
+        let body = &world.github.opened()[0].body;
+        assert!(
+            body.contains(&format!("## Decisions\n\n- D-1-1 (flywheel): {NOTE}")),
+            "{body}"
+        );
+    }
+
+    /// A note given after the PR opened reaches its body at the next push.
+    #[test]
+    fn an_unpark_note_reaches_an_open_pr_body_at_the_next_push() {
+        use crate::types::PrNumber;
+
+        let world = parked_on_failed("unpark-note-open", JobKind::Review);
+        assert_eq!(world.github.opened().len(), 1);
+        assert!(!world.github.opened()[0].body.contains(NOTE));
+        assert!(world.github.bodies().is_empty());
+        let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
+        world.yard(&unpark).unwrap();
+
+        // The review finds one thing; its fix is pushed.
+        let review = JobOutput::Review {
+            findings: vec![("off by one".to_string(), Cause::Implementation)],
+        };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        let bodies = world.github.bodies();
+        assert!(!bodies.is_empty());
+        assert!(bodies.iter().all(|(pr, _)| *pr == PrNumber(1)));
+        assert!(
+            bodies[0]
+                .1
+                .contains(&format!("## Decisions\n\n- D-1-1 (flywheel): {NOTE}")),
+            "{}",
+            bodies[0].1
+        );
+    }
+
+    /// A body that fails to set pushes nothing: a push with no `push.done`
+    /// would show the PR read a head the record lacks and park the lane.
+    #[test]
+    fn a_failed_pr_body_update_leaves_nothing_pushed_to_retry() {
+        let world = parked_on_failed("unpark-note-body-fails", JobKind::Review);
+        let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
+        world.yard(&unpark).unwrap();
+        let review = JobOutput::Review {
+            findings: vec![("off by one".to_string(), Cause::Implementation)],
+        };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        let pushes = world.git.pushed().len();
+        let pushed_events = |world: &World| {
+            let record = world.store.events(TicketId(1)).unwrap();
+            record.iter().filter(|e| e.name == "push.done").count()
+        };
+        let recorded = pushed_events(&world);
+
+        world.github.fail_next_set_pr_body();
+        let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
+        for _ in 0..20 {
+            if world.yard(&args).is_err() {
+                break;
+            }
+        }
+        assert_eq!(world.git.pushed().len(), pushes);
+        assert_eq!(pushed_events(&world), recorded);
+        assert!(world.github.bodies().is_empty());
+
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        assert!(world.git.pushed().len() > pushes);
+        let bodies = world.github.bodies();
+        assert!(bodies[0].1.contains(&format!("- D-1-1 (flywheel): {NOTE}")));
+    }
+
+    /// A note recorded after the PR's body was built and before GitHub opened
+    /// it is in the body set after the open.
+    #[test]
+    fn a_note_recorded_as_the_pr_opens_reaches_its_body() {
+        use crate::ports::clock::fake::FakeClock;
+        use crate::store::DecisionKind;
+
+        let world = parked_on_failed("unpark-note-race", JobKind::Build);
+        let unpark = ["unpark", "t-1", "--by", "flywheel"];
+        world.yard(&unpark).unwrap();
+        let database = world.config.database.clone();
+        world.github.before_next_open(move || {
+            let clock = Arc::new(FakeClock::new(Timestamp(2_000)));
+            let store = Store::open(&database, clock).unwrap();
+            let by = Some("flywheel");
+            let kind = DecisionKind::Role;
+            store
+                .record_decision(TicketId(1), kind, NOTE, None, by, None)
+                .unwrap();
+        });
+
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        assert!(!world.github.opened()[0].body.contains(NOTE));
+        let bodies = world.github.bodies();
+        assert!(
+            bodies
+                .iter()
+                .any(|(_, body)| body.contains(&format!("- D-1-1 (flywheel): {NOTE}"))),
+            "{bodies:?}"
+        );
+    }
+
+    /// A PR already open for the branch, with no `pr.opened` recorded, gets
+    /// the role decisions in its body when the PR step finds it.
+    #[test]
+    fn an_unpark_note_reaches_a_pr_opened_outside_the_record() {
+        use crate::ports::github::{GitHub, OpenPr};
+        use crate::types::CommitSha;
+
+        let world = parked_on_failed("unpark-note-existing", JobKind::Build);
+        let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
+        world.yard(&unpark).unwrap();
+        let existing = OpenPr {
+            repo: "example/widgets".to_string(),
+            branch: "yard/t-1".to_string(),
+            head: CommitSha("c0".to_string()),
+            title: "Work".to_string(),
+            body: "someone's body".to_string(),
+        };
+        world.github.open_pr(&existing).unwrap();
+
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        assert_eq!(world.github.opened().len(), 1);
+        let bodies = world.github.bodies();
+        assert!(
+            bodies[0]
+                .1
+                .contains(&format!("## Decisions\n\n- D-1-1 (flywheel): {NOTE}")),
+            "{bodies:?}"
+        );
+    }
+
+    /// The client sends a note file as stdin, and an unpark with no note
+    /// file as it is: yardd reads no stdin for it.
+    #[test]
+    fn a_note_file_goes_to_yardd_as_stdin_and_no_file_as_none() {
+        let dir = temp_dir("unpark-note-request");
+        let path = dir.join("note.md");
+        std::fs::write(&path, NOTE).unwrap();
+        let parse = |args: &[&str]| {
+            let args = ["yard", "--config", "unused.toml"].iter().chain(args);
+            Cli::try_parse_from(args).unwrap().command
+        };
+        let bare = request(&parse(&["unpark", "t-1"])).unwrap();
+        assert!(matches!(
+            bare.command,
+            Command::Unpark {
+                note_file: None,
+                ..
+            }
+        ));
+        assert_eq!(bare.stdin, "");
+        let file = path.to_str().unwrap();
+        let sent = request(&parse(&["unpark", "t-1", "--note-file", file])).unwrap();
+        let Command::Unpark { note_file, .. } = &sent.command else {
+            panic!("an unpark");
+        };
+        assert_eq!(note_file.as_deref(), Some(Path::new("-")));
+        assert_eq!(sent.stdin, NOTE);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An empty note or one over 2,000 characters writes nothing.
+    #[test]
+    fn an_empty_or_over_long_unpark_note_writes_nothing() {
+        let world = parked_on_failed("unpark-note-refused", JobKind::Build);
+        let before = world.store.events(TicketId(1)).unwrap().len();
+        let long = "x".repeat(2_001);
+        let padded = format!("{} ", "x".repeat(2_000));
+        let leading = format!("{}x", " ".repeat(2_000));
+        for note in ["", "  \n", long.as_str(), padded.as_str(), leading.as_str()] {
+            let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", note];
+            assert!(world.yard(&unpark).is_err(), "{note:?}");
+        }
+        let error = world
+            .yard_with_stdin(
+                &["unpark", "t-1", "--by", "flywheel", "--note-file", "-"],
+                "",
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("blank"), "{error}");
+        let error = world
+            .yard_with_stdin(
+                &["unpark", "t-1", "--by", "flywheel", "--note-file", "-"],
+                &padded,
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("over"), "{error}");
+        assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
+        assert!(world.store.decisions(TicketId(1)).unwrap().is_empty());
+
+        // 2,000 characters is taken, from a file as from the flag.
+        let at_limit = "y".repeat(2_000);
+        let unpark = ["unpark", "t-1", "--by", "flywheel", "--note-file", "-"];
+        world.yard_with_stdin(&unpark, &at_limit).unwrap();
+        assert_eq!(
+            world.store.decisions(TicketId(1)).unwrap()[0].text,
+            at_limit
+        );
     }
 
     /// `yard run` starts every model job kind from the config file, and each
@@ -2361,7 +2829,10 @@ mod tests {
         let world = World::new("run-wait");
         world.new_ticket("Work", &[]);
         let review = JobOutput::Review {
-            findings: vec!["The widget drops its fourth item.".to_string()],
+            findings: vec![(
+                "The widget drops its fourth item.".to_string(),
+                Cause::Implementation,
+            )],
         };
         world
             .jobs
@@ -3279,5 +3750,49 @@ esac
         let body = world.yard(&["read", "--id", "1"]).unwrap();
         assert!(body.raw);
         assert_eq!(body.text, "hello\n");
+    }
+
+    #[test]
+    fn read_decisions_prints_whether_each_owner_answer_was_signed() {
+        let world = World::new("board-decisions");
+        let store = &world.store;
+        let post = |sender: &str, kind, reply_to, body: &str| {
+            let addressee = (kind == PostKind::Question).then(|| "owner".to_string());
+            store
+                .new_post(&NewPost {
+                    sender: sender.to_string(),
+                    addressee,
+                    kind,
+                    ticket: None,
+                    reply_to,
+                    body: body.to_string(),
+                })
+                .unwrap()
+                .id
+        };
+        let mut answers = Vec::new();
+        for (label, signed) in [(Some("phone"), true), (Some("mac"), false), (None, false)] {
+            let question = post("switchyard", PostKind::Question, None, "May I?");
+            let answer = post("owner", PostKind::Answer, Some(question), "A. Yes");
+            if let Some(label) = label {
+                store.record_owner_write(answer, label, signed).unwrap();
+            }
+            answers.push(answer);
+        }
+        let out = world
+            .yard(&["read", "--for", "switchyard", "--decisions"])
+            .unwrap();
+        let lines: Vec<&str> = out.text.lines().collect();
+        assert_eq!(lines.len(), 3, "{}", out.text);
+        for ((line, id), end) in lines.iter().zip(&answers).zip([
+            "\tA. Yes\tsigned\tphone",
+            "\tA. Yes\tunsigned\tmac",
+            "\tA. Yes\tunsigned\t-",
+        ]) {
+            assert!(line.starts_with(&format!("{id}\t")), "{line}");
+            assert!(line.ends_with(end), "{line}");
+        }
+        let none = world.yard(&["read", "--for", "flywheel", "--decisions"]);
+        assert_eq!(none.unwrap().text, "");
     }
 }

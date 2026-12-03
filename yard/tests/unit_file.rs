@@ -1,0 +1,62 @@
+//! The systemd unit as shipped.
+
+use std::path::Path;
+
+fn service_section() -> String {
+    let text =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/yardd.service"))
+            .unwrap();
+    text.lines()
+        .skip_while(|line| line.trim() != "[Service]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// systemd stops the whole unit when the kernel kills one process of it for
+/// memory, unless the unit says to continue: a killed compiler would take
+/// every lane's job down with `yardd`.
+#[test]
+fn an_oom_kill_of_one_job_does_not_stop_yardd() {
+    assert!(
+        service_section()
+            .lines()
+            .any(|line| line.trim() == "OOMPolicy=continue"),
+        "yardd.service sets no OOMPolicy=continue"
+    );
+}
+
+/// An upgrade that only replaces the binaries leaves the installed unit as it
+/// was, without the settings the new unit ships.
+#[test]
+fn the_upgrade_steps_install_the_unit_and_reload_systemd() {
+    let text =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/INSTALL.md"))
+            .unwrap();
+    let upgrade = text
+        .split("\n## ")
+        .find(|section| section.starts_with("Upgrade"))
+        .expect("INSTALL.md has an Upgrade section");
+    assert!(upgrade.contains("deploy/yardd.service /etc/systemd/system/"));
+    assert!(upgrade.contains("systemctl daemon-reload"));
+}
+
+/// An installation from before the briefs directory existed has none: the
+/// upgrade stops the service, so a failed copy would leave it stopped.
+#[test]
+fn the_upgrade_creates_the_briefs_directory_before_it_copies_into_it() {
+    let text =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/INSTALL.md"))
+            .unwrap();
+    let upgrade = text
+        .split("\n## ")
+        .find(|section| section.starts_with("Upgrade"))
+        .expect("INSTALL.md has an Upgrade section");
+    let make = upgrade.find("install -d -m 755 /usr/local/share/yard/briefs");
+    let copy = upgrade.find("briefs/*.md /usr/local/share/yard/briefs/");
+    assert!(
+        make.is_some() && make < copy,
+        "Upgrade does not create the briefs directory first"
+    );
+}

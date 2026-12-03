@@ -14,8 +14,8 @@ pub enum DecisionKind {
     Owner,
     /// A team decision; it counts once a second role ratifies it.
     Team,
-    /// A role's answer to the question pass, or its ruling on findings held
-    /// for it. Settled when recorded.
+    /// A role's answer to the question pass, its ruling on findings held
+    /// for it, or its note on an unpark. Settled when recorded.
     Role,
 }
 
@@ -70,7 +70,8 @@ impl Store {
 
     /// Record `by`'s decision on `ticket` and append `events` after it, in
     /// one transaction: `yard answer` records the answer with
-    /// `questions.answered` and `unparked`. `check` reads the ticket's record
+    /// `questions.answered` and `unparked`, and `yard unpark --note` the
+    /// note with `unparked`. `check` reads the ticket's record
     /// inside the transaction; when it refuses, nothing is written.
     pub fn record_answer(
         &self,

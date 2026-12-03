@@ -24,7 +24,7 @@ use std::thread;
 
 use super::*;
 use crate::ports::job_runner::MergeConflict;
-use crate::store::{Finding, FindingState};
+use crate::store::{Cause, Finding, FindingState, TicketKind};
 use crate::types::{CommitSha, ReviewId, TicketId, Tier};
 
 const FAKE_DELEGATE: &str = r#"#!/bin/sh
@@ -124,6 +124,7 @@ impl Setup {
             worktrees: self.root.join("worktrees"),
             check_tmp: self.root.join("tmp"),
             check_timeout: Duration::from_secs(30),
+            job_timeout: None,
         }
     }
 
@@ -216,9 +217,11 @@ impl Setup {
             review: ReviewId(1),
             body: "The widget drops its fourth item.".to_string(),
             state: FindingState::Open,
+            cause: Cause::TestGap,
         };
         JobSpec {
             ticket: TicketId(3),
+            ticket_kind: TicketKind::Task,
             kind,
             worktree: self.root.join("worktree"),
             brief: "Add the widget\n\nIt should hold three items.".to_string(),
@@ -293,7 +296,9 @@ fn run_git(dir: &Path, args: &[&str]) -> String {
 fn a_review_job_runs_through_delegate_and_its_findings_block_is_parsed() {
     let setup = Setup::new("review");
     let runner = setup.runner();
-    let text = "Looked at it.\n\n```yard-review\n{\"findings\": [\"a.rs:1: wrong\"]}\n```\n";
+    let text = "Looked at it.\n\n```yard-review\n{\"findings\": [\
+        {\"text\": \"a.rs:1: wrong\", \"cause\": \"implementation\"}, \
+        {\"text\": \"a.rs:2: untested\", \"cause\": \"test_gap\"}]}\n```\n";
     let text = setup.record("DONE", text);
 
     let job = runner
@@ -310,7 +315,10 @@ fn a_review_job_runs_through_delegate_and_its_findings_block_is_parsed() {
     let watched = fs::read_to_string(setup.bin("watch.args")).unwrap();
     assert_eq!(watched, "watch job-1 --timeout 60\n");
     let result = runner.result(&job).unwrap();
-    let findings = vec!["a.rs:1: wrong".to_string()];
+    let findings = vec![
+        ("a.rs:1: wrong".to_string(), Cause::Implementation),
+        ("a.rs:2: untested".to_string(), Cause::TestGap),
+    ];
     assert_eq!(result.output, JobOutput::Review { findings });
     assert_eq!(result.tokens, Some(1200));
     assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
@@ -354,7 +362,7 @@ fn a_verify_job_lists_the_findings_in_its_prompt_and_returns_the_open_ids() {
         }
     );
     let prompt = fs::read_to_string(setup.root.join("state/t-3-verify-1-1/prompt.md")).unwrap();
-    assert!(prompt.contains("- [7] The widget drops its fourth item.\n"));
+    assert!(prompt.contains("- [7] (test_gap) The widget drops its fourth item.\n"));
 }
 
 #[test]
@@ -382,6 +390,11 @@ fn a_review_whose_output_does_not_parse_fails_with_the_raw_text_kept() {
         "No findings, looks good.",
         "```yard-review\n{\"findings\": \"none\"}\n```",
         "```yard-review\n{\"findings\": [], \"approve\": true}\n```",
+        // A bare string, a missing cause, or a cause a review may not give.
+        "```yard-review\n{\"findings\": [\"a.rs:1: wrong\"]}\n```",
+        "```yard-review\n{\"findings\": [{\"text\": \"a.rs:1: wrong\"}]}\n```",
+        "```yard-review\n{\"findings\": [{\"text\": \"a.rs:1\", \"cause\": \"older\"}]}\n```",
+        "```yard-review\n{\"findings\": [{\"text\": \"a.rs:1\", \"cause\": \"environment\"}]}\n```",
     ] {
         let setup = Setup::new("unparseable");
         let runner = setup.runner();
@@ -602,13 +615,56 @@ fn each_model_job_kind_has_a_brief_and_the_examples_in_them_parse() {
 }
 
 /// The question pass runs after every claim and usually finds nothing, so its
-/// brief stays short: under 120 words around the ticket.
+/// brief, as `prepare` assembles it, stays short around the ticket: under 200
+/// words for a `task`, which gets the two more checks, and under 120 for a
+/// `bug` or `sweep`.
 #[test]
 fn the_question_brief_is_short() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/questions.md");
-    let brief = fs::read_to_string(path).unwrap();
-    let words = brief.replace("{{brief}}", "").split_whitespace().count();
-    assert!(words < 120, "{words} words");
+    for (kind, limit) in [
+        (TicketKind::Task, 200),
+        (TicketKind::Bug, 120),
+        (TicketKind::Sweep, 120),
+    ] {
+        let prompt = question_prompt(kind);
+        let ticket = "Add the widget\n\nIt should hold three items.";
+        assert!(prompt.contains(ticket), "{prompt}");
+        let words = prompt.replace(ticket, "").split_whitespace().count();
+        assert!(words < limit, "{kind:?}: {words} words");
+    }
+}
+
+/// Only a `task` ticket's question brief asks for the two more checks.
+#[test]
+fn only_a_task_question_brief_holds_the_two_more_checks() {
+    let section =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/questions-task.md"))
+            .unwrap();
+    assert!(question_prompt(TicketKind::Task).contains(section.trim_end()));
+    for kind in [TicketKind::Bug, TicketKind::Sweep] {
+        assert!(
+            !question_prompt(kind).contains("Two more checks"),
+            "{kind:?}"
+        );
+    }
+}
+
+/// The question brief `prepare` builds for a ticket of `kind`.
+fn question_prompt(kind: TicketKind) -> String {
+    let setup = Setup::new("questions");
+    let mut config = setup.config();
+    let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
+    config
+        .models
+        .insert((JobKind::Questions, Tier::Normal), reviewer);
+    let spec = JobSpec {
+        ticket_kind: kind,
+        ..setup.spec(JobKind::Questions)
+    };
+    LiveJobRunner::new(config)
+        .prepare(&spec)
+        .unwrap()
+        .prompt
+        .unwrap()
 }
 
 /// A merge repair is a rare job with one narrow instruction: its brief
@@ -1246,10 +1302,10 @@ fn only_a_single_block_at_the_end_of_the_output_is_accepted() {
         // An empty example, then a different conclusion.
         "The form is:\n```yard-review\n{\"findings\": []}\n```\nBut a.rs:1 is wrong.",
         // An example, then the real block.
-        "```yard-review\n{\"findings\": []}\n```\n```yard-review\n{\"findings\": [\"a.rs:1\"]}\n```",
+        "```yard-review\n{\"findings\": []}\n```\n```yard-review\n{\"findings\": []}\n```",
         "```yard-review\n{\"findings\": []}\n```\n```text\nmore\n```",
         // Two blocks, then the status line.
-        "```yard-review\n{\"findings\": []}\n```\n```yard-review\n{\"findings\": [\"a.rs:1\"]}\n```\n\nSTATUS: DONE",
+        "```yard-review\n{\"findings\": []}\n```\n```yard-review\n{\"findings\": []}\n```\n\nSTATUS: DONE",
         // Text after the status line.
         "```yard-review\n{\"findings\": []}\n```\n\nSTATUS: DONE\nBut a.rs:1 is wrong.",
         // Two status lines, text before the status line, or a status line
@@ -1513,7 +1569,8 @@ fn stopping_a_job_no_supervisor_has_locked_keeps_a_late_one_from_running_it() {
 fn a_review_that_ends_with_concerns_succeeded() {
     let setup = Setup::new("review-concerns");
     let runner = setup.runner();
-    let text = "```yard-review\n{\"findings\": [\"a.rs:1: wrong\"]}\n```\n";
+    let text = "```yard-review\n{\"findings\": [{\"text\": \"a.rs:1: wrong\", \
+        \"cause\": \"implementation\"}]}\n```\n";
     setup.record("DONE_WITH_CONCERNS", text);
 
     let job = runner
@@ -2161,4 +2218,155 @@ fn a_second_result_replaces_text_whole_and_leaves_the_first_readable() {
     let mut text = String::new();
     std::io::Read::read_to_string(&mut open, &mut text).unwrap();
     assert!(text.starts_with("Built."), "{text}");
+}
+
+/// Make the job `key` look started `ago`: its supervisor took the lock then.
+fn started_ago(setup: &Setup, key: &str, ago: Duration) {
+    let lock = setup.root.join(format!("state/{key}/lock"));
+    let file = fs::File::open(lock).unwrap();
+    file.set_modified(std::time::SystemTime::now() - ago)
+        .unwrap();
+}
+
+/// #181: a model job whose `delegate` job never ends is cancelled at the
+/// timeout its order carries and fails, so the conductor parks the ticket. A
+/// worker's runner sets no timeout of its own and still holds the job to the
+/// order's.
+#[test]
+fn a_model_job_past_its_timeout_is_cancelled_and_fails() {
+    let setup = Setup::new("job-timeout");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("job-1.running"), "").unwrap();
+    let mut config = setup.config();
+    config.job_timeout = Some(MINUTE);
+    let order = LiveJobRunner::new(config)
+        .prepare(&setup.spec(JobKind::Build))
+        .unwrap();
+    assert_eq!(order.job_timeout_ms, Some(60_000));
+    let worker = setup.runner();
+    let key = "t-3-build-1-1";
+    let job = worker.launch(key, &order).unwrap();
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+
+    // Within the limit it runs on.
+    let short = Duration::from_millis(10);
+    assert_eq!(worker.wait_for(&job, short).unwrap(), None);
+    assert!(!setup.bin("job-1.cancelled").exists());
+
+    started_ago(&setup, key, 2 * MINUTE);
+    assert_eq!(
+        worker.wait_for(&job, short).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert!(setup.bin("job-1.cancelled").exists());
+    assert_eq!(
+        worker.wait_for(&job, short).unwrap(),
+        Some(JobState::Failed)
+    );
+    let result = worker.result(&job).unwrap();
+    assert_eq!(result.output, JobOutput::None);
+    let log = fs::read_to_string(&result.log).unwrap();
+    assert!(log.contains("ran past its timeout of 60 s"), "{log}");
+}
+
+/// Verify finding: a job that ended well within its limit keeps its end,
+/// however late a waiter first sees it, as after a restart.
+#[test]
+fn a_model_job_that_ended_within_its_limit_keeps_its_end_however_late_it_is_seen() {
+    let setup = Setup::new("job-timeout-ended");
+    setup.record("DONE", "Done.");
+    let mut config = setup.config();
+    config.job_timeout = Some(MINUTE);
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    // The supervisor saw the job end within its limit and has gone.
+    let lock = fs::read_to_string(setup.root.join(format!("state/{key}/lock"))).unwrap();
+    let pid = lock.split_whitespace().next().unwrap().to_string();
+    let until = Instant::now() + MINUTE;
+    while running(&pid) {
+        assert!(Instant::now() < until, "the supervisor did not end");
+        thread::sleep(Duration::from_millis(20));
+    }
+    started_ago(&setup, key, 2 * MINUTE);
+
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert!(!setup.bin("job-1.cancelled").exists());
+}
+
+/// Review finding: the supervisor holds the job to its limit with no waiter
+/// at all, as while the conductor is down.
+#[test]
+fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
+    let setup = Setup::new("job-timeout-unwatched");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("job-1.running"), "").unwrap();
+    let mut config = setup.config();
+    config.job_timeout = Some(MINUTE);
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    assert!(!setup.root.join(format!("state/{key}/timeout")).exists());
+
+    started_ago(&setup, key, 2 * MINUTE);
+
+    wait_for_file(&setup.bin("job-1.cancelled"));
+    assert!(setup.root.join(format!("state/{key}/timeout")).exists());
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    assert!(log.contains("ran past its timeout of 60 s"), "{log}");
+}
+
+/// #181: a `delegate run` that hangs before it prints a job id is killed at
+/// the timeout, and the job fails with the timeout in its log.
+#[test]
+fn a_model_job_whose_delegate_run_hangs_past_its_timeout_is_killed_and_fails() {
+    let setup = Setup::new("run-timeout");
+    fs::write(setup.bin("hold"), "").unwrap();
+    let mut config = setup.config();
+    config.job_timeout = Some(MINUTE);
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&setup.bin("run-started"));
+    let run = fs::read_to_string(setup.bin("run-started")).unwrap();
+    started_ago(&setup, key, 2 * MINUTE);
+
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert!(!running(run.trim()));
+    let exit = setup.root.join(format!("state/{key}/exit"));
+    assert_eq!(fs::read_to_string(exit).unwrap(), "timeout");
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    assert!(log.contains("ran past its timeout of 60 s"), "{log}");
+}
+
+/// A reviewer now reports an unsettled behaviour as a `spec_gap` finding with
+/// no `UNDECIDED:` prefix. Until RR4 the fix and verify briefs treat it as an
+/// undecided finding, so a fix proposes a doc line and a verify holds a
+/// user-visible one for surveyor.
+#[test]
+fn the_fix_and_verify_briefs_treat_a_spec_gap_finding_as_undecided() {
+    for name in ["fix.md", "verify.md"] {
+        let brief = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("briefs")
+                .join(name),
+        )
+        .unwrap();
+        assert!(
+            brief.contains("UNDECIDED") && brief.contains("`spec_gap`"),
+            "{name}"
+        );
+    }
 }
