@@ -302,7 +302,8 @@ pub fn admit(
 /// error, at once otherwise. The [`MAX_ERRORS`]th error in a row parks the
 /// ticket with `pass_failed` and the error's text; the ticket counts as
 /// running until the park is written, and the error count clears only once
-/// it is.
+/// it is. The count is the larger of this process's own and the ticket's
+/// stored runs that ended in an error, so a restart does not reset it.
 pub fn pass(
     lanes: &dyn Lanes,
     shared: &Shared,
@@ -312,6 +313,13 @@ pub fn pass(
 ) -> Result<Report, ConductorError> {
     let wait = Duration::from_secs(config.service.wait_secs);
     let result = lanes.pass(id, shared);
+    let stored = match &result {
+        Err(ConductorError::PassRunning(_)) | Ok(_) => 0,
+        Err(_) => stored_errors(config, clock, id).unwrap_or_else(|error| {
+            eprintln!("yardd: reading {id}'s errors in a row: {error}");
+            0
+        }),
+    };
     let again = match &result {
         Ok(Report {
             outcome:
@@ -339,7 +347,7 @@ pub fn pass(
         Err(ConductorError::PassRunning(_)) => None,
         Err(error) => {
             let errors = state.errors.entry(id).or_insert(0);
-            *errors += 1;
+            *errors = (*errors + 1).max(stored);
             (*errors >= MAX_ERRORS).then(|| error.to_string())
         }
         Ok(_) => {
@@ -369,6 +377,19 @@ pub fn pass(
         }
     }
     result
+}
+
+/// How many of the ticket's stored runs in a row ended in an error since it
+/// was last unparked.
+fn stored_errors(config: &Config, clock: &Arc<dyn Clock>, id: TicketId) -> Result<u32, StoreError> {
+    let store = Store::open(&config.database, clock.clone())?;
+    let since = store
+        .events(id)?
+        .into_iter()
+        .rev()
+        .find(|event| event.name == UNPARKED)
+        .map_or(Timestamp(i64::MIN), |event| event.at);
+    store.errors_in_a_row(id, since)
 }
 
 /// Park the ticket with `pass_failed`, at the step its record puts it at.
@@ -572,6 +593,97 @@ mod tests {
         assert!(pass(&Failing, &shared, &clock, &config, id).is_err());
         assert_eq!(store.events(id).unwrap().last().unwrap().name, "parked");
         assert!(!shared.lock().errors.contains_key(&id));
+    }
+
+    /// Every pass records a run that ends in an error, as the conductor does.
+    struct Erring {
+        database: PathBuf,
+        clock: Arc<crate::ports::clock::fake::FakeClock>,
+    }
+
+    impl Lanes for Erring {
+        fn pass(&self, id: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            self.clock.advance(Duration::from_millis(1));
+            let store = Store::open(&self.database, self.clock.clone()).unwrap();
+            let run = store.start_run(id, "test-host").unwrap();
+            store.end_run(run, "error").unwrap();
+            Failing.pass(id, &Shared::new(1))
+        }
+
+        fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
+            Ok(true)
+        }
+    }
+
+    /// One erring pass over the ticket on `shared`.
+    fn err(lanes: &Erring, shared: &Shared, config: &Config, id: TicketId) {
+        let clock: Arc<dyn Clock> = lanes.clock.clone();
+        shared.lock().running.insert(id);
+        assert!(pass(lanes, shared, &clock, config, id).is_err());
+    }
+
+    fn reasons(store: &Store, id: TicketId) -> Vec<String> {
+        store
+            .events(id)
+            .unwrap()
+            .iter()
+            .filter(|event| event.name == "parked")
+            .map(|event| event.payload["reason"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn errors_before_a_restart_count_toward_the_pass_failed_park() {
+        let config = config("restart");
+        let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+            1_000_000,
+        )));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        let lanes = Erring {
+            database: config.database.clone(),
+            clock,
+        };
+
+        let before = Shared::new(1);
+        err(&lanes, &before, &config, id);
+        err(&lanes, &before, &config, id);
+        assert!(reasons(&store, id).is_empty());
+
+        // yardd restarts: its memory is gone, the runs are not.
+        let after = Shared::new(1);
+        err(&lanes, &after, &config, id);
+        assert_eq!(reasons(&store, id), ["pass_failed"]);
+    }
+
+    #[test]
+    fn an_unpark_starts_the_count_again_after_a_restart() {
+        let config = config("unpark");
+        let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+            1_000_000,
+        )));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        let lanes = Erring {
+            database: config.database.clone(),
+            clock: clock.clone(),
+        };
+        let before = Shared::new(1);
+        for _ in 0..MAX_ERRORS {
+            err(&lanes, &before, &config, id);
+        }
+        assert_eq!(reasons(&store, id), ["pass_failed"]);
+
+        clock.advance(Duration::from_millis(1));
+        store
+            .append_event(id, UNPARKED, &json!({ "by": "yard unpark" }))
+            .unwrap();
+        let after = Shared::new(1);
+        err(&lanes, &after, &config, id);
+        err(&lanes, &after, &config, id);
+        assert_eq!(reasons(&store, id), ["pass_failed"]);
+        err(&lanes, &after, &config, id);
+        assert_eq!(reasons(&store, id), ["pass_failed", "pass_failed"]);
     }
 
     fn spend(tokens: i64, wall_ms: i64) -> Spend {

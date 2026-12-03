@@ -111,6 +111,21 @@ impl Store {
         Ok(runs)
     }
 
+    /// How many of the ticket's latest runs started after `since` ended in
+    /// `error`, counting back to the latest run with another outcome. A run
+    /// with no outcome yet neither counts nor breaks the count.
+    pub fn errors_in_a_row(&self, ticket: TicketId, since: Timestamp) -> Result<u32, StoreError> {
+        let count = self.conn.query_row(
+            "SELECT COUNT(*) FROM runs
+             WHERE ticket_id = ?1 AND started_at > ?2 AND outcome = 'error'
+               AND id > (SELECT COALESCE(MAX(id), 0) FROM runs
+                         WHERE ticket_id = ?1 AND outcome <> 'error')",
+            params![ticket.0, since.0],
+            |row| row.get(0),
+        )?;
+        Ok(count)
+    }
+
     /// The unfinished job of this kind for the ticket, or a new one, chosen in
     /// one transaction that the caller's live claim fences. `true` means the
     /// job was left behind by an earlier pass. Two conductors can never both
@@ -413,5 +428,34 @@ mod tests {
                 outcome: Some("park".to_string()),
             }]
         );
+    }
+
+    #[test]
+    fn errors_in_a_row_count_back_to_another_outcome_and_after_since() {
+        let (store, clock) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let ended = |outcome: Option<&str>| {
+            clock.advance(Duration::from_millis(1));
+            let run = store.start_run(id, "test-host").unwrap();
+            if let Some(outcome) = outcome {
+                store.end_run(run, outcome).unwrap();
+            }
+        };
+        let since = Timestamp(0);
+
+        ended(Some("error"));
+        ended(Some("wait"));
+        ended(Some("error"));
+        // A run still going, or cut off by a crash, is passed over.
+        ended(None);
+        ended(Some("error"));
+        assert_eq!(store.errors_in_a_row(id, since).unwrap(), 2);
+
+        let later = store.now();
+        ended(Some("error"));
+        assert_eq!(store.errors_in_a_row(id, later).unwrap(), 1);
+
+        ended(Some("done"));
+        assert_eq!(store.errors_in_a_row(id, since).unwrap(), 0);
     }
 }
