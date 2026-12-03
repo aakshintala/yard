@@ -62,7 +62,7 @@ One JSON object per line, with a `type`. Calls from `yardd` have an `id`; the wo
 The `order` in `launch` is everything policy decides, resolved by `yardd`, so the worker needs no models, briefs or repo table:
 
 - all kinds: `kind`, `ticket`, `repo`, `worktree`, `findings` (ids sent), `start_within_secs` (how long the order stays valid, counted by the worker from the moment the line arrived; `yardd` sends 60);
-- model jobs: `prompt` (the filled brief text), `model`, `effort`;
+- model jobs: `prompt` (the filled brief text), `model`, `effort`, `job_timeout_ms` (from `[jobs] job_timeout_secs`; absent in older orders, which then run with no limit);
 - checks: `check`, `check_tests`, `base_branch`, `check_timeout_secs`, `check_env` (names).
 
 This splits `LiveJobRunner::start` in two: `prepare(spec) -> Order` (model pick, cross-family refusal, brief fill; stays in `yardd`) and `launch(key, order)` (job dir, supervisor; runs in the worker). `wait_for`, `result` and output parsing run in the worker as today.

@@ -37,6 +37,7 @@ use crate::ports::git::Git;
 use crate::ports::git::remote::RemoteGit;
 use crate::ports::github::GitHub;
 use crate::ports::job_runner::JobRunner;
+use crate::ports::job_runner::live::LiveJobRunner;
 use crate::ports::job_runner::remote::{RemoteJobRunner, Workers};
 use crate::store::{EventRow, Store, StoreError};
 use crate::types::TicketId;
@@ -119,6 +120,16 @@ pub trait Lanes: Send + Sync {
 
     /// Whether CI is green on the head of the repo's base branch.
     fn main_green(&self, repo: &str) -> Result<bool, ConductorError>;
+
+    /// Stop the ticket's job started under `key` on this host, through the
+    /// runner its passes use, and return once it no longer runs.
+    fn stop_job(&self, ticket: TicketId, key: &str) -> Result<(), ConductorError> {
+        let _ = ticket;
+        Err(ConductorError::Port(PortError::Failed {
+            port: "job_runner",
+            message: format!("this yardd runs no jobs, so cannot stop {key}"),
+        }))
+    }
 
     /// `yard adopt`: [`crate::conductor::adopt`] with this host's git and
     /// GitHub for the ticket's repo.
@@ -291,6 +302,34 @@ impl Lanes for LiveLanes {
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config, &self.yard, Some(&repo))?;
         crate::conductor::adopt(&store, &live.git, &live.github, ticket, by, note)
+    }
+
+    fn stop_job(&self, ticket: TicketId, key: &str) -> Result<(), ConductorError> {
+        let store = Store::open(&self.config.database, Arc::new(SystemClock))?;
+        let repo = store.ticket(ticket)?.repo;
+        let live = live_ports(&self.config, &self.yard, Some(&repo))?;
+        Ok(self.jobs(live.jobs).stop(key)?)
+    }
+}
+
+impl LiveLanes {
+    /// The host's job runner: its worker's when it has a `worker_token`,
+    /// otherwise `live`, in this process.
+    fn jobs(&self, live: LiveJobRunner) -> Box<dyn JobRunner> {
+        let host = &self.config.service.host;
+        let remote = self
+            .config
+            .hosts
+            .get(host)
+            .is_some_and(|host| host.worker_token.is_some());
+        match remote {
+            true => Box::new(RemoteJobRunner {
+                workers: self.workers.clone(),
+                host: host.clone(),
+                policy: live,
+            }),
+            false => Box::new(live),
+        }
     }
 }
 

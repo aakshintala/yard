@@ -23,8 +23,8 @@ use super::owner::owner_command;
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    CliError, Command, CommitmentCommand, LessonCommand, Output, Pace, SessionCommand,
-    TicketCommand, adopted, execute_store_guarded, named, outcome, set_by, wait_output,
+    CliError, Command, CommitmentCommand, JobCommand, LessonCommand, Output, Pace, SessionCommand,
+    TicketCommand, adopted, execute_store_guarded, named, outcome, set_by, stop_jobs, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -307,6 +307,14 @@ impl Server {
                 self.status()
             }
             Command::Status { role: None, .. } => self.status(),
+            Command::Job {
+                command: JobCommand::Stop { ticket, by },
+            } => {
+                let store = Store::open(&self.config.database, self.clock.clone())?;
+                stop_jobs(&store, *ticket, by, &|key| {
+                    self.lanes.stop_job(*ticket, key)
+                })
+            }
             Command::Wait {
                 for_name,
                 after,
@@ -430,7 +438,8 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Commitment { .. }
         | Command::Lesson { .. }
         | Command::Miss { .. }
-        | Command::Session { .. } => None,
+        | Command::Session { .. }
+        | Command::Job { .. } => None,
     }
 }
 
@@ -456,6 +465,9 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Adopt { by, .. }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
+        | Command::Job {
+            command: JobCommand::Stop { by, .. },
+        }
         | Command::Ticket {
             command: TicketCommand::Close { by, .. } | TicketCommand::Tier { by, .. },
         } => by.as_deref(),
