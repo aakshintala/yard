@@ -733,6 +733,24 @@ fn a_sweep_keeps_its_repo_to_itself() {
 }
 
 #[test]
+fn a_sweep_does_not_start_beside_a_lane_in_its_repo() {
+    let mut world = World::new("sweep-after");
+    world.pending_ci();
+    let task = world.ticket("task", TicketKind::Task);
+    assert_eq!(world.tick(), [task]);
+    let sweep = world.ticket("sweep", TicketKind::Sweep);
+    // The task waits on its CI and keeps its lane: the sweep does not start.
+    assert_eq!(world.tick(), []);
+    assert!(
+        !world
+            .store
+            .held_by("run@lane-host")
+            .unwrap()
+            .contains(&sweep)
+    );
+}
+
+#[test]
 fn the_spend_brake_stops_a_ticket_at_three_times_the_median() {
     let mut world = World::new("brake");
     let spent = |id: TicketId, tokens: u64| {
