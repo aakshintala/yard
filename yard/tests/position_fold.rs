@@ -9,13 +9,14 @@
 //! the shortest prefix that fails. A failure prints its seed;
 //! `FOLD_SEED=<n> cargo test --test position_fold` replays one.
 
+use std::cell::OnceCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::json;
 use yard::conductor::{
-    Derived, Event, Facts, ParkReason, ParkReport, Position, Rounds, Step, position,
+    Derived, Event, Facts, ParkReason, ParkReport, Position, Rounds, Step, place, position,
 };
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::Worktree;
@@ -35,46 +36,86 @@ const MAX_PASSES: usize = 150;
 // ---------------------------------------------------------------------------
 // The invariants
 
-/// How a record and a PR read become a position: the fold under test, or a
-/// mutant that shows a check can fail.
-type Derive = fn(TicketKind, &[Event], Option<&PrRead>) -> Derived;
+/// How a record, its fold and a PR read become a position: the fold under
+/// test, or a mutant that shows a check can fail.
+type Derive = fn(TicketKind, &[Event], &Facts, Option<&PrRead>) -> Derived;
 
+/// The fold under test: [`position`] for a record already folded.
+fn the_fold(kind: TicketKind, _: &[Event], facts: &Facts, pr: Option<&PrRead>) -> Derived {
+    place(kind, facts, pr)
+}
+
+/// One record and PR read, with the position `derive` gives it and the model
+/// of the record, each worked out at most once for every invariant.
 struct Case<'a> {
     kind: TicketKind,
     events: &'a [Event],
     pr: Option<&'a PrRead>,
+    derive: Derive,
+    /// The position, or what `derive` panicked with.
+    position: Result<Position, String>,
+    model: OnceCell<Model>,
+}
+
+impl<'a> Case<'a> {
+    fn new(
+        derive: Derive,
+        kind: TicketKind,
+        events: &'a [Event],
+        facts: &Facts,
+        pr: Option<&'a PrRead>,
+    ) -> Self {
+        let position = catch_unwind(AssertUnwindSafe(|| {
+            derive(kind, events, facts, pr).position
+        }))
+        .map_err(|panic| panic_text(&panic));
+        Case {
+            kind,
+            events,
+            pr,
+            derive,
+            position,
+            model: OnceCell::new(),
+        }
+    }
+
+    fn model(&self) -> &Model {
+        self.model.get_or_init(|| Model::of(self.events))
+    }
+
+    fn merges(&self) -> bool {
+        self.position == Ok(Position::Run(Step::Merge))
+    }
 }
 
 struct Invariant {
     name: &'static str,
-    check: fn(Derive, &Case) -> Result<(), String>,
+    check: fn(&Case) -> Result<(), String>,
 }
 
-/// Every invariant the fold holds today, in the order they are checked.
-const HOLDS: &[Invariant] = &[
+/// Every invariant, in the order they are checked.
+const ALL: &[Invariant] = &[
     NEVER_PANICS,
     OPEN_FINDING_NEVER_MERGES,
-    MERGE_NEEDS_CI_ON_THE_READ_HEAD,
     A_PARK_HOLDS,
+    MERGE_NEEDS_CI_ON_THE_READ_HEAD,
     AFTER_MERGE_IS_TERMINAL,
     AN_UNREAD_HEAD_NEVER_MERGES,
 ];
 
 const NEVER_PANICS: Invariant = Invariant {
     name: "the fold never panics",
-    check: |derive, case| {
-        catch_unwind(AssertUnwindSafe(|| derive(case.kind, case.events, case.pr)))
-            .map(|_| ())
-            .map_err(|panic| format!("panicked: {}", panic_text(&panic)))
+    check: |case| match &case.position {
+        Ok(_) => Ok(()),
+        Err(panic) => Err(format!("panicked: {panic}")),
     },
 };
 
 const OPEN_FINDING_NEVER_MERGES: Invariant = Invariant {
     name: "a ticket with an open finding never reaches Merge",
-    check: |derive, case| {
-        let model = Model::of(case.events);
-        if merges(derive, case) && !model.open.is_empty() {
-            return Err(format!("merges with open findings {:?}", model.open));
+    check: |case| {
+        if case.merges() && !case.model().open.is_empty() {
+            return Err(format!("merges with open findings {:?}", case.model().open));
         }
         Ok(())
     },
@@ -82,11 +123,11 @@ const OPEN_FINDING_NEVER_MERGES: Invariant = Invariant {
 
 const MERGE_NEEDS_CI_ON_THE_READ_HEAD: Invariant = Invariant {
     name: "Merge needs a passed CI on the head the latest reviews read",
-    check: |derive, case| {
-        let model = Model::of(case.events);
-        if !merges(derive, case) {
+    check: |case| {
+        if !case.merges() {
             return Ok(());
         }
+        let model = case.model();
         if model.head.is_none() || model.latest_read != model.head {
             return Err(format!(
                 "merges head {:?}; the latest review or verify read {:?}",
@@ -105,11 +146,12 @@ const MERGE_NEEDS_CI_ON_THE_READ_HEAD: Invariant = Invariant {
 
 const A_PARK_HOLDS: Invariant = Invariant {
     name: "a parked ticket's position is a park until an unpark, answer or settle",
-    check: |derive, case| {
+    check: |case| {
         // A park the fold itself gave, recorded: with the same PR read and no
         // event since but more park records, the position is still a park.
         // Parks a step or `yardd` writes (a failed job, a missing CI run)
-        // are held by the dispatcher, not by the fold.
+        // are held by the dispatcher, not by the fold. An answer or a settle
+        // is appended with its unpark, so it is an event since the park.
         let parks = case
             .events
             .iter()
@@ -120,12 +162,14 @@ const A_PARK_HOLDS: Invariant = Invariant {
             return Ok(());
         }
         let before = &case.events[..case.events.len() - parks];
-        let Position::Park(report) = derive(case.kind, before, case.pr).position else {
+        let facts = Facts::fold(before);
+        let Position::Park(report) = (case.derive)(case.kind, before, &facts, case.pr).position
+        else {
             return Ok(());
         };
-        match derive(case.kind, case.events, case.pr).position {
-            Position::Park(_) => Ok(()),
-            other => Err(format!(
+        match &case.position {
+            Ok(Position::Park(_)) | Err(_) => Ok(()),
+            Ok(other) => Err(format!(
                 "the record parked with {:?} and the position is now {other:?}",
                 report.reason
             )),
@@ -135,23 +179,23 @@ const A_PARK_HOLDS: Invariant = Invariant {
 
 const AFTER_MERGE_IS_TERMINAL: Invariant = Invariant {
     name: "after_merge.done is terminal",
-    check: |derive, case| {
-        if !Model::of(case.events).finished {
-            return Ok(());
+    check: |case| match &case.position {
+        Ok(other) if *other != Position::Finished && case.model().finished => {
+            Err(format!("after after_merge.done the position is {other:?}"))
         }
-        match derive(case.kind, case.events, case.pr).position {
-            Position::Finished => Ok(()),
-            other => Err(format!("after after_merge.done the position is {other:?}")),
-        }
+        _ => Ok(()),
     },
 };
 
 const AN_UNREAD_HEAD_NEVER_MERGES: Invariant = Invariant {
     name: "a head no review has read is never merged",
-    check: |derive, case| {
-        let model = Model::of(case.events);
+    check: |case| {
+        if !case.merges() {
+            return Ok(());
+        }
+        let model = case.model();
         match &model.head {
-            Some(head) if merges(derive, case) && !model.read.contains(head) => Err(format!(
+            Some(head) if !model.read.contains(head) => Err(format!(
                 "merges head {head}, which no review or verify read; they read {:?}",
                 model.read
             )),
@@ -159,10 +203,6 @@ const AN_UNREAD_HEAD_NEVER_MERGES: Invariant = Invariant {
         }
     },
 };
-
-fn merges(derive: Derive, case: &Case) -> bool {
-    derive(case.kind, case.events, case.pr).position == Position::Run(Step::Merge)
-}
 
 /// The fold of `events` equals the fold of the same events stored and read
 /// back. On a difference, names the shortest prefix that differs.
@@ -287,27 +327,43 @@ fn seeds(count: u64) -> Vec<u64> {
     }
 }
 
-fn check(invariants: &[Invariant], derive: Derive, case: &Case) -> Result<(), (&'static str, String)> {
+fn check(invariants: &[Invariant], case: &Case) -> Result<(), (&'static str, String)> {
     for invariant in invariants {
-        let checked = catch_unwind(AssertUnwindSafe(|| (invariant.check)(derive, case)));
-        let result = checked.unwrap_or_else(|panic| Err(format!("panicked: {}", panic_text(&panic))));
+        let checked = catch_unwind(AssertUnwindSafe(|| (invariant.check)(case)));
+        let result =
+            checked.unwrap_or_else(|panic| Err(format!("panicked: {}", panic_text(&panic))));
         result.map_err(|detail| (invariant.name, detail))?;
     }
     Ok(())
 }
 
-/// Play every seed against `invariants`, and when `round_trip`, store each
-/// sequence and check its fold reads back the same. Panics with the first
-/// failure's report and a count of failing seeds per invariant.
-fn run(invariants: &[Invariant], round_trip: bool, play: fn(u64, &mut dyn FnMut(&[Event], Option<&PrRead>, TicketKind) -> bool) -> Vec<Event>) {
+/// Called by a player after every event with the record, its fold, the PR
+/// read and the ticket's kind; returns the position, or `None` to stop at a failure.
+type Checker<'a> =
+    dyn FnMut(&[Event], &Facts, Option<&PrRead>, TicketKind) -> Option<Position> + 'a;
+
+/// Plays one sequence from a seed, calling the checker after every event,
+/// and returns the events it played.
+type Player = fn(u64, &mut Checker) -> Vec<Event>;
+
+/// One sequence in this many is also stored and read back. The store takes
+/// about 2 ms a sequence in a debug build, too slow for all of them; the 200
+/// a test stores hold every event kind many times over.
+const ROUND_TRIP_EVERY: u64 = 50;
+
+/// Play every seed against `invariants`, and when `round_trip`, store every
+/// [`ROUND_TRIP_EVERY`]th sequence and check its fold reads back the same.
+/// Panics with the first failure's report and a count of failing seeds per
+/// invariant.
+fn run(invariants: &[Invariant], round_trip: bool, play: Player) {
     let store = Store::in_memory(Arc::new(FakeClock::new(Timestamp(0)))).unwrap();
     let mut failures: Vec<Failure> = Vec::new();
     for seed in seeds(SEQUENCES) {
         let mut failure = None;
-        let events = play(seed, &mut |events, pr, kind| {
-            let case = Case { kind, events, pr };
-            match check(invariants, position, &case) {
-                Ok(()) => true,
+        let events = play(seed, &mut |events, facts, pr, kind| {
+            let case = Case::new(the_fold, kind, events, facts, pr);
+            match check(invariants, &case) {
+                Ok(()) => case.position.ok(),
                 Err((invariant, detail)) => {
                     failure = Some(Failure {
                         seed,
@@ -317,11 +373,11 @@ fn run(invariants: &[Invariant], round_trip: bool, play: fn(u64, &mut dyn FnMut(
                         prefix: events.to_vec(),
                         pr: pr.cloned(),
                     });
-                    false
+                    None
                 }
             }
         });
-        if failure.is_none() && round_trip {
+        if failure.is_none() && round_trip && seed % ROUND_TRIP_EVERY == 0 {
             let stored = read_back(&store, &events).and_then(|read| same_fold(&events, &read));
             if let Err(detail) = stored {
                 failure = Some(Failure {
@@ -339,7 +395,10 @@ fn run(invariants: &[Invariant], round_trip: bool, play: fn(u64, &mut dyn FnMut(
     if let Some(first) = failures.first() {
         let mut counts: Vec<(&str, usize)> = Vec::new();
         for failure in &failures {
-            match counts.iter_mut().find(|(name, _)| *name == failure.invariant) {
+            match counts
+                .iter_mut()
+                .find(|(name, _)| *name == failure.invariant)
+            {
                 Some((_, count)) => *count += 1,
                 None => counts.push((failure.invariant, 1)),
             }
@@ -549,10 +608,13 @@ impl World {
         };
         match self.rng.below(12) {
             0 | 1 if facts.worktree.is_some() => self.git_head = Some(self.commit("h")),
-            2 => self.push(Event::Other {
-                name: "board.posted".to_string(),
-                payload: json!({ "thread": self.rng.below(3) }),
-            }),
+            2 => {
+                let thread = self.rng.below(3);
+                self.push(Event::Other {
+                    name: "board.posted".to_string(),
+                    payload: json!({ "thread": thread }),
+                })
+            }
             3 if !facts.questions.is_empty() && !facts.questions_answered => release(
                 self,
                 Event::QuestionsAnswered {
@@ -644,15 +706,18 @@ impl World {
             Step::Check | Step::Push if moved => Event::WorktreeMoved {
                 commit: self.git_head.clone().unwrap(),
             },
-            Step::Check if self.rng.chance(12) => match facts.repaired {
-                true => park(Step::Check, ParkReason::JobFailed),
-                false => Event::CheckFailed {
-                    job: self.job(),
-                    commit: head,
-                    tests: vec!["store::reads".to_string()],
-                    log: "logs/check.log".to_string(),
-                },
-            },
+            // One repair per build or fix round; a head no job made parks.
+            Step::Check if self.rng.chance(12) => {
+                match facts.repaired || facts.head_job.is_none() {
+                    true => park(Step::Check, ParkReason::JobFailed),
+                    false => Event::CheckFailed {
+                        job: self.job(),
+                        commit: head,
+                        tests: vec!["store::reads".to_string()],
+                        log: "logs/check.log".to_string(),
+                    },
+                }
+            }
             Step::Check => Event::Checked {
                 job: self.job(),
                 commit: head,
@@ -785,20 +850,25 @@ fn yard_next_step(facts: &Facts) -> Step {
 
 /// Play one ticket from `seed`, calling `check` with the record and the PR
 /// read after every event. Stops at the first check that returns false.
-fn play_ticket(seed: u64, check: &mut dyn FnMut(&[Event], Option<&PrRead>, TicketKind) -> bool) -> Vec<Event> {
+fn play_ticket(seed: u64, check: &mut Checker) -> Vec<Event> {
     let mut world = World::new(seed);
     let mut after_finish = 0;
+    // The record only grows: fold it again only when it has.
+    let mut facts = Facts::default();
+    let mut folded = 0;
     for _ in 0..MAX_PASSES {
         if world.events.len() >= MAX_EVENTS {
             break;
         }
-        let facts = Facts::fold(&world.events);
-        let pr = world.read_pr(&facts);
-        if !check(&world.events, pr.as_ref(), world.kind) {
-            break;
+        if folded != world.events.len() {
+            facts = Facts::fold(&world.events);
+            folded = world.events.len();
         }
-        let derived = position(world.kind, &world.events, pr.as_ref());
-        if derived.position == Position::Finished {
+        let pr = world.read_pr(&facts);
+        let Some(position) = check(&world.events, &facts, pr.as_ref(), world.kind) else {
+            break;
+        };
+        if position == Position::Finished {
             // Nothing after the close moves a finished ticket.
             after_finish += 1;
             if after_finish > 3 {
@@ -811,7 +881,7 @@ fn play_ticket(seed: u64, check: &mut dyn FnMut(&[Event], Option<&PrRead>, Ticke
             world.outside(&facts);
             continue;
         }
-        match derived.position {
+        match position {
             Position::Run(step) => world.step(step, &facts, pr.as_ref()),
             Position::Park(report) => world.push(Event::Parked(report)),
             Position::Wait { .. } | Position::Finished => {}
@@ -954,7 +1024,7 @@ fn any_event(rng: &mut Rng) -> Event {
 }
 
 /// Play any events at all, with any PR read the realistic generator makes.
-fn play_noise(seed: u64, check: &mut dyn FnMut(&[Event], Option<&PrRead>, TicketKind) -> bool) -> Vec<Event> {
+fn play_noise(seed: u64, check: &mut Checker) -> Vec<Event> {
     let mut world = World::new(seed);
     let length = world.rng.below(MAX_EVENTS as u64);
     for _ in 0..length {
@@ -962,7 +1032,7 @@ fn play_noise(seed: u64, check: &mut dyn FnMut(&[Event], Option<&PrRead>, Ticket
         world.events.push(event);
         let facts = Facts::fold(&world.events);
         let pr = world.read_pr(&facts);
-        if !check(&world.events, pr.as_ref(), world.kind) {
+        if check(&world.events, &facts, pr.as_ref(), world.kind).is_none() {
             break;
         }
     }
@@ -974,7 +1044,7 @@ fn play_noise(seed: u64, check: &mut dyn FnMut(&[Event], Option<&PrRead>, Ticket
 
 #[test]
 fn random_tickets_hold_every_invariant() {
-    run(HOLDS, true, play_ticket);
+    run(ALL, true, play_ticket);
 }
 
 /// Sequences no conductor writes: only the invariants that hold for any
@@ -1060,7 +1130,7 @@ fn green(head: &str) -> PrRead {
     })
 }
 
-fn always_merge(_: TicketKind, _: &[Event], _: Option<&PrRead>) -> Derived {
+fn always_merge(_: TicketKind, _: &[Event], _: &Facts, _: Option<&PrRead>) -> Derived {
     Derived {
         position: Position::Run(Step::Merge),
         rounds: Rounds::during(0),
@@ -1068,27 +1138,39 @@ fn always_merge(_: TicketKind, _: &[Event], _: Option<&PrRead>) -> Derived {
 }
 
 fn holds(invariant: &Invariant, derive: Derive, events: &[Event], pr: Option<&PrRead>) -> bool {
-    let case = Case {
-        kind: TicketKind::Task,
-        events,
-        pr,
-    };
-    check(std::slice::from_ref(invariant), derive, &case).is_ok()
+    let facts = Facts::fold(events);
+    let case = Case::new(derive, TicketKind::Task, events, &facts, pr);
+    check(std::slice::from_ref(invariant), &case).is_ok()
 }
 
 #[test]
 fn the_panic_check_fails_on_a_fold_that_panics() {
     let events = reviewed(&[]);
-    assert!(holds(&NEVER_PANICS, position, &events, None));
-    assert!(!holds(&NEVER_PANICS, |_, _, _| panic!("a mutant fold"), &events, None));
+    assert!(holds(&NEVER_PANICS, the_fold, &events, None));
+    assert!(!holds(
+        &NEVER_PANICS,
+        |_, _, _, _| panic!("a mutant fold"),
+        &events,
+        None
+    ));
 }
 
 #[test]
 fn the_open_finding_check_fails_on_a_fold_that_merges_past_one() {
     let events = reviewed(&[1]);
     let pr = green("c1");
-    assert!(holds(&OPEN_FINDING_NEVER_MERGES, position, &events, Some(&pr)));
-    assert!(!holds(&OPEN_FINDING_NEVER_MERGES, always_merge, &events, Some(&pr)));
+    assert!(holds(
+        &OPEN_FINDING_NEVER_MERGES,
+        the_fold,
+        &events,
+        Some(&pr)
+    ));
+    assert!(!holds(
+        &OPEN_FINDING_NEVER_MERGES,
+        always_merge,
+        &events,
+        Some(&pr)
+    ));
 }
 
 #[test]
@@ -1103,8 +1185,18 @@ fn the_ci_check_fails_on_a_merge_before_ci_on_the_fixed_head() {
     });
     events.extend(shipped("f1").into_iter().take(2));
     let pr = green("f1");
-    assert!(holds(&MERGE_NEEDS_CI_ON_THE_READ_HEAD, position, &events, Some(&pr)));
-    assert!(!holds(&MERGE_NEEDS_CI_ON_THE_READ_HEAD, always_merge, &events, Some(&pr)));
+    assert!(holds(
+        &MERGE_NEEDS_CI_ON_THE_READ_HEAD,
+        the_fold,
+        &events,
+        Some(&pr)
+    ));
+    assert!(!holds(
+        &MERGE_NEEDS_CI_ON_THE_READ_HEAD,
+        always_merge,
+        &events,
+        Some(&pr)
+    ));
 
     // A verify read f1 but CI on f1 never passed.
     events.push(Event::Verified {
@@ -1113,7 +1205,12 @@ fn the_ci_check_fails_on_a_merge_before_ci_on_the_fixed_head() {
         open: Vec::new(),
         surveyor: Vec::new(),
     });
-    assert!(!holds(&MERGE_NEEDS_CI_ON_THE_READ_HEAD, always_merge, &events, Some(&pr)));
+    assert!(!holds(
+        &MERGE_NEEDS_CI_ON_THE_READ_HEAD,
+        always_merge,
+        &events,
+        Some(&pr)
+    ));
 }
 
 #[test]
@@ -1129,15 +1226,38 @@ fn the_park_check_fails_on_a_fold_that_runs_past_its_own_park() {
         panic!("questions park");
     };
     events.push(Event::Parked(report));
-    let runs_past_a_park: Derive = |kind, events, pr| match events.last() {
+    let runs_past_a_park: Derive = |kind, events, facts, pr| match events.last() {
         Some(Event::Parked(_)) => Derived {
             position: Position::Run(Step::Build),
             rounds: Rounds::during(0),
         },
-        _ => position(kind, events, pr),
+        _ => the_fold(kind, events, facts, pr),
     };
-    assert!(holds(&A_PARK_HOLDS, position, &events, None));
+    assert!(holds(&A_PARK_HOLDS, the_fold, &events, None));
     assert!(!holds(&A_PARK_HOLDS, runs_past_a_park, &events, None));
+}
+
+#[test]
+fn a_conflict_park_holds_until_its_unpark() {
+    // The fold once started the main-merge cap again at the conflict park
+    // itself, so the position ran a third merge of main past it (seed 574).
+    let mut events = reviewed(&[]);
+    for commit in ["m1", "m2"] {
+        events.push(Event::MainMerged {
+            commit: sha(commit),
+        });
+        events.extend(shipped(commit));
+    }
+    let PrRead::Ready(mut snapshot) = green("m2") else {
+        unreachable!()
+    };
+    snapshot.conflicting = true;
+    let pr = PrRead::Ready(snapshot);
+    let Position::Park(report) = position(TicketKind::Task, &events, Some(&pr)).position else {
+        panic!("the third conflict parks");
+    };
+    events.push(Event::Parked(report));
+    assert!(holds(&A_PARK_HOLDS, the_fold, &events, Some(&pr)));
 }
 
 #[test]
@@ -1153,8 +1273,13 @@ fn the_terminal_check_fails_on_a_fold_that_moves_after_the_close() {
     events.push(Event::Unparked {
         by: "flywheel".to_string(),
     });
-    assert!(holds(&AFTER_MERGE_IS_TERMINAL, position, &events, None));
-    assert!(!holds(&AFTER_MERGE_IS_TERMINAL, always_merge, &events, None));
+    assert!(holds(&AFTER_MERGE_IS_TERMINAL, the_fold, &events, None));
+    assert!(!holds(
+        &AFTER_MERGE_IS_TERMINAL,
+        always_merge,
+        &events,
+        None
+    ));
 }
 
 #[test]
@@ -1165,12 +1290,35 @@ fn the_unread_head_check_fails_on_a_merge_of_a_commit_by_hand() {
     events.push(Event::WorktreeMoved { commit: sha("h1") });
     events.extend(shipped("h1"));
     let pr = green("h1");
-    assert!(!holds(&AN_UNREAD_HEAD_NEVER_MERGES, always_merge, &events, Some(&pr)));
+    assert!(!holds(
+        &AN_UNREAD_HEAD_NEVER_MERGES,
+        always_merge,
+        &events,
+        Some(&pr)
+    ));
+    // The fold once merged it (seed 54); now a verify reads it first.
+    assert!(holds(
+        &AN_UNREAD_HEAD_NEVER_MERGES,
+        the_fold,
+        &events,
+        Some(&pr)
+    ));
+    assert!(holds(
+        &MERGE_NEEDS_CI_ON_THE_READ_HEAD,
+        the_fold,
+        &events,
+        Some(&pr)
+    ));
     // A merge of main on the read head counts as read.
     let mut events = reviewed(&[]);
     events.push(Event::MainMerged { commit: sha("m1") });
     events.extend(shipped("m1"));
-    assert!(holds(&AN_UNREAD_HEAD_NEVER_MERGES, always_merge, &events, Some(&green("m1"))));
+    assert!(holds(
+        &AN_UNREAD_HEAD_NEVER_MERGES,
+        always_merge,
+        &events,
+        Some(&green("m1"))
+    ));
 }
 
 #[test]
@@ -1188,5 +1336,8 @@ fn the_round_trip_check_fails_on_a_store_that_drops_a_field() {
     }
     assert_eq!(same_fold(&events, &events), Ok(()));
     let error = same_fold(&events, &read).unwrap_err();
-    assert!(error.contains(&format!("first {} events", events.len())), "{error}");
+    assert!(
+        error.contains(&format!("first {} events", events.len())),
+        "{error}"
+    );
 }

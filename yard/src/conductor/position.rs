@@ -61,12 +61,15 @@ pub struct Facts {
     /// The findings surveyor settled. Settlement is final: a verify that
     /// names one, before or after, does not open it again.
     pub settled: Vec<FindingId>,
-    /// A fix was made since the findings were last judged.
+    /// A fix, or a commit by hand after a review, was made since the
+    /// findings were last judged.
     pub fix_unverified: bool,
     pub fixes: u32,
     /// How many times main was merged into the branch, at the CI wait or the
     /// merge step.
     pub main_merges: u32,
+    /// The last park was a merge conflict and no unpark has released it.
+    pub conflict_parked: bool,
     pub acknowledged: bool,
     pub merged: bool,
     /// The merge commit, when the conductor merged.
@@ -162,6 +165,13 @@ impl Facts {
                     facts.check_failed = None;
                 }
                 Event::WorktreeMoved { commit } => {
+                    // A commit by hand after a review is code no review has
+                    // read: the verify reads it, from the head last read.
+                    if !facts.reviewed.is_empty() && !facts.fix_unverified {
+                        facts.fix_base = facts.head.clone();
+                        facts.fix_report = None;
+                        facts.fix_unverified = true;
+                    }
                     facts.head = Some(commit.clone());
                     facts.head_job = None;
                     facts.check_failed = None;
@@ -249,17 +259,21 @@ impl Facts {
                     kind, commit, rule, ..
                 } => facts.retried.push((*kind, commit.clone(), rule.clone())),
                 // A conflict park hands the branch to a role or lane agent:
-                // what happens after it is not the mechanical merges the cap
-                // counts, so the count starts again.
-                Event::Parked(report) if report.reason == ParkReason::MergeConflict => {
-                    facts.main_merges = 0;
+                // what happens after its unpark is not the mechanical merges
+                // the cap counts, so the count starts again there. Until
+                // then the park holds.
+                Event::Parked(report) => {
+                    facts.conflict_parked = report.reason == ParkReason::MergeConflict;
+                }
+                Event::Unparked { .. } => {
+                    if std::mem::take(&mut facts.conflict_parked) {
+                        facts.main_merges = 0;
+                    }
                 }
                 Event::FlakeSeen { .. }
                 | Event::FlakeFiled { .. }
                 | Event::HostFiled { .. }
                 | Event::FindingFiled { .. }
-                | Event::Parked(_)
-                | Event::Unparked { .. }
                 | Event::Other { .. }
                 | Event::Unknown => {}
             }
@@ -400,10 +414,10 @@ pub(super) fn next_step(kind: TicketKind, facts: &Facts) -> Step {
         Step::WaitCi
     } else if !REVIEWS.iter().all(|kind| facts.reviewed.contains(kind)) {
         Step::Review
-    } else if facts.open_findings.is_empty() {
-        Step::Merge
     } else if facts.fix_unverified {
         Step::Verify
+    } else if facts.open_findings.is_empty() {
+        Step::Merge
     } else {
         Step::Fix
     }
@@ -1010,6 +1024,52 @@ mod tests {
             }
             other => panic!("expected a park, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_conflict_park_holds_until_its_unpark_starts_the_cap_again() {
+        let mut events = waiting_for_ci();
+        for commit in ["m1", "m2"] {
+            events.push(Event::MainMerged {
+                commit: sha(commit),
+            });
+            events.extend(shipped(commit).into_iter().take(2));
+        }
+        let Position::Park(report) = at(&events, Some(&conflicting())) else {
+            panic!("the third conflict parks");
+        };
+        events.push(Event::Parked(report));
+        assert!(matches!(
+            at(&events, Some(&conflicting())),
+            Position::Park(_)
+        ));
+        events.push(Event::Unparked {
+            by: "flywheel".to_string(),
+        });
+        assert_eq!(
+            at(&events, Some(&conflicting())),
+            Position::Run(Step::MergeMain)
+        );
+    }
+
+    #[test]
+    fn a_commit_by_hand_after_the_reviews_is_verified_before_it_merges() {
+        let mut events = up_to_review(&[]);
+        events.push(Event::WorktreeMoved { commit: sha("h1") });
+        events.extend(shipped("h1"));
+        let green = pr_read("h1", PrState::Open, &[CheckState::Passed]);
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Verify));
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.fix_base, Some(sha("c1")));
+        assert_eq!(facts.fix_report, None);
+
+        events.push(Event::Verified {
+            job: JobId(6),
+            commit: sha("h1"),
+            open: Vec::new(),
+            surveyor: Vec::new(),
+        });
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
     }
 
     /// A PR at `head` with its checks green that GitHub now says conflicts.
