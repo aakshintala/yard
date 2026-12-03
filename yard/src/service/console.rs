@@ -687,9 +687,12 @@ fn write(
         answer.content_type,
         answer.body.len(),
     );
-    if api {
-        out += "Cache-Control: no-store\r\n";
-    }
+    // The page and its files revalidate, so a rebuilt yardd's script reaches an open browser.
+    out += if api {
+        "Cache-Control: no-store\r\n"
+    } else {
+        "Cache-Control: no-cache\r\n"
+    };
     if let Some(allow) = answer.allow {
         out += &format!("Allow: {allow}\r\n");
     }

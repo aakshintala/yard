@@ -149,7 +149,7 @@ fn the_page_and_its_files_are_served_with_their_types() {
         assert_eq!(header(&answer, "x-content-type-options"), Some("nosniff"));
         let csp = header(&answer, "content-security-policy").unwrap();
         assert!(csp.starts_with("default-src 'self'"), "{csp}");
-        assert_eq!(header(&answer, "cache-control"), None);
+        assert_eq!(header(&answer, "cache-control"), Some("no-cache"), "{path}");
     }
     let head = send(world.addr, b"HEAD / HTTP/1.1\r\n\r\n");
     assert_eq!(status(&head), "200");
