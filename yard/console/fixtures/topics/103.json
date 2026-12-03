@@ -1,27 +1,29 @@
 {
-  "id": 103,
-  "kind": "note",
-  "at": 1796212800000,
-  "last_at": 1796212800000,
-  "from": "owner",
-  "to": "switchyard",
-  "ticket": null,
-  "label": "note",
-  "keep_list": false,
-  "title": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
-  "state": "open",
-  "owes": "switchyard",
+  "at": 1796202000000,
   "closed_at": null,
   "closed_by": null,
+  "from": "owner",
+  "id": 103,
+  "keep_list": false,
+  "kind": "note",
+  "label": "note",
+  "last": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
+  "last_at": 1796202000000,
   "live_session": false,
-  "question": null,
+  "owes": "switchyard",
   "posts": [
     {
+      "at": 1796202000000,
       "id": 103,
-      "at": 1796212800000,
-      "sender": "owner",
       "kind": "note",
+      "sender": "owner",
       "text": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday."
     }
-  ]
+  ],
+  "question": null,
+  "replies": 0,
+  "state": "open",
+  "ticket": null,
+  "title": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
+  "to": "switchyard"
 }
