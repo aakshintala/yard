@@ -10,6 +10,8 @@ use crate::types::Tier;
 
 struct World {
     dir: PathBuf,
+    /// The console's config, for a test that calls it directly.
+    config: Config,
     addr: SocketAddr,
     store: Store,
     shared: Arc<Shared>,
@@ -74,7 +76,7 @@ fn world_at(
         });
     }
     let console = Console {
-        config,
+        config: config.clone(),
         clock,
         shared: shared.clone(),
         timeout,
@@ -82,6 +84,7 @@ fn world_at(
     std::thread::spawn(move || console.serve(listener));
     World {
         dir,
+        config,
         addr,
         store,
         shared,

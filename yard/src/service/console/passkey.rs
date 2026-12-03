@@ -146,6 +146,9 @@ impl Signature {
 /// signed write the assertion to consume in the write's transaction.
 pub(super) struct Admitted {
     pub label: String,
+    /// The hash of the session the write came in, checked again in the
+    /// write's transaction.
+    session_hash: String,
     signature: Option<Signature>,
 }
 
@@ -154,16 +157,21 @@ impl Admitted {
         self.signature.is_some()
     }
 
-    /// Run `write` in one transaction with consuming a signed write's
-    /// challenge, and record the post it made with the passkey's label and
-    /// whether it was signed. Only the request whose delete returned the
-    /// challenge runs the write; anything refused rolls all of it back.
+    /// Run `write` in one transaction with checking the session is still
+    /// live and consuming a signed write's challenge, and record the post it
+    /// made with the passkey's label and whether it was signed. A logout or
+    /// revocation that commits after [`Console::admit`] stops the write.
+    /// Only the request whose delete returned the challenge runs the write;
+    /// anything refused rolls all of it back.
     pub fn run(
         &self,
         store: &Store,
         write: impl FnOnce() -> Result<(Value, Option<i64>), Refusal>,
     ) -> Result<Value, Refusal> {
         store.atomically(|| {
+            if store.session(&self.session_hash)?.is_none() {
+                return Err(sign_in("sign in with your passkey"));
+            }
             if let Some(signature) = &self.signature {
                 signature.consume(store, assertion_required)?;
             }
@@ -245,6 +253,7 @@ impl Console {
         if !Self::signed_tier(&store, request.path)? {
             return Ok(Admitted {
                 label: session.label,
+                session_hash,
                 signature: None,
             });
         }
@@ -266,6 +275,7 @@ impl Console {
         )?;
         Ok(Admitted {
             label: signature.credential.label.clone(),
+            session_hash,
             signature: Some(signature),
         })
     }

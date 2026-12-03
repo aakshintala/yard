@@ -807,6 +807,65 @@ fn a_console_with_no_relying_party_takes_no_writes_and_enrols_nothing() {
     assert_eq!(status(&answer), "404", "{answer}");
 }
 
+/// The console of `world`, to call [`Console::admit`] and
+/// [`Admitted::run`](super::super::passkey::Admitted::run) apart.
+fn console(world: &World) -> Console {
+    Console {
+        config: world.config.clone(),
+        clock: world.clock.clone(),
+        shared: world.shared.clone(),
+        timeout: Duration::from_secs(5),
+    }
+}
+
+#[test]
+fn a_session_that_ends_after_admission_writes_nothing() {
+    let (world, phone) = enrolled("ended-mid-write");
+    let console = console(&world);
+    let hash = crate::service::owner::sha256_hex(phone.session.as_bytes());
+    let signed_body = "{}";
+    let signed = sign(world.addr, &phone, TEST_WRITE, signed_body);
+    for (path, assertion) in [("/api/topics/1/reply", None), (TEST_WRITE, Some(&signed))] {
+        let admitted = console
+            .admit(&super::super::Request {
+                method: "POST",
+                path,
+                target: path,
+                content_type: Some("application/json"),
+                assertion: assertion.map(String::as_str),
+                session: Some(&phone.session),
+                body: signed_body.as_bytes(),
+            })
+            .unwrap();
+        // The owner logs out, or the passkey is revoked, before the write runs.
+        world.store.end_session(&hash).unwrap();
+        let ran = std::cell::Cell::new(false);
+        let refusal = admitted
+            .run(&world.store, || {
+                ran.set(true);
+                Ok((json!({}), None))
+            })
+            .unwrap_err();
+        assert_eq!((refusal.status, refusal.error.as_str()), (401, "sign_in"));
+        assert!(!ran.get(), "{path}");
+        // Back in, for the next case.
+        let expires = Timestamp(world.store.now().0 + 60_000);
+        let id = world.store.owner_credentials().unwrap()[0].id;
+        world.store.new_session(&hash, id, expires).unwrap();
+    }
+    // The signed one's challenge was not used up.
+    let s = Some(phone.session.as_str());
+    let answer = request(
+        world.addr,
+        s,
+        "POST",
+        TEST_WRITE,
+        signed_body,
+        Some(&signed),
+    );
+    assert_eq!(status(&answer), "200", "{answer}");
+}
+
 #[test]
 fn the_relying_party_needs_a_secure_origin_that_matches_its_id() {
     let console = |rp_id: Option<&str>, origin: Option<&str>| crate::config::Console {
