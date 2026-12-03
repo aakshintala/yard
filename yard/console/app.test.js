@@ -360,14 +360,22 @@ test("a rewrite that adds a row above the reading position keeps the row being r
   page.run("render()");
   assert.equal(box.scrollTop, 550);
   assert.equal(list[11].getBoundingClientRect().top, at, "row k did not move on screen");
-  // Two rows name one item and both changed: the row cannot be told, so nothing is held.
-  box.scrollTop = 500; list = rows(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "k", "l"], 0);
-  Object.defineProperty(main, "innerHTML", { get: () => "", set: () => {
-    list = rows(["new", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "k", "l"], 0);
-    list[11].textContent = list[12].textContent = "changed";
-  } });
+  // Two rows name one item and both changed text: the second of them is still the second.
+  const twin = ids => rows(ids, 0).map(r => (r.dataset.open = "r", r));
+  const ids = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "k", "l"];
+  box.scrollTop = 550; list = twin(ids);   // the second "k" is the first row on screen
+  list.forEach(r => { r.textContent += " (old)"; });
+  const twinAt = list[11].getBoundingClientRect().top;
+  Object.defineProperty(main, "innerHTML", { get: () => "", set: () => { list = twin(["new", ...ids]); } });
   page.run("render()");
-  assert.equal(box.scrollTop, 500, "an ambiguous row is not guessed");
+  assert.equal(box.scrollTop, 600);
+  assert.equal(list[12].getBoundingClientRect().top, twinAt, "the second row k did not move on screen");
+  // A new row for the same item arrived as well: which one was being read is unknown, so nothing is held.
+  box.scrollTop = 550; list = twin(ids);
+  list.forEach(r => { r.textContent += " (old)"; });
+  Object.defineProperty(main, "innerHTML", { get: () => "", set: () => { list = twin(["k", ...ids]); } });
+  page.run("render()");
+  assert.equal(box.scrollTop, 550);
   // At the top of the page nothing is held: the new row is in view.
   box.scrollTop = 0; list = rows(["a", "b"], 0);
   page.run("render()");

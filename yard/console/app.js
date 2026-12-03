@@ -181,21 +181,22 @@ function subtitle() {
 const rowKey = r => `${r.dataset.id ?? ""}|${r.textContent}`;
 const rowId = r => r.dataset.id === undefined ? null : `${r.dataset.open}|${r.dataset.id}|${r.dataset.src ?? ""}`;
 const mainRows = () => [...document.querySelectorAll("#main .row")];
-/* A row is found again by its text; failing that (the poll changed it), by its item, when only one row names that item. */
+/* A row is found again by its text; failing that (the poll changed it), by its place among the rows of its item,
+   when the poll left as many rows for that item as before. */
 function anchorRow() {
   const below = $("header.top").getBoundingClientRect().bottom, rows = mainRows();
   const i = rows.findIndex(r => r.getBoundingClientRect().bottom > below);
   if (i < 0) return null;
-  const key = rowKey(rows[i]), id = rowId(rows[i]);
+  const key = rowKey(rows[i]), id = rowId(rows[i]), kin = id === null ? [] : rows.filter(r => rowId(r) === id);
   return {
     key, nth: rows.slice(0, i).filter(r => rowKey(r) === key).length, top: rows[i].getBoundingClientRect().top,
-    id: id !== null && rows.filter(r => rowId(r) === id).length === 1 ? id : null
+    id, idNth: kin.indexOf(rows[i]), idCount: kin.length
   };
 }
 function holdRow(box, a) {
   const rows = mainRows();
   let r = rows.filter(x => rowKey(x) === a.key)[a.nth];
-  if (!r && a.id !== null) { const same = rows.filter(x => rowId(x) === a.id); if (same.length === 1) r = same[0]; }
+  if (!r && a.id !== null) { const kin = rows.filter(x => rowId(x) === a.id); if (kin.length === a.idCount) r = kin[a.idNth]; }
   if (r) box.scrollTop += r.getBoundingClientRect().top - a.top;
 }
 function render() {
