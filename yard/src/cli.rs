@@ -2650,7 +2650,7 @@ esac
     #[test]
     fn a_commitment_is_added_listed_fired_to_a_waiter_and_closed() {
         let mut world = World::new("commitments");
-        world.config.roles.insert(
+        world.config.roles.get_or_insert_default().insert(
             "flywheel".to_string(),
             crate::config::Role {
                 commitments_cap: 1,
@@ -2739,7 +2739,7 @@ esac
     #[test]
     fn lessons_are_added_listed_by_subject_rescoped_and_retired() {
         let mut world = World::new("lessons");
-        world.config.roles.insert(
+        world.config.roles.get_or_insert_default().insert(
             "flywheel".to_string(),
             crate::config::Role {
                 lessons_always_max_bytes: 40,
