@@ -832,6 +832,73 @@ mod tests {
     }
 
     #[test]
+    fn a_token_gh_token_issued_is_redacted_from_a_pr_body_the_conductor_sends() {
+        use crate::ports::github::GitHub;
+        use crate::ports::github::live::stub::{Stub, reply};
+        use crate::ports::github::live::tests::key_file;
+        use crate::ports::github::redact::{Redacting, Redactor};
+        const SCOPED: &str = "ghs_scopedTokenForTheLane0123456789";
+        // The first token is the scoped one; the conductor's own is another.
+        let minted = AtomicUsize::new(0);
+        let stub = Stub::serve(move |line| match line {
+            "GET /repos/example/widgets/installation" => {
+                reply("", 200, r#"{"id": 42, "app_slug": "agents"}"#)
+            }
+            "POST /app/installations/42/access_tokens" => {
+                let token = match minted.fetch_add(1, Ordering::SeqCst) {
+                    0 => SCOPED,
+                    _ => "ghs_theConductorsOwnToken0123456789",
+                };
+                let body = json!({"token": token, "expires_at": "2099-01-01T00:00:00Z"});
+                reply("", 201, &body.to_string())
+            }
+            _ => reply("", 200, "{}"),
+        });
+        let dir = std::env::temp_dir().join(format!("yard-gh-redact-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = key_file("server-gh-redact");
+        let text = crate::config::testing::text("yard.db")
+            .replacen(
+                "api = \"https://api.github.com\"",
+                &format!("api = {:?}", stub.url),
+                1,
+            )
+            .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1);
+        let config = Config::parse(&text, &dir).unwrap();
+        let lane = actor::Actor::Identity("lane:t-1".to_string());
+        // yardd's one cache: `gh-token` and every conductor pass share it.
+        let tokens = Shared::new(1).tokens.clone();
+
+        let output = gh_token(&config, &lane, "example/widgets", &tokens).unwrap();
+        assert_eq!(output.text, SCOPED);
+
+        // A pass's adapter, wrapped in the redactor `run_pass` builds.
+        let conductor = crate::cli::live_github(&config, "main", &tokens).unwrap();
+        let redactor = Redactor::from_config(&config, Box::new(|_| false));
+        let github = Redacting {
+            github: &conductor,
+            redactor: &redactor,
+        };
+        github
+            .set_pr_body(
+                "example/widgets",
+                crate::types::PrNumber(7),
+                &format!("the job used {SCOPED} to push"),
+            )
+            .unwrap();
+
+        let sent = stub.sent();
+        let patch = sent
+            .iter()
+            .find(|sent| sent.line == "PATCH /repos/example/widgets/pulls/7")
+            .unwrap();
+        let body: Value = serde_json::from_str(&patch.body).unwrap();
+        assert_eq!(body["body"], "the job used [redacted] to push");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_refused_or_unconfigured_gh_token_request_still_leaves_a_row() {
         let dir = std::env::temp_dir().join(format!("yard-gh-refused-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
