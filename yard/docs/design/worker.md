@@ -58,6 +58,7 @@ One JSON object per line, with a `type`. Calls from `yardd` have an `id`; the wo
 | `git` | yardd | `id`, `op`, `repo`, `ticket`, `worktree`, `args` | One `Git` port call: `op` is the method name (`worktree`, `changed`, `commit`, `current_head`, `push`, `merge_main`, `changed_paths`, `ahead_of_main`, `is_ancestor`, `remove_worktree`, `delete_branch`). Reply: the method's return value. `remove_worktree` writes `<state>/closed/<ticket>` before it removes anything; after that, every `git` call for the ticket but `remove_worktree` and `delete_branch` fails, so a late `push` or `worktree` from a dead pass cannot bring the branch or worktree back |
 | `heartbeat` | worker | `seq`, `running` (jobs running) | Every 15 s |
 | `heartbeat_ack` | yardd | `seq` | Reply to each heartbeat, renewing the host's lease (section 5). A worker that sees none for 45 s drops the connection and reconnects; `yardd` drops a worker it has not heard from in 45 s |
+| `restart` | yardd | none | The console's restart-workers button. The worker reads no further line, lets every call in flight finish writing its record and answer, closes the connection, and re-execs its own binary with its own argv; the message carries nothing it executes. Not answered: the new process registers. Jobs outlive the restart (section 5) |
 
 The `order` in `launch` is everything policy decides, resolved by `yardd`, so the worker needs no models, briefs or repo table:
 

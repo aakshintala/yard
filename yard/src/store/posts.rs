@@ -28,6 +28,9 @@ pub enum PostKind {
     /// A ticket parked: a topic from `yardd` to the park's taker, written
     /// and closed by `yardd` only (`docs/design/parks.md`, section 2).
     Park,
+    /// The owner pressed a console button: written by the console only, to
+    /// `all`, one plain line. It opens no topic and makes no one owe.
+    Action,
 }
 
 impl PostKind {
@@ -45,6 +48,7 @@ impl PostKind {
             PostKind::Closed => "closed",
             PostKind::Due => "due",
             PostKind::Park => "park",
+            PostKind::Action => "action",
         }
     }
 
@@ -268,6 +272,7 @@ impl Store {
             (PostKind::Closed, _) => return Err(StoreError::CloseByPost),
             (PostKind::Due, _) => return Err(StoreError::DueByPost),
             (PostKind::Park, _) => return Err(StoreError::ParkByPost),
+            (PostKind::Action, _) => return Err(StoreError::ActionByPost),
             (PostKind::Answer, None) => return Err(StoreError::AnswerWithoutQuestion),
             (PostKind::Reply, None) => return Err(StoreError::ReplyWithoutPost),
             (PostKind::Answer | PostKind::Reply, Some(id)) => {
@@ -456,6 +461,34 @@ impl Store {
     }
 
     /// Insert `post`, ignoring its id, and return it with the id given.
+    /// Record the owner's press of a console button: an `action` post from
+    /// `owner` to `all`, about `ticket` when the press named one, whose body
+    /// is `line`, one plain line saying what the press did.
+    pub fn action_post(&self, ticket: Option<TicketId>, line: &str) -> Result<Post, StoreError> {
+        if line.trim().is_empty() || line.contains(['\n', '\r']) {
+            return Err(StoreError::BlankPost);
+        }
+        let tx = self.join()?;
+        if let Some(ticket) = ticket {
+            self.ticket(ticket)?;
+        }
+        let post = self.insert_post(Post {
+            id: 0,
+            at: self.now(),
+            sender: "owner".to_string(),
+            addressee: "all".to_string(),
+            kind: PostKind::Action,
+            ticket,
+            reply_to: None,
+            body: line.to_string(),
+            topic: None,
+        })?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(post)
+    }
+
     pub(super) fn insert_post(&self, post: Post) -> Result<Post, StoreError> {
         let id: i64 = self.conn.query_row(
             "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic)

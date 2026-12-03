@@ -800,6 +800,17 @@ fn pause_holds_its_reason_until_resume() {
 }
 
 #[test]
+fn a_cli_pause_reports_its_by_or_admin_as_who_paused() {
+    let world = World::new("pause-by");
+    world.ask(&["pause", "--by", "flywheel"]);
+    assert_eq!(world.shared.lock().paused_by.as_deref(), Some("flywheel"));
+    world.ask(&["resume"]);
+    assert_eq!(world.shared.lock().paused_by, None);
+    world.ask(&["pause"]);
+    assert_eq!(world.shared.lock().paused_by.as_deref(), Some("admin"));
+}
+
+#[test]
 fn red_main_stops_new_launches_and_holds_merges() {
     let mut world = World::new("red");
     world.pending_ci();

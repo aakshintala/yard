@@ -16,6 +16,55 @@ struct World {
     store: Store,
     shared: Arc<Shared>,
     clock: Arc<FakeClock>,
+    /// The lanes the console stops a ticket's jobs through.
+    lanes: Arc<Stops>,
+}
+
+/// Lanes that run no pass and record each ticket whose jobs they are asked
+/// to stop.
+#[derive(Default)]
+struct Stops(std::sync::Mutex<Vec<TicketId>>);
+
+impl Stops {
+    fn stopped(&self) -> Vec<TicketId> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl Lanes for Stops {
+    fn pass(
+        &self,
+        _: TicketId,
+        _: &Shared,
+    ) -> Result<crate::conductor::Report, crate::conductor::ConductorError> {
+        unreachable!("the console runs no pass")
+    }
+
+    fn main_ci(
+        &self,
+        _: &str,
+    ) -> Result<crate::ports::github::BaseCi, crate::conductor::ConductorError> {
+        unreachable!("the console reads no main")
+    }
+
+    fn stop_jobs(
+        &self,
+        ticket: TicketId,
+        _: Option<&[String]>,
+        _: &Shared,
+    ) -> Result<(), crate::service::ServiceError> {
+        self.0.lock().unwrap().push(ticket);
+        Ok(())
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+    ) -> Result<Vec<crate::store::EventRow>, crate::conductor::ConductorError> {
+        unreachable!("the console adopts nothing")
+    }
 }
 
 impl Drop for World {
@@ -85,10 +134,12 @@ fn world_at(
             signed_writes,
         });
     }
+    let lanes = Arc::new(Stops::default());
     let console = Console {
         config: config.clone(),
         clock,
         shared: shared.clone(),
+        lanes: lanes.clone(),
         timeout,
     };
     std::thread::spawn(move || console.serve(listener));
@@ -99,6 +150,7 @@ fn world_at(
         store,
         shared,
         clock: fake,
+        lanes,
     }
 }
 
@@ -247,6 +299,7 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
     {
         let mut state = world.shared.lock();
         state.paused = true;
+        state.paused_by = Some("owner".to_string());
         state.red.insert("example/widgets".to_string());
     }
     let backups = world.dir.join("backups");

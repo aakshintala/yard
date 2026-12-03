@@ -145,6 +145,8 @@ pub enum StoreError {
     DueByPost,
     #[error("only yardd writes a post of kind park, when a ticket parks")]
     ParkByPost,
+    #[error("only the console writes a post of kind action, when the owner presses a button")]
+    ActionByPost,
     #[error(
         "topic {0} is a park: it closes when the ticket is unparked or closed, or the park moves"
     )]

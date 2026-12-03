@@ -856,6 +856,7 @@ fn console(world: &World) -> Console {
         config: world.config.clone(),
         clock: world.clock.clone(),
         shared: world.shared.clone(),
+        lanes: world.lanes.clone(),
         timeout: Duration::from_secs(5),
     }
 }

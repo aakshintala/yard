@@ -279,6 +279,11 @@ pub enum Command {
         /// the owner to confirm while one is held.
         #[arg(long)]
         reason: Option<String>,
+        /// Who paused. Until the socket resolves an actor from a token,
+        /// what is given here is what `launching.paused_by` reports;
+        /// with none, `admin`.
+        #[arg(long)]
+        by: Option<String>,
     },
     /// Let yardd launch passes again.
     Resume,
@@ -1369,6 +1374,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
             command: SessionCommand::Record { by, .. },
         }
         | Command::Ack { by, .. }
+        | Command::Pause { by, .. }
         | Command::Unpark { by, .. }
         | Command::Adopt { by, .. }
         | Command::Answer { by, .. }

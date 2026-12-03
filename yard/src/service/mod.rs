@@ -96,6 +96,10 @@ pub struct State {
     /// Why, when the pause was given a reason: one line, at most
     /// [`PAUSE_REASON_MAX`] bytes. Cleared by a resume.
     pub pause_reason: Option<String>,
+    /// Who paused, while paused: `owner` for the console's button, else
+    /// the actor the socket resolved (`admin` with none given). Cleared by a
+    /// resume.
+    pub paused_by: Option<String>,
     /// Repos whose main is red: nothing new launches there and merges wait.
     pub red: BTreeSet<String>,
     /// Tickets with a pass running in this process.
@@ -716,6 +720,7 @@ pub fn main() -> Result<(), ServiceError> {
             config: config.clone(),
             clock: clock.clone(),
             shared: shared.clone(),
+            lanes: lanes.clone(),
             timeout: Duration::from_secs(5),
         };
         std::thread::spawn(move || console.serve(tcp));

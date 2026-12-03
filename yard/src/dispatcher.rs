@@ -808,6 +808,18 @@ fn park_failed(
     error: &str,
 ) -> Result<(), StoreError> {
     let store = Store::open_configured(config, clock.clone())?;
+    let seen = format!("{MAX_ERRORS} passes in a row ended in an error; the last: {error}");
+    park_here(&store, id, ParkReason::PassFailed, seen)
+}
+
+/// Park the ticket with `reason`, at the step its record puts it at, from
+/// outside a pass: appended by `yardd`, which holds no claim.
+pub fn park_here(
+    store: &Store,
+    id: TicketId,
+    reason: ParkReason,
+    seen: String,
+) -> Result<(), StoreError> {
     let ticket = store.ticket(id)?;
     // An unreadable event is no reason not to park: it may be the error.
     let events: Vec<Event> = store
@@ -822,8 +834,8 @@ fn park_failed(
     };
     let report = ParkReport {
         step,
-        reason: ParkReason::PassFailed,
-        seen: format!("{MAX_ERRORS} passes in a row ended in an error; the last: {error}"),
+        reason,
+        seen,
         logs: Vec::new(),
     };
     let (name, payload) = Event::Parked(report).to_row()?;

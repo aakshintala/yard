@@ -326,11 +326,12 @@ impl Server {
             Command::Adopt { ticket, by, note } => {
                 adopted(&self.lanes.adopt(*ticket, named(by)?, note)?)
             }
-            Command::Pause { reason } => {
+            Command::Pause { reason, by } => {
                 let reason = super::pause_reason(reason.as_deref()).map_err(CliError::Usage)?;
                 let mut state = self.shared.lock();
                 state.paused = true;
                 state.pause_reason = reason;
+                state.paused_by = Some(by.clone().unwrap_or_else(|| "admin".to_string()));
                 drop(state);
                 self.status()
             }
@@ -338,6 +339,7 @@ impl Server {
                 let mut state = self.shared.lock();
                 state.paused = false;
                 state.pause_reason = None;
+                state.paused_by = None;
                 drop(state);
                 self.status()
             }

@@ -359,6 +359,58 @@ fn a_cancel_before_launch_tombstones_the_key_and_one_after_stops_the_job() {
 }
 
 #[test]
+fn a_restart_lets_the_call_in_flight_write_and_answer_before_the_worker_goes() {
+    let dir = temp_dir("restart");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let worker = Arc::new(Worker::new(worker_config(&dir, &addr, RIGHT)).unwrap());
+    let serving = worker.clone();
+    let running = std::thread::spawn(move || serving.run());
+    let mut yardd = FakeYardd::accept(&listener);
+    let state = worker.config.state.clone();
+    let lock = ticket_lock(&state, "t-1").unwrap();
+    lock.lock().unwrap();
+
+    // A cancel waits on the ticket's lock: a call that has yet to write.
+    let key = "t-1-check-1000-1".to_string();
+    yardd.send(&Message::Cancel {
+        id: 1,
+        key: key.clone(),
+        kind: JobKind::Check,
+    });
+    wait_until("the cancel to queue on the ticket lock", || {
+        worker.queued.load(Ordering::SeqCst) == 1
+    });
+    yardd.send(&Message::Restart);
+    wait_until("the restart to be read", || worker.restarting());
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        !running.is_finished(),
+        "the worker went with a call in flight"
+    );
+
+    // The order: the call writes its tombstone and answers, then the
+    // connection closes, then `run` returns for `cli` to re-exec.
+    lock.unlock().unwrap();
+    let reply = read(&mut yardd.reader).unwrap().unwrap();
+    assert!(matches!(reply, Message::Reply { id: 1, .. }), "{reply:?}");
+    let lock_file = fs::read_to_string(state.join(&key).join("lock")).unwrap();
+    assert_eq!(lock_file.trim(), STOPPED);
+    assert_eq!(
+        read(&mut yardd.reader).unwrap(),
+        None,
+        "the connection stays open"
+    );
+    assert!(running.join().unwrap().is_ok());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_restart_is_one_line_with_nothing_in_it_but_its_type() {
+    assert_eq!(Message::Restart.line(), "{\"type\":\"restart\"}\n");
+}
+
+#[test]
 fn a_launch_held_on_the_ticket_lock_across_a_reconnect_never_starts() {
     let dir = temp_dir("held");
     let lane = dir.join("lane");

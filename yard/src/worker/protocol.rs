@@ -321,6 +321,11 @@ pub enum Message {
     HeartbeatAck {
         seq: u64,
     },
+    /// yardd: re-exec yourself, with your own binary and argv, once every
+    /// call in flight has written what it writes. Carries nothing the worker
+    /// executes. Not answered: the connection drops and the new process
+    /// registers. Jobs outlive it (section 5).
+    Restart,
 }
 
 impl Message {

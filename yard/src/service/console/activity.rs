@@ -109,6 +109,13 @@ fn owner_text(post: &Post) -> Option<String> {
         PostKind::Answer => format!("You answered {to}'s question"),
         PostKind::Closed => format!("You closed a topic with {to}"),
         PostKind::Note => format!("You left a note for {to}"),
+        // A button's post says what it did ("Paused launching: ..."); the
+        // line names who pressed it.
+        PostKind::Action => {
+            let mut chars = post.body.chars();
+            let first = chars.next().map(|c| c.to_lowercase().to_string());
+            format!("You {}{}", first.unwrap_or_default(), chars.as_str())
+        }
         _ => return None,
     })
 }

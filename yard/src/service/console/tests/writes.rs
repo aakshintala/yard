@@ -814,3 +814,186 @@ fn a_pause_reason_is_one_line_of_at_most_200_bytes() {
     let (code, value) = press(&world, &phone, "/api/actions/pause", &body);
     assert_eq!(code, "200", "{value}");
 }
+
+fn json_of(answer: &str) -> Value {
+    serde_json::from_str(body(answer)).unwrap()
+}
+
+/// The `action` posts on the board, oldest first.
+fn actions(world: &World) -> Vec<crate::store::Post> {
+    let mut posts = world.store.posts_since(Timestamp(0)).unwrap();
+    posts.retain(|post| post.kind == PostKind::Action);
+    posts.sort_by_key(|post| post.id);
+    posts
+}
+
+#[test]
+fn a_pause_from_the_console_reports_the_owner_and_each_press_is_an_action_post() {
+    let (world, phone) = enrolled_with("w-action-pause", false);
+    let body = r#"{"reason": "box upgrade"}"#;
+    let (code, value) = press(&world, &phone, "/api/actions/pause", body);
+    assert_eq!(code, "200", "{value}");
+    let system = json_of(&get(world.addr, "/api/system"));
+    assert_eq!(system["launching"]["paused_by"], "owner", "{system}");
+
+    // A resume refused for its reason took no effect, so it is no post.
+    let (code, _) = press(&world, &phone, "/api/actions/resume", "{}");
+    assert_eq!(code, "409");
+    let (code, value) = press(
+        &world,
+        &phone,
+        "/api/actions/resume",
+        r#"{"confirm": true}"#,
+    );
+    assert_eq!(code, "200", "{value}");
+    let system = json_of(&get(world.addr, "/api/system"));
+    assert_eq!(system["launching"]["paused_by"], Value::Null, "{system}");
+
+    let posts = actions(&world);
+    let lines: Vec<&str> = posts.iter().map(|post| post.body.as_str()).collect();
+    assert_eq!(
+        lines,
+        ["Paused launching: box upgrade", "Resumed launching"]
+    );
+    for post in &posts {
+        assert_eq!(
+            (post.sender.as_str(), post.addressee.as_str()),
+            ("owner", "all")
+        );
+        assert_eq!((post.ticket, post.topic, post.reply_to), (None, None, None));
+    }
+    let activity = json_of(&get(world.addr, "/api/activity"));
+    let texts: Vec<&Value> = activity["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| &i["text"])
+        .collect();
+    assert!(
+        texts.contains(&&json!("You paused launching: box upgrade")),
+        "{activity}"
+    );
+}
+
+#[test]
+fn stop_lane_parks_a_running_ticket_stopped_and_stops_its_jobs() {
+    let (world, phone) = enrolled_with("w-action-stop", false);
+    let new = |title: &str| crate::store::NewTicket {
+        github_issue: None,
+        repo: "example/widgets".to_string(),
+        title: title.to_string(),
+        body: String::new(),
+        kind: crate::store::TicketKind::Task,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: crate::types::Tier::Normal,
+    };
+    let running = world.store.new_ticket(&new("running")).unwrap().id;
+    let idle = world.store.new_ticket(&new("idle")).unwrap().id;
+    let closed = world.store.new_ticket(&new("closed")).unwrap().id;
+    let lease = Duration::from_secs(600);
+    world.store.claim(running, "yardd@box", lease).unwrap();
+    world.store.close_ticket(closed).unwrap();
+    let stop = |id: String| {
+        press(
+            &world,
+            &phone,
+            "/api/actions/stop-lane",
+            &json!({"ticket": id}).to_string(),
+        )
+    };
+
+    let (code, value) = stop(running.to_string());
+    assert_eq!(code, "200", "{value}");
+    let events = world.store.events(running).unwrap();
+    let last = events.last().unwrap();
+    assert_eq!(last.name, "parked");
+    assert_eq!(last.payload["reason"], "stopped", "{:?}", last.payload);
+    assert_eq!(world.lanes.stopped(), [running]);
+    let posts = actions(&world);
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].ticket, Some(running));
+    assert_eq!(posts[0].body, format!("Stopped {running}"));
+
+    // Parked, unclaimed or closed: 409, and nothing written or stopped.
+    for id in [running, idle, closed] {
+        let (code, value) = stop(id.to_string());
+        assert_eq!(code, "409", "{id}: {value}");
+    }
+    let (code, value) = stop("t-999".to_string());
+    assert_eq!(code, "404", "{value}");
+    assert_eq!(actions(&world).len(), 1);
+    assert_eq!(world.lanes.stopped(), [running]);
+}
+
+#[test]
+fn restart_role_names_a_role_and_with_nothing_running_answers_409_and_writes_nothing() {
+    let (world, phone) = enrolled_with("w-action-role", false);
+    let (code, value) = press(
+        &world,
+        &phone,
+        "/api/actions/restart-role",
+        r#"{"role": "nobody"}"#,
+    );
+    assert_eq!(code, "404", "{value}");
+    let (code, value) = press(
+        &world,
+        &phone,
+        "/api/actions/restart-role",
+        r#"{"role": "flywheel"}"#,
+    );
+    assert_eq!(code, "409", "{value}");
+    assert_eq!(value["error"], "flywheel has nothing running");
+    assert!(actions(&world).is_empty());
+}
+
+#[test]
+fn restart_workers_with_none_connected_says_so_and_writes_nothing() {
+    let (world, phone) = enrolled_with("w-action-workers", false);
+    let (code, value) = press(&world, &phone, "/api/actions/restart-workers", "{}");
+    assert_eq!(code, "200", "{value}");
+    assert_eq!(value["text"], "No worker is connected");
+    assert!(actions(&world).is_empty());
+}
+
+#[test]
+fn restart_workers_sends_restart_to_each_connected_worker_in_config_order() {
+    use crate::ports::job_runner::remote::Connection;
+    use std::io::BufRead;
+    let world = world("w-action-order", Duration::from_secs(5));
+    let mut config = world.config.clone();
+    let template = config.hosts.values().next().unwrap().clone();
+    for name in ["lane-a", "lane-b", "lane-c"] {
+        let mut host = template.clone();
+        host.worker_token = Some(PathBuf::from("token"));
+        config.hosts.insert(name.to_string(), host);
+    }
+    // lane-a and lane-c have a worker connected; lane-b's is down.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut far = Vec::new();
+    for name in ["lane-c", "lane-a"] {
+        let near = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        far.push((name, std::io::BufReader::new(listener.accept().unwrap().0)));
+        assert!(
+            world
+                .shared
+                .workers
+                .insert(Arc::new(Connection::new(name, near)))
+        );
+    }
+    let console = Console {
+        config,
+        clock: world.clock.clone(),
+        shared: world.shared.clone(),
+        lanes: world.lanes.clone(),
+        timeout: Duration::from_secs(5),
+    };
+    let (restarted, down) = console.restart_workers();
+    assert_eq!(restarted, ["lane-a", "lane-c"]);
+    assert_eq!(down, ["lane-b"]);
+    for (name, reader) in &mut far {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(line, "{\"type\":\"restart\"}\n", "{name}");
+    }
+}
