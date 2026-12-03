@@ -1204,8 +1204,9 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
 }
 
 /// `yard job stop`: for each job of `ticket` that has not ended, append
-/// `job.stopped`, then `stop` it by key. The event goes first, so the pass
-/// that sees the job end failed always finds it and parks.
+/// `job.stopped`, then `stop` it by key. The lookup and the events are one
+/// transaction, so no job ends between them. The events go first, so the
+/// pass that sees a job end failed always finds its stop and parks.
 pub fn stop_jobs(
     store: &Store,
     ticket: TicketId,
@@ -1213,18 +1214,18 @@ pub fn stop_jobs(
     stop: &dyn Fn(&str) -> Result<(), ConductorError>,
 ) -> Result<Output, CliError> {
     let by = named(by)?;
-    let jobs = store.unfinished_jobs(ticket)?;
+    let jobs = store.append_for_unfinished_jobs(ticket, |job| {
+        let event = Event::JobStopped {
+            job: job.id,
+            by: by.to_string(),
+        };
+        Ok(event.to_row()?)
+    })?;
     if jobs.is_empty() {
         return Err(CliError::Service(format!("{ticket} has no job running")));
     }
     let mut lines = Vec::new();
     for job in &jobs {
-        let event = Event::JobStopped {
-            job: job.id,
-            by: by.to_string(),
-        };
-        let (name, payload) = event.to_row()?;
-        store.append_event(ticket, &name, &payload)?;
         stop(&job.key)?;
         lines.push(format!(
             "stopped {} job {} of {ticket}; its pass parks it",

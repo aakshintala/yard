@@ -2,6 +2,7 @@
 
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
+use serde_json::Value;
 
 use super::{Held, Store, StoreError, parsed, text};
 use crate::ports::job_runner::{JobKind, JobState};
@@ -273,6 +274,25 @@ impl Store {
         Ok(jobs)
     }
 
+    /// Append the event `event` makes for each of the ticket's jobs that have
+    /// not ended, read and written in one transaction, so no job ends between
+    /// the read and its event. Returns the jobs, oldest first; none appends
+    /// nothing.
+    pub fn append_for_unfinished_jobs(
+        &self,
+        ticket: TicketId,
+        mut event: impl FnMut(&Job) -> Result<(String, Value), StoreError>,
+    ) -> Result<Vec<Job>, StoreError> {
+        let tx = self.transaction()?;
+        let jobs = self.unfinished_jobs(ticket)?;
+        for job in &jobs {
+            let (name, payload) = event(job)?;
+            self.append_event(ticket, &name, &payload)?;
+        }
+        tx.commit()?;
+        Ok(jobs)
+    }
+
     /// Record how a job ended.
     pub fn finish_job(
         &self,
@@ -371,6 +391,45 @@ mod tests {
 
     use super::*;
     use crate::store::testing::{store, ticket};
+
+    /// `yard job stop`'s lookup and write: no other connection can end a
+    /// job between reading it unfinished and appending its event.
+    #[test]
+    fn the_unfinished_jobs_and_their_events_are_one_transaction() {
+        use std::sync::Arc;
+
+        use crate::ports::clock::SystemClock;
+
+        let path = std::env::temp_dir().join(format!("yard-runs-stop-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Build).unwrap();
+        let conductor = rusqlite::Connection::open(&path).unwrap();
+        conductor.busy_timeout(Duration::ZERO).unwrap();
+
+        let jobs = store
+            .append_for_unfinished_jobs(id, |_| {
+                let ended = conductor.execute(
+                    "UPDATE jobs SET state = 'succeeded' WHERE id = ?1",
+                    [job.id.0],
+                );
+                assert!(ended.is_err(), "the job ended between lookup and write");
+                Ok(("job.stopped".to_string(), serde_json::json!({})))
+            })
+            .unwrap();
+
+        assert_eq!(jobs, vec![job]);
+        assert_eq!(
+            store.events(id).unwrap().last().unwrap().name,
+            "job.stopped"
+        );
+        drop((store, conductor));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
 
     #[test]
     fn a_job_is_reserved_only_under_a_live_claim_and_only_once() {

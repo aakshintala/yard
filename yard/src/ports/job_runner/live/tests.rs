@@ -935,6 +935,23 @@ fn running(pid: &str) -> bool {
     process_start(pid.trim().parse().unwrap()).is_some()
 }
 
+/// `wait_gone` blocks while the process runs and returns once it ends.
+#[test]
+fn wait_gone_returns_only_once_the_process_has_ended() {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "read line"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    assert!(!super::wait_gone(pid, Duration::from_millis(50)).unwrap());
+
+    drop(child.stdin.take());
+    assert!(super::wait_gone(pid, MINUTE).unwrap());
+    child.wait().unwrap();
+    assert!(super::wait_gone(pid, MINUTE).unwrap());
+}
+
 /// A supervisor killed before it recorded an exit leaves a failed job, and
 /// `delegate run`, which it started, does not outlive the recovery.
 #[test]
@@ -2271,12 +2288,11 @@ fn a_model_job_that_ended_within_its_limit_keeps_its_end_however_late_it_is_seen
     wait_for_file(&setup.root.join(format!("state/{key}/exit")));
     // The supervisor saw the job end within its limit and has gone.
     let lock = fs::read_to_string(setup.root.join(format!("state/{key}/lock"))).unwrap();
-    let pid = lock.split_whitespace().next().unwrap().to_string();
-    let until = Instant::now() + MINUTE;
-    while running(&pid) {
-        assert!(Instant::now() < until, "the supervisor did not end");
-        thread::sleep(Duration::from_millis(20));
-    }
+    let pid = lock.split_whitespace().next().unwrap().parse().unwrap();
+    assert!(
+        super::wait_gone(pid, MINUTE).unwrap(),
+        "the supervisor did not end"
+    );
     started_ago(&setup, key, 2 * MINUTE);
 
     assert_eq!(

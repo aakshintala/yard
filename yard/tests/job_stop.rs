@@ -232,6 +232,7 @@ fn a_stopped_job_that_ended_well_still_parks() {
 /// A fake `delegate`: job 1, the question pass, is done with no questions;
 /// every later job never ends until cancelled, and its `run` backdates the
 /// job dir's lock, so the job is past its timeout as soon as it starts.
+/// `cancel` appends its caller's command line to `cancelled-by`.
 const FAKE_DELEGATE: &str = r#"#!/bin/sh
 bin=$(dirname "$0")
 case "$1" in
@@ -257,13 +258,18 @@ status)
     elif [ -f "$bin/$2.cancelled" ]; then echo "$2: CANCELLED"
     else echo "$2: RUNNING"; fi
     ;;
-cancel) : > "$bin/$2.cancelled" ;;
+cancel)
+    ps -o args= -p "$PPID" >> "$bin/cancelled-by"
+    : > "$bin/$2.cancelled"
+    ;;
 *) exit 2 ;;
 esac
 "#;
 
 /// #181, the ticket's test: a build whose `delegate` job never ends parks
-/// with `job_failed` once past `job_timeout_secs`, through the live runner.
+/// with `job_failed` once past `job_timeout_secs`, through the live runner,
+/// and its supervisor is what cancels it: the runner's own fallback cancels
+/// too, so the test reads who called `delegate cancel`.
 #[test]
 fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
     use std::collections::HashMap;
@@ -317,11 +323,23 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
 
     let outcome = world.run(ticket, &jobs);
 
+    let build = world.store.jobs(ticket).unwrap();
+    let build = build.iter().find(|job| job.kind == JobKind::Build).unwrap();
+    let lock = std::fs::read_to_string(root.join("state").join(&build.key).join("lock")).unwrap();
+    let supervisor = lock.split_whitespace().next().unwrap().parse().unwrap();
+    let gone = yard::ports::job_runner::live::wait_gone(supervisor, Duration::from_secs(60));
+    assert!(gone.unwrap(), "the supervisor did not end");
+    let callers = std::fs::read_to_string(bin.join("cancelled-by")).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&root);
     assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
     let park = the_park(&world, ticket);
     assert_eq!(park.reason, ParkReason::JobFailed);
     assert_eq!(park.seen, "the build job failed");
+    let by_supervisor = callers.lines().any(|caller| caller.contains(" supervise "));
+    assert!(
+        by_supervisor,
+        "the supervisor did not cancel; cancels came from:\n{callers}"
+    );
 }
 
 #[test]
