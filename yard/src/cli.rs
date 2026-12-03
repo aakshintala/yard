@@ -252,12 +252,33 @@ pub enum Command {
         #[command(subcommand)]
         command: TokenCommand,
     },
+    /// Enrol, list and revoke the owner's passkeys. Admin only.
+    Owner {
+        #[command(subcommand)]
+        command: OwnerCommand,
+    },
     /// Add, list, mark done and drop a role's commitments: "when <trigger>
     /// then <text>". yardd posts a `due` post to the role when one fires.
     Commitment {
         #[command(subcommand)]
         command: CommitmentCommand,
     },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnerCommand {
+    /// Print a one-time code, good for 10 minutes, that enrols one passkey
+    /// on the console's /enrol page.
+    Enroll {
+        /// What to call the passkey: phone, mac.
+        #[arg(long)]
+        label: String,
+    },
+    /// Print the live passkeys.
+    List,
+    /// Revoke a passkey by its id.
+    Revoke { id: i64 },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -798,6 +819,7 @@ pub fn execute_store_guarded(
         }
         Command::Status { .. } => Err(CliError::NeedsService("status")),
         Command::Token { .. } => Err(CliError::NeedsService("token")),
+        Command::Owner { .. } => Err(CliError::NeedsService("owner")),
         Command::Post {
             from,
             to,
