@@ -68,6 +68,11 @@ pub struct JobSpec {
     /// and the conflicted files. Its prompt is the merge brief, not the fix
     /// brief. `None` for every other job.
     pub conflict: Option<MergeConflict>,
+    /// For the review of a merge of main's resolution (`merge.resolved`):
+    /// the section naming the merge, what each side meant and the diff. Its
+    /// prompt is the merge review brief, not the review brief. `None` for
+    /// every other job.
+    pub merge_review: Option<String>,
 }
 
 /// A merge of main left in progress with conflicts, as the job sent to

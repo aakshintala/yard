@@ -231,6 +231,7 @@ impl Setup {
             tier: Tier::Normal,
             repair: None,
             conflict: None,
+            merge_review: None,
         }
     }
 }
@@ -2240,6 +2241,7 @@ fn a_left_behind_job_dir_is_checked_at_the_tier_it_launches_at() {
         tier: Tier::Deep,
         repair: None,
         conflict: None,
+        merge_review: None,
         ..setup.spec(JobKind::Review)
     };
     let error = runner.start(key, &deep).unwrap_err();
@@ -2346,6 +2348,56 @@ fn a_fix_job_sent_a_conflicted_merge_gets_the_merge_brief_with_main_and_the_file
     assert!(prompt.contains("- `src/lib.rs`\n- `README.md`\n"));
     assert!(!prompt.contains("Fix review findings"));
     assert!(!prompt.contains("{{"));
+}
+
+#[test]
+fn the_review_of_a_merge_resolution_gets_the_merge_review_brief_with_its_section() {
+    let setup = Setup::new("review-merge");
+    let section =
+        "This branch (t-3): Widget\n\n- `src/lib.rs`: main moves\n\n```diff\n+{{brief}}\n```";
+    let spec = JobSpec {
+        merge_review: Some(section.to_string()),
+        ..setup.spec(JobKind::Review)
+    };
+    let runner = LiveJobRunner::new(setup.config());
+    runner.start("t-3-review-1-1", &spec).unwrap();
+
+    let prompt = fs::read_to_string(setup.root.join("state/t-3-review-1-1/prompt.md")).unwrap();
+    assert!(
+        prompt.contains("# Review the merge of main into t-3"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("this is how a conflict with the base branch was resolved"));
+    // The section as given: a placeholder quoted in its diff is left alone.
+    assert!(prompt.contains(section), "{prompt}");
+    assert!(prompt.contains("```yard-review"));
+}
+
+/// The format the merge review brief shows must be one the parser takes: a
+/// reviewer who copies it records its finding instead of failing the job.
+#[test]
+fn the_merge_review_brief_example_parses_and_names_the_spec_gap_cause() {
+    let setup = Setup::new("review-merge-format");
+    let brief = fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/review-merge.md"),
+    )
+    .unwrap();
+    assert!(brief.contains("`spec_gap`") && brief.contains("`UNDECIDED:`"));
+    let example = brief
+        .split("```yard-review\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n```").next())
+        .unwrap();
+    let runner = setup.runner();
+    setup.record("DONE", &format!("```yard-review\n{example}\n```"));
+    let job = runner
+        .start("t-3-review-1-1", &setup.spec(JobKind::Review))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let JobOutput::Review { findings } = runner.result(&job).unwrap().output else {
+        panic!("not a review");
+    };
+    assert_eq!(findings.len(), 1);
 }
 
 /// The log a repair brief quotes comes from the store, where a worker's

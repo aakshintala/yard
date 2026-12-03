@@ -837,9 +837,10 @@ impl LiveJobRunner {
             .job_timeout
             .map(|limit| u64::try_from(limit.as_millis()).unwrap_or(u64::MAX));
         self.cross_family(spec.kind, spec.tier, &spec.authors)?;
-        let name = match &spec.conflict {
-            Some(_) => MERGE_BRIEF.to_string(),
-            None => format!("{}.md", spec.kind),
+        let name = match (&spec.conflict, &spec.merge_review) {
+            (Some(_), _) => MERGE_BRIEF.to_string(),
+            (None, Some(_)) => MERGE_REVIEW_BRIEF.to_string(),
+            (None, None) => format!("{}.md", spec.kind),
         };
         let template = self.config.briefs.join(name);
         let template = fs::read_to_string(&template).map_err(io_failed(&template))?;
@@ -1296,6 +1297,10 @@ pub const TASK_QUESTIONS_BRIEF: &str = "questions-task.md";
 /// dir, in place of the fix brief.
 pub const MERGE_BRIEF: &str = "merge.md";
 
+/// The brief of the review of a merge of main's resolution, in the briefs
+/// dir, in place of the review brief.
+pub const MERGE_REVIEW_BRIEF: &str = "review-merge.md";
+
 /// How many lines from the end of the check's output a repair brief quotes.
 const REPAIR_LINES: usize = 200;
 
@@ -1362,6 +1367,11 @@ fn fill(template: &str, spec: &JobSpec) -> String {
         .replace("{{files}}", &files)
         .replace("{{findings}}", &findings)
         .replace("{{brief}}", &spec.brief)
+        // Last: the diff may quote a brief's own placeholders.
+        .replace(
+            "{{resolution}}",
+            spec.merge_review.as_deref().unwrap_or_default(),
+        )
 }
 
 /// The JSON in the fenced block tagged `tag`, when the text holds exactly one

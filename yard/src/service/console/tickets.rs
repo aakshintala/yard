@@ -475,6 +475,9 @@ fn step_text(event: &Event) -> Option<String> {
             )
         }
         Event::MergeRepaired { .. } => "Merge of main repaired".to_string(),
+        Event::MergeResolved { .. } => {
+            "Merge of main resolved: its resolution is reviewed".to_string()
+        }
         Event::MainMergedBeforeRerun { .. } => "CI failed: merged main before a rerun".to_string(),
         Event::FlakeSeen { test, .. } => format!("Flaky test: {test}"),
         Event::FlakeFiled { test, ticket } => format!("Filed {ticket} for flaky {test}"),
@@ -485,6 +488,7 @@ fn step_text(event: &Event) -> Option<String> {
                 crate::store::ReviewKind::Code => "Code review",
                 crate::store::ReviewKind::Behaviour => "Behaviour review",
                 crate::store::ReviewKind::Verify => "Verify",
+                crate::store::ReviewKind::Merge => "Merge resolution review",
             };
             match findings.len() {
                 0 => format!("{what}: approved"),

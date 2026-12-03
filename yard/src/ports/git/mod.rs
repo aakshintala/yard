@@ -33,6 +33,45 @@ pub enum MergeMain {
     },
 }
 
+/// Two commits merged in memory (`git merge-tree --write-tree`): the tree
+/// git's own merge gives, and the files that conflicted. Where a file
+/// conflicted, the tree holds it with conflict markers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeTree {
+    pub tree: String,
+    pub conflicted: Vec<String>,
+}
+
+/// How a merge of main differs from the merge git makes of its two parents:
+/// what a review of the resolution reads (conductor-holes.md section 1).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resolution {
+    /// The files git's own merge of the parents conflicted in.
+    pub conflicted: Vec<String>,
+    /// The files whose content in the merge commit is not git's own merge,
+    /// conflicted or not.
+    pub differs: Vec<String>,
+    /// Per file of `conflicted` and `differs`: the merge commit against git's
+    /// own merge, and, where the file conflicted, against each parent.
+    pub diff: String,
+    /// Per file named, the subject lines of the base branch's commits since
+    /// the merge base that touched it, newest first.
+    pub subjects: Vec<(String, Vec<String>)>,
+}
+
+impl Resolution {
+    /// The files the resolution names: conflicted, then differing, each once.
+    pub fn files(&self) -> Vec<String> {
+        let mut files = self.conflicted.clone();
+        for file in &self.differs {
+            if !files.contains(file) {
+                files.push(file.clone());
+            }
+        }
+        files
+    }
+}
+
 pub trait Git {
     /// Create the ticket's worktree and branch, or return the ones that exist.
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
@@ -91,6 +130,26 @@ pub trait Git {
     /// nothing changed by hand. A commit without exactly two parents, a
     /// merge-tree that conflicts, and one that fails to run are not.
     fn reproduces_merge(&self, worktree: &Worktree, commit: &CommitSha) -> Result<bool, PortError>;
+
+    /// Merge `ours` and `theirs` in memory, with no strategy option and no
+    /// change to the worktree: the tree git's merge gives and the files that
+    /// conflicted. Needs git 2.40 or later.
+    fn merge_tree(
+        &self,
+        worktree: &Worktree,
+        ours: &CommitSha,
+        theirs: &CommitSha,
+    ) -> Result<MergeTree, PortError>;
+
+    /// For a merge commit with two parents whose tree is not the one
+    /// [`Git::merge_tree`] gives for them, or whose merge conflicts: what the
+    /// merge resolved by other means. `None` for a merge git makes clean and
+    /// for a commit without exactly two parents.
+    fn resolution(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Option<Resolution>, PortError>;
 
     /// The paths the ticket's branch changes against main: the files its pull
     /// request's diff holds, whichever commits made them.

@@ -125,6 +125,15 @@ pub enum GitCall {
         worktree: Worktree,
         commit: CommitSha,
     },
+    MergeTree {
+        worktree: Worktree,
+        ours: CommitSha,
+        theirs: CommitSha,
+    },
+    Resolution {
+        worktree: Worktree,
+        commit: CommitSha,
+    },
     ChangedPaths {
         worktree: Worktree,
     },
@@ -159,6 +168,8 @@ impl GitCall {
             | GitCall::ConflictMarkers { worktree, .. }
             | GitCall::IsMainMerge { worktree, .. }
             | GitCall::ReproducesMerge { worktree, .. }
+            | GitCall::MergeTree { worktree, .. }
+            | GitCall::Resolution { worktree, .. }
             | GitCall::ChangedPaths { worktree }
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),

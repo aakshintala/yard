@@ -8,14 +8,14 @@ use std::time::Duration;
 use super::claims;
 use super::event::Event;
 use super::position::{
-    CheckFailed, Facts, LOST_CHECKS, MAIN_MERGES, MERGE_REPAIRS, MergeRepair, Position, REVIEWS,
-    failed_checks, next_step, place, stuck_seen,
+    CheckFailed, Facts, LOST_CHECKS, MAIN_MERGES, MERGE_REPAIRS, MergeRepair, MergeResolved,
+    Position, REVIEWS, failed_checks, next_step, place, stuck_seen,
 };
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::touches_deep;
 use crate::dispatcher::UNPARKED;
 use crate::ports::PortError;
-use crate::ports::git::{Git, MergeMain, Worktree};
+use crate::ports::git::{Git, MergeMain, Resolution, Worktree};
 use crate::ports::github::{
     BaseCi, CheckState, GitHub, IssueClose, OpenPr, PrRead, PrSnapshot, PrState, PrWait, Rerun,
     Reruns, ReviewStatus,
@@ -441,6 +441,29 @@ impl Conductor<'_> {
         Ok(())
     }
 
+    /// Append `event`, which makes `commit`, a merge of main, the head. When
+    /// git's own merge of its parents conflicts or gives another tree,
+    /// `merge.resolved` goes in with it, in one transaction, so the head is
+    /// never recorded without the review its resolution needs.
+    fn append_merge(
+        &self,
+        ticket: TicketId,
+        worktree: &Worktree,
+        event: Event,
+        commit: &CommitSha,
+    ) -> Result<(), ConductorError> {
+        let mut rows = vec![row(&event)?];
+        if let Some(resolution) = self.git.resolution(worktree, commit)? {
+            rows.push(row(&Event::MergeResolved {
+                commit: commit.clone(),
+                conflicted: resolution.conflicted,
+                differs: resolution.differs,
+            })?);
+        }
+        self.store.append_held_all(self.held(ticket), &rows)?;
+        Ok(())
+    }
+
     /// Read the PR once it is open and until the record shows it merged.
     ///
     /// A head the record never pushed is `Moved` when git says it is not in
@@ -508,6 +531,7 @@ impl Conductor<'_> {
                 tier: self.tier(ticket.id, step)?,
                 repair: None,
                 conflict: None,
+                merge_review: None,
             };
             self.job(step, run, &spec, on)
         };
@@ -647,6 +671,7 @@ impl Conductor<'_> {
                     tier: self.tier(ticket.id, step)?,
                     repair: None,
                     conflict: None,
+                    merge_review: None,
                 };
                 let (job, state, result, _) =
                     self.run_job(step, run, &spec, Some(&commit), false)?;
@@ -755,8 +780,10 @@ impl Conductor<'_> {
                 }
                 match self.git.merge_main(worktree)? {
                     MergeMain::Merged(commit) => {
-                        let event = Event::MainMergedBeforeRerun { commit };
-                        self.append(ticket.id, &event)?;
+                        let event = Event::MainMergedBeforeRerun {
+                            commit: commit.clone(),
+                        };
+                        self.append_merge(ticket.id, worktree, event, &commit)?;
                         return Ok(());
                     }
                     MergeMain::Conflict { paths, .. } => {
@@ -841,11 +868,15 @@ impl Conductor<'_> {
                 let head = self.git.current_head(worktree)?;
                 let recorded = need(&facts.head, "a commit")?;
                 if recorded != &head {
-                    let event = match self.git.is_main_merge(worktree, &head, recorded)? {
-                        true => Event::MainMerged { commit: head },
-                        false => Event::WorktreeMoved { commit: head },
-                    };
-                    self.append(ticket.id, &event)?;
+                    match self.git.is_main_merge(worktree, &head, recorded)? {
+                        true => {
+                            let event = Event::MainMerged {
+                                commit: head.clone(),
+                            };
+                            self.append_merge(ticket.id, worktree, event, &head)?;
+                        }
+                        false => self.append(ticket.id, &Event::WorktreeMoved { commit: head })?,
+                    }
                     return Ok(());
                 }
                 // A branch behind main after a refused merge, not a conflict:
@@ -864,7 +895,10 @@ impl Conductor<'_> {
                         )
                     }
                     MergeMain::Merged(commit) => {
-                        self.append(ticket.id, &Event::MainMerged { commit })?;
+                        let event = Event::MainMerged {
+                            commit: commit.clone(),
+                        };
+                        self.append_merge(ticket.id, worktree, event, &commit)?;
                         return Ok(());
                     }
                     MergeMain::Conflict { paths, .. } if facts.merge_repairs >= MERGE_REPAIRS => {
@@ -904,8 +938,12 @@ impl Conductor<'_> {
                 let commit = need(&facts.head, "a commit")?.clone();
                 // The code review, then the behaviour review: one per pass
                 // of the loop, each recorded with its findings.
-                let Some(kind) = REVIEWS.into_iter().find(|k| !facts.reviewed.contains(k)) else {
-                    return Err(Halt::Error(ConductorError::Missing("a review to run")));
+                // Then the review of a merge of main's resolution, when one
+                // is due.
+                let kind = match REVIEWS.into_iter().find(|k| !facts.reviewed.contains(k)) {
+                    Some(kind) => kind,
+                    None if !facts.resolution.is_empty() => ReviewKind::Merge,
+                    None => return Err(Halt::Error(ConductorError::Missing("a review to run"))),
                 };
                 let job_kind = match kind {
                     ReviewKind::Behaviour => JobKind::Behaviour,
@@ -914,7 +952,35 @@ impl Conductor<'_> {
                 // A review left behind by a pass that died is the review of
                 // the commit it started on: on another head it is discarded,
                 // so a head adopted since is never merged on an old review.
-                let (job, result) = job_on(job_kind, worktree, brief, Vec::new(), Some(&commit))?;
+                let (job, result) = match &facts.resolution[..] {
+                    resolutions if !resolutions.is_empty() && kind == ReviewKind::Merge => {
+                        // Every merge of main still unread goes in: a second
+                        // merge never hides the resolution of the first.
+                        let mut sections = Vec::new();
+                        for resolved in resolutions {
+                            let resolution = self
+                                .git
+                                .resolution(worktree, &resolved.commit)?
+                                .unwrap_or_default();
+                            sections.push(resolution_section(ticket, resolved, &resolution));
+                        }
+                        let spec = JobSpec {
+                            ticket: ticket.id,
+                            ticket_kind: ticket.kind,
+                            kind: JobKind::Review,
+                            worktree: worktree.path.clone(),
+                            brief,
+                            findings: Vec::new(),
+                            authors: authors.clone(),
+                            tier: self.tier(ticket.id, step)?,
+                            repair: None,
+                            conflict: None,
+                            merge_review: Some(sections.join("\n\n")),
+                        };
+                        self.job(step, run, &spec, Some(&commit))?
+                    }
+                    _ => job_on(job_kind, worktree, brief, Vec::new(), Some(&commit))?,
+                };
                 let JobOutput::Review { findings } = result.output else {
                     return Err(unusable(step, job_kind, result));
                 };
@@ -1180,9 +1246,10 @@ impl Conductor<'_> {
     /// head other than the one the record gives, as a role that committed a
     /// repair there leaves it. When it is, that head is recorded before any
     /// step judges the old one (a CI failure on it included): a merge of main
-    /// onto the recorded head whose tree git's own merge reproduces as
-    /// `main.merged`, which keeps the reviews, and any other commit as
-    /// `worktree.moved`, which both reviews read again. A dirty worktree is
+    /// onto the recorded head as `wait_ci.merged_main`, which keeps the
+    /// reviews (with `merge.resolved` when git's own merge does not give its
+    /// tree), and any other commit as `worktree.moved`, which both reviews
+    /// read again. A dirty worktree is
     /// left to the step, which parks as before.
     fn unparked_head(&self, ticket: TicketId, facts: &Facts) -> Result<bool, ConductorError> {
         let (true, false, Some(worktree), Some(recorded)) = (
@@ -1197,13 +1264,15 @@ impl Conductor<'_> {
         if &commit == recorded || self.git.changed(worktree)? {
             return Ok(false);
         }
-        let event = match self.git.is_main_merge(worktree, &commit, recorded)?
-            && self.git.reproduces_merge(worktree, &commit)?
-        {
-            true => Event::MainMerged { commit },
-            false => Event::WorktreeMoved { commit },
-        };
-        self.append(ticket, &event)?;
+        match self.git.is_main_merge(worktree, &commit, recorded)? {
+            true => {
+                let event = Event::MainMerged {
+                    commit: commit.clone(),
+                };
+                self.append_merge(ticket, worktree, event, &commit)?;
+            }
+            false => self.append(ticket, &Event::WorktreeMoved { commit })?,
+        }
         Ok(true)
     }
 
@@ -1224,11 +1293,15 @@ impl Conductor<'_> {
         if &commit == head {
             return Ok(false);
         }
-        let event = match self.git.is_main_merge(worktree, &commit, head)? {
-            true => Event::MainMergedBeforeRerun { commit },
-            false => Event::WorktreeMoved { commit },
-        };
-        self.append(ticket, &event)?;
+        match self.git.is_main_merge(worktree, &commit, head)? {
+            true => {
+                let event = Event::MainMergedBeforeRerun {
+                    commit: commit.clone(),
+                };
+                self.append_merge(ticket, worktree, event, &commit)?;
+            }
+            false => self.append(ticket, &Event::WorktreeMoved { commit })?,
+        }
         Ok(true)
     }
 
@@ -1434,6 +1507,7 @@ impl Conductor<'_> {
                 log: failure.log.clone(),
             }),
             conflict: None,
+            merge_review: None,
         };
         let (job, log, tokens) = match recovered {
             Some(done) => {
@@ -1526,6 +1600,7 @@ impl Conductor<'_> {
                         main: main.clone(),
                         files: pending.files.clone(),
                     }),
+                    merge_review: None,
                 };
                 let (job, state, result) = loop {
                     let (job, state, result, retried) =
@@ -1567,11 +1642,11 @@ impl Conductor<'_> {
                 }
                 let event = Event::MergeRepaired {
                     job,
-                    commit,
+                    commit: commit.clone(),
                     main: main.clone(),
                     files: pending.files.clone(),
                 };
-                return Ok(self.append(ticket.id, &event)?);
+                return Ok(self.append_merge(ticket.id, worktree, event, &commit)?);
             }
         };
         let why = failed.unwrap_or_default();
@@ -2234,11 +2309,48 @@ fn row(event: &Event) -> Result<(String, serde_json::Value), StoreError> {
 fn merge_note(main: &CommitSha, files: &[String], commit: &CommitSha) -> String {
     format!(
         "The merge of main {main} conflicted in {} and a fix job repaired it as {commit}. A \
-         model wrote that merge and no review has read it, so the code review, the behaviour \
-         review and any verify run again on {commit}. (A clean merge of main keeps earlier \
-         reviews.)",
+         model wrote that merge, so one review of the resolution reads it on {commit}: each \
+         file where the merge differs from git's own merge of its parents. It replaces running \
+         the code and behaviour reviews again; their findings so far still count. (A clean \
+         merge of main keeps earlier reviews.)",
         files.join(", ")
     )
+}
+
+/// The merge review's section: the ticket's title for what this branch
+/// meant, per file the subjects of the base branch's commits since the merge
+/// base, and the diff of the resolution, which names only the files
+/// `merge.resolved` names.
+fn resolution_section(
+    ticket: &Ticket,
+    resolved: &MergeResolved,
+    resolution: &Resolution,
+) -> String {
+    let list = |files: &[String]| match files.is_empty() {
+        true => "none".to_string(),
+        false => files
+            .iter()
+            .map(|file| format!("`{file}`"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
+    let mut text = format!(
+        "This branch ({}): {}\n\nThe merge commit: {}. Conflicted: {}. Differs from git's own \
+         merge: {}.\n\nThe base branch, per file, its commits since the merge base:\n\n",
+        ticket.id,
+        ticket.title,
+        resolved.commit,
+        list(&resolved.conflicted),
+        list(&resolved.differs)
+    );
+    for (file, subjects) in &resolution.subjects {
+        let subjects = match subjects.is_empty() {
+            true => "(none touched it)".to_string(),
+            false => subjects.join("; "),
+        };
+        text.push_str(&format!("- `{file}`: {subjects}\n"));
+    }
+    format!("{text}\n## The resolution\n\n{}", resolution.diff)
 }
 
 fn filed(from: &Ticket, title: String, body: String) -> NewTicket {

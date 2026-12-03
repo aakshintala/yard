@@ -1967,6 +1967,7 @@ fn abandoned_mid_build(world: &World) -> (TicketId, String) {
         tier: Tier::Normal,
         repair: None,
         conflict: None,
+        merge_review: None,
     };
     let handle = world.jobs.start(&job.key, &spec).unwrap();
     world.store.set_job_handle(job.id, &handle.0).unwrap();
@@ -2938,6 +2939,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
         tier: Tier::Normal,
         repair: None,
         conflict: None,
+        merge_review: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
     world.store.set_job_handle(left.id, &handle.0).unwrap();
@@ -3291,6 +3293,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         tier: Tier::Normal,
         repair: None,
         conflict: None,
+        merge_review: None,
     };
     assert_eq!(spec.findings.len(), 2);
     let handle = world.jobs.start(&job.key, &spec).unwrap();
@@ -3695,6 +3698,7 @@ fn a_conflict_merging_main_at_the_ci_wait_is_repaired_by_a_fix_job_and_the_ticke
         [
             "merge.repair_started",
             "merge.repaired",
+            "merge.resolved",
             "check.done",
             "push.done"
         ]
@@ -3729,8 +3733,9 @@ fn a_conflict_merging_main_at_the_ci_wait_is_repaired_by_a_fix_job_and_the_ticke
     );
     assert!(bodies[0].1.contains("src/widget.rs"), "{}", bodies[0].1);
     assert!(
-        bodies[0].1.contains("reviews run again on c2")
-            || bodies[0].1.contains("verify run again on c2"),
+        bodies[0]
+            .1
+            .contains("one review of the resolution reads it on c2"),
         "{}",
         bodies[0].1
     );
@@ -3790,7 +3795,12 @@ fn a_repaired_merge_that_fails_the_local_check_parks_as_a_merge_conflict() {
     );
     assert_eq!(
         from_repair(&world, ticket),
-        ["merge.repair_started", "merge.repaired", "parked"]
+        [
+            "merge.repair_started",
+            "merge.repaired",
+            "merge.resolved",
+            "parked"
+        ]
     );
     // No repair of the check: the fix job is the merge's one.
     assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
@@ -3819,7 +3829,12 @@ fn a_repaired_merge_whose_failed_tests_the_base_shares_parks_whatever_base_ci_sh
         );
         assert_eq!(
             from_repair(&world, ticket),
-            ["merge.repair_started", "merge.repaired", "parked"]
+            [
+                "merge.repair_started",
+                "merge.repaired",
+                "merge.resolved",
+                "parked"
+            ]
         );
         assert!(
             world
@@ -3911,6 +3926,7 @@ fn a_pass_that_died_while_the_merge_repair_ran_waits_on_that_job_and_starts_no_s
         [
             "merge.repair_started",
             "merge.repaired",
+            "merge.resolved",
             "check.done",
             "push.done"
         ]
@@ -3965,6 +3981,7 @@ fn a_conflict_after_two_clean_merges_of_main_is_still_repaired() {
         [
             "merge.repair_started",
             "merge.repaired",
+            "merge.resolved",
             "check.done",
             "push.done"
         ]
@@ -4105,7 +4122,7 @@ fn a_pr_that_conflicts_at_the_merge_step_gets_main_merged_and_merges_with_no_new
 }
 
 #[test]
-fn a_conflict_at_the_merge_step_is_repaired_and_both_reviews_run_again_on_the_merge() {
+fn a_conflict_at_the_merge_step_is_repaired_and_one_review_reads_the_resolution() {
     let world = World::new();
     let conflict = MergeMain::Conflict {
         main: sha("main1"),
@@ -4127,6 +4144,7 @@ fn a_conflict_at_the_merge_step_is_repaired_and_both_reviews_run_again_on_the_me
         [
             "merge.repair_started",
             "merge.repaired",
+            "merge.resolved",
             "check.done",
             "push.done"
         ]
@@ -4136,14 +4154,21 @@ fn a_conflict_at_the_merge_step_is_repaired_and_both_reviews_run_again_on_the_me
     world.github.set_pr(PrNumber(1), green).unwrap();
     assert_eq!(world.run(ticket), done());
     assert_eq!(
-        from_repair(&world, ticket)[4..7],
-        ["wait_ci.done", "review.done", "review.done"]
+        from_repair(&world, ticket)[5..8],
+        ["wait_ci.done", "review.done", "merge.done"]
     );
-    // A model wrote the merge: the code and behaviour reviews read it again.
+    // A model wrote the merge: one review of its resolution, on the review
+    // brief for merges, and the code and behaviour reviews stand (D-52-1).
     let kinds = world.job_kinds();
     let count = |kind| kinds.iter().filter(|seen| **seen == kind).count();
     assert_eq!(count(JobKind::Review), 2);
-    assert_eq!(count(JobKind::Behaviour), 2);
+    assert_eq!(count(JobKind::Behaviour), 1);
+    let reviews = jobs_of(&world, JobKind::Review);
+    let section = reviews[1].merge_review.as_deref().unwrap();
+    assert!(section.contains("`src/widget.rs`"), "{section}");
+    assert!(section.contains("c3"), "{section}");
+    let title = world.store.ticket(ticket).unwrap().title;
+    assert!(section.contains(&title), "{section}");
     assert_eq!(world.git.pushed(), [sha("c1"), sha("c2"), sha("c3")]);
 }
 
@@ -4518,6 +4543,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
         tier: Tier::Normal,
         repair: None,
         conflict: None,
+        merge_review: None,
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
     world.store.set_job_handle(stale.id, &handle.0).unwrap();
@@ -5401,6 +5427,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
         tier: Tier::Normal,
         repair: None,
         conflict: None,
+        merge_review: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
     world.store.set_job_handle(left.id, &handle.0).unwrap();
@@ -5660,17 +5687,17 @@ fn unparked_after_a_merge_by_hand(
 }
 
 #[test]
-fn an_unpark_after_a_merge_conflict_resolved_by_hand_reruns_both_reviews() {
+fn an_unpark_after_a_merge_conflict_resolved_by_hand_runs_one_review_of_the_resolution() {
     let (reviews, first) = unparked_after_a_merge_by_hand(FakeGit::resolve_merge_by_hand, false);
-    assert_eq!(first, "worktree.moved");
-    assert_eq!(reviews, 2);
+    assert_eq!(first, "wait_ci.merged_main");
+    assert_eq!(reviews, 1);
 }
 
 #[test]
 fn a_tier_set_after_the_unpark_does_not_skip_the_look_at_a_hand_resolved_merge() {
     let (reviews, first) = unparked_after_a_merge_by_hand(FakeGit::resolve_merge_by_hand, true);
-    assert_eq!(first, "worktree.moved");
-    assert_eq!(reviews, 2);
+    assert_eq!(first, "wait_ci.merged_main");
+    assert_eq!(reviews, 1);
 }
 
 #[test]

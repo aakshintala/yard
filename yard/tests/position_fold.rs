@@ -322,17 +322,25 @@ impl Model {
                 Event::Built { commit, .. }
                 | Event::CheckRepaired { commit, .. }
                 | Event::WorktreeMoved { commit }
-                | Event::MergeRepaired { commit, .. }
                 | Event::HeadAdopted { commit, .. }
                 | Event::Fixed { commit, .. } => model.head = Some(commit.clone()),
-                // A clean merge of main changes no reviewed code; a merge a
-                // fix job repaired (above) does, and is read again.
-                Event::MainMerged { commit } | Event::MainMergedBeforeRerun { commit } => {
+                // A merge of main changes no reviewed code unless its
+                // `merge.resolved` (below) says it does.
+                Event::MainMerged { commit }
+                | Event::MainMergedBeforeRerun { commit }
+                | Event::MergeRepaired { commit, .. } => {
                     if model.head.is_some() && model.head == model.latest_read {
                         model.read.push(commit.clone());
                         model.latest_read = Some(commit.clone());
                     }
                     model.head = Some(commit.clone());
+                }
+                // The resolution is code no review read until its own does.
+                Event::MergeResolved { commit, .. } => {
+                    model.read.retain(|read| read != commit);
+                    if model.latest_read.as_ref() == Some(commit) {
+                        model.latest_read = None;
+                    }
                 }
                 Event::CiPassed { commit } => model.ci_passed = Some(commit.clone()),
                 Event::Reviewed {
@@ -882,11 +890,17 @@ impl World {
                     let commit = self.commit("r");
                     self.git_head = Some(commit.clone());
                     let repair = facts.merge_repair.clone().unwrap();
-                    Event::MergeRepaired {
-                        job: self.job(),
-                        commit,
+                    let job = self.job();
+                    self.push(Event::MergeRepaired {
+                        job,
+                        commit: commit.clone(),
                         main: repair.main,
-                        files: repair.files,
+                        files: repair.files.clone(),
+                    });
+                    Event::MergeResolved {
+                        commit,
+                        conflicted: repair.files.clone(),
+                        differs: repair.files,
                     }
                 }
                 false => park(yard_next_step(facts), ParkReason::MergeConflict),
@@ -904,9 +918,13 @@ impl World {
                 Event::MainMerged { commit }
             }
             Step::Review => {
-                let kind = match facts.reviewed.contains(&ReviewKind::Code) {
-                    true => ReviewKind::Behaviour,
-                    false => ReviewKind::Code,
+                let kind = match (
+                    facts.reviewed.contains(&ReviewKind::Code),
+                    facts.reviewed.contains(&ReviewKind::Behaviour),
+                ) {
+                    (false, _) => ReviewKind::Code,
+                    (true, false) => ReviewKind::Behaviour,
+                    (true, true) => ReviewKind::Merge,
                 };
                 let findings = (0..self.rng.pick(&[0, 0, 1, 2]))
                     .map(|_| self.finding())
@@ -1063,7 +1081,7 @@ fn any_event(rng: &mut Rng) -> Event {
     let finding = FindingId(rng.below(4) as i64);
     let job = JobId(rng.below(4) as i64);
     let by = "flywheel".to_string();
-    match rng.below(44) {
+    match rng.below(45) {
         0 => Event::Claimed {
             holder: "lane-a".to_string(),
             worktree: worktree(),
@@ -1205,6 +1223,11 @@ fn any_event(rng: &mut Rng) -> Event {
             note: "adopted".to_string(),
         },
         41 => Event::JobStopped { job, by },
+        44 => Event::MergeResolved {
+            commit,
+            conflicted: vec!["a".to_string()],
+            differs: vec!["a".to_string()],
+        },
         38 => Event::MergeRefused {
             commit,
             message: "Base branch was modified".to_string(),

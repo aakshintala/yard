@@ -17,6 +17,9 @@ pub enum ReviewKind {
     /// The findings a scoped verify added: new defects the fix diff itself
     /// introduced.
     Verify,
+    /// The review of how a merge of main that git does not reproduce was
+    /// resolved (`merge.resolved`).
+    Merge,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

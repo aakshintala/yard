@@ -423,6 +423,7 @@ mod tests {
             tier: Tier::Normal,
             repair: None,
             conflict: None,
+            merge_review: None,
         }
     }
 

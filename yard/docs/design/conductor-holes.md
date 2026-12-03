@@ -80,6 +80,8 @@ Done when:
 - [ ] Tests on `position` and a temp repo: a clean merge of main starts no review; a conflict resolved by the merge-repair job starts one; a hand merge with an edit to a file that did not conflict starts one, and the edit is in its diff; a conflicted file resolved as one parent's version is in the diff against the other parent; after any merge of main the record's head is the merge commit before the next step starts.
 - [ ] The brief carries the ticket's title and, per named file, the base branch's commit subjects since the merge base.
 
+Ruling D-52-1 (option A): once H1 lands, `merge.repaired` no longer clears the reviews. The resolution review replaces the full re-review, and the PR-body note says so. That review's diff is everything in which the merge commit's tree differs from what `git merge-tree --write-tree` gives, conflicted file or not, so a repair job that touched a file outside the conflict is still read.
+
 ### H2. A block job whose parse fails runs once more
 
 Done when:
