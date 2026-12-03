@@ -223,6 +223,19 @@ mod tests {
     const LEASE: Duration = Duration::from_secs(60);
 
     #[test]
+    fn a_claim_is_not_held_once_its_lease_has_expired() {
+        let (store, clock) = store();
+        let id = ticket(&store, "work", &[]).id;
+        store.claim(id, "lane-a", LEASE).unwrap();
+        clock.advance(LEASE - Duration::from_millis(1));
+        assert!(store.holds_claim(id, "lane-a").unwrap());
+
+        // No one else has taken it: the expired row is still there.
+        clock.advance(Duration::from_millis(1));
+        assert!(!store.holds_claim(id, "lane-a").unwrap());
+    }
+
+    #[test]
     fn main_changes_are_recorded_once_each_and_survive_a_reopen() {
         let dir = std::env::temp_dir().join(format!("yard-mains-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -314,6 +327,37 @@ mod tests {
             store.spend(TicketId(99)),
             Err(StoreError::NoTicket(_))
         ));
+    }
+
+    #[test]
+    fn merged_spends_leaves_out_a_ticket_that_never_merged() {
+        let (store, _) = store();
+        let spent = |id: TicketId, tokens: u64| {
+            let run = store.start_run(id, "h").unwrap();
+            let job = store.new_job(run, id, JobKind::Build).unwrap();
+            store
+                .finish_job(job.id, JobState::Succeeded, "log", Some(tokens))
+                .unwrap();
+            store.end_run(run, "wait").unwrap();
+        };
+        let merged = ticket(&store, "merged", &[]).id;
+        spent(merged, 100);
+        store
+            .append_event(merged, "merge.done", &json!({"pr": 1, "commit": "m1"}))
+            .unwrap();
+        let open = ticket(&store, "open", &[]).id;
+        spent(open, 301);
+        store
+            .append_event(open, "spend.stopped", &json!({"median_tokens": 100}))
+            .unwrap();
+
+        let tokens: Vec<i64> = store
+            .merged_spends("example/widgets")
+            .unwrap()
+            .iter()
+            .map(|spend| spend.tokens)
+            .collect();
+        assert_eq!(tokens, [100]);
     }
 
     #[test]

@@ -55,7 +55,7 @@ use super::{
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
 use crate::ports::github::failed_tests;
-use crate::store::TicketKind;
+use crate::store::{Cause, Finding, TicketKind};
 use crate::types::{FindingId, TicketId, Tier};
 
 const STATUS: &str = "/status";
@@ -85,7 +85,8 @@ const STOP_WAIT: Duration = Duration::from_secs(2);
 /// first, which says whether a job that did not end is still running.
 pub const RECORD_FIELDS: [&str; 4] = [STATUS, TEXT, INPUT_TOKENS, OUTPUT_TOKENS];
 
-/// The fenced block a review job ends with: `{"findings": ["...", ...]}`.
+/// The fenced block a review job ends with:
+/// `{"findings": [{"text": "...", "cause": "implementation"}, ...]}`.
 pub const REVIEW_BLOCK: &str = "yard-review";
 /// The fenced block a verify job ends with: `{"open": [<finding id>, ...]}`,
 /// and optionally `"new": ["..."]`, `"surveyor": [<finding id>, ...]` and
@@ -1038,6 +1039,84 @@ fn alive(lock: &str) -> bool {
     !start.is_empty() && process_start(pid).as_deref() == Some(start)
 }
 
+/// Block until the process `pid` ends, at most `timeout`: `true` once it has
+/// ended (or there was none), `false` when it still runs at the timeout. Any
+/// process's end, not only a child's, so a test can wait for a supervisor.
+#[doc(hidden)]
+pub fn wait_gone(pid: u32, timeout: Duration) -> io::Result<bool> {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    };
+    wait_pid(pid, timeout)
+}
+
+#[cfg(target_os = "linux")]
+fn wait_pid(pid: libc::pid_t, timeout: Duration) -> io::Result<bool> {
+    // SAFETY: pidfd_open takes plain integers and returns a new fd we own.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    if fd < 0 {
+        let error = io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::ESRCH) => Ok(true),
+            _ => Err(error),
+        };
+    }
+    let fd = fd as libc::c_int;
+    let mut poll = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let millis = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
+    // SAFETY: `poll` is one valid pollfd; `fd` is ours and closed once.
+    let ready = unsafe { libc::poll(&mut poll, 1, millis) };
+    let error = io::Error::last_os_error();
+    // SAFETY: as above.
+    unsafe { libc::close(fd) };
+    match ready {
+        0 => Ok(false),
+        n if n > 0 => Ok(true),
+        _ => Err(error),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn wait_pid(pid: libc::pid_t, timeout: Duration) -> io::Result<bool> {
+    // SAFETY: kqueue takes no arguments and returns a new fd we own.
+    let queue = unsafe { libc::kqueue() };
+    if queue < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: kevent is plain data, valid zeroed.
+    let mut change: libc::kevent = unsafe { std::mem::zeroed() };
+    change.ident = pid as libc::uintptr_t;
+    change.filter = libc::EVFILT_PROC;
+    change.flags = libc::EV_ADD | libc::EV_ONESHOT;
+    change.fflags = libc::NOTE_EXIT;
+    // SAFETY: as above.
+    let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+    let wait = libc::timespec {
+        tv_sec: libc::time_t::try_from(timeout.as_secs()).unwrap_or(libc::time_t::MAX),
+        tv_nsec: libc::c_long::from(timeout.subsec_nanos() as i32),
+    };
+    // SAFETY: one change and room for one event, both valid; `queue` is ours.
+    let ready = unsafe { libc::kevent(queue, &change, 1, &mut event, 1, &wait) };
+    let error = io::Error::last_os_error();
+    // SAFETY: `queue` is ours and closed once.
+    unsafe { libc::close(queue) };
+    match ready {
+        0 => Ok(false),
+        // A process already gone cannot be watched: it has ended.
+        n if n > 0 && event.flags & libc::EV_ERROR != 0 => match event.data as i32 {
+            libc::ESRCH => Ok(true),
+            code => Err(io::Error::from_raw_os_error(code)),
+        },
+        n if n > 0 => Ok(true),
+        _ if error.raw_os_error() == Some(libc::ESRCH) => Ok(true),
+        _ => Err(error),
+    }
+}
+
 /// When the process `pid` started, as `ps` prints it, or `None` when there is
 /// no such process, or it has ended and only waits to be reaped. With the pid
 /// it names one process: a pid another process has since taken has another
@@ -1223,7 +1302,12 @@ fn fill(template: &str, spec: &JobSpec) -> String {
     let findings: String = spec
         .findings
         .iter()
-        .map(|finding| format!("- [{}] {}\n", finding.id.0, finding.body))
+        .map(|finding| {
+            let Finding {
+                id, cause, body, ..
+            } = finding;
+            format!("- [{}] ({cause}) {body}\n", id.0)
+        })
         .collect();
     let (main, files) = match &spec.conflict {
         Some(conflict) => (
@@ -1274,7 +1358,16 @@ fn status_line(line: &str) -> bool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReviewBlock {
-    findings: Vec<String>,
+    findings: Vec<ReviewItem>,
+}
+
+/// One finding of a review: a bare string, a missing cause or a cause a
+/// review may not give fails the parse.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewItem {
+    text: String,
+    cause: Cause,
 }
 
 #[derive(Deserialize)]
@@ -1301,9 +1394,15 @@ fn parse_output(kind: JobKind, text: &str, sent: &[FindingId]) -> Option<JobOutp
     match kind {
         JobKind::Review | JobKind::Behaviour => {
             let parsed: ReviewBlock = serde_json::from_str(block(text, REVIEW_BLOCK)?).ok()?;
-            Some(JobOutput::Review {
-                findings: parsed.findings,
-            })
+            let findings: Vec<(String, Cause)> = parsed
+                .findings
+                .into_iter()
+                .map(|item| (item.text, item.cause))
+                .collect();
+            let allowed = findings
+                .iter()
+                .all(|(_, cause)| Cause::REVIEW.contains(cause));
+            allowed.then_some(JobOutput::Review { findings })
         }
         JobKind::Verify => {
             let parsed: VerifyBlock = serde_json::from_str(block(text, VERIFY_BLOCK)?).ok()?;

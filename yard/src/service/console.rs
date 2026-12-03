@@ -79,6 +79,8 @@ struct Answer {
     allow: Option<&'static str>,
     /// A `Set-Cookie` value.
     cookie: Option<String>,
+    /// A page or script the browser must revalidate (`Cache-Control: no-cache`).
+    revalidate: bool,
 }
 
 /// A request read whole, as the routes see it.
@@ -104,6 +106,16 @@ impl Answer {
             body: body.into(),
             allow: None,
             cookie: None,
+            revalidate: false,
+        }
+    }
+
+    /// A console page or file: the browser revalidates it, so a rebuilt yardd's script
+    /// reaches an open browser.
+    fn asset(content_type: &'static str, body: &'static str) -> Answer {
+        Answer {
+            revalidate: true,
+            ..Answer::new(200, content_type, body)
         }
     }
 
@@ -336,11 +348,11 @@ impl Console {
             return answer;
         }
         match path {
-            "/" => Answer::new(200, "text/html; charset=utf-8", INDEX),
-            "/app.js" => Answer::new(200, "text/javascript; charset=utf-8", APP_JS),
-            "/app.css" => Answer::new(200, "text/css; charset=utf-8", APP_CSS),
-            "/enrol" => Answer::new(200, "text/html; charset=utf-8", ENROL),
-            "/enrol.js" => Answer::new(200, "text/javascript; charset=utf-8", ENROL_JS),
+            "/" => Answer::asset("text/html; charset=utf-8", INDEX),
+            "/app.js" => Answer::asset("text/javascript; charset=utf-8", APP_JS),
+            "/app.css" => Answer::asset("text/css; charset=utf-8", APP_CSS),
+            "/enrol" => Answer::asset("text/html; charset=utf-8", ENROL),
+            "/enrol.js" => Answer::asset("text/javascript; charset=utf-8", ENROL_JS),
             "/api/system" => match self.system() {
                 Ok(value) => Answer::json(200, &value),
                 Err(error) => {
@@ -689,6 +701,8 @@ fn write(
     );
     if api {
         out += "Cache-Control: no-store\r\n";
+    } else if answer.revalidate {
+        out += "Cache-Control: no-cache\r\n";
     }
     if let Some(allow) = answer.allow {
         out += &format!("Allow: {allow}\r\n");
