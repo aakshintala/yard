@@ -158,12 +158,33 @@ fn programs(line: &str) -> Vec<String> {
             (None, c) if c.is_whitespace() => words.extend(word.take()),
             (None, '&' | '|' | ';') => {
                 words.extend(word.take());
-                programs.extend(words.drain(..).find(|word| !assignment(word)));
+                programs.extend(program(&words));
+                words.clear();
             }
             (None, c) => word.get_or_insert_default().push(c),
         }
     }
     programs
+}
+
+/// The program a simple command's words start, if any. Leading
+/// assignments and the keywords that precede a command (`if`, `then`, `do`,
+/// `!`, ...) are dropped and the next word taken. A command that is only a
+/// closing keyword, only assignments, or a `for` or `case` head starts none.
+fn program(words: &[String]) -> Option<String> {
+    const LEADING: [&str; 10] = [
+        "if", "then", "elif", "else", "while", "until", "do", "!", "time", "{",
+    ];
+    let mut rest = words
+        .iter()
+        .skip_while(|word| assignment(word) || LEADING.contains(&word.as_str()));
+    let first = rest.next()?;
+    let closing = ["fi", "done", "esac", "}"].contains(&first.as_str());
+    match first.as_str() {
+        "for" | "case" => None,
+        _ if closing && rest.next().is_none() => None,
+        _ => Some(first.clone()),
+    }
 }
 
 /// Whether a shell word is a `NAME=value` assignment.
@@ -174,14 +195,19 @@ fn assignment(word: &str) -> bool {
     })
 }
 
-/// Whether `program` names an executable file: itself when it has a `/`,
-/// else in a directory of `path`, as `Command` finds it. A shell builtin
-/// does not count: `delegate` is started directly, not through a shell.
+/// Whether `program` names a file this process may execute, as the OS
+/// answers `access(X_OK)`: itself when it has a `/`, else in a directory of
+/// `path`, as `Command` finds it. A shell builtin does not count: `delegate`
+/// is started directly, not through a shell.
 fn executable(program: &Path, path: &OsString) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::ffi::OsStrExt;
     let runs = |file: &Path| {
-        fs::metadata(file)
-            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        let Ok(c_path) = std::ffi::CString::new(file.as_os_str().as_bytes()) else {
+            return false;
+        };
+        // SAFETY: `c_path` is a NUL-terminated string that outlives the call.
+        let allowed = unsafe { libc::access(c_path.as_ptr(), libc::X_OK) } == 0;
+        allowed && fs::metadata(file).is_ok_and(|meta| meta.is_file())
     };
     let found = match program.components().count() > 1 {
         true => runs(program),
