@@ -412,11 +412,11 @@ fn the_roles_are_the_built_ins_and_the_configs_roles_tables() {
     assert_eq!(
         names,
         [
+            json!("coordinator"),
+            json!("design"),
             json!("surveyor"),
             json!("flywheel"),
-            json!("switchyard"),
-            json!("coordinator"),
-            json!("design")
+            json!("switchyard")
         ]
     );
     assert_eq!(status(&get(world.addr, "/api/roles/coordinator")), "200");

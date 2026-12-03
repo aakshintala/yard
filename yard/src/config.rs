@@ -570,23 +570,27 @@ const RESERVED_NAMES: [&str; 3] = ["owner", "admin", "all"];
 pub const DEFAULT_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
 
 impl Config {
-    /// The roles: [`DEFAULT_ROLES`], which stay roles when `[roles]` leaves
-    /// them out, then the other keys of `[roles]` in the order the file
-    /// gives them. The names `yard status --role` takes and the console
-    /// lists.
+    /// The roles: the keys of `[roles]` in the order the file gives them,
+    /// then the [`DEFAULT_ROLES`] it leaves out, which stay roles. The names
+    /// `yard status --role` takes and the console lists; the order is the
+    /// "config order" of `docs/design/parks.md` section 2.
     pub fn role_names(&self) -> Vec<&str> {
-        let mut names = DEFAULT_ROLES.to_vec();
-        let Some(roles) = &self.roles else {
-            return names;
-        };
-        let listed = self
-            .role_order
-            .iter()
-            .map(String::as_str)
-            .filter(|name| roles.contains_key(*name));
-        // A role added after parsing, as tests do, comes after the file's.
-        let added = roles.keys().map(String::as_str);
-        for name in listed.chain(added) {
+        let mut names: Vec<&str> = Vec::new();
+        if let Some(roles) = &self.roles {
+            let listed = self
+                .role_order
+                .iter()
+                .map(String::as_str)
+                .filter(|name| roles.contains_key(*name));
+            // A role added after parsing, as tests do, comes after the file's.
+            let added = roles.keys().map(String::as_str);
+            for name in listed.chain(added) {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        for name in DEFAULT_ROLES {
             if !names.contains(&name) {
                 names.push(name);
             }
@@ -1062,11 +1066,15 @@ mod tests {
         assert_eq!(names("\n[roles]\n"), "surveyor flywheel switchyard");
         assert_eq!(
             names("\n[roles.design]\n\n[roles.coordinator]\n"),
-            "surveyor flywheel switchyard design coordinator"
+            "design coordinator surveyor flywheel switchyard"
         );
         assert_eq!(
             names("\n[roles.flywheel]\n\n[roles.coordinator]\n"),
-            "surveyor flywheel switchyard coordinator"
+            "flywheel coordinator surveyor switchyard"
+        );
+        assert_eq!(
+            names("\n[roles.coordinator]\nmay = [\"workflows\"]\n\n[roles.switchyard]\n"),
+            "coordinator switchyard surveyor flywheel"
         );
     }
 
@@ -1085,16 +1093,22 @@ mod tests {
     #[test]
     fn park_routing_reads_parks_lists_and_workflows_holders_in_file_order() {
         let full = testing::text("yard.db");
-        let text = full
+        let text = full.clone()
             + "\n[roles.zeta]\nmay = [\"workflows\"]\nparks = [\"ci_failed\"]\n\
                \n[roles.alpha]\nmay = [\"workflows\"]\n";
         let routing = Config::parse(&text, Path::new("")).unwrap().park_routing();
         assert_eq!(
             routing.roles,
-            ["surveyor", "flywheel", "switchyard", "zeta", "alpha"]
+            ["zeta", "alpha", "surveyor", "flywheel", "switchyard"]
         );
-        assert_eq!(routing.workflows, ["switchyard", "zeta", "alpha"]);
+        assert_eq!(routing.workflows, ["zeta", "alpha", "switchyard"]);
         assert_eq!(routing.parks["ci_failed"], "zeta");
+        let before =
+            full.clone() + "\n[roles.coordinator]\nmay = [\"workflows\"]\n\n[roles.switchyard]\n";
+        let routing = Config::parse(&before, Path::new(""))
+            .unwrap()
+            .park_routing();
+        assert_eq!(routing.workflows, ["coordinator", "switchyard"]);
         let default = Config::parse(&testing::text("yard.db"), Path::new(""))
             .unwrap()
             .park_routing();

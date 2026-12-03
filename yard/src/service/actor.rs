@@ -87,9 +87,10 @@ pub fn resolve(
             }
             row
         }) {
+            // Retirement is a fact about the role, not the peer: a retired
+            // role's token is refused from any uid.
             Some(row)
                 if row.live(store.now())
-                    && row.bind_uid.is_none_or(|uid| uid == peer)
                     && role_of(&row.identity).is_some_and(|role| config.grants(role).is_none()) =>
             {
                 Presented::Retired

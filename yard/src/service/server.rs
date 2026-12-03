@@ -190,9 +190,12 @@ impl Server {
                     Ok(caller) => caller,
                     // Opening the store takes the write lock. Under `off` and
                     // `warn` a busy store must not stop a command that does
-                    // not need it, so run it as it would run with no token.
+                    // not need it, so run it as it would run with no token. A
+                    // role token is the exception: the store says whether its
+                    // role has left the config, so it is not run unchecked.
                     Err(error)
                         if !matches!(request.command, Command::Token { .. })
+                            && !token.starts_with("yard_role_")
                             && self.config.identity.enforce != Enforce::On =>
                     {
                         eprintln!("yardd: the token was not checked: {error}");

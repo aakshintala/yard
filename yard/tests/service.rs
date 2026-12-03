@@ -2704,6 +2704,32 @@ fn a_token_whose_role_left_the_config_is_unauthorized_under_every_enforce_value(
 }
 
 #[test]
+fn a_retired_role_token_is_unauthorized_from_another_uid_too() {
+    for enforce in ["off", "warn", "on"] {
+        let world = enforcing(&format!("retired-other-uid-{enforce}"), enforce);
+        row(&world, "role:design", "yard_role_design");
+        let listed = ask_as(
+            &world,
+            &["ticket", "list"],
+            role_uid() + 1,
+            Some("yard_role_design"),
+        );
+        assert_eq!(refusal(listed), "unauthorized", "{enforce}");
+    }
+}
+
+#[test]
+fn a_busy_database_does_not_let_a_retired_role_token_run_unchecked() {
+    let world = enforcing("retired-busy", "off");
+    row(&world, "role:design", "yard_role_design");
+    let lock = rusqlite::Connection::open(&world.config().database).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let response = ask_as(&world, &["pause"], own() + 1, Some("yard_role_design"));
+    lock.execute_batch("ROLLBACK").unwrap();
+    assert!(matches!(response, Response::Error(_)), "{response:?}");
+}
+
+#[test]
 fn revoking_a_built_in_role_by_identity_ends_its_bare_and_prefixed_rows() {
     let world = World::new("revoke-legacy-role");
     row(&world, "surveyor", "yard_role_old");
