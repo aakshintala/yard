@@ -20,6 +20,10 @@ use crate::worker::read;
 /// How long a worker's jobs may outlive its last heartbeat ack.
 pub const LEASE_SECS: u64 = 7200;
 
+/// How long a worker may stay silent before yardd drops it. The worker
+/// heartbeats every 15 s.
+pub const SILENCE: Duration = Duration::from_secs(45);
+
 /// How long a failed reservation waits before it tries again.
 const RESERVE_RETRY: Duration = Duration::from_secs(2);
 
@@ -29,6 +33,8 @@ pub struct Listener {
     pub yard: PathBuf,
     pub shared: Arc<Shared>,
     pub workers: Arc<Workers>,
+    /// How long a connection may send nothing before it is dropped.
+    pub silence: Duration,
 }
 
 impl Listener {
@@ -50,6 +56,11 @@ impl Listener {
         let Ok(writer) = stream.try_clone() else {
             return;
         };
+        // A link that dies without a FIN would block the reader forever and
+        // keep the host's slot taken; a timeout ends the loop below.
+        if stream.set_read_timeout(Some(self.silence)).is_err() {
+            return;
+        }
         let mut reader = BufReader::new(stream);
         let host = match read(&mut reader) {
             Ok(Some(message)) => match self.check(&message) {
