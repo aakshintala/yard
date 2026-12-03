@@ -67,6 +67,14 @@ pub fn start_checks(config: &Config) -> Vec<Check> {
         .iter()
         .map(|(key, dir)| Check::new(*key, writable(dir)))
         .collect();
+    // The database itself, when it is there already.
+    if config.database.exists() {
+        let open = OpenOptions::new().write(true).open(&config.database);
+        let open = open
+            .map(drop)
+            .map_err(|error| format!("{}: {error}", config.database.display()));
+        checks[0].problem = checks[0].problem.take().or(open.err());
+    }
     for file in brief_files() {
         let path = config.jobs.briefs.join(&file);
         let read = fs::read_to_string(&path)
@@ -86,17 +94,16 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
         ("[github.agents]", &config.github.agents),
         ("[github.reviewer]", &config.github.reviewer),
     ] {
-        // Opened, never read: yardd reads the key only to sign.
-        let open = fs::File::open(&app.key_path)
-            .map(drop)
-            .map_err(|error| format!("{}: {error}", app.key_path.display()));
-        checks.push(Check::new(format!("{table} key_path"), open));
+        checks.push(Check::new(
+            format!("{table} key_path"),
+            key_file(&app.key_path),
+        ));
     }
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.timeout = Duration::from_secs(30);
     let path = jobs_path(config);
-    let delegate = config.jobs.delegate.as_os_str().to_os_string();
-    checks.push(Check::new("[jobs] delegate", on_path(&delegate, &path)));
+    let delegate = executable(&config.jobs.delegate, &path);
+    checks.push(Check::new("[jobs] delegate", delegate));
     for (name, repo) in &config.repos {
         let clone = git.check_clone(name).map_err(|error| error.to_string());
         checks.push(Check::new(format!("clone {name}"), clone));
@@ -125,16 +132,82 @@ fn jobs_path(config: &Config) -> OsString {
 }
 
 /// The program each simple command in a shell line starts: the first word
-/// after any `&&`, `||`, `;` or `|`, past `NAME=value` assignments.
+/// after any `&&`, `||`, `;` or `|` outside quotes, past `NAME=value`
+/// assignments, with its quotes removed.
 fn programs(line: &str) -> Vec<String> {
-    line.split(['&', '|', ';'])
-        .filter_map(|command| {
-            command
-                .split_whitespace()
-                .find(|word| !word.contains('='))
-                .map(str::to_string)
-        })
-        .collect()
+    let mut programs = Vec::new();
+    let mut words: Vec<String> = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    // A final `;` ends the last command.
+    for c in line.chars().chain([';']) {
+        match (quote, c) {
+            (Some(open), c) if c == open => quote = None,
+            (Some(_), c) => word.get_or_insert_default().push(c),
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            (None, c) if c.is_whitespace() => words.extend(word.take()),
+            (None, '&' | '|' | ';') => {
+                words.extend(word.take());
+                programs.extend(words.drain(..).find(|word| !assignment(word)));
+            }
+            (None, c) => word.get_or_insert_default().push(c),
+        }
+    }
+    programs
+}
+
+/// Whether a shell word is a `NAME=value` assignment.
+fn assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+/// Whether `program` names an executable file: itself when it has a `/`,
+/// else in a directory of `path`, as `Command` finds it. A shell builtin
+/// does not count: `delegate` is started directly, not through a shell.
+fn executable(program: &Path, path: &OsString) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let runs = |file: &Path| {
+        fs::metadata(file)
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    };
+    let found = match program.components().count() > 1 {
+        true => runs(program),
+        false => std::env::split_paths(path).any(|dir| runs(&dir.join(program))),
+    };
+    match found {
+        true => Ok(()),
+        false => Err(format!(
+            "{}: no executable file on PATH {}",
+            program.display(),
+            path.to_string_lossy()
+        )),
+    }
+}
+
+/// Whether an App key file is a regular file this process can open and no
+/// other user can read or write. Opened, never read: yardd reads it only to
+/// sign.
+fn key_file(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let shown = |error: std::io::Error| format!("{}: {error}", path.display());
+    let meta = fs::metadata(path).map_err(shown)?;
+    if !meta.is_file() {
+        return Err(format!("{}: not a regular file", path.display()));
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return Err(format!(
+            "{}: mode {mode:o} lets other users read it; make it 0600 or 0400, owned by yardd's user",
+            path.display()
+        ));
+    }
+    fs::File::open(path).map(drop).map_err(shown)
 }
 
 /// Whether `/bin/sh` finds `program` on `path`, as the job will: a builtin

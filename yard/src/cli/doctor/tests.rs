@@ -38,6 +38,10 @@ fn install(dir: &Path) -> PathBuf {
     // Not keys: the doctor only opens them.
     fs::write(dir.join("keys/agents.pem"), "agents").unwrap();
     fs::write(dir.join("keys/reviewer.pem"), "reviewer").unwrap();
+    for key in ["agents", "reviewer"] {
+        let key = dir.join(format!("keys/{key}.pem"));
+        fs::set_permissions(key, fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let origin = dir.join("origin.git");
     fs::create_dir_all(&origin).unwrap();
     git(&origin, &["init", "--quiet", "--bare"]);
@@ -255,6 +259,71 @@ fn each_simple_command_names_its_program() {
         programs("cd yard && RUST_LOG=x cargo test | tee out; true"),
         ["cd", "cargo", "tee", "true"]
     );
+    // Punctuation and spaces inside quotes split nothing.
+    assert_eq!(programs("printf '%s|%s' a b"), ["printf"]);
+    assert_eq!(
+        programs("FLAGS='-a -b' \"my tool\" x && echo \"a; b\""),
+        ["my tool", "echo"]
+    );
+}
+
+#[test]
+fn a_key_path_must_be_a_private_regular_file() {
+    let dir = temp_dir("keys");
+    let path = install(&dir);
+    let agents = dir.join("keys/agents.pem");
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o640)).unwrap();
+    fs::remove_file(dir.join("keys/reviewer.pem")).unwrap();
+    fs::create_dir(dir.join("keys/reviewer.pem")).unwrap();
+    let config = Config::load(&path).unwrap();
+    let checks = all_checks(&config);
+    assert_eq!(
+        problems(&checks),
+        ["[github.agents] key_path", "[github.reviewer] key_path"]
+    );
+    let problem = |name: &str| {
+        let check = checks.iter().find(|check| check.name == name).unwrap();
+        check.problem.clone().unwrap()
+    };
+    assert!(problem("[github.agents] key_path").contains("mode 640"));
+    assert!(problem("[github.reviewer] key_path").contains("not a regular file"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_existing_database_yardd_cannot_write_fails_the_start_checks() {
+    let dir = temp_dir("database");
+    let path = install(&dir);
+    let database = dir.join("yard.db");
+    fs::write(&database, "").unwrap();
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o444)).unwrap();
+    if OpenOptions::new().write(true).open(&database).is_ok() {
+        // Root writes anyway: nothing to see here.
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
+    let config = Config::load(&path).unwrap();
+    assert_eq!(problems(&start_checks(&config)), ["database"]);
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(problems(&start_checks(&config)), Vec::<&str>::new());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_builtin_is_not_a_delegate() {
+    let dir = temp_dir("builtin");
+    let path = install(&dir);
+    let bin = dir.join("bin");
+    let text = fs::read_to_string(&path)
+        .unwrap()
+        .replacen("delegate = \"delegate\"", "delegate = \"true\"", 1)
+        .replacen(":/usr/bin:/bin", "", 1);
+    fs::write(&path, text).unwrap();
+    let config = Config::load(&path).unwrap();
+    assert_eq!(config.jobs.path.as_deref(), Some(bin.to_str().unwrap()));
+    let checks = all_checks(&config);
+    assert!(problems(&checks).contains(&"[jobs] delegate"), "{checks:?}");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

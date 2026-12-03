@@ -49,25 +49,31 @@ Jobs and the check run with `[jobs] path` as their `PATH`. systemd's default `PA
 
 ## 5. GitHub Apps
 
-Two Apps (spec 4.6): one the agents act through, and the reviewer, which only posts the review status. Note each App's id, and store each private key where only root writes and `yard` reads:
+Two Apps (spec 4.6): one the agents act through, and the reviewer, which only posts the review status. Note each App's id, and store each private key so only `yard` can read it. Group `yard` holds the lane users, so the keys must not be group-readable: a lane that could read them could act as either App, and approve its own work. `yard doctor` fails a key file any other user can read.
 
 ```sh
-sudo install -d -o root -g yard -m 0750 /etc/yard/keys
-sudo install -o root -g yard -m 0640 <agents-key> /etc/yard/keys/agents.pem
-sudo install -o root -g yard -m 0640 <reviewer-key> /etc/yard/keys/reviewer.pem
+sudo install -d -o yard -g yard -m 0700 /etc/yard/keys
+sudo install -o yard -g yard -m 0400 <agents-key> /etc/yard/keys/agents.pem
+sudo install -o yard -g yard -m 0400 <reviewer-key> /etc/yard/keys/reviewer.pem
 ```
 
 ## 6. Clone, push credential and git identity
 
 yardd fetches, commits and pushes in one clone per repo at `<clones>/owner/name`, with `git` from the system `PATH`. Git never prompts (`GIT_TERMINAL_PROMPT=0`), so a missing credential fails at once.
 
+The clone holds its own push credential (`docs/design/worker.md`, section 3, (a)). Make it first, so the clone of a private repo works: for example an SSH deploy key with write access, added to the repo on GitHub.
+
 ```sh
+sudo -u yard -H install -d -m 0700 /var/lib/yard/.ssh
+sudo -u yard -H ssh-keygen -t ed25519 -N '' -C yard -f /var/lib/yard/.ssh/id_ed25519
+# Add /var/lib/yard/.ssh/id_ed25519.pub to owner/name as a deploy key with write access.
+sudo -u yard -H ssh -o StrictHostKeyChecking=accept-new -T git@github.com   # records GitHub's host key
 sudo -u yard -H git config --global user.name "yard"
 sudo -u yard -H git config --global user.email "<the address commits carry>"
 sudo -u yard -H git clone git@github.com:owner/name.git /var/lib/yard/clones/owner/name
 ```
 
-The clone holds its own push credential (`docs/design/worker.md`, section 3, (a)): for example a deploy key with write access in `/var/lib/yard/.ssh/`, mode 0600, and an `ssh` origin as above.
+A deploy key serves one repo. For a second repo, give it its own key and a `Host` alias in `/var/lib/yard/.ssh/config`, and clone through the alias.
 
 ## 7. Config
 
