@@ -134,6 +134,12 @@ pub struct Console {
     /// in `Origin`, beside the listen address and `localhost`.
     #[serde(default, deserialize_with = "origin")]
     pub origin: Option<String>,
+    /// The WebAuthn relying party id of the owner's passkeys: the host of
+    /// `origin`, or a parent domain of it. It needs `origin`, which must
+    /// then be `https`, or `http` on `localhost`; `yardd` checks both at
+    /// start. Absent, the console takes no writes.
+    #[serde(default)]
+    pub rp_id: Option<String>,
 }
 
 /// An origin is a scheme, `http` or `https`, and a host with an optional

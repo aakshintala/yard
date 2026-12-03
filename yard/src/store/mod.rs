@@ -9,6 +9,7 @@ mod decisions;
 mod events;
 mod filings;
 mod github_calls;
+mod owner;
 mod posts;
 mod reviews;
 mod roles;
@@ -36,6 +37,7 @@ pub use commitments::{Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS
 pub use decisions::{Decision, DecisionKind};
 pub use events::EventRow;
 pub use github_calls::GithubCall;
+pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerCredential};
 pub use posts::{NewPost, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic};
 pub use reviews::{Finding, FindingState, ReviewKind, Verdict};
 pub use roles::{ROLES, RoleStatus};
