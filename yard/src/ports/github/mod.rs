@@ -283,6 +283,12 @@ pub trait GitHub {
     /// calls per ticket. `None` clears it. Only [`ForTicket`] calls this; an
     /// adapter with no call log keeps the default.
     fn set_ticket(&self, _ticket: Option<TicketId>) {}
+
+    /// The credentials this adapter holds now, which no text sent to GitHub
+    /// may contain. Only a live adapter holds any.
+    fn held_tokens(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 impl dyn GitHub + '_ {

@@ -28,8 +28,10 @@ pub fn render(parts: &Parts<'_>) -> String {
     let mut sections: Vec<String> = Vec::new();
     let problem = section(parts.ticket_body, "Problem");
     let after = section(parts.ticket_body, "After this");
+    let headed =
+        has_heading(parts.ticket_body, "Problem") || has_heading(parts.ticket_body, "After this");
     match (problem, after) {
-        (None, None) => {
+        _ if !headed => {
             let before = before_done_when(parts.ticket_body).trim();
             if !before.is_empty() {
                 sections.push(before.to_string());
@@ -132,6 +134,14 @@ fn section<'a>(body: &'a str, name: &str) -> Option<&'a str> {
     start.and_then(|from| nonempty(&body[from..]))
 }
 
+/// Whether the body has a `## <name>` heading, with text under it or not.
+fn has_heading(body: &str, name: &str) -> bool {
+    body.lines().any(|line| {
+        (line.trim_end().strip_prefix("## "))
+            .is_some_and(|heading| heading.trim().eq_ignore_ascii_case(name))
+    })
+}
+
 fn nonempty(text: &str) -> Option<&str> {
     Some(text.trim()).filter(|text| !text.is_empty())
 }
@@ -148,6 +158,10 @@ fn before_done_when(body: &str) -> &str {
     }
     body
 }
+
+/// Punctuation that can follow a reference in prose, and GitHub still reads
+/// the reference before it.
+const TRAILING: [char; 11] = ['.', '!', '?', ':', '*', '_', '"', '\'', ']', '>', '}'];
 
 const CLOSING: [&str; 9] = [
     "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
@@ -184,7 +198,7 @@ pub fn unlink_closing(text: &str) -> String {
         let length = after
             .find(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ')'))
             .unwrap_or(after.len());
-        let candidate = after[..length].trim_end_matches('.');
+        let candidate = after[..length].trim_end_matches(TRAILING);
         if is_issue_reference(candidate) {
             out.push_str(&rest[..gap]);
             out.push_str(&format!("`{candidate}`"));
@@ -258,6 +272,17 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_heading_still_counts_as_a_heading() {
+        let body = "Preamble.\n\n## Problem\n\n## Done when\n\n- [ ] x\n";
+        let rendered = render(&Parts {
+            ticket_body: body,
+            ..Parts::default()
+        });
+        assert!(!rendered.contains("Preamble"), "{rendered}");
+        assert!(rendered.starts_with("## Done when"), "{rendered}");
+    }
+
+    #[test]
     fn with_one_heading_only_that_part_shows() {
         let body = "Preamble.\n\n## After this\n\nIt works.\n\n## Done when\n\n- [ ] x\n";
         let rendered = render(&Parts {
@@ -303,6 +328,10 @@ mod tests {
             unlink_closing(text),
             "This fixes `#12`, Closes: `acme/app#3` and resolves \
              `https://github.com/acme/app/issues/9`. See #5; prefix #6."
+        );
+        assert_eq!(
+            unlink_closing("This fixes #12! Fixes #13? (closes #14!) resolved: #15..."),
+            "This fixes `#12`! Fixes `#13`? (closes `#14`!) resolved: `#15`..."
         );
         assert_eq!(unlink_closing("fixed the bug"), "fixed the bug");
         assert_eq!(unlink_closing("añfixes #1"), "añfixes #1");

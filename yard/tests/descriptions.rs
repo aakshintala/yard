@@ -228,7 +228,7 @@ fn only_the_conductors_link_line_closes_an_issue() {
     let world = World::new("closing");
     let ticket = world.ticket(TICKET, Some(7));
     world
-        .build_says("CHANGED:\n- This fixes #12 and closes: example/widgets#13.\n\nSTATUS: DONE\n");
+        .build_says("CHANGED:\n- This fixes #12 and closes: example/widgets#13. Also fixes #14! and Resolves #15?\n\nSTATUS: DONE\n");
 
     world.run(ticket);
 

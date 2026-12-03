@@ -83,10 +83,7 @@ impl<'a> Redactor<'a> {
         hosts.push(config.service.host.clone());
         hosts.extend(config.service.worker_listen.map(|at| at.ip().to_string()));
         if let Some(console) = &config.console {
-            let origin = console.origin.as_deref().unwrap_or_default();
-            let host = origin.split_once("://").map_or(origin, |(_, rest)| rest);
-            let host = host.split(['/', ':']).next().unwrap_or_default();
-            hosts.push(host.to_string());
+            hosts.push(origin_host(console.origin.as_deref().unwrap_or_default()));
             hosts.extend(console.rp_id.clone());
         }
         Redactor::new(secrets, issued, Some(&config.worktrees), hosts)
@@ -95,29 +92,66 @@ impl<'a> Redactor<'a> {
     /// `text` with every secret, worktree root, home path and host name
     /// replaced.
     pub fn redact(&self, text: &str) -> String {
+        self.redact_with(text, &[])
+    }
+
+    /// [`Redactor::redact`], and also every value in `held`: secrets that
+    /// exist only while yardd runs, such as GitHub installation tokens.
+    pub fn redact_with(&self, text: &str, held: &[String]) -> String {
         let mut text = text.to_string();
-        for secret in &self.secrets {
+        let mut held: Vec<&String> = held.iter().filter(|secret| secret.len() >= 8).collect();
+        held.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+        for secret in held.into_iter().chain(&self.secrets) {
             text = text.replace(secret.as_str(), "[redacted]");
         }
         let text = self.words(
             &text,
             |c| c.is_ascii_alphanumeric() || c == '_',
-            |word| {
-                (word.starts_with("yard_") && (self.issued)(word)).then(|| "[redacted]".to_string())
-            },
+            |word| self.issued_tokens(word),
         );
         let text = match &self.worktrees {
             Some(root) => inside_worktree(&text, root),
             None => text,
         };
         let text = home_paths(&text);
+        let text = mask_hosts(&text, &self.hosts);
         let host_char = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.';
         self.words(&text, host_char, |word| {
             let name = word.trim_end_matches('.');
-            let lower = name.to_ascii_lowercase();
-            let host = self.hosts.contains(&lower) || lower.ends_with(".ts.net");
-            host.then(|| format!("[host]{}", &word[name.len()..]))
+            name.to_ascii_lowercase()
+                .ends_with(".ts.net")
+                .then(|| format!("[host]{}", &word[name.len()..]))
         })
+    }
+
+    /// `word` with each issued yard token in it replaced: a token may sit
+    /// inside a longer run of letters, digits and underscores.
+    fn issued_tokens(&self, word: &str) -> Option<String> {
+        let mut out = String::new();
+        let mut from = 0;
+        let mut at = 0;
+        while let Some(found) = word[at..].find("yard_") {
+            let start = at + found;
+            // `yard_<kind>_` and a 52-character code, or all the rest.
+            let fixed = word[start + 5..]
+                .find('_')
+                .map(|kind| start + 5 + kind + 1 + TOKEN_CODE)
+                .filter(|end| *end <= word.len() && word.is_char_boundary(*end));
+            let end = [fixed, Some(word.len())]
+                .into_iter()
+                .flatten()
+                .find(|end| (self.issued)(&word[start..*end]));
+            match end {
+                Some(end) => {
+                    out.push_str(&word[from..start]);
+                    out.push_str("[redacted]");
+                    from = end;
+                    at = end;
+                }
+                None => at = start + 5,
+            }
+        }
+        (from > 0).then(|| out + &word[from..])
     }
 
     /// `text` with each run of `part` characters that `swap` answers for
@@ -144,6 +178,56 @@ impl<'a> Redactor<'a> {
         }
         out
     }
+}
+
+/// The length of the code in a `yard_<kind>_<code>` token: 32 bytes in base32.
+const TOKEN_CODE: usize = 52;
+
+/// The host in a console origin such as `https://box.example:8443/x` or
+/// `http://[::1]:8080`.
+fn origin_host(origin: &str) -> String {
+    let rest = origin.split_once("://").map_or(origin, |(_, rest)| rest);
+    let authority = rest.split('/').next().unwrap_or_default();
+    let authority = authority.rsplit('@').next().unwrap_or_default();
+    match authority.strip_prefix('[') {
+        Some(inside) => inside.split(']').next().unwrap_or_default().to_string(),
+        None => authority.split(':').next().unwrap_or_default().to_string(),
+    }
+}
+
+/// `text` with each host in `hosts` (lowercase) replaced by `[host]`, where
+/// it stands whole: not inside a longer run of letters, digits, `-` and `.`,
+/// though a sentence's closing dots may follow it. An IPv6 address is matched
+/// whole, colons and all.
+fn mask_hosts(text: &str, hosts: &[String]) -> String {
+    let lower = text.to_ascii_lowercase();
+    let inner = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        let before = text[..at].chars().last();
+        let hit = hosts
+            .iter()
+            .filter(|host| lower[at..].starts_with(host.as_str()))
+            .filter(|_| !before.is_some_and(|c| inner(c) || c == '.'))
+            .filter(|host| {
+                let after = text[at + host.len()..].trim_start_matches('.');
+                !after.starts_with(inner)
+            })
+            .max_by_key(|host| host.len());
+        match hit {
+            Some(host) => {
+                out.push_str("[host]");
+                at += host.len();
+            }
+            None => {
+                let c = text[at..].chars().next().unwrap_or_default();
+                out.push(c);
+                at += c.len_utf8();
+            }
+        }
+    }
+    out
 }
 
 /// `text` with each `<root>/<owner>/<repo>/<ticket>/` cut, so a path inside
@@ -215,11 +299,18 @@ pub struct Redacting<'a> {
     pub redactor: &'a Redactor<'a>,
 }
 
+impl Redacting<'_> {
+    /// `text` redacted, with the tokens the GitHub adapter holds now.
+    fn clean(&self, text: &str) -> String {
+        self.redactor.redact_with(text, &self.github.held_tokens())
+    }
+}
+
 impl GitHub for Redacting<'_> {
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
         let request = OpenPr {
-            title: self.redactor.redact(&request.title),
-            body: self.redactor.redact(&request.body),
+            title: self.clean(&request.title),
+            body: self.clean(&request.body),
             ..request.clone()
         };
         self.github.open_pr(&request)
@@ -243,8 +334,7 @@ impl GitHub for Redacting<'_> {
     }
 
     fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
-        self.github
-            .set_pr_body(repo, pr, &self.redactor.redact(body))
+        self.github.set_pr_body(repo, pr, &self.clean(body))
     }
 
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
@@ -258,7 +348,7 @@ impl GitHub for Redacting<'_> {
         marker: &str,
         body: &str,
     ) -> Result<(), PortError> {
-        let body = self.redactor.redact(body);
+        let body = self.clean(body);
         self.github.post_resolution(repo, issue, marker, &body)
     }
 
@@ -278,8 +368,7 @@ impl GitHub for Redacting<'_> {
         marker: &str,
         body: &str,
     ) -> Result<(), PortError> {
-        self.github
-            .close_pr(repo, pr, marker, &self.redactor.redact(body))
+        self.github.close_pr(repo, pr, marker, &self.clean(body))
     }
 
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
@@ -300,6 +389,10 @@ impl GitHub for Redacting<'_> {
 
     fn set_ticket(&self, ticket: Option<TicketId>) {
         self.github.set_ticket(ticket);
+    }
+
+    fn held_tokens(&self) -> Vec<String> {
+        self.github.held_tokens()
     }
 }
 
@@ -329,6 +422,49 @@ mod tests {
             redactor().redact(&text),
             "Token [redacted] and [redacted]. Edited src/a.rs and ~/notes.txt; ran on \
              [host]. and [host]."
+        );
+    }
+
+    #[test]
+    fn an_issued_token_inside_a_longer_word_is_replaced() {
+        let text = format!(
+            "prefixyard_worker_{}x and {TOKEN}.",
+            &TOKEN["yard_role_".len()..]
+        );
+        let issued = "yard_worker_abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrst";
+        let redactor = Redactor::new(
+            Vec::new(),
+            Box::new(move |word| word == issued || word == TOKEN),
+            None,
+            Vec::new(),
+        );
+        assert_eq!(redactor.redact(&text), "prefix[redacted]x and [redacted].");
+        assert_eq!(redactor.redact(&format!("a_{issued}")), "a_[redacted]");
+    }
+
+    #[test]
+    fn ipv6_hosts_and_origins_are_replaced() {
+        let redactor = Redactor::new(
+            Vec::new(),
+            Box::new(|_| false),
+            None,
+            vec![
+                "fd7a:115c:a1e0::1".to_string(),
+                origin_host("http://[fd00::abcd]:8080/x"),
+                origin_host("https://Box.Example:8443/y"),
+            ],
+        );
+        assert_eq!(origin_host("http://[::1]:8080"), "::1");
+        assert_eq!(redactor.redact("at fd00::ABCD ok"), "at [host] ok");
+        assert_eq!(
+            redactor.redact(
+                "bound [fd7a:115c:a1e0::1]:9000, FD7A:115C:A1E0::1. and http://box.example:8443"
+            ),
+            "bound [[host]]:9000, [host]. and http://[host]:8443"
+        );
+        assert_eq!(
+            redactor.redact("a fd7a:115c:a1e0::10 b"),
+            "a fd7a:115c:a1e0::10 b"
         );
     }
 

@@ -1336,4 +1336,13 @@ impl GitHub for LiveGitHub {
     fn set_ticket(&self, ticket: Option<TicketId>) {
         self.ticket.set(ticket);
     }
+
+    fn held_tokens(&self) -> Vec<String> {
+        let caches = self.caches();
+        caches
+            .tokens
+            .values()
+            .map(|token| token.value.clone())
+            .collect()
+    }
 }

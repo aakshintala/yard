@@ -1727,3 +1727,44 @@ fn passes_that_find_the_token_missing_together_make_one() {
         .count();
     assert_eq!(made, 1);
 }
+
+#[test]
+fn text_holding_an_installation_token_the_adapter_holds_is_redacted_before_it_is_sent() {
+    let held = "ghs_anInstallationTokenYardHolds";
+    let patch = || {
+        reply(
+            "PATCH /repos/example/widgets/pulls/7",
+            200,
+            r#"{"number": 7, "state": "open"}"#,
+        )
+    };
+    let stub = Stub::start(vec![
+        installation(),
+        reply(
+            "POST /app/installations/42/access_tokens",
+            201,
+            &format!(r#"{{"token": "{held}", "expires_at": "2026-12-01T13:00:00Z"}}"#),
+        ),
+        patch(),
+        patch(),
+    ]);
+    let h = harness(&stub, "held-token");
+    let redactor = crate::ports::github::redact::Redactor::new(
+        Vec::new(),
+        Box::new(|_| false),
+        None,
+        Vec::new(),
+    );
+    let github = crate::ports::github::redact::Redacting {
+        github: &h.github,
+        redactor: &redactor,
+    };
+    // The first call makes the token; the second carries it in its text.
+    github.set_pr_body(REPO, PrNumber(7), "first").unwrap();
+    github
+        .set_pr_body(REPO, PrNumber(7), &format!("the job saw {held}."))
+        .unwrap();
+
+    let sent: Value = serde_json::from_str(&stub.sent()[3].body).unwrap();
+    assert_eq!(sent["body"], "the job saw [redacted].");
+}

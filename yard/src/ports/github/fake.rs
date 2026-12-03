@@ -160,7 +160,10 @@ impl FakeGitHub {
                 if !KEYWORDS.contains(&keyword) {
                     continue;
                 }
-                let reference = pair[1].trim_end_matches(['.', ',', ';', ')']);
+                if pair[1].starts_with('`') {
+                    continue;
+                }
+                let reference = pair[1].trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
                 let number = reference.rsplit_once('#').map(|(_, number)| number);
                 if let Some(Ok(number)) = number.map(str::parse::<i64>) {
                     found.push(IssueNumber(number));
