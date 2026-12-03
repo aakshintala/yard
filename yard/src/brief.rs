@@ -31,6 +31,8 @@ const TITLE_MAX: usize = 200;
 const EVENTS_CAP: usize = 40;
 /// The least of the newest event a cut park lead leaves room for.
 const NEWEST_FLOOR: usize = 100;
+/// The least of an entry a cut piece shows: enough for its id.
+const ENTRY_MIN: usize = 10;
 /// The role's activations part 8 lists.
 const ACTIVATIONS_CAP: usize = 10;
 
@@ -418,9 +420,14 @@ fn post_entry(post: &Post, new_since: Option<Timestamp>) -> String {
 }
 
 /// An entry ending in a blank line, cut to `max` bytes when it is longer.
+/// Empty when `max` cannot hold the cut mark and `ENTRY_MIN` bytes of the
+/// entry, so it never passes `max` and a piece shown names its entry.
 fn cut_entry(entry: &str, max: usize) -> String {
     if entry.len() <= max {
         return entry.to_string();
+    }
+    if max < ENTRY_MIN + " [cut]\n\n".len() {
+        return String::new();
     }
     format!("{}\n\n", cut(entry.trim_end(), max.saturating_sub(2)))
 }
@@ -469,7 +476,7 @@ fn subject_part(
     let since = earlier.first().map(|activation| activation.ended_at);
     let title = "Subject";
     let entry_max = budget / 4;
-    let (mut lead, entries, left_out_of): (String, Vec<String>, String) = match subject.kind {
+    let (lead, entries, left_out_of): (String, Vec<String>, String) = match subject.kind {
         SubjectKind::Topic => {
             let topic = store.topic(id)?;
             let posts: Vec<String> = std::iter::once(&topic.root)
@@ -589,68 +596,87 @@ fn subject_part(
         SubjectKind::Improve => return Err(BriefError::Improve),
     };
     // The block and the lead first, then the first entry and the newest
-    // ones, the middle replaced by the left-out line.
+    // ones, the middle replaced by the left-out line. Over the budget the
+    // part is laid out to fit, so nothing is cut after: the left-out line,
+    // at its widest count, is reserved first, then a piece of the newest
+    // entry, then a piece of the first; the block and the lead take what is
+    // left, and the entries the rest. A budget that holds no more than the
+    // left-out line keeps that line, with every entry counted in it.
     let head = heading(title);
     let line = |n: usize| match n {
         0 => String::new(),
         n => format!("{n} {left_out_of}\n\n"),
     };
-    // The complete left-out line and a piece of the newest entry are
-    // reserved before the lead and the first entry take their bytes, so the
-    // closing cut never removes either.
-    let (tail, first_floor) = match entries.len() {
-        0 | 1 => (0, 0),
-        n => (
-            line(n - 1).len() + entries[n - 1].len().min(NEWEST_FLOOR),
-            entries[0].len().min(NEWEST_FLOOR / 2),
-        ),
-    };
-    let allowed = budget.saturating_sub(head.len() + block.len() + 1 + tail + first_floor);
-    if lead.len() > allowed {
-        lead = format!("{}\n\n", cut(lead.trim_end(), allowed.saturating_sub(2)));
-    }
-    let fixed = format!("{head}{block}{lead}");
-    let room = budget.saturating_sub(fixed.len() + 1);
+    let n = entries.len();
+    let footer = if n > 1 { line(n).len() } else { 0 };
     let total: usize = entries.iter().map(String::len).sum();
-    let mut text = fixed;
-    if total <= room {
+    // Every piece ends in a newline and the part in a blank line, one byte
+    // more than the pieces at most.
+    let mut text = head.clone();
+    if head.len() + block.len() + lead.len() + total < budget {
+        text.push_str(&block);
+        text.push_str(&lead);
         entries.iter().for_each(|entry| text.push_str(entry));
     } else {
-        // Entries are whole while they fit. Over the budget, the first entry
-        // keeps at most half of the room when others follow it, and the
-        // newest ones take what is left, the newest cut when it alone does
-        // not fit.
-        // The room is what the lead leaves; the left-out line for the
-        // entries between is reserved before the first entry takes its half.
-        let first = cut_entry(
-            &entries[0],
-            if entries.len() > 1 {
-                (room.saturating_sub(tail) / 2).max(first_floor)
-            } else {
-                room
-            },
-        );
-        let mut used = first.len();
-        let mut newest: Vec<String> = Vec::new();
-        for entry in entries[1..].iter().rev() {
-            let rest = entries.len() - 2 - newest.len();
-            let remaining = room.saturating_sub(used + line(rest).len());
-            if entry.len() <= remaining {
-                used += entry.len();
-                newest.push(entry.clone());
-            } else {
-                if newest.is_empty() {
-                    newest.push(cut_entry(entry, remaining));
+        let mut free = budget.saturating_sub(head.len() + 1 + footer);
+        let mut reserve = |want: usize| {
+            let kept = want.min(free);
+            free -= kept;
+            kept
+        };
+        let (newest_floor, first_floor) = match n {
+            0 | 1 => (0, 0),
+            n => (
+                reserve(entries[n - 1].len().min(NEWEST_FLOOR)),
+                reserve(entries[0].len().min(NEWEST_FLOOR / 2)),
+            ),
+        };
+        let block = cut_entry(&block, free);
+        let lead = cut_entry(&lead, free - block.len());
+        text.push_str(&block);
+        text.push_str(&lead);
+        // The room holds the left-out line and both floors.
+        let room = budget.saturating_sub(text.len() + 1);
+        let tail = footer + newest_floor;
+        if n > 0 {
+            // The first entry keeps at most half of the room when others
+            // follow it, and the newest ones take what is left, the newest
+            // cut when it alone does not fit. An entry cut to nothing is
+            // not shown, and is counted as left out.
+            let first = cut_entry(
+                &entries[0],
+                if n > 1 {
+                    (room.saturating_sub(tail) / 2).max(first_floor)
+                } else {
+                    room
+                },
+            );
+            let first_shown = usize::from(!first.is_empty());
+            let mut used = first.len();
+            let mut newest: Vec<String> = Vec::new();
+            for entry in entries[1..].iter().rev() {
+                let rest = n - first_shown - newest.len() - 1;
+                let remaining = room.saturating_sub(used + line(rest).len());
+                if entry.len() <= remaining {
+                    used += entry.len();
+                    newest.push(entry.clone());
+                } else {
+                    let piece = cut_entry(entry, remaining);
+                    if newest.is_empty() && !piece.is_empty() {
+                        newest.push(piece);
+                    }
+                    break;
                 }
-                break;
             }
+            text.push_str(&first);
+            if n > 1 {
+                text.push_str(&line(n - first_shown - newest.len()));
+            }
+            newest.iter().rev().for_each(|entry| text.push_str(entry));
         }
-        text.push_str(&first);
-        text.push_str(&line(entries.len() - 1 - newest.len()));
-        newest.iter().rev().for_each(|entry| text.push_str(entry));
     }
-    let mut text = cut(text.trim_end(), budget.saturating_sub(2));
-    text.push_str("\n\n");
+    let text = format!("{}\n\n", text.trim_end());
+    debug_assert!(text.len() <= budget.max(head.len() + footer), "{text}");
     Ok(Part {
         name: title,
         text,
@@ -2186,5 +2212,88 @@ mod tests {
         let built = brief(&store, &format!("post:{}", post.id));
         assert!(built.lessons_applied.contains(&rule));
         assert!(!built.lessons_applied.contains(&other));
+    }
+
+    /// A park at `budget` on a ticket with a 200-byte title, a long done-when
+    /// item, a long `seen` in the park report and 50 events before the park,
+    /// so 40 are candidates: the subject, the park's seq and the ticket.
+    fn long_park(budget: usize) -> (String, i64, TicketId) {
+        let (store, _) = store();
+        let new = NewTicket {
+            body: format!("Body.\n\nDone when:\n- [ ] {}\n", "d".repeat(2_000)),
+            ..crate::store::testing::new_ticket(&"T".repeat(200), &[])
+        };
+        let t1 = store.new_ticket(&new).unwrap().id;
+        for n in 0..50 {
+            store
+                .append_event(t1, "note.event", &json!({"n": n, "pad": "p".repeat(10)}))
+                .unwrap();
+        }
+        let park = store
+            .append_event(
+                t1,
+                "parked",
+                &json!({"reason": "questions", "seen": "s".repeat(3_000)}),
+            )
+            .unwrap();
+        let role = Role {
+            subject_max_bytes: budget,
+            ..Role::default()
+        };
+        let built = brief_with(&store, &role, &format!("park:{}", park.seq));
+        (part(&built, "Subject").to_string(), park.seq, t1)
+    }
+
+    /// The event lines shown, and the footer's whole line, which must count
+    /// exactly the candidates not shown.
+    fn park_footer(subject: &str, budget: usize, t1: TicketId) -> Vec<&str> {
+        assert!(subject.len() <= budget, "{}: {subject}", subject.len());
+        let shown: Vec<&str> = subject.lines().filter(|l| l.starts_with("- E-")).collect();
+        let footer = subject
+            .lines()
+            .find(|l| l.contains("events left out"))
+            .unwrap_or_else(|| panic!("{subject}"));
+        assert_eq!(
+            footer,
+            format!(
+                "{} events left out; `yard events {t1}`",
+                EVENTS_CAP - shown.len()
+            ),
+            "{subject}"
+        );
+        shown
+    }
+
+    #[test]
+    fn a_park_with_a_long_seen_keeps_its_first_and_newest_events_and_an_exact_footer() {
+        let budget = crate::config::MIN_PART_BYTES;
+        let (subject, newest, t1) = long_park(budget);
+        let shown = park_footer(&subject, budget, t1);
+        // The first candidate and the newest, the 38 between left out.
+        assert_eq!(shown.len(), 2, "{subject}");
+        assert!(shown[0].starts_with("- E-12 "), "{subject}");
+        assert!(shown[1].starts_with(&format!("- E-{newest} ")), "{subject}");
+    }
+
+    #[test]
+    fn a_budget_too_tight_for_the_newest_event_cuts_it_and_keeps_the_footer_whole() {
+        for budget in 70..crate::config::MIN_PART_BYTES {
+            let (subject, newest, t1) = long_park(budget);
+            let shown = park_footer(&subject, budget, t1);
+            let last = shown
+                .last()
+                .unwrap_or_else(|| panic!("{budget}: {subject}"));
+            assert!(last.starts_with(&format!("- E-{newest} ")), "{subject}");
+            assert!(last.ends_with("[cut]"), "{subject}");
+        }
+    }
+
+    #[test]
+    fn a_budget_that_holds_only_the_footer_shows_it_whole_with_every_event_counted() {
+        let footer = "40 events left out; `yard events t-1`\n\n";
+        let budget = heading("Subject").len() + footer.len();
+        let (subject, _, t1) = long_park(budget);
+        assert_eq!(subject, format!("{}{footer}", heading("Subject")));
+        assert!(park_footer(&subject, budget, t1).is_empty());
     }
 }
