@@ -156,7 +156,9 @@ Saving work after each job. A commit that exists on one host only is lost when t
 
 | Rule | Detail |
 |---|---|
-| Where it goes | After each job that changed the worktree, the conductor pushes the head to `refs/yard/wip/<branch>`. A ref outside `refs/heads/` and `refs/tags/` is not a branch: it moves no PR and starts no workflow |
+| Where it goes | After every job, whatever its end (succeeded, failed, stopped, timed out), the conductor pushes the work to `refs/yard/wip/<branch>`. A ref outside `refs/heads/` and `refs/tags/` is not a branch: it moves no PR and starts no workflow |
+| Uncommitted work | A job that ends with a dirty worktree and no commit by the conductor (a failed or stopped job) has its files saved too: the conductor writes the worktree's tree, untracked files included and ignored files left out, as one commit on top of the head, through a temporary index, and pushes that. The worktree, its index and the branch do not move |
+| Starting from a saved commit | A job on another host checks out the last real commit and lays the saved tree over it as uncommitted changes, so the lane sees what the last job left |
 | The branch | Pushed at the push step only, after the local check, as today. CI runs once per checked head |
 | Who reads the saved ref | A job that starts on another host, and the re-rooting of worker.md section 7, both of which take the newer of the branch and the saved ref |
 | Removed | With the remote branch, after merge or close |
@@ -260,7 +262,7 @@ Depends on: P1; roles.md R2 for decision posts with `--replaces`.
 Done when:
 - [ ] `yard note` exists as section 3 gives it; a replaced note is left out of later briefs. `yard ticket mark` and `yard ticket block` are the existing commands.
 - [ ] The five briefs carry section 2's text, and the two `STATUS: BLOCKED` forms parse to `blocked`; any other `STATUS: BLOCKED` line is `job_failed` as today.
-- [ ] After each job that changed the worktree, the conductor commits as today and pushes the head to `refs/yard/wip/<branch>`; the branch itself is pushed only at the push step. After merge or close the ref is deleted with the branch.
+- [ ] After every job the conductor pushes the head to `refs/yard/wip/<branch>`; a failed or stopped job's dirty worktree is saved as one commit on top of the head without moving the worktree, its index or the branch, and a job on another host starts with those files uncommitted; the branch itself is pushed only at the push step. After merge or close the ref is deleted with the branch.
 - [ ] A job result with `blocked` parks `environment` or `denied` to switchyard with no fix round and no check; `ci_missing` carries its cause in `seen`, and a conflicting PR parks `merge_conflict` in its place.
 - [ ] `[parks] absent_minutes` applies while the taker has no running activation and no connected waiter.
 - [ ] `GET /api/rounds` returns `park_moves[]`.

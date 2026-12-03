@@ -73,6 +73,7 @@ Roles come from `[roles.<name>]` in the config, so the table's three role column
 - `surveyor`, `flywheel` and `switchyard` hold by default the grants their columns show, so the table stays true for them with no `may` line.
 - `own role` in a cell means the role acts on its own rows only: a role cannot add another role's commitment or change another's lessons. It is part of the shared set and is not a grant.
 - `the park's taker` means the role named in the park's `for` (parks.md section 2). It is checked against the park, not granted by `may`.
+- No row releases a claim by hand. A ticket's claim is a lease: when its holder dies the lease runs out and the next claim replaces it (contracts.md, Store). Per-ticket file claims are cut (spec section 6), so there is none to leak.
 - A post sent with `--direct` carries the sender's own identity from its token, as every post does; the flag changes delivery, not the sender, so it needs no row.
 - A lane posts nothing to the board. It asks through its job's result, which parks (parks.md section 3), so the board's refusal of a sender `lane:t-<n>` is the intended rule and the `post` row's Lane cell is read as `read` and `wait` only.
 - `workflows` is one more grant, which no column shows: a `gh-token` that carries the `workflows` permission (section 5). Switchyard holds it by default.
