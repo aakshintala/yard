@@ -134,6 +134,41 @@ test("a reply left as sent clears the box and its draft", async () => {
   assert.equal(page.store.has("yard.draft.1"), false);
 });
 
+test("reply, close, answer and note post to yardd outside fixtures mode, each signed", async () => {
+  const sent = [], asked = [];
+  const page = boot({ fixtures: false, get: async () => ({ toJSON: () => ({ id: "cred" }) }), fetch: async (url, opt) => {
+    if (!opt || opt.method !== "POST") return down();
+    if (/auth\/challenge$/.test(String(url))) {
+      asked.push(JSON.parse(opt.body).path);
+      return { ok: true, status: 200, json: async () => ({ publicKey: { challenge: "c" } }) };
+    }
+    assert.deepEqual(JSON.parse(atob(opt.headers["X-Yard-Assertion"])), { id: "cred" });
+    sent.push([String(url).replace("https://yard.example/", ""), opt.headers["Content-Type"], JSON.parse(opt.body)]);
+    return { ok: true, status: 200, json: async () => ({ ok: true, text: "done", post: 9, topic: 9 }) };
+  } });
+  await tick();
+  page.run(`data["topics/1"] = { id: 1, state: "open", from: "surveyor", title: "t", ticket: null,
+    question: { options: [{ key: "A", label: "Yes" }] } }`);
+  const box = page.el("#reply-text");
+  Object.assign(box, { value: "hi", dataset: { draft: "1" } });
+  await page.click({ dataset: { reply: "1" }, disabled: false });
+  box.value = "last word";
+  await page.click({ dataset: { close: "1" }, disabled: false });
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  await page.click({ dataset: { answer: "1", key: "A" }, disabled: false });
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  await page.click({ dataset: { note: "flywheel" }, disabled: false });
+  page.el("#note-text").value = "look";
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  assert.deepEqual(sent, [
+    ["api/topics/1/reply", "application/json", { text: "hi" }],
+    ["api/topics/1/close", "application/json", { text: "last word" }],
+    ["api/questions/1/answer", "application/json", { option: "A" }],
+    ["api/roles/flywheel/notes", "application/json", { text: "look" }],
+  ]);
+  assert.deepEqual(asked, sent.map(([url]) => "/" + url));
+});
+
 test("a write gets a challenge for exactly that request and carries the passkey's assertion", async () => {
   const calls = [];
   const fetch = async (url, opt) => {
@@ -343,6 +378,93 @@ test("a draft reply survives switching to another topic and back", async () => {
   assert.doesNotMatch(page.run(`topicView(${JSON.stringify(topic(2))})`), /half a thought/);
   page.go("needs/topic/1");
   assert.match(page.run(`topicView(${JSON.stringify(topic(1))})`), /half a thought/);
+});
+
+test("toast keeps #toast rendered: cleared before the message, never hidden, cleared when it expires", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const t = page.el("#toast"), log = [];
+  let text = "";
+  Object.defineProperty(t, "hidden", { get: () => false, set: v => log.push(`hidden=${v}`) });
+  Object.defineProperty(t, "textContent", { get: () => text, set: v => { text = v; log.push(`text=${v}`); } });
+  let expire;
+  page.ctx.setTimeout = f => { expire = f; return 1; };
+  page.run(`toast("x")`);
+  assert.deepEqual(log, ["text=", "text=x"]);
+  expire();
+  assert.deepEqual(log, ["text=", "text=x", "text="]);
+});
+
+test("the footer is not a live region; a change into or out of the error state is toasted", async () => {
+  const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+  const foot = html.match(/<div[^>]*id="foot"[^>]*>/)[0];
+  assert.doesNotMatch(foot, /role=|aria-live/);
+  assert.doesNotMatch(html.match(/<div[^>]*id="toast"[^>]*>/)[0], /\bhidden\b/);
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  page.run(`for (const k in errors) delete errors[k]; renderFoot()`);   // every fetch above failed: start from no error
+  page.el("#toast").textContent = "";
+  page.run(`renderFoot()`);
+  assert.equal(page.el("#toast").textContent, "", "no change: no toast");
+  page.run(`errors.system = "HTTP 500"; renderFoot()`);
+  assert.match(page.el("#toast").textContent, /Could not reach yardd/);
+  page.el("#toast").textContent = "";
+  page.run(`renderFoot()`);
+  assert.equal(page.el("#toast").textContent, "", "still failing: no second toast");
+  page.run(`delete errors.system; renderFoot()`);
+  assert.match(page.el("#toast").textContent, /yardd is back/);
+});
+
+test("a rewrite that adds a row above the reading position keeps the row being read where it was", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const box = { scrollTop: 500 };
+  page.document.scrollingElement = box;
+  page.el("header.top").getBoundingClientRect = () => ({ bottom: 56 });
+  // Rows are 50px tall; row n sits at 50 * n - scrollTop + 56 (the list starts under the header).
+  const rows = (ids, offset) => ids.map((id, i) => ({
+    dataset: { id }, textContent: `item ${id}`, setAttribute() {},
+    getBoundingClientRect: () => { const top = 56 + 50 * i + offset - box.scrollTop; return { top, bottom: top + 50 }; }
+  }));
+  let list = rows(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"], 0);
+  page.document.querySelectorAll = () => list;
+  const before = list[10].getBoundingClientRect().top;   // row "k" is the first row on screen
+  page.run(`data["needs-you"] = { topics: [], alerts: [] }`);
+  const main = page.el("#main");
+  Object.defineProperty(main, "innerHTML", { get: () => "", set: () => { list = rows(["new", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"], 0); } });
+  page.run("render()");
+  assert.equal(box.scrollTop, 550);
+  assert.equal(list[11].getBoundingClientRect().top, before, "row k did not move on screen");
+  // The poll also changed the text of row "k" (a reply arrived): it is found again by its item.
+  box.scrollTop = 500; list = rows(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"], 0);
+  const at = list[10].getBoundingClientRect().top;
+  Object.defineProperty(main, "innerHTML", { get: () => "", set: () => {
+    list = rows(["new", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"], 0);
+    list[11].textContent = "item k, one more reply";
+  } });
+  page.run("render()");
+  assert.equal(box.scrollTop, 550);
+  assert.equal(list[11].getBoundingClientRect().top, at, "row k did not move on screen");
+  // Two rows name one item and both changed text: the second of them is still the second.
+  const twin = ids => rows(ids, 0).map(r => (r.dataset.open = "r", r));
+  const ids = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "k", "l"];
+  box.scrollTop = 550; list = twin(ids);   // the second "k" is the first row on screen
+  list.forEach(r => { r.textContent += " (old)"; });
+  const twinAt = list[11].getBoundingClientRect().top;
+  Object.defineProperty(main, "innerHTML", { get: () => "", set: () => { list = twin(["new", ...ids]); } });
+  page.run("render()");
+  assert.equal(box.scrollTop, 600);
+  assert.equal(list[12].getBoundingClientRect().top, twinAt, "the second row k did not move on screen");
+  // A new row for the same item arrived as well: which one was being read is unknown, so nothing is held.
+  box.scrollTop = 550; list = twin(ids);
+  list.forEach(r => { r.textContent += " (old)"; });
+  Object.defineProperty(main, "innerHTML", { get: () => "", set: () => { list = twin(["k", ...ids]); } });
+  page.run("render()");
+  assert.equal(box.scrollTop, 550);
+  // At the top of the page nothing is held: the new row is in view.
+  box.scrollTop = 0; list = rows(["a", "b"], 0);
+  page.run("render()");
+  assert.equal(box.scrollTop, 0);
 });
 
 /* A fetch over fixtures/*.json for the real api/ paths; `over` maps a path to a reply (or a function), else the fixture. */
