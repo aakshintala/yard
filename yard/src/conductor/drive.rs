@@ -48,8 +48,8 @@ pub struct Config {
     pub ci_start: Duration,
     /// The checks every head gets: one GitHub lists no check for is pending.
     pub required_checks: Vec<String>,
-    /// The repo's `environment_hints`, added to the `seen` of an `environment`
-    /// park whose text they match.
+    /// The repo's `environment_hints`, added to the `seen` of a park whose
+    /// text they match.
     pub environment_hints: Vec<EnvironmentHint>,
 }
 
@@ -304,14 +304,9 @@ impl Conductor<'_> {
                     Err(Halt::Error(error)) => return Err(error),
                 },
             };
-            let outcome = match outcome {
-                Outcome::Park(report) => {
-                    Outcome::Park(with_hints(&self.config.environment_hints, report))
-                }
-                outcome => outcome,
-            };
+            let mut outcome = outcome;
             // When a settle landed since the record was read, place again.
-            if let Outcome::Park(report) = &outcome
+            if let Outcome::Park(report) = &mut outcome
                 && !self.append_park(ticket, report, &facts, pr.as_ref())?
             {
                 continue;
@@ -340,13 +335,11 @@ impl Conductor<'_> {
     fn append_park(
         &self,
         ticket: &Ticket,
-        report: &ParkReport,
+        report: &mut ParkReport,
         facts: &Facts,
         pr: Option<&PrRead>,
     ) -> Result<bool, ConductorError> {
-        let (name, payload) = Event::Parked(report.clone())
-            .to_row()
-            .map_err(StoreError::Json)?;
+        let (name, payload) = self.parked_row(report)?;
         let from_findings = matches!(
             report.reason,
             ParkReason::RoundLimit | ParkReason::Surveyor | ParkReason::FindingStuck
@@ -388,6 +381,17 @@ impl Conductor<'_> {
         failure.map_or(Ok(written), Err)
     }
 
+    /// The `parked` row for `report`, after the repo's `environment_hints`
+    /// that match its `seen` are added to it. Every park the conductor writes
+    /// is built here, so every park reason gets the hints.
+    fn parked_row(
+        &self,
+        report: &mut ParkReport,
+    ) -> Result<(String, serde_json::Value), StoreError> {
+        *report = with_hints(&self.config.environment_hints, report.clone());
+        row(&Event::Parked(report.clone()))
+    }
+
     /// Park the ticket as `ci_missing` when no check started on `pushed` within
     /// the window, and return the park. The clock is read first; the record is
     /// read and the park written in one transaction under the claim, so an
@@ -403,12 +407,11 @@ impl Conductor<'_> {
         let now = self.store.now();
         let mut parked = None;
         self.store.append_held_if(self.held(ticket), |rows| {
-            let Some(report) = ci_missing_report(rows, now, commit, self.config.ci_start) else {
+            let Some(mut report) = ci_missing_report(rows, now, commit, self.config.ci_start)
+            else {
                 return Ok(None);
             };
-            let (name, payload) = Event::Parked(report.clone())
-                .to_row()
-                .map_err(StoreError::Json)?;
+            let (name, payload) = self.parked_row(&mut report)?;
             parked = Some(report);
             Ok(Some((name, payload)))
         })?;
@@ -587,12 +590,10 @@ impl Conductor<'_> {
                 let mut events = self.events(ticket.id)?;
                 events.push(asked.clone());
                 match place(ticket.kind, &Facts::fold(&events), None).position {
-                    Position::Park(report) => {
+                    Position::Park(mut report) => {
                         let rows = [
                             asked.to_row().map_err(StoreError::Json)?,
-                            Event::Parked(report.clone())
-                                .to_row()
-                                .map_err(StoreError::Json)?,
+                            self.parked_row(&mut report)?,
                         ];
                         self.store.append_held_all(self.held(ticket.id), &rows)?;
                         return Err(Halt::Parked(report));
@@ -2475,13 +2476,10 @@ fn preexisting_ticket(from: &Ticket, finding: &Finding) -> NewTicket {
     filed(from, format!("Pre-existing: {first}"), body)
 }
 
-/// An `environment` park with the hints matching its `seen` added to it, one
-/// line each, in config order. A hint already in `seen` is not added again,
-/// so a pass that finds the park in the record leaves it as it is.
+/// A park with the hints matching its `seen` added to it, one line each, in
+/// config order. A hint already in `seen` is not added again, so a pass that
+/// finds the park in the record leaves it as it is.
 fn with_hints(hints: &[EnvironmentHint], mut report: ParkReport) -> ParkReport {
-    if report.reason != ParkReason::Environment {
-        return report;
-    }
     for hint in environment_hints(hints, &report.seen) {
         if !report.seen.lines().any(|line| line == hint) {
             report.seen = format!("{}\n{hint}", report.seen);
@@ -2578,8 +2576,8 @@ mod tests {
         );
         // The park read back from the record is not hinted twice.
         assert_eq!(with_hints(&hints, hinted.clone()), hinted);
-        // Only an `environment` park is hinted.
-        let other = park(ParkReason::JobFailed, seen);
+        // A park whose text matches no pattern is left as it is.
+        let other = park(ParkReason::JobFailed, "the check failed");
         assert_eq!(with_hints(&hints, other.clone()), other);
     }
 

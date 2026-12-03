@@ -649,6 +649,53 @@ fn a_failed_job_parks_with_a_report_and_the_next_pass_tries_the_step_again() {
 }
 
 #[test]
+fn a_park_whose_text_matches_an_environment_hint_records_the_hint_in_seen() {
+    let hint = |pattern: &str, hint: &str| yard::config::EnvironmentHint {
+        pattern: pattern.to_string(),
+        hint: hint.to_string(),
+    };
+    let hints = vec![
+        hint(
+            "no exit recorded",
+            "set the mark not-harness:widgets and unpark",
+        ),
+        hint(
+            "NO EXIT RECORDED",
+            "not matched: the pattern is case-sensitive",
+        ),
+        hint("disk full", "not matched: not in the park's text"),
+    ];
+    let seen = "the local check on c1 failed with no exit recorded";
+    // The `seen` of the last row of a ticket driven to a failed check.
+    let parked_seen = |hints: Vec<yard::config::EnvironmentHint>| {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        world
+            .jobs
+            .script(JobKind::Check, JobState::Failed, JobOutput::None);
+        let mut conductor = world.conductor("lane-a");
+        conductor.config.environment_hints = hints;
+        let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
+            panic!("expected a park");
+        };
+        let last = world.store.events(ticket).unwrap().pop().unwrap();
+        assert_eq!(last.name, "parked");
+        assert_eq!(last.payload["seen"], report.seen);
+        report.seen
+    };
+
+    assert_eq!(
+        parked_seen(hints),
+        format!("{seen}\nset the mark not-harness:widgets and unpark")
+    );
+    // A park that matches no hint is written as it was.
+    assert_eq!(
+        parked_seen(vec![hint("disk full", "free some space")]),
+        seen
+    );
+}
+
+#[test]
 fn a_bug_is_diagnosed_first_and_the_build_is_given_the_report() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Bug, &[]);

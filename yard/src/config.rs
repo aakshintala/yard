@@ -453,8 +453,8 @@ impl Repo {
     }
 }
 
-/// The hints whose `pattern` is a case-sensitive substring of an
-/// `environment` park's text, in config order.
+/// The hints whose `pattern` is a case-sensitive substring of a park's text,
+/// in config order.
 pub fn environment_hints<'a>(hints: &'a [EnvironmentHint], text: &str) -> Vec<&'a str> {
     hints
         .iter()
