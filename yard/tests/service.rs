@@ -993,7 +993,10 @@ fn a_peer_that_never_reads_its_answer_is_closed_after_the_timeout() {
     client
         .write_all(format!("{}\n", serde_json::to_string(&request).unwrap()).as_bytes())
         .unwrap();
-    std::thread::sleep(RESPONSE_TIMEOUT + Duration::from_secs(2));
+    // The timeout runs from when the answer is ready, not from the request: a
+    // slow build of an 8 MiB answer under a loaded suite must not let the
+    // client start reading before it ends.
+    std::thread::sleep(RESPONSE_TIMEOUT + Duration::from_secs(8));
 
     // yardd gave up on the answer: what it had written ends early.
     let mut answer = Vec::new();

@@ -398,6 +398,13 @@ impl Worker {
         if key_ticket(key) != Some(ticket.as_str()) {
             return Err(failed(format!("key {key} is not of {ticket}")));
         }
+        if let Some(from) = &order.resume
+            && key_ticket(from) != Some(ticket.as_str())
+        {
+            return Err(failed(format!(
+                "launch {key}: cannot resume {from}, of another ticket"
+            )));
+        }
         let started = self.locked(&ticket, || {
             if self.live.load(Ordering::SeqCst) != number {
                 return Err(failed(format!(

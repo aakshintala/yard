@@ -30,10 +30,11 @@ use crate::types::{CommitSha, ReviewId, TicketId, Tier};
 const FAKE_DELEGATE: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 case "$1" in
-run)
+run|resume)
     n=$(cat "$dir/count" 2>/dev/null || echo 0)
     n=$((n + 1))
     echo "$n" > "$dir/count"
+    echo "$1" > "$dir/run-$n.cmd"
     shift
     echo "$@" > "$dir/run-$n.args"
     hold() {
@@ -564,8 +565,13 @@ fn a_review_whose_output_does_not_parse_fails_with_the_raw_text_kept() {
             runner.wait_for(&job, MINUTE).unwrap(),
             Some(JobState::Failed)
         );
+        // Done with no block that parses: the conductor's `no_block` retry.
         let result = runner.result(&job).unwrap();
-        assert_eq!(result.output, JobOutput::None);
+        assert!(
+            matches!(result.output, JobOutput::NoBlock { .. }),
+            "{:?}",
+            result.output
+        );
         assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
     }
 }
@@ -2523,6 +2529,115 @@ fn a_model_job_whose_delegate_run_hangs_past_its_timeout_is_killed_and_fails() {
     assert_eq!(fs::read_to_string(exit).unwrap(), "timeout");
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
     assert!(log.contains("ran past its timeout of 60 s"), "{log}");
+}
+
+/// H2: the `no_block` retry resumes the first job's `delegate` session with
+/// the short ask, as a new job under its own key. A job with no session to
+/// resume fails the resume before any job dir exists, so the fresh start under
+/// that key runs `delegate run`.
+#[test]
+fn a_resume_runs_delegate_resume_on_the_first_jobs_session() {
+    let setup = Setup::new("resume");
+    let runner = setup.runner();
+    setup.record("DONE", "I read the diff and found nothing.\n");
+    let spec = setup.spec(JobKind::Review);
+
+    let first = runner.start("t-3-review-1-1", &spec).unwrap();
+    wait_for_file(&setup.root.join("state/t-3-review-1-1/exit"));
+    assert!(runner.can_resume(&first));
+
+    let block = "```yard-review\n{\"findings\": []}\n```\n";
+    setup.record("DONE", block);
+    let second = runner
+        .resume("t-3-review-1-2", &first, &spec, "Reply with the block.")
+        .unwrap();
+    assert_eq!(second, JobHandle("t-3-review-1-2".to_string()));
+    wait_for_file(&setup.root.join("state/t-3-review-1-2/exit"));
+    assert_eq!(
+        fs::read_to_string(setup.bin("run-2.cmd")).unwrap(),
+        "resume\n"
+    );
+    let prompt = setup.root.join("state/t-3-review-1-2/prompt.md");
+    let args = fs::read_to_string(setup.bin("run-2.args")).unwrap();
+    assert_eq!(
+        args,
+        format!(
+            "job-1 --model example/reviewer:medium --prompt-file {}\n",
+            prompt.display()
+        )
+    );
+    assert_eq!(fs::read_to_string(prompt).unwrap(), "Reply with the block.");
+    assert_eq!(
+        runner.wait_for(&second, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert_eq!(
+        runner.result(&second).unwrap().output,
+        JobOutput::Review {
+            findings: Vec::new()
+        }
+    );
+
+    // A job that never started has no session: the resume fails and leaves no
+    // job dir, so a start under the same key is a fresh `delegate run`.
+    let gone = JobHandle("t-3-review-1-7".to_string());
+    assert!(!runner.can_resume(&gone));
+    assert!(
+        runner
+            .resume("t-3-review-1-8", &gone, &spec, "ask")
+            .is_err()
+    );
+    assert!(!setup.root.join("state/t-3-review-1-8").exists());
+    runner.start("t-3-review-1-8", &spec).unwrap();
+    wait_for_file(&setup.root.join("state/t-3-review-1-8/exit"));
+    assert_eq!(fs::read_to_string(setup.bin("run-3.cmd")).unwrap(), "run\n");
+}
+
+/// H2: a job that ended done with no block, or one that does not parse,
+/// failed only in delivering it, and its result says so. A block that parses
+/// but names a finding not sent, or one twice, or a status other than done,
+/// is an ordinary failure.
+#[test]
+fn a_done_job_with_no_block_fails_with_the_parse_error() {
+    let setup = Setup::new("no-block");
+    let runner = setup.runner();
+    setup.record("DONE", "I read the diff and found nothing.\n");
+
+    let job = runner
+        .start("t-3-review-1-1", &setup.spec(JobKind::Review))
+        .unwrap();
+    wait_for_file(&setup.root.join("state/t-3-review-1-1/exit"));
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let JobOutput::NoBlock { error } = runner.result(&job).unwrap().output else {
+        panic!("expected no block");
+    };
+    assert!(error.contains("yard-review"), "{error}");
+
+    let record = |status: &str, text: &str| serde_json::json!({ "status": status, "result": { "text": text } });
+    let sent = [FindingId(7)];
+    let malformed = record("DONE", "```yard-review\n{\"findings\": \"one\"}\n```\n");
+    let error = no_block(JobKind::Review, Some(&malformed), &sent).unwrap();
+    assert!(error.contains("does not parse"), "{error}");
+    let lost = serde_json::json!({ "status": "DONE" });
+    assert!(no_block(JobKind::Verify, Some(&lost), &sent).is_some());
+
+    let blocked = record("BLOCKED", "no block");
+    assert_eq!(no_block(JobKind::Review, Some(&blocked), &sent), None);
+    let concerns = record("DONE_WITH_CONCERNS", "no block");
+    assert_eq!(no_block(JobKind::Review, Some(&concerns), &sent), None);
+    let unsent = record("DONE", "```yard-verify\n{\"open\": [9]}\n```\n");
+    assert_eq!(no_block(JobKind::Verify, Some(&unsent), &sent), None);
+    let twice = record("DONE", "```yard-verify\n{\"open\": [7, 7]}\n```\n");
+    assert_eq!(no_block(JobKind::Verify, Some(&twice), &sent), None);
+    assert_eq!(
+        record_state(JobKind::Verify, Some(&twice), &sent),
+        JobState::Failed
+    );
+    let build = record("DONE", "no block");
+    assert_eq!(no_block(JobKind::Build, Some(&build), &sent), None);
 }
 
 /// A reviewer now reports an unsettled behaviour as a `spec_gap` finding with

@@ -403,6 +403,7 @@ mod tests {
                 check_env: vec!["CI".to_string()],
             }),
             job_timeout_ms: None,
+            resume: None,
         };
         let key = "t-1-check-1-1".to_string();
         round_trip(Message::Launch { id: 1, key, order }, "launch");
