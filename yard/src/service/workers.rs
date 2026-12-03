@@ -244,11 +244,10 @@ impl Listener {
     /// changed, so builds already waiting or starting before the next tick
     /// see the new cap.
     fn apply_ceiling(&self, host: &str) {
-        let caps = Store::open_configured(&self.config, Arc::new(SystemClock))
-            .and_then(|store| dispatcher::caps(&store, &self.config, &self.shared, host));
-        match caps {
-            Ok(caps) => self.shared.slots(host).set_cap(caps.builds),
-            Err(error) => eprintln!("yardd: reading {host}'s caps: {error}"),
+        let applied = Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| dispatcher::apply_caps(&store, &self.config, &self.shared, host));
+        if let Err(error) = applied {
+            eprintln!("yardd: reading {host}'s caps: {error}");
         }
     }
 

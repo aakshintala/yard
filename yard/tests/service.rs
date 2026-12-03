@@ -3682,6 +3682,33 @@ fn a_ticket_pinned_to_a_host_that_no_longer_lists_its_repo_is_refused_and_unplac
 }
 
 #[test]
+fn a_pass_sets_its_hosts_own_build_cap_not_the_first_hosts_or_the_last_ticks() {
+    // The first cap `Shared` was given is lane-host's, 1; far-host's own is 3.
+    let world = two_hosts("pass-cap", |text| {
+        text.replacen(
+            "builds = 1\nworker_token = \"keys/far",
+            "builds = 3\nworker_token = \"keys/far",
+            1,
+        )
+    });
+    let a = world.ticket("a", TicketKind::Task);
+    assert_eq!(world.shared.slots("far-host").cap(), 1);
+    let store = Store::open(&world.config().database, world.clock.clone()).unwrap();
+    let github = world.lanes.github.lock().unwrap();
+    let jobs = world.lanes.jobs.lock().unwrap();
+    let git = world.lanes.git.lock().unwrap();
+    let ports = Ports {
+        store: &store,
+        github: &*github,
+        jobs: &*jobs,
+        git: &*git,
+    };
+    run_pass(ports, world.config(), &world.shared, "far-host", a).unwrap();
+    assert_eq!(world.shared.slots("far-host").cap(), 3);
+    assert_eq!(world.shared.slots("lane-host").cap(), 1);
+}
+
+#[test]
 fn a_pass_that_dies_after_its_worktree_runs_again_on_that_host_and_reuses_it() {
     let mut world = two_hosts("dies", |text| {
         text.replacen("lanes = 1\n", "lanes = 2\n", 1)

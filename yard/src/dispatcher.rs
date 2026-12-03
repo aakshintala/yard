@@ -197,8 +197,7 @@ impl Dispatcher {
 
     fn launch(&mut self) -> Result<Vec<TicketId>, StoreError> {
         for host in self.config.hosts.keys() {
-            let caps = caps(&self.store, &self.config, &self.shared, host)?;
-            self.shared.slots(host).set_cap(caps.builds);
+            apply_caps(&self.store, &self.config, &self.shared, host)?;
         }
         let state = self.shared.lock().clone();
         if state.paused {
@@ -399,6 +398,21 @@ pub fn caps(
             .builds
             .map_or(caps.builds, |builds| caps.builds.min(builds));
     }
+    Ok(caps)
+}
+
+/// Set `host`'s build slots to its [`caps`] now. The read and the set run
+/// under one lock, so a tick, a pass and a worker's new ceiling cannot
+/// leave the older read as the cap.
+pub fn apply_caps(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    host: &str,
+) -> Result<Caps, StoreError> {
+    let _one_at_a_time = shared.caps_guard();
+    let caps = caps(store, config, shared, host)?;
+    shared.slots(host).set_cap(caps.builds);
     Ok(caps)
 }
 

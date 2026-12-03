@@ -34,6 +34,7 @@ use crate::dispatcher::{self, Dispatcher};
 use crate::ports::PortError;
 use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::git::Git;
+use crate::ports::git::live::LiveGit;
 use crate::ports::git::remote::RemoteGit;
 use crate::ports::github::live::TokenCache;
 use crate::ports::github::{BaseCi, GitHub};
@@ -63,6 +64,8 @@ pub struct Shared {
     /// [`Shared::new`] was given; the dispatcher sets each host's cap.
     slots: Mutex<HashMap<String, Arc<BuildSlots>>>,
     first_cap: u32,
+    /// Held while a host's caps are read and set on its slots.
+    caps: Mutex<()>,
     /// The workers' connections, by host.
     pub workers: Arc<Workers>,
     /// `yard wait` requests being answered now.
@@ -124,6 +127,7 @@ impl Shared {
             admission: Mutex::new(()),
             slots: Mutex::new(HashMap::new()),
             first_cap: build_cap,
+            caps: Mutex::new(()),
             workers: Arc::new(Workers::default()),
             waits: AtomicUsize::new(0),
         }
@@ -151,6 +155,12 @@ impl Shared {
             false => None,
         }
         .unwrap_or_else(|| config.service.host.clone())
+    }
+
+    /// The lock [`dispatcher::apply_caps`] holds from reading a host's caps
+    /// to setting them.
+    pub fn caps_guard(&self) -> MutexGuard<'_, ()> {
+        self.caps.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The lock one admission holds from its first check to its insert.
@@ -224,7 +234,7 @@ pub fn run_pass(
     let held_by = holder(host);
     let slots = shared.slots(host);
     // The cap the host has now, not the last tick's.
-    slots.set_cap(dispatcher::caps(ports.store, config, shared, host)?.builds);
+    dispatcher::apply_caps(ports.store, config, shared, host)?;
     let github = HoldMerges {
         github: ports.github,
         shared,
@@ -459,19 +469,8 @@ impl Lanes for LiveLanes {
         // The worktree is on the ticket's host: read it through that host's
         // worker when the host has one.
         let host = ticket_host(&store, &self.config, ticket)?;
-        let remote;
-        let git: &dyn Git = match self.config.remote(&host) {
-            true => {
-                remote = RemoteGit {
-                    workers: self.workers.clone(),
-                    host,
-                    main: live.git.main.clone(),
-                };
-                &remote
-            }
-            false => &live.git,
-        };
-        crate::conductor::adopt(&store, git, &live.github, ticket, by, note)
+        let git = self.git(&host, live.git);
+        crate::conductor::adopt(&store, &*git, &live.github, ticket, by, note)
     }
 
     fn stop_job(&self, ticket: TicketId, key: &str) -> Result<(), ConductorError> {
@@ -493,6 +492,19 @@ pub fn ticket_host(store: &Store, config: &Config, ticket: TicketId) -> Result<S
 }
 
 impl LiveLanes {
+    /// `host`'s git: its worker's when it has a `worker_token`, since its
+    /// worktrees are on its machine, otherwise `live`, in this process.
+    fn git(&self, host: &str, live: LiveGit) -> Box<dyn Git> {
+        match self.config.remote(host) {
+            true => Box::new(RemoteGit {
+                workers: self.workers.clone(),
+                host: host.to_string(),
+                main: live.main,
+            }),
+            false => Box::new(live),
+        }
+    }
+
     /// `host`'s job runner: its worker's when it has a `worker_token`,
     /// otherwise `live`, in this process.
     fn jobs(&self, host: &str, live: LiveJobRunner) -> Box<dyn JobRunner> {
@@ -780,6 +792,43 @@ mod tests {
         assert_eq!(socket.as_os_str().len(), longest);
         let _listener = bind(&socket).unwrap();
         std::os::unix::net::UnixStream::connect(&socket).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adopt_reads_a_remote_hosts_worktree_through_its_worker() {
+        use crate::ports::git::Worktree;
+        let dir = temp_dir("adopt-git");
+        let text = crate::config::testing::text("yard.db")
+            .replacen(
+                "builds = 1\n",
+                "builds = 1\nworker_token = \"keys/lane.token\"\n",
+                1,
+            )
+            .replacen(
+                "[service]\n",
+                "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
+                1,
+            );
+        let config = Config::parse(&text, &dir).unwrap();
+        let host = config.service.host.clone();
+        assert!(config.remote(&host));
+        let lanes = LiveLanes {
+            config,
+            yard: PathBuf::from("yard"),
+            workers: Arc::new(Workers::default()),
+            tokens: TokenCache::default(),
+        };
+        // No worker is connected, and no such path exists here: the call
+        // goes to the worker (and finds the host down), it does not read
+        // yardd's own disk.
+        let worktree = Worktree {
+            path: dir.join("not-on-this-machine"),
+            branch: "yard/t-1".to_string(),
+        };
+        let git = lanes.git(&host, LiveGit::new(&dir, &dir));
+        let error = git.current_head(&worktree).unwrap_err();
+        assert!(matches!(error, PortError::HostDown { .. }), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
