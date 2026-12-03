@@ -421,12 +421,15 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "text_file"),
+        Command::Unpark { note_file, .. } => note_file
+            .as_ref()
+            .filter(|path| path.as_os_str() != "-")
+            .map(|_| "note_file"),
         Command::Claim { .. }
         | Command::Settle { .. }
         | Command::Run { .. }
         | Command::Events { .. }
         | Command::Ack { .. }
-        | Command::Unpark { .. }
         | Command::Adopt { .. }
         | Command::Pause
         | Command::Resume

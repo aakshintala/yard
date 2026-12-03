@@ -622,17 +622,46 @@ impl Conductor<'_> {
                 if self.worktree_moved(ticket.id, worktree, need(&facts.head, "a commit")?)? {
                     return Ok(());
                 }
+                // An open PR's body gains the role decisions recorded since
+                // it was last set. It is set before the push: a body that
+                // fails to set then leaves nothing pushed, so the PR read
+                // does not find a head the record lacks. Idempotent, so a
+                // pass that dies before the event sets it again.
+                if let Some(pr) = facts.pr
+                    && self.has_role_decisions(ticket.id)?
+                {
+                    let head = need(&facts.head, "a commit")?;
+                    let note = facts
+                        .repaired_merge
+                        .as_ref()
+                        .map(|repair| merge_note(&repair.main, &repair.files, head));
+                    let body = self.pr_body(ticket, note.as_deref())?;
+                    self.github
+                        .for_ticket(ticket.id)
+                        .set_pr_body(&ticket.repo, pr, &body)?;
+                }
                 let commit = self.git.push(worktree)?;
                 Event::Pushed { commit }
             }
             Step::OpenPr => {
-                let pr = self.github.for_ticket(ticket.id).open_pr(&OpenPr {
+                let github = self.github.for_ticket(ticket.id);
+                let body = self.pr_body(ticket, None)?;
+                let pr = github.open_pr(&OpenPr {
                     repo: ticket.repo.clone(),
                     branch: need(&facts.worktree, "a worktree")?.branch.clone(),
                     head: need(&facts.pushed, "a pushed commit")?.clone(),
                     title: ticket.title.clone(),
-                    body: ticket.body.clone(),
+                    body,
                 })?;
+                // `open_pr` returns a PR already open for the branch as it is:
+                // one opened before `pr.opened` was recorded, or by hand. Its
+                // body lacks the role decisions, so set it. The decisions are
+                // read again: a note recorded since `body` was built is in
+                // the body set. Idempotent.
+                if self.has_role_decisions(ticket.id)? {
+                    let body = self.pr_body(ticket, None)?;
+                    github.set_pr_body(&ticket.repo, pr, &body)?;
+                }
                 Event::PrOpened { pr }
             }
             // The position is "run wait-CI" only once the PR read shows every
@@ -1033,6 +1062,38 @@ impl Conductor<'_> {
         Ok(brief)
     }
 
+    /// The PR body: the ticket's body, then `note`, then the ticket's role
+    /// decisions under "Decisions", each with its id and who made it.
+    fn pr_body(&self, ticket: &Ticket, note: Option<&str>) -> Result<String, StoreError> {
+        let mut body = ticket.body.clone();
+        if let Some(note) = note {
+            body.push_str(&format!("\n\n---\n\n{note}"));
+        }
+        let decisions = self.store.decisions(ticket.id)?;
+        let roles: Vec<_> = decisions
+            .iter()
+            .filter(|decision| decision.kind == DecisionKind::Role)
+            .collect();
+        if !roles.is_empty() {
+            body.push_str("\n\n## Decisions\n");
+        }
+        for decision in roles {
+            let by = decision.decided_by.as_deref().unwrap_or("a role");
+            body.push_str(&format!(
+                "\n- {} ({by}): {}",
+                decision.name(),
+                decision.text
+            ));
+        }
+        Ok(body)
+    }
+
+    /// Whether the ticket has a role decision, which its PR body lists.
+    fn has_role_decisions(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        let decisions = self.store.decisions(ticket)?;
+        Ok(decisions.iter().any(|d| d.kind == DecisionKind::Role))
+    }
+
     /// Whether the worktree's head is a commit other than `head`, the one
     /// the record gives. When it is, append `worktree.moved` with it: the
     /// record takes it as the head, not yet checked.
@@ -1399,17 +1460,11 @@ impl Conductor<'_> {
                 // applies to the repaired head. Idempotent, so a pass that dies
                 // before the event repeats it.
                 if let Some(pr) = facts.pr {
-                    let note = format!(
-                        "{}\n\n---\n\nThe merge of main {main} conflicted in {} and a fix job \
-                         repaired it as {commit}. A model wrote that merge and no review has \
-                         read it, so the code review, the behaviour review and any verify run \
-                         again on {commit}. (A clean merge of main keeps earlier reviews.)",
-                        ticket.body,
-                        pending.files.join(", ")
-                    );
+                    let note = merge_note(main, &pending.files, &commit);
+                    let body = self.pr_body(ticket, Some(&note))?;
                     self.github
                         .for_ticket(ticket.id)
-                        .set_pr_body(&ticket.repo, pr, &note)?;
+                        .set_pr_body(&ticket.repo, pr, &body)?;
                 }
                 let event = Event::MergeRepaired {
                     job,
@@ -1896,6 +1951,18 @@ fn row(event: &Event) -> Result<(String, serde_json::Value), StoreError> {
 
 /// A ticket the conductor files about `from`: a bug in the same repo, open to
 /// triage like any other.
+/// What the PR body says of a merge of main a fix job repaired: which
+/// review rule applies to the repaired head.
+fn merge_note(main: &CommitSha, files: &[String], commit: &CommitSha) -> String {
+    format!(
+        "The merge of main {main} conflicted in {} and a fix job repaired it as {commit}. A \
+         model wrote that merge and no review has read it, so the code review, the behaviour \
+         review and any verify run again on {commit}. (A clean merge of main keeps earlier \
+         reviews.)",
+        files.join(", ")
+    )
+}
+
 fn filed(from: &Ticket, title: String, body: String) -> NewTicket {
     NewTicket {
         github_issue: None,
