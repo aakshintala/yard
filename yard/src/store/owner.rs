@@ -64,6 +64,9 @@ pub struct OwnerAnswer {
     pub post: super::Post,
     pub passkey: Option<String>,
     pub signed: bool,
+    /// Whether it holds on its subject: no owner answer said later is
+    /// there, in session or on the console.
+    pub holds: bool,
 }
 
 impl Store {
@@ -412,15 +415,19 @@ impl Store {
              WHERE p.sender = 'owner' AND p.kind = 'answer' AND p.addressee = ?1
              ORDER BY p.id"
         ))?;
-        let answers = statement
+        let mut answers = statement
             .query_map([addressee], |row| {
                 Ok(OwnerAnswer {
                     post: super::posts::row_post(row)?,
                     passkey: row.get(9)?,
                     signed: row.get::<_, Option<bool>>(10)?.unwrap_or(false),
+                    holds: true,
                 })
             })?
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
+        for answer in &mut answers {
+            answer.holds = self.console_answer_holds(&answer.post)?;
+        }
         Ok(answers)
     }
 }

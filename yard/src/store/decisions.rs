@@ -166,17 +166,35 @@ impl Store {
         let acknowledged = round_limit_acknowledgement(&rows, by)?;
         let parked = rows.into_iter().rev().find(|row| row.name == "parked");
         let ruling = match parked {
-            Some(park) => self
-                .conn
-                .query_row(
-                    "SELECT MAX(n) FROM decisions
+            Some(park) => {
+                let mut statement = self.conn.prepare(
+                    "SELECT n FROM decisions
                      WHERE ticket_id = ?1
+                       AND retracted_at IS NULL
                        AND (kind != 'team' OR ratified_by IS NOT NULL)
-                       AND (after_seq >= ?2 OR (after_seq IS NULL AND at > ?3))",
-                    params![ticket.0, park.seq, park.at.0],
-                    |row| row.get::<_, Option<i64>>(0),
-                )?
-                .map(|n| format!("D-{}-{n}", ticket.0)),
+                       AND (after_seq >= ?2 OR (after_seq IS NULL AND at > ?3))
+                     ORDER BY n DESC",
+                )?;
+                let candidates = statement
+                    .query_map(params![ticket.0, park.seq, park.at.0], |row| {
+                        row.get::<_, i64>(0)
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                // The newest that counts: an owner answer in session that a
+                // later owner answer replaced is no ruling.
+                let mut found = None;
+                for n in candidates {
+                    let name = format!("D-{}-{n}", ticket.0);
+                    let decision = self.decision_named(&name)?;
+                    if decision.kind != DecisionKind::OwnerSession
+                        || self.owner_answer_holds(&decision)?
+                    {
+                        found = Some(name);
+                        break;
+                    }
+                }
+                found
+            }
             None => None,
         };
         let mut payload = serde_json::json!({ "by": by });

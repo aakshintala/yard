@@ -1197,19 +1197,20 @@ impl Conductor<'_> {
     /// decisions and amendments, which override the ticket text.
     fn brief(&self, ticket: &Ticket) -> Result<String, StoreError> {
         let mut brief = format!("{}\n\n{}", ticket.title, ticket.body);
-        let mut settled = Vec::new();
         // An owner answer recorded in session is carried only while it
-        // holds: a later owner answer on its subject replaces it.
-        for decision in self.store.decisions(ticket.id)? {
-            let holds = decision.kind != DecisionKind::OwnerSession
-                || self.store.owner_answer_holds(&decision)?;
-            if decision.settled() && holds {
-                settled.push(decision);
-            }
-        }
+        // holds: a later owner answer on its subject replaces it, and a
+        // later console answer is carried in its place.
+        let (settled, console) = self.store.holding_decisions(ticket.id)?;
         brief.push_str("\n\n## Amendments\n\n");
-        if settled.is_empty() {
+        if settled.is_empty() && console.is_empty() {
             brief.push_str("None.\n");
+        }
+        for post in &console {
+            brief.push_str(&format!(
+                "- The owner answered on the console (post {}), after an earlier answer in \
+                 session, and this holds: {}\n",
+                post.id, post.body
+            ));
         }
         for decision in &settled {
             let doc = decision.doc.as_deref().map(|doc| format!(" ({doc})"));
@@ -1902,15 +1903,18 @@ impl Conductor<'_> {
             (_, _, Some(pr), None) => format!("Resolved by #{pr}."),
             (_, _, None, _) => "Resolved.".to_string(),
         };
-        let decisions = self.store.decisions(ticket.id)?;
-        let settled: Vec<_> = decisions
-            .iter()
-            .filter(|decision| decision.settled())
-            .collect();
-        if !settled.is_empty() {
+        let (settled, console) = self.store.holding_decisions(ticket.id)?;
+        if !settled.is_empty() || !console.is_empty() {
             note.push_str("\n\nDecisions:");
         }
-        for decision in settled {
+        for post in &console {
+            note.push_str(&format!(
+                "\n- {} (owner, on the console, post {}).",
+                post.body.trim_end_matches('.'),
+                post.id
+            ));
+        }
+        for decision in &settled {
             let who = match decision.kind {
                 DecisionKind::Owner => "owner",
                 DecisionKind::OwnerSession => "owner, in session",

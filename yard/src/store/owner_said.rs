@@ -11,7 +11,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{
-    Decision, DecisionKind, EventRow, NewPost, PostKind, Store, StoreError, YARDD, parsed,
+    Decision, DecisionKind, EventRow, NewPost, Post, PostKind, Store, StoreError, YARDD, parsed,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::types::{TicketId, Timestamp};
@@ -133,6 +133,10 @@ pub fn parse_said_at(text: &str) -> Result<Timestamp, String> {
         return Err(bad());
     }
     let days = super::commitments::days_from_civil(year, month, day);
+    // A day past the month's end lands in the next month.
+    if super::commitments::civil_from_days(days) != (year, month, day) {
+        return Err(bad());
+    }
     let seconds = days * 86_400 + hour * 3_600 + minute * 60 + second - offset_minutes * 60;
     Ok(Timestamp(seconds * 1_000 + millis))
 }
@@ -237,8 +241,9 @@ impl Store {
         said: &OwnerSaid<'_>,
         unparked: bool,
     ) -> Result<Decision, StoreError> {
-        let text = said.text.trim();
-        if text.is_empty() {
+        // The words are kept exactly as given, spaces included.
+        let text = said.text;
+        if text.trim().is_empty() {
             return Err(StoreError::OwnerSaid("the owner's words are blank".into()));
         }
         let now = self.now();
@@ -323,14 +328,7 @@ impl Store {
             return Ok(true);
         };
         let ticket = decision.ticket.map(|t| t.0);
-        let later_console: bool = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM posts a JOIN posts q ON q.id = a.topic
-             WHERE a.sender = 'owner' AND a.kind = 'answer' AND a.at > ?3
-               AND (a.topic = ?2 OR (?1 IS NOT NULL AND q.ticket = ?1)))",
-            params![ticket, decision.topic, said.0],
-            |row| row.get(0),
-        )?;
-        if later_console {
+        if !self.later_console_answers(decision)?.is_empty() {
             return Ok(false);
         }
         let own_id: i64 = self.conn.query_row(
@@ -349,14 +347,108 @@ impl Store {
         Ok(!later_session)
     }
 
+    /// The console answers the owner gave on `decision`'s subject after the
+    /// time it records, and that no later live answer in session replaces:
+    /// the answers that hold over it, oldest first.
+    pub fn later_console_answers(&self, decision: &Decision) -> Result<Vec<Post>, StoreError> {
+        let Some(said) = decision.said_at else {
+            return Ok(Vec::new());
+        };
+        let columns = super::posts::COLUMNS
+            .split(", ")
+            .map(|column| format!("a.{column}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {columns} FROM posts a JOIN posts q ON q.id = a.topic
+             WHERE a.sender = 'owner' AND a.kind = 'answer' AND a.at > ?3
+               AND (a.topic = ?2 OR (?1 IS NOT NULL AND q.ticket = ?1))
+               AND NOT EXISTS (SELECT 1 FROM decisions d
+                   WHERE d.kind = 'owner_session' AND d.retracted_at IS NULL
+                     AND d.said_at > a.at
+                     AND ((?1 IS NOT NULL AND d.ticket_id = ?1)
+                          OR (?2 IS NOT NULL AND d.topic = ?2)))
+             ORDER BY a.id"
+        ))?;
+        let posts = statement
+            .query_map(
+                params![decision.ticket.map(|t| t.0), decision.topic, said.0],
+                super::posts::row_post,
+            )?
+            .collect::<Result<_, _>>()?;
+        Ok(posts)
+    }
+
+    /// Whether the console answer `post` holds on its subject: no live
+    /// answer in session said at or after it replaces it, on its topic or
+    /// on the ticket its question names.
+    pub fn console_answer_holds(&self, post: &Post) -> Result<bool, StoreError> {
+        let replaced: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM decisions d
+             WHERE d.kind = 'owner_session' AND d.retracted_at IS NULL AND d.said_at >= ?1
+               AND ((?2 IS NOT NULL AND d.topic = ?2)
+                    OR (?3 IS NOT NULL AND d.ticket_id = ?3)))",
+            params![
+                post.at.0,
+                post.topic,
+                post.topic
+                    .map(|topic| self.topic(topic))
+                    .transpose()?
+                    .and_then(|topic| topic.root.ticket)
+                    .map(|t| t.0)
+            ],
+            |row| row.get(0),
+        )?;
+        Ok(!replaced)
+    }
+
+    /// The decisions of `ticket` that count: settled, and an owner answer
+    /// recorded in session only while it holds. With them, the console
+    /// answers that replaced a session answer, so what a reader sees names
+    /// the answer that holds.
+    pub fn holding_decisions(
+        &self,
+        ticket: TicketId,
+    ) -> Result<(Vec<Decision>, Vec<Post>), StoreError> {
+        let mut holding = Vec::new();
+        let mut console: Vec<Post> = Vec::new();
+        for decision in self.decisions(ticket)? {
+            if !decision.settled() {
+                continue;
+            }
+            if decision.kind == DecisionKind::OwnerSession {
+                let later = self.later_console_answers(&decision)?;
+                if !later.is_empty() {
+                    for post in later {
+                        if !console.iter().any(|seen| seen.id == post.id) {
+                            console.push(post);
+                        }
+                    }
+                    continue;
+                }
+                if !self.owner_answer_holds(&decision)? {
+                    continue;
+                }
+            }
+            holding.push(decision);
+        }
+        Ok((holding, console))
+    }
+
     /// The live owner answers recorded in session that `name` recorded, or
-    /// that answer a question `name` asked, oldest said first, each with
+    /// that answer a question `name` asked, or that are on a ticket `name`
+    /// asked about or recorded a decision on, oldest said first, each with
     /// whether it holds.
     pub fn session_answers(&self, name: &str) -> Result<Vec<SessionAnswer>, StoreError> {
         let decisions = self.select_decisions(
             "WHERE kind = 'owner_session' AND retracted_at IS NULL
                AND (recorded_by = ?1
-                    OR topic IN (SELECT id FROM posts WHERE sender = ?1))
+                    OR topic IN (SELECT id FROM posts WHERE sender = ?1)
+                    OR ticket_id IN (SELECT ticket FROM posts
+                                     WHERE sender = ?1 AND ticket IS NOT NULL)
+                    OR ticket_id IN (SELECT ticket_id FROM decisions
+                                     WHERE (recorded_by = ?1 OR decided_by = ?1)
+                                       AND ticket_id IS NOT NULL))
              ORDER BY said_at, id",
             [name],
         )?;
@@ -680,5 +772,162 @@ mod tests {
         assert_eq!(retraction.reparked, None);
         let last = store.events(id).unwrap().pop().unwrap();
         assert_eq!(last.name, DECISION_RETRACTED);
+    }
+
+    /// A day the month does not have is refused, not carried into the next
+    /// month; a leap day is taken in a leap year only.
+    #[test]
+    fn said_at_refuses_a_day_the_month_does_not_have() {
+        for refused in [
+            "2026-02-31T00:00:00Z",
+            "2026-02-29T00:00:00Z",
+            "2026-04-31T00:00:00Z",
+            "2100-02-29T00:00:00Z",
+        ] {
+            assert!(parse_said_at(refused).is_err(), "{refused} was taken");
+        }
+        for taken in ["2028-02-29T00:00:00Z", "2026-01-31T00:00:00Z"] {
+            assert!(parse_said_at(taken).is_ok(), "{taken} was refused");
+        }
+    }
+
+    /// The words are stored and reported exactly as given.
+    #[test]
+    fn the_owners_words_are_kept_exactly() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let mut words = said(Some(id), None, store.now());
+        words.text = "  Yes, install it.\n";
+        let decision = store.record_owner_said(&words).unwrap();
+        assert_eq!(decision.text, "  Yes, install it.\n");
+        assert_eq!(store.decisions(id).unwrap()[0].text, decision.text);
+        let reports = store.posts_since(Timestamp(0)).unwrap();
+        assert!(reports[0].body.contains("\"  Yes, install it.\n\""));
+        words.text = " \n";
+        assert!(store.record_owner_said(&words).is_err());
+    }
+
+    /// A retraction written while the ticket is already parked on its
+    /// questions leaves that park the last record, so an answer is taken.
+    #[test]
+    fn a_retraction_leaves_an_existing_park_the_last_record() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let park = json!({"step": "questions", "reason": "questions", "seen": "q", "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+        let decision = store
+            .record_owner_said(&said(Some(id), None, store.now()))
+            .unwrap();
+        let retraction = store.retract_decision(&decision.name(), "owner").unwrap();
+        assert_eq!(retraction.reparked, None);
+        let rows = store.events(id).unwrap();
+        assert_eq!(rows.last().unwrap().name, DECISION_RETRACTED);
+        assert_eq!(super::super::last_record(&rows).unwrap().name, "parked");
+    }
+
+    /// A bare unpark names no retracted decision, and none an owner answer
+    /// said later replaced, as its ruling.
+    #[test]
+    fn a_bare_unpark_names_no_retracted_or_replaced_ruling() {
+        let (store, clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let park = json!({"step": "fix", "reason": "ci_failed", "seen": "", "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+        let start = store.now();
+        clock.advance(Duration::from_secs(1));
+        let kept = store
+            .record_decision(
+                id,
+                DecisionKind::Role,
+                "Keep.",
+                None,
+                Some("surveyor"),
+                None,
+            )
+            .unwrap();
+        let only = store
+            .record_owner_said(&said(Some(id), None, start))
+            .unwrap();
+        store.retract_decision(&only.name(), "owner").unwrap();
+        let row = store.unpark(id, "surveyor", || Ok(())).unwrap();
+        assert_eq!(row.payload["ruling"], kept.name().as_str());
+
+        // An earlier record replaced by a later one: the later is the ruling.
+        store.append_event(id, "parked", &park).unwrap();
+        clock.advance(Duration::from_secs(1));
+        let first = store
+            .record_owner_said(&said(Some(id), None, store.now()))
+            .unwrap();
+        clock.advance(Duration::from_secs(1));
+        let second = store
+            .record_owner_said(&said(Some(id), None, store.now()))
+            .unwrap();
+        store.retract_decision(&second.name(), "owner").unwrap();
+        let row = store.unpark(id, "surveyor", || Ok(())).unwrap();
+        assert_eq!(row.payload["ruling"], first.name().as_str());
+
+        // A newer record said earlier than an older one is replaced by it.
+        store.append_event(id, "parked", &park).unwrap();
+        clock.advance(Duration::from_secs(1));
+        let said_later = store
+            .record_owner_said(&said(Some(id), None, store.now()))
+            .unwrap();
+        store
+            .record_owner_said(&said(Some(id), None, start))
+            .unwrap();
+        let row = store.unpark(id, "surveyor", || Ok(())).unwrap();
+        assert_eq!(row.payload["ruling"], said_later.name().as_str());
+    }
+
+    /// When a console answer replaces an answer in session, the amendments
+    /// carry the console answer; when a later answer in session replaces
+    /// the console answer, they carry that and not the console answer. The
+    /// reads mark which holds.
+    #[test]
+    fn the_answer_that_holds_is_the_one_carried_and_marked() {
+        let (store, clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let session = store
+            .record_owner_said(&said(Some(id), None, store.now()))
+            .unwrap();
+        clock.advance(Duration::from_secs(60));
+        let asked = question(&store, Some(id));
+        console_answer(&store, asked);
+        let (held, console) = store.holding_decisions(id).unwrap();
+        assert!(held.is_empty(), "{held:?}");
+        assert_eq!(console.len(), 1);
+        assert!(store.console_answer_holds(&console[0]).unwrap());
+        assert!(!store.owner_answer_holds(&session).unwrap());
+
+        clock.advance(Duration::from_secs(60));
+        let later = store
+            .record_owner_said(&said(Some(id), None, store.now()))
+            .unwrap();
+        let (held, console) = store.holding_decisions(id).unwrap();
+        assert_eq!(
+            held.iter().map(Decision::name).collect::<Vec<_>>(),
+            [later.name()]
+        );
+        assert!(console.is_empty());
+        let answers = store.owner_answers("surveyor").unwrap();
+        assert_eq!(answers.len(), 1);
+        assert!(!answers[0].holds);
+        assert!(!store.console_answer_holds(&answers[0].post).unwrap());
+    }
+
+    /// A role that asked about a ticket reads an answer another role
+    /// recorded on it, by its own name.
+    #[test]
+    fn a_role_reads_a_reversal_another_role_recorded_on_its_ticket() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        question(&store, Some(id));
+        let mut words = said(Some(id), None, store.now());
+        words.recorded_by = "flywheel";
+        store.record_owner_said(&words).unwrap();
+        let seen = store.session_answers("surveyor").unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].decision.recorded_by.as_deref(), Some("flywheel"));
+        assert!(store.session_answers("switchyard").unwrap().is_empty());
     }
 }

@@ -6348,3 +6348,72 @@ fn a_retracted_owner_answer_is_absent_from_the_next_brief() {
     assert!(build.brief.contains(answer));
     assert!(!build.brief.contains(said), "{}", build.brief);
 }
+
+/// A console answer the owner gave after an answer recorded in session
+/// replaces it, and the brief carries the console answer in its place, not
+/// neither.
+#[test]
+fn a_later_console_answer_is_carried_in_the_brief_in_place_of_the_session_answer() {
+    use yard::store::{NewPost, PostKind};
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let questions = JobOutput::Questions {
+        questions: vec!["Does the widget refuse a fifth item or drop it?".to_string()],
+    };
+    world
+        .jobs
+        .script(JobKind::Questions, JobState::Succeeded, questions);
+    assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
+
+    let said = "Drop it silently";
+    world
+        .store
+        .record_owner_said(&yard::store::OwnerSaid {
+            ticket: Some(ticket),
+            topic: None,
+            text: said,
+            recorded_by: "surveyor",
+            said_at: world.store.now(),
+        })
+        .unwrap();
+    world.clock.advance(std::time::Duration::from_millis(5));
+    let body = r#"{"topic": "t", "keep_list": false, "title": "Refuse?", "context": [], "options": [{"key": "A", "label": "Refuse", "recommended": true, "for": [], "against": []}], "recommendation": "A."}"#;
+    let question = world
+        .store
+        .new_post(&NewPost {
+            sender: "surveyor".into(),
+            addressee: Some("owner".into()),
+            kind: PostKind::Question,
+            ticket: Some(ticket),
+            reply_to: None,
+            body: body.into(),
+        })
+        .unwrap();
+    world.clock.advance(std::time::Duration::from_millis(5));
+    world
+        .store
+        .new_post(&NewPost {
+            sender: "owner".into(),
+            addressee: None,
+            kind: PostKind::Answer,
+            ticket: None,
+            reply_to: Some(question.id),
+            body: "A. Refuse it with an error".into(),
+        })
+        .unwrap();
+    let by = "surveyor".to_string();
+    append(&world, ticket, &Event::QuestionsAnswered { by });
+    world
+        .store
+        .append_event(ticket, "unparked", &serde_json::json!({ "by": "surveyor" }))
+        .unwrap();
+    assert_eq!(world.run(ticket), done());
+    let started = world.jobs.started();
+    let build = started.iter().find(|s| s.kind == JobKind::Build).unwrap();
+    assert!(
+        build.brief.contains("A. Refuse it with an error"),
+        "{}",
+        build.brief
+    );
+    assert!(!build.brief.contains(said), "{}", build.brief);
+}

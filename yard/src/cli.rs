@@ -1166,7 +1166,8 @@ pub fn execute_store_guarded(
                 let lines = answers.iter().map(|answer| {
                     let signed = if answer.signed { "signed" } else { "unsigned" };
                     let passkey = answer.passkey.as_deref().unwrap_or("-");
-                    format!("{}\t{signed}\t{passkey}", post_line(&answer.post))
+                    let holds = if answer.holds { "holds" } else { "replaced" };
+                    format!("{}\t{signed}\t{passkey}\t{holds}", post_line(&answer.post))
                 });
                 let text = lines
                     .chain(session.iter().map(session_answer_line))
@@ -1347,7 +1348,7 @@ pub fn execute_store_guarded(
                     &OwnerSaid {
                         ticket: Some(*ticket),
                         topic: None,
-                        text: answer.trim(),
+                        text: &answer,
                         recorded_by: by,
                         said_at,
                     },
@@ -4543,9 +4544,9 @@ esac
         let lines: Vec<&str> = out.text.lines().collect();
         assert_eq!(lines.len(), 3, "{}", out.text);
         for ((line, id), end) in lines.iter().zip(&answers).zip([
-            "\tA. Yes\tsigned\tphone",
-            "\tA. Yes\tunsigned\tmac",
-            "\tA. Yes\tunsigned\t-",
+            "\tA. Yes\tsigned\tphone\tholds",
+            "\tA. Yes\tunsigned\tmac\tholds",
+            "\tA. Yes\tunsigned\t-\tholds",
         ]) {
             assert!(line.starts_with(&format!("{id}\t")), "{line}");
             assert!(line.ends_with(end), "{line}");
@@ -4599,5 +4600,58 @@ esac
             .yard(&["read", "--for", "surveyor", "--decisions"])
             .unwrap();
         assert_eq!(read.text, "");
+    }
+
+    /// A console answer a later answer in session replaces is marked
+    /// `replaced` in `read --decisions`, and the session answer `holds`.
+    #[test]
+    fn read_decisions_marks_a_console_answer_a_later_session_answer_replaces() {
+        let world = World::new("console-replaced");
+        crate::store::testing::ticket(&world.store, "One", &[]);
+        let body = r#"{"topic": "t", "keep_list": false, "title": "May I?", "context": [], "options": [{"key": "A", "label": "Yes", "recommended": true, "for": [], "against": []}], "recommendation": "A."}"#;
+        let question = world
+            .store
+            .new_post(&NewPost {
+                sender: "surveyor".into(),
+                addressee: Some("owner".into()),
+                kind: PostKind::Question,
+                ticket: Some(TicketId(1)),
+                reply_to: None,
+                body: body.into(),
+            })
+            .unwrap();
+        world
+            .store
+            .new_post(&NewPost {
+                sender: "owner".into(),
+                addressee: None,
+                kind: PostKind::Answer,
+                ticket: None,
+                reply_to: Some(question.id),
+                body: "A. Yes".into(),
+            })
+            .unwrap();
+        let later = (world.store.now().0 + 30_000).to_string();
+        world
+            .yard(&[
+                "decision",
+                "record",
+                "--owner-said",
+                "No, do not.",
+                "--ticket",
+                "t-1",
+                "--by",
+                "surveyor",
+                "--said-at",
+                &later,
+            ])
+            .unwrap();
+        let read = world
+            .yard(&["read", "--for", "surveyor", "--decisions"])
+            .unwrap();
+        let lines: Vec<&str> = read.text.lines().collect();
+        assert_eq!(lines.len(), 2, "{}", read.text);
+        assert!(lines[0].ends_with("\treplaced"), "{}", lines[0]);
+        assert!(lines[1].ends_with("\tin_session\tholds"), "{}", lines[1]);
     }
 }
