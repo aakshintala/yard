@@ -21,7 +21,7 @@ python3 -I - "$here" "$here/../docs/design/console-api.md" <<'PY'
 import copy, glob, json, os, re, shutil, sys, tempfile
 
 HOME_RE = re.compile(r"(?<![\w.-])/(Users|home)(?![\w-])")
-NOT_BUILT_RE = re.compile(r"not built \([^)]+\)")
+NOT_BUILT_RE = re.compile(r"not built \(t-\d+\)")
 
 
 def check_all(root, doc):
@@ -39,7 +39,7 @@ def check_all(root, doc):
             errors.append(f"{sec.splitlines()[0]}: no Fixture line")
             continue
         paths, types = [], {}
-        for cell, typ, meaning in re.findall(r"^\| (`[^|]+`) \| ([^|]*) \|([^|]*)", sec, flags=re.M):
+        for cell, typ, meaning in re.findall(r"^\| (`[^|]+`) \| ([^|]*) \|((?:\\\||[^|])*)", sec, flags=re.M):
             if NOT_BUILT_RE.search(meaning):
                 continue  # named ahead of its code: the ticket that builds it removes the mark
             for p in re.findall(r"[a-z0-9_\[\].]+", cell.replace("`", "")):
@@ -196,15 +196,24 @@ def selftest(root, doc):
         if not any(want in e for e in errs):
             sys.exit(f"check.sh: self-test: the check accepted a bad fixture ({label})")
 
-    # A row marked "not built (<ticket>)" needs no fixture field; the same row unmarked does.
-    row = "| `lessons_changed_7d` | integer | Lessons added"
+    # A row marked "not built (<ticket>)" needs no fixture field; the same row unmarked, or marked
+    # without a ticket, does. The row is found by its field name, not its prose.
     text = open(doc).read()
-    assert row in text, "check.sh: self-test: the lessons_changed_7d row moved"
-    with tempfile.TemporaryDirectory() as tmp:
-        marked = os.path.join(tmp, "console-api.md")
-        open(marked, "w").write(text.replace(row, row.replace("Lessons added", "not built (t-0). Lessons added")))
-        if any("lessons_changed_7d" in e for e in set_at_doc("roles/flywheel.json", lambda d: d.pop("lessons_changed_7d"), marked)):
-            sys.exit("check.sh: self-test: the check rejected a missing field marked not built")
+    row = re.search(r"^\| `lessons_changed_7d` \| [^|]* \| ", text, flags=re.M)
+    assert row, "check.sh: self-test: the lessons_changed_7d row moved"
+    drop = lambda d: d.pop("lessons_changed_7d")
+    for label, prefix, skipped in [
+        ("marked", "not built (t-0). ", True),
+        ("marked after an escaped pipe", "A \\| B; not built (t-0). ", True),
+        ("marked without a ticket", "not built (yet). ", False),
+        ("unmarked", "", False),
+    ]:
+        with tempfile.TemporaryDirectory() as tmp:
+            variant = os.path.join(tmp, "console-api.md")
+            open(variant, "w").write(text[:row.end()] + prefix + text[row.end():])
+            rejected = any("lessons_changed_7d" in e for e in set_at_doc("roles/flywheel.json", drop, variant))
+        if rejected == skipped:
+            sys.exit(f"check.sh: self-test: wrong verdict on a missing field ({label})")
 
 
 root, doc = sys.argv[1], sys.argv[2]
