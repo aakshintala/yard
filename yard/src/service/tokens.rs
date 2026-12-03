@@ -30,7 +30,7 @@ pub fn token_command(
     config: &Config,
 ) -> Result<Output, CliError> {
     let identity = &config.identity;
-    if caller.token == Presented::Bad {
+    if caller.token.is_rejected() {
         return Err(unauthorized());
     }
     let actor = caller.actor.name();

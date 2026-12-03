@@ -204,7 +204,7 @@ impl Server {
         let name = caller.actor.name();
         let word = command_word(&request.command);
         eprintln!("yardd: {word} from {name}");
-        if caller.token == Presented::Bad {
+        if caller.token.is_rejected() {
             eprintln!("yardd: {word} from {name} carried a token that is not valid");
         }
         Ok(caller)
@@ -220,7 +220,9 @@ impl Server {
         let word = command_word(command);
         // A token that is missing from the store, expired, revoked or bound
         // to another uid: one answer, with no detail about which.
-        if caller.token == Presented::Bad && (on || authz::always_applied(command)) {
+        if caller.token == Presented::Retired
+            || (caller.token == Presented::Bad && (on || authz::always_applied(command)))
+        {
             return Err(CliError::Service("unauthorized".to_string()));
         }
         let refusals = [

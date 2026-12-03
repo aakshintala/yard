@@ -561,13 +561,20 @@ const RESERVED_NAMES: [&str; 3] = ["owner", "admin", "all"];
 pub const DEFAULT_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
 
 impl Config {
-    /// The roles: the keys of `[roles]`, or [`DEFAULT_ROLES`] without it.
-    /// The names `yard status --role` takes and the console lists.
+    /// The roles: [`DEFAULT_ROLES`], which stay roles when `[roles]` leaves
+    /// them out, then the other keys of `[roles]`. The names `yard status
+    /// --role` takes and the console lists.
     pub fn role_names(&self) -> Vec<&str> {
-        match &self.roles {
-            None => DEFAULT_ROLES.to_vec(),
-            Some(roles) => roles.keys().map(String::as_str).collect(),
+        let mut names = DEFAULT_ROLES.to_vec();
+        if let Some(roles) = &self.roles {
+            names.extend(
+                roles
+                    .keys()
+                    .map(String::as_str)
+                    .filter(|name| !DEFAULT_ROLES.contains(name)),
+            );
         }
+        names
     }
 
     /// The settings of role `name`: its table, or the defaults.
@@ -980,17 +987,21 @@ mod tests {
     }
 
     #[test]
-    fn the_roles_are_the_tables_keys_and_the_defaults_only_with_no_table() {
+    fn the_built_ins_are_roles_whether_or_not_the_table_names_them() {
         let full = testing::text("yard.db");
         let names = |more: &str| {
             let config = Config::parse(&(full.clone() + more), Path::new("")).unwrap();
             config.role_names().join(" ")
         };
         assert_eq!(names(""), "surveyor flywheel switchyard");
-        assert_eq!(names("\n[roles]\n"), "");
+        assert_eq!(names("\n[roles]\n"), "surveyor flywheel switchyard");
         assert_eq!(
             names("\n[roles.design]\n\n[roles.coordinator]\n"),
-            "coordinator design"
+            "surveyor flywheel switchyard coordinator design"
+        );
+        assert_eq!(
+            names("\n[roles.flywheel]\n\n[roles.coordinator]\n"),
+            "surveyor flywheel switchyard coordinator"
         );
     }
 

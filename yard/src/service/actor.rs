@@ -44,6 +44,16 @@ pub enum Presented {
     Valid(Box<Token>),
     /// Unknown, expired, revoked, or bound to another uid.
     Bad,
+    /// Live, but its role has left the config. Refused as `unauthorized`
+    /// under every `enforce` value.
+    Retired,
+}
+
+impl Presented {
+    /// A token that is not valid: the answer is `unauthorized`.
+    pub fn is_rejected(&self) -> bool {
+        matches!(self, Presented::Bad | Presented::Retired)
+    }
 }
 
 /// The actor and the token behind it.
@@ -80,7 +90,13 @@ pub fn resolve(
             Some(row)
                 if row.live(store.now())
                     && row.bind_uid.is_none_or(|uid| uid == peer)
-                    && role_of(&row.identity).is_none_or(|role| config.grants(role).is_some())
+                    && role_of(&row.identity).is_some_and(|role| config.grants(role).is_none()) =>
+            {
+                Presented::Retired
+            }
+            Some(row)
+                if row.live(store.now())
+                    && row.bind_uid.is_none_or(|uid| uid == peer)
                     && store.token_used(row.id, &format!("socket:{peer}"))? =>
             {
                 Presented::Valid(Box::new(row))

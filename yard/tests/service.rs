@@ -2589,6 +2589,77 @@ fn a_bare_built_in_token_row_is_its_role_and_a_role_that_left_the_config_is_unau
     assert_eq!(refusal(listed), "unauthorized");
 }
 
+fn row(world: &World, identity: &str, token: &str) {
+    let new = yard::store::NewToken {
+        identity: identity.to_string(),
+        hash: yard::service::actor::hash(token),
+        scope: json!({}),
+        bind_uid: Some(role_uid()),
+        ticket: None,
+        claim_gen: None,
+        expires_at: None,
+    };
+    world.store.issue_token(&new, "admin").unwrap();
+}
+
+#[test]
+fn a_token_whose_role_left_the_config_is_unauthorized_under_every_enforce_value() {
+    for enforce in ["off", "warn", "on"] {
+        let world = enforcing(&format!("retired-{enforce}"), enforce);
+        world.ticket("a", TicketKind::Task);
+        row(&world, "role:design", "yard_role_design");
+        let listed = ask_as(
+            &world,
+            &["ticket", "list"],
+            role_uid(),
+            Some("yard_role_design"),
+        );
+        assert_eq!(refusal(listed), "unauthorized", "{enforce}");
+    }
+}
+
+#[test]
+fn revoking_a_built_in_role_by_identity_ends_its_bare_and_prefixed_rows() {
+    let world = World::new("revoke-legacy-role");
+    row(&world, "surveyor", "yard_role_old");
+    row(&world, "role:surveyor", "yard_role_new");
+    row(&world, "role:flywheel", "yard_role_other");
+    let revoked = ask_as(
+        &world,
+        &["token", "revoke", "--identity", "role:surveyor"],
+        own(),
+        None,
+    );
+    let Response::Ok(revoked) = revoked else {
+        panic!("{revoked:?}")
+    };
+    assert_eq!(revoked.text, "revoked 2");
+    let live = world.store.live_tokens().unwrap();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].identity, "role:flywheel");
+}
+
+#[test]
+fn completing_a_role_rotation_records_the_bare_role_name() {
+    let world = enforcing_with("rotate-role-name", "\n[roles.coordinator]\n");
+    let old = role_token(&world, "coordinator");
+    let new = issued(ask_as(&world, &["token", "rotate"], role_uid(), Some(&old)));
+    let used = ask_as(&world, &["ticket", "list"], role_uid(), Some(&new));
+    assert!(matches!(used, Response::Ok(_)), "{used:?}");
+    let old_row = world
+        .store
+        .token_by_hash(&yard::service::actor::hash(&old))
+        .unwrap()
+        .unwrap();
+    assert_eq!(old_row.revoked_by.as_deref(), Some("coordinator"));
+    let audit = world.store.audit_rows().unwrap();
+    let revoke = audit
+        .iter()
+        .find(|(_, action, _)| action == "token.revoke")
+        .unwrap();
+    assert_eq!(revoke.0, "coordinator");
+}
+
 #[test]
 fn under_on_a_lane_unparks_only_its_own_ticket_and_only_a_park_that_is_no_brake() {
     let world = enforcing("on-lane-unpark", "on");
