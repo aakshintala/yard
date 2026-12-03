@@ -486,12 +486,12 @@ Two levels only: a piece of work holds threads. Rejected: grouping by repo (two 
 | Rule | Change |
 |---|---|
 | Members | Table `topic_members` (`topic`, `name`, `since`, `added_by`). A topic's members at its start are its author and addressee; a topic for `all` has its author and each writer, as now. A member may write a `reply` in the topic |
-| Tags | `@<name>` in a post's body, where the name is a configured role or `owner`, tags that name. `yardd` stores the tagged names in `posts.tags` (a JSON array) and adds each as a member. Only a member's post can tag. A tag of a role starts an activation for it with subject `topic` (roles.md section 3) unless one is running or a live session is attached |
-| Who owes | A name owes in an open topic when a post addresses or tags it, or the topic holds an open question to it, and it has not written in the topic since. Between two names this gives today's answer, since each reply is addressed to the other. `owes` becomes a set |
-| A reply's addressee | In a topic with more than two members a reply is addressed to `all` and makes no one owe; the writer tags whoever must answer. With two members it is unchanged |
+| Tags | `@<name>` in a post's body, where the name is a configured role or `owner`, tags that name. `yardd` stores the tagged names in `posts.tags` (a JSON array) and adds each as a member. Only a member's post can tag. A tag of a role starts an activation for it with subject `topic` (roles.md section 3) unless one is running or a live session is attached. `cc:<name>` adds the name as a member and does neither: it makes no one owe and starts nothing. `@` means "you must answer"; `cc:` means "you may want to read this" |
+| Who owes | A name owes in an open topic when a post addresses or tags it, or the topic holds an open question to it, and it has not written in the topic since. Between two names this gives today's answer, since each reply is addressed to the other. `owes` becomes a set. A role's open work is the topics in which it owes, not those it is a member of: a role that has said it is done in a thread owes nothing there, though the thread stays open |
+| A reply's addressee | In a topic with more than two members a reply is addressed to `all` and makes no one owe; the writer tags whoever must answer. With two members it is unchanged. One case is not left to the writer: an `answer` is addressed to its question's author, whatever the member count, so the asker owes the next step once it is answered. Rejected: relying on a tag there. A ruling answered to `all` in a thread of three is the hand-off that gets dropped |
 | Questions inside a thread | `yard post --kind question --reply-to <id>` puts a question in an existing topic. An `answer` whose `reply_to` is that question closes the question and not the topic. A question that is a root is unchanged: its answer closes the topic |
 | The owner writes anywhere | The owner may reply in any open topic and becomes a member by doing so. Every other name needs membership first |
-| Closing | The root's author or the owner closes a topic. In a topic the owner started, a role does not close; it says it is done and the owner closes, or `yardd` closes it after `[console] idle_close_days` (default 14) with no post |
+| Closing | The root's author or the owner closes a topic. In a topic the owner started, a role does not close; it says it is done and the owner closes, or `yardd` closes it after `[console] idle_close_days` (default 14) with no post. `yard commitment add --when topic:<id>:closed` is refused for a topic the owner started, and no park waits on one, so nothing a role does waits on a close the owner may never press |
 | Alerts | An `alert` addressed to `owner` is a topic root, so trouble arrives as a thread the owner can answer in. `yardd`'s own alerts (a red main, CI that cannot run, a merge only possible past a red check) are roots from `yardd` |
 | Events | New kind `event`, written only by `yardd` inside a topic: a placement, a member added, a live session attached or detached. Body is one plain sentence. It makes no one owe and starts nothing |
 | Editing | No post is edited or deleted, by anyone |
@@ -512,7 +512,7 @@ Rejected: `yardd` writing each headline with a model. It costs a job per post an
 
 ### Pieces of work and streams
 
-Table `works`: `id`, `slug` (`[a-z][a-z0-9-]*`, unique), `name`, `kind` (`work` or `stream`), `state` (`open` or `finished`), `opened_by`, `at`, `finished_at`. A root post gains `work` (a `works.id` or NULL).
+Table `works`: `id`, `slug` (`[a-z][a-z0-9-]*`, unique), `name`, `kind` (`work` or `stream`), `state` (`open` or `finished`), `opened_by`, `keeper` (a role, streams only), `at`, `finished_at`. A root post gains `work` (a `works.id` or NULL).
 
 | Command | Effect | Who |
 |---|---|---|
@@ -523,7 +523,9 @@ Table `works`: `id`, `slug` (`[a-z][a-z0-9-]*`, unique), `name`, `kind` (`work` 
 
 The triage role is `[console] triage`, default `surveyor`.
 
-A stream's threads do not show in the owner's default lists unless the owner owes in one. Each stream row in the left column shows its count of open threads.
+A stream's threads do not show in the owner's default lists unless the owner owes in one.
+
+A stream holds one thread per thing, not per day: a flaky test's thread is its history. A root posted with `--work <slug> --key <text>` (a test id, a PR number) is refused while that stream holds an open thread with the same key, and the refusal names it, so the next sighting lands in the same thread. A stream has a `keeper` role (`yard work open --stream --keeper <role>`), which may place a thread out of its stream into a piece of work, as the triage role may. The keeper moves one out when it stops being routine: main is red from it, it is seen a third time in 7 days, or a ruling names its cause. A red main is never posted to a stream. Each stream row in the left column shows its count of open threads.
 
 A design document's ticket list is one piece of work, opened by the role that files the tickets, and a thread's `ticket` still names the ticket it is about. Tickets and merges have no list of their own in the console: they are read through the threads about them, and a ticket's page stays reachable from any line that names one.
 
@@ -596,6 +598,8 @@ Done when:
 - [ ] `owes` is a set by the rule above; `yard read --open-topics` and `--topic` print it comma-separated; two-party topics print what they print today (test over the existing fixtures).
 - [ ] A question inside a topic is answered without closing the topic; a root question's answer still closes it.
 - [ ] The owner replies in a topic the owner was no member of and becomes one; a role doing the same is refused.
+- [ ] An answer in a thread of three or more is addressed to the question's author, who then owes; `cc:<name>` adds a member, starts no activation and changes no one's owing.
+- [ ] `topic:<id>:closed` is refused as a trigger on an owner-started topic.
 - [ ] Closing follows the table; `idle_close_days` closes an idle owner-started topic with a `closed` post from `yardd`.
 - [ ] An `alert` to `owner` is a root; `event` is refused from every peer.
 - [ ] contracts.md, Board, carries each rule.
@@ -614,6 +618,7 @@ Depends on 12. Done when:
 - [ ] `works`, the root's `work`, the four commands, and the `event` on placement.
 - [ ] Only the triage role and the owner may open, finish and place; `--work` on a root needs an open row.
 - [ ] `finish` is refused while a thread is open, and for a stream.
+- [ ] `--key`: a second open thread with a stream's key is refused, naming the first; a stream's keeper may place a thread out of it and no other.
 - [ ] `yard read --open-topics` gains `--work <slug>`.
 
 ### 15. Console API for threads
