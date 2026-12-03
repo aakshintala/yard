@@ -105,10 +105,10 @@ async function passkey(publicKey) {
 /* Passkeys work only at the console's own address. On a loopback page whose origin is another host, say so in
    a sheet of its own, which stands over any detail or confirm sheet, and try nothing the browser would refuse. */
 async function signIn() {
-  const target = typeof originTarget === "undefined" ? null : await originTarget;
+  const target = typeof originTarget === "undefined" ? null : await originTarget();
   if (target) {
     const s = $("#signin");
-    $("#signin-body").innerHTML = `Passkeys work only at the console's own address: <a href="${esc(target)}">${esc(new URL(target).origin)}</a>. Open it there and sign in.`;
+    $("#signin-body").innerHTML = `Passkeys work only at the console's own address: <a href="${esc(target)}">${esc(new URL(target).origin)}</a>. Open it there and sign in. Text you have not sent stays in this page: copy it first.`;
     if (!s.open) s.showModal();
     throw new Error("passkeys work only at the console's own address");
   }
@@ -755,7 +755,7 @@ function keyAction(e, { typing, sheet, g }) {
 const isField = el => !!el && (el.tagName === "TEXTAREA" || el.tagName === "SELECT" || (el.tagName === "INPUT" && !["radio", "checkbox", "button"].includes(el.type)) || el.isContentEditable);
 let gAt = 0;
 document.addEventListener("keydown", e => {
-  const act = keyAction(e, { typing: isField(document.activeElement), sheet: $("#sheet").open, g: Date.now() - gAt < 1500 });
+  const act = keyAction(e, { typing: isField(document.activeElement), sheet: $("#sheet").open || $("#signin").open, g: Date.now() - gAt < 1500 });
   gAt = 0;
   if (!act) return;
   if (act === "g") { gAt = Date.now(); return; }

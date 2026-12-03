@@ -9,19 +9,30 @@ function elsewhere(page, origin) {
   if (!LOOPBACK.test(here.hostname) || LOOPBACK.test(there.hostname)) return null;
   return new URL(here.pathname + here.search + here.hash, there).href;
 }
-/* The URL to send the reader to, resolved once: the notice and the sign-in sheet both use it. */
-const originTarget = (async () => {
-  try {
+/* The console's origin, once read. A failed read is not remembered: the next ask reads again. */
+let known;
+async function consoleOrigin() {
+  if (known === undefined) {
     const r = await fetch(new URL("auth/origin", location.href), { headers: { Accept: "application/json" } });
-    return r.ok ? elsewhere(location.href, (await r.json()).origin) : null;
-  } catch (e) { return null; }   // No notice: the page works as it did.
-})();
-originTarget.then(target => {
-  if (!target) return;
-  const notice = document.querySelector("#origin-notice"), link = document.createElement("a");
-  link.href = target;
-  link.textContent = new URL(target).origin;
-  notice.textContent = "Passkeys work only at the console's own address: ";
-  notice.append(link);
-  notice.hidden = false;
-});
+    if (!r.ok) return null;
+    known = (await r.json()).origin || null;
+  }
+  return known;
+}
+/* The URL to send the reader to, worked out from the page as it is now (the view and topic open at this moment),
+   or null: this page works as it did, or the origin is not known yet. */
+async function originTarget() {
+  try { return elsewhere(location.href, await consoleOrigin()); } catch (e) { return null; }
+}
+function showNotice(tries) {
+  originTarget().then(target => {
+    if (!target) { if (known === undefined && tries < 6) setTimeout(() => showNotice(tries + 1), 5000); return; }   // a read that failed is tried again
+    const notice = document.querySelector("#origin-notice"), link = document.createElement("a");
+    link.href = target;
+    link.textContent = new URL(target).origin;
+    notice.textContent = "Passkeys work only at the console's own address: ";
+    notice.append(link);
+    notice.hidden = false;
+  });
+}
+showNotice(0);

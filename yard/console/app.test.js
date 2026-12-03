@@ -214,7 +214,7 @@ test("a sign-in from a loopback page names the console's own address in the shee
     calls.push(String(url));
     return { ok: false, status: 401, json: async () => ({ ok: false, error: "sign_in", detail: "sign in" }) };
   } });
-  page.run(`var originTarget = Promise.resolve("https://box.tail.ts.net/")`);
+  page.run(`var originTarget = async () => "https://box.tail.ts.net/"`);
   const sheet = page.el("#signin");
   let shown = 0;
   sheet.showModal = () => { shown++; };
@@ -785,6 +785,8 @@ test("System lists each passkey with its kind in words and offers another", () =
   const html = page.run(`SCREENS.system(${JSON.stringify(system)})`);
   for (const words of ["Built into this kind of device", "Separate key or another device", "Not recorded"]) assert.ok(html.includes(words), words);
   assert.match(html, /<a class="btn" href="enrol">Add another passkey<\/a>/);
+  const one = page.run(`SCREENS.system(${JSON.stringify({ ...system, passkeys: [system.passkeys[0]] })})`);
+  assert.match(one, /<a class="btn" href="enrol">Add another passkey<\/a>/);
   const none = page.run(`SCREENS.system(${JSON.stringify({ ...system, passkeys: [] })})`);
   assert.ok(!none.includes("Add another passkey"));
   assert.match(none, /yard owner enroll/);
@@ -814,6 +816,37 @@ test("the origin notice shows only on a loopback page whose origin is another ho
   assert.match(notice.textContent, /Passkeys work only at the console's own address/);
   assert.equal(notice.children[0].href, "https://box.tail.ts.net/");
   assert.equal(notice.children[0].textContent, "https://box.tail.ts.net");
+});
+
+test("the sign-in link follows the page as it is now, and a failed origin read is tried again", async () => {
+  const location = { href: "http://localhost:7878/#needs" };
+  let fail = true;
+  const ctx = vm.createContext({
+    URL, location, setTimeout: () => {},
+    document: { querySelector: () => ({ append() {} }), createElement: () => ({}) },
+    fetch: async () => { if (fail) throw new Error("offline"); return { ok: true, json: async () => ({ origin: "https://box.tail.ts.net" }) }; }
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "origin.js"), "utf8"), ctx);
+  assert.equal(await vm.runInContext("originTarget()", ctx), null);   // offline at load
+  fail = false;
+  location.href = "http://localhost:7878/#needs/topic/7";             // the owner opened a topic since
+  assert.equal(await vm.runInContext("originTarget()", ctx), "https://box.tail.ts.net/#needs/topic/7");
+  location.href = "http://localhost:7878/#system";
+  assert.equal(await vm.runInContext("originTarget()", ctx), "https://box.tail.ts.net/#system");
+});
+
+test("Escape with the sign-in dialog open leaves the open topic alone", async () => {
+  const page = boot({ fixtures: true, fetch: down, wide: true });
+  await tick();
+  page.go("needs/topic/1");
+  assert.ok(page.run("state.detail"));
+  page.el("#signin").open = true;
+  page.key("Escape");
+  page.key("g"); page.key("t");
+  assert.equal(page.ctx.location.hash, "needs/topic/1", "the topic is still open");
+  page.el("#signin").open = false;
+  page.key("Escape");
+  assert.notEqual(page.ctx.location.hash, "needs/topic/1");
 });
 
 (async () => {
