@@ -62,7 +62,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `job_failed` | flywheel | A lane that cannot go on |
 | `finding_stuck` (review-rounds.md, #141) | flywheel | A finding two verifies left open: the lane cannot go on |
 | `ci_failed` | flywheel | The same |
-| `merge_conflict` | flywheel | A repair was tried and failed (contracts.md, Conductor). Once conductor-holes.md ticket H4 is built every conflict gets a repair, so this park means the resolver could not finish one, not that the ticket had used its one try |
+| `merge_conflict` | flywheel | Today: the ticket's one repair failed or was already spent, or the conflict was at the claim step or before a rerun, which get no repair (contracts.md, Conductor). After conductor-holes.md ticket H4: a repair was tried and failed, or the conflict was at the claim step, the one place that still gets none |
 | `merge_refused` | flywheel | |
 | `head_moved` | flywheel | Someone pushed to the lane's branch |
 | `round_limit` | flywheel | A brake |
