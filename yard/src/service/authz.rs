@@ -245,7 +245,7 @@ pub fn authorize(
             Owner | Admin => Ok(()),
             _ => refuse("stop a ticket's jobs"),
         },
-        Command::Pause | Command::Resume => match who {
+        Command::Pause { .. } | Command::Resume => match who {
             Owner | Admin => Ok(()),
             _ if granted(Grant::Pause) => Ok(()),
             _ => refuse("pause or resume launching"),

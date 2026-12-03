@@ -2,7 +2,7 @@
 //! test per status code. Each is a session write, made in the session of an
 //! enrolled passkey, but an answer to a keep-list question, which is signed.
 
-use super::passkey::{Authenticator, enrolled, request, sign};
+use super::passkey::{Authenticator, enrolled, enrolled_with, request, send_with, sign};
 use super::topics::{Q2, Q95};
 use super::*;
 use crate::store::{NewPost, PostKind, Topic};
@@ -583,4 +583,267 @@ fn a_retraction_is_a_session_write() {
         refused(world.addr, &phone, "/api/decisions/D-9-9/retract", "{}"),
         "404"
     );
+}
+
+/// A one-use challenge for `path` and `body` in `phone`'s session, with
+/// `[console] signed_writes` off: its id.
+fn bare_challenge(world: &World, phone: &Authenticator, path: &str, body: &str) -> String {
+    let asked = json!({"method": "POST", "path": path, "body": body}).to_string();
+    let (code, value) = post_json(world.addr, phone, "/auth/challenge", &asked);
+    assert_eq!(code, "200", "{value}");
+    assert_eq!(value["assertion"], false, "{value}");
+    assert!(value.get("publicKey").is_none(), "{value}");
+    value["id"].as_str().unwrap().to_string()
+}
+
+/// `body` posted to `path` in `session` with the challenge `id`, when given:
+/// the status and the JSON reply.
+fn with_challenge(
+    addr: SocketAddr,
+    session: Option<&str>,
+    path: &str,
+    body: &str,
+    id: Option<&str>,
+) -> (String, Value) {
+    let header = id.map_or(String::new(), |id| format!("X-Yard-Challenge: {id}\r\n"));
+    let answer = send_with(addr, session, "POST", path, body, &header);
+    let value = serde_json::from_str(self::body(&answer)).unwrap_or(Value::Null);
+    (status(&answer).to_string(), value)
+}
+
+/// Challenge, then send: the press as the app makes it with
+/// `signed_writes` off.
+fn press(world: &World, phone: &Authenticator, path: &str, body: &str) -> (String, Value) {
+    let id = bare_challenge(world, phone, path, body);
+    with_challenge(world.addr, Some(&phone.session), path, body, Some(&id))
+}
+
+#[test]
+fn with_signed_writes_off_a_session_and_a_challenge_answer_a_keep_list_question_and_pause() {
+    let (world, phone) = enrolled_with("w-off-session", false);
+    let path = keep_list_question(&world);
+    let (code, value) = press(&world, &phone, &path, r#"{"option": "A"}"#);
+    assert_eq!(code, "200", "{value}");
+    let answers = world.store.owner_answers("switchyard").unwrap();
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].passkey.as_deref(), Some("phone"));
+    assert!(!answers[0].signed);
+    assert!(
+        answers[0].approves,
+        "a session answer to a keep-list question counts"
+    );
+    assert_eq!(answers[0].how(), "session");
+
+    let (code, value) = press(
+        &world,
+        &phone,
+        "/api/actions/pause",
+        r#"{"reason": "box upgrade"}"#,
+    );
+    assert_eq!(code, "200", "{value}");
+    assert!(world.shared.lock().paused);
+    let system: Value = serde_json::from_str(body(&get(world.addr, "/api/system"))).unwrap();
+    assert_eq!(system["launching"]["on"], false, "{system}");
+    assert_eq!(system["launching"]["reason"], "box upgrade", "{system}");
+}
+
+#[test]
+fn with_signed_writes_off_a_one_use_write_without_its_challenge_is_refused() {
+    let (world, phone) = enrolled_with("w-off-no-challenge", false);
+    let path = keep_list_question(&world);
+    let s = Some(phone.session.as_str());
+    for (path, body) in [
+        (path.as_str(), r#"{"option": "A"}"#),
+        ("/api/actions/pause", "{}"),
+    ] {
+        let (code, value) = with_challenge(world.addr, s, path, body, None);
+        assert_eq!(code, "401", "{path}: {value}");
+        assert_eq!(value["error"], "challenge_required", "{value}");
+        // A challenge for another request does not do.
+        let other = bare_challenge(&world, &phone, path, r#"{"option": "B"}"#);
+        let (code, value) = with_challenge(world.addr, s, path, body, Some(&other));
+        assert_eq!(code, "401", "{path}: {value}");
+        assert_eq!(value["error"], "challenge_required", "{value}");
+    }
+    assert!(world.store.owner_answers("switchyard").unwrap().is_empty());
+    assert!(!world.shared.lock().paused);
+}
+
+#[test]
+fn with_signed_writes_on_the_challenge_asks_for_the_passkey() {
+    let (world, phone) = enrolled("w-on-challenge");
+    let asked = json!({"method": "POST", "path": "/api/actions/pause", "body": "{}"}).to_string();
+    let (code, value) = post_json(world.addr, &phone, "/auth/challenge", &asked);
+    assert_eq!(code, "200", "{value}");
+    assert_eq!(value["assertion"], true, "{value}");
+    assert!(value["publicKey"]["challenge"].is_string(), "{value}");
+}
+
+#[test]
+fn a_one_use_write_with_no_session_is_refused_under_either_setting() {
+    for signed_writes in [false, true] {
+        let (world, phone) = enrolled_with(&format!("w-no-session-{signed_writes}"), signed_writes);
+        let path = keep_list_question(&world);
+        // A challenge from a live session, sent without its cookie.
+        let id =
+            (!signed_writes).then(|| bare_challenge(&world, &phone, "/api/actions/pause", "{}"));
+        for (path, body) in [
+            (path.as_str(), r#"{"option": "A"}"#),
+            ("/api/actions/pause", "{}"),
+        ] {
+            let (code, value) = with_challenge(world.addr, None, path, body, id.as_deref());
+            assert_eq!(code, "401", "{path}: {value}");
+            assert_eq!(value["error"], "sign_in", "{value}");
+        }
+        assert!(world.store.owner_answers("switchyard").unwrap().is_empty());
+        assert!(!world.shared.lock().paused);
+    }
+}
+
+#[test]
+fn with_signed_writes_off_one_challenge_sent_twice_runs_once() {
+    let (world, phone) = enrolled_with("w-off-twice", false);
+    let path = keep_list_question(&world);
+    let body = r#"{"option": "A"}"#;
+    let id = bare_challenge(&world, &phone, &path, body);
+    let s = Some(phone.session.as_str());
+    let (code, value) = with_challenge(world.addr, s, &path, body, Some(&id));
+    assert_eq!(code, "200", "{value}");
+    let (code, value) = with_challenge(world.addr, s, &path, body, Some(&id));
+    assert_eq!(code, "401", "{value}");
+    assert_eq!(value["error"], "challenge_required", "{value}");
+    assert_eq!(world.store.owner_answers("switchyard").unwrap().len(), 1);
+
+    // At once: one of four runs.
+    let id = bare_challenge(&world, &phone, "/api/actions/pause", "{}");
+    let (addr, id) = (world.addr, id.as_str());
+    let ran = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(move || with_challenge(addr, s, "/api/actions/pause", "{}", Some(id)).0)
+            })
+            .collect();
+        threads
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .filter(|c| c == "200")
+            .count()
+    });
+    assert_eq!(ran, 1);
+}
+
+#[test]
+fn with_signed_writes_off_an_answer_to_a_question_without_keep_list_approves_nothing() {
+    let (world, phone) = enrolled_with("w-off-plain", false);
+    let question = root(&world, "surveyor", "owner", PostKind::Question, Q95);
+    let path = format!("/api/questions/{question}/answer");
+    // A session write: no challenge is needed.
+    let (code, value) = post_json(world.addr, &phone, &path, r#"{"option": "A"}"#);
+    assert_eq!(code, "200", "{value}");
+    let answers = world.store.owner_answers("surveyor").unwrap();
+    assert_eq!(answers.len(), 1);
+    assert!(!answers[0].approves);
+    assert_eq!(answers[0].how(), "unsigned");
+}
+
+#[test]
+fn resume_on_a_red_base_or_after_a_paused_reason_runs_only_with_confirm() {
+    let (world, phone) = enrolled_with("w-off-resume", false);
+    world
+        .shared
+        .lock()
+        .red
+        .insert("example/widgets".to_string());
+    let (code, value) = press(&world, &phone, "/api/actions/pause", "{}");
+    assert_eq!(code, "200", "{value}");
+
+    // The challenge of a 409 is spent: the same one sent again is refused.
+    let id = bare_challenge(&world, &phone, "/api/actions/resume", "{}");
+    let s = Some(phone.session.as_str());
+    let (code, value) = with_challenge(world.addr, s, "/api/actions/resume", "{}", Some(&id));
+    assert_eq!(code, "409", "{value}");
+    assert_eq!(value["error"], "confirm", "{value}");
+    assert_eq!(
+        value["detail"],
+        json!(["The base branch of example/widgets is red"])
+    );
+    assert!(world.shared.lock().paused);
+    let (code, value) = with_challenge(world.addr, s, "/api/actions/resume", "{}", Some(&id));
+    assert_eq!(code, "401", "{value}");
+    assert!(world.shared.lock().paused);
+
+    // Checked at the press: a reason given since is named too.
+    world.shared.lock().pause_reason = Some("box upgrade".to_string());
+    let (code, value) = press(&world, &phone, "/api/actions/resume", "{}");
+    assert_eq!(code, "409", "{value}");
+    assert_eq!(
+        value["detail"],
+        json!([
+            "Launching was paused: box upgrade",
+            "The base branch of example/widgets is red"
+        ])
+    );
+    let (code, value) = press(
+        &world,
+        &phone,
+        "/api/actions/resume",
+        r#"{"confirm": true}"#,
+    );
+    assert_eq!(code, "200", "{value}");
+    let state = world.shared.lock();
+    assert!(!state.paused);
+    assert!(state.pause_reason.is_none());
+    drop(state);
+
+    // Green and with no reason, a resume is one press.
+    world.shared.lock().red.clear();
+    let (code, value) = press(&world, &phone, "/api/actions/pause", "{}");
+    assert_eq!(code, "200", "{value}");
+    let (code, value) = press(&world, &phone, "/api/actions/resume", "{}");
+    assert_eq!(code, "200", "{value}");
+    assert!(!world.shared.lock().paused);
+}
+
+/// Make the next delete of a challenge fail the transaction at commit: a
+/// trigger inserts a row whose deferred foreign key matches nothing.
+fn fail_commit_after_a_challenge(world: &World) {
+    let conn = rusqlite::Connection::open(&world.config.database).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE zz_parent (id INTEGER PRIMARY KEY);
+         CREATE TABLE zz_child (p INTEGER REFERENCES zz_parent (id) DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER zz_fail AFTER DELETE ON webauthn_challenges
+         BEGIN INSERT INTO zz_child VALUES (1); END;",
+    )
+    .unwrap();
+}
+
+#[test]
+fn pause_and_resume_change_nothing_when_the_commit_fails() {
+    let (world, phone) = enrolled_with("w-off-commit", false);
+    fail_commit_after_a_challenge(&world);
+    let (code, value) = press(&world, &phone, "/api/actions/pause", "{}");
+    assert_ne!(code, "200", "{value}");
+    assert!(!world.shared.lock().paused, "a failed pause must not pause");
+
+    world.shared.lock().paused = true;
+    let (code, value) = press(&world, &phone, "/api/actions/resume", "{}");
+    assert_ne!(code, "200", "{value}");
+    assert!(
+        world.shared.lock().paused,
+        "a failed resume must not resume"
+    );
+}
+
+#[test]
+fn a_pause_reason_is_one_line_of_at_most_200_bytes() {
+    let (world, phone) = enrolled_with("w-off-reason", false);
+    for reason in ["two\nlines", &"x".repeat(201)] {
+        let body = json!({ "reason": reason }).to_string();
+        let (code, value) = press(&world, &phone, "/api/actions/pause", &body);
+        assert_eq!(code, "400", "{value}");
+    }
+    assert!(!world.shared.lock().paused);
+    let body = json!({ "reason": "x".repeat(200) }).to_string();
+    let (code, value) = press(&world, &phone, "/api/actions/pause", &body);
+    assert_eq!(code, "200", "{value}");
 }

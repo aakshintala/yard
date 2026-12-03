@@ -1,9 +1,11 @@
 //! The owner's passkey on the console (`docs/design/identities.md`, section
 //! 4): enrolment with a one-time code, sign-in to a session, and the two
-//! tiers of writes. A session write runs with a live session alone; a
-//! signed write also needs an assertion over exactly that request, from a
-//! challenge issued to that session, consumed in the write's own
-//! transaction.
+//! tiers of writes. A session write runs with a live session alone. A
+//! one-use write (a keep-list answer, `pause`, `resume`, each button) also
+//! needs a challenge issued to that session for exactly that request,
+//! consumed in the write's own transaction. With `[console] signed_writes`
+//! on, it carries a passkey assertion over that challenge; off, it carries
+//! the challenge's id and no assertion.
 //!
 //! The routes here are under `/auth/`, outside `/api/`, so signing in and
 //! asking for a challenge are not writes. The WebAuthn checks are the
@@ -31,6 +33,10 @@ use crate::types::Timestamp;
 /// The request header that carries a write's assertion: the browser's
 /// `PublicKeyCredential` as JSON, in standard base64.
 pub const ASSERTION_HEADER: &str = "x-yard-assertion";
+
+/// The request header that carries a one-use write's challenge id when
+/// `[console] signed_writes` is off.
+pub const CHALLENGE_HEADER: &str = "x-yard-challenge";
 
 /// The cookie that names a session. Its value is 32 random bytes; the store
 /// keeps only their SHA-256.
@@ -102,7 +108,14 @@ fn assertion_required(detail: &str) -> Refusal {
     Refusal::coded(401, "assertion_required", detail)
 }
 
+/// 401 for a one-use write with no valid challenge, with
+/// `[console] signed_writes` off.
+fn challenge_required(detail: &str) -> Refusal {
+    Refusal::coded(401, "challenge_required", detail)
+}
+
 const USED: &str = "the passkey challenge has expired or was used: try again";
+const SPENT: &str = "the challenge has expired or was used: try again";
 const UNVERIFIED: &str = "the passkey assertion did not verify";
 
 /// A verified assertion whose challenge is not yet consumed: what
@@ -142,19 +155,28 @@ impl Signature {
     }
 }
 
+/// What a one-use write consumes in its own transaction.
+enum OneUse {
+    /// A verified assertion, with `[console] signed_writes` on.
+    Signed(Signature),
+    /// A challenge with no assertion, with it off: its id and the hash of
+    /// the request it was issued for.
+    Challenge { id: String, action_hash: String },
+}
+
 /// A write let past the tiers: the passkey it is recorded under, and for a
-/// signed write the assertion to consume in the write's transaction.
+/// one-use write what to consume in the write's transaction.
 pub(super) struct Admitted {
     pub label: String,
     /// The hash of the session the write came in, checked again in the
     /// write's transaction.
     session_hash: String,
-    signature: Option<Signature>,
+    one_use: Option<OneUse>,
 }
 
 impl Admitted {
     pub fn signed(&self) -> bool {
-        self.signature.is_some()
+        matches!(self.one_use, Some(OneUse::Signed(_)))
     }
 
     /// Run `write` in one transaction with checking the session is still
@@ -172,8 +194,14 @@ impl Admitted {
             if store.session(&self.session_hash)?.is_none() {
                 return Err(sign_in("sign in with your passkey"));
             }
-            if let Some(signature) = &self.signature {
-                signature.consume(store, assertion_required)?;
+            match &self.one_use {
+                Some(OneUse::Signed(signature)) => signature.consume(store, assertion_required)?,
+                Some(OneUse::Challenge { id, action_hash })
+                    if !store.consume_bare_challenge(id, action_hash, &self.session_hash)? =>
+                {
+                    return Err(challenge_required(SPENT));
+                }
+                Some(OneUse::Challenge { .. }) | None => {}
             }
             let (value, post) = write()?;
             if let Some(post) = post {
@@ -184,7 +212,8 @@ impl Admitted {
     }
 }
 
-/// The cookie's value: 32 random bytes in base64url.
+/// A session cookie's value or a bare challenge's id: 32 random bytes in
+/// base64url.
 fn new_session_value() -> Result<String, Refusal> {
     let mut bytes = [0u8; 32];
     SystemRandom::new().fill(&mut bytes).map_err(|_| {
@@ -211,7 +240,14 @@ impl Console {
         self.config.console.as_ref().map_or(7, |c| c.session_days)
     }
 
-    /// Whether a write to `path` is signed: an answer to a question whose
+    fn signed_writes(&self) -> bool {
+        self.config
+            .console
+            .as_ref()
+            .is_some_and(|c| c.signed_writes)
+    }
+
+    /// Whether a write to `path` is one-use: an answer to a question whose
     /// `keep_list` is set, and every write that is not a reply, a close, a
     /// note or an answer (the buttons, pause and resume). An answer that
     /// names no question is left to the write to refuse.
@@ -235,10 +271,12 @@ impl Console {
     }
 
     /// Let a write through only with what its tier needs: a live session,
-    /// and for a signed write an assertion over exactly this request from a
-    /// challenge issued to that session. 401 `sign_in` or
-    /// `assertion_required` otherwise. Nothing is consumed here: the write
-    /// consumes the challenge in its own transaction ([`Admitted::run`]).
+    /// and for a one-use write a challenge issued to that session for
+    /// exactly this request, with an assertion over it when
+    /// `[console] signed_writes` is on. 401 `sign_in`, `assertion_required`
+    /// or `challenge_required` otherwise. Nothing is consumed here: the
+    /// write consumes the challenge in its own transaction
+    /// ([`Admitted::run`]).
     pub(super) fn admit(&self, request: &super::Request<'_>) -> Result<Admitted, Refusal> {
         let webauthn = self
             .webauthn()
@@ -256,7 +294,32 @@ impl Console {
             return Ok(Admitted {
                 label: session.label,
                 session_hash,
-                signature: None,
+                one_use: None,
+            });
+        }
+        if !self.signed_writes() {
+            let id = request.challenge.ok_or_else(|| {
+                challenge_required("this needs a one-use challenge from /auth/challenge")
+            })?;
+            let waiting = store
+                .challenge(id)?
+                .ok_or_else(|| challenge_required(SPENT))?;
+            let action = action_hash(request.method, request.target, request.body);
+            if waiting.action_hash != action {
+                return Err(challenge_required("the challenge is for another request"));
+            }
+            if waiting.session_hash.as_deref() != Some(session_hash.as_str()) {
+                return Err(challenge_required(
+                    "the challenge was issued to another session",
+                ));
+            }
+            return Ok(Admitted {
+                label: session.label,
+                session_hash,
+                one_use: Some(OneUse::Challenge {
+                    id: id.to_string(),
+                    action_hash: action,
+                }),
             });
         }
         let assertion = request
@@ -278,7 +341,7 @@ impl Console {
         Ok(Admitted {
             label: signature.credential.label.clone(),
             session_hash,
-            signature: Some(signature),
+            one_use: Some(OneUse::Signed(signature)),
         })
     }
 
@@ -537,7 +600,9 @@ impl Console {
 
     /// `{"method", "path", "body"}`: a challenge for that one write, issued
     /// to the caller's session, for [`CHALLENGE_LIFE`]. `path` is the
-    /// request target, query included.
+    /// request target, query included. With `[console] signed_writes` on,
+    /// the WebAuthn request options and `"assertion": true`; off,
+    /// `{"id", "assertion": false}`, the id for `X-Yard-Challenge`.
     fn challenge(
         &self,
         webauthn: &Webauthn,
@@ -553,7 +618,23 @@ impl Console {
         if !live {
             return Err(sign_in("sign in with your passkey"));
         }
-        self.issue(webauthn, &action, session)
+        if self.signed_writes() {
+            let mut options = self.issue(webauthn, &action, session)?;
+            options["assertion"] = json!(true);
+            return Ok(options);
+        }
+        let id = new_session_value()?;
+        let expires = Timestamp(self.clock.now().0 + CHALLENGE_LIFE.as_millis() as i64);
+        match self
+            .store()?
+            .new_challenge(&id, &action, session, "", expires)?
+        {
+            true => Ok(json!({ "id": id, "assertion": false })),
+            false => Err(Refusal::new(
+                503,
+                "too many challenges are waiting: try again in two minutes",
+            )),
+        }
     }
 }
 
