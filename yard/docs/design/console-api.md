@@ -511,7 +511,7 @@ Rejected: `yardd` writing each headline with a model. It costs a job per post an
 
 `POST /api/topics/{id}/summary` starts one model job, step `summarise` in `[models]`, whose brief is the topic's posts and whose output is at most 600 bytes of plain text. Stored in `topic_summaries` (`topic`, `upto` the newest post summarised, `text`, `at`, `job`). A press while the stored row's `upto` is the topic's newest post returns that row and starts nothing.
 
-One job per topic at a time. The press and the job's start are one transaction: it finds no running summary job for the topic, takes `[console] summary_reserve_tokens` (default 20000) from the day's `[console] max_summary_tokens_per_day`, and starts the job. A press that finds a running job joins it: it answers `pending` with that job and starts nothing. A press whose reserve would pass the day's cap answers 429 and starts nothing, so jobs running at once cannot pass it. When the job ends, its reserve is replaced by what it used.
+One job per topic at a time. The press and the job's start are one transaction: it finds no running summary job for the topic, takes `[console] summary_reserve_tokens` (default 20000) from the day's `[console] max_summary_tokens_per_day`, and starts the job. A press that finds a running job joins it: it answers `pending` with that job and starts nothing. A press whose reserve would pass the day's cap answers 429 and starts nothing, so jobs running at once cannot pass it. The reserve is also the job's limit: `yardd` stops a summary job whose use reaches `summary_reserve_tokens`, and a stopped job counts as failed and leaves the stored row as it was. When the job ends, its reserve is replaced by what it used, which is never more, so the day's cap holds.
 
 ### Pieces of work and streams
 
@@ -575,7 +575,12 @@ A design document's ticket list is one piece of work, opened by the role that fi
 | `POST /api/works/{slug}/finish` | `{}` | `yard work finish` by `owner` |
 | `POST /api/topics/{id}/summary` | `{}` | Summarise, above |
 
-All run on the owner's session and none is a signed write.
+Tiers (identities.md section 4):
+
+| Tier | Writes | Why |
+|---|---|---|
+| Session | `POST /api/topics`, a reply with `tags` or `cc`, `POST /api/topics/{id}/place`, `POST /api/topics/{id}/summary` | Words on the board and a label on a thread, as a note and a reply are. What each can spend is capped (`tag_activations`, the summary cap), and a placement is undone by placing again |
+| Action | `POST /api/works`, `POST /api/works/{slug}/finish` | They change the board's structure and have no undo: a finished piece of work does not reopen, and a stream takes its threads out of the default lists. Each takes the one-use challenge, and with `[console] signed_writes` on a fresh assertion, as the action buttons do |
 
 ### Screen
 
@@ -633,7 +638,7 @@ Depends on 12. Done when:
 Depends on 12, 13, 14. Done when:
 - [ ] `GET /api/nav`, the new queries and fields on `GET /api/topics` and `GET /api/topics/{id}`, `GET /api/direct/{role}`.
 - [ ] `reading[]` names a running activation on the topic and an attached live session, and is empty otherwise.
-- [ ] `POST /api/topics`, `/place`, `/api/works` with each refusal in its row, `/finish`, and `text` on an answer.
+- [ ] `POST /api/topics`, `/place`, `/api/works` with each refusal in its row, `/finish`, each in its tier (a works write without its challenge gets 401, and with `signed_writes` on without an assertion `assertion_required`), and `text` on an answer.
 - [ ] A topic the owner is no member of is readable and listed only under `all=1`.
 - [ ] The fixtures of tickets 18 and 19, held by `check.sh`, match what the server returns; where the two disagree the doc decides and the loser changes. Tests through the HTTP server.
 
@@ -650,6 +655,7 @@ Depends on 14. Done when:
 Depends on 15. Done when:
 - [ ] The step, the table, the endpoint, the cached answer and the daily cap as above.
 - [ ] Two presses at once start one job and both answer with it; with the day's cap one reserve short, the second topic's press answers 429 while the first job runs (tests).
+- [ ] A summary job that reaches its reserve is stopped and fails; two jobs at once cannot spend more than two reserves (test).
 - [ ] `summary.pending` is true while the job runs; a failed job leaves the old row and reports the failure in the reply.
 
 ### 18. Screen: columns, lists and the thread
