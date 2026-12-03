@@ -27,6 +27,9 @@ use crate::store::{
 };
 use crate::types::{BadTicketId, FindingId, IssueNumber, TicketId, Tier, Timestamp};
 
+mod lessons;
+pub use lessons::{LessonCommand, SessionCommand};
+
 /// Exit codes of `yard run`, one per outcome.
 pub const EXIT_DONE: u8 = 0;
 pub const EXIT_WAIT: u8 = 10;
@@ -144,8 +147,9 @@ pub enum Command {
         #[arg(long)]
         text_file: Option<PathBuf>,
     },
-    /// Settle findings held for surveyor: close them and record the ruling
-    /// as a decision the briefs carry.
+    /// Settle open findings, held for surveyor or not: close them and
+    /// record the ruling as a decision the briefs carry. Settling the last
+    /// open finding lifts a `round_limit` or `surveyor` park.
     Settle {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
@@ -277,6 +281,32 @@ pub enum Command {
     Commitment {
         #[command(subcommand)]
         command: CommitmentCommand,
+    },
+    /// Add, rescope, retire and list a role's lessons: short operational
+    /// facts, each scoped to the activations it reaches.
+    Lesson {
+        #[command(subcommand)]
+        command: LessonCommand,
+    },
+    /// Mark a post as a miss: an answer wrong for lack of context, or a
+    /// commitment missed.
+    Miss {
+        /// `P-<n>` or `<n>`.
+        #[arg(value_parser = lessons::parse_post)]
+        post: i64,
+        /// context or commitment.
+        #[arg(long, value_parser = ["context", "commitment"])]
+        kind: String,
+        #[arg(long)]
+        why: String,
+        /// Who marks it. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Record a long session's usage.
+    Session {
+        #[command(subcommand)]
+        command: SessionCommand,
     },
 }
 
@@ -811,6 +841,14 @@ pub fn execute_store_guarded(
     match command {
         Command::Ticket { command } => ticket_command(command, store, stdin, guard),
         Command::Commitment { command } => commitment_command(command, store, config),
+        Command::Lesson { command } => lessons::lesson_command(command, store, config),
+        Command::Miss {
+            post,
+            kind,
+            why,
+            by,
+        } => lessons::miss(store, *post, kind, named(by)?, why),
+        Command::Session { command } => lessons::session_command(command, store),
         Command::Claim {
             ticket,
             holder,
@@ -1006,18 +1044,29 @@ pub fn execute_store_guarded(
                 by: by.to_string(),
             };
             let settled = event.to_row()?;
-            let held = |rows: &[EventRow]| {
-                let events = rows
-                    .iter()
-                    .map(Event::from_row)
-                    .collect::<Result<Vec<_>, _>>();
-                let events = events.map_err(|error| format!("{ticket}'s record: {error}"))?;
-                Ok(conductor::Facts::fold(&events).surveyor)
+            // A settle that leaves no open finding lifts a `round_limit` or
+            // `surveyor` park: the ticket goes on from where its events put
+            // it. Any other stop stays the last record.
+            let stop = |rows: &[EventRow], left: bool| {
+                let Some(last) = rows
+                    .last()
+                    .filter(|last| crate::dispatcher::STOPS.contains(&last.name.as_str()))
+                else {
+                    return Ok(None);
+                };
+                let event =
+                    Event::from_row(last).map_err(|error| format!("{ticket}'s record: {error}"))?;
+                let lifts = matches!(
+                    event,
+                    Event::Parked(report)
+                        if matches!(report.reason, ParkReason::RoundLimit | ParkReason::Surveyor)
+                ) && !left;
+                Ok((!lifts).then(|| (last.name.clone(), last.payload.clone())))
             };
             let decision = store.settle_findings_with_ruling(
                 *ticket,
                 &findings,
-                held,
+                stop,
                 text.trim(),
                 by,
                 &settled,
@@ -1042,10 +1091,15 @@ pub(crate) fn named(by: &Option<String>) -> Result<&str, CliError> {
 }
 
 /// The `by` of a command whose record carries one: `ack`, `unpark`,
-/// `adopt`, `answer`, `settle`, `ticket close` and `ticket tier`.
+/// `adopt`, `answer`, `settle`, `ticket close`, `ticket tier`, `miss` and
+/// `session record`.
 pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
     match command {
-        Command::Ack { by, .. }
+        Command::Miss { by, .. }
+        | Command::Session {
+            command: SessionCommand::Record { by, .. },
+        }
+        | Command::Ack { by, .. }
         | Command::Unpark { by, .. }
         | Command::Adopt { by, .. }
         | Command::Answer { by, .. }
@@ -1607,93 +1661,179 @@ mod tests {
         dir
     }
 
-    /// `yard settle` takes only findings held for surveyor: an open finding
-    /// a fix is still due on fails the whole command, changing nothing.
-    #[test]
-    fn settle_refuses_a_finding_not_held_for_surveyor() {
-        use crate::store::{Held, ReviewKind, Verdict};
+    /// Review `bodies` on `ticket` under a claim, as a first review would,
+    /// and return the findings' ids.
+    fn reviewed(world: &World, ticket: TicketId, bodies: &[String]) -> Vec<FindingId> {
+        use crate::store::{Held, ReviewKind};
         use crate::types::CommitSha;
 
-        let world = World::new("settle-held");
-        world.new_ticket("a", &[]);
-        let (store, id) = (&world.store, TicketId(1));
+        let store = &world.store;
         let held = Held {
-            ticket: id,
+            ticket,
             holder: "lane-a",
             lease: Duration::from_secs(60),
         };
-        store.claim(id, "lane-a", held.lease).unwrap();
-        let run = store.start_run(id, "lane-host").unwrap();
-        let job = store.new_job(run, id, JobKind::Review).unwrap().id;
+        store.claim(ticket, "lane-a", held.lease).unwrap();
+        let run = store.start_run(ticket, "lane-host").unwrap();
+        let job = store.new_job(run, ticket, JobKind::Review).unwrap().id;
         let commit = CommitSha("c1".to_string());
-        let bodies = [
-            "UNDECIDED: refuse a fifth item?".to_string(),
-            "off by one".to_string(),
-        ];
         let (_, findings) = store
             .record_review(
                 held,
                 ReviewKind::Code,
                 &commit,
                 job,
-                &bodies,
+                bodies,
                 |review, ids| {
-                    let (commit, findings) = (commit.clone(), ids.to_vec());
-                    let kind = ReviewKind::Code;
                     Event::Reviewed {
                         job,
                         review,
-                        commit,
-                        findings,
-                        kind,
+                        commit: commit.clone(),
+                        findings: ids.to_vec(),
+                        kind: ReviewKind::Code,
                     }
                     .to_row()
                 },
             )
             .unwrap();
-        let verdict = Verdict {
-            commit: &commit,
-            job,
-            sent: &findings,
-            open: &findings,
-            surveyor: &findings[..1],
-            new: &[],
-            preexisting: &[],
-        };
-        store
-            .record_verify(held, verdict, |open, surveyor| {
-                let (open, surveyor) = (open.to_vec(), surveyor.to_vec());
-                let commit = commit.clone();
-                Event::Verified {
-                    job,
-                    commit,
-                    open,
-                    surveyor,
-                }
-                .to_row()
-            })
-            .unwrap();
-        let before = store.events(id).unwrap().len();
-        let settle = |ids: &[&str]| {
+        findings
+    }
+
+    /// `yard settle` refuses a finding of another ticket and one already
+    /// closed, writing nothing; it takes an open finding no verify held.
+    #[test]
+    fn settle_refuses_a_closed_finding_or_another_tickets() {
+        let world = World::new("settle-refused");
+        world.new_ticket("a", &[]);
+        world.new_ticket("b", &[]);
+        let (store, id) = (&world.store, TicketId(1));
+        let mine = reviewed(&world, id, &["off by one".to_string(), "typo".to_string()]);
+        let theirs = reviewed(&world, TicketId(2), &["leak".to_string()]);
+        let settle = |ids: &[String]| {
+            let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
             let args = [
-                &["settle", "t-1", "--by", "surveyor"][..],
-                ids,
-                &["--text", "It refuses."],
+                &["settle", "t-1", "--by", "flywheel"][..],
+                &ids,
+                &["--text", "Not a defect."],
             ];
             world.yard(&args.concat())
         };
+        let id_text = |id: FindingId| id.0.to_string();
 
-        let error = settle(&["1", "2"]).unwrap_err();
-        assert!(
-            error.to_string().contains("not held for surveyor"),
-            "{error}"
+        settle(&[id_text(mine[0])]).unwrap();
+        let before = store.events(id).unwrap().len();
+        for stray in [mine[0], theirs[0]] {
+            let error = settle(&[id_text(mine[1]), id_text(stray)]).unwrap_err();
+            assert!(
+                error.to_string().contains("is not an open finding"),
+                "{error}"
+            );
+            assert_eq!(store.events(id).unwrap().len(), before);
+            assert_eq!(store.open_findings(id).unwrap()[0].id, mine[1]);
+            assert_eq!(store.decisions(id).unwrap().len(), 1);
+        }
+        assert_eq!(store.open_findings(TicketId(2)).unwrap().len(), 1);
+    }
+
+    /// Run passes until the ticket stops at something other than GitHub
+    /// catching up with a push: each pushed commit's checks go green.
+    fn drive(world: &World) -> Output {
+        use crate::ports::github::CheckState;
+        use crate::types::{CommitSha, PrNumber};
+
+        for _ in 0..20 {
+            let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
+            let output = world.yard(&args).unwrap();
+            if output.code != EXIT_WAIT || output.value["step"] != "wait_ci" {
+                return output;
+            }
+            let events = world.store.events(TicketId(1)).unwrap();
+            let pushed = events.iter().rev().find(|e| e.name == "push.done").unwrap();
+            let commit = CommitSha(pushed.payload["commit"].as_str().unwrap().to_string());
+            let green = FakeGitHub::snapshot(&commit, CheckState::Passed);
+            world.github.set_pr(PrNumber(1), green).unwrap();
+        }
+        panic!("the ticket did not stop in twenty passes");
+    }
+
+    /// A ticket whose review found `bodies` and whose verifies keep every
+    /// finding open, driven to the `round_limit` park.
+    fn parked_on_round_limit(name: &str, bodies: &[&str]) -> World {
+        let world = World::new(name);
+        world.new_ticket("Work", &[]);
+        let findings = bodies.iter().map(|body| body.to_string()).collect();
+        let review = JobOutput::Review { findings };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        let open: Vec<FindingId> = (1..=bodies.len() as i64).map(FindingId).collect();
+        for _ in 0..5 {
+            let verify = JobOutput::Verify {
+                open: open.clone(),
+                new: Vec::new(),
+                surveyor: Vec::new(),
+                preexisting: Vec::new(),
+            };
+            world
+                .jobs
+                .script(JobKind::Verify, JobState::Succeeded, verify);
+        }
+        let park = drive(&world);
+        assert_eq!(park.code, EXIT_PARK);
+        assert_eq!(park.value["report"]["reason"], "round_limit");
+        world
+    }
+
+    /// Settling the one open finding of a ticket parked `round_limit` lifts
+    /// the park with no `unpark`, and the next pass merges.
+    #[test]
+    fn settling_the_last_open_finding_lifts_a_round_limit_park() {
+        let world = parked_on_round_limit("settle-lifts", &["off by one"]);
+        let settle = [
+            "settle",
+            "t-1",
+            "1",
+            "--by",
+            "flywheel",
+            "--text",
+            "Not a defect.",
+        ];
+        world.yard(&settle).unwrap();
+        let record = world.store.events(TicketId(1)).unwrap();
+        assert_eq!(record.last().unwrap().name, "findings.settled");
+
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        let record = world.store.events(TicketId(1)).unwrap();
+        assert!(record.iter().any(|event| event.name == "merge.done"));
+        assert!(!record.iter().any(|event| event.name == "unparked"));
+    }
+
+    /// Settling one of two open findings leaves the `round_limit` park the
+    /// last record: the ticket stays parked.
+    #[test]
+    fn settling_one_of_two_open_findings_leaves_the_park() {
+        let world = parked_on_round_limit("settle-keeps", &["off by one", "typo"]);
+        let settle = [
+            "settle",
+            "t-1",
+            "1",
+            "--by",
+            "flywheel",
+            "--text",
+            "Not a defect.",
+        ];
+        world.yard(&settle).unwrap();
+
+        let record = world.store.events(TicketId(1)).unwrap();
+        let names: Vec<&str> = record.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names[names.len() - 2..], ["findings.settled", "parked"]);
+        assert_eq!(record.last().unwrap().payload["reason"], "round_limit");
+        let open = world.store.open_findings(TicketId(1)).unwrap();
+        assert_eq!(
+            open.iter().map(|f| f.id).collect::<Vec<_>>(),
+            [FindingId(2)]
         );
-        assert_eq!(store.events(id).unwrap().len(), before);
-        assert_eq!(store.open_findings(id).unwrap().len(), 2);
-        assert!(store.decisions(id).unwrap().is_empty());
-
-        settle(&["1"]).unwrap();
-        assert_eq!(store.open_findings(id).unwrap()[0].id, findings[1]);
     }
 
     /// `yard answer` takes an answer only while the ticket's last record is
@@ -2620,7 +2760,10 @@ esac
         let mut world = World::new("commitments");
         world.config.roles.insert(
             "flywheel".to_string(),
-            crate::config::Role { commitments_cap: 1 },
+            crate::config::Role {
+                commitments_cap: 1,
+                ..crate::config::Role::default()
+            },
         );
         world.new_ticket("one", &[]);
         let add = |world: &World, role: &str, when: &str| {
@@ -2699,6 +2842,283 @@ esac
         assert_eq!(all.value.as_array().unwrap().len(), 3);
         let live = world.yard(&["commitment", "list"]).unwrap();
         assert_eq!(live.value.as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn lessons_are_added_listed_by_subject_rescoped_and_retired() {
+        let mut world = World::new("lessons");
+        world.config.roles.insert(
+            "flywheel".to_string(),
+            crate::config::Role {
+                lessons_always_max_bytes: 40,
+                lessons_matched_max_bytes: 60,
+                ..crate::config::Role::default()
+            },
+        );
+        world.new_ticket("one", &[]);
+        let note = world
+            .yard(&[
+                "post",
+                "--from",
+                "owner",
+                "--to",
+                "flywheel",
+                "--kind",
+                "note",
+                "--ticket",
+                "t-1",
+                "--text",
+                "use gh here",
+            ])
+            .unwrap();
+        let post = format!("P-{}", note.value["id"]);
+        let add = |kind: &str, scopes: &[&str], text: &str| {
+            let mut args = vec!["lesson", "add", "--role", "flywheel", "--kind", kind];
+            for scope in scopes {
+                args.extend(["--scope", scope]);
+            }
+            args.extend(["--evidence", &post, "--text", text]);
+            world.yard(&args)
+        };
+        let added = add("quirk", &["tool:gh"], "gh pages at 30").unwrap();
+        assert_eq!(
+            added.text,
+            "L-1\tflywheel\tquirk\ttool:gh\tP-1\t-\tlive\tgh pages at 30"
+        );
+        add("fact", &["ticket:1"], "t-1 is slow to build, wait it out").unwrap();
+        add("fact", &["kind:park"], "parks are not this subject").unwrap();
+        for (kind, scopes, text, refusal) in [
+            ("fact", &["file:x"][..], "x", "not a scope"),
+            (
+                "fact",
+                &["always", "tool:gh"][..],
+                "x",
+                "always cannot be combined",
+            ),
+            ("command", &["tool:gh"][..], "no span", "code span"),
+            (
+                "fact",
+                &["always"][..],
+                "far too long for forty bytes of budget",
+                "lessons_always_max_bytes is 40",
+            ),
+        ] {
+            let error = add(kind, scopes, text).unwrap_err().to_string();
+            assert!(error.contains(refusal), "{error}");
+        }
+        let missing = world
+            .yard(&[
+                "lesson",
+                "add",
+                "--role",
+                "flywheel",
+                "--kind",
+                "fact",
+                "--scope",
+                "always",
+                "--evidence",
+                "E-99",
+                "--text",
+                "x",
+            ])
+            .unwrap_err();
+        assert!(missing.to_string().contains("E-99 does not exist"));
+        // --kind, --scope and --evidence are required.
+        for drop in ["--kind", "--scope", "--evidence"] {
+            let mut args = vec![
+                "yard",
+                "--config",
+                "x",
+                "lesson",
+                "add",
+                "--role",
+                "flywheel",
+                "--kind",
+                "fact",
+                "--scope",
+                "always",
+                "--evidence",
+                "P-1",
+                "--text",
+                "x",
+            ];
+            let at = args.iter().position(|arg| *arg == drop).unwrap();
+            args.drain(at..at + 2);
+            assert!(Cli::try_parse_from(args).is_err(), "{drop}");
+        }
+
+        // The subject is the note: tool and ticket match, kind:park does not.
+        // Both were added at one time, so they go by id, and the budget of 60
+        // bytes keeps the first.
+        let subject = format!("post:{}", note.value["id"]);
+        let matched = world
+            .yard(&[
+                "lesson",
+                "list",
+                "--role",
+                "flywheel",
+                "--subject",
+                &subject,
+            ])
+            .unwrap();
+        let lines: Vec<&str> = matched.text.lines().collect();
+        assert_eq!(lines.len(), 3, "{}", matched.text);
+        assert!(lines[0].starts_with("L-1\t"), "{}", matched.text);
+        assert!(
+            lines[1].starts_with("cut at 22 of 60 bytes: 1 matched lessons left out"),
+            "{}",
+            matched.text
+        );
+        assert!(lines[2].starts_with("L-2\t"), "{}", matched.text);
+        assert_eq!(matched.value["left_out"].as_array().unwrap().len(), 1);
+
+        let rescoped = world
+            .yard(&[
+                "lesson",
+                "rescope",
+                "L-1",
+                "--scope",
+                "repo:example/widgets",
+                "--evidence",
+                &post,
+            ])
+            .unwrap();
+        assert!(
+            rescoped
+                .text
+                .starts_with("L-4\tflywheel\tquirk\trepo:example/widgets")
+        );
+        assert_eq!(rescoped.value["replaces"], 1);
+        world
+            .yard(&[
+                "lesson",
+                "retire",
+                "L-3",
+                "--why",
+                "wrong",
+                "--evidence",
+                &post,
+            ])
+            .unwrap();
+        let live = world
+            .yard(&["lesson", "list", "--role", "flywheel"])
+            .unwrap();
+        let ids: Vec<&str> = live
+            .text
+            .lines()
+            .map(|line| line.split('\t').next().unwrap())
+            .collect();
+        assert_eq!(ids, ["L-2", "L-4"]);
+        let history = world.yard(&["lesson", "list", "--history"]).unwrap();
+        assert_eq!(history.value.as_array().unwrap().len(), 4);
+        assert!(
+            history
+                .text
+                .contains("L-1\tflywheel\tquirk\ttool:gh\tP-1\t-\tretired")
+        );
+    }
+
+    #[test]
+    fn a_miss_marks_a_post_and_a_session_day_is_recorded_once() {
+        let world = World::new("misses");
+        world
+            .yard(&[
+                "post", "--from", "flywheel", "--to", "owner", "--kind", "note", "--text", "x",
+            ])
+            .unwrap();
+        let miss = world
+            .yard(&[
+                "miss",
+                "P-1",
+                "--kind",
+                "context",
+                "--why",
+                "no context",
+                "--by",
+                "owner",
+            ])
+            .unwrap();
+        assert_eq!(miss.text, "M-1\tP-1\tcontext\towner\tno context");
+        assert!(
+            world
+                .yard(&[
+                    "miss", "2", "--kind", "context", "--why", "x", "--by", "owner"
+                ])
+                .is_err()
+        );
+        let record = |turns: &str| {
+            world.yard(&[
+                "session",
+                "record",
+                "--role",
+                "coordinator",
+                "--day",
+                "2026-12-01",
+                "--in",
+                "1",
+                "--cache-read",
+                "2",
+                "--cache-write",
+                "3",
+                "--out",
+                "4",
+                "--wall-ms",
+                "5",
+                "--turns",
+                turns,
+                "--by",
+                "admin",
+            ])
+        };
+        // The command of section 6 parses with no --by: yardd fills it with
+        // the caller. Run directly, it needs one.
+        let args = [
+            "yard",
+            "--config",
+            "c",
+            "session",
+            "record",
+            "--role",
+            "coordinator",
+            "--day",
+            "2026-12-01",
+            "--in",
+            "1",
+            "--cache-read",
+            "2",
+            "--cache-write",
+            "3",
+            "--out",
+            "4",
+            "--wall-ms",
+            "5",
+            "--turns",
+            "10",
+        ];
+        let mut command = Cli::try_parse_from(args).unwrap().command;
+        let env = Env {
+            store: &world.store,
+            config: &world.config,
+            github: &world.github,
+            jobs: &world.jobs,
+            git: &world.git,
+        };
+        let no_by = execute(&command, &env, &mut "".as_bytes()).unwrap_err();
+        assert!(no_by.to_string().contains("--by"), "{no_by}");
+        set_by(&mut command, "admin", false);
+        let first = execute(&command, &env, &mut "".as_bytes()).unwrap();
+        assert_eq!(first.value["recorded_by"], "admin");
+        let again = record("11").unwrap();
+        assert_eq!(again.value["turns"], 11);
+        assert_eq!(
+            world
+                .store
+                .session_day("coordinator", "2026-12-01")
+                .unwrap()
+                .unwrap()
+                .turns,
+            11
+        );
     }
 
     #[test]

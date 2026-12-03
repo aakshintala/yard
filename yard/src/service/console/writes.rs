@@ -1,0 +1,191 @@
+//! The topic writes of the console API: reply, close, answer and note
+//! (`docs/design/console-api.md`, Write endpoints). Each is a post from
+//! `owner` made through the same store calls as `yard post` and
+//! `yard close`, so the board's rules are checked in one place.
+
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use super::topics::OWNER;
+use crate::service::actor::Kind;
+use crate::store::{NewPost, PostKind, QuestionBody, Store, StoreError};
+
+/// A write endpoint, with the id or name its path carries, unparsed.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Target {
+    Reply(String),
+    Close(String),
+    Answer(String),
+    Note(String),
+}
+
+impl Target {
+    /// The write a path names, or `None` for a path that is not a write.
+    pub fn of(path: &str) -> Option<Target> {
+        let rest = path.strip_prefix("/api/")?;
+        let parts: Vec<&str> = rest.split('/').collect();
+        let [base, id, action] = parts[..] else {
+            return None;
+        };
+        let id = id.to_string();
+        match (base, action) {
+            ("topics", "reply") => Some(Target::Reply(id)),
+            ("topics", "close") => Some(Target::Close(id)),
+            ("questions", "answer") => Some(Target::Answer(id)),
+            ("roles", "notes") => Some(Target::Note(id)),
+            _ => None,
+        }
+    }
+}
+
+/// Why a write was refused, as a status and the reason the app shows.
+#[derive(Debug)]
+pub struct Refusal {
+    pub status: u16,
+    pub error: String,
+}
+
+impl Refusal {
+    pub fn new(status: u16, error: impl Into<String>) -> Refusal {
+        Refusal {
+            status,
+            error: error.into(),
+        }
+    }
+}
+
+impl From<StoreError> for Refusal {
+    fn from(error: StoreError) -> Refusal {
+        let status = match &error {
+            StoreError::NoPost(_) | StoreError::NotInTopic(_) | StoreError::NotAQuestion(_) => 404,
+            StoreError::TopicClosed(_) => 409,
+            StoreError::NotAParty { .. } | StoreError::MayNotClose { .. } => 403,
+            StoreError::BlankPost => 400,
+            _ => {
+                eprintln!("yardd: console write: {error}");
+                return Refusal::new(500, "Internal Server Error");
+            }
+        };
+        Refusal::new(status, error.to_string())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Text {
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Close {
+    /// Omitted is empty; `null` is not a string and is refused.
+    #[serde(default)]
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Choice {
+    option: String,
+}
+
+/// The body as `T`. Serde reads a struct from an array too, by position, so
+/// the body must first be an object.
+fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, Refusal> {
+    let bad =
+        |error: String| Refusal::new(400, format!("the body is not the JSON asked for: {error}"));
+    let value: Value = serde_json::from_slice(body).map_err(|error| bad(error.to_string()))?;
+    if !value.is_object() {
+        return Err(bad("it must be an object".into()));
+    }
+    serde_json::from_value(value).map_err(|error| bad(error.to_string()))
+}
+
+fn post_id(id: &str) -> Result<i64, Refusal> {
+    id.parse()
+        .map_err(|_| Refusal::new(404, format!("post {id} does not exist")))
+}
+
+/// Make the write `target` names with `body`; the value is the reply.
+pub fn run(store: &Store, target: &Target, body: &[u8]) -> Result<Value, Refusal> {
+    match target {
+        Target::Reply(id) => {
+            let Text { text } = parse(body)?;
+            let post = store.new_post(&NewPost {
+                sender: OWNER.to_string(),
+                addressee: None,
+                kind: PostKind::Reply,
+                ticket: None,
+                reply_to: Some(post_id(id)?),
+                body: text,
+            })?;
+            Ok(json!({
+                "ok": true,
+                "text": format!("Reply sent to {}", post.addressee),
+                "post": post.id,
+            }))
+        }
+        Target::Close(id) => {
+            let Close { text } = parse(body)?;
+            store.close_topic(post_id(id)?, OWNER, Some(&text))?;
+            Ok(json!({ "ok": true, "text": "Topic closed" }))
+        }
+        Target::Answer(id) => {
+            let Choice { option } = parse(body)?;
+            let id = post_id(id)?;
+            let topic = store.topic(id).map_err(|error| match error {
+                StoreError::NotInTopic(id) => StoreError::NotAQuestion(id),
+                error => error,
+            })?;
+            if topic.root.kind != PostKind::Question {
+                return Err(StoreError::NotAQuestion(id).into());
+            }
+            if !topic.open {
+                return Err(StoreError::TopicClosed(topic.root.id).into());
+            }
+            // A question from before bodies were checked has no options.
+            let options = QuestionBody::parse(&topic.root.body)
+                .map(|question| question.options)
+                .unwrap_or_default();
+            let Some(chosen) = options.iter().find(|choice| choice.key == option) else {
+                return Err(Refusal::new(
+                    400,
+                    format!("{option} is not an option of question {}", topic.root.id),
+                ));
+            };
+            let post = store.new_post(&NewPost {
+                sender: OWNER.to_string(),
+                addressee: None,
+                kind: PostKind::Answer,
+                ticket: None,
+                reply_to: Some(id),
+                body: format!("{}. {}", chosen.key, chosen.label),
+            })?;
+            Ok(json!({
+                "ok": true,
+                "text": format!("Answered {} with {}", post.addressee, chosen.key),
+            }))
+        }
+        Target::Note(name) => {
+            let Text { text } = parse(body)?;
+            if Kind::of(name) != Some(Kind::Role) {
+                return Err(Refusal::new(404, format!("no role is named {name}")));
+            }
+            let post = store.new_post(&NewPost {
+                sender: OWNER.to_string(),
+                addressee: Some(name.clone()),
+                kind: PostKind::Note,
+                ticket: None,
+                reply_to: None,
+                body: text,
+            })?;
+            Ok(json!({
+                "ok": true,
+                "text": format!("Note delivered to {name}"),
+                "topic": post.id,
+            }))
+        }
+    }
+}
