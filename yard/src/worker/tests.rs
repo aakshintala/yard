@@ -1571,7 +1571,7 @@ impl crate::service::Lanes for DroppingLanes {
             jobs: &DropAtBuild(&remote),
             git: &git,
         };
-        run_pass(ports, &self.config, shared, ticket)
+        run_pass(ports, &self.config, shared, "lane-host", ticket)
     }
 
     fn main_ci(
@@ -1627,6 +1627,7 @@ fn a_ticket_whose_worker_drops_at_its_build_waits_and_does_not_park() {
         &lanes,
         &lane.shared,
         lane.ticket,
+        None,
         &mut Default::default(),
     )
     .unwrap();

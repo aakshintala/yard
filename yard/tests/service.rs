@@ -2361,13 +2361,14 @@ fn enforcing(name: &str, enforce: &str) -> World {
 }
 
 /// Connects the service host's worker, so passes launch there; its jobs run
-/// in the fake runner. Admission refuses a worker host with none.
+/// in the fake runner. Admission refuses a worker host with none, and one
+/// whose worker does not list the ticket's repo: this one lists every repo
+/// in the config.
 fn connect_worker(world: World) -> World {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    let host = &world.config().service.host;
-    let connection = yard::ports::job_runner::remote::Connection::new(host, stream);
-    assert!(world.shared.workers.insert(Arc::new(connection)));
+    let host = world.config().service.host.clone();
+    let repos: Vec<String> = world.config().repos.keys().cloned().collect();
+    let repos: Vec<&str> = repos.iter().map(String::as_str).collect();
+    std::mem::forget(fake_worker(&world.shared, &host, &repos));
     world
 }
 
