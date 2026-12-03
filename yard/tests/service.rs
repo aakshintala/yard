@@ -1542,7 +1542,7 @@ fn a_busy_database_does_not_stop_an_existing_command_with_a_valid_token() {
 /// A world under `enforce = "on"`, which loads only with the service host's
 /// jobs in a worker.
 fn enforcing(name: &str, enforce: &str) -> World {
-    World::with(name, |text| {
+    let world = World::with(name, |text| {
         let text = text.replacen("enforce = \"off\"", &format!("enforce = \"{enforce}\""), 1);
         assert!(text.contains(&format!("enforce = \"{enforce}\"")));
         text.replacen(
@@ -1555,7 +1555,15 @@ fn enforcing(name: &str, enforce: &str) -> World {
             "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
             1,
         )
-    })
+    });
+    // The host's worker is connected, so passes launch there; its jobs run
+    // in the fake runner.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let host = &world.config().service.host;
+    let connection = yard::ports::job_runner::remote::Connection::new(host, stream);
+    assert!(world.shared.workers.insert(Arc::new(connection)));
+    world
 }
 
 /// The uid the role tokens of these tests are bound to.

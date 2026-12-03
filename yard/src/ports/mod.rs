@@ -31,4 +31,8 @@ pub enum PortError {
         wait: std::time::Duration,
         message: String,
     },
+    /// The host's worker is not connected, or its connection dropped under
+    /// the call. The caller can try the pass again once it reconnects.
+    #[error("the worker for {host} is not connected")]
+    HostDown { host: String },
 }

@@ -279,7 +279,8 @@ pub fn caps(store: &Store, config: &Config) -> Result<Caps, StoreError> {
 /// nothing starts.
 ///
 /// No pass starts while launching is paused, while one over the ticket
-/// runs, or while a park or a spend stop has no release after it. A ticket
+/// runs, while the host's worker is not connected, or while a park or a
+/// spend stop has no release after it. A ticket
 /// this host does not hold needs a free lane, a green main and no sweep
 /// sharing its repo. The spend brake may stop it here.
 pub fn admit(
@@ -303,6 +304,13 @@ pub fn admit(
         return Ok(Err(format!(
             "the worker for {host} has not registered since yardd started"
         )));
+    }
+    let worker_host = config
+        .hosts
+        .get(host)
+        .is_some_and(|h| h.worker_token.is_some());
+    if worker_host && shared.workers.get(host).is_none() {
+        return Ok(Err(format!("the worker for {host} is not connected")));
     }
     let ticket = store.ticket(id)?;
     if let Some(stop) = stopped(&store.events(id)?) {
