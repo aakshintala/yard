@@ -141,6 +141,9 @@ pub struct LiveConfig {
     pub check_env: Vec<String>,
     /// How long a check may run before it is killed and fails.
     pub check_timeout: Duration,
+    /// How long a model job may run before it is cancelled and fails: `None`
+    /// for no limit. A worker sets none: each order brings its own.
+    pub job_timeout: Option<Duration>,
 }
 
 /// Everything policy decides about one job, resolved where the job is asked
@@ -164,6 +167,10 @@ pub struct Order {
     /// A check's settings.
     #[serde(default)]
     pub check: Option<CheckOrder>,
+    /// How long a model job may run, counted from when its supervisor took
+    /// the job dir, before it is cancelled and fails. `None`: no limit.
+    #[serde(default)]
+    pub job_timeout_ms: Option<u64>,
 }
 
 /// The repo's check settings a check job runs with.
@@ -190,6 +197,10 @@ impl LiveConfig {
 
 /// The name of the order file in a job dir.
 pub const ORDER: &str = "order.json";
+
+/// The file a model job's dir holds once it ran past its timeout: the note
+/// its log ends with.
+const TIMED_OUT: &str = "timeout";
 
 pub struct LiveJobRunner {
     config: LiveConfig,
@@ -777,12 +788,17 @@ impl LiveJobRunner {
             prompt: None,
             model: None,
             check: None,
+            job_timeout_ms: None,
         };
         if spec.kind == JobKind::Check {
             order.check = Some(self.check_order());
             return Ok(order);
         }
         order.model = Some(self.model(spec.kind, spec.tier)?);
+        order.job_timeout_ms = self
+            .config
+            .job_timeout
+            .map(|limit| u64::try_from(limit.as_millis()).unwrap_or(u64::MAX));
         self.cross_family(spec.kind, spec.tier, &spec.authors)?;
         let template = self.config.briefs.join(format!("{}.md", spec.kind));
         let template = fs::read_to_string(&template).map_err(io_failed(&template))?;
@@ -871,6 +887,50 @@ impl LiveJobRunner {
         }
         self.stop_run(&base)?;
         self.drop_base(key, &base)
+    }
+
+    /// How long the model job `key` has left before its order's timeout,
+    /// counted from when its supervisor took the job dir: `None` when the
+    /// order sets none, or the job dir holds no order or no lock.
+    fn time_left(&self, key: &str) -> Result<Option<Duration>, PortError> {
+        let Some(limit) = self.job_timeout_ms(key)? else {
+            return Ok(None);
+        };
+        let lock = self.dir(key).join("lock");
+        let started = match fs::metadata(&lock).and_then(|meta| meta.modified()) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            started => started.map_err(io_failed(&lock))?,
+        };
+        let ran = started.elapsed().unwrap_or_default();
+        Ok(Some(Duration::from_millis(limit).saturating_sub(ran)))
+    }
+
+    /// The timeout the order in the job dir `key` sets, in milliseconds.
+    fn job_timeout_ms(&self, key: &str) -> Result<Option<u64>, PortError> {
+        let order = read(&self.dir(key).join(ORDER))?;
+        let order: Option<Order> = order.and_then(|text| serde_json::from_str(&text).ok());
+        Ok(order.and_then(|order| order.job_timeout_ms))
+    }
+
+    /// End the model job `key`, which ran past its timeout, as failed: mark
+    /// its dir [`TIMED_OUT`] first, so a call that dies partway is taken up
+    /// again by the next wait, then stop it as [`JobRunner::stop`] does.
+    fn time_out(&self, key: &str) -> Result<JobState, PortError> {
+        let dir = self.dir(key);
+        let marker = dir.join(TIMED_OUT);
+        if !marker.exists() {
+            let limit = self.job_timeout_ms(key)?.unwrap_or(0);
+            let note = format!(
+                "yard: the job ran past its timeout of {} s and was cancelled\n",
+                limit / 1000
+            );
+            let _ = supervise::append(&dir.join("stderr"), &format!("\n{note}"));
+            supervise::write_atomic(&marker, &note).map_err(io_failed(&marker))?;
+        }
+        let lock = dir.join("lock");
+        let lock = read(&lock)?.ok_or_else(|| failed(format!("no lock under key {key}")))?;
+        self.end(key, &lock, "timeout", "the job ran past its timeout")?;
+        Ok(JobState::Failed)
     }
 
     /// Wait for a check. A check that fails and names failing tests runs them
@@ -1354,14 +1414,22 @@ impl JobRunner for LiveJobRunner {
         if kind == JobKind::Check {
             return self.wait_check(key, timeout);
         }
+        if self.dir(key).join(TIMED_OUT).exists() {
+            return self.time_out(key).map(Some);
+        }
         let begun = Instant::now();
-        let id = match self.model_id(key, timeout)? {
-            None => return Ok(None),
+        let left = self.time_left(key)?;
+        let timeout = left.map_or(timeout, |left| timeout.min(left));
+        let ended = match self.model_id(key, timeout)? {
+            None => None,
             Some(Err(state)) => return Ok(Some(state)),
-            Some(Ok(id)) => id,
+            Some(Ok(id)) => self.watch(&id, timeout.saturating_sub(begun.elapsed()))?,
         };
-        let Some(watched) = self.watch(&id, timeout.saturating_sub(begun.elapsed()))? else {
-            return Ok(None);
+        let Some(watched) = ended else {
+            return match self.time_left(key)? {
+                Some(Duration::ZERO) => self.time_out(key).map(Some),
+                _ => Ok(None),
+            };
         };
         let sent = self.sent_for(kind, key)?;
         Ok(Some(record_state(kind, watched.record.as_ref(), &sent)))
@@ -1404,22 +1472,27 @@ impl JobRunner for LiveJobRunner {
             Some(Ok(id)) => id,
         };
         let watched = self.ended(&id)?;
+        let timed_out = read(&dir.join(TIMED_OUT))?;
         let record = watched.record.as_ref();
         let kept = record.and_then(text).unwrap_or(&watched.raw);
+        let kept = match &timed_out {
+            Some(note) => format!("{kept}\n{note}"),
+            None => kept.to_string(),
+        };
         // Through a temp file renamed into place: a concurrent `result` or a
         // worker's `fetch` never sees `text` cut short.
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let n = COUNT.fetch_add(1, Ordering::Relaxed);
         let temp = dir.join(format!(".text.{}.{n}.tmp", std::process::id()));
-        fs::write(&temp, kept).map_err(io_failed(&temp))?;
+        fs::write(&temp, &kept).map_err(io_failed(&temp))?;
         let log = dir.join("text");
         fs::rename(&temp, &log).map_err(io_failed(&log))?;
         let sent = self.sent_for(kind, key)?;
         let output = match record_state(kind, record, &sent) {
-            JobState::Succeeded => record
+            JobState::Succeeded if timed_out.is_none() => record
                 .and_then(text)
                 .and_then(|t| parse_output(kind, t, &sent)),
-            JobState::Failed => None,
+            _ => None,
         };
         Ok(JobResult {
             log: log.display().to_string(),

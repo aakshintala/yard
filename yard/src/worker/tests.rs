@@ -129,6 +129,7 @@ fn check_order(lane: &Path) -> Order {
             check_timeout_ms: 60_000,
             check_env: Vec::new(),
         }),
+        job_timeout_ms: None,
     }
 }
 

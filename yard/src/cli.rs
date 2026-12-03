@@ -741,6 +741,7 @@ pub fn live_ports(
         check_tmp: config.jobs.check_tmp.clone(),
         check_env: config.jobs.check_env.clone(),
         check_timeout: config.check_timeout(),
+        job_timeout: Some(config.job_timeout()),
     });
     Ok(LivePorts { git, github, jobs })
 }
