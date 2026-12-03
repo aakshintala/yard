@@ -2027,7 +2027,8 @@ fn adding_a_base_worktree_that_is_already_there_keeps_it() {
 #[test]
 fn a_repair_brief_names_the_failed_tests_and_quotes_the_last_200_lines_of_the_check() {
     let setup = Setup::new("repair");
-    let log = setup.root.join("check-stdout");
+    let log = setup.root.join("state/t-3-check-1-1/stdout");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
     let lines: Vec<String> = (1..=250).map(|n| format!("line {n}")).collect();
     fs::write(&log, lines.join("\n")).unwrap();
     let spec = JobSpec {
@@ -2049,4 +2050,57 @@ fn a_repair_brief_names_the_failed_tests_and_quotes_the_last_200_lines_of_the_ch
     // The section follows the ticket, inside the build brief.
     assert!(prompt.find("## The local check failed") > prompt.find("## Ticket"));
     assert!(!prompt.contains("{{"));
+}
+
+/// The log a repair brief quotes comes from the store, where a worker's
+/// `finished` put it: `yardd` reads it only inside its own job dirs, so a
+/// worker cannot have a key or the store read back to it in a prompt.
+#[test]
+fn a_repair_brief_never_quotes_a_log_outside_the_job_dirs() {
+    let setup = Setup::new("repair-outside");
+    let secret = setup.root.join("app-key.pem");
+    fs::write(&secret, "SECRET\n").unwrap();
+    let jobs = setup.root.join("state/t-3-check-1-1");
+    fs::create_dir_all(&jobs).unwrap();
+    let link = jobs.join("stdout");
+    std::os::unix::fs::symlink(&secret, &link).unwrap();
+    let dotted = jobs.join("../../app-key.pem");
+    let runner = setup.runner();
+    for (n, log) in [&secret, &link, &dotted].into_iter().enumerate() {
+        let spec = JobSpec {
+            repair: Some(CheckFailure {
+                tests: vec!["widgets::holds_three".to_string()],
+                log: log.display().to_string(),
+            }),
+            ..setup.spec(JobKind::Build)
+        };
+        let order = runner.prepare(&spec).unwrap();
+        let prompt = order.prompt.unwrap();
+        assert!(!prompt.contains("SECRET"), "{log:?}: {prompt}");
+        assert!(prompt.contains("outside yard's job dirs"), "{n}: {prompt}");
+        assert!(prompt.contains("- `widgets::holds_three`\n"));
+    }
+}
+
+/// `result` replaces `text` with a new file rather than truncating the old
+/// one, so a reader that opened it, or a worker's `fetch` of it, never sees
+/// it empty or cut short.
+#[test]
+fn a_second_result_replaces_text_whole_and_leaves_the_first_readable() {
+    use std::os::unix::fs::MetadataExt;
+    let setup = Setup::new("text-whole");
+    setup.record("DONE", "Built.");
+    let runner = setup.runner();
+    let job = runner
+        .start("t-3-build-1-1", &setup.spec(JobKind::Build))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let log = runner.result(&job).unwrap().log;
+    let first = fs::metadata(&log).unwrap().ino();
+    let mut open = fs::File::open(&log).unwrap();
+    assert_eq!(runner.result(&job).unwrap().log, log);
+    assert_ne!(fs::metadata(&log).unwrap().ino(), first);
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut open, &mut text).unwrap();
+    assert!(text.starts_with("Built."), "{text}");
 }

@@ -236,6 +236,11 @@ impl LiveJobRunner {
         }
     }
 
+    /// The root of the job dirs.
+    pub fn state(&self) -> &Path {
+        &self.config.state
+    }
+
     fn dir(&self, key: &str) -> PathBuf {
         self.config.state.join(key)
     }
@@ -785,7 +790,9 @@ impl LiveJobRunner {
         if let Some(failure) = &spec.repair {
             let path = self.config.briefs.join(REPAIR_BRIEF);
             let section = fs::read_to_string(&path).map_err(io_failed(&path))?;
-            spec.brief = format!("{}\n\n{}", spec.brief, repair_section(&section, failure));
+            let output = check_output(&self.config.state, &failure.log);
+            let section = repair_section(&section, failure, &output);
+            spec.brief = format!("{}\n\n{}", spec.brief, section);
         }
         order.prompt = Some(fill(&template, &spec));
         Ok(order)
@@ -1097,23 +1104,39 @@ pub const REPAIR_BRIEF: &str = "check-repair.md";
 /// How many lines from the end of the check's output a repair brief quotes.
 const REPAIR_LINES: usize = 200;
 
-/// The repair section: the failed tests, the last [`REPAIR_LINES`] lines of
-/// the check's output, and the path of the full log.
-fn repair_section(template: &str, failure: &CheckFailure) -> String {
+/// The repair section: the failed tests, `output` (the end of the check's
+/// output) and the path of the full log.
+fn repair_section(template: &str, failure: &CheckFailure, output: &str) -> String {
     let tests = match failure.tests.is_empty() {
         true => "- (none named: the check failed before any test, such as a compile, format or lint error)\n".to_string(),
         false => failure.tests.iter().map(|test| format!("- `{test}`\n")).collect(),
     };
-    let output = fs::read_to_string(&failure.log)
-        .map(|text| {
+    template
+        .replace("{{tests}}", &tests)
+        .replace("{{output}}", output)
+        .replace("{{log}}", &failure.log)
+}
+
+/// The last [`REPAIR_LINES`] lines of the check's log at `log`, read only
+/// when the log resolves, symlinks followed, to a file inside `state`, the
+/// job dirs. `yardd` never opens a path a worker could have named: a log
+/// anywhere else, such as a key or the store, is not read.
+fn check_output(state: &Path, log: &str) -> String {
+    let resolved = fs::canonicalize(state).and_then(|state| {
+        let log = fs::canonicalize(log)?;
+        match log.starts_with(&state) {
+            true => Ok(log),
+            false => Err(io::Error::other("it is outside yard's job dirs")),
+        }
+    });
+    resolved
+        .and_then(|log| fs::read(&log))
+        .map(|bytes| {
+            let text = String::from_utf8_lossy(&bytes);
             let lines: Vec<&str> = text.lines().collect();
             lines[lines.len().saturating_sub(REPAIR_LINES)..].join("\n")
         })
-        .unwrap_or_else(|error| format!("(the log cannot be read: {error})"));
-    template
-        .replace("{{tests}}", &tests)
-        .replace("{{output}}", &output)
-        .replace("{{log}}", &failure.log)
+        .unwrap_or_else(|error| format!("(the log cannot be read: {error})"))
 }
 
 fn fill(template: &str, spec: &JobSpec) -> String {
@@ -1257,7 +1280,7 @@ fn record_state(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> Jo
 }
 
 /// Keys name dirs, so only plain names are accepted.
-fn check_key(key: &str) -> Result<(), PortError> {
+pub(crate) fn check_key(key: &str) -> Result<(), PortError> {
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
     match !key.is_empty() && key.chars().all(plain) {
         true => Ok(()),
@@ -1383,8 +1406,14 @@ impl JobRunner for LiveJobRunner {
         let watched = self.ended(&id)?;
         let record = watched.record.as_ref();
         let kept = record.and_then(text).unwrap_or(&watched.raw);
+        // Through a temp file renamed into place: a concurrent `result` or a
+        // worker's `fetch` never sees `text` cut short.
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        let temp = dir.join(format!(".text.{}.{n}.tmp", std::process::id()));
+        fs::write(&temp, kept).map_err(io_failed(&temp))?;
         let log = dir.join("text");
-        fs::write(&log, kept).map_err(io_failed(&log))?;
+        fs::rename(&temp, &log).map_err(io_failed(&log))?;
         let sent = self.sent_for(kind, key)?;
         let output = match record_state(kind, record, &sent) {
             JobState::Succeeded => record

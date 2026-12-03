@@ -1,0 +1,9 @@
+{
+  "source": "gh api repos/<this repo>/commits/{sha}/status on a commit with no statuses",
+  "status": 200,
+  "body": {
+    "state": "pending",
+    "total_count": 0,
+    "statuses": []
+  }
+}

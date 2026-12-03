@@ -59,8 +59,11 @@ pub fn resolve(
     let presented = match token {
         None => Presented::None,
         Some(token) => match store.token_by_hash(&hash(token))? {
-            Some(row) if row.live(store.now()) && row.bind_uid.is_none_or(|uid| uid == peer) => {
-                store.token_used(row.id, &format!("socket:{peer}"))?;
+            Some(row)
+                if row.live(store.now())
+                    && row.bind_uid.is_none_or(|uid| uid == peer)
+                    && store.token_used(row.id, &format!("socket:{peer}"))? =>
+            {
                 Presented::Valid(Box::new(row))
             }
             _ => Presented::Bad,
