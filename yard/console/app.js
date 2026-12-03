@@ -605,7 +605,9 @@ function roleView(r, topics) {
 }
 
 /* ---------- confirm sheet ---------- */
-const PASSKEY = `<div class="pk">Passkey required</div><p class="note">Your device asks for your passkey when you confirm, and yardd acts only once it has checked it. The press is recorded on the board with the time, your name as owner and the passkey's name, as signed.</p>`;
+/* The sheet is shown before yardd says whether this press needs the passkey ([console] signed_writes), and the page keeps
+   no copy of that setting, so the note promises only what holds under both. */
+const PASSKEY = `<div class="pk">Keep list</div><p class="note">yardd acts once, and only for your signed-in session. If it asks for your passkey, your device does when you confirm. The press is recorded on the board with the time, your name as owner and the passkey's name.</p>`;
 function openSheet(html, onConfirm, confirmLabel, plain, check) {
   const s = $("#sheet");
   $("#sheet-body").innerHTML = html + (plain ? "" : PASSKEY) + `
@@ -620,8 +622,6 @@ async function sheetForAction(k, lane) {
   if (need && !data[need]) await load(need);
   if (need && !data[need]) { toast(`Could not load ${need}`); return; }
   const H = {
-    pause: ["Pause launching", `<p>No new lanes start on any host. Lanes running now carry on to merge or park.</p>`],
-    resume: ["Resume launching", `<p>Lanes start again from the ready list up to each host's cap.</p>`],
     "restart-role": ["Restart a role", `<p>The role's process stops and starts again. It rereads its status, its posts and your notes; nothing on the board is lost. Lanes keep running.</p>`
       + (need === "roles" ? picker(data.roles.roles.map(r => [r.name, r.doing || ""])) : "")],
     "restart-workers": ["Restart yardd's workers", `<p>The worker processes on each lane host restart. Running builds and checks are stopped and rerun from their last step; lanes resume from the event log. The store is not touched.</p>`],
@@ -646,6 +646,10 @@ document.addEventListener("click", async e => {
   if (d.back !== undefined) { navigate(state.tab, null); return; }
   if (d.ext && FIXTURES) { e.preventDefault(); toast(`Opens ${d.ext} on GitHub`); return; }
   if (d.open) { pendingSrc = d.src || null; navigate(state.tab, { kind: d.open, id: d.id }); return; }
+  if (d.action === "pause" || d.action === "resume") {   // one press: a 409 confirm, not a sheet, asks when it matters
+    if (!b.disabled) await send(`actions/${d.action}`, {}, d.action === "pause" ? "Launching paused" : "Launching resumed", true);
+    return;
+  }
   if (d.action) { sheetForAction(d.action, d.lane); return; }
   if (d.older) {
     if (b.disabled) return;

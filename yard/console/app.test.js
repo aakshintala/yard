@@ -157,13 +157,13 @@ test("reply, close, answer and note post to yardd on the session; a keep-list an
   await page.click({ dataset: { reply: "1" }, disabled: false });
   box.value = "last word";
   await page.click({ dataset: { close: "1" }, disabled: false });
-  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /Passkey required/);
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /Keep list/);
   await page.click({ dataset: { sheet: "ok" }, disabled: false });
   await page.click({ dataset: { answer: "1", key: "A" }, disabled: false });
-  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /Passkey required/);
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /Keep list/);
   await page.click({ dataset: { sheet: "ok" }, disabled: false });
   await page.click({ dataset: { answer: "2", key: "B" }, disabled: false });
-  assert.match(page.el("#sheet-body").innerHTML, /Passkey required/);
+  assert.match(page.el("#sheet-body").innerHTML, /Keep list/);
   await page.click({ dataset: { sheet: "ok" }, disabled: false });
   await page.click({ dataset: { note: "flywheel" }, disabled: false });
   page.el("#note-text").value = "look";
@@ -270,6 +270,24 @@ test("a 409 confirm names its reasons and, once confirmed, is sent again with co
   assert.equal(calls[3][1].headers["X-Yard-Challenge"], "c-2");
 });
 
+test("the pause and resume buttons send at one press, with no sheet; a 409 confirm is what asks", async () => {
+  const calls = [];
+  const fetch = async (url, opt) => {
+    if (!opt || opt.method !== "POST") return down();
+    calls.push(String(url).replace("https://yard.example/", ""));
+    if (/auth\/challenge$/.test(String(url))) return { ok: true, status: 200, json: async () => ({ id: `c-${calls.length}`, assertion: false }) };
+    return { ok: true, status: 200, json: async () => ({ ok: true, text: "done" }) };
+  };
+  const page = boot({ fixtures: false, fetch });
+  page.ctx.confirm = () => { throw new Error("asked to confirm with nothing to confirm"); };
+  await tick();
+  await page.click({ dataset: { action: "pause" }, disabled: false });
+  assert.deepEqual(calls, ["auth/challenge", "api/actions/pause"]);
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /Confirm/);
+  await page.click({ dataset: { action: "resume" }, disabled: false });
+  assert.deepEqual(calls.slice(2), ["auth/challenge", "api/actions/resume"]);
+});
+
 test("a write the passkey does not sign is not sent", async () => {
   const refusals = [
     [async () => { throw new Error("The operation was cancelled"); }, { ok: true, status: 200, json: async () => ({ assertion: true, publicKey: {} }) }, /Not sent: The operation was cancelled/],
@@ -285,12 +303,12 @@ test("a write the passkey does not sign is not sent", async () => {
   }
 });
 
-test("the confirm sheet asks for the passkey", async () => {
+test("the confirm sheet does not say a passkey is required: the page does not know the setting", async () => {
   const page = boot({ fixtures: true, fetch: down });
   await tick();
   page.run(`openSheet("<h3>Pause launching</h3>", () => true, "Confirm")`);
-  assert.match(page.el("#sheet-body").innerHTML, /Passkey required/);
-  assert.match(page.el("#sheet-body").innerHTML, /asks for your passkey when you confirm/);
+  assert.match(page.el("#sheet-body").innerHTML, /Keep list/);
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /Passkey required|device asks for your passkey when you confirm|, as signed/);
   assert.doesNotMatch(page.el("#sheet-body").innerHTML, /later slice/);
 });
 

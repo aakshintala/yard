@@ -501,20 +501,27 @@ impl Console {
             Ok(_) => return bad("it must be an object".into()),
             Err(error) => return bad(error.to_string()),
         };
-        // A 409 is the answer, but the challenge is spent all the same.
+        // A 409 is the answer, but the challenge is spent all the same. The
+        // state changes only once the transaction has committed: a failed
+        // commit rolls the challenge back, and the press must not have run.
+        // The lock is held from the check to the change.
+        enum Effect {
+            Pause(Option<String>),
+            Resume,
+        }
         let mut refused = None;
+        let mut effect = None;
+        let mut state = self.shared.lock();
         let done = Store::open_configured(&self.config, self.clock.clone())
             .map_err(writes::Refusal::from)
             .and_then(|store| {
                 by.run(&store, || {
-                    let mut state = self.shared.lock();
                     if pause {
                         let Pause { reason } = serde_json::from_value(value)
                             .map_err(|error| writes::Refusal::new(400, error.to_string()))?;
                         let reason = super::pause_reason(reason.as_deref())
                             .map_err(|why| writes::Refusal::new(400, why))?;
-                        state.paused = true;
-                        state.pause_reason = reason;
+                        effect = Some(Effect::Pause(reason));
                         return Ok((json!({ "ok": true, "text": "Launching paused" }), None));
                     }
                     let Resume { confirm } = serde_json::from_value(value)
@@ -532,11 +539,24 @@ impl Console {
                         refused = Some(writes::Refusal::confirm(reasons));
                         return Ok((Value::Null, None));
                     }
-                    state.paused = false;
-                    state.pause_reason = None;
+                    effect = Some(Effect::Resume);
                     Ok((json!({ "ok": true, "text": "Launching resumed" }), None))
                 })
             });
+        if done.is_ok() {
+            match effect {
+                Some(Effect::Pause(reason)) => {
+                    state.paused = true;
+                    state.pause_reason = reason;
+                }
+                Some(Effect::Resume) => {
+                    state.paused = false;
+                    state.pause_reason = None;
+                }
+                None => {}
+            }
+        }
+        drop(state);
         match (refused, done) {
             (Some(refusal), Ok(_)) => refusal.answer(),
             (_, Ok(value)) => Answer::json(200, &value),

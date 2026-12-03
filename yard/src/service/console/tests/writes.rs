@@ -771,6 +771,33 @@ fn resume_on_a_red_base_or_after_a_paused_reason_runs_only_with_confirm() {
     assert!(!world.shared.lock().paused);
 }
 
+/// Make the next delete of a challenge fail the transaction at commit: a
+/// trigger inserts a row whose deferred foreign key matches nothing.
+fn fail_commit_after_a_challenge(world: &World) {
+    let conn = rusqlite::Connection::open(&world.config.database).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE zz_parent (id INTEGER PRIMARY KEY);
+         CREATE TABLE zz_child (p INTEGER REFERENCES zz_parent (id) DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER zz_fail AFTER DELETE ON webauthn_challenges
+         BEGIN INSERT INTO zz_child VALUES (1); END;",
+    )
+    .unwrap();
+}
+
+#[test]
+fn pause_and_resume_change_nothing_when_the_commit_fails() {
+    let (world, phone) = enrolled_with("w-off-commit", false);
+    fail_commit_after_a_challenge(&world);
+    let (code, value) = press(&world, &phone, "/api/actions/pause", "{}");
+    assert_ne!(code, "200", "{value}");
+    assert!(!world.shared.lock().paused, "a failed pause must not pause");
+
+    world.shared.lock().paused = true;
+    let (code, value) = press(&world, &phone, "/api/actions/resume", "{}");
+    assert_ne!(code, "200", "{value}");
+    assert!(world.shared.lock().paused, "a failed resume must not resume");
+}
+
 #[test]
 fn a_pause_reason_is_one_line_of_at_most_200_bytes() {
     let (world, phone) = enrolled_with("w-off-reason", false);

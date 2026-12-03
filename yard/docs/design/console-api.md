@@ -399,7 +399,7 @@ Built (#88), ahead of 4 and 7: the guard covers every write they add.
 Done when:
 - [ ] The owner registers one passkey from a phone; its public key is in the store.
 - [ ] Every write endpoint refuses a request without a valid assertion with 401.
-- [ ] The confirm sheet asks for the passkey and the "comes in a later slice" line is gone.
+- [ ] The confirm sheet of a keep-list answer or a button promises no passkey, since the page holds no copy of `signed_writes`; the device asks for it only when the challenge says `"assertion": true`. Pause and resume have no sheet: one press sends the write, and a 409 `confirm` is what asks.
 
 ### 9. Quota and nightly push
 
