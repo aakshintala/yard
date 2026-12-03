@@ -194,7 +194,7 @@ Enrol:
 
 Sign in: a WebAuthn assertion against a fresh challenge, consumed the same way as a write's (step 3 below). Success sets a session cookie (`HttpOnly`, `Secure`, `SameSite=Strict`, `[console] session_days`, default 7). Reads need no session: the console is reachable only from the owner's tailnet, and every device on it is the owner's. Rejected: sign-in to read. It costs one prompt a week per device and protects against a device on the tailnet that is not the owner's, which this setup does not have; it becomes the design again if the tailnet is ever shared.
 
-Writes come in two tiers:
+Writes come in two tiers. The signed tier is off unless `[console] signed_writes = true` (default `false`); with it off, every write in the table is a session write and the console never asks for the passkey after sign-in. Why it is off is at the end of this section.
 
 | Tier | Writes | Needs |
 |---|---|---|
@@ -202,9 +202,10 @@ Writes come in two tiers:
 | Signed | An answer to a question whose `keep_list` field names an item; `pause` and `resume`; each action button | A live session and a fresh assertion over that action, as below |
 
 - A session write is recorded on the board with the session's credential label and `signed: false`; a signed one with `signed: true`.
-- An owner answer counts as approval of a keep-list item only when it is `signed: true`, or when it is an answer in session (section 4a). A role that asks for such an approval without setting `keep_list` gets an answer that does not count, so the flag cannot be left off to skip the prompt. `yard read --decisions` shows the field.
+- An owner answer counts as approval of a keep-list item when it is `signed: true`, when it is an answer in session (section 4a), or when it is a console answer made while `signed_writes` is off. A role that asks for such an approval without setting `keep_list` gets an answer that does not count, so the flag cannot be left off to skip the prompt. `yard read --decisions` shows the field.
 - `yard owner revoke <id>` ends that credential's sessions. `POST /auth/logout` ends the current one.
 - Rejected: an assertion on every write. One device prompt per reply made the console slower to use than the SSH session it replaces. Rejected: session writes for every action. A script injected into the console page through text a model wrote could then approve a keep-list item while the owner is signed in; with tiers it can post a note or an ordinary answer, which the board shows, and nothing on the keep list.
+- Why the signed tier is off by default. A fresh assertion proves the owner's device made one approval. That is worth a prompt per approval only where nothing else can write an owner answer. While `enforce` is not `on`, the roles' sessions run as the Unix user that owns the store, so a session that meant to forge an answer would write the database and never touch the console; and the case the tier is for, a session misled by text it read, is met by the permission rules those sessions already run under. Until then the prompt costs the owner a touch per approval and stops nothing. Turning `signed_writes` on is a step of the migration (section 6), taken with `enforce = "on"` or left off, as the owner chooses then. Rejected: removing the signed tier's code; it is built and tested, and the switch is one setting. Rejected: one assertion covering several answers, or an assertion that unlocks approvals for some minutes; both keep a prompt whose protection is not there yet.
 - The console renders every post body as text, never as HTML, and serves `Content-Security-Policy: default-src 'self'`, so the injected-script case needs a bug in the console's own code.
 
 Each signed write:
@@ -263,7 +264,7 @@ Rejected: answers only through the console. It moves the owner to another tool i
 The `workflows` permission: roles, not lanes.
 - A `gh-token` carries `workflows` only for a role whose config grants it (`may = ["workflows"]`, section 1). Conductor and lane tokens never carry it.
 - A ticket whose pushed diff touches `.github/workflows/` parks at push with the new reason `workflow_edit`, for the roles holding the grant. One of them pushes the branch with its own token and unparks; the change then goes through the PR, CI and review like any other.
-- A diff that adds or changes a `permissions:` key in a workflow parks for the owner instead, as a question with `keep_list` set; the role pushes only after a signed answer.
+- A diff that adds or changes a `permissions:` key in a workflow parks for the owner instead, as a question with `keep_list` set; the role pushes only after an answer that counts as approval (section 4).
 - Rejected: no yard token carries it and the owner pushes every workflow edit. The roles run the factory, CI included, and the PR, the review and the ruleset still stand between a role's push and `main`. Rejected: conductor tokens carry it. The conductor acts on a lane's diff without judgement, so a lane could then rewrite the required check. Rejected: lanes carry it.
 - The agents App's installation must hold `workflows` write for this; granting it is the owner's step.
 
@@ -281,7 +282,7 @@ Each step ships alone and leaves lanes running, except where step 5 says otherwi
 6. **Enforce.** `enforce = "on"`: a request with no token from a non-admin uid is refused, the table in section 1 is enforced, `--by` must match. `yardd` refuses this setting while it still runs jobs or checks as its own children, so it cannot precede step 5. Rollback is one config line, refused while review trust is on (step 7).
 7. **Reviews out of lanes' reach.** `yard-review` and `yard-review-run`, the review worker and runner units. Admin runs `yard review trust-on`, then issues the `worker:review` token; from then `yardd` posts `yard/review` only from that worker's records. `trust-on` is refused while `enforce` is not `on`, while `yardd` runs jobs as its own children, or while the store holds any `worker:review` token or event: none can be genuine before this step, so one means the store was forged while jobs were admin. Before this step no review record counts.
 8. **Network API.** `POST /v1/command` behind `tailscale serve`; the Mac worker and Mac lanes use it, and get GitHub tokens from `gh-token` over it. Once they do, delete both keys from the Mac.
-9. **Passkey.** With the console (spec 7, stage 3).
+9. **Passkey.** With the console (spec 7, stage 3). Sign-in is by passkey from the start. `[console] signed_writes` stays off through steps 1 to 5; once step 6 is done the owner chooses whether to turn it on.
 
 ## 7. Threats considered
 
@@ -299,10 +300,10 @@ Each step ships alone and leaves lanes running, except where step 5 says otherwi
 - A lane's git asks the credential helper for another host or repo: the helper answers only `https://github.com/<owner>/<name>` for a configured repo, and `gh-token` limits a lane to its ticket's repo.
 - A role is talked into admin actions: admin needs `yardd`'s uid; the role user must have no passwordless sudo.
 - A role ratifies its own decision: ratify refuses when the actor wrote the decision.
-- A role writes an owner answer: owner answers need the owner's session, which only a passkey sign-in makes, and a keep-list approval needs a fresh assertion; no token can make either.
+- A role writes an owner answer: owner answers need the owner's session, which only a passkey sign-in makes, and with `signed_writes` on a keep-list approval needs a fresh assertion; no token can make either.
 - Replay of an owner button press, including two submissions racing: the challenge expires in 2 minutes, is bound to the action's hash, and is consumed by a conditional delete in the action's own transaction, so only one submission runs. Enrolment codes and token rotation use the same conditional update.
-- Cross-site request to the console: `SameSite=Strict` cookie, the `Origin` and `Host` checks, JSON-only writes, and a fresh assertion on every signed write.
-- A script injected into the console page, or a phone taken while signed in: it can make session writes (a reply, a note, an ordinary answer) under the owner's name for up to `session_days`; it cannot make a signed write, so no keep-list approval and no button. `yard owner revoke` ends the sessions.
+- Cross-site request to the console: `SameSite=Strict` cookie, the `Origin` and `Host` checks, JSON-only writes, and, with `signed_writes` on, a fresh assertion on every signed write.
+- A script injected into the console page, or a phone taken while signed in: it can make session writes (a reply, a note, an ordinary answer) under the owner's name for up to `session_days`; with `signed_writes` on it cannot make a signed write, so no keep-list approval and no button; with it off it can make any owner write, which is accepted while the store itself is not walled off from the roles (section 4). `yard owner revoke` ends the sessions.
 - Token in a log or the nightly dump: the store holds hashes only; `yardd` never logs a request's `token` field; leak-scan matches `yard_`.
 - A lane deletes or force-pushes another's branch: a ruleset blocks force-push on every branch and deletion outside `yard/*`; a deleted `yard/*` branch is restored from its PR.
 - Prompt injection inside a reviewed diff, or repository code a verify job runs that fakes its results: not solved here; cross-family review is the mitigation.
@@ -452,6 +453,15 @@ Depends on: 8, 10; parks.md P1.
 
 Done when:
 - [ ] Decision kind `owner_session` with `recorded_by`; `yard answer --owner-said` and `yard decision record --owner-said` write it for a role token and are refused for a lane, a worker and admin.
-- [ ] It counts as an owner answer, keep-list items included; a signed answer on the same subject wins.
+- [ ] It counts as an owner answer, keep-list items included; a console answer on the same subject wins, signed or not.
 - [ ] `yardd` posts the owner a note per record; `POST /api/decisions/{id}/retract` is a session write that appends `decision.retracted`, stops the decision counting, parks again an unmerged ticket it unparked, and tells the recording role.
 - [ ] Tests: each refusal; a retracted decision is absent from the next brief and from `yard read --decisions`'s live set; a signed answer beats a newer one in session.
+
+### 15. The signed tier behind a setting
+
+Done when:
+- [ ] `[console] signed_writes` (bool, default `false`) is read at start and shown by `yard doctor`.
+- [ ] With it off, an answer to a question with `keep_list` set, `pause`, `resume` and each action button run with a live session alone, and the console asks for the passkey only at sign-in. Such an answer is stored `signed: false` with the session's credential label and counts as approval of the keep-list item it answers; `yard read --decisions` prints `session` for it, and `signed` or `unsigned` as before for the rest.
+- [ ] With it on, behaviour is as ticket 8 built it.
+- [ ] Where two console answers to one question disagree, the newer holds; a console answer holds over one recorded in a role's session, whichever is newer.
+- [ ] Tests: with the setting off, a session alone answers a `keep_list` question and presses a button, and the answer counts; with it on, both are refused without an assertion; a request with no session is refused under both.

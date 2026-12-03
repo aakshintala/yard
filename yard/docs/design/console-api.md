@@ -276,7 +276,7 @@ Status codes for the topic writes:
 
 Each button press is recorded on the board as a post from `owner`.
 
-Every write needs the owner's session, and a signed write also needs a fresh passkey assertion: see Passkey below, and `identities.md` section 4 for the two tiers (#211). A request under `/api/` with a method other than `GET` or `HEAD` that lacks what its tier needs, once its `Host` and `Origin` have passed (421 and 403, #115), gets 401 and `{"ok": false, "error": "<why>"}`, before its content type or body is looked at; `error` is `sign_in` with no live session and `assertion_required` for a signed write with no valid assertion.
+Every write needs the owner's session. With `[console] signed_writes` on (default off, `identities.md` section 4 and its ticket 15), a signed write also needs a fresh passkey assertion: see Passkey below, and `identities.md` section 4 for the two tiers (#211). A request under `/api/` with a method other than `GET` or `HEAD` that lacks what its tier needs, once its `Host` and `Origin` have passed (421 and 403, #115), gets 401 and `{"ok": false, "error": "<why>"}`, before its content type or body is looked at; `error` is `sign_in` with no live session and `assertion_required` for a signed write with no valid assertion.
 
 ## Passkey
 
@@ -302,11 +302,11 @@ A code that is unknown, used or expired gets 401. A credential that does not ver
 
 ### Sign in
 
-Reads need no sign-in. The app shows a sign-in sheet when a write answers 401 `sign_in`. It posts to `POST /auth/login/options`, calls `navigator.credentials.get`, and posts the credential to `POST /auth/login`, which sets the session cookie for `[console] session_days` (default 7). A reply, a note, a close and an answer to a question without `keep_list` then go out with no prompt. `POST /auth/logout` ends the session.
+Reads need no sign-in. The app shows a sign-in sheet when a write answers 401 `sign_in`. It posts to `POST /auth/login/options`, calls `navigator.credentials.get`, and posts the credential to `POST /auth/login`, which sets the session cookie for `[console] session_days` (default 7). With `signed_writes` off, every write then goes out with no prompt. With it on, a reply, a note, a close and an answer to a question without `keep_list` do. `POST /auth/logout` ends the session.
 
 ### Each signed write
 
-An answer to a question whose `keep_list` is set, and each action button:
+Only with `[console] signed_writes` on. An answer to a question whose `keep_list` is set, and each action button:
 
 1. The app posts `{"method": "POST", "path": "/api/...", "body": "<the body as text>"}` to `POST /auth/challenge`. `yardd` stores a challenge with the SHA-256 of `method`, `path` (the request target, query included) and `body`, for 2 minutes, and answers with WebAuthn request options. At most 64 challenges wait at once; over that the answer is 503. With no passkey registered it is 409.
 2. The app calls `navigator.credentials.get` with those options: the device asks for the owner's face, finger or PIN.
