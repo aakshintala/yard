@@ -5,7 +5,7 @@ use std::time::Duration;
 use super::Shared;
 use crate::ports::PortError;
 use crate::ports::github::{
-    BaseCi, GitHub, IssueClose, OpenPr, PrSnapshot, Rerun, Reruns, ReviewStatus,
+    BaseCi, FailedLog, GitHub, IssueClose, OpenPr, PrSnapshot, Rerun, Reruns, ReviewStatus,
 };
 use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId};
 
@@ -91,6 +91,10 @@ impl GitHub for HoldMerges<'_> {
 
     fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
         self.github.past_reruns(repo, commit)
+    }
+
+    fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
+        self.github.failed_logs(repo, commit)
     }
 
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
