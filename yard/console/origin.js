@@ -9,17 +9,19 @@ function elsewhere(page, origin) {
   if (!LOOPBACK.test(here.hostname) || LOOPBACK.test(there.hostname)) return null;
   return new URL(here.pathname + here.search + here.hash, there).href;
 }
-(async () => {
-  const notice = document.querySelector("#origin-notice");
+/* The URL to send the reader to, resolved once: the notice and the sign-in sheet both use it. */
+const originTarget = (async () => {
   try {
     const r = await fetch(new URL("auth/origin", location.href), { headers: { Accept: "application/json" } });
-    const target = r.ok ? elsewhere(location.href, (await r.json()).origin) : null;
-    if (!target) return;
-    const link = document.createElement("a");
-    link.href = target;
-    link.textContent = new URL(target).origin;
-    notice.textContent = "Passkeys work only at the console's own address: ";
-    notice.append(link);
-    notice.hidden = false;
-  } catch (e) { /* No notice: the page works as it did. */ }
+    return r.ok ? elsewhere(location.href, (await r.json()).origin) : null;
+  } catch (e) { return null; }   // No notice: the page works as it did.
 })();
+originTarget.then(target => {
+  if (!target) return;
+  const notice = document.querySelector("#origin-notice"), link = document.createElement("a");
+  link.href = target;
+  link.textContent = new URL(target).origin;
+  notice.textContent = "Passkeys work only at the console's own address: ";
+  notice.append(link);
+  notice.hidden = false;
+});

@@ -511,10 +511,11 @@ impl Console {
                 json!({ "repo": name, "state": state, "note": null })
             })
             .collect();
-        let passkeys: Vec<Value> = store
-            .owner_credentials()?
+        // Newest first by creation time; the id breaks a tie, so a clock that stepped back does not reorder them.
+        let mut credentials = store.owner_credentials()?;
+        credentials.sort_by_key(|c| std::cmp::Reverse((c.created_at.0, c.id)));
+        let passkeys: Vec<Value> = credentials
             .iter()
-            .rev()
             .map(|credential| {
                 json!({
                     "label": credential.label,

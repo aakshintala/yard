@@ -100,7 +100,16 @@ async function passkey(publicKey) {
   if (typeof PublicKeyCredential === "undefined" || !PublicKeyCredential.parseRequestOptionsFromJSON) throw new Error("this browser has no passkeys here: open the console over https");
   return (await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(publicKey) })).toJSON();
 }
+/* Passkeys work only at the console's own address. On a loopback page whose origin is another host, say so in
+   a sheet of its own, which stands over any detail or confirm sheet, and try nothing the browser would refuse. */
 async function signIn() {
+  const target = typeof originTarget === "undefined" ? null : await originTarget;
+  if (target) {
+    const s = $("#signin");
+    $("#signin-body").innerHTML = `Passkeys work only at the console's own address: <a href="${esc(target)}">${esc(new URL(target).origin)}</a>. Open it there and sign in.`;
+    if (!s.open) s.showModal();
+    throw new Error("passkeys work only at the console's own address");
+  }
   let [r, j] = await postJSON("auth/login/options", {});
   if (!r.ok) throw new Error(why(j, r));
   [r, j] = await postJSON("auth/login", { credential: await passkey(j.publicKey) });

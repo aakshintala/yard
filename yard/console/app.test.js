@@ -207,6 +207,27 @@ test("a write refused with sign_in signs in with the passkey and is sent once mo
   assert.match(stuck.el("#toast").textContent, /Not sent: sign in with your passkey/);
 });
 
+test("a sign-in from a loopback page names the console's own address in the sheet that opens, and tries no passkey", async () => {
+  const calls = [];
+  const page = boot({ fixtures: false, fetch: async (url, opt) => {
+    if (!opt || opt.method !== "POST") return down();
+    calls.push(String(url));
+    return { ok: false, status: 401, json: async () => ({ ok: false, error: "sign_in", detail: "sign in" }) };
+  } });
+  page.run(`var originTarget = Promise.resolve("https://box.tail.ts.net/")`);
+  const sheet = page.el("#signin");
+  let shown = 0;
+  sheet.showModal = () => { shown++; };
+  assert.equal(await page.run(`send("topics/1/reply", { text: "hi" }, "done")`), false);
+  assert.equal(shown, 1);
+  assert.match(page.el("#signin-body").innerHTML, /<a href="https:\/\/box\.tail\.ts\.net\/">https:\/\/box\.tail\.ts\.net<\/a>/);
+  assert.ok(!calls.some(u => /auth\/login/.test(u)), calls.join());
+  // The sheet is in index.html, outside .app and #detail, so a covered page and a confirm sheet do not hide it.
+  const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+  assert.match(html, /<dialog class="sheet" id="signin"/);
+  assert.ok(!/<div class="app">[\s\S]*id="signin"[\s\S]*<\/div>\s*<nav/.test(html));
+});
+
 test("a write gets a challenge for exactly that request and carries the passkey's assertion", async () => {
   const calls = [];
   const fetch = async (url, opt) => {

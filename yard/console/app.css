@@ -111,6 +111,7 @@ nav.tabs svg { width: 22px; height: 22px; stroke: currentColor; fill: none; stro
   min-height: 44px; padding: 0 16px; border-radius: 10px; border: 1px solid var(--line);
   background: var(--surface); font-weight: 600; width: 100%; margin-top: 8px; text-align: left;
 }
+a.btn { display: flex; align-items: center; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .btn.danger { color: var(--red); }
 .btn .hint { font-weight: 400; color: inherit; opacity: .85; font-size: 13px; display: block; }

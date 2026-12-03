@@ -971,6 +971,24 @@ fn system_lists_live_passkeys_newest_first_with_their_kind() {
 }
 
 #[test]
+fn system_orders_passkeys_by_creation_time_when_the_clock_stepped_back() {
+    let (world, _phone) = enrolled("system-passkeys-clock");
+    let phone_at = world.store.now();
+    world.clock.step(Timestamp(phone_at.0 - 3_600_000));
+    code(&world, "fghij-67890", "older");
+    let answer = enrol(world.addr, &Authenticator::new(9), "fghij-67890");
+    assert_eq!(status(&answer), "200", "{answer}");
+    let passkeys = json_body(&get(world.addr, "/api/system"))["passkeys"].clone();
+    let labels: Vec<&str> = passkeys
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["phone", "older"]);
+}
+
+#[test]
 fn a_passkeys_kind_follows_its_stored_transports() {
     let kind = |transports: &str| {
         super::super::passkey::kind(&format!(r#"{{"cred":{{"transports":{transports}}}}}"#))
