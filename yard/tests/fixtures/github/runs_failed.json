@@ -1,0 +1,15 @@
+{
+  "source": "gh api repos/<this repo>/actions/runs?head_sha=0c9aa5d9eadbc7ad12e04b78df1544561152aa40, trimmed",
+  "status": 200,
+  "body": {
+    "total_count": 1,
+    "workflow_runs": [
+      {
+        "id": 46832897557,
+        "run_attempt": 1,
+        "status": "completed",
+        "conclusion": "failure"
+      }
+    ]
+  }
+}

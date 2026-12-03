@@ -9,8 +9,8 @@ fn post_json(addr: SocketAddr, path: &str, body: &str) -> (String, Value) {
     let answer = send(
         addr,
         format!(
-            "POST {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
-             Content-Length: {}\r\n\r\n{body}",
+            "POST {path} HTTP/1.1\r\nOrigin: http://{addr}\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         )
         .as_bytes(),
@@ -159,7 +159,9 @@ fn a_write_needs_json_under_the_size_limit_and_a_post() {
             let answer = send(
                 world.addr,
                 format!(
-                    "POST {path} HTTP/1.1\r\n{content_type}Content-Length: {}\r\n\r\n{body}",
+                    "POST {path} HTTP/1.1\r\nOrigin: http://{}\r\n{content_type}\
+                     Content-Length: {}\r\n\r\n{body}",
+                    world.addr,
                     body.len()
                 )
                 .as_bytes(),
@@ -170,7 +172,9 @@ fn a_write_needs_json_under_the_size_limit_and_a_post() {
         }
 
         let big = format!(
-            "POST {path} HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            "POST {path} HTTP/1.1\r\nOrigin: http://{}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\n\r\n",
+            world.addr,
             MAX_BODY + 1
         );
         let answer = send(world.addr, big.as_bytes());
@@ -188,8 +192,10 @@ fn a_write_needs_json_under_the_size_limit_and_a_post() {
     let charset = send(
         world.addr,
         format!(
-            "POST {path} HTTP/1.1\r\nContent-Type: application/json; charset=utf-8\r\n\
+            "POST {path} HTTP/1.1\r\nOrigin: http://{}\r\n\
+             Content-Type: application/json; charset=utf-8\r\n\
              Content-Length: {}\r\n\r\n{body}",
+            world.addr,
             body.len()
         )
         .as_bytes(),

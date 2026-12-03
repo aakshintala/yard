@@ -1,0 +1,8 @@
+{
+  "source": "https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app (example, token replaced)",
+  "status": 201,
+  "body": {
+    "token": "ghs_example",
+    "expires_at": "2026-12-02T13:00:00Z"
+  }
+}

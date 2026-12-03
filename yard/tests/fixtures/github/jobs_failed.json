@@ -1,0 +1,16 @@
+{
+  "source": "gh api repos/<this repo>/actions/runs/46832897557/attempts/1/jobs, trimmed",
+  "status": 200,
+  "body": {
+    "total_count": 1,
+    "jobs": [
+      {
+        "id": 143294124188,
+        "run_id": 46832897557,
+        "run_attempt": 1,
+        "status": "completed",
+        "conclusion": "failure"
+      }
+    ]
+  }
+}

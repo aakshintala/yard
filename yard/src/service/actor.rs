@@ -12,6 +12,9 @@ use crate::store::{Store, StoreError, Token};
 /// Who a request runs as.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Actor {
+    /// The owner, proved by a passkey on the console. The socket never
+    /// resolves to it.
+    Owner,
     /// The peer runs as yardd's own uid.
     Admin,
     /// A live token's identity: `surveyor`, `worker:mac`, `lane:t-1`.
@@ -24,6 +27,7 @@ impl Actor {
     /// The name records carry.
     pub fn name(&self) -> String {
         match self {
+            Actor::Owner => "owner".to_string(),
             Actor::Admin => "admin".to_string(),
             Actor::Identity(name) => name.clone(),
             Actor::Uid(uid) => format!("uid:{uid}"),
@@ -59,8 +63,11 @@ pub fn resolve(
     let presented = match token {
         None => Presented::None,
         Some(token) => match store.token_by_hash(&hash(token))? {
-            Some(row) if row.live(store.now()) && row.bind_uid.is_none_or(|uid| uid == peer) => {
-                store.token_used(row.id, &format!("socket:{peer}"))?;
+            Some(row)
+                if row.live(store.now())
+                    && row.bind_uid.is_none_or(|uid| uid == peer)
+                    && store.token_used(row.id, &format!("socket:{peer}"))? =>
+            {
                 Presented::Valid(Box::new(row))
             }
             _ => Presented::Bad,

@@ -46,7 +46,7 @@ fn role_reads_rebuild_the_fixtures() {
     let team = |ticket, text, by: Option<&str>| {
         world
             .store
-            .record_decision(ticket, DecisionKind::Team, text, None, by)
+            .record_decision(ticket, DecisionKind::Team, text, None, None, by)
             .unwrap()
     };
     team(
