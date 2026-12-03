@@ -79,11 +79,23 @@ setInterval(() => {
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 
 /* ---------- writes ---------- */
+/* Every write carries a passkey assertion over exactly that request: yardd issues a challenge for the method, path and body,
+   the device signs it after checking who holds it, and yardd runs the write only if the assertion matches (design: Passkey). */
+async function assertion(path, body) {
+  if (typeof PublicKeyCredential === "undefined" || !PublicKeyCredential.parseRequestOptionsFromJSON) throw new Error("this browser has no passkeys here: open the console over https");
+  const r = await fetch(new URL("auth/challenge", location.href), { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ method: "POST", path, body }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || "HTTP " + r.status);
+  const got = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(j.publicKey) });
+  return btoa(JSON.stringify(got.toJSON()));
+}
 /* Resolves to yardd's reply when it accepted the write, else false. */
 async function send(path, body, done) {
   if (FIXTURES) { toast("fixtures: nothing was sent"); return false; }
   try {
-    const r = await fetch(`api/${path}`, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body) });
+    const url = new URL(`api/${path}`, location.href), text = JSON.stringify(body);
+    const signed = await assertion(url.pathname + url.search, text);
+    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json", "X-Yard-Assertion": signed }, body: text });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.ok) { toast(`Not sent: ${j.error || "HTTP " + r.status}`); return false; }
     toast(j.text || done);
@@ -412,7 +424,7 @@ function roleView(r, topics) {
 }
 
 /* ---------- confirm sheet ---------- */
-const PASSKEY = `<div class="pk">Passkey required</div><p class="note">The passkey step comes in a later slice; this one sends without it. The press is recorded on the board with the time and your name as owner.</p>`;
+const PASSKEY = `<div class="pk">Passkey required</div><p class="note">Your device asks for your passkey when you confirm, and yardd acts only once it has checked it. The press is recorded on the board with the time and your name as owner.</p>`;
 function openSheet(html, onConfirm, confirmLabel, plain, check) {
   const s = $("#sheet");
   $("#sheet-body").innerHTML = html + (plain ? "" : PASSKEY) + `

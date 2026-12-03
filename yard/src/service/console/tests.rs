@@ -23,16 +23,32 @@ impl Drop for World {
 }
 
 fn world(name: &str, timeout: Duration) -> World {
+    world_at(name, timeout, false)
+}
+
+/// A world whose console is a WebAuthn relying party on `localhost`.
+fn world_with_passkeys(name: &str) -> World {
+    world_at(name, Duration::from_secs(5), true)
+}
+
+fn world_at(name: &str, timeout: Duration, passkeys: bool) -> World {
     let dir = std::env::temp_dir().join(format!("yard-console-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let mut config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
     let store = Store::open(&config.database, clock.clone()).unwrap();
     let shared = Arc::new(Shared::new(1));
     let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = listener.local_addr().unwrap();
+    if passkeys {
+        config.console = Some(crate::config::Console {
+            listen: addr,
+            rp_id: Some("localhost".to_string()),
+            origin: Some(format!("http://localhost:{}", addr.port())),
+        });
+    }
     let console = Console {
         config,
         clock,
@@ -210,12 +226,11 @@ fn bad_requests_get_their_status() {
         world.addr,
         b"POST /api/system HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}",
     );
-    assert_eq!(status(&post), "405");
-    assert_eq!(header(&post, "allow"), Some("GET, HEAD"));
-    assert_eq!(
-        status(&send(world.addr, b"DELETE / HTTP/1.1\r\n\r\n")),
-        "405"
-    );
+    // A write under /api/ is refused before its route is looked at.
+    assert_eq!(status(&post), "401");
+    let delete = send(world.addr, b"DELETE / HTTP/1.1\r\n\r\n");
+    assert_eq!(status(&delete), "405");
+    assert_eq!(header(&delete, "allow"), Some("GET, HEAD"));
 
     // 8200 bytes and no end of the head: over 8 KiB.
     let mut long = b"GET / HTTP/1.1\r\nX-Long: ".to_vec();
@@ -310,5 +325,6 @@ fn a_refusal_before_the_path_is_known_is_not_cached_and_keeps_head_bodiless() {
     assert!(!body(&send(world.addr, &long_get)).is_empty());
 }
 
+mod passkey;
 mod tickets;
 mod topics;

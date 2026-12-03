@@ -1,5 +1,6 @@
--- The owner's passkeys (docs/design/identities.md, section 4). Nothing here
--- is a secret: public keys, hashes and nonces that expire.
+-- The owner's passkeys (docs/design/identities.md, section 4, and
+-- docs/design/console-api.md, Passkey). Nothing here is a secret: public
+-- keys, hashes and nonces that expire.
 
 -- A registered passkey. `credential_id` is base64url. `passkey` is the
 -- credential as the WebAuthn library serializes it (JSON): the COSE public

@@ -115,6 +115,14 @@ pub struct Console {
     /// The address it listens on. Loopback only until the console has sign-in.
     #[serde(deserialize_with = "loopback")]
     pub listen: std::net::SocketAddr,
+    /// The WebAuthn relying party id of the owner's passkeys: the console's
+    /// host name. Set with `origin`; absent, the console takes no writes.
+    #[serde(default)]
+    pub rp_id: Option<String>,
+    /// The origin the owner's browser opens the console at, such as
+    /// `https://box.example.ts.net`. `yardd` checks both at start.
+    #[serde(default)]
+    pub origin: Option<String>,
 }
 
 /// The console has no sign-in yet, so it must not be reachable off the host.

@@ -205,10 +205,9 @@ impl Store {
             "DELETE FROM webauthn_challenges WHERE expires_at <= ?1",
             [self.now().0],
         )?;
-        let waiting: i64 =
-            tx.query_row("SELECT count(*) FROM webauthn_challenges", [], |row| {
-                row.get(0)
-            })?;
+        let waiting: i64 = tx.query_row("SELECT count(*) FROM webauthn_challenges", [], |row| {
+            row.get(0)
+        })?;
         if waiting >= MAX_CHALLENGES {
             tx.commit()?;
             return Ok(false);
@@ -317,18 +316,30 @@ mod tests {
     fn a_challenge_is_consumed_once_and_not_after_it_expires() {
         let (store, clock) = store();
         let credential = enrolled(&store);
-        assert!(store.new_challenge("c", "hash", "s", Timestamp(3_000)).unwrap());
+        assert!(
+            store
+                .new_challenge("c", "hash", "s", Timestamp(3_000))
+                .unwrap()
+        );
         assert_eq!(
             store.challenge("c").unwrap().unwrap().action_hash,
             "hash".to_string()
         );
-        assert!(store.consume_challenge("c", credential.id, "{\"n\":1}").unwrap());
+        assert!(
+            store
+                .consume_challenge("c", credential.id, "{\"n\":1}")
+                .unwrap()
+        );
         assert!(!store.consume_challenge("c", credential.id, "{}").unwrap());
         let now = store.owner_credentials().unwrap().remove(0);
         assert_eq!(now.passkey, "{\"n\":1}");
         assert_eq!(now.last_used_at, Some(store.now()));
 
-        assert!(store.new_challenge("d", "hash", "s", Timestamp(3_000)).unwrap());
+        assert!(
+            store
+                .new_challenge("d", "hash", "s", Timestamp(3_000))
+                .unwrap()
+        );
         clock.advance(Duration::from_secs(2));
         assert_eq!(store.challenge("d").unwrap(), None);
         assert!(!store.consume_challenge("d", credential.id, "{}").unwrap());
@@ -338,9 +349,21 @@ mod tests {
     fn a_revoked_passkey_consumes_nothing_and_is_not_listed() {
         let (store, _clock) = store();
         let credential = enrolled(&store);
-        assert!(store.new_challenge("c", "hash", "s", Timestamp(9_000)).unwrap());
-        assert!(store.revoke_owner_credential(credential.id, "admin").unwrap());
-        assert!(!store.revoke_owner_credential(credential.id, "admin").unwrap());
+        assert!(
+            store
+                .new_challenge("c", "hash", "s", Timestamp(9_000))
+                .unwrap()
+        );
+        assert!(
+            store
+                .revoke_owner_credential(credential.id, "admin")
+                .unwrap()
+        );
+        assert!(
+            !store
+                .revoke_owner_credential(credential.id, "admin")
+                .unwrap()
+        );
         assert!(!store.consume_challenge("c", credential.id, "{}").unwrap());
         assert!(store.challenge("c").unwrap().is_some());
         assert!(store.owner_credentials().unwrap().is_empty());
@@ -351,10 +374,22 @@ mod tests {
         let (store, clock) = store();
         for n in 0..MAX_CHALLENGES {
             let name = format!("c{n}");
-            assert!(store.new_challenge(&name, "h", "s", Timestamp(2_000)).unwrap());
+            assert!(
+                store
+                    .new_challenge(&name, "h", "s", Timestamp(2_000))
+                    .unwrap()
+            );
         }
-        assert!(!store.new_challenge("over", "h", "s", Timestamp(2_000)).unwrap());
+        assert!(
+            !store
+                .new_challenge("over", "h", "s", Timestamp(2_000))
+                .unwrap()
+        );
         clock.advance(Duration::from_secs(1));
-        assert!(store.new_challenge("over", "h", "s", Timestamp(9_000)).unwrap());
+        assert!(
+            store
+                .new_challenge("over", "h", "s", Timestamp(9_000))
+                .unwrap()
+        );
     }
 }

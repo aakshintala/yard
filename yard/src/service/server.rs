@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::actor::{self, Caller, Presented};
+use super::owner::owner_command;
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
@@ -172,6 +173,10 @@ impl Server {
                 let store = Store::open(&self.config.database, self.clock.clone())?;
                 token_command(command, caller, &store, &self.config.identity)
             }
+            Command::Owner { command } => {
+                let store = Store::open(&self.config.database, self.clock.clone())?;
+                owner_command(command, caller, &store)
+            }
             Command::Run {
                 ticket,
                 host: asked,
@@ -301,7 +306,8 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Read { .. }
         | Command::Close { .. }
         | Command::Wait { .. }
-        | Command::Token { .. } => None,
+        | Command::Token { .. }
+        | Command::Owner { .. } => None,
     }
 }
 

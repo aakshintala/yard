@@ -10,6 +10,7 @@ pub mod actor;
 pub mod console;
 pub mod gate;
 pub mod hold;
+pub mod owner;
 pub mod server;
 pub mod tokens;
 pub mod workers;
@@ -258,6 +259,8 @@ pub enum ServiceError {
     },
     #[error("socket {0}: another yardd is serving it")]
     Running(PathBuf),
+    #[error("{0}")]
+    Passkey(String),
     #[error("console {addr}: {source}")]
     Console {
         addr: std::net::SocketAddr,
@@ -360,6 +363,7 @@ pub fn main() -> Result<(), ServiceError> {
     }
     if let Some(console) = &config.console {
         let addr = console.listen;
+        console::relying_party(console).map_err(ServiceError::Passkey)?;
         let tcp = console::bind(addr).map_err(|source| ServiceError::Console { addr, source })?;
         let console = console::Console {
             config: config.clone(),
