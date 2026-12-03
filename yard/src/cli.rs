@@ -94,26 +94,29 @@ pub enum Command {
     Ack {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
-        /// The role acknowledging.
+        /// The role acknowledging. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
         #[arg(long)]
-        by: String,
+        by: Option<String>,
     },
     /// Let yardd launch a ticket whose last record is a park or a spend stop.
     Unpark {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
-        /// The role unparking it.
+        /// The role unparking it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
         #[arg(long)]
-        by: String,
+        by: Option<String>,
     },
     /// Answer the questions a ticket parked on: record the answer as a
     /// decision its briefs carry, and let it run again.
     Answer {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
-        /// The role answering.
+        /// The role answering. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
         #[arg(long)]
-        by: String,
+        by: Option<String>,
         /// The answer.
         #[arg(
             long,
@@ -130,9 +133,10 @@ pub enum Command {
     Settle {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
-        /// The role ruling.
+        /// The role ruling. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
         #[arg(long)]
-        by: String,
+        by: Option<String>,
         /// The findings settled, by id.
         #[arg(required = true)]
         findings: Vec<i64>,
@@ -290,9 +294,10 @@ pub enum TicketCommand {
         /// Why it closes: won't-do, duplicate, split, abandoned.
         #[arg(long, value_parser = parse_note)]
         note: String,
-        /// The role deciding the close.
+        /// The role deciding the close. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
         #[arg(long)]
-        by: String,
+        by: Option<String>,
     },
     /// Set a ticket's review tier. The conductor may raise it to deep later,
     /// when the diff touches a deep path; a tier here never lowers that.
@@ -302,9 +307,10 @@ pub enum TicketCommand {
         /// small, normal or deep.
         #[arg(value_parser = parse_tier)]
         tier: Tier,
-        /// The role setting the tier.
+        /// The role setting the tier. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
         #[arg(long)]
-        by: String,
+        by: Option<String>,
     },
     /// Make a ticket wait on another. Refuses a cycle.
     Block {
@@ -539,7 +545,16 @@ fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
         jobs: &live.jobs,
         git: &live.git,
     };
-    execute(&cli.command, &env, &mut std::io::stdin())
+    // Only yardd's uid can open the database, and no token says who this is:
+    // the record names the uid, whatever `--by` says.
+    let mut command = cli.command.clone();
+    set_by(&mut command, &direct_name(), true);
+    execute(&command, &env, &mut std::io::stdin())
+}
+
+/// The name records written with `--direct` carry: `direct:<uid>`.
+pub fn direct_name() -> String {
+    format!("direct:{}", crate::service::actor::own_uid())
 }
 
 /// The live adapters for a ticket in `repo`.
@@ -756,6 +771,7 @@ pub fn execute_store(
             &mut || false,
         ),
         Command::Unpark { ticket, by } => {
+            let by = named(by)?;
             let payload = json!({ "by": by });
             let row = store.append_event(*ticket, crate::dispatcher::UNPARKED, &payload)?;
             let text = event_line(&row);
@@ -767,7 +783,8 @@ pub fn execute_store(
             Output::new(events, text)
         }
         Command::Ack { ticket, by } => {
-            let event = Event::RoundsAcknowledged { by: by.clone() };
+            let by = named(by)?.to_string();
+            let event = Event::RoundsAcknowledged { by };
             let (name, payload) = event.to_row()?;
             let row = store.append_event(*ticket, &name, &payload)?;
             let text = event_line(&row);
@@ -779,6 +796,7 @@ pub fn execute_store(
             text,
             text_file,
         } => {
+            let by = named(by)?;
             let answer = match (text, text_file.as_deref()) {
                 (Some(text), _) => text.clone(),
                 (None, Some(path)) => read_text(path, stdin)?,
@@ -796,7 +814,7 @@ pub fn execute_store(
                     "{ticket} has no unanswered questions: its last record is not the questions park"
                 )),
             };
-            let answered = Event::QuestionsAnswered { by: by.clone() }.to_row()?;
+            let answered = Event::QuestionsAnswered { by: by.to_string() }.to_row()?;
             let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
             let decision = store.record_answer(
                 *ticket,
@@ -819,7 +837,7 @@ pub fn execute_store(
             let findings: Vec<FindingId> = findings.iter().copied().map(FindingId).collect();
             let event = Event::FindingsSettled {
                 findings: findings.clone(),
-                by: by.clone(),
+                by: named(by)?.to_string(),
             };
             let (name, payload) = event.to_row()?;
             let held = |rows: &[EventRow]| {
@@ -841,6 +859,38 @@ pub fn execute_store(
             let text = format!("{} recorded; findings settled on {ticket}", decision.name());
             Output::new(decision, text)
         }
+    }
+}
+
+/// The name a record carries as `by`. yardd and `--direct` set it with
+/// [`set_by`] before a command runs, so none here is a caller that did not.
+fn named(by: &Option<String>) -> Result<&str, CliError> {
+    by.as_deref()
+        .ok_or_else(|| CliError::Usage("give --by".to_string()))
+}
+
+/// The `by` of a command whose record carries one: `ack`, `unpark`,
+/// `answer`, `settle`, `ticket close` and `ticket tier`.
+pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
+    match command {
+        Command::Ack { by, .. }
+        | Command::Unpark { by, .. }
+        | Command::Answer { by, .. }
+        | Command::Settle { by, .. }
+        | Command::Ticket {
+            command: TicketCommand::Close { by, .. } | TicketCommand::Tier { by, .. },
+        } => Some(by),
+        _ => None,
+    }
+}
+
+/// Set the `by` a command's record carries to `name`: where the caller gave
+/// none, or with `overwrite` whatever the caller gave.
+pub fn set_by(command: &mut Command, name: &str, overwrite: bool) {
+    if let Some(by) = by_of(command)
+        && (overwrite || by.is_none())
+    {
+        *by = Some(name.to_string());
     }
 }
 
@@ -1048,7 +1098,7 @@ fn ticket_command(
         TicketCommand::Close { ticket, note, by } => {
             let event = Event::CloseRequested {
                 reason: note.clone(),
-                by: by.clone(),
+                by: named(by)?.to_string(),
             };
             let (name, payload) = event.to_row()?;
             let row = store.request_close(*ticket, &name, &payload)?;
@@ -1056,6 +1106,7 @@ fn ticket_command(
             Output::new(row, text)
         }
         TicketCommand::Tier { ticket, tier, by } => {
+            let by = named(by)?;
             let row = store.set_tier(*ticket, *tier, by)?;
             let text = format!("{ticket} tier set to {tier} by {by}");
             Output::new(row, text)
@@ -1707,7 +1758,7 @@ mod tests {
         let close = TicketCommand::Close {
             ticket: TicketId(1),
             note: "Abandoned.".to_string(),
-            by: "surveyor".to_string(),
+            by: Some("surveyor".to_string()),
         };
         let jobs = During {
             jobs: &world.jobs,
@@ -1795,7 +1846,7 @@ mod tests {
         let close = TicketCommand::Close {
             ticket: TicketId(1),
             note: "Abandoned.".to_string(),
-            by: "surveyor".to_string(),
+            by: Some("surveyor".to_string()),
         };
         let second = std::cell::RefCell::new(None);
         let jobs = During {

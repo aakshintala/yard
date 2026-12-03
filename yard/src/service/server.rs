@@ -11,15 +11,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::actor::{self, Caller, Presented};
+use super::authz::{self, Facts};
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    CliError, Command, Output, Pace, TicketCommand, execute_store, outcome, wait_output,
+    CliError, Command, Output, Pace, TicketCommand, execute_store, outcome, set_by, wait_output,
 };
+use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
 use crate::dispatcher::{admit, pass};
 use crate::ports::clock::Clock;
-use crate::store::Store;
+use crate::store::{Store, StoreError};
+use crate::types::TicketId;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Request {
@@ -104,17 +107,20 @@ impl Server {
     /// [`Server::answer_from`], for a waiter whose client may leave: `gone`
     /// tells the command to stop once nothing reads its answer.
     fn respond(&self, request: &Request, peer: u32, gone: &mut dyn FnMut() -> bool) -> Response {
-        let result = self
-            .caller(request, peer)
-            .and_then(|caller| self.execute(request, &caller, gone));
+        let result = self.caller(request, peer).and_then(|caller| {
+            self.admit(&request.command, &caller)?;
+            // The record names the actor, never a name the caller typed.
+            let mut request = request.clone();
+            set_by(&mut request.command, &caller.actor.name(), false);
+            self.execute(&request, &caller, gone)
+        });
         match result {
             Ok(output) => Response::Ok(output),
             Err(error) => Response::Error(error.to_string()),
         }
     }
 
-    /// Resolve who sent `request`, and log it. Under `warn`, also log a bad
-    /// token and a `--by` or `--holder` that is not the actor.
+    /// Resolve who sent `request`, and log it.
     fn caller(&self, request: &Request, peer: u32) -> Result<Caller, CliError> {
         let caller = match &request.token {
             None => actor::resolve_without_token(peer, actor::own_uid()),
@@ -146,13 +152,37 @@ impl Server {
         if caller.token == Presented::Bad {
             eprintln!("yardd: {word} from {name} carried a token that is not valid");
         }
-        if self.config.identity.enforce == Enforce::Warn
-            && let Some(claimed) = claimed_name(&request.command)
-            && claimed != name
-        {
-            eprintln!("yardd: warn: {word} names {claimed} but the actor is {name}");
-        }
         Ok(caller)
+    }
+
+    /// Hold `caller` to the table and to its own name. Under `on` a refusal
+    /// is an error. Under `off` and `warn` it is logged and the command
+    /// runs, except for the commands the identities design added, whose rows
+    /// always hold.
+    fn admit(&self, command: &Command, caller: &Caller) -> Result<(), CliError> {
+        let on = self.config.identity.enforce == Enforce::On;
+        let name = caller.actor.name();
+        let word = command_word(command);
+        if on && caller.token == Presented::Bad {
+            return Err(CliError::Service("unauthorized".to_string()));
+        }
+        let refusals = [
+            authz::authorize(&caller.actor, command, &StoreFacts(self)).err(),
+            claimed_name(command)
+                .filter(|claimed| *claimed != name)
+                .map(|claimed| {
+                    authz::Refusal(format!(
+                        "{word} names {claimed} but the caller is {name}: leave the name out"
+                    ))
+                }),
+        ];
+        for refusal in refusals.into_iter().flatten() {
+            if on || authz::always_applied(command) {
+                return Err(CliError::Service(refusal.to_string()));
+            }
+            eprintln!("yardd: not enforced: {word} from {name}: {refusal}");
+        }
+        Ok(())
     }
 
     fn execute(
@@ -316,20 +346,43 @@ fn command_word(command: &Command) -> String {
 
 /// The actor a command names by argument, when it names one: `--by` on
 /// `ack`, `unpark`, `answer`, `settle`, `close`, `ticket close` and
-/// `ticket tier`, and `--holder` on `claim` and `run`.
+/// `ticket tier`, and `--from` on `post`. A `--holder` is not the caller's
+/// name: the table decides who may give one.
 fn claimed_name(command: &Command) -> Option<&str> {
     match command {
         Command::Ack { by, .. }
         | Command::Unpark { by, .. }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
-        | Command::Close { by, .. }
         | Command::Ticket {
             command: TicketCommand::Close { by, .. } | TicketCommand::Tier { by, .. },
-        } => Some(by),
-        Command::Claim { holder, .. } => Some(holder),
-        Command::Run { holder, .. } => holder.as_deref(),
+        } => by.as_deref(),
+        Command::Close { by: name, .. } | Command::Post { from: name, .. } => Some(name),
         _ => None,
+    }
+}
+
+/// The store's facts for [`authz::authorize`], read when a row asks: most
+/// rows ask for none, and then the store is not opened.
+struct StoreFacts<'a>(&'a Server);
+
+impl StoreFacts<'_> {
+    fn store(&self) -> Result<Store, StoreError> {
+        Store::open(&self.0.config.database, self.0.clock.clone())
+    }
+}
+
+impl Facts for StoreFacts<'_> {
+    fn holder(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+        Facts::holder(&self.store()?, ticket)
+    }
+
+    fn last_park(&self, ticket: TicketId) -> Result<Option<ParkReason>, StoreError> {
+        self.store()?.last_park(ticket)
+    }
+
+    fn merged(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        self.store()?.merged(ticket)
     }
 }
 
