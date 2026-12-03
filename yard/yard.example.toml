@@ -206,3 +206,9 @@ worker_token_days = 30
 # decisions_max_bytes = 6000
 # factory_max_bytes = 4000
 # brief_max_bytes = 81920
+# Grants beyond the shared set (docs/design/identities.md, section 1):
+# close, tier, block, run, pause, settle, models, workflows, cancel, caps,
+# caps_lower, cache. Any other name fails the load. For surveyor, flywheel
+# and switchyard they add to the column's defaults; may_not takes one away.
+# may = ["settle"]
+# may_not = []
