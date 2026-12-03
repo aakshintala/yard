@@ -152,6 +152,77 @@ fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The review counts findings across rounds, and stays once a new head
+/// clears the review the conductor judges by.
+#[test]
+fn a_review_counts_its_findings_across_fix_rounds_and_survives_a_new_head() {
+    use crate::store::Cause;
+
+    let world = world("review-counts", Duration::from_secs(5));
+    let id = ticket_n(&world, 1, "example/yard", "Reviewed", "Why.\n", Some(1));
+    to_ci(&world, id, 7);
+    let run = world.store.start_run(id, "box").unwrap();
+    let job = world.store.new_job(run, id, JobKind::Review).unwrap();
+    let held = crate::store::Held {
+        ticket: id,
+        holder: &holder("box"),
+        lease: LEASE,
+    };
+    let findings = ["one", "two", "three"].map(|text| (text.to_string(), Cause::Implementation));
+    let (review, ids) = world
+        .store
+        .record_review(
+            held,
+            ReviewKind::Code,
+            &sha("a"),
+            job.id,
+            &findings,
+            |review, ids| {
+                Event::Reviewed {
+                    job: job.id,
+                    review,
+                    commit: sha("a"),
+                    findings: ids.to_vec(),
+                    kind: ReviewKind::Code,
+                    causes: Vec::new(),
+                }
+                .to_row()
+            },
+        )
+        .unwrap();
+    assert_eq!(review, ReviewId(1));
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(one["review"]["round"], 1);
+    assert_eq!(one["review"]["findings_open"], 3);
+    assert_eq!(one["review"]["findings_closed"], 0);
+
+    // A fix round settles two of them.
+    let fixed = Event::Fixed {
+        job: job.id,
+        commit: sha("b"),
+        round: 1,
+        report: None,
+        findings: ids[..2].to_vec(),
+        unclaimed: Vec::new(),
+    };
+    let (name, payload) = fixed.to_row().unwrap();
+    world
+        .store
+        .settle_findings(id, &ids[..2], &name, &payload)
+        .unwrap();
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(one["review"]["round"], 2);
+    assert_eq!(one["review"]["findings_open"], 1);
+    assert_eq!(one["review"]["findings_closed"], 2);
+
+    // A commit made by hand: the conductor clears its reviewed facts until
+    // the new head is reviewed, and the page still shows the review.
+    append(&world, id, &[Event::WorktreeMoved { commit: sha("c") }]);
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(one["review"]["findings_open"], 1);
+    assert_eq!(one["review"]["findings_closed"], 2);
+}
+
 #[test]
 fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     let world = world("tickets", Duration::from_secs(5));

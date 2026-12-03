@@ -5,6 +5,7 @@
 
 mod claims;
 mod commitments;
+mod conditions;
 mod decisions;
 mod events;
 mod experiment;

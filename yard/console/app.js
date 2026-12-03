@@ -14,7 +14,7 @@ let lastFocus = null;
 
 /* ---------- loading ---------- */
 const PAGE = 20; // closed topics per page, as yardd pages them
-const source = name => !FIXTURES ? `api/${name}` : name.startsWith("topics?") ? "fixtures/topics.json" : `fixtures/${name}.json`;
+const source = name => !FIXTURES ? `api/${name}` : name.startsWith("topics?") ? "fixtures/topics.json" : name === "activity?all=1" ? "fixtures/activity-all.json" : `fixtures/${name}.json`;
 /* Fixtures mode: fixtures/topics.json holds every topic, so the app applies a list query itself, as yardd would. */
 function fixtureTopics(name, text) {
   const q = new URLSearchParams(name.split("?")[1]);
@@ -46,6 +46,8 @@ async function load(name) {
   }
 }
 const TAB_SOURCE = { needs: "needs-you", tickets: "tickets", roles: "roles", activity: "activity", system: "system" };
+/* The CI filter shows rows `GET /api/activity` leaves out, so it reads `?all=1`. */
+const tabSource = () => state.tab === "activity" && state.afilter === "ci" ? "activity?all=1" : TAB_SOURCE[state.tab];
 /* The endpoints behind the open detail view; the first is its main one. */
 function detailSources() {
   const d = state.detail;
@@ -64,7 +66,7 @@ async function refresh() {
   try {
     do {
       again = false;
-      const names = new Set(["needs-you", TAB_SOURCE[state.tab]]);
+      const names = new Set(["needs-you", tabSource()]);
       detailSources().forEach(n => names.add(n));
       const changed = await Promise.all([...names].map(load));
       for (const n of Object.keys(errors)) if (!names.has(n)) delete errors[n];   // an endpoint no longer on screen is not polled, so its error would never clear
@@ -212,7 +214,7 @@ function renderTabs() {
       ${k === "needs" && n ? `<span class="badge" aria-label="${n} open">${n}</span>` : ""}</button>`).join("");
 }
 function subtitle() {
-  const d = data[TAB_SOURCE[state.tab]];
+  const d = data[tabSource()];
   if (!d) return "";
   switch (state.tab) {
     case "needs": return openCount() ? `${openCount()} open` : "";
@@ -265,7 +267,7 @@ function render() {
   $("#screen-title").textContent = title;
   document.title = openCount() ? `(${openCount()}) Yard` : "Yard";
   $("#screen-sub").textContent = subtitle();
-  const name = TAB_SOURCE[state.tab];
+  const name = tabSource();
   const box = wide() ? $(".app") : document.scrollingElement, held = box && box.scrollTop > 0 ? anchorRow() : null;
   $("#main").innerHTML = data[name] ? SCREENS[state.tab](data[name]) : failed(name);
   if (held) holdRow(box, held);
@@ -314,8 +316,8 @@ const SCREENS = {
       <p class="note" style="margin:10px 4px">Each role sets its own line. Roles wake on events: a note from you, a park, a new ticket, a question answered.</p>`;
   },
   activity(d) {
-    const chips = [["all", "All"], ["alerts", "Alerts"], ["merges", "Merges"], ["parks", "Parks"], ["main", "Main"], ["decisions", "Decisions"], ["posts", "Posts"]];
-    const want = { alerts: a => a.kind === "alert", merges: a => a.kind === "merge", parks: a => a.kind === "park", main: a => a.kind === "main", decisions: a => a.kind === "decision", posts: a => a.source !== "yardd" }[state.afilter] || (() => true);
+    const chips = [["all", "All"], ["alerts", "Alerts"], ["merges", "Merges"], ["parks", "Parks"], ["main", "Main"], ["decisions", "Decisions"], ["posts", "Posts"], ["ci", "CI"]];
+    const want = { alerts: a => a.kind === "alert", merges: a => a.kind === "merge", parks: a => a.kind === "park", main: a => a.kind === "main", decisions: a => a.kind === "decision", posts: a => a.source !== "yardd", ci: a => a.kind === "ci" }[state.afilter] || (() => true);
     const label = { merge: ["merge", "green"], park: ["park", "amber"], main: ["main", "plain"], ci: ["CI", "plain"], button: ["button", "plain"], decision: ["decision", "green"], alert: ["alert", "red"], report: ["report", "plain"] };
     const list = d.items.filter(want);
     return `<div class="seg" role="group" aria-label="Filter">${chips.map(([k, l]) =>
@@ -324,8 +326,9 @@ const SCREENS = {
         const [lt, tone] = label[a.kind] || [a.kind, "plain"];
         const did = a.post && a.post.decision && a.post.decision.id;
         const head = `<div class="l1"><span class="meta" style="min-width:42px">${hm(a.at)}</span><span class="src" title="${a.source === "yardd" ? "recorded by yardd" : "posted by " + esc(a.source)}">${esc(a.source)}</span><span class="tag ${tone}">${esc(lt)}</span>${did ? `<span class="id">${esc(did)}</span>` : ""}</div>`;
-        if (a.post) return `<button class="row" type="button" data-open="r" data-id="${esc(a.source)}">${head}${postHtml(a.post)}</button>`;
-        const inner = head + `<div class="pos">${esc(a.text)}</div>`;
+        if (a.post && a.source !== "yardd") return `<button class="row" type="button" data-open="r" data-id="${esc(a.source)}">${head}${postHtml(a.post)}</button>`;
+        // yardd's own alert is no role: it opens its ticket.
+        const inner = head + (a.post ? postHtml(a.post) : `<div class="pos">${esc(a.text)}</div>`);
         return a.ticket ? `<button class="row" type="button" data-open="t" data-id="${esc(a.ticket)}">${inner}</button>` : `<div class="row">${inner}</div>`;
       }).join("") : `<div class="empty">Nothing yet today.</div>`}</div>
       <p class="note" style="margin:10px 4px">yardd: events the service records itself. A role's name: a post that role made on purpose.</p>`;
@@ -654,7 +657,13 @@ document.addEventListener("click", async e => {
   const d = b.dataset;
   if (d.tab) { navigate(d.tab, null); return; }
   if (d.seg) { state.tseg = d.seg; render(); return; }
-  if (d.filter) { state.afilter = d.filter; render(); return; }
+  if (d.filter) {
+    const was = tabSource();
+    state.afilter = d.filter;
+    // The CI filter reads another endpoint: draw once it has loaded, not before.
+    if (tabSource() !== was) refresh().then(render); else render();
+    return;
+  }
   if (d.back !== undefined) { navigate(state.tab, null); return; }
   if (d.ext && FIXTURES) { e.preventDefault(); toast(`Opens ${d.ext} on GitHub`); return; }
   if (d.open) { pendingSrc = d.src || null; navigate(state.tab, { kind: d.open, id: d.id }); return; }

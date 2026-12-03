@@ -82,6 +82,7 @@ impl World {
                 deep_paths: Vec::new(),
                 ci_start: CI_START,
                 required_checks: Vec::new(),
+                waits: Default::default(),
             },
         }
     }
@@ -2101,6 +2102,171 @@ fn a_failed_check_is_rerun_once_and_a_second_failure_parks_with_its_name() {
             .count(),
         1
     );
+}
+
+/// yardd's notes to the owner, oldest first.
+fn owner_notes(world: &World) -> Vec<String> {
+    world
+        .store
+        .read_posts(&yard::store::PostFilter {
+            addressee: "owner",
+            after: 0,
+            kind: Some(yard::store::PostKind::Note),
+            open_questions: false,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|post| post.sender == "yardd")
+        .map(|post| post.body)
+        .collect()
+}
+
+/// A conductor whose repo requires `required` and waits `waits`.
+fn conductor_with<'a>(
+    world: &'a World,
+    github: &'a dyn yard::ports::github::GitHub,
+    required: &[&str],
+) -> Conductor<'a> {
+    let mut conductor = world.conductor("lane-a");
+    conductor.github = github;
+    conductor.config.required_checks = required.iter().map(|name| name.to_string()).collect();
+    conductor
+}
+
+#[test]
+fn an_optional_check_red_after_its_rerun_leaves_the_owner_no_alert() {
+    use yard::ports::github::{Check, RunAttempt};
+
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    conductor_with(&world, &world.github, &["ci"])
+        .run(ticket)
+        .unwrap();
+    // `ci` is green; `lint` is not required, and red again after its rerun.
+    let mut snapshot = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Passed, 1);
+    snapshot.checks.push(Check {
+        name: "lint".to_string(),
+        state: CheckState::Failed,
+        run: Some(RunAttempt { run: 7, attempt: 2 }),
+    });
+    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    world.append(
+        ticket,
+        &Event::RerunRequested {
+            commit: sha("c1"),
+            tests: Vec::new(),
+            runs: vec![RunAttempt { run: 7, attempt: 2 }],
+        },
+    );
+    let Outcome::Park(report) = conductor_with(&world, &world.github, &["ci"])
+        .run(ticket)
+        .unwrap()
+        .outcome
+    else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::CiFailed);
+    assert_eq!(owner_alerts(&world), Vec::<String>::new());
+}
+
+#[test]
+fn a_ticket_waiting_an_hour_on_checks_alerts_the_owner_once_and_a_note_clears_it() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    let pending = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::ChecksPending,
+    };
+    assert_eq!(world.run(ticket).outcome, pending);
+    world.clock.advance(Duration::from_secs(59 * 60));
+    assert_eq!(world.run(ticket).outcome, pending);
+    assert_eq!(owner_alerts(&world), Vec::<String>::new());
+
+    world.clock.advance(Duration::from_secs(2 * 60));
+    assert_eq!(world.run(ticket).outcome, pending);
+    assert_eq!(world.run(ticket).outcome, pending);
+    let alerts = owner_alerts(&world);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains("61 minutes on CI"), "{alerts:?}");
+    assert_eq!(owner_notes(&world), Vec::<String>::new());
+
+    // The job starts: checks pass, and the condition clears with one note.
+    world
+        .github
+        .set_pr(
+            PrNumber(1),
+            FakeGitHub::snapshot_at(&sha("c1"), CheckState::Passed, 1),
+        )
+        .unwrap();
+    world.run(ticket);
+    let notes = owner_notes(&world);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("queued CI job"), "{notes:?}");
+    world.run(ticket);
+    assert_eq!(owner_notes(&world).len(), 1);
+}
+
+#[test]
+fn an_outage_alerts_the_owner_after_the_window_not_before_and_a_note_clears_it() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    let limited = Limited {
+        inner: &world.github,
+        on_open: Cell::new(false),
+        on_read: Cell::new(true),
+        refusals: Cell::new(0),
+        after_read: &|| {},
+    };
+    let down = || {
+        conductor_with(&world, &limited, &[])
+            .run(ticket)
+            .unwrap()
+            .outcome
+    };
+    assert!(matches!(
+        down(),
+        Outcome::Wait {
+            on: Wait::RateLimited(_),
+            ..
+        }
+    ));
+    world.clock.advance(Duration::from_secs(29 * 60));
+    down();
+    assert_eq!(owner_alerts(&world), Vec::<String>::new());
+    world.clock.advance(Duration::from_secs(2 * 60));
+    down();
+    down();
+    assert_eq!(owner_alerts(&world).len(), 1);
+
+    // GitHub answers again: the condition closes, with one note.
+    world.run(ticket);
+    let notes = owner_notes(&world);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("GitHub outage"), "{notes:?}");
+}
+
+#[test]
+fn an_outage_that_clears_inside_the_window_never_reaches_the_owner() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    let limited = Limited {
+        inner: &world.github,
+        on_open: Cell::new(false),
+        on_read: Cell::new(true),
+        refusals: Cell::new(0),
+        after_read: &|| {},
+    };
+    conductor_with(&world, &limited, &[]).run(ticket).unwrap();
+    world.clock.advance(Duration::from_secs(10 * 60));
+    world.run(ticket);
+    assert_eq!(owner_alerts(&world), Vec::<String>::new());
+    assert_eq!(owner_notes(&world), Vec::<String>::new());
 }
 
 #[test]
@@ -4642,6 +4808,7 @@ fn run_with_deep_paths(world: &World, ticket: TicketId, deep_paths: &[&str]) -> 
             deep_paths: deep_paths.iter().map(|path| path.to_string()).collect(),
             ci_start: CI_START,
             required_checks: Vec::new(),
+            waits: Default::default(),
         },
     };
     conductor.run(ticket).unwrap()

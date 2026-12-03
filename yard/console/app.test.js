@@ -719,6 +719,42 @@ test("a ticket page leads with its problem and outcome and ends with its steps, 
   assert.ok(parked.indexOf("Parked</h3>") < parked.indexOf('data-part="intro"'), "the park before what it is for");
 });
 
+/* A small parser for the page's own markup: the tree of tags with their attributes, so a test reads the order and nesting the browser would build. */
+function parseHtml(html) {
+  const root = { tag: "#root", attrs: {}, kids: [] }, stack = [root];
+  const VOID = new Set(["br", "hr", "img", "input", "path", "circle", "rect"]);
+  for (const m of html.matchAll(/<(\/?)([a-z0-9]+)((?:\s+[a-z-]+(?:="[^"]*")?)*)\s*(\/?)>/g)) {
+    const [, closing, tag, raw, selfClosing] = m;
+    if (closing) { while (stack.length > 1 && stack.pop().tag !== tag); continue; }
+    const attrs = {};
+    for (const a of raw.matchAll(/([a-z-]+)(?:="([^"]*)")?/g)) attrs[a[1]] = a[2] ?? "";
+    const node = { tag, attrs, kids: [] };
+    stack.at(-1).kids.push(node);
+    if (!VOID.has(tag) && !selfClosing) stack.push(node);
+  }
+  return root;
+}
+
+test("the ticket page drawn into the detail pane has its sections in order, and Steps open only while parked", async () => {
+  const page = boot({ fixtures: true, fetch: fromFixtures, hash: "#tickets" });
+  for (let i = 0; i < 5; i++) await tick();
+  const sections = async id => {
+    page.go(`tickets/t/${id}`);
+    for (let i = 0; i < 5; i++) await tick();
+    const screen = parseHtml(page.el("#detail .screen").innerHTML);
+    const parts = screen.kids.filter(n => n.attrs["data-part"]);
+    return { order: parts.map(n => n.attrs["data-part"]), steps: parts.find(n => n.attrs["data-part"] === "steps") };
+  };
+  const flight = await sections("t-44");
+  assert.deepEqual(flight.order, ["problem", "after", "done-when", "review", "decisions", "steps"]);
+  assert.equal(flight.steps.tag, "details");
+  assert.equal("open" in flight.steps.attrs, false);
+  const parked = await sections("t-49");
+  assert.deepEqual(parked.order, ["intro", "review", "decisions", "topics", "steps"]);
+  assert.equal(parked.steps.tag, "details");
+  assert.equal("open" in parked.steps.attrs, true);
+});
+
 test("a ticket with no topic shows no Topics section", async () => {
   const page = boot({ fixtures: true, fetch: down });
   await tick();
@@ -766,11 +802,30 @@ test("System is a set of cards, and Activity filters by alert and main with no C
   const html = page.run(`SCREENS.activity(${JSON.stringify(act)})`);
   assert.match(html, /data-filter="alerts"/);
   assert.match(html, /data-filter="main"/);
-  assert.doesNotMatch(html, /data-filter="ci"/);
+  assert.match(html, /data-filter="ci"/);
   page.run(`state.afilter = "main"`);
   const main = page.run(`SCREENS.activity(${JSON.stringify(act)})`);
   assert.match(main, /Main on yard red/);
   assert.doesNotMatch(main, /merged, PR/);
+});
+
+test("a yardd alert opens its ticket, not a role, and the CI filter reads every row", async () => {
+  const urls = [];
+  const page = boot({ fixtures: true, fetch: async url => { urls.push(String(url)); return fromFixtures(url); }, hash: "#activity" });
+  for (let i = 0; i < 5; i++) await tick();
+  const alert = { at: 5, kind: "alert", source: "yardd", ticket: "t-41", text: null, post: { at: 5, id: 90, kind: "alert", sender: "yardd", ticket: "t-41", lines: ["t-41 PR #1 can merge only past a red check"], decision: null } };
+  const html = page.run(`SCREENS.activity({ items: [${JSON.stringify(alert)}] })`);
+  assert.match(html, /data-open="t" data-id="t-41"/);
+  assert.doesNotMatch(html, /data-open="r" data-id="yardd"/);
+
+  assert.doesNotMatch(page.el("#main").innerHTML, /pushed; CI starts/);
+  await page.click({ dataset: { filter: "ci" } });
+  for (let i = 0; i < 5; i++) await tick();
+  assert.ok(urls.some(u => /activity-all\.json$/.test(u)), urls.join(" "));
+  assert.match(page.el("#main").innerHTML, /pushed; CI starts/);
+  await page.click({ dataset: { filter: "all" } });
+  for (let i = 0; i < 5; i++) await tick();
+  assert.doesNotMatch(page.el("#main").innerHTML, /pushed; CI starts/);
 });
 
 (async () => {

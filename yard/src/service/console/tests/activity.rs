@@ -324,4 +324,5 @@ fn activity_merges_todays_events_and_posts_newest_first() {
     assert_eq!(ci.len(), 1);
     assert_eq!(ci[0]["text"], "t-41 pushed; CI starts (fiber)");
     assert_eq!(all["items"].as_array().unwrap().len(), 14);
+    rebuilt("activity-all.json", &all);
 }

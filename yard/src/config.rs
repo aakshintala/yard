@@ -41,6 +41,9 @@ pub struct Config {
     /// Optional: the console over HTTP. Absent, `yardd` opens no TCP port.
     #[serde(default)]
     pub console: Option<Console>,
+    /// How long a wait lasts before the owner hears of it.
+    #[serde(default)]
+    pub waits: Waits,
     /// Per-role settings, by role name. A role with no table takes the
     /// defaults. The roles are its keys and [`DEFAULT_ROLES`].
     #[serde(default)]
@@ -49,6 +52,37 @@ pub struct Config {
     /// a park looks for a grant holder in (`docs/design/parks.md`, section 2).
     #[serde(skip)]
     pub role_order: Vec<String>,
+}
+
+/// `[waits]` (`docs/design/parks.md`, section 1): when a wait that lasts
+/// reaches the owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Waits {
+    /// Minutes a CI outage is open before `yardd` alerts the owner.
+    #[serde(default = "default_alert_after_minutes")]
+    pub alert_after_minutes: u32,
+    /// Minutes a ticket waits on one head's checks before `yardd` alerts the
+    /// owner to a queued job.
+    #[serde(default = "default_ci_minutes")]
+    pub ci_minutes: u32,
+}
+
+impl Default for Waits {
+    fn default() -> Waits {
+        Waits {
+            alert_after_minutes: default_alert_after_minutes(),
+            ci_minutes: default_ci_minutes(),
+        }
+    }
+}
+
+fn default_alert_after_minutes() -> u32 {
+    30
+}
+
+fn default_ci_minutes() -> u32 {
+    60
 }
 
 /// One role's settings (`docs/design/roles.md`, section 1).
@@ -522,7 +556,9 @@ pub struct Models {
 }
 
 impl Models {
-    /// The `display` of the first entry for `model` on any step's list.
+    /// The `display` of the first entry on any step's list whose recorded
+    /// identity is `model`: `<model>:<effort>` for an entry with an effort,
+    /// the model alone for one without (what a job records).
     pub fn display(&self, model: &str) -> Option<&str> {
         let steps = [
             &self.diagnose,
@@ -537,7 +573,7 @@ impl Models {
             .iter()
             .flat_map(|step| [&step.0.small, &step.0.normal, &step.0.deep])
             .flatten()
-            .find(|entry| entry.model == model)
+            .find(|entry| entry.recorded() == model)
             .and_then(|entry| entry.display.as_deref())
     }
 
@@ -679,6 +715,15 @@ impl Model {
         match &self.provider {
             Some(provider) => provider.clone(),
             None => format!("model:{}", self.model),
+        }
+    }
+
+    /// The entry as a job records its model: `<model>:<effort>`, or the
+    /// model alone when the entry has no effort.
+    pub fn recorded(&self) -> String {
+        match &self.effort {
+            Some(effort) => format!("{}:{effort}", self.model),
+            None => self.model.clone(),
         }
     }
 }
@@ -1699,6 +1744,14 @@ mod tests {
                     verify = { model = \"b\", family = \"family-b\" }\n";
         let config = Config::parse(&with_models(body), Path::new("/")).unwrap();
         assert_eq!(config.models.display("a"), Some("Model A"));
+        let efforts = body.replace(
+            "diagnose = { model = \"a\", family = \"family-a\", display = \"Model A\" }",
+            "diagnose = { model = \"a\", effort = \"high\", family = \"family-a\", display = \"Model A\" }",
+        );
+        let config = Config::parse(&with_models(&efforts), Path::new("/")).unwrap();
+        assert_eq!(config.models.display("a:high"), Some("Model A"));
+        assert_eq!(config.models.display("a"), None);
+        let config = Config::parse(&with_models(body), Path::new("/")).unwrap();
         assert_eq!(config.models.display("b"), None);
         assert_eq!(config.models.display("c"), None);
     }

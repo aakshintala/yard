@@ -1688,6 +1688,7 @@ fn run_pass(
             deep_paths,
             ci_start,
             required_checks,
+            waits: env.config.waits,
         },
     };
     outcome(&conductor.run(ticket)?)

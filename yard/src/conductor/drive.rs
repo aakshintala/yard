@@ -48,6 +48,8 @@ pub struct Config {
     pub ci_start: Duration,
     /// The checks every head gets: one GitHub lists no check for is pending.
     pub required_checks: Vec<String>,
+    /// When a wait that lasts reaches the owner.
+    pub waits: crate::config::Waits,
 }
 
 pub struct Conductor<'a> {
@@ -200,6 +202,13 @@ impl Conductor<'_> {
         };
         let run = self.store.start_run(id, &self.config.host)?;
         let result = self.drive(&ticket, run);
+        // A failure to keep the conditions is not the pass failing: the next
+        // pass keeps them again.
+        if let Ok(report) = &result
+            && let Err(error) = self.track_conditions(&ticket, &report.outcome)
+        {
+            eprintln!("yardd: conditions of {id}: {error}");
+        }
         // A job whose outcome was never written stays unfinished: the next
         // pass adopts it.
         self.store.forget_job_end();
@@ -301,41 +310,154 @@ impl Conductor<'_> {
                     Err(Halt::Error(error)) => return Err(error),
                 },
             };
+            // The owner's alert is written before the park, once per head: a
+            // pass that stops between the two writes finds the same park next
+            // time and the alert already there, so neither is lost.
+            if let Outcome::Park(report) = &outcome {
+                self.alert_red_check(ticket, report, &facts, pr.as_ref())?;
+            }
             // When a settle landed since the record was read, place again.
             if let Outcome::Park(report) = &outcome
                 && !self.append_park(ticket, report, &facts, pr.as_ref())?
             {
                 continue;
             }
-            if let Outcome::Park(report) = &outcome {
-                self.alert_red_check(ticket, report, &facts)?;
-            }
             return Ok(Report { outcome, alerts });
         }
     }
 
-    /// A CI park with a PR open leaves a red check on the PR's head that no
-    /// rerun can clear: merging past it is the owner's call. One alert per
-    /// head sha (`docs/design/console-api.md`, the amendment's Activity row).
+    /// A CI park with a PR open and a required check red on its head leaves a
+    /// check no rerun can clear: merging past it is the owner's call. The
+    /// park means the conductor has no rerun left (refused or used). One
+    /// alert per head sha (`docs/design/console-api.md`, the Activity row). A
+    /// failed check that is not required is not that: when the repo names its
+    /// required checks, only those count.
     fn alert_red_check(
         &self,
         ticket: &Ticket,
         report: &ParkReport,
         facts: &Facts,
+        pr: Option<&PrRead>,
     ) -> Result<(), ConductorError> {
         if report.reason != ParkReason::CiFailed {
             return Ok(());
         }
-        let (Some(pr), Some(head)) = (facts.pr, &facts.pushed) else {
+        let (Some(number), Some(head), Some(PrRead::Ready(snapshot))) =
+            (facts.pr, &facts.pushed, pr)
+        else {
             return Ok(());
         };
+        let required = &self.config.required_checks;
+        let red = snapshot.head == *head
+            && snapshot.checks.iter().any(|check| {
+                check.state == CheckState::Failed
+                    && (required.is_empty() || required.contains(&check.name))
+            });
+        if !red {
+            return Ok(());
+        }
         let key = format!("head {}", head.0);
         let body = format!(
             "{} PR #{} can merge only past a red check ({key}): {}",
-            ticket.id, pr.0, report.seen
+            ticket.id, number.0, report.seen
         );
         self.store.alert_owner_once(Some(ticket.id), &key, &body)?;
         Ok(())
+    }
+
+    /// Keep the conditions the owner hears of (`docs/design/parks.md`,
+    /// section 1; the amendment to the Activity row): a ticket whose GitHub
+    /// calls wait on an outage holds `ci:<repo>`, alerted once it has been
+    /// open `[waits] alert_after_minutes`; one that has waited `[waits]
+    /// ci_minutes` on one head's checks holds `ci-queued:<repo>`, alerted
+    /// when it opens. A pass past a condition releases it; the last release
+    /// closes it, with a note to the owner when it had alerted.
+    fn track_conditions(&self, ticket: &Ticket, outcome: &Outcome) -> Result<(), ConductorError> {
+        let repo = &ticket.repo;
+        let (outage, queued) = (format!("ci:{repo}"), format!("ci-queued:{repo}"));
+        let waits = self.config.waits;
+        let now = self.store.now();
+        let minutes = |since: Timestamp| u64::try_from(now.0 - since.0).unwrap_or(0) / 60_000;
+        let cleared = |what: &'static str| {
+            move |opened: Timestamp| {
+                format!(
+                    "{what} on {} cleared after {} minutes.",
+                    ticket.repo,
+                    minutes(opened)
+                )
+            }
+        };
+        match outcome {
+            Outcome::Wait {
+                on: Wait::RateLimited(_),
+                ..
+            } => {
+                let opened = self.store.condition_hold(&outage, ticket.id)?;
+                if minutes(opened) >= u64::from(waits.alert_after_minutes) {
+                    let body = format!(
+                        "GitHub has not answered calls for {repo} for {} minutes; \
+                         its tickets wait.",
+                        minutes(opened)
+                    );
+                    self.store.condition_alert(&outage, &body)?;
+                }
+            }
+            // A pass that did not reach GitHub says nothing of an outage.
+            Outcome::Wait {
+                on: Wait::HostDown(_) | Wait::PassRunning,
+                ..
+            } => {}
+            _ => {
+                self.store
+                    .condition_release(&outage, ticket.id, cleared("The GitHub outage"))?;
+            }
+        }
+        let waited = match outcome {
+            Outcome::Wait {
+                step: Step::WaitCi,
+                on: Wait::ChecksPending,
+            } => self.waited_on_checks(ticket.id)?,
+            _ => None,
+        };
+        match waited {
+            Some(since) if minutes(since) >= u64::from(waits.ci_minutes) => {
+                self.store.condition_hold(&queued, ticket.id)?;
+                let body = format!(
+                    "{} has waited {} minutes on CI for one head; a job may be queued.",
+                    ticket.id,
+                    minutes(since)
+                );
+                self.store.condition_alert(&queued, &body)?;
+            }
+            _ => {
+                self.store
+                    .condition_release(&queued, ticket.id, cleared("The queued CI job"))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// When the ticket's pushed head was pushed, or the ticket last unparked
+    /// if that is later: since when it has waited on that head's checks.
+    fn waited_on_checks(&self, ticket: TicketId) -> Result<Option<Timestamp>, ConductorError> {
+        let rows = self.store.events(ticket)?;
+        let facts = Facts::fold(&self.events(ticket)?);
+        let Some(commit) = facts.pushed else {
+            return Ok(None);
+        };
+        let pushed = rows
+            .iter()
+            .filter(|row| {
+                row.name == "push.done" && row.payload["commit"].as_str() == Some(&commit.0)
+            })
+            .map(|row| row.at)
+            .max();
+        let unparked = rows
+            .iter()
+            .filter(|row| row.name == UNPARKED)
+            .map(|row| row.at)
+            .max();
+        Ok(pushed.max(unparked))
     }
 
     /// The `seen` of a `finding_stuck` park: each stuck finding's id and the

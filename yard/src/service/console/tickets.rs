@@ -235,7 +235,13 @@ pub fn repo_name(repo: &str) -> &str {
 /// The review, once one is recorded: its tier, its reviewers by display
 /// name, the newest round and the findings open and closed.
 fn review(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreError> {
-    if read.facts.reviewed.is_empty() {
+    // `facts.reviewed` clears when a new head is adopted, until its review
+    // runs; the record of a review stays.
+    if !store
+        .events(read.ticket.id)?
+        .iter()
+        .any(|row| row.name == "review.done")
+    {
         return Ok(Value::Null);
     }
     let mut reviewers: Vec<String> = Vec::new();
