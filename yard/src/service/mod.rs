@@ -34,6 +34,7 @@ use crate::dispatcher::Dispatcher;
 use crate::ports::PortError;
 use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::git::Git;
+use crate::ports::git::remote::RemoteGit;
 use crate::ports::github::GitHub;
 use crate::ports::job_runner::JobRunner;
 use crate::ports::job_runner::remote::{RemoteJobRunner, Workers};
@@ -230,24 +231,29 @@ impl Lanes for LiveLanes {
             .hosts
             .get(host)
             .is_some_and(|host| host.worker_token.is_some());
-        let (git, github) = (live.git, live.github);
-        let remote_jobs;
-        let jobs: &dyn JobRunner = match remote {
+        let github = live.github;
+        let (remote_jobs, remote_git);
+        let (jobs, git): (&dyn JobRunner, &dyn Git) = match remote {
             true => {
+                remote_git = RemoteGit {
+                    workers: self.workers.clone(),
+                    host: host.clone(),
+                    main: live.git.main.clone(),
+                };
                 remote_jobs = RemoteJobRunner {
                     workers: self.workers.clone(),
                     host: host.clone(),
                     policy: live.jobs,
                 };
-                &remote_jobs
+                (&remote_jobs, &remote_git)
             }
-            false => &live.jobs,
+            false => (&live.jobs, &live.git),
         };
         let ports = Ports {
             store: &store,
             github: &github,
             jobs,
-            git: &git,
+            git,
         };
         run_pass(ports, &self.config, shared, ticket)
     }
