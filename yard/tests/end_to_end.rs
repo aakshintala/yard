@@ -767,6 +767,7 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
         on_open: Cell::new(false),
         on_read: Cell::new(false),
         after_read: &settle,
+        refusals: Cell::new(0),
     };
     let conductor = Conductor {
         github: &github,
@@ -1040,6 +1041,8 @@ struct Limited<'a> {
     inner: &'a FakeGitHub,
     on_open: Cell<bool>,
     on_read: Cell<bool>,
+    /// Merges GitHub refuses with a 405 before it lets one through.
+    refusals: Cell<u32>,
     /// Called after each read of the PR: something that lands between the
     /// pass reading the record and placing the ticket.
     after_read: &'a dyn Fn(),
@@ -1089,6 +1092,13 @@ impl GitHub for Limited<'_> {
     }
 
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
+        if self.refusals.get() > 0 {
+            self.refusals.set(self.refusals.get() - 1);
+            return Err(PortError::NotMergeable {
+                port: "github",
+                message: "Base branch was modified".to_string(),
+            });
+        }
         self.inner.merge(repo, pr, head)
     }
 
@@ -1130,6 +1140,42 @@ impl GitHub for Limited<'_> {
     }
 }
 
+/// #172: GitHub's 405 on a merge ends the pass as a wait at the merge step,
+/// not an error `yardd` counts toward `pass_failed`; the next pass merges.
+#[test]
+fn a_refused_merge_ends_the_pass_as_a_wait_and_the_next_pass_merges() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let github = Limited {
+        inner: &world.github,
+        on_open: Cell::new(false),
+        on_read: Cell::new(false),
+        refusals: Cell::new(1),
+        after_read: &|| {},
+    };
+    let conductor = Conductor {
+        github: &github,
+        ..world.conductor("lane-a")
+    };
+
+    let report = conductor.run(ticket).unwrap();
+
+    let on = Wait::MergeRefused("Base branch was modified".to_string());
+    assert_eq!(
+        report.outcome,
+        Outcome::Wait {
+            step: Step::Merge,
+            on
+        }
+    );
+    assert_eq!(world.record(ticket).last().unwrap(), "merge.refused");
+    assert_eq!(
+        world.store.runs(ticket).unwrap()[0].outcome.as_deref(),
+        Some("wait")
+    );
+    assert_eq!(conductor.run(ticket).unwrap(), done());
+}
+
 /// A pass whose GitHub call is rate limited ends as a wait at the step the
 /// call blocked, appends nothing for it, and the next pass goes on.
 #[test]
@@ -1145,6 +1191,7 @@ fn a_rate_limited_call_ends_the_pass_as_a_wait_and_the_next_pass_goes_on() {
             inner: &world.github,
             on_open: Cell::new(on_open),
             on_read: Cell::new(!on_open),
+            refusals: Cell::new(0),
             after_read: &|| {},
         };
         let conductor = Conductor {
@@ -1170,6 +1217,61 @@ fn a_rate_limited_call_ends_the_pass_as_a_wait_and_the_next_pass_goes_on() {
         github.on_open.set(false);
         github.on_read.set(false);
         assert_eq!(conductor.run(ticket).unwrap(), done());
+    }
+}
+
+/// #172: after a 405, a read that says the branch is behind main merges main.
+/// When the read is stale and main is in the branch already, the pass tries
+/// the merge again instead of parking with `merge_conflict`; and a behind
+/// merge is bounded by the refusals, not the two-merge conflict cap.
+#[test]
+fn a_behind_read_after_a_refusal_neither_parks_on_a_stale_read_nor_on_the_conflict_cap() {
+    for capped in [false, true] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let github = Limited {
+            inner: &world.github,
+            on_open: Cell::new(false),
+            on_read: Cell::new(false),
+            refusals: Cell::new(1),
+            after_read: &|| {},
+        };
+        let conductor = Conductor {
+            github: &github,
+            ..world.conductor("lane-a")
+        };
+        let first = conductor.run(ticket).unwrap().outcome;
+        assert!(
+            matches!(
+                first,
+                Outcome::Wait {
+                    step: Step::Merge,
+                    ..
+                }
+            ),
+            "{first:?}"
+        );
+        let mut read = world.github.fetch_pr(REPO, PrNumber(1)).unwrap();
+        read.behind = true;
+        let head = read.head.clone();
+        world.github.set_pr(PrNumber(1), read).unwrap();
+
+        if capped {
+            // Two merges of main on the head: the conflict cap is spent.
+            for _ in 0..2 {
+                let commit = head.clone();
+                world.append(ticket, &Event::MainMerged { commit });
+            }
+            world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+            let report = conductor.run(ticket).unwrap();
+            assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+            let merges = world.record(ticket);
+            let merges = merges.iter().filter(|n| *n == "wait_ci.merged_main");
+            assert_eq!(merges.count(), 3);
+        } else {
+            world.git.set_merge_main(MergeMain::UpToDate);
+            assert_eq!(conductor.run(ticket).unwrap(), done());
+        }
     }
 }
 
