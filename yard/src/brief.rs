@@ -1414,7 +1414,7 @@ mod tests {
             text.contains("running t-2") && !text.contains("running t-1"),
             "{text}"
         );
-        assert!(text.contains("1 lanes in use"), "{text}");
+        assert!(text.contains("host mac: lanes 1 of 2"), "{text}");
         store.append_event(t1, "unparked", &json!({})).unwrap();
         let text = store.factory_lines(None).unwrap().join("\n");
         assert!(!text.contains("parked t-1"), "{text}");
@@ -1471,10 +1471,7 @@ mod tests {
         assert!(!subject.contains("done-when item 39"));
     }
 
-    #[test]
-    fn the_factory_names_a_running_tickets_step_and_host_and_the_builds_in_use() {
-        let (store, _) = store();
-        let t1 = ticket(&store, "building", &[]).id;
+    fn mac_with_caps(store: &Store) {
         store
             .set_caps(
                 "mac",
@@ -1484,31 +1481,71 @@ mod tests {
                 },
             )
             .unwrap();
+    }
+
+    #[test]
+    fn the_factory_names_a_running_tickets_step_and_host_only_while_it_runs() {
+        let (store, _) = store();
+        let t1 = ticket(&store, "building", &[]).id;
+        mac_with_caps(&store);
+        let text = store.factory_lines(None).unwrap().join("\n");
+        assert!(!text.contains("running"), "{text}");
         store
             .claim(t1, "run@mac", Duration::from_secs(3600))
             .unwrap();
-        store.append_event(t1, "claim.done", &json!({})).unwrap();
+        let worktree = json!({"path": "w", "branch": "yard/t-1"});
+        store
+            .append_event(
+                t1,
+                "claim.done",
+                &json!({"holder": "run@mac", "worktree": worktree}),
+            )
+            .unwrap();
         let run = store.start_run(t1, "mac").unwrap();
         store
-            .new_job(run, t1, crate::ports::job_runner::JobKind::Build)
+            .new_job(run, t1, crate::ports::job_runner::JobKind::Questions)
             .unwrap();
         // A later event of another name does not change the step.
         store
             .append_event(t1, "tier.set", &json!({"tier": "high"}))
             .unwrap();
         let text = store.factory_lines(None).unwrap().join("\n");
-        assert!(text.contains("running t-1: build job on mac"), "{text}");
-        assert!(text.contains("1 builds in use"), "{text}");
+        assert!(
+            text.contains(
+                "running t-1: step questions, questions job running on mac, held by run@mac"
+            ),
+            "{text}"
+        );
         store
-            .append_event(
-                t1,
-                "parked",
-                &json!({"reason": "questions", "for": "flywheel"}),
-            )
+            .append_event(t1, "parked", &json!({"reason": "questions"}))
+            .unwrap();
+        let text = store.factory_lines(None).unwrap().join("\n");
+        assert!(!text.contains("running"), "{text}");
+        assert!(text.contains("parked t-1: questions, 0 min"), "{text}");
+    }
+
+    #[test]
+    fn the_factory_names_each_hosts_builds_in_use_of_its_cap_only_for_a_host_with_caps() {
+        let (store, _) = store();
+        let t1 = ticket(&store, "building", &[]).id;
+        let text = store.factory_lines(None).unwrap().join("\n");
+        assert!(!text.contains("host mac"), "{text}");
+        mac_with_caps(&store);
+        let text = store.factory_lines(None).unwrap().join("\n");
+        assert!(
+            text.contains("host mac: lanes 0 of 2, builds 0 of 2"),
+            "{text}"
+        );
+        store
+            .claim(t1, "run@mac", Duration::from_secs(3600))
+            .unwrap();
+        let run = store.start_run(t1, "mac").unwrap();
+        store
+            .new_job(run, t1, crate::ports::job_runner::JobKind::Build)
             .unwrap();
         let text = store.factory_lines(None).unwrap().join("\n");
         assert!(
-            text.contains("parked t-1: questions, taker flywheel"),
+            text.contains("host mac: lanes 1 of 2, builds 1 of 2"),
             "{text}"
         );
     }

@@ -4004,7 +4004,16 @@ esac
 
     #[test]
     fn read_decisions_takes_the_ticket_and_repo_a_brief_names_when_it_leaves_decisions_out() {
-        let world = World::new("read-decisions-scope");
+        let mut world = World::new("read-decisions-scope");
+        let charter = world.dir.join("charter.md");
+        std::fs::write(&charter, "## Standing rules\n\n- Rule one.\n").unwrap();
+        world.config.jobs.briefs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let role = crate::config::Role {
+            charter: Some(charter),
+            decisions_max_bytes: 1_000,
+            ..crate::config::Role::default()
+        };
+        world.config.roles = Some([("flywheel".to_string(), role)].into());
         let repo = "example/widgets";
         let ticket = world.new_ticket("T", &[])["id"]
             .as_str()
@@ -4018,25 +4027,59 @@ esac
             args.extend(more);
             world.yard(&args).unwrap()
         };
-        post("Use a queue.", &["--ticket", &ticket]);
-        post(
-            "No cycles.",
-            &["--reach", "repo", "--repo", repo, "--doc", "d.md"],
-        );
-        let by_ticket = world
-            .yard(&["read", "--decisions", "--ticket", &ticket])
-            .unwrap();
-        assert_eq!(by_ticket.text.lines().count(), 1, "{}", by_ticket.text);
+        // Twelve on the ticket pass the cap of ten; eight repo rules pass
+        // the budget.
+        let rulings: Vec<String> = (1..=12).map(|n| format!("Ruling {n}.")).collect();
+        for text in &rulings {
+            post(text, &["--ticket", &ticket]);
+        }
+        let rules: Vec<String> = (1..=8).map(|n| format!("Repo rule {n}.")).collect();
+        for text in &rules {
+            post(text, &["--reach", "repo", "--repo", repo, "--doc", "d.md"]);
+        }
+        let alert = world.value(&[
+            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "alert", "--ticket",
+            &ticket, "--text", "Look.",
+        ]);
+        let subject = format!("post:{}", alert["id"]);
+        let brief = world
+            .yard(&[
+                "activation",
+                "brief",
+                "--role",
+                "flywheel",
+                "--subject",
+                &subject,
+            ])
+            .unwrap()
+            .text;
+        let pointers: Vec<&str> = brief
+            .lines()
+            .filter(|line| line.contains("left out; `yard read"))
+            .filter_map(|line| line.split('`').nth(1))
+            .collect();
+        assert_eq!(pointers.len(), 2, "{brief}");
+        let mut read = String::new();
+        for pointer in pointers {
+            let args: Vec<&str> = pointer.split_whitespace().skip(1).collect();
+            read += &world.yard(&args).unwrap().text;
+        }
+        let omitted: Vec<&String> = rulings
+            .iter()
+            .chain(&rules)
+            .filter(|text| !brief.contains(text.as_str()))
+            .collect();
         assert!(
-            by_ticket.text.contains("Use a queue."),
-            "{}",
-            by_ticket.text
+            omitted.iter().any(|text| text.starts_with("Ruling")),
+            "{brief}"
         );
-        let by_repo = world
-            .yard(&["read", "--decisions", "--repo", repo])
-            .unwrap();
-        assert_eq!(by_repo.text.lines().count(), 1, "{}", by_repo.text);
-        assert!(by_repo.text.contains("No cycles."), "{}", by_repo.text);
+        assert!(
+            omitted.iter().any(|text| text.starts_with("Repo")),
+            "{brief}"
+        );
+        for text in omitted {
+            assert!(read.contains(text.as_str()), "{text} missing from {read}");
+        }
         let other = world
             .yard(&["read", "--decisions", "--repo", "no/such"])
             .unwrap();

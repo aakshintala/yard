@@ -66,11 +66,26 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// What a running ticket is doing and where: the kind of its unfinished
-    /// job, else whether a pass is between jobs; and the host of its latest
-    /// run, else the host in its claim holder's name.
+    /// What a running ticket is doing and where: its step as the position
+    /// fold places it, with the kind of its unfinished job if it has one;
+    /// and the host of its latest run, else the host in its claim holder's
+    /// name.
     fn current_step(&self, ticket: TicketId, holder: &str) -> Result<(String, String), StoreError> {
+        use crate::conductor::{Event, Facts, Position, Step, place};
         use rusqlite::OptionalExtension;
+        // An unreadable event is skipped, as a park after failed passes
+        // does: the line is a summary, not the conductor's decision.
+        let events: Vec<Event> = self
+            .events(ticket)?
+            .iter()
+            .filter_map(|row| Event::from_row(row).ok())
+            .collect();
+        let kind = self.ticket(ticket)?.kind;
+        let step = match place(kind, &Facts::fold(&events), None).position {
+            Position::Run(step) | Position::Wait { step, .. } => step,
+            Position::Park(report) => report.step,
+            Position::Finished => Step::AfterMerge,
+        };
         let job: Option<String> = self
             .conn
             .query_row(
@@ -80,28 +95,29 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
-        let run: Option<(String, Option<i64>)> = self
+        let host: Option<String> = self
             .conn
             .query_row(
-                "SELECT host, ended_at FROM runs WHERE ticket_id = ?1 ORDER BY id DESC LIMIT 1",
+                "SELECT host FROM runs WHERE ticket_id = ?1 ORDER BY id DESC LIMIT 1",
                 [ticket.0],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| row.get(0),
             )
             .optional()?;
-        let step = match (&job, &run) {
-            (Some(kind), _) => format!("{kind} job"),
-            (None, Some((_, None))) => "between jobs".to_string(),
-            _ => "waiting for its next pass".to_string(),
+        let step = match job {
+            Some(job) => format!("step {step}, {job} job running"),
+            None => format!("step {step}"),
         };
-        let host = run
-            .map(|(host, _)| host)
-            .unwrap_or_else(|| holder.strip_prefix("run@").unwrap_or(holder).to_string());
+        let host =
+            host.unwrap_or_else(|| holder.strip_prefix("run@").unwrap_or(holder).to_string());
         Ok((step, host))
     }
 
     /// The factory now, one line each, in the order of section 3, part 8:
-    /// tickets running, parked tickets, each repo's main, each host's caps
-    /// and lanes in use, and the blocker edges on `ticket`.
+    /// tickets running with step and host, parked tickets with reason and
+    /// age, each repo's main, each host's lanes and builds in use of its
+    /// caps, and the blocker edges on `ticket`. A park's taker (parks P1),
+    /// open wait conditions and a red main's failed checks (parks P2) are
+    /// not stored yet.
     pub fn factory_lines(&self, ticket: Option<TicketId>) -> Result<Vec<String>, StoreError> {
         let now = self.now().0;
         let mut lines = Vec::new();
@@ -149,13 +165,7 @@ impl Store {
                 .and_then(|reason| reason.as_str())
                 .unwrap_or(&stop.name);
             let minutes = (now - stop.at.0).max(0) / 60_000;
-            let taker = stop
-                .payload
-                .get("for")
-                .and_then(|taker| taker.as_str())
-                .map(|taker| format!(", taker {taker}"))
-                .unwrap_or_default();
-            lines.push(format!("parked t-{id}: {reason}{taker}, {minutes} min"));
+            lines.push(format!("parked t-{id}: {reason}, {minutes} min"));
         }
         let mut mains = self.conn.prepare(
             "SELECT repo, state FROM main_states m
@@ -184,7 +194,7 @@ impl Store {
                 .filter(|job| crate::service::gate::takes_a_slot(job.kind))
                 .count();
             lines.push(format!(
-                "host {host}: lane cap {lanes}, build cap {builds}, {used} lanes in use, {building} builds in use"
+                "host {host}: lanes {used} of {lanes}, builds {building} of {builds}"
             ));
         }
         if let Some(ticket) = ticket {

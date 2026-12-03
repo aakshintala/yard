@@ -440,6 +440,8 @@ Commands:
 | `yard activation start --role <r> --subject <kind>:<id>` | Starts one by hand (admin or owner) |
 | `yard activation stop <id>` | Cancels its job; end reason `timeout` |
 | `yard activation cost [--role <r>] [--days <n>]` | The per-day table of section 6 |
+| `yard read --decisions --ticket <id>` | Every live decision on the ticket, newest first, one line each: the list a brief's "decisions left out" line names |
+| `yard read --decisions --repo <owner/name>` | Every live `repo` decision of the repo, newest first, one line each: the list a brief's "repo decisions left out" line names |
 
 ## 4. The self-improvement run
 
@@ -696,7 +698,8 @@ Done when:
 - [ ] `yard post --kind decision` takes `--reach`, `--repo`, `--doc`, `--doc-ticket` and `--replaces` with the rules of section 2b. A `repo` decision with no `--doc-ticket` files the document ticket in the post's transaction; a test shows a refused post files no ticket.
 - [ ] `GET /api/roles/{name}` returns `repo_decisions` (section 2, "What the owner sees"), with the fixture and the role sheet showing a `lapsed` one.
 - [ ] Part 8 renders the factory's state within `factory_max_bytes`; a `ticket` decision takes `--replaces` and the replaced one leaves every brief.
-- [ ] Part 8 in R4 carries what the store holds: tickets running with step and host, parked tickets with reason, taker and age, each repo's main as `red` or `green`, each host's caps with lanes and builds in use, and blocker edges. Open wait conditions and the names of a red main's failed checks are stored by P2 (parks.md), not by R4; P2's factory lines gain them.
+- [ ] Part 8 in R4 carries what the store holds: tickets running with step (as the position fold places it) and host, parked tickets with reason and age, each repo's main as `red` or `green`, each host's lanes and builds in use of its caps, and blocker edges. Open wait conditions and the names of a red main's failed checks are stored by P2 (parks.md), not by R4; P2's factory lines gain them.
+- [ ] Part 8 shows what the store holds at R4; park takers arrive with parks P1 and wait conditions with parks P2.
 - [ ] Test: part 7 carries the same-ticket decisions, then those on tickets joined by a blocker edge, then the live `repo` decisions of the subject's repo newest first; a decision whose document ticket gets `merge.done`, or that is replaced, leaves it; a `lapsed` one stays; a `repo` decision of another repo is absent. A `repo` decision that names the subject's ticket is not in the same-ticket group, and is absent once its document ticket has `merge.done`. A `post` subject with no ticket whose post is a `repo` decision gets that repo's live `repo` decisions.
 - [ ] `briefs/activation.md` exists, under 6,000 bytes by test, and states what an activation posts and that it posts no status (section 3).
 - [ ] `yard activation brief --role <r> --subject <kind>:<id>` prints the brief in the parts, order and cuts of section 6, for subject kinds `topic`, `post`, `park` and `due`, with the matched lessons of section 2c and, for a returning subject, the block of section 3 "A returning subject". It records nothing.
