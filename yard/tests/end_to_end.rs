@@ -648,6 +648,76 @@ fn a_failed_job_parks_with_a_report_and_the_next_pass_tries_the_step_again() {
     assert_eq!(record.last().unwrap(), "after_merge.done");
 }
 
+fn hinted_conductor<'a>(world: &'a World, hints: &[(&str, &str)]) -> Conductor<'a> {
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.environment_hints = hints
+        .iter()
+        .map(|(pattern, hint)| yard::config::EnvironmentHint {
+            pattern: pattern.to_string(),
+            hint: hint.to_string(),
+        })
+        .collect();
+    conductor
+}
+
+/// The `seen` of every `parked` row in the ticket's record, oldest first.
+fn parked_seens(world: &World, ticket: TicketId) -> Vec<String> {
+    let events = world.store.events(ticket).unwrap();
+    events
+        .iter()
+        .filter(|event| event.name == "parked")
+        .map(|event| event.payload["seen"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_job_failed_park_whose_text_matches_an_environment_hint_records_the_hint() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .script(JobKind::Build, JobState::Failed, JobOutput::None);
+    let conductor = hinted_conductor(&world, &[("build", "rerun it outside the session")]);
+    let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::Build);
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    let seens = parked_seens(&world, ticket);
+    assert_eq!(seens, std::slice::from_ref(&report.seen));
+    let text = seens[0]
+        .strip_suffix("\nrerun it outside the session")
+        .unwrap_or_else(|| panic!("no hint in {:?}", seens[0]));
+    assert!(text.contains("build"), "{text}");
+}
+
+#[test]
+fn a_second_park_with_the_same_text_carries_each_matching_hint_once() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for _ in 0..2 {
+        world
+            .jobs
+            .script(JobKind::Check, JobState::Failed, JobOutput::None);
+    }
+    // The first hint's own words hold the second's pattern: matched only
+    // against the park's text, the second hint is never added.
+    let conductor = hinted_conductor(
+        &world,
+        &[
+            ("no exit recorded", "unpark once the harness note is read"),
+            ("harness note", "not matched: only in another hint"),
+        ],
+    );
+    for _ in 0..2 {
+        let outcome = conductor.run(ticket).unwrap().outcome;
+        assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+    }
+    let hinted = "the local check on c1 failed with no exit recorded\n\
+                  unpark once the harness note is read";
+    assert_eq!(parked_seens(&world, ticket), [hinted, hinted]);
+}
+
 #[test]
 fn a_park_whose_text_matches_an_environment_hint_records_the_hint_in_seen() {
     let hint = |pattern: &str, hint: &str| yard::config::EnvironmentHint {

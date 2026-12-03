@@ -381,14 +381,14 @@ pub struct Repo {
     /// pending.
     #[serde(default)]
     pub required_checks: Vec<String>,
-    /// Text to add to an `environment` park's `seen` when the park's text
+    /// Text to add to a park's `seen` when the park's text
     /// matches, in config order (move.md section 9).
     #[serde(default)]
     pub environment_hints: Vec<EnvironmentHint>,
 }
 
 /// One `[[repos."<owner>/<name>".environment_hints]]` entry: `hint` is added
-/// to the `seen` of an `environment` park whose text holds `pattern`.
+/// to the `seen` of a park whose text holds `pattern`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnvironmentHint {

@@ -279,7 +279,7 @@ Tickets that cannot run as designed:
 
 `yard ticket mark <ticket> not-harness:<name>`: every job of the ticket, its reviews and verifies included, skips each list entry whose `harness` is that name (models.md section 1), by the rules of models.md section 3; a name no entry carries is refused. With no entry left, the ticket waits and the wait names the mark. It is a mark like `host:`, set by a role. `yard ticket mark --clear not-harness:<name> --all <repo>` removes it from every ticket of a repo, for the day the cause is fixed.
 
-Nobody knows in advance which tickets need it: the need shows when a test refuses to start. So a repo's config can name the fix where an `environment` park's text matches:
+Nobody knows in advance which tickets need it: the need shows when a test refuses to start. So a repo's config can name the fix where a park's text, whatever its reason, matches:
 
 ```toml
 [[repos."<owner>/<name>".environment_hints]]
@@ -287,7 +287,9 @@ pattern = "from_session"
 hint = "This test will not start inside the product's own session. Set the mark not-harness:<name> and unpark."
 ```
 
-`pattern` is matched as a case-sensitive substring of the park's text. The hint is added to the park's `seen`. The taker sets the mark and unparks; the ticket does not go back to the old tools. The mark arrives with V4c; until then the taker moves the ticket by hand.
+The text matched is the park's `seen` before hints are added; each matching hint is added once.
+
+`pattern` is matched as a case-sensitive substring of a park's text, whatever its reason. The hint is added to the park's `seen`. The taker sets the mark and unparks; the ticket does not go back to the old tools. The mark arrives with V4c; until then the taker moves the ticket by hand.
 
 ## Open
 
@@ -336,7 +338,7 @@ Done when:
 
 Done when:
 - [ ] `[repos."<owner>/<name>".docs]` loads and `{{docs}}` is filled as section 9 gives it, in every brief that has `{{brief}}`.
-- [ ] An `environment` park whose text matches an `environment_hints` pattern carries the hint in `seen`.
+- [ ] A park whose text matches an `environment_hints` pattern carries the hint in `seen`, for any reason; tests for `job_failed` and a failed check, and that a second park of the same ticket does not double the hint.
 - [ ] Tests: a ticket with an area label gets that label's docs; a fix whose diff touches a mapped path gets that path's docs; a missing file is left out.
 
 ### V4c. The harness mark

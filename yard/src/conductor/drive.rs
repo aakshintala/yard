@@ -2477,14 +2477,26 @@ fn preexisting_ticket(from: &Ticket, finding: &Finding) -> NewTicket {
 }
 
 /// A park with the hints matching its `seen` added to it, one line each, in
-/// config order. A hint already in `seen` is not added again, so a pass that
-/// finds the park in the record leaves it as it is.
+/// config order. The text matched is `seen` without the hints already added
+/// at its end, so a hint's own words never match a pattern, and each hint is
+/// added once: a park that already carries its hints is left as it is.
 fn with_hints(hints: &[EnvironmentHint], mut report: ParkReport) -> ParkReport {
-    for hint in environment_hints(hints, &report.seen) {
-        if !report.seen.lines().any(|line| line == hint) {
-            report.seen = format!("{}\n{hint}", report.seen);
+    let mut text = report.seen.as_str();
+    while let Some(rest) = hints
+        .iter()
+        .find_map(|hint| text.strip_suffix(hint.hint.as_str())?.strip_suffix('\n'))
+    {
+        text = rest;
+    }
+    let mut seen = text.to_string();
+    let mut added: Vec<&str> = Vec::new();
+    for hint in environment_hints(hints, text) {
+        if !added.contains(&hint) {
+            added.push(hint);
+            seen = format!("{seen}\n{hint}");
         }
     }
+    report.seen = seen;
     report
 }
 
@@ -2579,6 +2591,15 @@ mod tests {
         // A park whose text matches no pattern is left as it is.
         let other = park(ParkReason::JobFailed, "the check failed");
         assert_eq!(with_hints(&hints, other.clone()), other);
+        // A hint's own words are not matched: the second pattern is only in
+        // the first hint, which the park already carries.
+        let chained = [
+            hint("from_session", "the disk is fine"),
+            hint("disk", "not matched: only in another hint"),
+        ];
+        let once = with_hints(&chained, park(ParkReason::JobFailed, "from_session"));
+        assert_eq!(once.seen, "from_session\nthe disk is fine");
+        assert_eq!(with_hints(&chained, once.clone()), once);
     }
 
     /// A process spawned while a pass holds its lock has a copy of the lock
