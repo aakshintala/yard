@@ -626,12 +626,28 @@ impl Worker {
     }
 }
 
-/// Write `path`, and its directory, to disk before returning.
-fn write_tombstone(path: &Path) -> std::io::Result<()> {
-    let dir = path.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(dir)?;
+/// Create the empty file `path` and its missing directories, and sync each
+/// directory that gained an entry, so the file survives a crash. Returns the
+/// directories synced, innermost first.
+fn write_tombstone(path: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut synced = Vec::new();
+    let mut dir = path.parent().unwrap_or(Path::new("."));
+    // Every directory up to the first that exists gains an entry.
+    loop {
+        synced.push(dir.to_path_buf());
+        match dir.parent() {
+            Some(parent) if !dir.exists() && !parent.as_os_str().is_empty() => dir = parent,
+            _ => break,
+        }
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
     fs::File::create(path)?.sync_all()?;
-    fs::File::open(dir)?.sync_all()
+    for dir in &synced {
+        fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(synced)
 }
 
 enum Answer {

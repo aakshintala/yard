@@ -1161,3 +1161,17 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
     assert!(!prompt.contains("SECRET"), "{prompt}");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_first_tombstone_syncs_every_directory_it_creates_and_the_one_above() {
+    let dir = temp_dir("tombstone-sync");
+    let state = dir.join("worker-jobs");
+    let synced = write_tombstone(&state.join("closed").join("t-1")).unwrap();
+    // `worker-jobs` and `closed` are new, so their parents gained entries.
+    assert_eq!(synced, [state.join("closed"), state.clone(), dir.clone()]);
+    assert!(state.join("closed/t-1").is_file());
+    // Once `closed` exists, only it gains an entry.
+    let synced = write_tombstone(&state.join("closed").join("t-2")).unwrap();
+    assert_eq!(synced, [state.join("closed")]);
+    let _ = fs::remove_dir_all(&dir);
+}
