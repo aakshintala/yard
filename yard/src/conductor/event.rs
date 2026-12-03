@@ -111,7 +111,9 @@ pub enum Event {
     },
     /// A fix job ended. `commit` is the new head, or the head before when
     /// the fix changed no file (it refuted every finding). `report` is where
-    /// the fix job's final text is: the verify is given it.
+    /// the fix job's final text is: the verify is given it. `findings` are the
+    /// ones the fix was sent; a later check repair is sent the same, though a
+    /// verify has closed them since. Absent in older records: the open ones.
     #[serde(rename = "fix.done")]
     Fixed {
         job: JobId,
@@ -119,6 +121,8 @@ pub enum Event {
         round: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         report: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        findings: Vec<FindingId>,
     },
     #[serde(rename = "verify.done")]
     Verified {
@@ -254,6 +258,7 @@ mod tests {
             commit: CommitSha("c2".to_string()),
             round: 1,
             report: None,
+            findings: Vec::new(),
         };
         let (name, payload) = event.to_row().unwrap();
         assert_eq!(name, "fix.done");

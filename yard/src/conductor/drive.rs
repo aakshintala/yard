@@ -495,6 +495,13 @@ impl Conductor<'_> {
             // The position is "run wait-CI" only once the PR read shows every
             // check green on the pushed commit, so all that is left is to say so.
             Step::WaitCi => {
+                // A merge of main that a pass made and died before recording
+                // is not in the commit CI ran on: it is recorded first, and
+                // the check, push and CI wait run on it.
+                let worktree = need(&facts.worktree, "a worktree")?;
+                if self.unrecorded_head(ticket.id, worktree, need(&facts.head, "a commit")?)? {
+                    return Ok(());
+                }
                 let commit = need(&facts.pushed, "a pushed commit")?.clone();
                 if facts.rerun.as_ref() == Some(&commit) && !facts.rerun_tests.is_empty() {
                     self.passed_on_rerun(ticket, &commit, &facts.rerun_tests)?;
@@ -508,9 +515,17 @@ impl Conductor<'_> {
             // main's head already asks for a rerun.
             Step::RerunCi => {
                 let worktree = need(&facts.worktree, "a worktree")?;
-                let head = need(&facts.head, "a commit")?;
-                let merged = match self.git.merge_main(worktree)? {
-                    MergeMain::Merged(commit) => Some(commit),
+                // A head the record does not give comes first: a merge a pass
+                // made and died before recording, or a commit by hand.
+                if self.unrecorded_head(ticket.id, worktree, need(&facts.head, "a commit")?)? {
+                    return Ok(());
+                }
+                match self.git.merge_main(worktree)? {
+                    MergeMain::Merged(commit) => {
+                        let event = Event::MainMergedBeforeRerun { commit };
+                        self.append(ticket.id, &event)?;
+                        return Ok(());
+                    }
                     MergeMain::Conflict { paths } => {
                         return Err(Halt::Park(ParkReport {
                             step: Step::WaitCi,
@@ -519,16 +534,7 @@ impl Conductor<'_> {
                             logs: Vec::new(),
                         }));
                     }
-                    // A pass that died after the merge commit and before its
-                    // event left the worktree ahead of the record.
-                    MergeMain::UpToDate => {
-                        Some(self.git.current_head(worktree)?).filter(|now| now != head)
-                    }
-                };
-                if let Some(commit) = merged {
-                    let event = Event::MainMergedBeforeRerun { commit };
-                    self.append(ticket.id, &event)?;
-                    return Ok(());
+                    MergeMain::UpToDate => {}
                 }
                 let commit = need(&facts.pushed, "a pushed commit")?.clone();
                 let github = self.github.for_ticket(ticket.id);
@@ -645,6 +651,7 @@ impl Conductor<'_> {
                 let mut findings = self.store.open_findings(ticket.id)?;
                 findings.retain(|finding| !facts.surveyor.contains(&finding.id));
                 let round = facts.fixes + 1;
+                let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
                 let (job, result) = job(JobKind::Fix, worktree, brief, findings)?;
                 // The head is where the worktree is, not what the record says:
                 // a crash after the commit leaves nothing to commit on the
@@ -663,6 +670,7 @@ impl Conductor<'_> {
                     commit,
                     round,
                     report: Some(result.log),
+                    findings: sent,
                 }
             }
             Step::Verify => {
@@ -820,6 +828,29 @@ impl Conductor<'_> {
         Ok(true)
     }
 
+    /// Whether the worktree's head is a commit other than `head`, the one the
+    /// record gives, made while CI was failing or waiting. A merge commit is
+    /// the merge of main a pass made and died before recording: it is
+    /// recorded as [`Event::MainMergedBeforeRerun`]. Any other commit is
+    /// someone's by hand: `worktree.moved`, checked with no repair.
+    fn unrecorded_head(
+        &self,
+        ticket: TicketId,
+        worktree: &Worktree,
+        head: &CommitSha,
+    ) -> Result<bool, ConductorError> {
+        let commit = self.git.current_head(worktree)?;
+        if &commit == head {
+            return Ok(false);
+        }
+        let event = match self.git.is_merge(worktree, &commit)? {
+            true => Event::MainMergedBeforeRerun { commit },
+            false => Event::WorktreeMoved { commit },
+        };
+        self.append(ticket, &event)?;
+        Ok(true)
+    }
+
     /// CI passed on a rerun of `commit`. Record each test that failed the
     /// first attempt, file a flake ticket for each one seen before, and
     /// record CI green: one transaction, so a pass that dies writes none of
@@ -930,6 +961,12 @@ impl Conductor<'_> {
             return Ok(());
         }
         let (brief, findings) = match kind {
+            // The findings the fix was sent, though a verify may have closed
+            // them since: a failed check on a merge of main comes after it.
+            JobKind::Fix if !facts.fix_findings.is_empty() => {
+                let findings = self.store.findings_named(ticket.id, &facts.fix_findings)?;
+                (brief, findings)
+            }
             JobKind::Fix => {
                 let mut findings = self.store.open_findings(ticket.id)?;
                 findings.retain(|finding| !facts.surveyor.contains(&finding.id));

@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use super::{Git, MergeMain, Worktree};
@@ -16,6 +16,8 @@ pub struct FakeGit {
     head: RefCell<Option<CommitSha>>,
     /// Each commit's parent. `BASE` has none.
     parents: RefCell<HashMap<CommitSha, CommitSha>>,
+    /// The commits a merge of main made.
+    merges: RefCell<HashSet<CommitSha>>,
     pushed: RefCell<Vec<CommitSha>>,
     merge_main: RefCell<MergeMain>,
     removed: RefCell<Vec<Worktree>>,
@@ -31,6 +33,7 @@ impl FakeGit {
             commits: Cell::new(0),
             head: RefCell::new(None),
             parents: RefCell::new(HashMap::new()),
+            merges: RefCell::new(HashSet::new()),
             pushed: RefCell::new(Vec::new()),
             merge_main: RefCell::new(MergeMain::UpToDate),
             removed: RefCell::new(Vec::new()),
@@ -143,6 +146,11 @@ impl Git for FakeGit {
         })
     }
 
+    /// A commit `merge_main` made is a merge; every other commit is not.
+    fn is_merge(&self, _worktree: &Worktree, commit: &CommitSha) -> Result<bool, PortError> {
+        Ok(self.merges.borrow().contains(commit))
+    }
+
     fn push(&self, _worktree: &Worktree) -> Result<CommitSha, PortError> {
         let head = self.head.borrow().clone().ok_or(PortError::Failed {
             port: "git",
@@ -159,6 +167,7 @@ impl Git for FakeGit {
             if self.head.borrow().as_ref() == Some(commit) {
                 return Ok(MergeMain::UpToDate);
             }
+            self.merges.borrow_mut().insert(commit.clone());
             *self.head.borrow_mut() = Some(commit.clone());
         }
         Ok(result)

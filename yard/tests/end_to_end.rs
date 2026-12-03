@@ -1830,6 +1830,86 @@ fn a_ci_failure_after_main_moved_pushes_a_merged_tree_that_passes_and_asks_no_re
 }
 
 #[test]
+fn a_commit_by_hand_while_ci_is_failed_is_moved_not_taken_for_the_merge_and_gets_no_repair() {
+    let world = World::new();
+    let output = local_failure(&[], &[]);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Succeeded, JobOutput::None);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    let ticket = ci_failed_after_main_moved(&world);
+    // Main is in the branch already; someone commits in the worktree.
+    world.git.set_merge_main(MergeMain::UpToDate);
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    world.git.commit(&worktree, "by hand").unwrap();
+
+    let Outcome::Park(report) = drive(&world, ticket) else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    let record = world.record(ticket);
+    assert!(record.contains(&"worktree.moved".to_string()), "{record:?}");
+    assert!(!record.contains(&"wait_ci.merged_main_before_rerun".to_string()));
+    assert!(!record.contains(&"check.failed".to_string()));
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+    assert!(world.github.reruns().is_empty());
+}
+
+#[test]
+fn a_merge_of_main_a_pass_died_before_recording_is_recorded_before_green_ci_is_trusted() {
+    let world = World::new();
+    let ticket = ci_failed_after_main_moved(&world);
+    // The pass merged main and died before recording it; the failed check
+    // then turned green on the old head.
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    world.git.merge_main(&worktree).unwrap();
+    let green = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+
+    world.run(ticket);
+
+    let record = world.record(ticket);
+    let merged = record
+        .iter()
+        .position(|name| name == "wait_ci.merged_main_before_rerun")
+        .expect("the merge is recorded");
+    assert!(!record[..merged].contains(&"wait_ci.done".to_string()));
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("m1")]);
+    assert!(!record.contains(&"review.done".to_string()));
+}
+
+#[test]
+fn a_check_failed_on_a_merge_before_a_rerun_sends_the_fix_the_findings_it_was_sent() {
+    let world = World::new();
+    let finding = "The widget drops its fourth item without an error.";
+    let review = JobOutput::Review {
+        findings: vec![finding.to_string()],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    // The fix is merged with main at the merge step, after the verify
+    // closed its finding; CI then fails on that merge while main has moved on.
+    let (ticket, _) = conflicting_at_merge(&world, MergeMain::Merged(sha("m1")));
+    assert_eq!(world.store.open_findings(ticket).unwrap(), Vec::new());
+    let failed = FakeGitHub::snapshot(&sha("m1"), CheckState::Failed);
+    world.github.set_pr(PrNumber(1), failed).unwrap();
+    world.git.set_merge_main(MergeMain::Merged(sha("m2")));
+    let output = local_failure(&[], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+
+    world.run(ticket);
+
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 2, "{:?}", world.record(ticket));
+    assert!(fixes[1].repair.is_some());
+    // The same finding, though the verify has closed it since.
+    assert_eq!(fixes[1].findings.len(), 1);
+    assert_eq!(fixes[1].findings[0].id, fixes[0].findings[0].id);
+    assert_eq!(fixes[1].findings[0].body, finding);
+}
+
+#[test]
 fn a_test_that_passes_on_rerun_is_recorded_and_its_second_sighting_files_one_flake_ticket() {
     let world = World::new();
     let flaky = "widgets::holds_three";
@@ -3228,6 +3308,7 @@ fn the_push_loop_from_the_incident_parks_and_after_an_unpark_reaches_the_ci_wait
             commit: sha("A"),
             round: 1,
             report: None,
+            findings: Vec::new(),
         },
         Event::Checked {
             job: JobId(5),

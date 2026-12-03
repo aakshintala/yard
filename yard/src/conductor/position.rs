@@ -58,6 +58,8 @@ pub struct Facts {
     pub fix_base: Option<CommitSha>,
     /// Where the last fix job's report is.
     pub fix_report: Option<String>,
+    /// The findings the last fix was sent, when its record names them.
+    pub fix_findings: Vec<FindingId>,
     /// The findings surveyor settled. Settlement is final: a verify that
     /// names one, before or after, does not open it again.
     pub settled: Vec<FindingId>,
@@ -216,7 +218,13 @@ impl Facts {
                     facts.reviewed.push(*kind);
                     facts.open_findings.extend(findings.iter().copied());
                 }
-                Event::Fixed { commit, report, .. } => {
+                Event::Fixed {
+                    commit,
+                    report,
+                    findings,
+                    ..
+                } => {
+                    facts.fix_findings = findings.clone();
                     facts.fix_base = facts.head.replace(commit.clone());
                     facts.head_job = Some(JobKind::Fix);
                     facts.repaired = false;
@@ -639,6 +647,7 @@ mod tests {
             commit: sha(&commit),
             round: number,
             report: None,
+            findings: Vec::new(),
         }];
         events.extend(shipped(&commit));
         events.push(Event::Verified {
@@ -745,6 +754,7 @@ mod tests {
             commit: sha("c2"),
             report: None,
             round: 1,
+            findings: Vec::new(),
         });
         assert_eq!(at(&events, None), Position::Run(Step::Check));
         events.extend(shipped("c2"));
@@ -846,6 +856,7 @@ mod tests {
             commit: sha("f5"),
             report: None,
             round: 5,
+            findings: Vec::new(),
         });
         let derived = position(TicketKind::Task, &events, None);
         assert_eq!(derived.position, Position::Run(Step::Check));
@@ -1160,6 +1171,7 @@ mod tests {
             commit: sha("c2"),
             report: None,
             round: 1,
+            findings: Vec::new(),
         });
         events.extend(shipped("c2"));
         assert_eq!(Facts::fold(&events).fix_base, Some(sha("c1")));
@@ -1205,6 +1217,7 @@ mod tests {
             commit: sha("c2"),
             report: None,
             round: 1,
+            findings: Vec::new(),
         });
         events.extend(shipped("c2"));
         events.push(Event::FindingsSettled {

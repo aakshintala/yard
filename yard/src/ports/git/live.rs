@@ -404,6 +404,13 @@ impl Git for LiveGit {
         self.head(&worktree.path)
     }
 
+    fn is_merge(&self, worktree: &Worktree, commit: &CommitSha) -> Result<bool, PortError> {
+        // `<commit> <parent>...`: more than two words is a merge.
+        let args = ["rev-list", "--parents", "-n", "1", commit.0.as_str()];
+        let line = self.git(&worktree.path, &args)?;
+        Ok(line.split_whitespace().count() > 2)
+    }
+
     fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
         let head = self.head(&worktree.path)?;
         self.push_commit(worktree, &head)?;
@@ -835,6 +842,20 @@ mod tests {
         let main = sandbox.remote_head("main");
         assert_eq!(parents, format!("{} {} {main}", merged.0, mine.0));
         assert!(path.join("upstream").exists());
+    }
+
+    #[test]
+    fn a_merge_of_main_is_a_merge_and_a_commit_by_hand_is_not() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "work", "one\n");
+        let mine = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        sandbox.push_to_main("other", "upstream", "upstream\n");
+        let MergeMain::Merged(merged) = sandbox.git.merge_main(&worktree).unwrap() else {
+            panic!("expected a merge");
+        };
+        assert!(sandbox.git.is_merge(&worktree, &merged).unwrap());
+        assert!(!sandbox.git.is_merge(&worktree, &mine).unwrap());
     }
 
     #[test]

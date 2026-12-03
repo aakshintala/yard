@@ -45,6 +45,10 @@ pub trait Git {
     /// reads it here, never from the record.
     fn current_head(&self, worktree: &Worktree) -> Result<CommitSha, PortError>;
 
+    /// Whether `commit` is a merge commit: one with two parents or more. The
+    /// commit a merge of main made is one; a commit made by hand rarely is.
+    fn is_merge(&self, worktree: &Worktree, commit: &CommitSha) -> Result<bool, PortError>;
+
     /// Push the branch and return the commit that was pushed. Never forces.
     fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError>;
 
