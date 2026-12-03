@@ -5360,7 +5360,6 @@ fn a_commit_made_just_after_an_adoption_is_moved_checked_and_reviewed_before_the
     // A role commits c3 between adopt's last read of the worktree and its
     // append: nothing serializes yard with an editor.
     let worktree = world.git.worktree(REPO, ticket).unwrap();
-    world.git.edit();
     let late = world.git.commit(&worktree, "late edit").unwrap();
     assert_ne!(late, by_hand);
     // Not pushed: GitHub still shows the adopted c2.

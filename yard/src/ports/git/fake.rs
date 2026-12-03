@@ -24,9 +24,6 @@ pub struct FakeGit {
     fail_remove: Cell<bool>,
     deleted: RefCell<Vec<String>>,
     unchanged: Cell<u32>,
-    /// Whether the last `changed` said there was nothing to commit. A commit
-    /// then fails, as live git's `nothing to commit` does.
-    clean: Cell<bool>,
     changed_paths: RefCell<Vec<String>>,
     /// Calls to `is_ancestor` left before the head moves, and where to.
     moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
@@ -70,7 +67,6 @@ impl FakeGit {
             fail_remove: Cell::new(false),
             deleted: RefCell::new(Vec::new()),
             unchanged: Cell::new(0),
-            clean: Cell::new(false),
             changed_paths: RefCell::new(Vec::new()),
             moves_on_ancestor: RefCell::new(None),
             merging: RefCell::new(None),
@@ -84,12 +80,6 @@ impl FakeGit {
     /// Every remote branch deleted so far, oldest first.
     pub fn deleted_branches(&self) -> Vec<String> {
         self.deleted.borrow().clone()
-    }
-
-    /// Change a file in the worktree outside any job, as a role editing it
-    /// by hand does: a `commit` after it succeeds whatever `changed` said.
-    pub fn edit(&self) {
-        self.clean.set(false);
     }
 
     /// Make the next `changed` say the worktree has nothing to commit, as
@@ -240,13 +230,14 @@ impl Git for FakeGit {
     }
 
     fn changed(&self, _worktree: &Worktree) -> Result<bool, PortError> {
-        let changed = self.changed_now();
-        self.clean.set(!changed);
-        Ok(changed)
+        Ok(self.changed_now())
     }
 
     fn commit(&self, _worktree: &Worktree, _message: &str) -> Result<CommitSha, PortError> {
-        if self.clean.get() {
+        // Where `changed` would now say false, there is nothing to commit, as
+        // live git's `nothing to commit` says. This does not consume the
+        // count `changed` reads.
+        if self.unchanged.get() > 0 && self.merging.borrow().is_none() {
             return Err(PortError::Failed {
                 port: "git",
                 message: "nothing to commit, working tree clean".to_string(),
@@ -414,5 +405,28 @@ fn located(ticket: TicketId) -> Worktree {
     Worktree {
         path: PathBuf::from(format!("worktrees/{ticket}")),
         branch: format!("yard/{ticket}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_commit_with_nothing_changed_fails_without_a_changed_call_first() {
+        let git = FakeGit::new();
+        let worktree = git.worktree("repo", TicketId(1)).unwrap();
+        git.leave_unchanged();
+
+        assert!(git.commit(&worktree, "nothing").is_err());
+        assert!(git.pushed().is_empty());
+        // The failed commit did not use up the setting: `changed` still
+        // says nothing changed, once.
+        assert!(!git.changed(&worktree).unwrap());
+        assert!(git.changed(&worktree).unwrap());
+        assert_eq!(
+            git.commit(&worktree, "work").unwrap(),
+            CommitSha("c1".into())
+        );
     }
 }
