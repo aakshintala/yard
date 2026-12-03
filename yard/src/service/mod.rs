@@ -684,6 +684,39 @@ mod tests {
 
         // A config already pointing elsewhere is left as it is.
         assert_eq!(sed(&text), text);
+
+        // Valid TOML spellings of the old value are rewritten too, with the
+        // comment kept.
+        let rewritten = format!("briefs = {installed:?}");
+        for spelling in [
+            "briefs = \"briefs\" # local note",
+            "  briefs = \"briefs\"",
+            "\tbriefs=\"briefs\"\t",
+            "briefs = 'briefs'",
+        ] {
+            let variant = old.replacen("briefs = \"briefs\"", spelling, 1);
+            assert_ne!(variant, old);
+            let out = sed(&variant);
+            assert!(out.contains(&format!("\n{rewritten}")), "{spelling:?}");
+            assert!(!out.contains("'briefs'") && !out.contains("\"briefs\""));
+            let config = Config::parse(&out, &dir).unwrap();
+            assert_eq!(config.jobs.briefs, PathBuf::from(installed), "{spelling:?}");
+        }
+        assert!(
+            sed(&old.replacen("briefs = \"briefs\"", "briefs = \"briefs\" # n", 1)).contains("# n")
+        );
+
+        // Only the `[jobs]` table: a `briefs = "briefs"` line elsewhere, such
+        // as in a multi-line check command, is not touched.
+        let elsewhere =
+            "[repos.\"o/r\"]\ncheck = \"\"\"\ncat > f <<EOF\nbriefs = \"briefs\"\nEOF\n\"\"\"\n";
+        let moved = format!(
+            "{}\n{elsewhere}",
+            text.replacen("briefs = ", "briefs = \"/x\" #", 1)
+        );
+        assert_eq!(sed(&moved), moved);
+        let tail = format!("{text}\n{elsewhere}");
+        assert!(sed(&tail).ends_with(elsewhere));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
