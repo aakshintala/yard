@@ -473,9 +473,13 @@ fn a_restarted_worker_also_waits_on_a_job_whose_supervisor_has_not_locked_yet() 
     wait_until("the worker to wait on the job", || {
         worker.lock_watching().contains(key)
     });
-    // The supervisor comes up, locks and ends.
+    // The supervisor comes up, locks and ends. A lock of "1" names no live
+    // supervisor, so the worker must never see it before `exit` exists:
+    // write `exit` whole (temp then rename, as a supervisor does), then the
+    // lock. Lock first and a poll between the writes reads the job as lost.
+    fs::write(job.join("exit.tmp"), "0").unwrap();
+    fs::rename(job.join("exit.tmp"), job.join("exit")).unwrap();
     fs::write(job.join("lock"), "1").unwrap();
-    fs::write(job.join("exit"), "0").unwrap();
     loop {
         match read(&mut yardd.reader).expect("no finished within 5 s") {
             Some(Message::Finished { key: got, .. }) => {
