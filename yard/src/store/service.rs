@@ -223,6 +223,19 @@ mod tests {
     const LEASE: Duration = Duration::from_secs(60);
 
     #[test]
+    fn a_claim_is_not_held_once_its_lease_has_expired() {
+        let (store, clock) = store();
+        let id = ticket(&store, "work", &[]).id;
+        store.claim(id, "lane-a", LEASE).unwrap();
+        clock.advance(LEASE - Duration::from_millis(1));
+        assert!(store.holds_claim(id, "lane-a").unwrap());
+
+        // No one else has taken it: the expired row is still there.
+        clock.advance(Duration::from_millis(1));
+        assert!(!store.holds_claim(id, "lane-a").unwrap());
+    }
+
+    #[test]
     fn main_changes_are_recorded_once_each_and_survive_a_reopen() {
         let dir = std::env::temp_dir().join(format!("yard-mains-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

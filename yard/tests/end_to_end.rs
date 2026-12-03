@@ -4613,6 +4613,46 @@ fn a_restart_after_the_retry_is_recorded_starts_it_and_goes_on() {
 }
 
 #[test]
+fn a_refusal_retried_on_one_commit_is_retried_again_on_a_later_commit() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let finding = "src/widget.rs:9: a fifth item is dropped silently";
+    let review = JobOutput::Review {
+        findings: vec![finding.to_string()],
+    };
+    world
+        .jobs
+        .script(JobKind::Behaviour, JobState::Succeeded, review);
+    // The first verify adds a finding, so a second fix runs on the first
+    // fix's commit.
+    let first = JobOutput::Verify {
+        open: Vec::new(),
+        new: vec!["src/widget.rs:12: the fix leaks the handle".to_string()],
+        surveyor: Vec::new(),
+        preexisting: Vec::new(),
+    };
+    world
+        .jobs
+        .script(JobKind::Verify, JobState::Succeeded, first);
+    // Each fix is refused once, and its retry passes.
+    refused(&world, JobKind::Fix);
+    world
+        .jobs
+        .script(JobKind::Fix, JobState::Succeeded, JobOutput::None);
+    refused(&world, JobKind::Fix);
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    assert_eq!(count(&world, JobKind::Fix), 4);
+    let retries = retries(&world, ticket);
+    assert_eq!(retries.len(), 2, "{retries:?}");
+    assert!(retries.iter().all(|retry| retry["kind"] == "fix"));
+    assert_ne!(retries[0]["commit"], retries[1]["commit"]);
+    assert_eq!(retries[1]["commit"], "c2");
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+}
+
+#[test]
 fn each_job_kind_gets_its_own_retry_on_a_commit() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
