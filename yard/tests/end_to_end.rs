@@ -5151,6 +5151,66 @@ fn an_unpark_after_a_commit_in_the_worktree_checks_and_pushes_the_new_head() {
 }
 
 #[test]
+fn a_tier_set_after_the_unpark_does_not_park_ci_failed_on_the_old_head() {
+    let world = World::new();
+    let ticket = parked_ci_failed(&world);
+    let worktree = world.worktree(ticket);
+    let repair = world.git.commit(&worktree, "repair").unwrap();
+    world.git.leave_unchanged();
+    unpark(&world, ticket);
+    world
+        .store
+        .set_tier(ticket, Tier::Deep, "surveyor")
+        .unwrap();
+    let before = world.record(ticket).len();
+
+    let report = world.run(ticket);
+
+    assert!(matches!(report.outcome, Outcome::Wait { .. }), "{report:?}");
+    assert_eq!(
+        world.record(ticket)[before..],
+        ["worktree.moved", "check.done", "push.done"]
+    );
+    assert_eq!(world.git.pushed(), [sha("c1"), repair]);
+}
+
+#[test]
+fn a_rate_limited_pr_read_after_the_unpark_does_not_block_recording_the_new_head() {
+    let world = World::new();
+    let ticket = parked_ci_failed(&world);
+    let worktree = world.worktree(ticket);
+    world.git.commit(&worktree, "repair").unwrap();
+    world.git.leave_unchanged();
+    unpark(&world, ticket);
+    let before = world.record(ticket).len();
+    let github = Limited {
+        inner: &world.github,
+        on_open: Cell::new(false),
+        on_read: Cell::new(true),
+        refusals: Cell::new(0),
+        after_read: &|| {},
+    };
+    let conductor = Conductor {
+        github: &github,
+        ..world.conductor("lane-a")
+    };
+
+    let report = conductor.run(ticket).unwrap();
+
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                on: Wait::RateLimited(_),
+                ..
+            }
+        ),
+        "{report:?}"
+    );
+    assert_eq!(world.record(ticket)[before..], ["worktree.moved"]);
+}
+
+#[test]
 fn an_unpark_with_no_new_commit_parks_ci_failed_again() {
     let world = World::new();
     let ticket = parked_ci_failed(&world);
@@ -5171,7 +5231,10 @@ fn an_unpark_with_no_new_commit_parks_ci_failed_again() {
 /// then a merge of main in its worktree by hand as `r1`, clean, and
 /// unparked: `resolve` makes the merge. Returns the review jobs started
 /// after the unpark, and the event recorded first.
-fn unparked_after_a_merge_by_hand(resolve: fn(&FakeGit, CommitSha)) -> (usize, String) {
+fn unparked_after_a_merge_by_hand(
+    resolve: fn(&FakeGit, CommitSha),
+    set_tier: bool,
+) -> (usize, String) {
     let world = World::new();
     let conflict = MergeMain::Conflict {
         main: sha("main1"),
@@ -5190,6 +5253,13 @@ fn unparked_after_a_merge_by_hand(resolve: fn(&FakeGit, CommitSha)) -> (usize, S
     resolve(&world.git, sha("r1"));
     world.git.leave_unchanged();
     unpark(&world, ticket);
+    if set_tier {
+        // Metadata recorded between the unpark and the next pass.
+        world
+            .store
+            .set_tier(ticket, Tier::Deep, "surveyor")
+            .unwrap();
+    }
     let before = world.record(ticket).len();
 
     assert_eq!(drive(&world, ticket), Outcome::Done);
@@ -5201,14 +5271,21 @@ fn unparked_after_a_merge_by_hand(resolve: fn(&FakeGit, CommitSha)) -> (usize, S
 
 #[test]
 fn an_unpark_after_a_merge_conflict_resolved_by_hand_reruns_both_reviews() {
-    let (reviews, first) = unparked_after_a_merge_by_hand(FakeGit::resolve_merge_by_hand);
+    let (reviews, first) = unparked_after_a_merge_by_hand(FakeGit::resolve_merge_by_hand, false);
+    assert_eq!(first, "worktree.moved");
+    assert_eq!(reviews, 2);
+}
+
+#[test]
+fn a_tier_set_after_the_unpark_does_not_skip_the_look_at_a_hand_resolved_merge() {
+    let (reviews, first) = unparked_after_a_merge_by_hand(FakeGit::resolve_merge_by_hand, true);
     assert_eq!(first, "worktree.moved");
     assert_eq!(reviews, 2);
 }
 
 #[test]
 fn an_unpark_after_a_merge_git_reproduces_keeps_the_reviews() {
-    let (reviews, first) = unparked_after_a_merge_by_hand(FakeGit::merge_main_by_hand);
+    let (reviews, first) = unparked_after_a_merge_by_hand(FakeGit::merge_main_by_hand, false);
     assert_eq!(first, "wait_ci.merged_main");
     assert_eq!(reviews, 0);
 }

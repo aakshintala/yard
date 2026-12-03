@@ -113,8 +113,9 @@ pub struct Facts {
     pub retried: Vec<(JobKind, Option<CommitSha>, String)>,
     /// The jobs `yard job stop` stopped, and who stopped each.
     pub stopped: Vec<(JobId, String)>,
-    /// The record's last event is `unparked`: the pass reads the worktree's
-    /// head before anything else.
+    /// The record's last event, but for those a role or the CLI adds (a tier
+    /// set, a settle, an answer, a stop, a close request), is `unparked`: the
+    /// pass reads the worktree's head before anything else.
     pub unparked: bool,
     /// Who stopped a job last, when no park or unpark has followed: the
     /// ticket parks next, whatever its job's end recorded meanwhile.
@@ -166,7 +167,20 @@ impl Facts {
         // The run is kept by reference and cloned once, at the end.
         let mut repeated: Option<(&Event, u32)> = None;
         for event in events {
-            facts.unparked = matches!(event, Event::Unparked { .. });
+            // The look at the worktree after an unpark is owed until a pass
+            // acts: an event a role or the CLI records between (a tier, a
+            // settle, a stop, an answer) does not pay it.
+            facts.unparked = match event {
+                Event::Unparked { .. } => true,
+                Event::Other { .. }
+                | Event::Unknown
+                | Event::QuestionsAnswered { .. }
+                | Event::FindingsSettled { .. }
+                | Event::CloseRequested { .. }
+                | Event::RoundsAcknowledged { .. }
+                | Event::JobStopped { .. } => facts.unparked,
+                _ => false,
+            };
             match event {
                 Event::Parked(_) => facts.stop_pending = None,
                 Event::Unparked { .. } => {

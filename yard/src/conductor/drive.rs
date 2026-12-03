@@ -209,6 +209,15 @@ impl Conductor<'_> {
         let mut alerts = Vec::new();
         loop {
             let facts = Facts::fold(&self.events(ticket.id)?);
+            // The worktree is read before the PR: a failed or limited read
+            // of the old head must not hold back the new one. A requested
+            // close reads no PR and holds its own claim below.
+            if facts.unparked && !facts.finished && facts.close_reason.is_none() {
+                self.hold_claim(ticket.id, false)?;
+                if self.unparked_head(ticket.id, &facts)? {
+                    continue;
+                }
+            }
             let pr = match self.read_pr(ticket, &facts) {
                 Ok(pr) => pr,
                 Err(PortError::RateLimited { wait, .. }) => {
@@ -230,7 +239,7 @@ impl Conductor<'_> {
                 let closing = derived.position == Position::Run(Step::AfterMerge)
                     && facts.close_reason.is_some();
                 self.hold_claim(ticket.id, closing)?;
-                if self.unparked_head(ticket.id, &facts)? {
+                if facts.close_reason.is_some() && self.unparked_head(ticket.id, &facts)? {
                     continue;
                 }
             }
