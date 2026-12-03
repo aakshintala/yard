@@ -16,7 +16,7 @@ use crate::config::{Config, ConfigError};
 use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
-use crate::ports::github::live::{self as live_github, AppConfig, LiveGitHub};
+use crate::ports::github::live::{self as live_github, AppConfig, LiveGitHub, TokenCache};
 use crate::ports::github::{GitHub, PrWait};
 use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
 use crate::ports::job_runner::{JobKind, JobRunner, JobState};
@@ -718,7 +718,7 @@ fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
         }
         _ => None,
     };
-    let live = live_ports(&config, yard, repo.as_deref())?;
+    let live = live_ports(&config, yard, repo.as_deref(), &TokenCache::default())?;
     let env = Env {
         store: &store,
         config: &config,
@@ -747,11 +747,13 @@ pub struct LivePorts {
 
 /// Wire the live adapters from the config for a ticket in `repo`, with
 /// `yard` as the binary the job runner starts supervisors with. GitHub calls
-/// are logged through a connection of their own.
+/// are logged through a connection of their own, and use the tokens in
+/// `tokens`, which a long-lived caller passes on every call.
 pub fn live_ports(
     config: &Config,
     yard: &Path,
     repo: Option<&str>,
+    tokens: &TokenCache,
 ) -> Result<LivePorts, StoreError> {
     // The base branch and check are the ticket's repo's; with no ticket, or
     // one in a repo the config does not name, nothing runs that reads them.
@@ -781,7 +783,8 @@ pub fn live_ports(
         },
         Arc::new(SystemClock),
         Box::new(move |call| log.record_github_call(call)),
-    );
+    )
+    .with_cache(tokens.clone());
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
         yard: yard.to_path_buf(),
         delegate: config.jobs.delegate.clone(),
@@ -2987,6 +2990,46 @@ esac
             "POST /repos/example/widgets/pulls" => reply("", 201, pull),
             other => reply("", 404, &format!("unexpected `{other}`")),
         }
+    }
+
+    /// Adapters wired twice from one cache make one token between them.
+    #[test]
+    fn live_ports_built_twice_share_one_token() {
+        let dir = temp_dir("shared-token");
+        let stub =
+            Stub::serve(
+                |line| match line.starts_with("GET /repos/example/widgets/pulls?") {
+                    true => reply("", 200, "[]"),
+                    false => open_pr_router(line),
+                },
+            );
+        let key = key_file("cli-shared-token");
+        let text = testing::text("yard.db")
+            .replacen(
+                "api = \"https://api.github.com\"",
+                &format!("api = {:?}", stub.url),
+                1,
+            )
+            .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1)
+            .replacen("\"keys/reviewer.pem\"", &format!("{key:?}"), 1);
+        let path = dir.join("yard.toml");
+        std::fs::write(&path, text).unwrap();
+        let config = Config::load(&path).unwrap();
+        let tokens = TokenCache::default();
+        for _ in 0..2 {
+            let live =
+                live_ports(&config, &yard_binary(), Some("example/widgets"), &tokens).unwrap();
+            live.github.find_pr("example/widgets", "yard/t-1").unwrap();
+        }
+        let posts = |prefix: &str| {
+            stub.lines()
+                .iter()
+                .filter(|line| line.starts_with(prefix))
+                .count()
+        };
+        assert_eq!(posts("POST /app/installations/42/access_tokens"), 1);
+        assert_eq!(posts("GET /repos/example/widgets/installation"), 1);
+        let _ = std::fs::remove_file(&key);
     }
 
     #[test]

@@ -11,8 +11,10 @@ use crate::types::{CommitSha, IssueNumber, PrNumber};
 /// test says otherwise with [`FakeGitHub::open_with`], unless the
 /// branch already has an open PR, which is returned instead; a test
 /// changes what later reads see with [`FakeGitHub::set_pr`]. Like the real
-/// ruleset, `merge` refuses a head with no approved review status; like the
-/// API, a moved head and an unmergeable PR are different errors.
+/// ruleset, `merge` refuses a head with no approved review status, and one
+/// where a check named by [`FakeGitHub::require_check`] is not passing; a
+/// check nobody requires may be red. Like the API, a moved head and an
+/// unmergeable PR are different errors.
 pub struct FakeGitHub {
     opened: RefCell<Vec<OpenPr>>,
     bodies: RefCell<Vec<(PrNumber, String)>>,
@@ -33,6 +35,7 @@ pub struct FakeGitHub {
     next_rerun: RefCell<Option<Rerun>>,
     base: Cell<BaseCi>,
     opens_with: Cell<CheckState>,
+    required: RefCell<Vec<String>>,
 }
 
 fn failed(message: String) -> PortError {
@@ -64,6 +67,7 @@ impl FakeGitHub {
             next_rerun: RefCell::new(None),
             base: Cell::new(BaseCi::Green),
             opens_with: Cell::new(CheckState::Passed),
+            required: RefCell::new(Vec::new()),
         }
     }
 
@@ -197,6 +201,13 @@ impl FakeGitHub {
         self.base.set(ci);
     }
 
+    /// Make `name` a required check, as the ruleset's list does: `merge`
+    /// refuses a PR where it is absent or not passing. None are required at
+    /// first.
+    pub fn require_check(&self, name: &str) {
+        self.required.borrow_mut().push(name.to_string());
+    }
+
     fn index(&self, pr: PrNumber) -> Result<usize, PortError> {
         usize::try_from(pr.0 - 1)
             .ok()
@@ -282,11 +293,12 @@ impl GitHub for FakeGitHub {
             .statuses
             .borrow()
             .contains(&(head.clone(), ReviewStatus::Approved));
-        let green = !snapshot.checks.is_empty()
-            && snapshot
+        let green = self.required.borrow().iter().all(|name| {
+            snapshot
                 .checks
                 .iter()
-                .all(|check| check.state == CheckState::Passed);
+                .any(|check| check.name == *name && check.state == CheckState::Passed)
+        });
         if snapshot.state == PrState::Open && snapshot.head != *head {
             return Err(PortError::HeadMoved {
                 port: "github",
@@ -297,7 +309,7 @@ impl GitHub for FakeGitHub {
             return Err(PortError::NotMergeable {
                 port: "github",
                 message: format!(
-                    "#{pr} at {head} needs to be open, with passing checks, an \
+                    "#{pr} at {head} needs to be open, with its required checks passing, an \
                      approved review status and no conflict with its base"
                 ),
             });
@@ -454,5 +466,58 @@ impl GitHub for FakeGitHub {
 
     fn base_ci(&self, _repo: &str) -> Result<BaseCi, PortError> {
         Ok(self.base.get())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A PR at `c1` with one check, `lint`, in `state`, opened and approved.
+    fn approved(github: &FakeGitHub, state: CheckState) -> (PrNumber, CommitSha) {
+        let head = CommitSha("c1".to_string());
+        let pr = github
+            .open_pr(&OpenPr {
+                repo: "example/widgets".to_string(),
+                branch: "yard/t-1".to_string(),
+                head: head.clone(),
+                title: "t".to_string(),
+                body: String::new(),
+            })
+            .unwrap();
+        let mut snapshot = FakeGitHub::snapshot(&head, state);
+        snapshot.checks[0].name = "lint".to_string();
+        github.set_pr(pr, snapshot).unwrap();
+        github
+            .post_status("example/widgets", &head, ReviewStatus::Approved)
+            .unwrap();
+        (pr, head)
+    }
+
+    #[test]
+    fn a_red_check_nobody_requires_does_not_stop_a_merge() {
+        let github = FakeGitHub::new();
+        let (pr, head) = approved(&github, CheckState::Failed);
+        github.merge("example/widgets", pr, &head).unwrap();
+    }
+
+    #[test]
+    fn a_required_check_that_is_not_passing_or_not_there_stops_a_merge() {
+        let github = FakeGitHub::new();
+        let (pr, head) = approved(&github, CheckState::Failed);
+        github.require_check("lint");
+        let refused = github.merge("example/widgets", pr, &head).unwrap_err();
+        assert!(
+            matches!(refused, PortError::NotMergeable { .. }),
+            "{refused}"
+        );
+        github
+            .set_pr(pr, FakeGitHub::snapshot(&head, CheckState::Passed))
+            .unwrap();
+        let refused = github.merge("example/widgets", pr, &head).unwrap_err();
+        assert!(
+            matches!(refused, PortError::NotMergeable { .. }),
+            "{refused}"
+        );
     }
 }

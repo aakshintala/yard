@@ -693,8 +693,13 @@ impl Lane {
             })
             .unwrap()
             .id;
-        let live =
-            crate::cli::live_ports(&config, &yard_binary(), Some("example/widgets")).unwrap();
+        let live = crate::cli::live_ports(
+            &config,
+            &yard_binary(),
+            Some("example/widgets"),
+            &Default::default(),
+        )
+        .unwrap();
         let git = crate::ports::git::remote::RemoteGit {
             workers: workers.clone(),
             host: "lane-host".to_string(),
