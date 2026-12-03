@@ -171,6 +171,17 @@ impl Facts {
                     facts.pushed = Some(commit.clone());
                     facts.pushed_all.push(commit.clone());
                 }
+                // A head pushed by hand: pushed, not checked, made by no job,
+                // and not reviewed, so the first review runs on it again.
+                Event::HeadAdopted { commit, .. } => {
+                    facts.head = Some(commit.clone());
+                    facts.head_job = None;
+                    facts.check_failed = None;
+                    facts.checked = None;
+                    facts.pushed = Some(commit.clone());
+                    facts.pushed_all.push(commit.clone());
+                    facts.reviewed.clear();
+                }
                 Event::PrOpened { pr } => facts.pr = Some(*pr),
                 Event::CiPassed { commit } => facts.ci_passed = Some(commit.clone()),
                 Event::MainMerged { commit } => {

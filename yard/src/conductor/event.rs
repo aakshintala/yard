@@ -58,6 +58,18 @@ pub enum Event {
     WorktreeMoved { commit: CommitSha },
     #[serde(rename = "push.done")]
     Pushed { commit: CommitSha },
+    /// `by` adopted `commit`, a head pushed by hand after a `head_moved`
+    /// park, with `note` saying why. `commit` descends from `from`, the last
+    /// commit the record pushed, and is the PR's head on GitHub. It is the
+    /// pushed head from here on, made by no job: the local check, the CI
+    /// wait and the first review run on it again.
+    #[serde(rename = "head.adopted")]
+    HeadAdopted {
+        from: CommitSha,
+        commit: CommitSha,
+        by: String,
+        note: String,
+    },
     #[serde(rename = "open_pr.done")]
     PrOpened { pr: PrNumber },
     #[serde(rename = "wait_ci.done")]

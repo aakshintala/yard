@@ -3555,3 +3555,166 @@ fn a_build_job_that_ended_with_no_done_event_is_taken_and_not_run_again() {
     assert_eq!(built.payload["job"], left.id.0);
     assert_eq!(built.payload["commit"], "B");
 }
+
+/// A ticket waiting on CI at the pushed c1, whose PR then shows `head`, a
+/// commit the record never pushed and not an ancestor of c1: the next pass
+/// parks it `head_moved`. The worktree is clean.
+fn parked_head_moved(world: &World, head: &CommitSha) -> TicketId {
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
+    let shows = FakeGitHub::snapshot(head, CheckState::Passed);
+    world.github.set_pr(PrNumber(1), shows).unwrap();
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::HeadMoved);
+    world.git.leave_unchanged();
+    ticket
+}
+
+fn adopt(world: &World, ticket: TicketId) -> Result<Vec<String>, ConductorError> {
+    let rows = yard::conductor::adopt(
+        &world.store,
+        &world.git,
+        &world.github,
+        ticket,
+        "flywheel",
+        "repaired the lane by hand",
+    )?;
+    Ok(rows.into_iter().map(|row| row.name).collect())
+}
+
+/// The adoption is refused, saying `why`, and the record is as it was.
+fn adoption_refused(world: &World, ticket: TicketId, why: &str) {
+    let before = world.record(ticket);
+    match adopt(world, ticket) {
+        Err(ConductorError::Store(StoreError::Refused { reason, .. })) => {
+            assert!(reason.contains(why), "{reason}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert_eq!(world.record(ticket), before);
+}
+
+#[test]
+fn an_adopted_hand_push_is_checked_waits_on_ci_is_reviewed_and_merges() {
+    let world = World::new();
+    // A role commits c2 on top of the pushed c1 in the lane's worktree and
+    // pushes it.
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    let by_hand = world.git.commit(&worktree, "repair by hand").unwrap();
+    assert_eq!(by_hand, sha("c2"));
+    let pending = FakeGitHub::snapshot(&by_hand, CheckState::Pending);
+    world.github.set_pr(PrNumber(1), pending).unwrap();
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::HeadMoved);
+    // Every unpark parks again.
+    world
+        .store
+        .append_event(ticket, "unparked", &serde_json::json!({"by": "flywheel"}))
+        .unwrap();
+    assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
+
+    world.git.leave_unchanged();
+    assert_eq!(adopt(&world, ticket).unwrap(), ["head.adopted", "unparked"]);
+    let adopted = world.store.events(ticket).unwrap();
+    let adopted = &adopted[adopted.len() - 2].payload;
+    assert_eq!(adopted["from"], "c1");
+    assert_eq!(adopted["commit"], "c2");
+    assert_eq!(adopted["by"], "flywheel");
+    assert_eq!(adopted["note"], "repaired the lane by hand");
+
+    // The local check runs on c2, then the ticket waits on CI there.
+    let waiting = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::ChecksPending,
+    };
+    assert_eq!(world.run(ticket).outcome, waiting);
+    let record = world.record(ticket);
+    let after = record
+        .iter()
+        .rposition(|name| name == "head.adopted")
+        .unwrap();
+    assert_eq!(record[after + 2..], ["check.done"]);
+
+    let green = FakeGitHub::snapshot(&by_hand, CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+    assert_eq!(world.run(ticket), done());
+    let record = world.record(ticket);
+    let tail: Vec<&str> = record[after + 3..].iter().map(String::as_str).collect();
+    assert_eq!(
+        tail[..4],
+        ["wait_ci.done", "review.done", "review.done", "merge.done"]
+    );
+    // Yard pushed nothing over the hand push; the reviews' status is on c2.
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+    assert!(
+        world
+            .github
+            .statuses()
+            .iter()
+            .any(|(commit, _)| *commit == by_hand)
+    );
+}
+
+#[test]
+fn an_adoption_is_refused_when_the_worktree_head_is_not_the_pr_head() {
+    let world = World::new();
+    let outside = world.git.commit_from_outside();
+    let ticket = parked_head_moved(&world, &outside);
+    // The worktree is still at c1; GitHub shows the outside c2.
+    adoption_refused(&world, ticket, "is not the pull request's head");
+}
+
+#[test]
+fn an_adoption_is_refused_when_the_worktree_is_dirty() {
+    let world = World::new();
+    let outside = world.git.commit_from_outside();
+    let ticket = parked_head_moved(&world, &outside);
+    world.git.set_head(outside);
+    // `changed` answers true again: an uncommitted change.
+    let _ = world
+        .git
+        .changed(&world.git.worktree(REPO, ticket).unwrap());
+    adoption_refused(&world, ticket, "uncommitted changes");
+}
+
+#[test]
+fn an_adoption_is_refused_when_the_head_does_not_descend_from_the_pushed_commit() {
+    let world = World::new();
+    let elsewhere = sha("x1");
+    let ticket = parked_head_moved(&world, &elsewhere);
+    world.git.set_head(elsewhere);
+    adoption_refused(
+        &world,
+        ticket,
+        "does not descend from the last pushed commit c1",
+    );
+}
+
+#[test]
+fn an_adoption_is_refused_unless_the_last_record_is_a_head_moved_park() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
+    world.git.leave_unchanged();
+    adoption_refused(&world, ticket, "is not a head_moved park");
+
+    // A head_moved park followed by an unpark is not one either.
+    let world = World::new();
+    let outside = world.git.commit_from_outside();
+    let ticket = parked_head_moved(&world, &outside);
+    world.git.set_head(outside);
+    world
+        .store
+        .append_event(ticket, "unparked", &serde_json::json!({"by": "flywheel"}))
+        .unwrap();
+    adoption_refused(&world, ticket, "is not a head_moved park");
+}

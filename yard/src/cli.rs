@@ -106,6 +106,20 @@ pub enum Command {
         #[arg(long)]
         by: String,
     },
+    /// Adopt a head pushed by hand to a ticket parked `head_moved`: the
+    /// worktree must be clean and its head the PR's head on GitHub,
+    /// descending from the last pushed commit. The ticket runs again, with
+    /// the check, the CI wait and the first review on that head.
+    Adopt {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The role adopting the head.
+        #[arg(long)]
+        by: String,
+        /// Why the head was pushed by hand.
+        #[arg(long)]
+        note: String,
+    },
     /// Answer the questions a ticket parked on: record the answer as a
     /// decision its briefs carry, and let it run again.
     Answer {
@@ -600,7 +614,9 @@ fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let config = Config::load(&cli.config)?;
     let store = Store::open(&config.database, Arc::new(SystemClock))?;
     let repo = match &cli.command {
-        Command::Run { ticket, .. } => Some(store.ticket(*ticket)?.repo),
+        Command::Run { ticket, .. } | Command::Adopt { ticket, .. } => {
+            Some(store.ticket(*ticket)?.repo)
+        }
         _ => None,
     };
     let live = live_ports(&config, yard, repo.as_deref())?;
@@ -716,6 +732,10 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
             host,
             holder,
         } => run_pass(*ticket, host.as_deref(), holder.as_deref(), env),
+        Command::Adopt { ticket, by, note } => {
+            let rows = conductor::adopt(env.store, env.git, env.github, *ticket, by, note)?;
+            adopted(&rows)
+        }
         command => execute_store(command, env.store, env.config, stdin),
     }
 }
@@ -744,6 +764,7 @@ pub fn execute_store(
             Output::new(claim, text)
         }
         Command::Run { .. } => Err(CliError::NeedsService("run")),
+        Command::Adopt { .. } => Err(CliError::NeedsService("adopt")),
         Command::Pause => Err(CliError::NeedsService("pause")),
         Command::Resume => Err(CliError::NeedsService("resume")),
         Command::Status {
@@ -936,6 +957,12 @@ pub fn execute_store(
             Output::new(decision, text)
         }
     }
+}
+
+/// What `yard adopt` prints: the rows it appended.
+pub(crate) fn adopted(rows: &[EventRow]) -> Result<Output, CliError> {
+    let text = rows.iter().map(event_line).collect::<Vec<_>>().join("\n");
+    Output::new(rows, text)
 }
 
 /// How often a wait reads the board: two a second at most.

@@ -61,6 +61,18 @@ impl Lanes for FakeLanes {
     fn main_green(&self, _repo: &str) -> Result<bool, ConductorError> {
         Ok(self.green.load(Ordering::SeqCst))
     }
+
+    fn adopt(
+        &self,
+        ticket: TicketId,
+        by: &str,
+        note: &str,
+    ) -> Result<Vec<yard::store::EventRow>, ConductorError> {
+        let store = Store::open(&self.config.database, self.clock.clone())?;
+        let github = self.github.lock().unwrap();
+        let git = self.git.lock().unwrap();
+        yard::conductor::adopt(&store, &*git, &*github, ticket, by, note)
+    }
 }
 
 struct World {

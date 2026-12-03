@@ -14,8 +14,8 @@ use super::actor::{self, Caller, Presented};
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    CliError, Command, CommitmentCommand, Output, Pace, TicketCommand, execute_store, outcome,
-    wait_output,
+    CliError, Command, CommitmentCommand, Output, Pace, TicketCommand, adopted, execute_store,
+    outcome, wait_output,
 };
 use crate::config::{Config, Enforce};
 use crate::dispatcher::{admit, pass};
@@ -205,6 +205,7 @@ impl Server {
                 )?;
                 outcome(&report)
             }
+            Command::Adopt { ticket, by, note } => adopted(&self.lanes.adopt(*ticket, by, note)?),
             Command::Pause => {
                 self.shared.lock().paused = true;
                 self.status()
@@ -296,6 +297,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Events { .. }
         | Command::Ack { .. }
         | Command::Unpark { .. }
+        | Command::Adopt { .. }
         | Command::Pause
         | Command::Resume
         | Command::Status { .. }
@@ -317,13 +319,14 @@ fn command_word(command: &Command) -> String {
 }
 
 /// The actor a command names by argument, when it names one: `--by` on
-/// `ack`, `unpark`, `answer`, `settle`, `close`, `ticket close` and
+/// `ack`, `unpark`, `adopt`, `answer`, `settle`, `close`, `ticket close` and
 /// `ticket tier`, `--holder` on `claim` and `run`, and `--role` on
 /// `status` and `commitment add`.
 fn claimed_name(command: &Command) -> Option<&str> {
     match command {
         Command::Ack { by, .. }
         | Command::Unpark { by, .. }
+        | Command::Adopt { by, .. }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
         | Command::Close { by, .. }
