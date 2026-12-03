@@ -128,12 +128,16 @@ sudo install -d -m 755 /usr/local/share/yard/briefs
 sudo install -m 644 briefs/*.md /usr/local/share/yard/briefs/
 sudo install -m 644 deploy/yardd.service /etc/systemd/system/
 sudo systemctl daemon-reload
+```
+
+If your config still has the old example's relative `briefs = "briefs"`, yardd will not start, because that path is read against `/etc/yard`, where no briefs are. Before the start, set `briefs` to the absolute path: edit `/etc/yard/yard.toml` by hand, and in the `[jobs]` table set `briefs = "/usr/local/share/yard/briefs"`. Then start the service and check it:
+
+```sh
 sudo systemctl start yardd
+sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor
 ```
 
 A stop kills running passes; the next start reruns them. Install the unit file too: a new build may ship unit settings, such as `OOMPolicy=continue`, that an installed copy lacks.
-
-If your config still has the old example's relative `briefs = "briefs"`, yardd will not start, because that path is read against `/etc/yard`, where no briefs are. In the `[jobs]` table, set `briefs` to the absolute path. Edit it by hand, then run `yard doctor`.
 
 When the new build has a migration the old one does not know, `yardd` first writes a copy of the database to `[service] backup_dir`, named `yard-before-<last applied migration>-<UTC time>.db` (`yard-before-user_version_<n>-<UTC time>.db` for a store from before migrations were named), then migrates. The time, `YYYYMMDDTHHMMSSZ`, makes each attempt's copy a new file, so no copy is overwritten. Restore the newest copy. An upgrade that was interrupted and retried leaves a copy of the half-migrated database, which the old binary refuses; if it does, restore the next newest. If the copy cannot be written, `yardd` does not start and the database is untouched. A migrated database is refused by the old binary, so to go back to the old build, restore this copy (below) as well as installing the old binaries. `backup_keep` also keeps only the newest that many of these copies, counted apart from the hourly backups. The `yard` CLI makes the same copy if it is the first to open the database after an upgrade, so start `yardd` before any lane user runs `yard`.
 
