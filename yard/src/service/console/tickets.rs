@@ -307,6 +307,7 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::HeadMoved => "someone else pushed to the branch",
         ParkReason::PassFailed => "passes kept failing",
         ParkReason::NoProgress => "no progress",
+        ParkReason::MergeRefused => "GitHub kept refusing the merge",
     }
 }
 
@@ -489,6 +490,7 @@ fn step_text(event: &Event) -> Option<String> {
         },
         Event::FindingsSettled { by, .. } => format!("Findings settled by {by}"),
         Event::Merged { .. } => "Merged".to_string(),
+        Event::MergeRefused { count, .. } => format!("GitHub refused the merge ({count})"),
         Event::CloseRequested { reason, by } => format!("Close asked by {by}: {reason}"),
         Event::AfterMerge { .. } => "Closed".to_string(),
         Event::TierRaised { to, .. } => format!("Review tier raised to {to}"),

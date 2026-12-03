@@ -42,12 +42,13 @@ impl Facts for Store {
 
 /// The park reasons a lane may lift on its own ticket. The rest are brakes
 /// or role decisions.
-const LANE_UNPARKS: [ParkReason; 5] = [
+const LANE_UNPARKS: [ParkReason; 6] = [
     ParkReason::JobFailed,
     ParkReason::MergeConflict,
     ParkReason::CiFailed,
     ParkReason::HeadMoved,
     ParkReason::PassFailed,
+    ParkReason::MergeRefused,
 ];
 
 /// A column of the table.
