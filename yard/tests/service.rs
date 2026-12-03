@@ -21,7 +21,7 @@ use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{JobKind, JobOutput, JobRunner, JobSpec, JobState};
 use yard::service::server::{Request, Response, Server};
 use yard::service::{Lanes, Ports, ServiceError, Shared, run_pass};
-use yard::store::{Caps, NewTicket, Store, TicketKind};
+use yard::store::{Caps, Cause, NewTicket, Store, TicketKind};
 use yard::types::{TicketId, Tier, Timestamp};
 
 /// Passes over the fakes. One pass at a time: each holds the fakes.
@@ -89,6 +89,28 @@ impl Lanes for FakeLanes {
     }
 }
 
+/// A new, empty, owner-only directory under `/tmp`, named for this process,
+/// the clock and `name`.
+fn private_dir(name: &str) -> PathBuf {
+    use std::os::unix::fs::DirBuilderExt;
+    for attempt in 0u32.. {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .subsec_nanos();
+        let dir = PathBuf::from("/tmp").join(format!(
+            "ys-{}-{nanos:x}{attempt}-{name}",
+            std::process::id()
+        ));
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return dir,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("create {}: {e}", dir.display()),
+        }
+    }
+    unreachable!()
+}
+
 struct World {
     dir: PathBuf,
     config_path: PathBuf,
@@ -105,13 +127,20 @@ impl World {
     }
 
     fn with(name: &str, edit: impl FnOnce(String) -> String) -> World {
-        let dir = std::env::temp_dir().join(format!("yard-svc-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        // A short root, not `temp_dir()`: a long `TMPDIR` pushes the socket
+        // path past the 104-byte `sockaddr_un` limit on macOS. The directory
+        // is new (`create_dir` fails on an existing one, so a stale directory
+        // of another user is skipped, never reused) and private (0700).
+        let dir = private_dir(name);
         let example = include_str!("../yard.example.toml");
         let config_path = dir.join("yard.toml");
         std::fs::write(&config_path, edit(example.to_string())).unwrap();
         let config = Config::load(&config_path).unwrap();
+        let socket = config.service.socket.as_os_str().len();
+        assert!(
+            socket < 104,
+            "socket path is {socket} bytes, over the sockaddr_un limit"
+        );
         let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
         let store = Store::open(&config.database, clock.clone()).unwrap();
         let lanes = Arc::new(FakeLanes {
@@ -581,7 +610,10 @@ fn settle_closes_findings_held_for_surveyor_with_a_ruling() {
     {
         let jobs = world.lanes.jobs.lock().unwrap();
         let review = JobOutput::Review {
-            findings: vec!["UNDECIDED: does a full widget refuse a fifth item?".to_string()],
+            findings: vec![(
+                "UNDECIDED: does a full widget refuse a fifth item?".to_string(),
+                Cause::Implementation,
+            )],
         };
         jobs.script(JobKind::Review, JobState::Succeeded, review);
         let verify = JobOutput::Verify {
@@ -704,6 +736,24 @@ fn a_sweep_keeps_its_repo_to_itself() {
 }
 
 #[test]
+fn a_sweep_does_not_start_beside_a_lane_in_its_repo() {
+    let mut world = World::new("sweep-after");
+    world.pending_ci();
+    let task = world.ticket("task", TicketKind::Task);
+    assert_eq!(world.tick(), [task]);
+    let sweep = world.ticket("sweep", TicketKind::Sweep);
+    // The task waits on its CI and keeps its lane: the sweep does not start.
+    assert_eq!(world.tick(), []);
+    assert!(
+        !world
+            .store
+            .held_by("run@lane-host")
+            .unwrap()
+            .contains(&sweep)
+    );
+}
+
+#[test]
 fn the_spend_brake_stops_a_ticket_at_three_times_the_median() {
     let mut world = World::new("brake");
     let spent = |id: TicketId, tokens: u64| {
@@ -727,8 +777,11 @@ fn the_spend_brake_stops_a_ticket_at_three_times_the_median() {
     }
     let costly = world.ticket("costly", TicketKind::Task);
     spent(costly, 301);
+    // Exactly three times the median is not past it: this one launches.
+    let boundary = world.ticket("boundary", TicketKind::Task);
+    spent(boundary, 300);
 
-    assert_eq!(world.tick(), []);
+    assert_eq!(world.tick(), [boundary]);
     let events = world.store.events(costly).unwrap();
     let stop = events.last().unwrap();
     assert_eq!(stop.name, "spend.stopped");
@@ -1089,11 +1142,15 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
         .store
         .finish_job(done.id, JobState::Succeeded, "log", None)
         .unwrap();
-    world.store.new_job(there, a, JobKind::Check).unwrap();
+    // Running on another host: this host's runner cannot find it, and a
+    // restart here must leave it unfinished.
+    let far = world.store.new_job(there, a, JobKind::Check).unwrap();
 
     let shared = Shared::new(1);
     yard::service::reserve_unfinished(&world.store, "lane-host", &shared.slots, &*jobs).unwrap();
     assert_eq!(shared.slots.in_use(), 1);
+    let rows = world.store.jobs(a).unwrap();
+    assert_eq!(rows.iter().find(|j| j.id == far.id).unwrap().state, None);
 }
 
 #[test]
@@ -2176,7 +2233,10 @@ fn under_on_settle_is_surveyors_and_carries_its_name() {
     {
         let jobs = world.lanes.jobs.lock().unwrap();
         let review = JobOutput::Review {
-            findings: vec!["UNDECIDED: does a full widget refuse a fifth item?".to_string()],
+            findings: vec![(
+                "UNDECIDED: does a full widget refuse a fifth item?".to_string(),
+                Cause::Implementation,
+            )],
         };
         jobs.script(JobKind::Review, JobState::Succeeded, review);
         let verify = JobOutput::Verify {
@@ -2359,21 +2419,6 @@ fn a_question_whose_body_is_not_the_question_object_is_refused_and_nothing_writt
     assert_eq!(post("question", &question("Tier?")).unwrap().text, "2");
 }
 
-/// Send `bytes` to `socket` and return the one line yardd answers.
-fn send_raw(socket: &Path, bytes: &[u8]) -> String {
-    use std::io::{BufRead, Write};
-    let mut client = std::os::unix::net::UnixStream::connect(socket).unwrap();
-    client
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
-    client.write_all(bytes).unwrap();
-    let mut line = String::new();
-    std::io::BufReader::new(client)
-        .read_line(&mut line)
-        .unwrap();
-    line
-}
-
 #[test]
 fn a_request_over_the_limit_gets_an_error_and_is_not_buffered() {
     use std::io::{BufRead, Write};
@@ -2418,12 +2463,38 @@ fn a_connection_over_the_cap_gets_an_error_and_an_idle_one_is_closed() {
     let socket = world.config().service.socket.clone();
     let listener = yard::service::bind(&socket).unwrap();
     let server = world.server();
-    std::thread::spawn(move || server.serve(listener));
+    // A slow CI host may not schedule yardd's accept loop for seconds: start
+    // it late so the queue is full for longer than any fixed wait.
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        server.serve(listener)
+    });
 
     let idle: Vec<_> = (0..MAX_CONNECTIONS)
         .map(|_| std::os::unix::net::UnixStream::connect(&socket).unwrap())
         .collect();
-    let line = send_raw(&socket, b"");
+    // macOS's listen backlog is 128: until yardd accepts one of the idle
+    // connections, the queue is full and the kernel refuses the next connect.
+    // Retry until yardd is accepting; the deadline only ends a hang. The idle
+    // ones live REQUEST_TIMEOUT from their accept, so this connect still
+    // lands over the cap.
+    let waited = std::time::Instant::now();
+    let over = loop {
+        match std::os::unix::net::UnixStream::connect(&socket) {
+            Ok(stream) => break stream,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ConnectionRefused
+                    && waited.elapsed() < Duration::from_secs(60) =>
+            {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            Err(e) => panic!("connecting over the cap: {e}"),
+        }
+    };
+    over.set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(over), &mut line).unwrap();
     match serde_json::from_str::<Response>(&line).unwrap() {
         Response::Error(error) => assert!(error.contains("connections open"), "{error}"),
         Response::Ok(output) => panic!("answered: {output:?}"),

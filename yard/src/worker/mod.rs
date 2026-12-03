@@ -649,6 +649,9 @@ impl Worker {
                 } => json(serde_json::to_value(
                     git.is_main_merge(&worktree, &commit, &onto)?,
                 )),
+                GitCall::ReproducesMerge { worktree, commit } => json(serde_json::to_value(
+                    git.reproduces_merge(&worktree, &commit)?,
+                )),
                 GitCall::ChangedPaths { worktree } => {
                     json(serde_json::to_value(git.changed_paths(&worktree)?))
                 }

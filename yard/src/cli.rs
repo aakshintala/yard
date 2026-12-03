@@ -157,7 +157,7 @@ pub enum Command {
     },
     /// Settle open findings, held for surveyor or not: close them and
     /// record the ruling as a decision the briefs carry. Settling the last
-    /// open finding lifts a `round_limit` or `surveyor` park.
+    /// open finding lifts a `round_limit`, `surveyor` or `finding_stuck` park.
     Settle {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
@@ -1230,8 +1230,8 @@ pub fn execute_store_guarded(
                 by: by.to_string(),
             };
             let settled = event.to_row()?;
-            // A settle that leaves no open finding lifts a `round_limit` or
-            // `surveyor` park: the ticket goes on from where its events put
+            // A settle that leaves no open finding lifts a `round_limit`,
+            // `surveyor` or `finding_stuck` park: the ticket goes on from where its events put
             // it. Any other stop stays the last record.
             let stop = |rows: &[EventRow], left: bool| {
                 let Some(last) = rows
@@ -1245,7 +1245,10 @@ pub fn execute_store_guarded(
                 let lifts = matches!(
                     event,
                     Event::Parked(report)
-                        if matches!(report.reason, ParkReason::RoundLimit | ParkReason::Surveyor)
+                        if matches!(
+                            report.reason,
+                            ParkReason::RoundLimit | ParkReason::Surveyor | ParkReason::FindingStuck
+                        )
                 ) && !left;
                 Ok((!lifts).then(|| (last.name.clone(), last.payload.clone())))
             };
@@ -1817,6 +1820,7 @@ mod tests {
     use crate::ports::github::live::tests::key_file;
     use crate::ports::job_runner::fake::FakeJobRunner;
     use crate::ports::job_runner::{JobHandle, JobModel, JobOutput, JobResult, JobSpec, JobState};
+    use crate::store::Cause;
     use crate::types::Timestamp;
 
     /// A temp directory with a config file and its database, the fakes, and
@@ -1910,13 +1914,17 @@ mod tests {
         let run = store.start_run(ticket, "lane-host").unwrap();
         let job = store.new_job(run, ticket, JobKind::Review).unwrap().id;
         let commit = CommitSha("c1".to_string());
+        let bodies: Vec<(String, Cause)> = bodies
+            .iter()
+            .map(|body| (body.clone(), Cause::Implementation))
+            .collect();
         let (_, findings) = store
             .record_review(
                 held,
                 ReviewKind::Code,
                 &commit,
                 job,
-                bodies,
+                &bodies,
                 |review, ids| {
                     Event::Reviewed {
                         job,
@@ -1924,6 +1932,7 @@ mod tests {
                         commit: commit.clone(),
                         findings: ids.to_vec(),
                         kind: ReviewKind::Code,
+                        causes: vec![Cause::Implementation; ids.len()],
                     }
                     .to_row()
                 },
@@ -1989,21 +1998,27 @@ mod tests {
         panic!("the ticket did not stop in twenty passes");
     }
 
-    /// A ticket whose review found `bodies` and whose verifies keep every
-    /// finding open, driven to the `round_limit` park.
-    fn parked_on_round_limit(name: &str, bodies: &[&str]) -> World {
+    /// A ticket whose review found `bodies`, driven to the `round_limit`
+    /// park. Each verify closes every open finding and adds `bodies` again,
+    /// so no finding is left open twice; the last verify's open ids are
+    /// returned.
+    fn parked_on_round_limit(name: &str, bodies: &[&str]) -> (World, Vec<i64>) {
         let world = World::new(name);
         world.new_ticket("Work", &[]);
-        let findings = bodies.iter().map(|body| body.to_string()).collect();
-        let review = JobOutput::Review { findings };
+        let findings: Vec<String> = bodies.iter().map(|body| body.to_string()).collect();
+        let review = JobOutput::Review {
+            findings: findings
+                .iter()
+                .map(|body| (body.clone(), Cause::Implementation))
+                .collect(),
+        };
         world
             .jobs
             .script(JobKind::Review, JobState::Succeeded, review);
-        let open: Vec<FindingId> = (1..=bodies.len() as i64).map(FindingId).collect();
         for _ in 0..5 {
             let verify = JobOutput::Verify {
-                open: open.clone(),
-                new: Vec::new(),
+                open: Vec::new(),
+                new: findings.clone(),
                 surveyor: Vec::new(),
                 preexisting: Vec::new(),
             };
@@ -2014,18 +2029,56 @@ mod tests {
         let park = drive(&world);
         assert_eq!(park.code, EXIT_PARK);
         assert_eq!(park.value["report"]["reason"], "round_limit");
+        let count = bodies.len() as i64;
+        (world, (5 * count + 1..=6 * count).collect())
+    }
+
+    /// Two verifies that leave the review's finding open park the ticket
+    /// `finding_stuck`, and `seen` carries the finding's first stored line
+    /// after its id.
+    #[test]
+    fn a_finding_two_verifies_leave_open_parks_with_its_first_line() {
+        let world = World::new("finding-stuck");
+        world.new_ticket("Work", &[]);
+        let review = JobOutput::Review {
+            findings: vec![("off by one\nin the loop".to_string(), Cause::Implementation)],
+        };
         world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        for _ in 0..2 {
+            let verify = JobOutput::Verify {
+                open: vec![FindingId(1)],
+                new: Vec::new(),
+                surveyor: Vec::new(),
+                preexisting: Vec::new(),
+            };
+            world
+                .jobs
+                .script(JobKind::Verify, JobState::Succeeded, verify);
+        }
+        let park = drive(&world);
+        assert_eq!(park.code, EXIT_PARK);
+        let report = &park.value["report"];
+        assert_eq!(report["reason"], "finding_stuck");
+        assert_eq!(report["step"], "verify");
+        assert_eq!(
+            report["seen"],
+            "findings 2 verifies in a row left open:\n1 off by one"
+        );
+        let record = world.store.events(TicketId(1)).unwrap();
+        assert_eq!(record.last().unwrap().payload["seen"], report["seen"]);
     }
 
     /// Settling the one open finding of a ticket parked `round_limit` lifts
     /// the park with no `unpark`, and the next pass merges.
     #[test]
     fn settling_the_last_open_finding_lifts_a_round_limit_park() {
-        let world = parked_on_round_limit("settle-lifts", &["off by one"]);
+        let (world, open) = parked_on_round_limit("settle-lifts", &["off by one"]);
         let settle = [
             "settle",
             "t-1",
-            "1",
+            &open[0].to_string(),
             "--by",
             "flywheel",
             "--text",
@@ -2046,11 +2099,11 @@ mod tests {
     /// last record: the ticket stays parked.
     #[test]
     fn settling_one_of_two_open_findings_leaves_the_park() {
-        let world = parked_on_round_limit("settle-keeps", &["off by one", "typo"]);
+        let (world, open) = parked_on_round_limit("settle-keeps", &["off by one", "typo"]);
         let settle = [
             "settle",
             "t-1",
-            "1",
+            &open[0].to_string(),
             "--by",
             "flywheel",
             "--text",
@@ -2062,10 +2115,10 @@ mod tests {
         let names: Vec<&str> = record.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names[names.len() - 2..], ["findings.settled", "parked"]);
         assert_eq!(record.last().unwrap().payload["reason"], "round_limit");
-        let open = world.store.open_findings(TicketId(1)).unwrap();
+        let left = world.store.open_findings(TicketId(1)).unwrap();
         assert_eq!(
-            open.iter().map(|f| f.id).collect::<Vec<_>>(),
-            [FindingId(2)]
+            left.iter().map(|f| f.id).collect::<Vec<_>>(),
+            [FindingId(open[1])]
         );
     }
 
@@ -2179,7 +2232,7 @@ mod tests {
 
         // The review finds one thing; its fix is pushed.
         let review = JobOutput::Review {
-            findings: vec!["off by one".to_string()],
+            findings: vec![("off by one".to_string(), Cause::Implementation)],
         };
         world
             .jobs
@@ -2206,7 +2259,7 @@ mod tests {
         let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
         world.yard(&unpark).unwrap();
         let review = JobOutput::Review {
-            findings: vec!["off by one".to_string()],
+            findings: vec![("off by one".to_string(), Cause::Implementation)],
         };
         world
             .jobs
@@ -2878,7 +2931,10 @@ mod tests {
         let world = World::new("run-wait");
         world.new_ticket("Work", &[]);
         let review = JobOutput::Review {
-            findings: vec!["The widget drops its fourth item.".to_string()],
+            findings: vec![(
+                "The widget drops its fourth item.".to_string(),
+                Cause::Implementation,
+            )],
         };
         world
             .jobs

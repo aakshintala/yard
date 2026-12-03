@@ -203,6 +203,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
                 commit: sha("a"),
                 findings: Vec::new(),
                 kind: ReviewKind::Code,
+                causes: Vec::new(),
             },
             Event::Merged {
                 pr: PrNumber(48),
