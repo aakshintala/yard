@@ -374,14 +374,27 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// A fake `delegate`: `run` writes `widget.txt` into the `--cwd` worktree and
-/// prints a job id; `watch` prints a finished record.
+/// A fake `delegate`. `run` prints a job id by the prompt it is given: a
+/// verify prompt is `job-v` and is copied to `verify-prompt.md` in the
+/// worktree, a review `job-r`, a question pass `job-q`, a fix `job-f`, and
+/// anything else is a build, `job-1`, which writes `widget.txt` into the
+/// `--cwd` worktree. `watch` prints a finished record for the id.
 const FAKE_DELEGATE: &str = r#"#!/bin/sh
 case "$1" in
 run)
-  if grep -q yard-questions "$7"; then echo job-q; else echo built > "$5/widget.txt"; echo job-1; fi ;;
+  if grep -q yard-verify "$7"; then cp "$7" "$5/../verify-prompt.md"; echo job-v
+  elif grep -q yard-review "$7"; then echo job-r
+  elif grep -q yard-questions "$7"; then echo job-q
+  elif grep -q 'Fix review findings' "$7"; then echo job-f
+  else echo built > "$5/widget.txt"; echo job-1; fi ;;
 watch)
-  if [ "$2" = job-q ]; then text='```yard-questions\n{\"questions\": []}\n```\nSTATUS: DONE'; else text='Built.\n\nSTATUS: DONE'; fi
+  case "$2" in
+  job-q) text='```yard-questions\n{\"questions\": []}\n```\nSTATUS: DONE' ;;
+  job-r) text='```yard-review\n{\"findings\": [\"P2 widget.txt: the widget is plain\"]}\n```\nSTATUS: DONE' ;;
+  job-f) text='[1] refuted: the fix report says plain is the spec\n[2] refuted: the fix report says plain is the spec\nSTATUS: DONE' ;;
+  job-v) text='```yard-verify\n{\"open\": [], \"new\": [], \"surveyor\": [], \"preexisting\": []}\n```\nSTATUS: DONE' ;;
+  *) text='Built.\n\nSTATUS: DONE' ;;
+  esac
   printf '%s\n' "{\"status\":\"DONE\",\"result\":{\"status\":\"DONE\",\"text\":\"$text\"}}" ;;
 *) exit 2 ;;
 esac
@@ -399,117 +412,224 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(status.success(), "git {args:?}");
 }
 
+/// yardd's side of one ticket on `example/widgets` whose jobs run in a
+/// worker on the same host, with git in process and a fake GitHub.
+struct Lane {
+    dir: PathBuf,
+    config: Config,
+    shared: Arc<Shared>,
+    store: Store,
+    jobs: RemoteJobRunner,
+    git: crate::ports::git::live::LiveGit,
+    github: crate::ports::github::fake::FakeGitHub,
+    /// The worker's state root.
+    state: PathBuf,
+    ticket: TicketId,
+}
+
+impl Lane {
+    /// A lane whose repo's check is `check`.
+    fn new(name: &str, check: &str) -> Lane {
+        let dir = temp_dir(name);
+        git(
+            &dir,
+            &["init", "--quiet", "--bare", "-b", "main", "remote.git"],
+        );
+        let clone = dir.join("clones/example/widgets");
+        fs::create_dir_all(clone.parent().unwrap()).unwrap();
+        git(
+            &dir,
+            &["clone", "--quiet", "remote.git", clone.to_str().unwrap()],
+        );
+        for (key, value) in [
+            ("user.name", "yard test"),
+            ("user.email", "yard-test@example.invalid"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git(&clone, &["config", key, value]);
+        }
+        fs::write(clone.join("README"), "widgets\n").unwrap();
+        git(&clone, &["add", "README"]);
+        git(&clone, &["commit", "--quiet", "-m", "first"]);
+        git(&clone, &["push", "--quiet", "origin", "main"]);
+        let delegate = dir.join("bin/delegate");
+        fs::create_dir_all(delegate.parent().unwrap()).unwrap();
+        fs::write(&delegate, FAKE_DELEGATE).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        fs::set_permissions(&delegate, mode).unwrap();
+
+        // yardd's listener, and a worker on the same host.
+        let shared = Arc::new(Shared::new(1));
+        shared.lock().awaiting.insert("lane-host".to_string());
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = tcp.local_addr().unwrap().to_string();
+        let mut config = yard_config(&dir, &addr);
+        config.jobs.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        config.jobs.delegate = delegate.clone();
+        config.repos.get_mut("example/widgets").unwrap().check = check.to_string();
+        let workers = Arc::new(Workers::default());
+        let listener = Listener {
+            config: config.clone(),
+            yard: yard_binary(),
+            shared: shared.clone(),
+            workers: workers.clone(),
+        };
+        std::thread::spawn(move || listener.serve(tcp));
+        let worker = Arc::new(Worker::new(worker_config(&dir, &addr, "right")).unwrap());
+        let state = worker.config.state.clone();
+        std::thread::spawn(move || worker.connect_once());
+        wait_until("the worker to register", || {
+            shared.lock().awaiting.is_empty()
+        });
+
+        let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+        let ticket = store
+            .new_ticket(&NewTicket {
+                github_issue: None,
+                repo: "example/widgets".to_string(),
+                title: "Add the widget".to_string(),
+                body: String::new(),
+                kind: TicketKind::Task,
+                internal: false,
+                blocked_by: Vec::new(),
+                tier: Tier::Normal,
+            })
+            .unwrap()
+            .id;
+        let live =
+            crate::cli::live_ports(&config, &yard_binary(), Some("example/widgets")).unwrap();
+        let jobs = RemoteJobRunner {
+            workers,
+            host: "lane-host".to_string(),
+            policy: live.jobs,
+        };
+        let git = crate::ports::git::live::LiveGit::new(&config.clones, &config.worktrees);
+        Lane {
+            dir,
+            config,
+            shared,
+            store,
+            jobs,
+            git,
+            github: crate::ports::github::fake::FakeGitHub::new(),
+            state,
+            ticket,
+        }
+    }
+
+    fn pass(&self) {
+        use crate::service::{Ports, run_pass};
+        let ports = Ports {
+            store: &self.store,
+            github: &self.github,
+            jobs: &self.jobs,
+            git: &self.git,
+        };
+        let _ = run_pass(ports, &self.config, &self.shared, self.ticket);
+    }
+
+    fn events(&self) -> Vec<crate::store::EventRow> {
+        self.store.events(self.ticket).unwrap()
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.events().into_iter().map(|event| event.name).collect()
+    }
+
+    /// The payload of the first event named `name`.
+    fn payload(&self, name: &str) -> serde_json::Value {
+        let event = self.events().into_iter().find(|event| event.name == name);
+        event.unwrap_or_else(|| panic!("no {name}")).payload
+    }
+}
+
+impl Drop for Lane {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
 #[test]
 fn a_ticket_runs_through_build_and_check_with_its_jobs_in_the_worker() {
-    use crate::ports::git::live::LiveGit;
-    use crate::ports::github::fake::FakeGitHub;
-    use crate::service::{Ports, run_pass};
-
-    let dir = temp_dir("e2e");
-    git(
-        &dir,
-        &["init", "--quiet", "--bare", "-b", "main", "remote.git"],
-    );
-    let clone = dir.join("clones/example/widgets");
-    fs::create_dir_all(clone.parent().unwrap()).unwrap();
-    git(
-        &dir,
-        &["clone", "--quiet", "remote.git", clone.to_str().unwrap()],
-    );
-    for (key, value) in [
-        ("user.name", "yard test"),
-        ("user.email", "yard-test@example.invalid"),
-        ("commit.gpgsign", "false"),
-    ] {
-        git(&clone, &["config", key, value]);
-    }
-    fs::write(clone.join("README"), "widgets\n").unwrap();
-    git(&clone, &["add", "README"]);
-    git(&clone, &["commit", "--quiet", "-m", "first"]);
-    git(&clone, &["push", "--quiet", "origin", "main"]);
-    let delegate = dir.join("bin/delegate");
-    fs::create_dir_all(delegate.parent().unwrap()).unwrap();
-    fs::write(&delegate, FAKE_DELEGATE).unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    fs::set_permissions(&delegate, mode).unwrap();
-
-    // yardd's listener, and a worker on the same host.
-    let shared = Arc::new(Shared::new(1));
-    shared.lock().awaiting.insert("lane-host".to_string());
-    let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = tcp.local_addr().unwrap().to_string();
-    let mut config = yard_config(&dir, &addr);
-    config.jobs.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
-    config.jobs.delegate = delegate.clone();
-    config.repos.get_mut("example/widgets").unwrap().check = "test -f widget.txt".to_string();
-    let workers = Arc::new(Workers::default());
-    let listener = Listener {
-        config: config.clone(),
-        yard: yard_binary(),
-        shared: shared.clone(),
-        workers: workers.clone(),
-    };
-    std::thread::spawn(move || listener.serve(tcp));
-    let worker = Arc::new(Worker::new(worker_config(&dir, &addr, "right")).unwrap());
-    let state = worker.config.state.clone();
-    std::thread::spawn(move || worker.connect_once());
-    wait_until("the worker to register", || {
-        shared.lock().awaiting.is_empty()
-    });
-
-    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
-    let ticket = store
-        .new_ticket(&NewTicket {
-            github_issue: None,
-            repo: "example/widgets".to_string(),
-            title: "Add the widget".to_string(),
-            body: String::new(),
-            kind: TicketKind::Task,
-            internal: false,
-            blocked_by: Vec::new(),
-            tier: Tier::Normal,
-        })
-        .unwrap()
-        .id;
-    let live = crate::cli::live_ports(&config, &yard_binary(), Some("example/widgets")).unwrap();
-    let jobs = RemoteJobRunner {
-        workers,
-        host: "lane-host".to_string(),
-        policy: live.jobs,
-    };
-    let git = LiveGit::new(&config.clones, &config.worktrees);
-    let github = FakeGitHub::new();
-    let ports = Ports {
-        store: &store,
-        github: &github,
-        jobs: &jobs,
-        git: &git,
-    };
+    let lane = Lane::new("e2e", "test -f widget.txt");
     // What follows the push is GitHub's, which this test does not script.
-    let _ = run_pass(ports, &config, &shared, ticket);
+    lane.pass();
 
-    let names: Vec<String> = store
-        .events(ticket)
-        .unwrap()
-        .into_iter()
-        .map(|event| event.name)
-        .collect();
+    let names = lane.names();
     let through = names.iter().position(|name| name == "check.done");
     assert_eq!(
         through.map(|end| &names[..=end]),
         Some(&["claim.done", "questions.done", "build.done", "check.done"].map(String::from)[..]),
         "{names:?}"
     );
-    // The jobs ran in the worker's state dir, not yardd's.
-    let ran: Vec<String> = fs::read_dir(&state)
+    // The jobs ran in the worker's state dir; yardd holds only copies of
+    // their files.
+    let ran: Vec<String> = fs::read_dir(&lane.state)
         .unwrap()
         .flatten()
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .filter(|name| !name.starts_with('.'))
         .collect();
-    assert!(ran.iter().any(|key| key.contains("-check-")), "{ran:?}");
-    assert!(!config.jobs.state.join(&ran[0]).exists());
-    let _ = fs::remove_dir_all(&dir);
+    let check = ran.iter().find(|key| key.contains("-check-"));
+    let check = check.unwrap_or_else(|| panic!("{ran:?}"));
+    assert!(lane.state.join(check).join("lock").exists());
+    let copy = lane.config.jobs.state.join(check);
+    assert!(copy.join("stdout").exists());
+    assert!(!copy.join("lock").exists());
+}
+
+#[test]
+fn a_verify_after_a_fix_reads_the_fix_report_from_yardds_copy() {
+    let lane = Lane::new("verify", "test -f widget.txt");
+    lane.pass();
+    let names = lane.names();
+    assert!(names.contains(&"verify.done".to_string()), "{names:?}");
+
+    // The fix's report is a file on yardd's side, not the worker's.
+    let fixed = lane.payload("fix.done");
+    let report = PathBuf::from(fixed["report"].as_str().unwrap());
+    assert!(report.starts_with(&lane.config.jobs.state), "{report:?}");
+    assert!(!report.starts_with(&lane.state), "{report:?}");
+    let text = fs::read_to_string(&report).unwrap();
+    assert!(
+        text.contains("the fix report says plain is the spec"),
+        "{text}"
+    );
+    // The verify's prompt carries that report's text.
+    let worktree = lane.payload("claim.done")["worktree"]["path"]
+        .as_str()
+        .map(PathBuf::from)
+        .unwrap();
+    let prompt = fs::read_to_string(worktree.parent().unwrap().join("verify-prompt.md")).unwrap();
+    assert!(
+        prompt.contains("## Fix report")
+            && prompt.contains("the fix report says plain is the spec"),
+        "{prompt}"
+    );
+}
+
+#[test]
+fn a_park_after_a_failed_check_names_a_file_on_yardds_side_with_the_checks_output() {
+    let lane = Lane::new("park", "echo the check said no; false");
+    lane.pass();
+    let names = lane.names();
+    assert!(names.contains(&"check.failed".to_string()), "{names:?}");
+    let parked = lane.payload("parked");
+    assert_eq!(parked["reason"], "job_failed", "{parked}");
+    let logs: Vec<PathBuf> = parked["logs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|log| PathBuf::from(log.as_str().unwrap()))
+        .collect();
+    let check = logs
+        .iter()
+        .find(|log| log.to_string_lossy().contains("-check-"));
+    let check = check.unwrap_or_else(|| panic!("{logs:?}"));
+    assert!(check.starts_with(&lane.config.jobs.state), "{check:?}");
+    assert_eq!(check.file_name().unwrap(), "stdout");
+    let output = fs::read_to_string(check).unwrap();
+    assert!(output.contains("the check said no"), "{output}");
 }
 
 /// A `RemoteJobRunner` on a connection whose worker answers `result` with
@@ -574,4 +694,134 @@ fn a_result_error_from_the_worker_ends_the_wait_and_a_running_job_does_not() {
     );
     let error = running.result(&job).unwrap_err();
     assert!(error.to_string().contains("has not ended"), "{error}");
+}
+
+/// A `RemoteJobRunner` whose worker serves a check that ended with `files`,
+/// each advertised `short` bytes longer than it is, and the dir it copies
+/// into.
+fn runner_with_files(
+    name: &str,
+    files: Vec<(String, Vec<u8>)>,
+    short: u64,
+) -> (RemoteJobRunner, PathBuf) {
+    use crate::ports::job_runner::remote::Connection;
+    use crate::ports::job_runner::{JobOutput, JobState};
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    use protocol::{Ended, Fetched, JobFile};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new("lane-host", client.try_clone().unwrap()));
+    let receiving = connection.clone();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(client);
+        while let Ok(Some(message)) = read(&mut reader) {
+            receiving.receive(message);
+        }
+    });
+    let mut replies = server.try_clone().unwrap();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(server);
+        while let Ok(Some(message)) = read(&mut reader) {
+            let reply = match message {
+                Message::Result { id, .. } => {
+                    let ended = Ended {
+                        state: JobState::Failed,
+                        exit: "exit 1".to_string(),
+                        log: "stdout".to_string(),
+                        tokens: None,
+                        output: JobOutput::Check {
+                            failed: Vec::new(),
+                            failed_on_base: Vec::new(),
+                        },
+                        files: files
+                            .iter()
+                            .map(|(name, data)| JobFile {
+                                name: name.clone(),
+                                bytes: data.len() as u64 + short,
+                            })
+                            .collect(),
+                    };
+                    let ok = serde_json::to_value(ended).unwrap();
+                    Message::Reply { id, ok }
+                }
+                Message::Fetch {
+                    id,
+                    file,
+                    offset,
+                    max,
+                    ..
+                } => {
+                    let data = &files.iter().find(|(name, _)| *name == file).unwrap().1;
+                    let from = (offset as usize).min(data.len());
+                    let to = (from + max as usize).min(data.len());
+                    let fetched = Fetched {
+                        data: STANDARD.encode(&data[from..to]),
+                        eof: to == data.len(),
+                    };
+                    let ok = serde_json::to_value(fetched).unwrap();
+                    Message::Reply { id, ok }
+                }
+                other => panic!("{other:?}"),
+            };
+            replies.write_all(reply.line().as_bytes()).unwrap();
+        }
+    });
+    let workers = Arc::new(Workers::default());
+    assert!(workers.insert(connection));
+    let dir = temp_dir(name);
+    let mut config = worker_config(&dir, "127.0.0.1:1", "right");
+    config.state = dir.join("yardd-jobs");
+    let runner = RemoteJobRunner {
+        workers,
+        host: "lane-host".to_string(),
+        policy: LiveJobRunner::new(config.live()),
+    };
+    (runner, dir)
+}
+
+#[test]
+fn a_result_copies_the_job_files_to_yardd_keeping_the_last_64_mib_of_a_larger_one() {
+    use crate::ports::job_runner::remote::KEEP;
+
+    // The worker's files: `stdout` is 10 bytes over the cap and ends with a
+    // marker; `base/stdout` is small.
+    let mut big = vec![b'x'; KEEP as usize + 10];
+    big[..10].copy_from_slice(b"DROPPED-01");
+    let tail = b"LAST-LINE\n";
+    let at = big.len() - tail.len();
+    big[at..].copy_from_slice(tail);
+    let files: Vec<(String, Vec<u8>)> = vec![
+        ("stdout".to_string(), big),
+        ("base/stdout".to_string(), b"base said no\n".to_vec()),
+    ];
+
+    let (runner, dir) = runner_with_files("copy", files, 0);
+    let key = "t-1-check-1000-1";
+    let result = runner.result(&JobHandle(key.to_string())).unwrap();
+    let copy = dir.join("yardd-jobs").join(key);
+    assert_eq!(PathBuf::from(&result.log), copy.join("stdout"));
+    let kept = fs::read(copy.join("stdout")).unwrap();
+    let (note, rest) = kept.split_at(kept.iter().position(|b| *b == b'\n').unwrap() + 1);
+    let note = String::from_utf8_lossy(note);
+    assert!(note.starts_with("yard: stdout is"), "{note}");
+    assert_eq!(rest.len() as u64, KEEP);
+    assert!(rest.ends_with(tail));
+    assert!(!kept.windows(10).any(|w| w == b"DROPPED-01"));
+    let base = fs::read_to_string(copy.join("base/stdout")).unwrap();
+    assert_eq!(base, "base said no\n");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_job_file_that_ends_before_its_advertised_size_fails_the_copy() {
+    let files = vec![("text".to_string(), b"half a rep".to_vec())];
+    let (runner, dir) = runner_with_files("short", files, 5);
+    let key = "t-1-check-1000-1";
+    let error = runner.result(&JobHandle(key.to_string())).unwrap_err();
+    assert!(error.to_string().contains("ended at 10 of 15"), "{error}");
+    assert!(!dir.join("yardd-jobs").join(key).join("text").exists());
+    let _ = fs::remove_dir_all(&dir);
 }
