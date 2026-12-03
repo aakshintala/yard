@@ -43,6 +43,8 @@ pub struct Config {
     /// How long a PR at the pushed head may wait with no check started on it
     /// before the ticket parks as `ci_missing`.
     pub ci_start: Duration,
+    /// The checks every head gets: one GitHub lists no check for is pending.
+    pub required_checks: Vec<String>,
 }
 
 pub struct Conductor<'a> {
@@ -393,10 +395,17 @@ impl Conductor<'_> {
             facts.merged || facts.finished || facts.close_reason.is_some(),
         ) {
             (Some(pr), Some(pushed), Some(worktree), false) => {
-                let read = self
-                    .github
-                    .for_ticket(ticket.id)
-                    .read_pr(&ticket.repo, pr, pushed)?;
+                let mut read =
+                    self.github
+                        .for_ticket(ticket.id)
+                        .read_pr(&ticket.repo, pr, pushed)?;
+                // A conflicting PR gets no checks, so it waits on none.
+                if let PrRead::Ready(snapshot) = &mut read
+                    && snapshot.state == PrState::Open
+                    && !snapshot.conflicting
+                {
+                    snapshot.expect(&self.config.required_checks);
+                }
                 let PrRead::Wait(PrWait::StaleHead { seen, pushed }) = &read else {
                     return Ok(Some(read));
                 };
@@ -620,7 +629,7 @@ impl Conductor<'_> {
                     MergeMain::Conflict { paths, .. } => {
                         self.git.abort_merge(worktree)?;
                         return Err(Halt::Park(ParkReport {
-                            step: Step::WaitCi,
+                            step: next_step(ticket.kind, facts),
                             reason: ParkReason::MergeConflict,
                             seen: format!("merging main conflicts in {}", paths.join(", ")),
                             logs: Vec::new(),
@@ -633,7 +642,7 @@ impl Conductor<'_> {
                     && let (Some(seen), _, _) = failed_checks(facts, &snapshot.checks)
                 {
                     return Err(Halt::Park(ParkReport {
-                        step: Step::WaitCi,
+                        step: next_step(ticket.kind, facts),
                         reason: ParkReason::CiFailed,
                         seen,
                         logs: Vec::new(),
@@ -667,7 +676,7 @@ impl Conductor<'_> {
                             _ => Vec::new(),
                         };
                         return Err(Halt::Park(ParkReport {
-                            step: Step::WaitCi,
+                            step: next_step(ticket.kind, facts),
                             reason: ParkReason::CiFailed,
                             seen: format!(
                                 "CI failed on {}; rerun refused: {reason}",

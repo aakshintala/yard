@@ -16,7 +16,7 @@ use yard::ports::git::fake::{FakeGit, FakeRepair};
 use yard::ports::git::{Git, MergeMain, Worktree};
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::github::{
-    CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, PrWait, Rerun, ReviewStatus,
+    Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, PrWait, Rerun, ReviewStatus,
 };
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
@@ -80,6 +80,7 @@ impl World {
                 passes: self.passes.clone(),
                 deep_paths: Vec::new(),
                 ci_start: CI_START,
+                required_checks: Vec::new(),
             },
         }
     }
@@ -468,6 +469,32 @@ fn a_pr_with_a_check_never_parks_however_old_the_push() {
             on: Wait::ChecksPending,
         }
     );
+}
+
+#[test]
+fn a_required_check_github_has_not_created_yet_is_pending_until_it_passes() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Passed);
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.required_checks = vec!["ci".to_string(), "late".to_string()];
+
+    // `ci` passed and `late` is not listed yet: CI is not green.
+    let pending = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::ChecksPending,
+    };
+    assert_eq!(conductor.run(ticket).unwrap().outcome, pending);
+    assert!(!world.record(ticket).contains(&"wait_ci.done".to_string()));
+
+    let mut snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+    snapshot.checks.push(Check {
+        name: "late".to_string(),
+        state: CheckState::Passed,
+        run: None,
+    });
+    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    assert_eq!(conductor.run(ticket).unwrap(), done());
 }
 
 #[test]
@@ -1276,6 +1303,37 @@ fn a_behind_read_after_a_refusal_neither_parks_on_a_stale_read_nor_on_the_confli
             assert_eq!(conductor.run(ticket).unwrap(), done());
         }
     }
+}
+
+/// #171: a behind read after a refusal judges the checks before it merges
+/// main: a failed check is rerun, never merged over when main is in already.
+#[test]
+fn a_behind_read_after_a_refusal_with_a_failed_check_reruns_and_does_not_merge() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let github = Limited {
+        inner: &world.github,
+        on_open: Cell::new(false),
+        on_read: Cell::new(false),
+        refusals: Cell::new(1),
+        after_read: &|| {},
+    };
+    let conductor = Conductor {
+        github: &github,
+        ..world.conductor("lane-a")
+    };
+    conductor.run(ticket).unwrap();
+    let mut read = world.github.fetch_pr(REPO, PrNumber(1)).unwrap();
+    read.behind = true;
+    read.checks[0].state = CheckState::Failed;
+    let head = read.head.clone();
+    world.github.set_pr(PrNumber(1), read).unwrap();
+    world.git.set_merge_main(MergeMain::UpToDate);
+
+    let report = conductor.run(ticket).unwrap();
+    assert_ne!(report, done());
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+    assert_eq!(world.github.reruns(), [head]);
 }
 
 const ISSUE: IssueNumber = IssueNumber(9);
@@ -3791,6 +3849,7 @@ fn run_with_deep_paths(world: &World, ticket: TicketId, deep_paths: &[&str]) -> 
             passes: world.passes.clone(),
             deep_paths: deep_paths.iter().map(|path| path.to_string()).collect(),
             ci_start: CI_START,
+            required_checks: Vec::new(),
         },
     };
     conductor.run(ticket).unwrap()
