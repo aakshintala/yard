@@ -109,6 +109,7 @@ impl Server {
     /// tells the command to stop once nothing reads its answer.
     fn respond(&self, request: &Request, peer: u32, gone: &mut dyn FnMut() -> bool) -> Response {
         let result = self.caller(request, peer).and_then(|caller| {
+            refuse_reserved(&request.command)?;
             self.admit(&request.command, &caller)?;
             // The record names the actor, never a name the caller typed.
             let mut request = request.clone();
@@ -202,13 +203,6 @@ impl Server {
         if let Some(field) = names_a_path(&request.command) {
             return Err(CliError::Service(format!(
                 "{field} names a path; yardd takes content only: send the text as stdin"
-            )));
-        }
-        if let Command::Post { from, .. } = &request.command
-            && RESERVED_SENDERS.contains(&from.as_str())
-        {
-            return Err(CliError::Service(format!(
-                "yardd takes no post from {from} on the socket; the owner posts from the console"
             )));
         }
         let host = &self.config.service.host;
@@ -319,10 +313,24 @@ impl Server {
     }
 }
 
-/// Senders the socket refuses on `yard post`, from every peer, admin
-/// included: an owner answer needs the passkey, so owner posts come only
-/// from the console, and `admin` is an actor, not a name to post under.
-const RESERVED_SENDERS: [&str; 2] = ["owner", "admin"];
+/// Refuse a command that names `owner` as the actor it writes as, from
+/// every peer, admin included, under every `enforce` value: an owner write
+/// needs the passkey, so it comes only from the console. `post --from` and
+/// `close --by` refuse `admin` too: `admin` is an actor, not a name to write
+/// on the board under. Elsewhere admin may still name itself. Runs on the
+/// request as sent, before yardd fills an absent `--by` with the actor.
+fn refuse_reserved(command: &Command) -> Result<(), CliError> {
+    let board = matches!(command, Command::Post { .. } | Command::Close { .. });
+    match claimed_name(command) {
+        Some(name) if name == "owner" || (board && name == "admin") => {
+            Err(CliError::Service(format!(
+                "yardd takes no {} from {name} on the socket; the owner writes from the console",
+                command_word(command)
+            )))
+        }
+        _ => Ok(()),
+    }
+}
 
 /// The field of `command` that names a file, when one does. The socket
 /// carries content only: the client reads a file and sends its text as
