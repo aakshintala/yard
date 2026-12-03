@@ -518,6 +518,7 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
             ],
             conflicting: false,
             merge_commit: None,
+            behind: false,
         }
     );
     let merged = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
@@ -922,6 +923,54 @@ fn a_wait_past_the_cap_is_returned_with_the_time_github_gave_and_not_slept() {
     assert_eq!(stub.sent().len(), 3);
 }
 
+/// #172: a 5xx answer is GitHub down, not a failed call: the adapter returns
+/// a wait the conductor ends its pass on, and does not retry it itself.
+#[test]
+fn a_5xx_answer_is_a_wait_and_not_a_failure() {
+    let get = "GET /repos/example/widgets/pulls/7";
+    let merge = "PUT /repos/example/widgets/pulls/7/merge";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(get, 502, r#"{"message": "Server Error"}"#),
+        reply(get, 503, "<html>unavailable</html>"),
+        reply(merge, 500, r#"{"message": "Server Error"}"#),
+    ]);
+    let h = harness(&stub, "outage");
+    let head = CommitSha("c1".to_string());
+
+    for error in [
+        h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err(),
+        h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err(),
+        h.github.merge(REPO, PrNumber(7), &head).unwrap_err(),
+    ] {
+        match error {
+            PortError::RateLimited { wait, message, .. } => {
+                assert_eq!(wait, OUTAGE_WAIT);
+                assert!(message.contains("GitHub answered 5"), "{message}");
+            }
+            other => panic!("expected a wait, got {other}"),
+        }
+    }
+    assert!(h.slept.borrow().is_empty());
+    assert_eq!(stub.sent().len(), 5);
+}
+
+/// #172: a connection GitHub never answers is a wait too.
+#[test]
+fn a_refused_connection_is_a_wait_and_not_a_failure() {
+    let mut stub = Stub::start(Vec::new());
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    stub.url = format!("http://{}", closed.local_addr().unwrap());
+    drop(closed);
+    let h = harness(&stub, "refused");
+
+    match h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err() {
+        PortError::RateLimited { wait, .. } => assert_eq!(wait, OUTAGE_WAIT),
+        other => panic!("expected a wait, got {other}"),
+    }
+}
+
 #[test]
 fn calls_are_logged_with_the_ticket_they_were_made_for() {
     let status = "POST /repos/example/widgets/statuses/c1";
@@ -1167,6 +1216,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             passes: std::env::temp_dir().join(format!("yard-gh-passes-{}", std::process::id())),
             deep_paths: Vec::new(),
             ci_start: Duration::from_secs(15 * 60),
+            required_checks: Vec::new(),
         },
     };
 
@@ -1451,7 +1501,7 @@ fn a_failed_actions_check_carries_its_run_and_attempt() {
 }
 
 #[test]
-fn base_ci_is_green_only_when_every_check_on_the_base_branch_passed() {
+fn base_ci_is_red_only_once_every_check_on_the_base_branch_finished() {
     let base = |runs: String, statuses_json: String| {
         vec![
             reply(
@@ -1476,10 +1526,23 @@ fn base_ci_is_green_only_when_every_check_on_the_base_branch_passed() {
         statuses(&[("lint", "pending")]),
     ));
     script.extend(base(check_runs(&[]), statuses(&[])));
+    script.extend(base(
+        check_runs(&[
+            ("test", "completed", r#""failure""#),
+            ("lint", "in_progress", "null"),
+        ]),
+        statuses(&[]),
+    ));
+    script.extend(base(
+        check_runs(&[
+            ("test", "completed", r#""failure""#),
+            ("lint", "completed", r#""success""#),
+        ]),
+        statuses(&[]),
+    ));
     let stub = Stub::start(script);
     let h = harness(&stub, "base");
-    let answers: Vec<bool> = (0..3)
-        .map(|_| h.github.base_ci_green(REPO).unwrap())
-        .collect();
-    assert_eq!(answers, [true, false, false]);
+    let answers: Vec<BaseCi> = (0..5).map(|_| h.github.base_ci(REPO).unwrap()).collect();
+    use BaseCi::{Green, Pending, Red};
+    assert_eq!(answers, [Green, Pending, Pending, Pending, Red]);
 }

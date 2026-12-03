@@ -43,10 +43,10 @@ pub use github_calls::GithubCall;
 pub use lessons::{
     Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject, SubjectKind, render_always,
 };
-pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerCredential};
+pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerAnswer, OwnerCredential, Session};
 pub use posts::{NewPost, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic};
 pub use reviews::{Finding, FindingState, ReviewKind, Verdict};
-pub use roles::{ROLES, RoleStatus};
+pub use roles::RoleStatus;
 pub use runs::{Job, Run};
 pub use service::{MainChange, Spend, UnfinishedJob};
 pub use slots::Caps;
@@ -69,6 +69,11 @@ pub enum StoreError {
     Sqlite(#[from] rusqlite::Error),
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("the backup before a migration could not be made in {}: {source}", path.display())]
+    PreMigrationBackup {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
     #[error("the database could not be put in WAL mode (journal mode is {0})")]
     NotWal(String),
     #[error("the database has schema version {found}; this build knows up to {known}")]
@@ -93,11 +98,6 @@ pub enum StoreError {
     ClaimLost { ticket: TicketId, holder: String },
     #[error("finding {finding} is not an open finding of ticket {ticket}")]
     NotOpen {
-        ticket: TicketId,
-        finding: crate::types::FindingId,
-    },
-    #[error("finding {finding} is not held for surveyor on ticket {ticket}")]
-    NotHeld {
         ticket: TicketId,
         finding: crate::types::FindingId,
     },
@@ -231,12 +231,56 @@ impl Store {
     /// Open, or create, the database file in WAL mode and bring its schema up
     /// to date.
     pub fn open(path: &Path, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
+        Store::prepare(Store::connect(path)?, clock)
+    }
+
+    /// [`Store::open`], but when a migration is pending (or the store counts
+    /// its migrations the old way) it first writes a `VACUUM INTO` copy of the
+    /// database to `backup_dir`, named `yard-before-<last applied
+    /// migration>.db`, so the binary that wrote the store can be put back. A
+    /// fresh store has nothing to copy. Fails, leaving the store as it was,
+    /// when the copy cannot be written.
+    pub fn open_backed_up(
+        path: &Path,
+        clock: Arc<dyn Clock>,
+        backup_dir: &Path,
+    ) -> Result<Store, StoreError> {
+        let conn = Store::connect(path)?;
+        if copy_name(&conn, MIGRATIONS)?.is_none() {
+            return Store::prepare(conn, clock);
+        }
+        // Two openers can both see the migration pending. One lock covers the
+        // check, the copy and the migration, so the second finds it applied
+        // and leaves the first's copy alone.
+        let error = |source| StoreError::PreMigrationBackup {
+            path: backup_dir.to_path_buf(),
+            source,
+        };
+        std::fs::create_dir_all(backup_dir).map_err(error)?;
+        let lock = std::fs::File::create(backup_dir.join("yard-upgrade.lock")).map_err(error)?;
+        lock.lock().map_err(error)?;
+        back_up_before_migrating(&conn, MIGRATIONS, backup_dir)?;
+        // The lock is released when `lock` drops, after the migration.
+        Store::prepare(conn, clock)
+    }
+
+    /// [`Store::open_backed_up`] with the database and backup directory the
+    /// config names: how `yardd` and the CLI open the live store.
+    pub fn open_configured(
+        config: &crate::config::Config,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Store, StoreError> {
+        Store::open_backed_up(&config.database, clock, &config.service.backup_dir)
+    }
+
+    fn connect(path: &Path) -> Result<Connection, StoreError> {
         let conn = Connection::open(path)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
         if mode != "wal" {
             return Err(StoreError::NotWal(mode));
         }
-        Store::prepare(conn, clock)
+        Ok(conn)
     }
 
     /// A private database in memory, for tests.
@@ -265,6 +309,11 @@ impl Store {
     /// transaction with its record. A recorded name not in `migrations` is
     /// refused.
     fn migrate_with(&self, migrations: &[(&str, &str)]) -> Result<(), StoreError> {
+        // Most opens find nothing to do: see that without the write lock,
+        // which every open would otherwise queue for once per migration.
+        if self.migrated(migrations)? {
+            return Ok(());
+        }
         self.adopt(migrations)?;
         for (name, sql) in migrations {
             let tx = self.transaction()?;
@@ -287,6 +336,27 @@ impl Store {
             tx.commit()?;
         }
         Ok(())
+    }
+
+    /// Whether every one of `migrations` is recorded and no other is, read
+    /// in one deferred transaction, which takes no write lock.
+    fn migrated(&self, migrations: &[(&str, &str)]) -> Result<bool, StoreError> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'migrations')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(false);
+        }
+        let recorded: i64 =
+            tx.query_row("SELECT COUNT(*) FROM migrations", [], |row| row.get(0))?;
+        // Equal counts with none unknown means each known name is recorded.
+        Ok(
+            usize::try_from(recorded).is_ok_and(|count| count == migrations.len())
+                && refuse_unknown(&tx, migrations).is_ok(),
+        )
     }
 
     /// Create the `migrations` table when it is missing, recording as applied
@@ -344,10 +414,86 @@ impl Store {
         )?)
     }
 
+    /// A transaction, or `None` inside the caller's, which then commits or
+    /// rolls back the work with its own: a signed console write runs the
+    /// write in the transaction that consumes its challenge.
+    fn join(&self) -> Result<Option<Transaction<'_>>, StoreError> {
+        match self.conn.is_autocommit() {
+            true => Ok(Some(self.transaction()?)),
+            false => Ok(None),
+        }
+    }
+
+    /// Run `f` in one transaction: committed when it returns `Ok`, rolled
+    /// back otherwise. Store calls `f` makes join it.
+    pub fn atomically<T, E: From<StoreError>>(
+        &self,
+        f: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let tx = self.transaction()?;
+        let value = f()?;
+        tx.commit().map_err(StoreError::from)?;
+        Ok(value)
+    }
+
     /// The store's clock: the one time source a pass reads, so tests control it.
     pub fn now(&self) -> Timestamp {
         self.clock.now()
     }
+}
+
+/// The name of the last applied migration (`user_version_<n>` before
+/// adoption) when opening would change the stored schema, else `None`.
+fn copy_name(conn: &Connection, migrations: &[(&str, &str)]) -> Result<Option<String>, StoreError> {
+    let tracked: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'migrations')",
+        [],
+        |row| row.get(0),
+    )?;
+    let last = if tracked {
+        let mut statement = conn.prepare("SELECT name FROM migrations ORDER BY name")?;
+        let recorded: Vec<String> = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let pending = migrations
+            .iter()
+            .any(|(name, _)| !recorded.iter().any(|done| done == name));
+        match recorded.last() {
+            Some(last) if pending => last.clone(),
+            _ => return Ok(None),
+        }
+    } else {
+        match conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? {
+            0 => return Ok(None),
+            counted => format!("user_version_{counted}"),
+        }
+    };
+    Ok(Some(last))
+}
+
+/// Write `dir/yard-before-<name from [`copy_name`]>.db` when there is one. The
+/// file for a state that was copied before is replaced, since the data has
+/// moved on.
+fn back_up_before_migrating(
+    conn: &Connection,
+    migrations: &[(&str, &str)],
+    dir: &Path,
+) -> Result<(), StoreError> {
+    let Some(last) = copy_name(conn, migrations)? else {
+        return Ok(());
+    };
+    let error = |source| StoreError::PreMigrationBackup {
+        path: dir.to_path_buf(),
+        source,
+    };
+    std::fs::create_dir_all(dir).map_err(error)?;
+    let target = dir.join(format!("yard-before-{last}.db"));
+    match std::fs::remove_file(&target) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(error(e)),
+        _ => {}
+    }
+    conn.execute("VACUUM INTO ?1", [target.to_string_lossy()])?;
+    Ok(())
 }
 
 /// Err naming a recorded migration that `migrations` does not list.
@@ -439,6 +585,27 @@ mod tests {
         let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
         assert_eq!(store.list_tickets().unwrap().len(), 1);
         drop(store);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
+    fn opening_a_migrated_store_takes_no_write_lock() {
+        let path = std::env::temp_dir().join(format!("yard-store-busy-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        drop(Store::open(&path, Arc::new(SystemClock)).unwrap());
+        // Another connection holds the write lock for the whole open.
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+        let begun = std::time::Instant::now();
+        let opened = Store::open(&path, Arc::new(SystemClock));
+        assert!(opened.is_ok(), "{:?}", opened.err());
+        assert!(begun.elapsed() < Duration::from_secs(1));
+
+        writer.execute_batch("ROLLBACK").unwrap();
+        drop((opened, writer));
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
         }
@@ -549,6 +716,137 @@ mod tests {
         assert_eq!(names(&restored), known());
         assert_eq!(restored.list_tickets().unwrap().len(), 1);
         drop(restored);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn backups(dir: &Path) -> Vec<String> {
+        let mut found: Vec<String> = std::fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                    .filter(|name| name.ends_with(".db"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn a_pending_migration_is_preceded_by_a_copy_that_the_old_list_opens() {
+        let dir = std::env::temp_dir().join(format!("yard-pre-migration-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("yard.db");
+        let backup_dir = dir.join("backups");
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
+            store.new_ticket(&testing::new_ticket("kept", &[])).unwrap();
+        }
+        let last = known().pop().unwrap();
+        let mut list = MIGRATIONS.to_vec();
+        list.push(("299912312359_next", "CREATE TABLE next (x INTEGER) STRICT;"));
+        let conn = Store::connect(&path).unwrap();
+        back_up_before_migrating(&conn, &list, &backup_dir).unwrap();
+        let store = Store::prepare(conn, Arc::new(SystemClock)).unwrap();
+        store.migrate_with(&list).unwrap();
+        drop(store);
+        assert_eq!(backups(&backup_dir), [format!("yard-before-{last}.db")]);
+        let old = Store::open(
+            &backup_dir.join(format!("yard-before-{last}.db")),
+            Arc::new(SystemClock),
+        )
+        .unwrap();
+        assert_eq!(names(&old), known());
+        assert_eq!(old.list_tickets().unwrap().len(), 1);
+        drop(old);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_up_to_date_or_fresh_store_makes_no_copy() {
+        let dir = std::env::temp_dir().join(format!("yard-no-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("yard.db");
+        let backup_dir = dir.join("backups");
+        drop(Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir).unwrap());
+        drop(Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir).unwrap());
+        assert!(backups(&backup_dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_store_from_before_is_copied_before_it_is_adopted() {
+        let dir = std::env::temp_dir().join(format!("yard-adopt-copy-{}", std::process::id()));
+        let path = store_from_before(&dir);
+        let backup_dir = dir.join("backups");
+        drop(Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir).unwrap());
+        assert_eq!(backups(&backup_dir), ["yard-before-user_version_13.db"]);
+        let copy = Connection::open(backup_dir.join("yard-before-user_version_13.db")).unwrap();
+        let version: i64 = copy
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 13);
+        drop(copy);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn openers_that_race_to_upgrade_leave_a_copy_from_before_the_upgrade() {
+        for round in 0..20 {
+            let dir =
+                std::env::temp_dir().join(format!("yard-race-{}-{round}", std::process::id()));
+            let path = store_from_before(&dir);
+            // A real store is in WAL mode already; switching modes is a
+            // separate race that the fixture would otherwise hit.
+            drop(Store::connect(&path).unwrap());
+            let backup_dir = dir.join("backups");
+            let start = Arc::new(std::sync::Barrier::new(6));
+            let openers: Vec<_> = (0..6)
+                .map(|_| {
+                    let (path, backup_dir, start) =
+                        (path.clone(), backup_dir.clone(), start.clone());
+                    std::thread::spawn(move || {
+                        start.wait();
+                        drop(
+                            Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir)
+                                .unwrap(),
+                        );
+                    })
+                })
+                .collect();
+            for opener in openers {
+                opener.join().unwrap();
+            }
+            let copy = Connection::open(backup_dir.join("yard-before-user_version_13.db")).unwrap();
+            let version: i64 = copy
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(
+                version, 13,
+                "round {round}: the copy was taken after the upgrade"
+            );
+            drop(copy);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_written_leaves_the_store_unmigrated() {
+        let dir = std::env::temp_dir().join(format!("yard-copy-fails-{}", std::process::id()));
+        let path = store_from_before(&dir);
+        // A file where the backup directory should be.
+        let backup_dir = dir.join("backups");
+        std::fs::write(&backup_dir, "").unwrap();
+        let error = Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir).err();
+        assert!(matches!(error, Some(StoreError::PreMigrationBackup { .. })));
+        let conn = Connection::open(&path).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 13);
+        drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1,8 +1,8 @@
 use std::cell::{Cell, RefCell};
 
 use super::{
-    Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, Rerun, ReviewStatus,
-    RunAttempt,
+    BaseCi, Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, Rerun,
+    ReviewStatus, RunAttempt,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber};
@@ -15,6 +15,7 @@ use crate::types::{CommitSha, IssueNumber, PrNumber};
 /// API, a moved head and an unmergeable PR are different errors.
 pub struct FakeGitHub {
     opened: RefCell<Vec<OpenPr>>,
+    bodies: RefCell<Vec<(PrNumber, String)>>,
     prs: RefCell<Vec<PrSnapshot>>,
     statuses: RefCell<Vec<(CommitSha, ReviewStatus)>>,
     comments: RefCell<Vec<(IssueNumber, String)>>,
@@ -27,7 +28,7 @@ pub struct FakeGitHub {
     failed_tests: RefCell<Vec<(CommitSha, Vec<String>)>>,
     reruns: RefCell<Vec<CommitSha>>,
     next_rerun: RefCell<Option<Rerun>>,
-    base_green: Cell<bool>,
+    base: Cell<BaseCi>,
     opens_with: Cell<CheckState>,
 }
 
@@ -42,6 +43,7 @@ impl FakeGitHub {
     pub fn new() -> FakeGitHub {
         FakeGitHub {
             opened: RefCell::new(Vec::new()),
+            bodies: RefCell::new(Vec::new()),
             prs: RefCell::new(Vec::new()),
             statuses: RefCell::new(Vec::new()),
             comments: RefCell::new(Vec::new()),
@@ -54,7 +56,7 @@ impl FakeGitHub {
             failed_tests: RefCell::new(Vec::new()),
             reruns: RefCell::new(Vec::new()),
             next_rerun: RefCell::new(None),
-            base_green: Cell::new(true),
+            base: Cell::new(BaseCi::Green),
             opens_with: Cell::new(CheckState::Passed),
         }
     }
@@ -77,6 +79,7 @@ impl FakeGitHub {
             }],
             conflicting: false,
             merge_commit: None,
+            behind: false,
         }
     }
 
@@ -95,6 +98,11 @@ impl FakeGitHub {
     /// Every PR opened so far, oldest first.
     pub fn opened(&self) -> Vec<OpenPr> {
         self.opened.borrow().clone()
+    }
+
+    /// Every body set on a PR after it opened, oldest first.
+    pub fn bodies(&self) -> Vec<(PrNumber, String)> {
+        self.bodies.borrow().clone()
     }
 
     /// Every review status posted so far, oldest first.
@@ -156,9 +164,9 @@ impl FakeGitHub {
         self.opens_with.set(state);
     }
 
-    /// Set what [`GitHub::base_ci_green`] answers. True at first.
-    pub fn set_base_green(&self, green: bool) {
-        self.base_green.set(green);
+    /// Set what [`GitHub::base_ci`] answers. Green at first.
+    pub fn set_base(&self, ci: BaseCi) {
+        self.base.set(ci);
     }
 
     fn index(&self, pr: PrNumber) -> Result<usize, PortError> {
@@ -214,6 +222,12 @@ impl GitHub for FakeGitHub {
 
     fn fetch_pr(&self, _repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
         Ok(self.prs.borrow()[self.index(pr)?].clone())
+    }
+
+    fn set_pr_body(&self, _repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
+        self.index(pr)?;
+        self.bodies.borrow_mut().push((pr, body.to_string()));
+        Ok(())
     }
 
     fn post_status(
@@ -365,7 +379,7 @@ impl GitHub for FakeGitHub {
         Ok(Rerun::Requested { runs, tests })
     }
 
-    fn base_ci_green(&self, _repo: &str) -> Result<bool, PortError> {
-        Ok(self.base_green.get())
+    fn base_ci(&self, _repo: &str) -> Result<BaseCi, PortError> {
+        Ok(self.base.get())
     }
 }

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use super::Shared;
 use crate::ports::PortError;
-use crate::ports::github::{GitHub, IssueClose, OpenPr, PrSnapshot, Rerun, ReviewStatus};
+use crate::ports::github::{BaseCi, GitHub, IssueClose, OpenPr, PrSnapshot, Rerun, ReviewStatus};
 use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId};
 
 /// A GitHub port that refuses to merge into a repo whose main is red. The
@@ -37,6 +37,10 @@ impl GitHub for HoldMerges<'_> {
         status: ReviewStatus,
     ) -> Result<(), PortError> {
         self.github.post_status(repo, commit, status)
+    }
+
+    fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
+        self.github.set_pr_body(repo, pr, body)
     }
 
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
@@ -83,8 +87,8 @@ impl GitHub for HoldMerges<'_> {
         self.github.rerun_failed(repo, commit)
     }
 
-    fn base_ci_green(&self, repo: &str) -> Result<bool, PortError> {
-        self.github.base_ci_green(repo)
+    fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
+        self.github.base_ci(repo)
     }
 
     fn set_ticket(&self, ticket: Option<TicketId>) {

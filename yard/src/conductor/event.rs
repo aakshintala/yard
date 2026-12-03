@@ -47,6 +47,13 @@ pub enum Event {
         tests: Vec<String>,
         log: String,
     },
+    /// The check `job` on `commit` was lost: its supervisor ended with no
+    /// exit, as when the service stops. The check runs again on `commit`, up
+    /// to [`LOST_CHECKS`] times since the last `unparked`.
+    ///
+    /// [`LOST_CHECKS`]: super::position::LOST_CHECKS
+    #[serde(rename = "check.lost")]
+    CheckLost { job: JobId, commit: CommitSha },
     /// The repair job `job` made `commit`, the head from here on, not yet
     /// checked.
     #[serde(rename = "check.repaired")]
@@ -58,6 +65,18 @@ pub enum Event {
     WorktreeMoved { commit: CommitSha },
     #[serde(rename = "push.done")]
     Pushed { commit: CommitSha },
+    /// `by` adopted `commit`, a head pushed by hand after a `head_moved`
+    /// park, with `note` saying why. `commit` descends from `from`, the last
+    /// commit the record pushed, and is the PR's head on GitHub. It is the
+    /// pushed head from here on, made by no job: the local check, the CI
+    /// wait and the first review run on it again.
+    #[serde(rename = "head.adopted")]
+    HeadAdopted {
+        from: CommitSha,
+        commit: CommitSha,
+        by: String,
+        note: String,
+    },
     #[serde(rename = "open_pr.done")]
     PrOpened { pr: PrNumber },
     #[serde(rename = "wait_ci.done")]
@@ -76,6 +95,21 @@ pub enum Event {
     /// merging main into the branch made `commit`, the new head.
     #[serde(rename = "wait_ci.merged_main")]
     MainMerged { commit: CommitSha },
+    /// Merging `main` into the branch conflicted in `files` at the CI wait
+    /// or the merge step. The merge is left in progress in the worktree and
+    /// a fix job is sent to finish it: once per ticket.
+    #[serde(rename = "merge.repair_started")]
+    MergeRepairStarted { main: CommitSha, files: Vec<String> },
+    /// The fix job `job` finished the merge of `main`: `commit`, a merge
+    /// commit of the head before and `main` with no marker left in `files`,
+    /// is the new head. The reviews before it no longer count.
+    #[serde(rename = "merge.repaired")]
+    MergeRepaired {
+        job: JobId,
+        commit: CommitSha,
+        main: CommitSha,
+        files: Vec<String>,
+    },
     /// CI failed on the pushed head and main had commits the branch lacked,
     /// so main was merged before any rerun was asked: `commit` is the new
     /// head. Unlike [`Event::MainMerged`] it keeps the lane's last build or
@@ -133,7 +167,8 @@ pub enum Event {
         #[serde(default)]
         surveyor: Vec<FindingId>,
     },
-    /// Surveyor settled `UNDECIDED` findings held for it; they are closed.
+    /// A role settled open findings, held for surveyor or not; they are
+    /// closed.
     #[serde(rename = "findings.settled")]
     FindingsSettled {
         findings: Vec<FindingId>,
@@ -141,6 +176,15 @@ pub enum Event {
     },
     #[serde(rename = "merge.done")]
     Merged { pr: PrNumber, commit: CommitSha },
+    /// GitHub refused to merge the PR at `commit` as it stands (405), saying
+    /// `message`. `count` is how many refusals the record shows, this one
+    /// included, since the last `merge_refused` park.
+    #[serde(rename = "merge.refused")]
+    MergeRefused {
+        commit: CommitSha,
+        message: String,
+        count: u32,
+    },
     /// Close the ticket with no merge: won't-do, duplicate, split, a cause
     /// that changed, an abandoned lane. Appended by whoever decides it; the
     /// conductor then runs the after-merge step with `reason` as the
@@ -183,6 +227,11 @@ pub enum Event {
         #[serde(default)]
         commit: Option<CommitSha>,
     },
+    /// `yard job stop` stopped the job `job`, which had not ended: when it
+    /// ends, failed or not, the conductor parks with `job_failed` and no retry or
+    /// check repair. Appended by `by`, not the conductor.
+    #[serde(rename = "job.stopped")]
+    JobStopped { job: JobId, by: String },
     /// The conductor stopped. This is a record, not a state: the next pass
     /// derives the same step and tries it again.
     #[serde(rename = "parked")]

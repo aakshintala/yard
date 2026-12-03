@@ -133,6 +133,8 @@ pub struct Listener {
     pub yard: PathBuf,
     pub shared: Arc<Shared>,
     pub workers: Arc<Workers>,
+    /// How long a registered worker may send nothing before it is dropped.
+    pub silence: Duration,
 }
 
 impl Listener {
@@ -200,7 +202,7 @@ impl Listener {
         };
         place.registered();
         reader.get_mut().until = None;
-        if stream.set_read_timeout(Some(SILENCE)).is_err() {
+        if stream.set_read_timeout(Some(self.silence)).is_err() {
             return;
         }
         let connection = Arc::new(Connection::new(&host, writer));
@@ -237,8 +239,6 @@ impl Listener {
             host,
             token,
             version,
-            clones,
-            worktrees,
             ..
         } = message
         else {
@@ -261,18 +261,6 @@ impl Listener {
                 "worker version {version} is not yardd's {VERSION}"
             )));
         }
-        // Until git runs in the worker, both sides must mean the same disk.
-        let (want_clones, want_worktrees) = (&self.config.clones, &self.config.worktrees);
-        if clones != want_clones || worktrees != want_worktrees {
-            return Err(Refusal::proven(format!(
-                "the worker's clones {} and worktrees {} must equal yard.toml's clones {} \
-                 and worktrees {} until git runs in the worker",
-                clones.display(),
-                worktrees.display(),
-                want_clones.display(),
-                want_worktrees.display()
-            )));
-        }
         Ok(host.clone())
     }
 
@@ -288,7 +276,7 @@ impl Listener {
         let (shared, workers, host) = (self.shared.clone(), self.workers.clone(), host.to_string());
         std::thread::spawn(move || {
             let attempt = || -> Result<(), ServiceError> {
-                let store = Store::open(&config.database, Arc::new(SystemClock))?;
+                let store = Store::open_configured(&config, Arc::new(SystemClock))?;
                 let policy = live_ports(&config, &yard, None)?.jobs;
                 let jobs = RemoteJobRunner {
                     workers: workers.clone(),
@@ -363,6 +351,7 @@ mod tests {
             yard: PathBuf::from("yard"),
             shared: Arc::new(Shared::new(1)),
             workers: Arc::new(Workers::default()),
+            silence: SILENCE,
         };
         std::thread::spawn(move || listener.serve(tcp));
         (dir, addr)
@@ -458,6 +447,7 @@ mod tests {
             yard: PathBuf::from("yard"),
             shared: Arc::new(Shared::new(1)),
             workers: Arc::new(Workers::default()),
+            silence: SILENCE,
         };
         std::thread::spawn(move || listener.serve(tcp));
         let message = Message::Register {

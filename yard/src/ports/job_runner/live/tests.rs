@@ -23,8 +23,9 @@ use std::sync::mpsc;
 use std::thread;
 
 use super::*;
+use crate::ports::job_runner::MergeConflict;
 use crate::store::{Finding, FindingState};
-use crate::types::{ReviewId, TicketId, Tier};
+use crate::types::{CommitSha, ReviewId, TicketId, Tier};
 
 const FAKE_DELEGATE: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
@@ -123,6 +124,7 @@ impl Setup {
             worktrees: self.root.join("worktrees"),
             check_tmp: self.root.join("tmp"),
             check_timeout: Duration::from_secs(30),
+            job_timeout: None,
         }
     }
 
@@ -225,6 +227,7 @@ impl Setup {
             authors: vec!["example/builder".to_string()],
             tier: Tier::Normal,
             repair: None,
+            conflict: None,
         }
     }
 }
@@ -609,6 +612,20 @@ fn the_question_brief_is_short() {
     assert!(words < 120, "{words} words");
 }
 
+/// A merge repair is a rare job with one narrow instruction: its brief
+/// stays under 120 words around the ticket and names every placeholder.
+#[test]
+fn the_merge_brief_is_short_and_names_main_and_the_files() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/merge.md");
+    let brief = fs::read_to_string(path).unwrap();
+    for placeholder in ["{{brief}}", "{{main}}", "{{files}}", "{{ticket}}"] {
+        assert!(brief.contains(placeholder), "{placeholder}");
+    }
+    assert!(brief.contains("Do not delegate further."));
+    let words = brief.replace("{{brief}}", "").split_whitespace().count();
+    assert!(words < 120, "{words} words");
+}
+
 /// The first real run: `delegate` gave a review's text as the block, a
 /// newline and `STATUS: DONE`, with no newline after it. Every kind that ends
 /// in a block reads that shape.
@@ -961,6 +978,11 @@ fn a_supervisor_killed_right_after_the_spawn_leaves_nothing_running() {
     assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
     assert_eq!(in_session(), Vec::<i32>::new());
     assert_eq!(fs::read_to_string(dir.join("exit")).unwrap(), "lost");
+    // The result carries it, so the conductor reruns the check.
+    let JobOutput::Check { exit, .. } = runner.result(&job).unwrap().output else {
+        panic!("expected a check's output");
+    };
+    assert_eq!(exit, "lost");
 }
 
 /// Finding 2: the supervisor of a model job dies after `delegate run`
@@ -1549,6 +1571,7 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
         JobOutput::Check {
             failed: vec!["widgets::a".to_string(), "widgets::b".to_string()],
             failed_on_base: vec!["widgets::b".to_string()],
+            exit: "exit 101".to_string(),
         }
     );
 
@@ -1589,6 +1612,7 @@ fn a_failed_check_that_names_no_test_reports_none_and_runs_no_base() {
         JobOutput::Check {
             failed: Vec::new(),
             failed_on_base: Vec::new(),
+            exit: "exit 101".to_string(),
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -1625,6 +1649,7 @@ fn a_base_run_is_killed_at_the_check_timeout_and_names_nothing_failing_there() {
         JobOutput::Check {
             failed: vec!["widgets::a".to_string()],
             failed_on_base: Vec::new(),
+            exit: "exit 101".to_string(),
         }
     );
     assert!(!base.join("checkout").exists());
@@ -1705,6 +1730,7 @@ fn a_check_with_a_separator_in_an_earlier_command_reruns_its_failing_tests_on_th
         JobOutput::Check {
             failed: vec!["widgets::a".to_string()],
             failed_on_base: vec!["widgets::a".to_string()],
+            exit: "exit 101".to_string(),
         }
     );
     // The base run gets the names after check_tests' own arguments, on the tip.
@@ -1737,6 +1763,7 @@ fn a_failed_check_with_no_check_tests_makes_no_base_run_and_names_none_failing_t
         JobOutput::Check {
             failed: vec!["widgets::a".to_string()],
             failed_on_base: Vec::new(),
+            exit: "exit 101".to_string(),
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -1787,7 +1814,7 @@ fn a_base_run_left_running_when_check_tests_is_unset_is_stopped_on_wait() {
 }
 
 #[test]
-fn a_check_that_times_out_after_naming_failing_tests_runs_them_on_the_base() {
+fn a_check_that_times_out_after_naming_failing_tests_skips_the_base_and_says_it_timed_out() {
     let setup = Setup::new("check-timeout-base");
     let lane = setup.repo();
     let mut config = setup.config();
@@ -1812,11 +1839,14 @@ fn a_check_that_times_out_after_naming_failing_tests_runs_them_on_the_base() {
     );
     let exit = setup.root.join(format!("state/{key}/exit"));
     assert_eq!(fs::read_to_string(exit).unwrap(), "timeout");
+    // The conductor parks a timeout, so a base run would only delay it.
+    assert!(!setup.root.join(format!("state/{key}-base")).exists());
     assert_eq!(
         runner.result(&job).unwrap().output,
         JobOutput::Check {
             failed: vec!["widgets::a".to_string()],
-            failed_on_base: vec!["widgets::a".to_string()],
+            failed_on_base: Vec::new(),
+            exit: "timeout".to_string(),
         }
     );
 }
@@ -1882,6 +1912,7 @@ fn a_base_run_that_waits_on_the_clone_lock_does_not_hold_the_wait_past_its_timeo
         JobOutput::Check {
             failed: vec!["widgets::a".to_string()],
             failed_on_base: vec!["widgets::a".to_string()],
+            exit: "exit 101".to_string(),
         }
     );
 }
@@ -1971,6 +2002,7 @@ fn a_left_behind_job_dir_is_checked_at_the_tier_it_launches_at() {
     let deep = JobSpec {
         tier: Tier::Deep,
         repair: None,
+        conflict: None,
         ..setup.spec(JobKind::Review)
     };
     let error = runner.start(key, &deep).unwrap_err();
@@ -2052,6 +2084,33 @@ fn a_repair_brief_names_the_failed_tests_and_quotes_the_last_200_lines_of_the_ch
     assert!(!prompt.contains("{{"));
 }
 
+#[test]
+fn a_fix_job_sent_a_conflicted_merge_gets_the_merge_brief_with_main_and_the_files() {
+    let setup = Setup::new("merge");
+    let spec = JobSpec {
+        conflict: Some(MergeConflict {
+            main: CommitSha("abc123".to_string()),
+            files: vec!["src/lib.rs".to_string(), "README.md".to_string()],
+        }),
+        ..setup.spec(JobKind::Fix)
+    };
+    let mut config = setup.config();
+    let builder = config.models[&(JobKind::Build, Tier::Normal)].clone();
+    config.models.insert((JobKind::Fix, Tier::Normal), builder);
+    let runner = LiveJobRunner::new(config);
+    runner.start("t-3-fix-1-1", &spec).unwrap();
+
+    let prompt = fs::read_to_string(setup.root.join("state/t-3-fix-1-1/prompt.md")).unwrap();
+    assert!(
+        prompt.contains("# Finish the merge of main into t-3"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("(abc123)"));
+    assert!(prompt.contains("- `src/lib.rs`\n- `README.md`\n"));
+    assert!(!prompt.contains("Fix review findings"));
+    assert!(!prompt.contains("{{"));
+}
+
 /// The log a repair brief quotes comes from the store, where a worker's
 /// `finished` put it: `yardd` reads it only inside its own job dirs, so a
 /// worker cannot have a key or the store read back to it in a prompt.
@@ -2103,4 +2162,135 @@ fn a_second_result_replaces_text_whole_and_leaves_the_first_readable() {
     let mut text = String::new();
     std::io::Read::read_to_string(&mut open, &mut text).unwrap();
     assert!(text.starts_with("Built."), "{text}");
+}
+
+/// Make the job `key` look started `ago`: its supervisor took the lock then.
+fn started_ago(setup: &Setup, key: &str, ago: Duration) {
+    let lock = setup.root.join(format!("state/{key}/lock"));
+    let file = fs::File::open(lock).unwrap();
+    file.set_modified(std::time::SystemTime::now() - ago)
+        .unwrap();
+}
+
+/// #181: a model job whose `delegate` job never ends is cancelled at the
+/// timeout its order carries and fails, so the conductor parks the ticket. A
+/// worker's runner sets no timeout of its own and still holds the job to the
+/// order's.
+#[test]
+fn a_model_job_past_its_timeout_is_cancelled_and_fails() {
+    let setup = Setup::new("job-timeout");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("job-1.running"), "").unwrap();
+    let mut config = setup.config();
+    config.job_timeout = Some(MINUTE);
+    let order = LiveJobRunner::new(config)
+        .prepare(&setup.spec(JobKind::Build))
+        .unwrap();
+    assert_eq!(order.job_timeout_ms, Some(60_000));
+    let worker = setup.runner();
+    let key = "t-3-build-1-1";
+    let job = worker.launch(key, &order).unwrap();
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+
+    // Within the limit it runs on.
+    let short = Duration::from_millis(10);
+    assert_eq!(worker.wait_for(&job, short).unwrap(), None);
+    assert!(!setup.bin("job-1.cancelled").exists());
+
+    started_ago(&setup, key, 2 * MINUTE);
+    assert_eq!(
+        worker.wait_for(&job, short).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert!(setup.bin("job-1.cancelled").exists());
+    assert_eq!(
+        worker.wait_for(&job, short).unwrap(),
+        Some(JobState::Failed)
+    );
+    let result = worker.result(&job).unwrap();
+    assert_eq!(result.output, JobOutput::None);
+    let log = fs::read_to_string(&result.log).unwrap();
+    assert!(log.contains("ran past its timeout of 60 s"), "{log}");
+}
+
+/// Verify finding: a job that ended well within its limit keeps its end,
+/// however late a waiter first sees it, as after a restart.
+#[test]
+fn a_model_job_that_ended_within_its_limit_keeps_its_end_however_late_it_is_seen() {
+    let setup = Setup::new("job-timeout-ended");
+    setup.record("DONE", "Done.");
+    let mut config = setup.config();
+    config.job_timeout = Some(MINUTE);
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    // The supervisor saw the job end within its limit and has gone.
+    let lock = fs::read_to_string(setup.root.join(format!("state/{key}/lock"))).unwrap();
+    let pid = lock.split_whitespace().next().unwrap().to_string();
+    let until = Instant::now() + MINUTE;
+    while running(&pid) {
+        assert!(Instant::now() < until, "the supervisor did not end");
+        thread::sleep(Duration::from_millis(20));
+    }
+    started_ago(&setup, key, 2 * MINUTE);
+
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert!(!setup.bin("job-1.cancelled").exists());
+}
+
+/// Review finding: the supervisor holds the job to its limit with no waiter
+/// at all, as while the conductor is down.
+#[test]
+fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
+    let setup = Setup::new("job-timeout-unwatched");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("job-1.running"), "").unwrap();
+    let mut config = setup.config();
+    config.job_timeout = Some(MINUTE);
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    assert!(!setup.root.join(format!("state/{key}/timeout")).exists());
+
+    started_ago(&setup, key, 2 * MINUTE);
+
+    wait_for_file(&setup.bin("job-1.cancelled"));
+    assert!(setup.root.join(format!("state/{key}/timeout")).exists());
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    assert!(log.contains("ran past its timeout of 60 s"), "{log}");
+}
+
+/// #181: a `delegate run` that hangs before it prints a job id is killed at
+/// the timeout, and the job fails with the timeout in its log.
+#[test]
+fn a_model_job_whose_delegate_run_hangs_past_its_timeout_is_killed_and_fails() {
+    let setup = Setup::new("run-timeout");
+    fs::write(setup.bin("hold"), "").unwrap();
+    let mut config = setup.config();
+    config.job_timeout = Some(MINUTE);
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&setup.bin("run-started"));
+    let run = fs::read_to_string(setup.bin("run-started")).unwrap();
+    started_ago(&setup, key, 2 * MINUTE);
+
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert!(!running(run.trim()));
+    let exit = setup.root.join(format!("state/{key}/exit"));
+    assert_eq!(fs::read_to_string(exit).unwrap(), "timeout");
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    assert!(log.contains("ran past its timeout of 60 s"), "{log}");
 }

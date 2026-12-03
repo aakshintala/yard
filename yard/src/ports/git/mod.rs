@@ -2,6 +2,7 @@
 
 pub mod fake;
 pub mod live;
+pub mod remote;
 
 use std::path::PathBuf;
 
@@ -18,12 +19,16 @@ pub struct Worktree {
 }
 
 /// What merging main into the branch did. Branches are never rebased.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MergeMain {
     UpToDate,
     Merged(CommitSha),
-    /// The merge was abandoned; the worktree is as it was.
+    /// The merge conflicts and is left in progress in the worktree, with
+    /// the conflicted `paths` holding markers. `main` is the main commit
+    /// being merged. [`Git::abort_merge`] drops it.
     Conflict {
+        main: CommitSha,
         paths: Vec<String>,
     },
 }
@@ -51,6 +56,25 @@ pub trait Git {
     /// Merge main into the branch.
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError>;
 
+    /// Drop a merge left in progress, if any: the worktree is back at its head.
+    fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError>;
+
+    /// Put the branch and the worktree's tracked files at `to`, dropping any
+    /// merge in progress and any uncommitted change to a tracked file.
+    fn reset(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError>;
+
+    /// The parents of `commit`, first parent first.
+    fn parents(&self, worktree: &Worktree, commit: &CommitSha)
+    -> Result<Vec<CommitSha>, PortError>;
+
+    /// Of `paths`, those whose content at the head holds a conflict marker
+    /// line (`<<<<<<< ` or `>>>>>>> `).
+    fn conflict_markers(
+        &self,
+        worktree: &Worktree,
+        paths: &[String],
+    ) -> Result<Vec<String>, PortError>;
+
     /// Whether `commit` is a merge of main onto `onto`: two parents, the
     /// first `onto` and the second in main's history, fetched first, and not
     /// in `onto`'s; or a fast-forward, a commit in main's history whose own
@@ -65,6 +89,11 @@ pub trait Git {
     /// The paths the ticket's branch changes against main: the files its pull
     /// request's diff holds, whichever commits made them.
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
+
+    /// Whether the worktree's head holds a commit that main, as the clone
+    /// last fetched it (`origin/<main>`), lacks: the branch has something to
+    /// push and review. No fetch.
+    fn ahead_of_main(&self, worktree: &Worktree) -> Result<bool, PortError>;
 
     /// Whether `ancestor` is in the history of `descendant`. Fetches the
     /// ticket's branch from the remote first, so a commit someone pushed to
