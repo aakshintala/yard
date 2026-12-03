@@ -811,6 +811,29 @@ fn a_cli_pause_reports_its_by_or_admin_as_who_paused() {
 }
 
 #[test]
+fn a_cli_pause_writes_an_action_post_from_its_actor_and_a_repeat_writes_none() {
+    let world = World::new("pause-post");
+    let store = &world.store;
+    let lines = || -> Vec<(String, String)> {
+        let mut posts = store.posts_since(yard::types::Timestamp(0)).unwrap();
+        posts.retain(|post| post.kind == yard::store::PostKind::Action);
+        posts.into_iter().map(|p| (p.sender, p.body)).collect()
+    };
+    world.ask(&["pause", "--by", "flywheel", "--reason", "maintenance"]);
+    world.ask(&["pause", "--by", "flywheel", "--reason", "maintenance"]);
+    assert_eq!(
+        lines(),
+        [(
+            "flywheel".to_string(),
+            "Paused launching: maintenance".to_string()
+        )]
+    );
+    world.ask(&["pause", "--reason", "maintenance"]);
+    assert_eq!(lines().len(), 2, "another actor is a change");
+    assert_eq!(lines()[1].0, "admin");
+}
+
+#[test]
 fn red_main_stops_new_launches_and_holds_merges() {
     let mut world = World::new("red");
     world.pending_ci();
@@ -2507,7 +2530,9 @@ fn a_busy_database_does_not_stop_an_existing_command_with_a_valid_token() {
     ));
     let lock = rusqlite::Connection::open(&world.config().database).unwrap();
     lock.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let response = ask_as(&world, &["pause"], own() + 1, Some(&token));
+    // `resume` writes nothing to the store; `pause` writes its action post,
+    // which a held write lock rightly delays.
+    let response = ask_as(&world, &["resume"], own() + 1, Some(&token));
     lock.execute_batch("ROLLBACK").unwrap();
     assert!(matches!(response, Response::Ok(_)), "{response:?}");
 }

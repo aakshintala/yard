@@ -191,6 +191,9 @@ pub struct Worker {
     /// yardd sent `restart`: [`Worker::run`] returns once the connection's
     /// calls have all answered, and [`cli`] re-execs.
     restart: AtomicBool,
+    /// How many times a restart's drain found a call still in flight and
+    /// waited: what a test reads to know the drain is at its boundary.
+    drain_waits: AtomicU64,
 }
 
 impl Worker {
@@ -211,6 +214,7 @@ impl Worker {
             watching: Mutex::new(HashSet::new()),
             in_flight: AtomicU64::new(0),
             restart: AtomicBool::new(false),
+            drain_waits: AtomicU64::new(0),
         })
     }
 
@@ -286,6 +290,7 @@ impl Worker {
         // A restart reads no more calls, and lets each one in flight write
         // its record and answer on this connection before the process goes.
         while self.restarting() && self.in_flight.load(Ordering::SeqCst) > 0 {
+            self.drain_waits.fetch_add(1, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(20));
         }
         // A reconnect is a new connection: nothing this one carried starts.

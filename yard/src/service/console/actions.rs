@@ -63,6 +63,8 @@ enum Effect {
     Pause(Option<String>),
     Resume,
     Stop(TicketId),
+    /// `restart` goes to these hosts' workers, which are connected.
+    Restart(Vec<String>),
 }
 
 fn parse<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Refusal> {
@@ -112,16 +114,19 @@ impl Console {
                             let Pause { reason } = parse(value)?;
                             let reason = super::super::pause_reason(reason.as_deref())
                                 .map_err(|why| Refusal::new(400, why))?;
-                            let line = match &reason {
-                                Some(reason) => format!("Paused launching: {reason}"),
-                                None => "Paused launching".to_string(),
+                            // A press that changes nothing writes no post.
+                            let same = state.paused
+                                && state.pause_reason == reason
+                                && state.paused_by.as_deref() == Some(OWNER);
+                            let post = match same {
+                                true => None,
+                                false => {
+                                    let line = super::super::pause_line(reason.as_deref());
+                                    Some(store.action_post(OWNER, None, &line)?.id)
+                                }
                             };
-                            let post = store.action_post(None, &line)?;
                             effect = Some(Effect::Pause(reason));
-                            Ok((
-                                json!({ "ok": true, "text": "Launching paused" }),
-                                Some(post.id),
-                            ))
+                            Ok((json!({ "ok": true, "text": "Launching paused" }), post))
                         }
                         "resume" => {
                             let Resume { confirm } = parse(value)?;
@@ -137,12 +142,16 @@ impl Console {
                             if !confirm && !reasons.is_empty() {
                                 return refuse(Refusal::confirm(reasons));
                             }
-                            let post = store.action_post(None, "Resumed launching")?;
+                            // A resume of launching that is on changes nothing.
+                            let (post, text) = match state.paused {
+                                true => (
+                                    Some(store.action_post(OWNER, None, "Resumed launching")?.id),
+                                    "Launching resumed",
+                                ),
+                                false => (None, "Launching is already on"),
+                            };
                             effect = Some(Effect::Resume);
-                            Ok((
-                                json!({ "ok": true, "text": "Launching resumed" }),
-                                Some(post.id),
-                            ))
+                            Ok((json!({ "ok": true, "text": text }), post))
                         }
                         "stop-lane" => {
                             let StopLane { ticket } = parse(value)?;
@@ -155,8 +164,16 @@ impl Console {
                             if found.state == TicketState::Closed {
                                 return refuse(Refusal::new(409, format!("{id} is closed")));
                             }
-                            if !store.is_claimed(id)? {
-                                return refuse(Refusal::new(409, format!("{id} is not running")));
+                            // Only the claims of this yardd's own host are its
+                            // lanes: a job on another host is stopped there.
+                            let mine = super::super::holder(&self.config.service.host);
+                            if !store.holds_claim(id, &mine)? {
+                                let held = store.is_claimed(id)?;
+                                let why = match held {
+                                    true => "is held by another host or role, not this lane host",
+                                    false => "is not running",
+                                };
+                                return refuse(Refusal::new(409, format!("{id} {why}")));
                             }
                             if store.parks()?.iter().any(|park| park.ticket == id) {
                                 return refuse(Refusal::new(
@@ -170,7 +187,8 @@ impl Console {
                                 ParkReason::Stopped,
                                 "the owner pressed Stop on the console".to_string(),
                             )?;
-                            let post = store.action_post(Some(id), &format!("Stopped {id}"))?;
+                            let post =
+                                store.action_post(OWNER, Some(id), &format!("Stopped {id}"))?;
                             effect = Some(Effect::Stop(id));
                             let text = format!("Stopped {id}; it is parked");
                             Ok((json!({ "ok": true, "text": text }), Some(post.id)))
@@ -187,7 +205,11 @@ impl Console {
                         }
                         "restart-workers" => {
                             let Empty {} = parse(value)?;
-                            let (restarted, down) = self.restart_workers();
+                            // Which workers are connected is read here; the
+                            // message goes once the transaction commits, so a
+                            // failed commit restarts nothing and the one-use
+                            // challenge cannot restart them again.
+                            let (restarted, down) = self.workers_up();
                             let mut text = match restarted.is_empty() {
                                 true => "No worker is connected".to_string(),
                                 false => {
@@ -202,38 +224,49 @@ impl Console {
                             // Only a press that restarted something is a post.
                             let post = match restarted.is_empty() {
                                 true => None,
-                                false => Some(store.action_post(None, &text)?.id),
+                                false => Some(store.action_post(OWNER, None, &text)?.id),
                             };
+                            if !restarted.is_empty() {
+                                effect = Some(Effect::Restart(restarted));
+                            }
                             Ok((json!({ "ok": true, "text": text }), post))
                         }
                         _ => Err(Refusal::new(404, format!("no action is named {action}"))),
                     }
                 })
             });
-        let stop = match (&done, effect) {
+        let (mut stop, mut restart) = (None, Vec::new());
+        match (&done, effect) {
             (Ok(_), Some(Effect::Pause(reason))) => {
                 state.paused = true;
                 state.pause_reason = reason;
                 state.paused_by = Some(OWNER.to_string());
-                None
             }
             (Ok(_), Some(Effect::Resume)) => {
                 state.paused = false;
                 state.pause_reason = None;
                 state.paused_by = None;
-                None
             }
-            (Ok(_), Some(Effect::Stop(id))) => Some(id),
-            _ => None,
-        };
-        drop(state);
-        // The park is recorded; now cancel the ticket's job through the job
-        // runner. A stop that fails is retried by the dispatcher's tick.
-        if let Some(id) = stop
-            && let Err(error) = self.lanes.stop_jobs(id, None, &self.shared)
-        {
-            eprintln!("yardd: console stop-lane {id}: {error}");
+            (Ok(_), Some(Effect::Stop(id))) => stop = Some(id),
+            (Ok(_), Some(Effect::Restart(hosts))) => restart = hosts,
+            _ => {}
         }
+        drop(state);
+        let mut done = done;
+        // The park is recorded; now cancel the ticket's job through the job
+        // runner. A stop that fails is retried by the dispatcher's tick: the
+        // ticket goes into `unlisted`, as when the dispatcher stops it.
+        if let Some(id) = stop {
+            let stopped = self.lanes.stop_jobs(id, None, &self.shared);
+            crate::dispatcher::note_stop(&mut self.shared.lock(), id, &stopped);
+            if let (Err(error), Ok(value)) = (stopped, &mut done) {
+                value["text"] = json!(format!(
+                    "Stopped {id}; it is parked. Its job did not stop yet, and yardd tries again ({error})"
+                ));
+            }
+        }
+        // The restart is committed; now send it.
+        self.restart_workers(&restart);
         match (refused, done) {
             (Some(refusal), Ok(_)) => refusal.answer(),
             (_, Ok(value)) => Answer::json(200, &value),
@@ -241,21 +274,35 @@ impl Console {
         }
     }
 
-    /// Send `restart` to the worker of every host that runs one, in config
-    /// order: the hosts it reached, and those not connected. The worker
-    /// re-execs itself; its jobs outlive it (worker.md, section 5).
-    pub(super) fn restart_workers(&self) -> (Vec<String>, Vec<String>) {
-        let (mut restarted, mut down) = (Vec::new(), Vec::new());
-        let workers = self.shared.workers.clone();
+    /// The hosts that run a worker, in config order: those with a worker
+    /// connected, and those not connected.
+    pub(super) fn workers_up(&self) -> (Vec<String>, Vec<String>) {
+        let (mut up, mut down) = (Vec::new(), Vec::new());
         for (name, host) in &self.config.hosts {
             if host.worker_token.is_none() {
                 continue;
             }
-            match workers.get(name).map(|c| c.send(&Message::Restart)) {
-                Some(Ok(())) => restarted.push(name.clone()),
-                _ => down.push(name.clone()),
+            match self.shared.workers.get(name).is_some() {
+                true => up.push(name.clone()),
+                false => down.push(name.clone()),
             }
         }
-        (restarted, down)
+        (up, down)
+    }
+
+    /// Send `restart` to the worker of each of `hosts`, in order. The worker
+    /// re-execs itself; its jobs outlive it (worker.md, section 5). A send
+    /// that fails is logged: the worker dropped since the press was read.
+    pub(super) fn restart_workers(&self, hosts: &[String]) {
+        for name in hosts {
+            let sent = self
+                .shared
+                .workers
+                .get(name)
+                .map(|c| c.send(&Message::Restart));
+            if !matches!(sent, Some(Ok(()))) {
+                eprintln!("yardd: console restart-workers: the worker on {name} was not reached");
+            }
+        }
     }
 }

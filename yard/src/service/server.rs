@@ -328,10 +328,21 @@ impl Server {
             }
             Command::Pause { reason, by } => {
                 let reason = super::pause_reason(reason.as_deref()).map_err(CliError::Usage)?;
+                let actor = by.clone().unwrap_or_else(|| "admin".to_string());
+                // The lock is held from the check to the change, as the
+                // console's button holds it: a pause that changes nothing
+                // writes no post.
                 let mut state = self.shared.lock();
+                let same = state.paused
+                    && state.pause_reason == reason
+                    && state.paused_by.as_deref() == Some(actor.as_str());
+                if !same {
+                    let store = Store::open_configured(&self.config, self.clock.clone())?;
+                    store.action_post(&actor, None, &super::pause_line(reason.as_deref()))?;
+                }
                 state.paused = true;
                 state.pause_reason = reason;
-                state.paused_by = Some(by.clone().unwrap_or_else(|| "admin".to_string()));
+                state.paused_by = Some(actor);
                 drop(state);
                 self.status()
             }

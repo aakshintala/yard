@@ -53,7 +53,10 @@ impl Store {
         write: impl FnOnce() -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
         let tx = self.transaction()?;
-        if !renew(&tx, held, self.now())? {
+        // A ticket the owner stopped from the console takes no write from a
+        // pass that began before the stop: it ends as one that lost its
+        // claim, which no error count includes.
+        if !renew(&tx, held, self.now())? || self.stopped_by_owner(held.ticket)? {
             return Err(StoreError::ClaimLost {
                 ticket: held.ticket,
                 holder: held.holder.to_string(),
@@ -164,6 +167,29 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?)
+    }
+
+    /// Whether the ticket's latest stop, with no release after it, is the
+    /// owner's Stop on the console: a `parked` with reason `stopped`. Read in
+    /// the same transaction as the write it fences, so a write either lands
+    /// before the stop commits or sees it.
+    pub fn stopped_by_owner(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        let last: Option<(String, String)> = self
+            .conn
+            .query_row(
+                "SELECT name, payload FROM events
+                 WHERE ticket_id = ?1
+                   AND name IN ('parked', 'spend.stopped', 'unparked', 'close.requested')
+                 ORDER BY seq DESC LIMIT 1",
+                [ticket.0],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(last.is_some_and(|(name, payload)| {
+            name == "parked"
+                && serde_json::from_str::<serde_json::Value>(&payload)
+                    .is_ok_and(|payload| payload["reason"] == "stopped")
+        }))
     }
 
     /// Whether anyone holds a live claim on the ticket.

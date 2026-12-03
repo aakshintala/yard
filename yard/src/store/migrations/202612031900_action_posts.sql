@@ -1,5 +1,6 @@
--- A new post kind `action`: the owner's press of a console button
--- (console-api.md, ticket 7). The `posts` kind CHECK is rebuilt as in
+-- A new post kind `action`: a press of a console button or `yard pause`
+-- (console-api.md, ticket 7), with `headline`, which only an action post
+-- carries so far: its body, one plain line. The `posts` kind CHECK is rebuilt as in
 -- 202612031500_parks, setting aside and putting back the rows that
 -- reference posts.
 CREATE TEMP TABLE aside_fired (id INTEGER PRIMARY KEY, fired_post INTEGER NOT NULL);
@@ -20,6 +21,7 @@ CREATE TABLE posts_new (
     reply_to  INTEGER REFERENCES posts_new (id),
     body      TEXT    NOT NULL,
     topic     INTEGER REFERENCES posts_new (id),
+    headline  TEXT,
     CHECK (kind NOT IN ('answer', 'reply', 'closed') OR reply_to IS NOT NULL),
     CHECK ((kind IN ('answer', 'reply', 'closed')) = (topic IS NOT NULL))
 ) STRICT;

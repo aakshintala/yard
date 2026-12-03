@@ -208,16 +208,31 @@ impl Gated<'_> {
     /// Fail unless the holder still has a live claim on the ticket.
     fn still_held(&self, ticket: crate::types::TicketId) -> Result<(), PortError> {
         match self.store.holds_claim(ticket, self.holder) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(PortError::ClaimLost {
-                port: "yardd",
-                message: StoreError::ClaimLost {
-                    ticket,
-                    holder: self.holder.to_string(),
-                }
-                .to_string(),
-            }),
+            Ok(true) => self.not_stopped(ticket),
+            Ok(false) => Err(self.lost(ticket)),
             Err(error) => Err(failed(format!("reading the claim: {error}"))),
+        }
+    }
+
+    /// Fail as a lost claim when the owner stopped the ticket from the
+    /// console since the pass began: a start waiting on a build slot must not
+    /// run a job on a ticket reported stopped.
+    fn not_stopped(&self, ticket: crate::types::TicketId) -> Result<(), PortError> {
+        match self.store.stopped_by_owner(ticket) {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(self.lost(ticket)),
+            Err(error) => Err(failed(format!("reading the record: {error}"))),
+        }
+    }
+
+    fn lost(&self, ticket: crate::types::TicketId) -> PortError {
+        PortError::ClaimLost {
+            port: "yardd",
+            message: StoreError::ClaimLost {
+                ticket,
+                holder: self.holder.to_string(),
+            }
+            .to_string(),
         }
     }
 }
@@ -295,6 +310,7 @@ impl Gated<'_> {
     ) -> Result<JobHandle, PortError> {
         self.brake(key, spec)?;
         if !takes_a_slot(spec.kind) {
+            self.not_stopped(spec.ticket)?;
             return go();
         }
         if !self.slots.take(key, self.queue) {
@@ -619,6 +635,49 @@ mod tests {
             lost.to_string().contains("no longer holds the claim"),
             "{lost}"
         );
+        assert_eq!(jobs.running.load(Ordering::SeqCst), 0);
+        assert_eq!(slots.in_use(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_start_queued_when_the_owner_stops_the_ticket_starts_nothing() {
+        let dir = std::env::temp_dir().join(format!("yard-gate-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("yard.db");
+        let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(
+            crate::types::Timestamp(1_000),
+        ));
+        let store = Store::open(&path, clock.clone()).unwrap();
+        let id = ticket(&store, "t", &[]).id;
+        store.claim(id, HOLDER, LEASE).unwrap();
+
+        let jobs = Arc::new(Held::default());
+        let slots = Arc::new(BuildSlots::new(1));
+        slots.reserve("b0", None);
+        let queued = {
+            let (jobs, slots, path) = (jobs.clone(), slots.clone(), path.clone());
+            std::thread::spawn(move || {
+                let store = Store::open(&path, clock).unwrap();
+                let gate = gate(&jobs, &slots, &store, FOREVER);
+                gate.start("c1", &spec(JobKind::Check)).unwrap_err()
+            })
+        };
+        slots.until(|taken| taken.queued == 1);
+        // The console parks it `stopped` while the start waits on a slot; the
+        // claim is still the holder's.
+        store
+            .append_event(
+                id,
+                "parked",
+                &serde_json::json!({"reason": "stopped", "step": "build", "seen": "", "logs": []}),
+            )
+            .unwrap();
+        slots.free_key("b0");
+
+        let lost = queued.join().unwrap();
+        assert!(matches!(lost, PortError::ClaimLost { .. }), "{lost:?}");
         assert_eq!(jobs.running.load(Ordering::SeqCst), 0);
         assert_eq!(slots.in_use(), 0);
         let _ = std::fs::remove_dir_all(&dir);

@@ -460,14 +460,20 @@ impl Store {
         }
     }
 
-    /// Insert `post`, ignoring its id, and return it with the id given.
-    /// Record the owner's press of a console button: an `action` post from
-    /// `owner` to `all`, about `ticket` when the press named one, whose body
-    /// is `line`, one plain line saying what the press did.
-    pub fn action_post(&self, ticket: Option<TicketId>, line: &str) -> Result<Post, StoreError> {
+    /// Record a press of a button: an `action` post from `by` (`owner` for
+    /// the console) to `all`, about `ticket` when the press named one, whose
+    /// body and headline are `line`, one plain line saying what the press
+    /// did.
+    pub fn action_post(
+        &self,
+        by: &str,
+        ticket: Option<TicketId>,
+        line: &str,
+    ) -> Result<Post, StoreError> {
         if line.trim().is_empty() || line.contains(['\n', '\r']) {
             return Err(StoreError::BlankPost);
         }
+        check_sender(by)?;
         let tx = self.join()?;
         if let Some(ticket) = ticket {
             self.ticket(ticket)?;
@@ -475,7 +481,7 @@ impl Store {
         let post = self.insert_post(Post {
             id: 0,
             at: self.now(),
-            sender: "owner".to_string(),
+            sender: by.to_string(),
             addressee: "all".to_string(),
             kind: PostKind::Action,
             ticket,
@@ -483,12 +489,26 @@ impl Store {
             body: line.to_string(),
             topic: None,
         })?;
+        self.conn
+            .execute("UPDATE posts SET headline = body WHERE id = ?1", [post.id])?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
         Ok(post)
     }
 
+    /// The headline stored with a post: `None` for a kind that carries none.
+    pub fn post_headline(&self, id: i64) -> Result<Option<String>, StoreError> {
+        let headline = self
+            .conn
+            .query_row("SELECT headline FROM posts WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(headline.flatten())
+    }
+
+    /// Insert `post`, ignoring its id, and return it with the id given.
     pub(super) fn insert_post(&self, post: Post) -> Result<Post, StoreError> {
         let id: i64 = self.conn.query_row(
             "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic)

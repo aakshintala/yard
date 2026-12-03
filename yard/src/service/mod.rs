@@ -69,6 +69,15 @@ pub struct Shared {
 /// The longest reason a pause may carry, in bytes.
 pub const PAUSE_REASON_MAX: usize = 200;
 
+/// The one plain line a pause is recorded under on the board and in the
+/// activity: "Paused launching: <reason>".
+pub fn pause_line(reason: Option<&str>) -> String {
+    match reason {
+        Some(reason) => format!("Paused launching: {reason}"),
+        None => "Paused launching".to_string(),
+    }
+}
+
 /// A pause's reason as it is held: `None` for none or a blank one; refused
 /// when it is more than one line or over [`PAUSE_REASON_MAX`] bytes.
 pub fn pause_reason(reason: Option<&str>) -> Result<Option<String>, String> {

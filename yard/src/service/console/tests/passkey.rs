@@ -227,7 +227,11 @@ pub(super) fn enrolled(name: &str) -> (World, Authenticator) {
 
 /// As [`enrolled`], with `[console] signed_writes` as given.
 pub(super) fn enrolled_with(name: &str, signed_writes: bool) -> (World, Authenticator) {
-    let world = world_with_signed_writes(name, signed_writes);
+    enrolled_in(world_with_signed_writes(name, signed_writes))
+}
+
+/// `world`, with a passkey enrolled and signed in.
+pub(super) fn enrolled_in(world: World) -> (World, Authenticator) {
     let mut phone = Authenticator::new(7);
     code(&world, "abcde-12345", "phone");
     let answer = enrol(world.addr, &phone, "abcde-12345");

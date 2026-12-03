@@ -23,7 +23,11 @@ struct World {
 /// Lanes that run no pass and record each ticket whose jobs they are asked
 /// to stop.
 #[derive(Default)]
-struct Stops(std::sync::Mutex<Vec<TicketId>>);
+struct Stops(
+    std::sync::Mutex<Vec<TicketId>>,
+    /// Every stop fails, before it lists any job.
+    std::sync::atomic::AtomicBool,
+);
 
 impl Stops {
     fn stopped(&self) -> Vec<TicketId> {
@@ -54,7 +58,10 @@ impl Lanes for Stops {
         _: &Shared,
     ) -> Result<(), crate::service::ServiceError> {
         self.0.lock().unwrap().push(ticket);
-        Ok(())
+        match self.1.load(std::sync::atomic::Ordering::SeqCst) {
+            true => Err(crate::service::ServiceError::UnknownHost("down".into())),
+            false => Ok(()),
+        }
     }
 
     fn adopt(
@@ -110,7 +117,15 @@ fn world_at(
     let dir = std::env::temp_dir().join(format!("yard-console-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let text = crate::config::testing::text("yard.db") + more;
+    let mut text = crate::config::testing::text("yard.db") + more;
+    // A host with a worker needs the address its worker connects to.
+    if more.contains("worker_token") {
+        text = text.replacen(
+            "\n[service]\n",
+            "\n[service]\nworker_listen = \"127.0.0.1:0\"\n",
+            1,
+        );
+    }
     let mut config = Config::parse(&text, &dir).unwrap();
     config.console = origin.map(|origin| crate::config::Console {
         listen: "127.0.0.1:7878".parse().unwrap(),

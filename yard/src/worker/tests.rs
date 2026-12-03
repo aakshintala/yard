@@ -382,8 +382,11 @@ fn a_restart_lets_the_call_in_flight_write_and_answer_before_the_worker_goes() {
         worker.queued.load(Ordering::SeqCst) == 1
     });
     yardd.send(&Message::Restart);
-    wait_until("the restart to be read", || worker.restarting());
-    std::thread::sleep(Duration::from_millis(200));
+    // The drain has found the call in flight and is waiting on it: it is at
+    // the boundary, and the worker must stay up until the call answers.
+    wait_until("the restart to wait on the call in flight", || {
+        worker.drain_waits.load(Ordering::SeqCst) > 0
+    });
     assert!(
         !running.is_finished(),
         "the worker went with a call in flight"

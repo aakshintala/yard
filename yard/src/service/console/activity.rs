@@ -43,7 +43,10 @@ pub fn list(store: &Store) -> Result<Value, StoreError> {
         items.push((change.at, yardd(change.at, "ci", None, &text)));
     }
     for post in store.posts_since(today)? {
-        if post.sender == OWNER {
+        if post.kind == PostKind::Action {
+            let text = action_text(&post);
+            items.push((post.at, yardd(post.at, "button", post.ticket, &text)));
+        } else if post.sender == OWNER {
             if let Some(text) = owner_text(&post) {
                 items.push((post.at, yardd(post.at, "button", post.ticket, &text)));
             }
@@ -109,15 +112,28 @@ fn owner_text(post: &Post) -> Option<String> {
         PostKind::Answer => format!("You answered {to}'s question"),
         PostKind::Closed => format!("You closed a topic with {to}"),
         PostKind::Note => format!("You left a note for {to}"),
-        // A button's post says what it did ("Paused launching: ..."); the
-        // line names who pressed it.
-        PostKind::Action => {
-            let mut chars = post.body.chars();
-            let first = chars.next().map(|c| c.to_lowercase().to_string());
-            format!("You {}{}", first.unwrap_or_default(), chars.as_str())
-        }
         _ => return None,
     })
+}
+
+/// The line for an `action` post: its body, which says what the press did
+/// ("Paused launching: ..."), under the name of who pressed it: "You
+/// paused ..." for the owner, "Flywheel paused ..." for an actor.
+fn action_text(post: &Post) -> String {
+    let who = match post.sender.as_str() {
+        OWNER => "You".to_string(),
+        name => {
+            let mut chars = name.chars();
+            chars.next().map_or(String::new(), |first| {
+                first.to_uppercase().chain(chars).collect()
+            })
+        }
+    };
+    let mut chars = post.body.chars();
+    let first: String = chars
+        .next()
+        .map_or(String::new(), |c| c.to_lowercase().collect());
+    format!("{who} {first}{}", chars.as_str())
 }
 
 /// A role's post, as `roles/{name}.posts` shows it.

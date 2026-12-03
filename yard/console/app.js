@@ -622,9 +622,9 @@ async function sheetForAction(k, lane) {
   if (need && !data[need]) await load(need);
   if (need && !data[need]) { toast(`Could not load ${need}`); return; }
   const H = {
-    "restart-role": ["Restart a role", `<p>The role's process stops and starts again. It rereads its status, its posts and your notes; nothing on the board is lost. Lanes keep running.</p>`
+    "restart-role": ["Restart a role", `<p>Stops the role's current session. It starts again the next time something is addressed to it. Nothing on the board is lost. Lanes keep running.</p>`
       + (need === "roles" ? picker(data.roles.roles.map(r => [r.name, r.doing || ""])) : "")],
-    "restart-workers": ["Restart yardd's workers", `<p>The worker processes on each lane host restart. Running builds and checks are stopped and rerun from their last step; lanes resume from the event log. The store is not touched.</p>`],
+    "restart-workers": ["Restart yardd's workers", `<p>The worker process on each connected lane host restarts itself. Running jobs keep running: they outlive the worker, which picks them up again when it reconnects. A host that is not connected is named in the answer. The store is not touched.</p>`],
     "stop-lane": ["Stop a lane", `<p>The lane's current job is cancelled and the ticket is parked with the reason "stopped by you". Its worktree and PR stay.</p>`
       + (need === "tickets" ? picker(data.tickets.tickets.filter(t => t.group === "flight" || t.group === "parked").map(t => [t.id, t.position, t.id === lane])) : "")]
   }[k];
