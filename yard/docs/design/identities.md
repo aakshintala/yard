@@ -34,6 +34,18 @@ Rejected: one token per host shared by its lanes (a lane could then post as any 
 | `ticket close` | | yes | yes | | | | held (after merge only) | |
 | `ticket tier` | | yes | yes | yes | | | | |
 | `ticket block`, `unblock` | | yes | yes | yes | | | | |
+| `ticket mark` | | yes | yes | yes | yes | | | |
+| `note` (parks.md) | | yes | yes | yes | yes | | | |
+| `park move` | yes, with passkey | yes | the park's taker | the park's taker | the park's taker | | | |
+| `unpark --ruling`, `--body`, `--ci-job`, `--waive-proof` | | yes | the park's taker | the park's taker | the park's taker | | | |
+| `unpark --model` (models.md) | | yes | | yes | yes | | | |
+| `job cancel` | | yes | | yes | yes | | | |
+| `caps` (repos.md) | | yes | | yes | lower only | | | |
+| `cache clear` (repos.md) | | yes | | yes | yes | | | |
+| `slot run` (repos.md) | | | | | | own, on its host | held | |
+| `commitment add`, `done`, `drop`, `list` (roles.md) | | yes | own role | own role | own role | | | |
+| `lesson add`, `rescope`, `retire` (roles.md) | | | own role | own role | own role | | | |
+| `miss` (roles.md) | yes | yes | yes | yes | yes | | | |
 | `claim` | | yes | | | | | holder `run@<host>` only | |
 | `run` | | yes | | yes | | own | held | |
 | `ack` | | yes | yes | yes | yes | | | |
@@ -42,7 +54,7 @@ Rejected: one token per host shared by its lanes (a lane could then post as any 
 | `settle` | | yes | yes | | | | | |
 | Owner answer (decision kind `owner`) | yes, with passkey | | | | | | | |
 | `pause`, `resume` | yes, with passkey | yes | | yes | | | | |
-| `post`, `read`, `wait` (board, stage 2) | note or answer, with passkey | yes | yes | yes | yes | yes | | |
+| `post`, `read`, `wait` (board, stage 2) | note or answer, with passkey | yes | yes | yes | yes | `read` and `wait` only | | |
 | Ratify a team decision (stage 2) | | | yes, not its own | yes, not its own | yes, not its own | | | |
 | Append conductor events | | yes | | | | | held, not `review.done` or `verify.done` | `review.done`, `verify.done` for tickets yardd sent it |
 | `gh-token` (agents App installation token) | | yes | | | | own repo, `contents` read | any configured repo, conductor permission set | repo of a ticket yardd sent it, `contents` read |
@@ -59,6 +71,12 @@ Roles come from `[roles.<name>]` in the config, so the table's three role column
 - The shared set is every row where all three role columns say yes.
 - A row where the three columns differ is a grant, named by its command: `close`, `tier`, `block`, `run`, `pause`, `settle`, and so on for each such row. `[roles.<name>] may` lists a role's grants.
 - `surveyor`, `flywheel` and `switchyard` hold by default the grants their columns show, so the table stays true for them with no `may` line.
+- `own role` in a cell means the role acts on its own rows only: a role cannot add another role's commitment or change another's lessons. It is part of the shared set and is not a grant.
+- `the park's taker` means the role named in the park's `for` (parks.md section 2). It is checked against the park, not granted by `may`.
+- `lower only`: the role that tends the host may reduce a cap when the host is short of memory or disk; raising one is the scheduler's call. `unpark --model` is the one row whose grant is not named by its command: it is the `models` grant of models.md section 3. Flywheel and switchyard hold it by default, because each runs tickets, and `may = ["models"]` gives it to another role.
+- No row releases a claim by hand. A ticket's claim is a lease: when its holder dies the lease runs out and the next claim replaces it (contracts.md, Store). Per-ticket file claims are cut (spec section 6), so there is none to leak.
+- A post sent with `--direct` carries the sender's own identity from its token, as every post does; the flag changes delivery, not the sender, so it needs no row.
+- A lane posts nothing to the board. It asks through its job's result, which parks (parks.md section 3), so the board's refusal of a sender `lane:t-<n>` is the intended rule and the `post` row's Lane cell is read as `read` and `wait` only.
 - `workflows` is one more grant, which no column shows: a `gh-token` that carries the `workflows` permission (section 5). Switchyard holds it by default.
 
 A role named only in the config (such as `coordinator`) has the shared set and no grant until its section lists one. An unknown grant fails the config load. The config file is admin's, so adding a grant is the owner's step. Rejected: `rights = "<existing role>"`, which copies a column whose meaning is one role's name. Rejected: a full permission list per role in config; a list of every row invites a role section that silently lacks `post`.
@@ -398,3 +416,12 @@ Done when:
 - `worker.toml` `only_marked`; `yard ticket mark <id> host:<name>`; a ticket's `outside` flag, set as in section 3.
 - The dispatcher offers an `only_marked` host only tickets marked for it with `outside` false, and offers a marked ticket to no other host.
 - Tests: an unmarked ticket and a marked `outside` ticket are not offered to the host; a marked one is.
+
+### 13. Rows for the commands the later designs added
+
+Depends on: 10; each row is enforced when its command is built.
+
+Done when:
+- [ ] The permission table's rows for `ticket mark`, `note`, `park move`, the `unpark` flags, `job cancel`, `caps`, `cache clear`, `slot run`, `commitment`, `lesson` and `miss` are enforced as written; `own role` and `the park's taker` are checked against the caller's token and the park's `for`.
+- [ ] A lane token is refused `post`.
+- [ ] Tests: one refusal and one success per new row; a role is refused another role's `lesson add` and `commitment drop`; a role that is not a park's taker is refused `park move` and `unpark --ruling` on it; a lane token's `post` is refused and its `read` is not.
