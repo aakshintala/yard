@@ -8,11 +8,12 @@ const assert = require("node:assert/strict");
 const src = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
 
 /* A page whose elements are made on first use, one per selector. */
-function boot({ fixtures, fetch, get }) {
-  const els = {}, listeners = {}, store = new Map();
+function boot({ fixtures, fetch, get, hash = "", wide = false }) {
+  const els = {}, listeners = {}, winListeners = {}, store = new Map();
+  let isWide = wide;
   const el = sel => els[sel] || (els[sel] = {
     sel, innerHTML: "", textContent: "", value: "", hidden: false, open: false, disabled: false, dataset: {}, style: {},
-    classList: { toggle() {} }, setAttribute() {}, focus() {}, showModal() {}, close() {}
+    classList: { toggle() {} }, setAttribute() {}, focus() {}, showModal() {}, close() {}, click() { this.clicked = (this.clicked || 0) + 1; }
   });
   const document = {
     title: "", hidden: false, activeElement: null, body: { style: {} },
@@ -21,7 +22,9 @@ function boot({ fixtures, fetch, get }) {
   };
   const ctx = vm.createContext({
     document, URLSearchParams, JSON, Promise, Date, setTimeout, clearTimeout, console,
-    location: { search: fixtures ? "?fixtures=1" : "", href: "https://yard.example/" }, setInterval() {}, fetch, URL, btoa,
+    location: { search: fixtures ? "?fixtures=1" : "", hash, href: "https://yard.example/" },
+    window: { addEventListener: (n, f) => { winListeners[n] = f; }, scrollTo() {}, matchMedia: () => ({ matches: isWide }) },
+    setInterval() {}, fetch, URL, btoa,
     /* A browser with a passkey: `get` stands in for the device's prompt. */
     PublicKeyCredential: { parseRequestOptionsFromJSON: o => o },
     navigator: { credentials: { get: get || (async () => ({ toJSON: () => ({ id: "cred" }) })) } },
@@ -30,7 +33,10 @@ function boot({ fixtures, fetch, get }) {
   vm.runInContext(src, ctx);
   const run = code => vm.runInContext(code, ctx);
   const click = async button => listeners.click({ target: { closest: () => button }, preventDefault() {} });
-  return { el, run, click, input: target => listeners.input({ target }), document, store };
+  const key = (k, mods = {}) => { const e = { key: k, prevented: false, preventDefault() { this.prevented = true; }, ...mods }; listeners.keydown(e); return e; };
+  const go = h => { ctx.location.hash = h; winListeners.hashchange(); };
+  const resize = w => { isWide = w; winListeners.resize(); };
+  return { el, run, click, key, go, ctx, resize, input: target => listeners.input({ target }), document, store };
 }
 const tick = () => new Promise(r => setTimeout(r, 0));
 const down = async () => ({ ok: false, status: 404, text: async () => "", json: async () => ({}) });
@@ -180,6 +186,162 @@ test("the page title counts the topics that owe the owner", async () => {
   assert.equal(page.document.title, "(3) Yard");
   page.run(`data["needs-you"] = { topics: [], alerts: [] }; render()`);
   assert.equal(page.document.title, "Yard");
+});
+
+test("the hash names the tab and the open item, and a bad hash falls back to Needs you", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const parse = h => JSON.parse(page.run(`JSON.stringify(parseRoute(${JSON.stringify(h)}))`));
+  assert.deepEqual(parse("#tickets/t/t-49"), { tab: "tickets", detail: { kind: "t", id: "t-49" } });
+  assert.deepEqual(parse("#needs/topic/12"), { tab: "needs", detail: { kind: "topic", id: "12" } });
+  assert.deepEqual(parse("#roles"), { tab: "roles", detail: null });
+  assert.deepEqual(parse(""), { tab: "needs", detail: null });
+  assert.deepEqual(parse("#nope/x/1"), { tab: "needs", detail: null });
+  assert.deepEqual(parse("#roles/r/%E0"), { tab: "roles", detail: null });
+  assert.equal(page.run(`routeOf("roles", { kind: "r", id: "a b/c" })`), "roles/r/a%20b%2Fc");
+  assert.deepEqual(parse("#" + page.run(`routeOf("roles", { kind: "r", id: "a b/c" })`)), { tab: "roles", detail: { kind: "r", id: "a b/c" } });
+});
+
+test("a pasted link opens its view, a row click sets the hash, and Back closes it", async () => {
+  const page = boot({ fixtures: true, fetch: down, hash: "#tickets/t/t-49" });
+  await tick();
+  assert.equal(page.run("state.tab"), "tickets");
+  assert.equal(page.run("state.detail.id"), "t-49");
+  await page.click({ dataset: { open: "topic", id: "3" } });
+  assert.equal(page.ctx.location.hash, "tickets/topic/3");
+  page.go("tickets/topic/3");
+  assert.equal(page.run("state.detail.kind"), "topic");
+  page.go("tickets/t/t-49");   // Back
+  assert.equal(page.run("state.detail.kind"), "t");
+  page.go("tickets");
+  assert.equal(page.run("state.detail"), null);
+  assert.equal(page.el("#detail").hidden, true);
+});
+
+test("the open item's row is marked, and only that row", async () => {
+  const page = boot({ fixtures: true, fetch: down, wide: true });
+  await tick();
+  const row = (open, id) => ({ dataset: { open, id }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, focus() {} });
+  const rows = [row("topic", "1"), row("topic", "2"), row("t", "2")];
+  page.document.querySelectorAll = sel => sel === "#main .row[data-open]" ? rows : [];
+  page.go("needs/topic/2");
+  assert.deepEqual(rows.map(r => r.attrs["aria-current"]), ["false", "true", "false"]);
+  page.go("needs");
+  assert.deepEqual(rows.map(r => r.attrs["aria-current"]), ["false", "false", "false"]);
+});
+
+/* Serves the checked-in fixtures, so a screen has its real data. */
+const fromFixtures = async url => {
+  try {
+    const text = fs.readFileSync(path.join(__dirname, url), "utf8");
+    return { ok: true, status: 200, text: async () => text, json: async () => JSON.parse(text) };
+  } catch { return down(); }
+};
+
+test("a ticket opened by link shows the segment that holds its row", async () => {
+  const pasted = boot({ fixtures: true, fetch: fromFixtures, hash: "#tickets/t/t-49" });   // t-49 is parked
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(pasted.run("state.tseg"), "parked");
+  assert.match(pasted.el("#main").innerHTML, /data-id="t-49"/);
+  const page = boot({ fixtures: true, fetch: fromFixtures, hash: "#tickets" });
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(page.run("state.tseg"), "flight");
+  page.go("tickets/t/t-55");   // ready
+  assert.equal(page.run("state.tseg"), "ready");
+  assert.match(page.el("#main").innerHTML, /data-id="t-55"/);
+});
+
+test("a topic listed twice marks the row that was opened", async () => {
+  const page = boot({ fixtures: true, fetch: down, wide: true });
+  await tick();
+  const row = (id, src) => ({ dataset: { open: "topic", id, ...(src && { src }) }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, focus() {} });
+  const waiting = row("2"), alert = row("2", "alert");
+  page.document.querySelectorAll = sel => sel === "#main .row[data-open]" ? [waiting, alert] : [];
+  const marks = () => [waiting, alert].map(r => r.attrs["aria-current"]);
+  await page.click(alert); page.go("needs/topic/2");
+  assert.deepEqual(marks(), ["false", "true"]);
+  await page.click(waiting);   // the same item, from the other row
+  assert.deepEqual(marks(), ["true", "false"]);
+  page.go("needs"); page.go("needs/topic/2");   // a pasted link: the first row
+  assert.deepEqual(marks(), ["true", "false"]);
+});
+
+test("the page scroll lock follows the viewport width while a detail is open", async () => {
+  const page = boot({ fixtures: true, fetch: down, wide: true });
+  await tick();
+  const body = page.document.body.style;
+  page.go("needs/topic/2");
+  assert.equal(body.overflow, "");
+  page.resize(false);
+  assert.equal(body.overflow, "hidden");
+  page.resize(true);
+  assert.equal(body.overflow, "");
+  page.resize(false); page.go("needs");   // closing the detail unlocks
+  assert.equal(body.overflow, "");
+});
+
+test("j and k step through the rows and stop at the ends", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const step = (n, i, d) => page.run(`step(${n}, ${i}, ${d})`);
+  assert.equal(step(3, -1, 1), 0);
+  assert.equal(step(3, -1, -1), 2);
+  assert.equal(step(3, 0, -1), 0);
+  assert.equal(step(3, 2, 1), 2);
+  assert.equal(step(3, 1, 1), 2);
+  assert.equal(step(0, -1, 1), -1);
+});
+
+test("keys do nothing while typing, except Esc and the send chord", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const act = (key, ctx, mods = {}) => page.run(`keyAction(${JSON.stringify({ key, ...mods })}, ${JSON.stringify({ typing: false, sheet: false, g: false, ...ctx })})`);
+  assert.equal(act("j", {}), "next");
+  assert.equal(act("ArrowUp", {}), "prev");
+  assert.equal(act("j", { typing: true }), null);
+  assert.equal(act("r", { typing: true }), null);
+  assert.equal(act("?", { typing: true }), null);
+  assert.equal(act("Escape", { typing: true }), "clear");
+  assert.equal(act("Escape", { sheet: true }), null);
+  assert.equal(act("Enter", { typing: true }, { metaKey: true }), "send");
+  assert.equal(act("Enter", { typing: true }, { ctrlKey: true }), "send");
+  assert.equal(act("Enter", { typing: true }), null);
+  assert.equal(act("j", { sheet: true }), null);
+  assert.equal(act("j", {}, { metaKey: true }), null);
+  assert.equal(act("t", { g: true }), "tab:tickets");
+  assert.equal(act("a", { g: true }), "tab:activity");
+  assert.equal(act("t", {}), null);
+  assert.equal(act("?", {}), "help");
+});
+
+test("g then t switches tab, Esc clears the selection, Cmd-Enter in the reply box sends", async () => {
+  const page = boot({ fixtures: true, fetch: down, hash: "#needs/topic/1" });
+  await tick();
+  page.key("g"); page.key("t");
+  assert.equal(page.ctx.location.hash, "tickets");
+  page.go("tickets");
+  assert.equal(page.run("state.tab"), "tickets");
+  page.go("tickets/topic/1");
+  const box = page.el("#reply-text");
+  Object.assign(box, { tagName: "TEXTAREA", id: "reply-text" });
+  page.document.activeElement = box;
+  page.key("j");
+  const send = page.el("#detail [data-reply]");
+  const e = page.key("Enter", { metaKey: true });
+  assert.equal(send.clicked, 1);
+  assert.equal(e.prevented, true);
+  page.key("Escape");
+  assert.equal(page.ctx.location.hash, "tickets");
+});
+
+test("a draft reply survives switching to another topic and back", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const topic = id => ({ id, kind: "note", at: 1, last_at: 1, from: "owner", to: "surveyor", ticket: null, label: "note", keep_list: false,
+    title: "t", state: "open", owes: "owner", closed_at: null, closed_by: null, question: null, posts: [] });
+  page.go("needs/topic/1");
+  page.input({ dataset: { draft: "1" }, value: "half a thought" });
+  page.go("needs/topic/2");
+  assert.doesNotMatch(page.run(`topicView(${JSON.stringify(topic(2))})`), /half a thought/);
+  page.go("needs/topic/1");
+  assert.match(page.run(`topicView(${JSON.stringify(topic(1))})`), /half a thought/);
 });
 
 (async () => {

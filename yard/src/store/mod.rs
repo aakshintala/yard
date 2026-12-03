@@ -11,6 +11,7 @@ mod github_calls;
 mod owner;
 mod posts;
 mod reviews;
+mod roles;
 mod runs;
 mod service;
 mod slots;
@@ -37,8 +38,9 @@ pub use github_calls::GithubCall;
 pub use owner::{Challenge, MAX_CHALLENGES, OwnerCredential};
 pub use posts::{NewPost, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic};
 pub use reviews::{Finding, FindingState, ReviewKind, Verdict};
+pub use roles::{ROLES, RoleStatus};
 pub use runs::{Job, Run};
-pub use service::{Spend, UnfinishedJob};
+pub use service::{MainChange, Spend, UnfinishedJob};
 pub use slots::Caps;
 pub use tickets::{NewTicket, Ticket, TicketKind, TicketState};
 pub use tokens::{NewToken, Revoke, Token};
@@ -129,6 +131,10 @@ pub enum StoreError {
     NoAddressee,
     #[error("close a topic with yard close, not a post of kind closed")]
     CloseByPost,
+    #[error("{0} is not a role: the roles are surveyor, flywheel and switchyard")]
+    UnknownRole(String),
+    #[error("say what the role is doing: --doing is blank")]
+    BlankDoing,
 }
 
 fn list(tickets: &[TicketId]) -> String {

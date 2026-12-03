@@ -602,7 +602,7 @@ fn a_failed_job_parks_with_a_report_and_the_next_pass_tries_the_step_again() {
 }
 
 #[test]
-fn a_bug_is_diagnosed_first_and_the_build_is_told_where_the_report_is() {
+fn a_bug_is_diagnosed_first_and_the_build_is_given_the_report() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Bug, &[]);
 
@@ -625,10 +625,13 @@ fn a_bug_is_diagnosed_first_and_the_build_is_told_where_the_report_is() {
             .brief
             .starts_with("Add the widget\n\nIt should hold three items.")
     );
+    // The fake's report is no file, so the brief says it cannot be read.
     assert!(
         started[1]
             .brief
-            .ends_with("Diagnosis report: logs/job-2.log")
+            .contains("## Diagnosis report\n\n(the report at logs/job-2.log cannot be read"),
+        "{}",
+        started[1].brief
     );
 }
 
@@ -1145,7 +1148,7 @@ fn a_merged_ticket_gets_one_note_with_its_decisions_its_issue_closed_and_its_wor
     let decide = |kind, text, doc, by| {
         world
             .store
-            .record_decision(ticket, kind, text, doc, by)
+            .record_decision(ticket, kind, text, doc, None, by)
             .unwrap()
     };
     decide(
@@ -2173,7 +2176,14 @@ fn a_question_pass_with_questions_parks_and_the_answers_reach_the_build() {
     let answer = "The widget refuses a fifth item with an error";
     world
         .store
-        .record_decision(ticket, yard::store::DecisionKind::Owner, answer, None, None)
+        .record_decision(
+            ticket,
+            yard::store::DecisionKind::Owner,
+            answer,
+            None,
+            None,
+            None,
+        )
         .unwrap();
     let by = "surveyor".to_string();
     append(&world, ticket, &Event::QuestionsAnswered { by });

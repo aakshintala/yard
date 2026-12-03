@@ -1,88 +1,88 @@
 {
-  "name": "flywheel",
   "doing": "holding t-56 until t-38 lands",
-  "since": 1796219760000,
-  "waiting": [
-    "CI on t-41",
-    "t-38's lane agent to clear the conflict",
-    "t-58's plan"
-  ],
+  "name": "flywheel",
   "posts": [
     {
-      "id": 210,
       "at": 1796220360000,
-      "sender": "flywheel",
+      "decision": null,
+      "id": 15,
       "kind": "report",
-      "ticket": null,
       "lines": [
         "Next free slots: t-55, t-56 (after t-38), t-58 (after its plan)"
       ],
-      "decision": null
+      "sender": "flywheel",
+      "ticket": null
     },
     {
-      "id": 209,
       "at": 1796219880000,
-      "sender": "flywheel",
-      "kind": "decision",
-      "ticket": "t-56",
-      "lines": [
-        "Hold t-56 until t-38 lands: both touch the dispatcher."
-      ],
       "decision": {
-        "id": "D-yard-9",
-        "ratified_by": "surveyor",
-        "ratified_at": 1796220060000
-      }
+        "id": "D-56-1",
+        "ratified_at": null,
+        "ratified_by": "surveyor"
+      },
+      "id": 14,
+      "kind": "decision",
+      "lines": [
+        "D-56-1: hold t-56 until t-38 lands: both touch the dispatcher."
+      ],
+      "sender": "flywheel",
+      "ticket": "t-56"
     },
     {
-      "id": 208,
       "at": 1796219760000,
-      "sender": "flywheel",
+      "decision": null,
+      "id": 13,
       "kind": "alert",
-      "ticket": "t-38",
       "lines": [
         "t-38 parked twice on a merge conflict. Lane agent started."
       ],
-      "decision": null
+      "sender": "flywheel",
+      "ticket": "t-38"
     },
     {
-      "id": 207,
       "at": 1796208180000,
-      "sender": "flywheel",
+      "decision": null,
+      "id": 9,
       "kind": "report",
-      "ticket": null,
       "lines": [
         "Red main cause: runner timeout, not t-35",
         "Revert #47 closed",
         "Launches resumed"
       ],
-      "decision": null
+      "sender": "flywheel",
+      "ticket": null
     },
     {
-      "id": 206,
       "at": 1796207460000,
-      "sender": "flywheel",
+      "decision": null,
+      "id": 8,
       "kind": "alert",
-      "ticket": null,
       "lines": [
         "Red main on yard at the t-35 merge. Launches held; revert PR #47 opened."
       ],
-      "decision": null
+      "sender": "flywheel",
+      "ticket": null
     },
     {
-      "id": 205,
       "at": 1796198400000,
-      "sender": "flywheel",
+      "decision": {
+        "id": null,
+        "ratified_at": null,
+        "ratified_by": null
+      },
+      "id": 4,
       "kind": "decision",
-      "ticket": null,
       "lines": [
         "Box lane cap 3 → 4 while builds stay under 2 slots."
       ],
-      "decision": {
-        "id": "D-yard-7",
-        "ratified_by": "switchyard",
-        "ratified_at": 1796198760000
-      }
+      "sender": "flywheel",
+      "ticket": null
     }
+  ],
+  "since": 1796219760000,
+  "waiting": [
+    "CI on t-41",
+    "t-38's lane agent to clear the conflict",
+    "t-58's plan"
   ]
 }

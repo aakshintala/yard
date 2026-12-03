@@ -238,7 +238,9 @@ impl Console {
                     Answer::error(500, true)
                 }
             },
+            "/api/activity" => self.read("/api/activity", |store| activity::list(store).map(Some)),
             "/api/tickets" => self.read("/api/tickets", |store| tickets::list(store).map(Some)),
+            "/api/roles" => self.read("/api/roles", |store| roles::list(store).map(Some)),
             "/api/needs-you" => {
                 self.read("/api/needs-you", |store| topics::needs_you(store).map(Some))
             }
@@ -258,6 +260,8 @@ impl Console {
                         Ok(id) => self.read("/api/tickets/{id}", |store| tickets::one(store, id)),
                         Err(_) => Answer::error(404, true),
                     }
+                } else if let Some(name) = path.strip_prefix("/api/roles/") {
+                    self.read("/api/roles/{name}", |store| roles::one(store, name))
                 } else if let Some(id) = path.strip_prefix("/api/topics/") {
                     match id.parse::<i64>() {
                         Ok(id) => self.read("/api/topics/{id}", |store| topics::one(store, id)),
@@ -468,7 +472,9 @@ fn write(
     stream.flush()
 }
 
+mod activity;
 mod passkey;
+mod roles;
 #[cfg(test)]
 use passkey::CHALLENGE_LIFE;
 pub use passkey::relying_party;

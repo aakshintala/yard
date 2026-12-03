@@ -1,0 +1,315 @@
+//! `GET /api/activity` through a socket, from a store seeded with the shapes
+//! of the fixture's rows: merges, parks, CI, a red main, the owner's writes
+//! and the roles' posts, with yesterday's left out.
+
+use std::time::Duration;
+
+use super::tickets::{append, at, json_of, rebuilt, sha, ticket_n};
+use super::*;
+use crate::conductor::{Event, ParkReason, ParkReport, Step};
+use crate::store::{DecisionKind, NewPost, PostKind};
+use crate::types::PrNumber;
+
+fn post(
+    world: &World,
+    sender: &str,
+    to: &str,
+    kind: PostKind,
+    ticket: Option<TicketId>,
+    body: &str,
+) -> i64 {
+    world
+        .store
+        .new_post(&NewPost {
+            sender: sender.to_string(),
+            addressee: Some(to.to_string()),
+            kind,
+            ticket,
+            reply_to: None,
+            body: body.to_string(),
+        })
+        .unwrap()
+        .id
+}
+
+fn parked(reason: ParkReason, step: Step, seen: &str) -> Event {
+    Event::Parked(ParkReport {
+        step,
+        reason,
+        seen: seen.to_string(),
+        logs: Vec::new(),
+    })
+}
+
+#[test]
+fn activity_merges_todays_events_and_posts_newest_first() {
+    let world = world("activity", Duration::from_secs(5));
+    let t35 = ticket_n(&world, 35, "example/yard", "Base check", "", None);
+    let t38 = ticket_n(&world, 38, "example/yard", "Dispatcher", "", None);
+    let t39 = ticket_n(&world, 39, "example/yard", "Base run", "", None);
+    let t41 = ticket_n(&world, 41, "example/fiber", "Fade the notice", "", None);
+    let t49 = ticket_n(&world, 49, "example/fiber", "Renamed panes", "", None);
+
+    // Yesterday: none of it shows.
+    at(&world, 1_796_160_000_000);
+    append(&world, t35, &[Event::Pushed { commit: sha("a") }]);
+    post(
+        &world,
+        "flywheel",
+        "all",
+        PostKind::Report,
+        None,
+        "Yesterday's report",
+    );
+    assert!(world.store.record_main("example/yard", true).unwrap());
+    at(&world, 1_796_165_000_000);
+    assert!(world.store.record_main("example/yard", false).unwrap());
+
+    // Today, from 00:00 UTC at 1_796_169_600_000.
+    at(&world, 1_796_197_200_000);
+    post(
+        &world,
+        "switchyard",
+        "all",
+        PostKind::Report,
+        None,
+        "Nightly backup pushed 03:00\nStore 41 MB",
+    );
+    at(&world, 1_796_200_260_000);
+    world
+        .store
+        .record_decision(
+            t39,
+            DecisionKind::Team,
+            "The base run uses the base branch's tip.",
+            None,
+            Some("surveyor"),
+            Some("flywheel"),
+        )
+        .unwrap();
+    post(
+        &world,
+        "surveyor",
+        "all",
+        PostKind::Decision,
+        Some(t39),
+        &format!("D-{}-1: the base run uses the base branch's tip.", t39.0),
+    );
+    at(&world, 1_796_203_200_000);
+    append(
+        &world,
+        t35,
+        &[Event::Merged {
+            pr: PrNumber(46),
+            commit: sha("b"),
+        }],
+    );
+    at(&world, 1_796_207_460_000);
+    assert!(world.store.record_main("example/yard", true).unwrap());
+    // Read red again: no second record.
+    assert!(!world.store.record_main("example/yard", true).unwrap());
+    post(
+        &world,
+        "flywheel",
+        "owner",
+        PostKind::Alert,
+        None,
+        "Red main on yard at the t-35 merge.",
+    );
+    at(&world, 1_796_208_180_000);
+    assert!(world.store.record_main("example/yard", false).unwrap());
+    at(&world, 1_796_209_320_000);
+    append(
+        &world,
+        t49,
+        &[parked(
+            ParkReason::Questions,
+            Step::Questions,
+            "no doc settles it",
+        )],
+    );
+    let question = post(
+        &world,
+        "surveyor",
+        "owner",
+        PostKind::Question,
+        Some(t49),
+        "What does a renamed tab show?",
+    );
+    at(&world, 1_796_211_600_000);
+    post(
+        &world,
+        "owner",
+        "surveyor",
+        PostKind::Note,
+        None,
+        "Look at t-58 first.",
+    );
+    at(&world, 1_796_216_700_000);
+    world
+        .store
+        .new_post(&NewPost {
+            sender: "owner".to_string(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: Some(t49),
+            reply_to: Some(question),
+            body: "Its new name.".to_string(),
+        })
+        .unwrap();
+    at(&world, 1_796_219_340_000);
+    append(&world, t41, &[Event::Pushed { commit: sha("c") }]);
+    at(&world, 1_796_219_760_000);
+    append(
+        &world,
+        t38,
+        &[
+            parked(ParkReason::MergeConflict, Step::MergeMain, "2 files"),
+            Event::Unparked {
+                by: "flywheel".to_string(),
+            },
+        ],
+    );
+    post(
+        &world,
+        "flywheel",
+        "owner",
+        PostKind::Alert,
+        Some(t38),
+        "t-38 parked on a merge conflict. Lane agent started.",
+    );
+    at(&world, 1_796_220_360_000);
+    post(
+        &world,
+        "flywheel",
+        "all",
+        PostKind::Report,
+        None,
+        "Next free slots: t-55",
+    );
+    at(&world, 1_796_221_000_000);
+
+    let reply = json_of(&world, "/api/activity");
+    rebuilt("activity.json", &reply);
+    let rows: Vec<(i64, String, String, String)> = reply["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            let line = match &item["post"] {
+                Value::Null => item["text"].as_str().unwrap().to_string(),
+                post => post["lines"][0].as_str().unwrap().to_string(),
+            };
+            (
+                item["at"].as_i64().unwrap(),
+                item["source"].as_str().unwrap().to_string(),
+                item["kind"].as_str().unwrap().to_string(),
+                line,
+            )
+        })
+        .collect();
+    let row = |at: i64, source: &str, kind: &str, line: &str| {
+        (at, source.to_string(), kind.to_string(), line.to_string())
+    };
+    assert_eq!(
+        rows,
+        [
+            row(
+                1_796_220_360_000,
+                "flywheel",
+                "report",
+                "Next free slots: t-55"
+            ),
+            row(
+                1_796_219_760_000,
+                "yardd",
+                "park",
+                "t-38 parked: merge conflict with main (yard)"
+            ),
+            row(
+                1_796_219_760_000,
+                "yardd",
+                "park",
+                "t-38 unparked by flywheel"
+            ),
+            row(
+                1_796_219_760_000,
+                "flywheel",
+                "alert",
+                "t-38 parked on a merge conflict. Lane agent started."
+            ),
+            row(
+                1_796_219_340_000,
+                "yardd",
+                "ci",
+                "t-41 pushed; CI starts (fiber)"
+            ),
+            row(
+                1_796_216_700_000,
+                "yardd",
+                "button",
+                "You replied to surveyor"
+            ),
+            row(
+                1_796_211_600_000,
+                "yardd",
+                "button",
+                "You left a note for surveyor"
+            ),
+            row(
+                1_796_209_320_000,
+                "yardd",
+                "park",
+                "t-49 parked: waiting on answers to its questions (fiber)"
+            ),
+            row(1_796_208_180_000, "yardd", "ci", "Main on yard green again"),
+            row(
+                1_796_207_460_000,
+                "yardd",
+                "ci",
+                "Main on yard red; launches and merges held"
+            ),
+            row(
+                1_796_207_460_000,
+                "flywheel",
+                "alert",
+                "Red main on yard at the t-35 merge."
+            ),
+            row(
+                1_796_203_200_000,
+                "yardd",
+                "merge",
+                "t-35 merged, PR #46 (yard)"
+            ),
+            row(
+                1_796_200_260_000,
+                "surveyor",
+                "decision",
+                "D-39-1: the base run uses the base branch's tip."
+            ),
+            row(
+                1_796_197_200_000,
+                "switchyard",
+                "report",
+                "Nightly backup pushed 03:00"
+            ),
+        ]
+    );
+    let decision = reply["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["kind"] == "decision")
+        .unwrap();
+    assert_eq!(decision["ticket"], "t-39");
+    assert_eq!(
+        decision["post"]["decision"],
+        json!({"id": "D-39-1", "ratified_by": "flywheel", "ratified_at": 1_796_200_260_000_i64})
+    );
+    let report = &reply["items"][13]["post"];
+    assert_eq!(
+        report["lines"],
+        json!(["Nightly backup pushed 03:00", "Store 41 MB"])
+    );
+    assert_eq!(report["decision"], Value::Null);
+}

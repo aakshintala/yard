@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use super::{Held, Store, StoreError};
 use crate::ports::job_runner::{JobKind, JobState};
-use crate::types::{JobId, TicketId};
+use crate::types::{JobId, TicketId, Timestamp};
 
 /// What a ticket has spent so far: tokens over all its jobs, and wall clock
 /// over all its finished conductor passes, in milliseconds.
@@ -16,6 +16,15 @@ use crate::types::{JobId, TicketId};
 pub struct Spend {
     pub tokens: i64,
     pub wall_ms: i64,
+}
+
+/// A repo's main turning red or green, as `yardd` read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MainChange {
+    /// `owner/name`.
+    pub repo: String,
+    pub red: bool,
+    pub at: Timestamp,
 }
 
 /// A job that has not ended: its key, kind and handle, when one was recorded.
@@ -157,6 +166,38 @@ impl Store {
             .execute("VACUUM INTO ?1", [path.to_string_lossy()])?;
         Ok(())
     }
+
+    /// Record that `repo`'s main reads `red` or green now, when that differs
+    /// from its last record; a repo with no record counts as green. Returns
+    /// whether it wrote one.
+    pub fn record_main(&self, repo: &str, red: bool) -> Result<bool, StoreError> {
+        let state = if red { "red" } else { "green" };
+        let written = self.conn.execute(
+            "INSERT INTO main_states (repo, state, at)
+             SELECT ?1, ?2, ?3
+             WHERE ?2 != COALESCE(
+                 (SELECT state FROM main_states WHERE repo = ?1 ORDER BY seq DESC LIMIT 1),
+                 'green')",
+            params![repo, state, self.now().0],
+        )?;
+        Ok(written == 1)
+    }
+
+    /// Every change of a main from `since` on, oldest first.
+    pub fn main_changes_since(&self, since: Timestamp) -> Result<Vec<MainChange>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT repo, state, at FROM main_states WHERE at >= ?1 ORDER BY seq")?;
+        let rows = statement.query_map([since.0], |row| {
+            let state: String = row.get(1)?;
+            Ok(MainChange {
+                repo: row.get(0)?,
+                red: state == "red",
+                at: Timestamp(row.get(2)?),
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
 }
 
 #[cfg(test)]
@@ -172,6 +213,55 @@ mod tests {
     use crate::types::Timestamp;
 
     const LEASE: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn main_changes_are_recorded_once_each_and_survive_a_reopen() {
+        let dir = std::env::temp_dir().join(format!("yard-mains-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("yard.db");
+        let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&path, clock.clone()).unwrap();
+        assert!(
+            !store.record_main("o/a", false).unwrap(),
+            "green with no record"
+        );
+        assert!(store.record_main("o/a", true).unwrap());
+        assert!(!store.record_main("o/a", true).unwrap());
+        clock.advance(Duration::from_secs(1));
+        assert!(store.record_main("o/b", true).unwrap());
+        drop(store);
+
+        let store = Store::open(&path, clock.clone()).unwrap();
+        assert!(
+            !store.record_main("o/a", true).unwrap(),
+            "still red after a reopen"
+        );
+        clock.advance(Duration::from_secs(1));
+        assert!(store.record_main("o/a", false).unwrap());
+        let change = |repo: &str, red, at| MainChange {
+            repo: repo.to_string(),
+            red,
+            at: Timestamp(at),
+        };
+        assert_eq!(
+            store.main_changes_since(Timestamp(0)).unwrap(),
+            [
+                change("o/a", true, 1_000),
+                change("o/b", true, 2_000),
+                change("o/a", false, 3_000)
+            ]
+        );
+        assert_eq!(store.main_changes_since(Timestamp(2_000)).unwrap().len(), 2);
+        assert!(store.conn.execute("DELETE FROM main_states", []).is_err());
+        assert!(
+            store
+                .conn
+                .execute("UPDATE main_states SET state = 'green'", [])
+                .is_err()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn held_by_lists_only_the_holders_live_claims() {
