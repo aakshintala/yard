@@ -2334,18 +2334,14 @@ fn enforcing(name: &str, enforce: &str) -> World {
             1,
         )
     });
-    connect_worker(&world);
-    world
-}
-
-/// Connect the service host's worker, so passes launch there; its jobs run
-/// in the fake runner.
-fn connect_worker(world: &World) {
+    // The host's worker is connected, so passes launch there; its jobs run
+    // in the fake runner.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let host = &world.config().service.host;
     let connection = yard::ports::job_runner::remote::Connection::new(host, stream);
     assert!(world.shared.workers.insert(Arc::new(connection)));
+    world
 }
 
 /// The uid the role tokens of these tests are bound to.
@@ -2559,7 +2555,7 @@ fn under_on_settle_is_surveyors_and_carries_its_name() {
 /// [`enforcing`] under `on`, with `tables` added to the config.
 fn enforcing_with(name: &str, tables: &str) -> World {
     let tables = tables.to_string();
-    let world = World::with(name, move |text| {
+    World::with(name, move |text| {
         let text = text.replacen("enforce = \"off\"", "enforce = \"on\"", 1);
         let text = text
             .replacen(
@@ -2573,9 +2569,7 @@ fn enforcing_with(name: &str, tables: &str) -> World {
                 1,
             );
         text + &tables
-    });
-    connect_worker(&world);
-    world
+    })
 }
 
 #[test]
