@@ -51,6 +51,16 @@ pub trait Git {
     /// Merge main into the branch.
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError>;
 
+    /// Whether `commit` is a merge of main onto `onto`: two parents, the
+    /// first `onto` and the second in main's history, fetched first, and not
+    /// in `onto`'s.
+    fn is_main_merge(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        onto: &CommitSha,
+    ) -> Result<bool, PortError>;
+
     /// The paths the ticket's branch changes against main: the files its pull
     /// request's diff holds, whichever commits made them.
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;

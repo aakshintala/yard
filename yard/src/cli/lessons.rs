@@ -100,9 +100,9 @@ pub enum SessionCommand {
         wall_ms: i64,
         #[arg(long)]
         turns: i64,
-        /// Who records it; admin when not given.
-        #[arg(long, default_value = "admin")]
-        by: String,
+        /// Who records it. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
     },
 }
 
@@ -274,7 +274,7 @@ pub(super) fn session_command(command: &SessionCommand, store: &Store) -> Result
         tokens_out: *tokens_out,
         wall_ms: *wall_ms,
         turns: *turns,
-        recorded_by: by.clone(),
+        recorded_by: super::named(by)?.to_string(),
         recorded_at: Timestamp(0),
     })?;
     let text = format!(

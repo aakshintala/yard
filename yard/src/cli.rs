@@ -255,6 +255,11 @@ pub enum Command {
         #[command(subcommand)]
         command: TokenCommand,
     },
+    /// Enrol, list and revoke the owner's passkeys. Admin only.
+    Owner {
+        #[command(subcommand)]
+        command: OwnerCommand,
+    },
     /// Add, list, mark done and drop a role's commitments: "when <trigger>
     /// then <text>". yardd posts a `due` post to the role when one fires.
     Commitment {
@@ -278,15 +283,31 @@ pub enum Command {
         kind: String,
         #[arg(long)]
         why: String,
-        /// Who marks it.
+        /// Who marks it. Default: the caller.
         #[arg(long)]
-        by: String,
+        by: Option<String>,
     },
     /// Record a long session's usage.
     Session {
         #[command(subcommand)]
         command: SessionCommand,
     },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnerCommand {
+    /// Print a one-time code, good for 10 minutes, that enrols one passkey
+    /// on the console's /enrol page.
+    Enroll {
+        /// What to call the passkey: phone, mac.
+        #[arg(long)]
+        label: String,
+    },
+    /// Print the live passkeys.
+    List,
+    /// Revoke a passkey by its id.
+    Revoke { id: i64 },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -803,7 +824,7 @@ pub fn execute_store_guarded(
             kind,
             why,
             by,
-        } => lessons::miss(store, *post, kind, by, why),
+        } => lessons::miss(store, *post, kind, named(by)?, why),
         Command::Session { command } => lessons::session_command(command, store),
         Command::Claim {
             ticket,
@@ -835,6 +856,7 @@ pub fn execute_store_guarded(
         }
         Command::Status { .. } => Err(CliError::NeedsService("status")),
         Command::Token { .. } => Err(CliError::NeedsService("token")),
+        Command::Owner { .. } => Err(CliError::NeedsService("owner")),
         Command::Post {
             from,
             to,
@@ -1028,10 +1050,15 @@ fn named(by: &Option<String>) -> Result<&str, CliError> {
 }
 
 /// The `by` of a command whose record carries one: `ack`, `unpark`,
-/// `answer`, `settle`, `ticket close` and `ticket tier`.
+/// `answer`, `settle`, `ticket close`, `ticket tier`, `miss` and
+/// `session record`.
 pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
     match command {
-        Command::Ack { by, .. }
+        Command::Miss { by, .. }
+        | Command::Session {
+            command: SessionCommand::Record { by, .. },
+        }
+        | Command::Ack { by, .. }
         | Command::Unpark { by, .. }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
@@ -2911,10 +2938,47 @@ esac
                 "5",
                 "--turns",
                 turns,
+                "--by",
+                "admin",
             ])
         };
-        // The command of section 6, with no --by, records as admin.
-        let first = record("10").unwrap();
+        // The command of section 6 parses with no --by: yardd fills it with
+        // the caller. Run directly, it needs one.
+        let args = [
+            "yard",
+            "--config",
+            "c",
+            "session",
+            "record",
+            "--role",
+            "coordinator",
+            "--day",
+            "2026-12-01",
+            "--in",
+            "1",
+            "--cache-read",
+            "2",
+            "--cache-write",
+            "3",
+            "--out",
+            "4",
+            "--wall-ms",
+            "5",
+            "--turns",
+            "10",
+        ];
+        let mut command = Cli::try_parse_from(args).unwrap().command;
+        let env = Env {
+            store: &world.store,
+            config: &world.config,
+            github: &world.github,
+            jobs: &world.jobs,
+            git: &world.git,
+        };
+        let no_by = execute(&command, &env, &mut "".as_bytes()).unwrap_err();
+        assert!(no_by.to_string().contains("--by"), "{no_by}");
+        set_by(&mut command, "admin", false);
+        let first = execute(&command, &env, &mut "".as_bytes()).unwrap();
         assert_eq!(first.value["recorded_by"], "admin");
         let again = record("11").unwrap();
         assert_eq!(again.value["turns"], 11);

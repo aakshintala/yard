@@ -11,6 +11,7 @@ mod experiment;
 mod filings;
 mod github_calls;
 mod lessons;
+mod owner;
 mod posts;
 mod reviews;
 mod roles;
@@ -42,6 +43,7 @@ pub use github_calls::GithubCall;
 pub use lessons::{
     Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject, SubjectKind, render_always,
 };
+pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerCredential};
 pub use posts::{NewPost, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic};
 pub use reviews::{Finding, FindingState, ReviewKind, Verdict};
 pub use roles::{ROLES, RoleStatus};
