@@ -21,14 +21,20 @@ pub enum DecisionKind {
 }
 
 /// What an unpark by `by` appends before `unparked`: `rounds.acknowledged` by
-/// the same actor when the last record is a `round_limit` park, since
-/// unparking that park is the acknowledgement; nothing otherwise.
+/// the same actor when the park it releases is a `round_limit` one, since
+/// unparking that park is the acknowledgement; nothing otherwise. The park it
+/// releases is the last `parked` after the last release, so a `tier.set`, an
+/// ack or a `park.moved` between the park and the unpark does not hide it.
 pub fn round_limit_acknowledgement(
     rows: &[EventRow],
     by: &str,
 ) -> Result<Vec<(String, Value)>, serde_json::Error> {
+    let open = rows
+        .iter()
+        .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))
+        .map_or(rows, |at| &rows[at + 1..]);
     let round_limit = matches!(
-        super::last_record(rows).map(Event::from_row),
+        open.iter().rev().find(|row| row.name == "parked").map(Event::from_row),
         Some(Ok(Event::Parked(report))) if report.reason == ParkReason::RoundLimit
     );
     if !round_limit {
@@ -116,7 +122,7 @@ impl Store {
     }
 
     /// A bare `yard unpark`: append `unparked` by `by` (after
-    /// `rounds.acknowledged` by `by` when the last record is a `round_limit`
+    /// `rounds.acknowledged` by `by` when the park it releases is a `round_limit`
     /// park, see [`round_limit_acknowledgement`]), with `ruling` the
     /// newest settled decision recorded on `ticket` after its last `parked`
     /// was written, when there is one, in one transaction. Order is by the

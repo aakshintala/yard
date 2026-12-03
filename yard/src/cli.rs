@@ -2162,6 +2162,47 @@ mod tests {
         }
     }
 
+    /// A tier change after a `round_limit` park leaves the ticket stopped, so
+    /// the unpark still releases that park and acknowledges the round: the
+    /// next pass does not park `round_limit` again.
+    #[test]
+    fn a_tier_change_after_a_round_limit_park_does_not_hide_it_from_the_unpark() {
+        let unparks: [&[&str]; 2] = [
+            &["unpark", "t-1", "--by", "flywheel"],
+            &[
+                "unpark",
+                "t-1",
+                "--by",
+                "flywheel",
+                "--note",
+                "Fix the bound.",
+            ],
+        ];
+        for (n, unpark) in unparks.into_iter().enumerate() {
+            let (world, _) =
+                parked_on_round_limit(&format!("tier-then-unpark-{n}"), &["off by one"]);
+            world
+                .yard(&["ticket", "tier", "t-1", "deep", "--by", "surveyor"])
+                .unwrap();
+            world.yard(unpark).unwrap();
+            let record = world.store.events(TicketId(1)).unwrap();
+            let names: Vec<&str> = record[record.len() - 3..]
+                .iter()
+                .map(|event| event.name.as_str())
+                .collect();
+            assert_eq!(
+                names,
+                ["tier.set", "rounds.acknowledged", "unparked"],
+                "{n}"
+            );
+
+            let next = world
+                .yard(&["run", "t-1", "--host", "lane-host", "--holder", "lane-a"])
+                .unwrap();
+            assert_ne!(next.code, EXIT_PARK, "{n}: {}", next.text);
+        }
+    }
+
     /// An unpark of any other park appends `unparked` alone.
     #[test]
     fn unparking_another_park_acknowledges_nothing() {
