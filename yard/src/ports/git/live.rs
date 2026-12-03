@@ -53,6 +53,40 @@ impl LiveGit {
         }
     }
 
+    /// The files among `paths` (literal, not patterns) that have a line
+    /// matching the extended regex `pattern` in `tree`.
+    fn grep_files(
+        &self,
+        worktree: &Worktree,
+        tree: &str,
+        pattern: &str,
+        paths: &[String],
+    ) -> Result<Vec<String>, PortError> {
+        let mut args = vec![
+            "--literal-pathspecs",
+            "grep",
+            "-l",
+            "-z",
+            "-E",
+            pattern,
+            tree,
+            "--",
+        ];
+        args.extend(paths.iter().map(String::as_str));
+        let output = self.run(&worktree.path, &args)?;
+        // `git grep` exits 1 when nothing matches.
+        if !output.success && output.code != Some(1) {
+            return Err(output.failure(&args));
+        }
+        let prefix = format!("{tree}:");
+        Ok(output
+            .stdout
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(|path| path.strip_prefix(&prefix).unwrap_or(path).to_string())
+            .collect())
+    }
+
     /// Run `git -C dir args`, returning trimmed stdout or an error carrying stderr.
     fn git<S: AsRef<OsStr>>(&self, dir: &Path, args: &[S]) -> Result<String, PortError> {
         let output = self.run(dir, args)?;
@@ -417,8 +451,19 @@ impl Git for LiveGit {
         let args = ["merge", "--no-edit", main.as_str()];
         let merge = self.run(path, &args)?;
         if !merge.success {
-            let conflicted = self.git(path, &["diff", "--name-only", "--diff-filter=U"])?;
-            let paths: Vec<String> = conflicted.lines().map(str::to_string).collect();
+            // `-z`: paths as stored, with no quoting of non-ASCII names, and
+            // not trimmed.
+            let args = ["diff", "--name-only", "--diff-filter=U", "-z"];
+            let conflicted = self.run(path, &args)?;
+            if !conflicted.success {
+                return Err(conflicted.failure(&args));
+            }
+            let paths: Vec<String> = conflicted
+                .stdout
+                .split('\0')
+                .filter(|path| !path.is_empty())
+                .map(str::to_string)
+                .collect();
             if paths.is_empty() {
                 return Err(merge.failure(&args));
             }
@@ -474,18 +519,24 @@ impl Git for LiveGit {
         if paths.is_empty() {
             return Ok(Vec::new());
         }
-        let mut args = vec!["grep", "-l", "-E", "^(<<<<<<<|>>>>>>>) ", "HEAD", "--"];
-        args.extend(paths.iter().map(String::as_str));
-        let output = self.run(&worktree.path, &args)?;
-        // `git grep` exits 1 when nothing matches.
-        if !output.success && !output.stdout.trim().is_empty() {
-            return Err(output.failure(&args));
+        let mut found = self.grep_files(worktree, "HEAD", "^(<<<<<<<|>>>>>>>) ", paths)?;
+        // A `=======` line alone is no proof: a file may hold one by its own
+        // content. It is a leftover separator when the file at the merge has
+        // one and neither parent's does.
+        let separator = "^=======\r?$";
+        let head = self.head(&worktree.path)?;
+        let mut leftover = self.grep_files(worktree, "HEAD", separator, paths)?;
+        for parent in self.parents(worktree, &head)? {
+            let held = self.grep_files(worktree, &parent.0, separator, paths)?;
+            leftover.retain(|path| !held.contains(path));
         }
-        Ok(output
-            .stdout
-            .lines()
-            .map(|line| line.strip_prefix("HEAD:").unwrap_or(line).to_string())
-            .collect())
+        found.extend(
+            leftover
+                .into_iter()
+                .filter(|path| !found.contains(path))
+                .collect::<Vec<_>>(),
+        );
+        Ok(found)
     }
 
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
@@ -1007,6 +1058,51 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// A merge of main into a branch that both rewrote `file`, committed with
+    /// `resolved` as the file's content: the conflicted paths and the markers
+    /// `conflict_markers` sees in them.
+    fn merged_with(
+        file: &str,
+        mine: &str,
+        theirs: &str,
+        resolved: &str,
+    ) -> (Vec<String>, Vec<String>) {
+        let sandbox = Sandbox::new();
+        sandbox.push_to_main("base", file, "base\n");
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, file, mine);
+        sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        sandbox.push_to_main("other", file, theirs);
+        let MergeMain::Conflict { paths, .. } = sandbox.git.merge_main(&worktree).unwrap() else {
+            panic!("expected a conflict");
+        };
+        sandbox.write(&worktree.path, file, resolved);
+        sandbox.git.commit(&worktree, "t-7: merge main").unwrap();
+        let markers = sandbox.git.conflict_markers(&worktree, &paths).unwrap();
+        (paths, markers)
+    }
+
+    #[test]
+    fn a_conflicted_path_git_would_quote_is_named_and_searched_as_stored() {
+        let file = "src/caf\u{e9}.rs";
+        let (paths, markers) = merged_with(file, "mine\n", "theirs\n", "<<<<<<< HEAD\nmine\n");
+        assert_eq!(paths, [file]);
+        assert_eq!(markers, [file]);
+    }
+
+    #[test]
+    fn a_leftover_separator_is_a_marker_but_one_both_parents_hold_is_not() {
+        let (_, markers) = merged_with("notes.md", "mine\n", "theirs\n", "mine\n=======\ntheirs\n");
+        assert_eq!(markers, ["notes.md"]);
+        let (_, markers) = merged_with(
+            "notes.md",
+            "Title\n=======\nmine\n",
+            "Title\n=======\ntheirs\n",
+            "Title\n=======\nmine\ntheirs\n",
+        );
+        assert!(markers.is_empty(), "{markers:?}");
     }
 
     #[test]

@@ -2692,6 +2692,79 @@ fn a_repaired_merge_that_fails_the_local_check_parks_as_a_merge_conflict() {
 }
 
 #[test]
+fn a_repaired_merge_whose_failed_tests_the_base_shares_parks_whatever_base_ci_shows() {
+    for base_green in [true, false] {
+        let world = World::new();
+        world.github.set_base_green(base_green);
+        let ticket = conflicting_at_ci_wait(&world);
+        conflict_in_widget(&world);
+        let output = local_failure(&["widgets::holds_three"], &["widgets::holds_three"]);
+        world.jobs.script(JobKind::Check, JobState::Failed, output);
+
+        let Outcome::Park(report) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.step, Step::Check);
+        assert_eq!(report.reason, ParkReason::MergeConflict);
+        assert!(
+            report.seen.contains("a repair was tried"),
+            "{}",
+            report.seen
+        );
+        assert_eq!(
+            from_repair(&world, ticket),
+            ["merge.repair_started", "merge.repaired", "parked"]
+        );
+        assert!(
+            world
+                .store
+                .list_tickets()
+                .unwrap()
+                .iter()
+                .all(|t| !t.title.starts_with("Host fails"))
+        );
+    }
+}
+
+#[test]
+fn a_restart_while_the_retry_of_a_refused_merge_repair_runs_waits_on_the_retry() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    refused(&world, JobKind::Fix);
+    let fixes = Cell::new(0);
+    let started = |kind| {
+        if kind == JobKind::Fix {
+            fixes.set(fixes.get() + 1);
+            if fixes.get() == 2 {
+                return Err(died());
+            }
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    assert!(conductor.run(ticket).is_err());
+    assert_eq!(retries(&world, ticket).len(), 1);
+    assert!(world.git.merging());
+
+    // The next pass waits on the retry, not on the refused first job, and
+    // judges what the retry left.
+    world.run(ticket);
+    assert_eq!(count(&world, JobKind::Fix), 2);
+    let record = from_repair(&world, ticket);
+    assert!(record.contains(&"merge.repaired".to_string()), "{record:?}");
+    assert!(!record.contains(&"parked".to_string()), "{record:?}");
+}
+
+#[test]
 fn a_pass_that_died_while_the_merge_repair_ran_waits_on_that_job_and_starts_no_second() {
     let world = World::new();
     let ticket = conflicting_at_ci_wait(&world);

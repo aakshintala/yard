@@ -853,6 +853,21 @@ impl Conductor<'_> {
         commit: CommitSha,
         result: JobResult,
     ) -> Result<(), Halt> {
+        // A merge a fix job finished that fails the check is the repair
+        // failing, whatever the failed tests do on the base: it gets no second
+        // repair and no host ticket.
+        if let Some(repair) = &facts.repaired_merge {
+            return Err(Halt::Park(ParkReport {
+                step: Step::Check,
+                reason: ParkReason::MergeConflict,
+                seen: format!(
+                    "the merge of main {} repaired by a fix job fails the local check; a \
+                     repair was tried, its one",
+                    repair.main
+                ),
+                logs: vec![result.log],
+            }));
+        }
         let tests = match &result.output {
             JobOutput::Check {
                 failed,
@@ -863,21 +878,6 @@ impl Conductor<'_> {
             _ => None,
         };
         match tests {
-            // A merge a fix job finished that fails the check is the repair
-            // failing: it gets no second one.
-            Some(_) if facts.repaired_merge.is_some() => {
-                let repair = need(&facts.repaired_merge, "a repaired merge")?;
-                Err(Halt::Park(ParkReport {
-                    step: Step::Check,
-                    reason: ParkReason::MergeConflict,
-                    seen: format!(
-                        "the merge of main {} repaired by a fix job fails the local check; a \
-                         repair was tried, its one",
-                        repair.main
-                    ),
-                    logs: vec![result.log],
-                }))
-            }
             Some(tests) if facts.head_job.is_some() && !facts.repaired => {
                 let log = result.log;
                 let event = Event::CheckFailed {
@@ -1004,9 +1004,25 @@ impl Conductor<'_> {
     ) -> Result<(), Halt> {
         let head = need(&facts.head, "a commit")?;
         let main = &pending.main;
-        let finished = self.store.jobs(ticket.id)?.into_iter().rev().find(|job| {
-            job.kind == JobKind::Fix && job.commit.as_ref() == Some(main) && job.state.is_some()
-        });
+        // The newest fix job started on `main`: running, it is waited on;
+        // finished, it is judged, unless its failure was a refusal whose retry
+        // is recorded and has not started yet: that retry is still to run.
+        let newest = self
+            .store
+            .jobs(ticket.id)?
+            .into_iter()
+            .rev()
+            .find(|job| job.kind == JobKind::Fix && job.commit.as_ref() == Some(main));
+        let finished = match newest {
+            Some(job) if job.state.is_some() => {
+                let events = self.events(ticket.id)?;
+                let retry_pending = events.iter().any(
+                    |event| matches!(event, Event::JobRetried { job: id, .. } if *id == job.id),
+                );
+                (!retry_pending).then_some(job)
+            }
+            _ => None,
+        };
         let (job, state, log) = match finished {
             Some(done) => (done.id, done.state, done.log.unwrap_or_default()),
             None => {
