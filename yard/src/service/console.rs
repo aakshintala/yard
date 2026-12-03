@@ -30,6 +30,7 @@ use serde_json::{Value, json};
 
 use super::{Shared, holder};
 use crate::config::Config;
+use crate::dispatcher::{held_and_running, lanes_in_use};
 use crate::ports::clock::Clock;
 use crate::store::{Caps, Store};
 use crate::types::{TicketId, Timestamp};
@@ -94,6 +95,9 @@ struct Request<'a> {
     content_type: Option<&'a str>,
     /// The `X-Yard-Assertion` header: the passkey assertion of a write.
     assertion: Option<&'a str>,
+    /// The `X-Yard-Challenge` header: the one-use challenge of a write made
+    /// with `[console] signed_writes` off.
+    challenge: Option<&'a str>,
     /// The value of the session cookie.
     session: Option<&'a str>,
     body: &'a [u8],
@@ -151,7 +155,9 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
-/// What reading a request came to.
+/// What reading a request came to. One lives per connection, briefly, so
+/// the size of its request variant costs nothing worth a box.
+#[allow(clippy::large_enum_variant)]
 enum Incoming {
     Request {
         method: String,
@@ -159,6 +165,8 @@ enum Incoming {
         content_type: Option<String>,
         /// The `X-Yard-Assertion` header: the passkey assertion of a write.
         assertion: Option<String>,
+        /// The `X-Yard-Challenge` header.
+        challenge: Option<String>,
         /// The value of the session cookie.
         session: Option<String>,
         /// The body's bytes that came with the head.
@@ -216,37 +224,47 @@ impl Console {
 
     fn connection(&self, stream: &TcpStream, names: &Names) {
         let mut request = Timed::new(stream, self.timeout);
-        let (method, target, content_type, assertion, session, mut body, rest, host, origin) =
-            match read_request(&mut request) {
-                Incoming::Request {
-                    method,
-                    target,
-                    content_type,
-                    assertion,
-                    session,
-                    start,
-                    rest,
-                    host,
-                    origin,
-                } => (
-                    method,
-                    target,
-                    content_type,
-                    assertion,
-                    session,
-                    start,
-                    rest,
-                    host,
-                    origin,
-                ),
-                Incoming::Refuse(status, head_only) => {
-                    // The path may not be known, so every refusal is `no-store`.
-                    let mut answer = Timed::new(stream, self.timeout);
-                    let _ = write(&mut answer, &Answer::error(status, true), head_only, true);
-                    return;
-                }
-                Incoming::Drop => return,
-            };
+        let (
+            method,
+            target,
+            content_type,
+            (assertion, challenge),
+            session,
+            mut body,
+            rest,
+            host,
+            origin,
+        ) = match read_request(&mut request) {
+            Incoming::Request {
+                method,
+                target,
+                content_type,
+                assertion,
+                challenge,
+                session,
+                start,
+                rest,
+                host,
+                origin,
+            } => (
+                method,
+                target,
+                content_type,
+                (assertion, challenge),
+                session,
+                start,
+                rest,
+                host,
+                origin,
+            ),
+            Incoming::Refuse(status, head_only) => {
+                // The path may not be known, so every refusal is `no-store`.
+                let mut answer = Timed::new(stream, self.timeout);
+                let _ = write(&mut answer, &Answer::error(status, true), head_only, true);
+                return;
+            }
+            Incoming::Drop => return,
+        };
         // Read the whole body, also when no endpoint takes it, so closing
         // does not reset the connection before the client reads the answer.
         let length = body.len() + rest;
@@ -284,6 +302,7 @@ impl Console {
                 target: &target,
                 content_type: content_type.as_deref(),
                 assertion: assertion.as_deref(),
+                challenge: challenge.as_deref(),
                 session: session.as_deref(),
                 body: &body,
             })
@@ -329,6 +348,18 @@ impl Console {
             return match done {
                 Ok(value) => Answer::json(200, &value),
                 Err(refusal) => refusal.answer(),
+            };
+        }
+        if let Some(action) = path.strip_prefix("/api/actions/")
+            && matches!(action, "pause" | "resume")
+        {
+            return match (&by, method) {
+                (Some(by), "POST") => self.launching(action == "pause", by, content_type, body),
+                _ => {
+                    let mut answer = Answer::error(405, true);
+                    answer.allow = Some("POST");
+                    answer
+                }
             };
         }
         if let Some(write) = writes::Target::of(path) {
@@ -433,6 +464,109 @@ impl Console {
         }
     }
 
+    /// `POST /api/actions/pause` with `{}` or `{"reason"}`, and
+    /// `POST /api/actions/resume` with `{}` or `{"confirm": true}`. A resume
+    /// answers 409 `confirm`, still consuming its challenge, while the pause
+    /// holds a reason or a base branch is red, unless it confirms: checked
+    /// against the state at the press, not what the page last loaded.
+    fn launching(
+        &self,
+        pause: bool,
+        by: &passkey::Admitted,
+        content_type: Option<&str>,
+        body: &[u8],
+    ) -> Answer {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Pause {
+            #[serde(default)]
+            reason: Option<String>,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Resume {
+            #[serde(default)]
+            confirm: bool,
+        }
+        let json = content_type
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"));
+        if !json {
+            return writes::Refusal::new(415, "send the body as Content-Type: application/json")
+                .answer();
+        }
+        let bad = |error: String| {
+            writes::Refusal::new(400, format!("the body is not the JSON asked for: {error}"))
+                .answer()
+        };
+        let value = match serde_json::from_slice::<Value>(body) {
+            Ok(value) if value.is_object() => value,
+            Ok(_) => return bad("it must be an object".into()),
+            Err(error) => return bad(error.to_string()),
+        };
+        // A 409 is the answer, but the challenge is spent all the same. The
+        // state changes only once the transaction has committed: a failed
+        // commit rolls the challenge back, and the press must not have run.
+        // The lock is held from the check to the change.
+        enum Effect {
+            Pause(Option<String>),
+            Resume,
+        }
+        let mut refused = None;
+        let mut effect = None;
+        let mut state = self.shared.lock();
+        let done = Store::open_configured(&self.config, self.clock.clone())
+            .map_err(writes::Refusal::from)
+            .and_then(|store| {
+                by.run(&store, || {
+                    if pause {
+                        let Pause { reason } = serde_json::from_value(value)
+                            .map_err(|error| writes::Refusal::new(400, error.to_string()))?;
+                        let reason = super::pause_reason(reason.as_deref())
+                            .map_err(|why| writes::Refusal::new(400, why))?;
+                        effect = Some(Effect::Pause(reason));
+                        return Ok((json!({ "ok": true, "text": "Launching paused" }), None));
+                    }
+                    let Resume { confirm } = serde_json::from_value(value)
+                        .map_err(|error| writes::Refusal::new(400, error.to_string()))?;
+                    let mut reasons = Vec::new();
+                    if state.paused
+                        && let Some(reason) = &state.pause_reason
+                    {
+                        reasons.push(format!("Launching was paused: {reason}"));
+                    }
+                    for repo in &state.red {
+                        reasons.push(format!("The base branch of {repo} is red"));
+                    }
+                    if !confirm && !reasons.is_empty() {
+                        refused = Some(writes::Refusal::confirm(reasons));
+                        return Ok((Value::Null, None));
+                    }
+                    effect = Some(Effect::Resume);
+                    Ok((json!({ "ok": true, "text": "Launching resumed" }), None))
+                })
+            });
+        if done.is_ok() {
+            match effect {
+                Some(Effect::Pause(reason)) => {
+                    state.paused = true;
+                    state.pause_reason = reason;
+                }
+                Some(Effect::Resume) => {
+                    state.paused = false;
+                    state.pause_reason = None;
+                }
+                None => {}
+            }
+        }
+        drop(state);
+        match (refused, done) {
+            (Some(refusal), Ok(_)) => refusal.answer(),
+            (_, Ok(value)) => Answer::json(200, &value),
+            (_, Err(refusal)) => refusal.answer(),
+        }
+    }
+
     /// Answer a read of the store: 200 with the value, 404 for `None`, 500
     /// when the store fails.
     fn read(
@@ -490,10 +624,18 @@ impl Console {
                 true => self.shared.slots.in_use(),
                 false => 0,
             };
+            // Only the service host runs passes here; another host's lanes
+            // are its claims as the cap counts them.
+            let (held, running) = match name == service_host {
+                true => held_and_running(&store, &self.shared, name)?,
+                false => (store.held_by(&holder(name))?, Default::default()),
+            };
+            let lanes = lanes_in_use(&store, &held, &running, None)?;
             hosts.push(json!({
                 "name": name,
                 "lanes": caps.lanes,
-                "lanes_busy": store.held_by(&holder(name))?.len(),
+                "lanes_busy": lanes.taking.len(),
+                "lanes_held_parked": lanes.held_parked.len(),
                 "builds": caps.builds,
                 "builds_busy": builds_busy,
             }));
@@ -530,6 +672,7 @@ impl Console {
             "launching": {
                 "on": !state.paused,
                 "paused_by": if state.paused { Some("owner") } else { None },
+                "reason": state.pause_reason,
             },
             "mains": mains,
             "quota": [],
@@ -662,6 +805,7 @@ fn read_request(stream: &mut impl Read) -> Incoming {
     let mut body = 0usize;
     let mut content_type = None;
     let mut assertion = None;
+    let mut challenge = None;
     let mut session = None;
     let (mut host, mut origin) = (None, None);
     for line in lines {
@@ -678,6 +822,8 @@ fn read_request(stream: &mut impl Read) -> Incoming {
             content_type = Some(value.to_string());
         } else if name.eq_ignore_ascii_case(passkey::ASSERTION_HEADER) {
             assertion = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case(passkey::CHALLENGE_HEADER) {
+            challenge = Some(value.to_string());
         } else if name.eq_ignore_ascii_case("cookie") {
             let named = value.split(';').find_map(|pair| {
                 let (key, value) = pair.split_once('=')?;
@@ -708,6 +854,7 @@ fn read_request(stream: &mut impl Read) -> Incoming {
         target: target.to_string(),
         content_type,
         assertion,
+        challenge,
         session,
         start,
         rest: body.saturating_sub(already),

@@ -140,7 +140,7 @@ test("reply, close, answer and note post to yardd on the session; a keep-list an
     if (!opt || opt.method !== "POST") return down();
     if (/auth\/challenge$/.test(String(url))) {
       asked.push(JSON.parse(opt.body).path);
-      return { ok: true, status: 200, json: async () => ({ publicKey: { challenge: "c" } }) };
+      return { ok: true, status: 200, json: async () => ({ assertion: true, publicKey: { challenge: "c" } }) };
     }
     const signed = opt.headers["X-Yard-Assertion"];
     if (signed) assert.deepEqual(JSON.parse(atob(signed)), { id: "cred" });
@@ -157,13 +157,13 @@ test("reply, close, answer and note post to yardd on the session; a keep-list an
   await page.click({ dataset: { reply: "1" }, disabled: false });
   box.value = "last word";
   await page.click({ dataset: { close: "1" }, disabled: false });
-  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /Passkey required/);
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /Keep list/);
   await page.click({ dataset: { sheet: "ok" }, disabled: false });
   await page.click({ dataset: { answer: "1", key: "A" }, disabled: false });
-  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /Passkey required/);
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /Keep list/);
   await page.click({ dataset: { sheet: "ok" }, disabled: false });
   await page.click({ dataset: { answer: "2", key: "B" }, disabled: false });
-  assert.match(page.el("#sheet-body").innerHTML, /Passkey required/);
+  assert.match(page.el("#sheet-body").innerHTML, /Keep list/);
   await page.click({ dataset: { sheet: "ok" }, disabled: false });
   await page.click({ dataset: { note: "flywheel" }, disabled: false });
   page.el("#note-text").value = "look";
@@ -188,7 +188,7 @@ test("a write refused with sign_in signs in with the passkey and is sent once mo
     calls.push(path);
     if (path === "auth/login/options") return reply(200, { publicKey: { challenge: "login" } });
     if (path === "auth/login") { assert.deepEqual(JSON.parse(opt.body), { credential: { id: "cred", for: "login" } }); session = true; return reply(200, { ok: true }); }
-    if (path === "auth/challenge") return session ? reply(200, { publicKey: { challenge: "w" } }) : reply(401, { ok: false, error: "sign_in", detail: "sign in" });
+    if (path === "auth/challenge") return session ? reply(200, { assertion: true, publicKey: { challenge: "w" } }) : reply(401, { ok: false, error: "sign_in", detail: "sign in" });
     return session ? reply(200, { ok: true, text: "done" }) : reply(401, { ok: false, error: "sign_in", detail: "sign in" });
   } });
   await tick();
@@ -233,7 +233,7 @@ test("a write gets a challenge for exactly that request and carries the passkey'
   const fetch = async (url, opt) => {
     if (!opt || opt.method !== "POST") return down();
     calls.push([String(url), opt]);
-    return { ok: true, status: 200, json: async () => /auth\/challenge$/.test(String(url)) ? { publicKey: { challenge: "c-1" } } : { ok: true, text: "done" } };
+    return { ok: true, status: 200, json: async () => /auth\/challenge$/.test(String(url)) ? { assertion: true, publicKey: { challenge: "c-1" } } : { ok: true, text: "done" } };
   };
   let asked;
   const page = boot({ fixtures: false, fetch, get: async o => { asked = o; return { toJSON: () => ({ id: "cred", response: { signature: "s" } }) }; } });
@@ -250,9 +250,68 @@ test("a write gets a challenge for exactly that request and carries the passkey'
   assert.deepEqual(JSON.parse(atob(calls[1][1].headers["X-Yard-Assertion"])), { id: "cred", response: { signature: "s" } });
 });
 
+test("with signed writes off the write carries the challenge's id and the passkey is not asked for", async () => {
+  const calls = [];
+  const fetch = async (url, opt) => {
+    if (!opt || opt.method !== "POST") return down();
+    calls.push([String(url), opt]);
+    return { ok: true, status: 200, json: async () => /auth\/challenge$/.test(String(url)) ? { id: "c-9", assertion: false } : { ok: true, text: "done" } };
+  };
+  const page = boot({ fixtures: false, fetch, get: async () => { throw new Error("the passkey was asked for"); } });
+  await tick();
+  const sent = await page.run(`send("actions/pause", {}, "done", true)`);
+  assert.equal(sent.ok, true);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1][0], "https://yard.example/api/actions/pause");
+  assert.equal(calls[1][1].headers["X-Yard-Challenge"], "c-9");
+  assert.equal(calls[1][1].headers["X-Yard-Assertion"], undefined);
+});
+
+test("a 409 confirm names its reasons and, once confirmed, is sent again with confirm and a new challenge", async () => {
+  const calls = [];
+  let n = 0;
+  const fetch = async (url, opt) => {
+    if (!opt || opt.method !== "POST") return down();
+    calls.push([String(url).replace("https://yard.example/", ""), opt]);
+    if (/auth\/challenge$/.test(String(url))) return { ok: true, status: 200, json: async () => ({ id: `c-${++n}`, assertion: false }) };
+    const body = JSON.parse(opt.body);
+    return body.confirm
+      ? { ok: true, status: 200, json: async () => ({ ok: true, text: "resumed" }) }
+      : { ok: false, status: 409, json: async () => ({ ok: false, error: "confirm", detail: ["The base branch of widgets is red"] }) };
+  };
+  const page = boot({ fixtures: false, fetch });
+  let shown;
+  page.ctx.confirm = text => { shown = text; return true; };
+  await tick();
+  const sent = await page.run(`send("actions/resume", {}, "done", true)`);
+  assert.equal(sent.ok, true);
+  assert.match(shown, /The base branch of widgets is red/);
+  assert.deepEqual(calls.map(c => c[0]), ["auth/challenge", "api/actions/resume", "auth/challenge", "api/actions/resume"]);
+  assert.deepEqual(JSON.parse(calls[3][1].body), { confirm: true });
+  assert.equal(calls[3][1].headers["X-Yard-Challenge"], "c-2");
+});
+
+test("the pause and resume buttons send at one press, with no sheet; a 409 confirm is what asks", async () => {
+  const calls = [];
+  const fetch = async (url, opt) => {
+    if (!opt || opt.method !== "POST") return down();
+    calls.push(String(url).replace("https://yard.example/", ""));
+    if (/auth\/challenge$/.test(String(url))) return { ok: true, status: 200, json: async () => ({ id: `c-${calls.length}`, assertion: false }) };
+    return { ok: true, status: 200, json: async () => ({ ok: true, text: "done" }) };
+  };
+  const page = boot({ fixtures: false, fetch });
+  page.ctx.confirm = () => { throw new Error("asked to confirm with nothing to confirm"); };
+  await tick();
+  await page.click({ dataset: { action: "pause" }, disabled: false });
+  assert.deepEqual(calls, ["auth/challenge", "api/actions/pause"]);
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /Confirm/);
+  await page.click({ dataset: { action: "resume" }, disabled: false });
+  assert.deepEqual(calls.slice(2), ["auth/challenge", "api/actions/resume"]);
+});
+
 test("a write the passkey does not sign is not sent", async () => {
   const refusals = [
-    [async () => { throw new Error("The operation was cancelled"); }, { ok: true, status: 200, json: async () => ({ publicKey: {} }) }, /Not sent: The operation was cancelled/],
+    [async () => { throw new Error("The operation was cancelled"); }, { ok: true, status: 200, json: async () => ({ assertion: true, publicKey: {} }) }, /Not sent: The operation was cancelled/],
     [undefined, { ok: false, status: 409, json: async () => ({ ok: false, error: "no passkey is registered" }) }, /Not sent: no passkey is registered/]
   ];
   for (const [get, challenge, shown] of refusals) {
@@ -265,12 +324,12 @@ test("a write the passkey does not sign is not sent", async () => {
   }
 });
 
-test("the confirm sheet asks for the passkey", async () => {
+test("the confirm sheet does not say a passkey is required: the page does not know the setting", async () => {
   const page = boot({ fixtures: true, fetch: down });
   await tick();
   page.run(`openSheet("<h3>Pause launching</h3>", () => true, "Confirm")`);
-  assert.match(page.el("#sheet-body").innerHTML, /Passkey required/);
-  assert.match(page.el("#sheet-body").innerHTML, /asks for your passkey when you confirm/);
+  assert.match(page.el("#sheet-body").innerHTML, /Keep list/);
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /Passkey required|device asks for your passkey when you confirm|, as signed/);
   assert.doesNotMatch(page.el("#sheet-body").innerHTML, /later slice/);
 });
 

@@ -87,10 +87,12 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) refr
 
 /* ---------- writes ---------- */
 /* Writes come in two tiers (identities.md section 4). A reply, a close, a note and an answer to a question without
-   keep_list go out on the session cookie alone. A keep-list answer and every action button also carry a passkey
-   assertion over exactly that request: yardd issues a challenge for the method, path and body to this session, the
-   device signs it after checking who holds it, and yardd runs the write only if the assertion matches (design: Passkey).
-   A write refused with sign_in signs in with the passkey, which sets the session cookie, and is sent once more. */
+   keep_list go out on the session cookie alone. A keep-list answer and every action button are one-use: yardd issues a
+   challenge for the method, path and body to this session, and runs the write once. Its answer says whether it wants
+   the passkey ("assertion": true, with [console] signed_writes on): then the device signs the challenge and the write
+   carries the assertion; else the write carries the challenge's id. The page keeps no copy of the setting.
+   A write refused with sign_in signs in with the passkey, which sets the session cookie, and is sent once more. A 409
+   confirm lists why the action needs the owner's word; once given, it is sent again with "confirm": true. */
 const why = (j, r) => j.detail || j.error || "HTTP " + r.status;
 async function postJSON(path, body) {
   const r = await fetch(new URL(path, location.href), { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body) });
@@ -116,29 +118,37 @@ async function signIn() {
   if (!r.ok) throw new Error(why(j, r));
 }
 const needsSignIn = (r, j) => r.status === 401 && j.error === "sign_in";
-/* The assertion for one write, or null when this browser has no live session. */
-async function assertion(path, body) {
+/* The header that makes one write one-use, or null when this browser has no live session. */
+async function oneUse(path, body) {
   const [r, j] = await postJSON("auth/challenge", { method: "POST", path, body });
   if (needsSignIn(r, j)) return null;
   if (!r.ok) throw new Error(why(j, r));
-  return btoa(JSON.stringify(await passkey(j.publicKey)));
+  if (j.assertion !== true) return { "X-Yard-Challenge": j.id };
+  return { "X-Yard-Assertion": btoa(JSON.stringify(await passkey(j.publicKey))) };
 }
 /* Resolves to yardd's reply when it accepted the write, else false. */
 async function send(path, body, done, signed) {
   if (FIXTURES) { toast("fixtures: nothing was sent"); return false; }
   try {
-    const url = new URL(`api/${path}`, location.href), text = JSON.stringify(body);
+    const url = new URL(`api/${path}`, location.href);
+    let text = JSON.stringify(body);
     for (let tried = false; ; tried = true) {
       const headers = { "Content-Type": "application/json", Accept: "application/json" };
       if (signed) {
-        const a = await assertion(url.pathname + url.search, text);
-        if (a === null && !tried) { await signIn(); continue; }
-        if (a === null) throw new Error("not signed in");
-        headers["X-Yard-Assertion"] = a;
+        const h = await oneUse(url.pathname + url.search, text);
+        if (h === null && !tried) { await signIn(); continue; }
+        if (h === null) throw new Error("not signed in");
+        Object.assign(headers, h);
       }
       const r = await fetch(url, { method: "POST", headers, body: text });
       const j = await r.json().catch(() => ({}));
       if (needsSignIn(r, j) && !tried) { await signIn(); continue; }
+      if (r.status === 409 && j.error === "confirm" && !body.confirm) {
+        if (!confirm([].concat(j.detail || []).join("\n") + "\n\nGo ahead anyway?")) { toast("Not sent"); return false; }
+        body = { ...body, confirm: true };
+        text = JSON.stringify(body);
+        continue;
+      }
       if (!r.ok || !j.ok) { toast(`Not sent: ${why(j, r)}`); return false; }
       toast(j.text || done);
       refresh();
@@ -345,7 +355,7 @@ const SCREENS = {
     const on = d.launching.on;
     const mainTag = { green: "green", red: "red", running: "amber" };
     return `<h2 class="sec">Hosts and lanes</h2><div class="list">${d.hosts.map(h => `
-      <div class="row"><div class="l1"><span class="title">${esc(h.name)}</span><span class="meta">${h.lanes_busy} of ${h.lanes} lanes busy · ${h.builds_busy} of ${h.builds} build slots busy</span></div>
+      <div class="row"><div class="l1"><span class="title">${esc(h.name)}</span><span class="meta">${h.lanes_busy} of ${h.lanes} lanes busy${h.lanes_held_parked ? ` · ${h.lanes_held_parked} held, taking no lane` : ""} · ${h.builds_busy} of ${h.builds} build slots busy</span></div>
       <div class="meta" style="margin-top:6px">Lanes</div>${slots(h.lanes, h.lanes_busy)}
       <div class="meta" style="margin-top:6px">Build slots</div>${slots(h.builds, h.builds_busy)}</div>`).join("")}</div>
       <h2 class="sec">Launching and main</h2><div class="list">
@@ -609,7 +619,9 @@ function roleView(r, topics) {
 }
 
 /* ---------- confirm sheet ---------- */
-const PASSKEY = `<div class="pk">Passkey required</div><p class="note">Your device asks for your passkey when you confirm, and yardd acts only once it has checked it. The press is recorded on the board with the time, your name as owner and the passkey's name, as signed.</p>`;
+/* The sheet is shown before yardd says whether this press needs the passkey ([console] signed_writes), and the page keeps
+   no copy of that setting, so the note promises only what holds under both. */
+const PASSKEY = `<div class="pk">Keep list</div><p class="note">yardd acts once, and only for your signed-in session. If it asks for your passkey, your device does when you confirm. The press is recorded on the board with the time, your name as owner and the passkey's name.</p>`;
 function openSheet(html, onConfirm, confirmLabel, plain, check) {
   const s = $("#sheet");
   $("#sheet-body").innerHTML = html + (plain ? "" : PASSKEY) + `
@@ -624,8 +636,6 @@ async function sheetForAction(k, lane) {
   if (need && !data[need]) await load(need);
   if (need && !data[need]) { toast(`Could not load ${need}`); return; }
   const H = {
-    pause: ["Pause launching", `<p>No new lanes start on any host. Lanes running now carry on to merge or park.</p>`],
-    resume: ["Resume launching", `<p>Lanes start again from the ready list up to each host's cap.</p>`],
     "restart-role": ["Restart a role", `<p>The role's process stops and starts again. It rereads its status, its posts and your notes; nothing on the board is lost. Lanes keep running.</p>`
       + (need === "roles" ? picker(data.roles.roles.map(r => [r.name, r.doing || ""])) : "")],
     "restart-workers": ["Restart yardd's workers", `<p>The worker processes on each lane host restart. Running builds and checks are stopped and rerun from their last step; lanes resume from the event log. The store is not touched.</p>`],
@@ -650,6 +660,10 @@ document.addEventListener("click", async e => {
   if (d.back !== undefined) { navigate(state.tab, null); return; }
   if (d.ext && FIXTURES) { e.preventDefault(); toast(`Opens ${d.ext} on GitHub`); return; }
   if (d.open) { pendingSrc = d.src || null; navigate(state.tab, { kind: d.open, id: d.id }); return; }
+  if (d.action === "pause" || d.action === "resume") {   // one press: a 409 confirm, not a sheet, asks when it matters
+    if (!b.disabled) await send(`actions/${d.action}`, {}, d.action === "pause" ? "Launching paused" : "Launching resumed", true);
+    return;
+  }
   if (d.action) { sheetForAction(d.action, d.lane); return; }
   if (d.older) {
     if (b.disabled) return;
