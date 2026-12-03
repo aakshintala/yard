@@ -1233,6 +1233,14 @@ fn a_revoked_token_is_refused_on_the_next_request() {
         own() + 1,
         Some(&token),
     ));
+    // The new token's first use completes the rotate and revokes the old one.
+    let error = refusal(ask_as(
+        &world,
+        &["token", "list"],
+        own() + 1,
+        Some(&rotated),
+    ));
+    assert_eq!(error, "only admin manages tokens");
     let id = world.store.live_tokens().unwrap()[0].id.to_string();
     ask_as(&world, &["token", "revoke", &id], own(), None);
     let error = refusal(ask_as(
@@ -1279,14 +1287,41 @@ fn a_role_token_from_another_uid_is_refused() {
         Some(&token),
     ));
     let live = world.store.live_tokens().unwrap();
-    assert_eq!(live.len(), 1);
-    assert_eq!(live[0].bind_uid, Some(own() + 1));
-    assert_eq!(live[0].identity, "surveyor");
+    assert_eq!(
+        live.len(),
+        2,
+        "the old token stays live until the new one is used"
+    );
+    let new = &live[1];
+    assert_eq!(new.replaces, Some(live[0].id));
+    assert_eq!(new.bind_uid, Some(own() + 1));
+    assert_eq!(new.identity, "surveyor");
     assert!(rotated.starts_with("yard_role_"));
 }
 
 #[test]
-fn two_concurrent_rotates_of_one_token_leave_one_live_token() {
+fn a_rotate_whose_reply_is_lost_leaves_the_old_token_live() {
+    let world = World::new("token-lost-reply");
+    let old = issued(ask_as(
+        &world,
+        &["token", "issue", "--identity", "worker:mac"],
+        own(),
+        None,
+    ));
+    // The reply is lost: the caller never sees this token.
+    let lost = issued(ask_as(&world, &["token", "rotate"], own() + 1, Some(&old)));
+    // The old token still works, and a second rotate replaces the unused one.
+    let new = issued(ask_as(&world, &["token", "rotate"], own() + 1, Some(&old)));
+    let error = refusal(ask_as(&world, &["token", "rotate"], own() + 1, Some(&lost)));
+    assert_eq!(error, "unauthorized");
+    // The new token's first use revokes the old one.
+    issued(ask_as(&world, &["token", "rotate"], own() + 1, Some(&new)));
+    let error = refusal(ask_as(&world, &["token", "rotate"], own() + 1, Some(&old)));
+    assert_eq!(error, "unauthorized");
+}
+
+#[test]
+fn two_concurrent_rotates_of_one_token_leave_one_unused_replacement() {
     let world = World::new("token-race");
     let token = issued(ask_as(
         &world,
@@ -1312,14 +1347,21 @@ fn two_concurrent_rotates_of_one_token_leave_one_live_token() {
             .map(|rotate| rotate.join().unwrap())
             .collect()
     });
-    let ok = responses
-        .iter()
-        .filter(|response| matches!(response, Response::Ok(_)))
-        .count();
-    assert_eq!(ok, 1, "{responses:?}");
+    // Both succeed; the later one revokes the earlier one's unused token, so
+    // the old token and one replacement are live.
     let live = world.store.live_tokens().unwrap();
-    assert_eq!(live.len(), 1);
-    assert_eq!(live[0].scope, json!({"review": true}));
+    assert_eq!(live.len(), 2, "{responses:?}");
+    assert_eq!(live[1].replaces, Some(live[0].id));
+    assert_eq!(live[1].scope, json!({"review": true}));
+    let accepted = responses
+        .into_iter()
+        .map(issued)
+        .filter(|token| {
+            let hash = yard::service::actor::hash(token);
+            world.store.token_by_hash(&hash).unwrap().unwrap().id == live[1].id
+        })
+        .count();
+    assert_eq!(accepted, 1);
 }
 
 #[test]

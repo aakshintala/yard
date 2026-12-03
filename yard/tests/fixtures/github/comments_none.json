@@ -1,0 +1,5 @@
+{
+  "source": "gh api repos/<this repo>/issues/{n}/comments on an issue with no comments",
+  "status": 200,
+  "body": []
+}

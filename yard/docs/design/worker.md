@@ -92,6 +92,7 @@ Git on the lane host authenticates to GitHub for fetch and push. OPEN, owner (cr
 - Findings, verify answers, questions and failed tests travel inside `finished` and `result` as the parsed `JobOutput`. The store gets them through the conductor, as today.
 - Files: `RemoteJobRunner::result` copies each file listed in `files` with `fetch` into `yardd`'s own `<jobs.state>/<key>/`, then returns a `JobResult` whose `log` is the copy of the file `finished.log` names, `<jobs.state>/<key>/<log>`: a file, as `LiveJobRunner` returns today, never the directory. Park reports, `fix.done.report` and the roles therefore see box paths, as today. A file over 64 MiB keeps its last 64 MiB, after a line saying so.
 - Two places read a report by path. The verify brief reads the fix report on the box: the copy is there. The build brief names the diagnose report's path, which the build job on the lane host would read: change the build brief to inline the report text, as the verify brief already does for the fix report.
+- `yardd` never opens a path a worker names. `result` refuses a `finished.log` or `files` name outside `FILES`, and `prepare` quotes a failed check's log in a repair brief only when the log resolves, symlinks followed, inside `yardd`'s own `[jobs] state`; any other path is not read (#113).
 
 ## 5. Recovery
 
