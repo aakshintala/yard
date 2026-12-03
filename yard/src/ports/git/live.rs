@@ -541,11 +541,20 @@ impl Git for LiveGit {
         }
         let mut found = self.grep_files(worktree, "HEAD", "^(<<<<<<<|>>>>>>>) ", paths)?;
         // A `=======` line alone is no proof: a file may hold one by its own
-        // content, as a Markdown heading does. It is a leftover separator when
-        // the file at the merge has more of them than either parent does: a
-        // line both parents share is common context, kept once.
+        // content, as a Markdown heading does. Count it three ways: the merge
+        // may hold the separators each parent has, less those both took from
+        // their merge base, so two headings each side added are kept and a
+        // line the base already had is kept once. Any more is a leftover.
         let head = self.head(&worktree.path)?;
         let parents = self.parents(worktree, &head)?;
+        let base = match parents.as_slice() {
+            [ours, theirs] => {
+                let args = ["merge-base", ours.0.as_str(), theirs.0.as_str()];
+                let output = self.run(&worktree.path, &args)?;
+                output.success.then(|| output.stdout.trim().to_string())
+            }
+            _ => None,
+        };
         for path in paths {
             if found.contains(path) {
                 continue;
@@ -553,7 +562,10 @@ impl Git for LiveGit {
             let merged = self.separators(worktree, "HEAD", path)?;
             let mut held = 0;
             for parent in &parents {
-                held = held.max(self.separators(worktree, &parent.0, path)?);
+                held += self.separators(worktree, &parent.0, path)?;
+            }
+            if let Some(base) = &base {
+                held = held.saturating_sub(self.separators(worktree, base, path)?);
             }
             if merged > held {
                 found.push(path.clone());
@@ -1083,17 +1095,18 @@ mod tests {
         );
     }
 
-    /// A merge of main into a branch that both rewrote `file`, committed with
+    /// A merge of main into a branch that both rewrote `file` from `base`, committed with
     /// `resolved` as the file's content: the conflicted paths and the markers
     /// `conflict_markers` sees in them.
     fn merged_with(
         file: &str,
+        base: &str,
         mine: &str,
         theirs: &str,
         resolved: &str,
     ) -> (Vec<String>, Vec<String>) {
         let sandbox = Sandbox::new();
-        sandbox.push_to_main("base", file, "base\n");
+        sandbox.push_to_main("base", file, base);
         let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
         sandbox.write(&worktree.path, file, mine);
         sandbox.git.commit(&worktree, "t-7: work").unwrap();
@@ -1110,29 +1123,61 @@ mod tests {
     #[test]
     fn a_conflicted_path_git_would_quote_is_named_and_searched_as_stored() {
         let file = "src/caf\u{e9}.rs";
-        let (paths, markers) = merged_with(file, "mine\n", "theirs\n", "<<<<<<< HEAD\nmine\n");
+        let (paths, markers) =
+            merged_with(file, "base\n", "mine\n", "theirs\n", "<<<<<<< HEAD\nmine\n");
         assert_eq!(paths, [file]);
         assert_eq!(markers, [file]);
     }
 
     #[test]
     fn a_leftover_separator_is_a_marker_but_one_both_parents_hold_is_not() {
-        let (_, markers) = merged_with("notes.md", "mine\n", "theirs\n", "mine\n=======\ntheirs\n");
-        assert_eq!(markers, ["notes.md"]);
         let (_, markers) = merged_with(
             "notes.md",
+            "base\n",
+            "mine\n",
+            "theirs\n",
+            "mine\n=======\ntheirs\n",
+        );
+        assert_eq!(markers, ["notes.md"]);
+        let title = "Title\n=======\nbase\n";
+        let (_, markers) = merged_with(
+            "notes.md",
+            title,
             "Title\n=======\nmine\n",
             "Title\n=======\ntheirs\n",
             "Title\n=======\nmine\ntheirs\n",
         );
         assert!(markers.is_empty(), "{markers:?}");
-        // A parent that holds a separator of its own does not hide a leftover
-        // one.
+        // A separator both parents took from the base does not hide a
+        // leftover one.
         let (_, markers) = merged_with(
             "notes.md",
+            title,
             "Title\n=======\nmine\n",
             "Title\n=======\ntheirs\n",
             "Title\n=======\nmine\n=======\ntheirs\n",
+        );
+        assert_eq!(markers, ["notes.md"]);
+    }
+
+    /// Each side adds its own Markdown heading: a merge that keeps both keeps
+    /// both underlines, which is no leftover separator.
+    #[test]
+    fn a_merge_keeping_a_heading_from_each_side_has_no_marker() {
+        let (_, markers) = merged_with(
+            "notes.md",
+            "base\n",
+            "Mine\n=======\nbase\n",
+            "Theirs\n=======\nbase\n",
+            "Mine\n=======\nTheirs\n=======\nbase\n",
+        );
+        assert!(markers.is_empty(), "{markers:?}");
+        let (_, markers) = merged_with(
+            "notes.md",
+            "base\n",
+            "Mine\n=======\nbase\n",
+            "Theirs\n=======\nbase\n",
+            "Mine\n=======\n=======\nTheirs\n=======\nbase\n",
         );
         assert_eq!(markers, ["notes.md"]);
     }
