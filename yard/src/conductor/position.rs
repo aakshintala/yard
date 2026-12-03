@@ -1945,6 +1945,21 @@ mod tests {
         }
     }
 
+    /// A head someone else pushed parks once CI passed too: the review, fix
+    /// and verify steps never read the PR, so only the fold stops them.
+    #[test]
+    fn a_moved_head_after_ci_parks_the_fix() {
+        let moved = PrRead::Moved {
+            seen: sha("x9"),
+            pushed: sha("c1"),
+        };
+        let Position::Park(report) = at(&up_to_review(&[1]), Some(&moved)) else {
+            panic!("a moved head parks");
+        };
+        assert_eq!(report.step, Step::Fix);
+        assert_eq!(report.reason, ParkReason::HeadMoved);
+    }
+
     #[test]
     fn a_moved_worktree_is_the_head_and_not_yet_checked() {
         let mut events = checked_c1();
