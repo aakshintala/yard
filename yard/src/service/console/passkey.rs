@@ -1,68 +1,49 @@
 //! The owner's passkey on the console (`docs/design/identities.md`, section
-//! 4): enrolment with a one-time code, a challenge for each write, and the
-//! guard that lets a write run only with an assertion over that write.
+//! 4): enrolment with a one-time code, sign-in to a session, and the two
+//! tiers of writes. A session write runs with a live session alone; a
+//! signed write also needs an assertion over exactly that request, from a
+//! challenge issued to that session, consumed in the write's own
+//! transaction.
 //!
-//! The routes here are under `/auth/`, outside `/api/`, so asking for a
-//! challenge needs no assertion. The WebAuthn checks are the library's:
-//! signature, origin, relying party, user verification and the counter.
+//! The routes here are under `/auth/`, outside `/api/`, so signing in and
+//! asking for a challenge are not writes. The WebAuthn checks are the
+//! library's: signature, origin, relying party, user verification and the
+//! counter.
 
 use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Value, json};
 use webauthn_rs::prelude::{
     Passkey, PasskeyAuthentication, PasskeyRegistration, PublicKeyCredential,
     RegisterPublicKeyCredential, Url, Uuid, Webauthn, WebauthnBuilder,
 };
 
+use super::writes::{Refusal, Target};
 use super::{Answer, Console};
 use crate::config;
 use crate::service::owner::{code_hash, sha256_hex};
-use crate::store::{Consumed, OwnerCredential, Store, StoreError};
+use crate::store::{Consumed, OwnerCredential, PostKind, QuestionBody, Store, StoreError};
 use crate::types::Timestamp;
 
 /// The request header that carries a write's assertion: the browser's
 /// `PublicKeyCredential` as JSON, in standard base64.
 pub const ASSERTION_HEADER: &str = "x-yard-assertion";
 
+/// The cookie that names a session. Its value is 32 random bytes; the store
+/// keeps only their SHA-256.
+pub const SESSION_COOKIE: &str = "yard_session";
+
 /// How long a challenge waits for its assertion.
 pub const CHALLENGE_LIFE: Duration = Duration::from_secs(120);
 
+/// The action a sign-in challenge is issued for: no request hashes to it.
+const SIGN_IN: &str = "sign-in";
+
 /// The WebAuthn user handle of the one owner. It names nobody.
 const OWNER: Uuid = Uuid::from_u128(0x7961_7264_6f77_6e65_7200_0000_0000_0001);
-
-/// Why a request was refused, as the app shows it.
-pub struct Refusal {
-    status: u16,
-    error: String,
-}
-
-impl Refusal {
-    fn new(status: u16, error: impl Into<String>) -> Refusal {
-        Refusal {
-            status,
-            error: error.into(),
-        }
-    }
-
-    pub fn answer(&self) -> Answer {
-        Answer::json(self.status, &json!({ "ok": false, "error": self.error }))
-    }
-}
-
-impl From<StoreError> for Refusal {
-    fn from(error: StoreError) -> Refusal {
-        eprintln!("yardd: console passkey: {error}");
-        Refusal::new(500, "Internal Server Error")
-    }
-}
-
-impl From<serde_json::Error> for Refusal {
-    fn from(error: serde_json::Error) -> Refusal {
-        Refusal::from(StoreError::Json(error))
-    }
-}
 
 /// The relying party the config names: `None` without `rp_id`. `origin`
 /// must be `https`, or `http` on `localhost`, the two places a browser offers
@@ -73,6 +54,9 @@ pub fn relying_party(console: &config::Console) -> Result<Option<Webauthn>, Stri
         (Some(rp_id), Some(origin)) => (rp_id, origin),
         (Some(_), None) => return Err("[console] rp_id needs [console] origin".into()),
     };
+    if console.session_days == 0 {
+        return Err("[console] session_days must be at least 1".into());
+    }
     let url = Url::parse(origin).map_err(|error| format!("[console] origin {origin}: {error}"))?;
     let secure =
         url.scheme() == "https" || (url.scheme() == "http" && url.host_str() == Some("localhost"));
@@ -108,6 +92,108 @@ fn is_json(content_type: Option<&str>) -> bool {
         .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
 }
 
+/// 401 with no live session.
+fn sign_in(detail: &str) -> Refusal {
+    Refusal::coded(401, "sign_in", detail)
+}
+
+/// 401 for a signed write with no valid assertion.
+fn assertion_required(detail: &str) -> Refusal {
+    Refusal::coded(401, "assertion_required", detail)
+}
+
+const USED: &str = "the passkey challenge has expired or was used: try again";
+const UNVERIFIED: &str = "the passkey assertion did not verify";
+
+/// A verified assertion whose challenge is not yet consumed: what
+/// [`Store::consume_challenge`] needs.
+struct Signature {
+    challenge: String,
+    action_hash: String,
+    session_hash: Option<String>,
+    credential: OwnerCredential,
+    /// The passkey as it is after this assertion.
+    passkey: String,
+    counter: u32,
+}
+
+impl Signature {
+    /// Consume the challenge, in the caller's transaction.
+    fn consume(&self, store: &Store, refuse: fn(&str) -> Refusal) -> Result<(), Refusal> {
+        let consumed = store.consume_challenge(
+            &self.challenge,
+            &self.action_hash,
+            self.session_hash.as_deref(),
+            self.credential.id,
+            &self.passkey,
+            self.counter,
+        )?;
+        match consumed {
+            Consumed::Done => Ok(()),
+            Consumed::Gone => Err(refuse(USED)),
+            Consumed::Refused => {
+                eprintln!(
+                    "yardd: console passkey: passkey {} is revoked or its counter did not go up",
+                    self.credential.id
+                );
+                Err(refuse(UNVERIFIED))
+            }
+        }
+    }
+}
+
+/// A write let past the tiers: the passkey it is recorded under, and for a
+/// signed write the assertion to consume in the write's transaction.
+pub(super) struct Admitted {
+    pub label: String,
+    /// The hash of the session the write came in, checked again in the
+    /// write's transaction.
+    session_hash: String,
+    signature: Option<Signature>,
+}
+
+impl Admitted {
+    pub fn signed(&self) -> bool {
+        self.signature.is_some()
+    }
+
+    /// Run `write` in one transaction with checking the session is still
+    /// live and consuming a signed write's challenge, and record the post it
+    /// made with the passkey's label and whether it was signed. A logout or
+    /// revocation that commits after [`Console::admit`] stops the write.
+    /// Only the request whose delete returned the challenge runs the write;
+    /// anything refused rolls all of it back.
+    pub fn run(
+        &self,
+        store: &Store,
+        write: impl FnOnce() -> Result<(Value, Option<i64>), Refusal>,
+    ) -> Result<Value, Refusal> {
+        store.atomically(|| {
+            if store.session(&self.session_hash)?.is_none() {
+                return Err(sign_in("sign in with your passkey"));
+            }
+            if let Some(signature) = &self.signature {
+                signature.consume(store, assertion_required)?;
+            }
+            let (value, post) = write()?;
+            if let Some(post) = post {
+                store.record_owner_write(post, &self.label, self.signed())?;
+            }
+            Ok(value)
+        })
+    }
+}
+
+/// The cookie's value: 32 random bytes in base64url.
+fn new_session_value() -> Result<String, Refusal> {
+    let mut bytes = [0u8; 32];
+    SystemRandom::new().fill(&mut bytes).map_err(|_| {
+        eprintln!("yardd: console passkey: the system gave no random bytes");
+        Refusal::new(500, "Internal Server Error")
+    })?;
+    Ok(base64url(&bytes))
+}
+
 impl Console {
     fn webauthn(&self) -> Option<Webauthn> {
         // The service checked the config at start, so an error here is none.
@@ -118,93 +204,156 @@ impl Console {
     }
 
     fn store(&self) -> Result<Store, StoreError> {
-        Store::open(&self.config.database, self.clock.clone())
+        Store::open_configured(&self.config, self.clock.clone())
     }
 
-    /// Let a write through only with the owner's assertion over exactly this
-    /// request: 401 otherwise. The one request that consumes the challenge
-    /// passes; a second submission of the same assertion finds it gone.
-    /// Returns the passkey that signed.
-    pub(super) fn guard(
-        &self,
-        method: &str,
-        target: &str,
-        body: &[u8],
-        assertion: Option<&str>,
-    ) -> Result<OwnerCredential, Refusal> {
-        let refuse = |why: &str| Refusal::new(401, why);
+    fn session_days(&self) -> u32 {
+        self.config.console.as_ref().map_or(7, |c| c.session_days)
+    }
+
+    /// Whether a write to `path` is signed: an answer to a question whose
+    /// `keep_list` is set, and every write that is not a reply, a close, a
+    /// note or an answer (the buttons, pause and resume). An answer that
+    /// names no question is left to the write to refuse.
+    fn signed_tier(store: &Store, path: &str) -> Result<bool, StoreError> {
+        let id = match Target::of(path) {
+            Some(Target::Reply(_) | Target::Close(_) | Target::Note(_)) => return Ok(false),
+            Some(Target::Answer(id)) => id,
+            None => return Ok(true),
+        };
+        let Ok(id) = id.parse::<i64>() else {
+            return Ok(false);
+        };
+        match store.topic(id) {
+            Ok(topic) => Ok(topic.root.kind == PostKind::Question
+                && QuestionBody::parse(&topic.root.body).is_ok_and(|q| q.keep_list)),
+            Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Let a write through only with what its tier needs: a live session,
+    /// and for a signed write an assertion over exactly this request from a
+    /// challenge issued to that session. 401 `sign_in` or
+    /// `assertion_required` otherwise. Nothing is consumed here: the write
+    /// consumes the challenge in its own transaction ([`Admitted::run`]).
+    pub(super) fn admit(&self, request: &super::Request<'_>) -> Result<Admitted, Refusal> {
         let webauthn = self
             .webauthn()
-            .ok_or_else(|| refuse("the console has no passkey set up, so it takes no writes"))?;
-        let assertion = assertion.ok_or_else(|| refuse("this needs your passkey"))?;
-        let unreadable = || refuse("the passkey assertion could not be read");
+            .ok_or_else(|| sign_in("the console has no passkey set up, so it takes no writes"))?;
+        let store = self.store()?;
+        let session_hash = request.session.map(|value| sha256_hex(value.as_bytes()));
+        let session = match &session_hash {
+            Some(hash) => store.session(hash)?,
+            None => None,
+        };
+        let (Some(session), Some(session_hash)) = (session, session_hash) else {
+            return Err(sign_in("sign in with your passkey"));
+        };
+        if !Self::signed_tier(&store, request.path)? {
+            return Ok(Admitted {
+                label: session.label,
+                session_hash,
+                signature: None,
+            });
+        }
+        let assertion = request
+            .assertion
+            .ok_or_else(|| assertion_required("this needs your passkey"))?;
+        let unreadable = || assertion_required("the passkey assertion could not be read");
         let assertion = STANDARD.decode(assertion).map_err(|_| unreadable())?;
         let assertion: PublicKeyCredential =
             serde_json::from_slice(&assertion).map_err(|_| unreadable())?;
+        let action = action_hash(request.method, request.target, request.body);
+        let signature = self.verify(
+            &store,
+            &webauthn,
+            &assertion,
+            &action,
+            Some(&session_hash),
+            assertion_required,
+        )?;
+        Ok(Admitted {
+            label: signature.credential.label.clone(),
+            session_hash,
+            signature: Some(signature),
+        })
+    }
+
+    /// Check `assertion` against its waiting challenge, which must be for
+    /// `action` and issued to `session_hash`'s session, and against the
+    /// stored passkey. Consumes nothing.
+    fn verify(
+        &self,
+        store: &Store,
+        webauthn: &Webauthn,
+        assertion: &PublicKeyCredential,
+        action: &str,
+        session_hash: Option<&str>,
+        refuse: fn(&str) -> Refusal,
+    ) -> Result<Signature, Refusal> {
+        let unreadable = || refuse("the passkey assertion could not be read");
         let client: Value = serde_json::from_slice(&assertion.response.client_data_json)
             .map_err(|_| unreadable())?;
         let challenge = client["challenge"].as_str().ok_or_else(unreadable)?;
-
-        let store = self.store()?;
-        let waiting = store
-            .challenge(challenge)?
-            .ok_or_else(|| refuse("the passkey challenge has expired or was used: try again"))?;
-        if waiting.action_hash != action_hash(method, target, body) {
+        let waiting = store.challenge(challenge)?.ok_or_else(|| refuse(USED))?;
+        if waiting.action_hash != action {
             return Err(refuse("the passkey assertion is for another request"));
+        }
+        if waiting.session_hash.as_deref() != session_hash {
+            return Err(refuse(
+                "the passkey challenge was issued to another session",
+            ));
         }
         let state: PasskeyAuthentication = serde_json::from_str(&waiting.state)?;
         let result = webauthn
-            .finish_passkey_authentication(&assertion, &state)
+            .finish_passkey_authentication(assertion, &state)
             .map_err(|error| {
                 eprintln!("yardd: console passkey: assertion refused: {error}");
-                refuse("the passkey assertion did not verify")
+                refuse(UNVERIFIED)
             })?;
         let id = base64url(result.cred_id().as_ref());
-        let revoked = || refuse("that passkey is revoked");
         let credential = store
             .owner_credentials()?
             .into_iter()
             .find(|credential| credential.credential_id == id)
-            .ok_or_else(revoked)?;
+            .ok_or_else(|| refuse("that passkey is revoked"))?;
         let mut passkey: Passkey = serde_json::from_str(&credential.passkey)?;
         passkey.update_credential(&result);
-        let passkey = serde_json::to_string(&passkey)?;
         // The library compared the counter with the one the challenge was
         // issued with; the store compares it with the one it holds now.
-        match store.consume_challenge(challenge, credential.id, &passkey, result.counter())? {
-            Consumed::Done => Ok(credential),
-            Consumed::Gone => Err(refuse(
-                "the passkey challenge has expired or was used: try again",
-            )),
-            Consumed::Refused => {
-                eprintln!(
-                    "yardd: console passkey: passkey {} is revoked or its counter did not go up",
-                    credential.id
-                );
-                Err(refuse("the passkey assertion did not verify"))
-            }
-        }
+        Ok(Signature {
+            challenge: challenge.to_string(),
+            action_hash: action.to_string(),
+            session_hash: session_hash.map(str::to_string),
+            credential,
+            passkey: serde_json::to_string(&passkey)?,
+            counter: result.counter(),
+        })
     }
 
-    /// The `/auth/` routes: `enrol/options`, `enrol` and `challenge`.
-    pub(super) fn auth(
-        &self,
-        method: &str,
-        route: &str,
-        content_type: Option<&str>,
-        body: &[u8],
-    ) -> Answer {
-        if !matches!(route, "enrol/options" | "enrol" | "challenge") {
+    /// The `/auth/` routes: `enrol/options`, `enrol`, `login/options`,
+    /// `login`, `logout` and `challenge`.
+    pub(super) fn auth(&self, route: &str, request: &super::Request<'_>) -> Answer {
+        const ROUTES: [&str; 6] = [
+            "enrol/options",
+            "enrol",
+            "login/options",
+            "login",
+            "logout",
+            "challenge",
+        ];
+        if !ROUTES.contains(&route) {
             return Answer::error(404, true);
         }
-        if method != "POST" {
+        if request.method != "POST" {
             let mut answer = Answer::error(405, true);
             answer.allow = Some("POST");
             return answer;
         }
         // A page on another origin cannot send JSON without a preflight,
         // which yardd never grants.
-        if !is_json(content_type) {
+        if !is_json(request.content_type) {
             return Answer::error(415, true);
         }
         let Some(webauthn) = self.webauthn() else {
@@ -214,13 +363,17 @@ impl Console {
             )
             .answer();
         };
-        let Ok(body) = serde_json::from_slice::<Value>(body) else {
+        let Ok(body) = serde_json::from_slice::<Value>(request.body) else {
             return Answer::error(400, true);
         };
+        let session = request.session.map(|value| sha256_hex(value.as_bytes()));
         let done = match route {
             "enrol/options" => self.enrol_options(&webauthn, &body),
             "enrol" => self.enrol(&webauthn, &body),
-            _ => self.challenge(&webauthn, &body),
+            "login/options" => self.login_options(&webauthn),
+            "login" => return self.login(&webauthn, &body),
+            "logout" => return self.logout(session.as_deref()),
+            _ => self.challenge(&webauthn, &body, session.as_deref()),
         };
         match done {
             Ok(value) => Answer::json(200, &value),
@@ -287,11 +440,14 @@ impl Console {
         }))
     }
 
-    /// `{"method", "path", "body"}`: a challenge for that one write, for
-    /// [`CHALLENGE_LIFE`]. `path` is the request target, query included.
-    fn challenge(&self, webauthn: &Webauthn, body: &Value) -> Result<Value, Refusal> {
-        let text = |name: &str| body[name].as_str().ok_or_else(|| bad(name));
-        let action = action_hash(text("method")?, text("path")?, text("body")?.as_bytes());
+    /// Request options over a fresh challenge for `action`, issued to
+    /// `session` (`None` for a sign-in).
+    fn issue(
+        &self,
+        webauthn: &Webauthn,
+        action: &str,
+        session: Option<&str>,
+    ) -> Result<Value, Refusal> {
         let store = self.store()?;
         let mut passkeys = Vec::new();
         for credential in store.owner_credentials()? {
@@ -309,13 +465,93 @@ impl Console {
         let challenge = base64url(options.public_key.challenge.as_ref());
         let expires = Timestamp(self.clock.now().0 + CHALLENGE_LIFE.as_millis() as i64);
         let state = serde_json::to_string(&state)?;
-        match store.new_challenge(&challenge, &action, &state, expires)? {
+        match store.new_challenge(&challenge, action, session, &state, expires)? {
             true => Ok(serde_json::to_value(options)?),
             false => Err(Refusal::new(
                 503,
                 "too many passkey challenges are waiting: try again in two minutes",
             )),
         }
+    }
+
+    /// `{}`: the options the browser signs in with.
+    fn login_options(&self, webauthn: &Webauthn) -> Result<Value, Refusal> {
+        self.issue(webauthn, SIGN_IN, None)
+    }
+
+    /// `{"credential"}`: check the sign-in assertion, consume its challenge
+    /// and start a session in one transaction, and set its cookie.
+    fn login(&self, webauthn: &Webauthn, body: &Value) -> Answer {
+        let signed_in = || -> Result<(String, String), Refusal> {
+            let assertion: PublicKeyCredential = serde_json::from_value(body["credential"].clone())
+                .map_err(|_| bad("credential"))?;
+            let refuse = |detail: &str| Refusal::new(401, detail);
+            let store = self.store()?;
+            let signature = self.verify(&store, webauthn, &assertion, SIGN_IN, None, refuse)?;
+            let value = new_session_value()?;
+            let days = i64::from(self.session_days());
+            let expires = Timestamp(self.clock.now().0 + days * 86_400_000);
+            store.atomically(|| {
+                signature.consume(&store, refuse)?;
+                store.new_session(
+                    &sha256_hex(value.as_bytes()),
+                    signature.credential.id,
+                    expires,
+                )?;
+                Ok::<_, Refusal>(())
+            })?;
+            Ok((value, signature.credential.label))
+        };
+        match signed_in() {
+            Ok((value, label)) => {
+                let mut answer = Answer::json(
+                    200,
+                    &json!({ "ok": true, "text": format!("Signed in with {label}") }),
+                );
+                let age = u64::from(self.session_days()) * 86_400;
+                answer.cookie = Some(format!(
+                    "{SESSION_COOKIE}={value}; Path=/; Max-Age={age}; HttpOnly; Secure; \
+                     SameSite=Strict"
+                ));
+                answer
+            }
+            Err(refusal) => refusal.answer(),
+        }
+    }
+
+    /// End the session the cookie names, and clear the cookie.
+    fn logout(&self, session: Option<&str>) -> Answer {
+        if let Some(hash) = session
+            && let Err(error) = self.store().and_then(|store| store.end_session(hash))
+        {
+            return Refusal::from(error).answer();
+        }
+        let mut answer = Answer::json(200, &json!({ "ok": true, "text": "Signed out" }));
+        answer.cookie = Some(format!(
+            "{SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict"
+        ));
+        answer
+    }
+
+    /// `{"method", "path", "body"}`: a challenge for that one write, issued
+    /// to the caller's session, for [`CHALLENGE_LIFE`]. `path` is the
+    /// request target, query included.
+    fn challenge(
+        &self,
+        webauthn: &Webauthn,
+        body: &Value,
+        session: Option<&str>,
+    ) -> Result<Value, Refusal> {
+        let text = |name: &str| body[name].as_str().ok_or_else(|| bad(name));
+        let action = action_hash(text("method")?, text("path")?, text("body")?.as_bytes());
+        let live = match session {
+            Some(hash) => self.store()?.session(hash)?.is_some(),
+            None => false,
+        };
+        if !live {
+            return Err(sign_in("sign in with your passkey"));
+        }
+        self.issue(webauthn, &action, session)
     }
 }
 

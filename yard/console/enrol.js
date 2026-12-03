@@ -18,7 +18,7 @@ form.addEventListener("submit", async e => {
     const options = await post("auth/enrol/options", { code });
     const made = await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options.publicKey) });
     const done = await post("auth/enrol", { code, credential: made.toJSON() });
-    statusLine.textContent = `${done.text}. The console now asks for it on every write.`;
+    statusLine.textContent = `${done.text}. Sign in with it from the console.`;
     form.reset();
   } catch (err) {
     statusLine.textContent = `Not registered: ${err.message}`;

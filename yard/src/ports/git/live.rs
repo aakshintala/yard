@@ -387,6 +387,33 @@ impl LiveGit {
     }
 
     /// Whether `path`, with symlinks resolved, is inside the worktree root.
+    /// What would stop a lane fetching, committing or pushing in `repo`'s
+    /// clone, as far as reading can tell: no clone, an `origin` that cannot
+    /// be listed, or no `user.name` or `user.email` to commit as.
+    pub fn check_clone(&self, repo: &str) -> Result<(), PortError> {
+        let clone = self.clones.join(repo_path(repo)?);
+        if !clone.is_dir() {
+            return Err(failed(format!(
+                "{}: no clone of {repo} with an origin remote",
+                clone.display()
+            )));
+        }
+        self.git(&clone, &["ls-remote", "--heads", "origin"])?;
+        for key in ["user.name", "user.email"] {
+            if self
+                .git(&clone, &["config", key])
+                .unwrap_or_default()
+                .is_empty()
+            {
+                return Err(failed(format!(
+                    "{}: no git {key} to commit as",
+                    clone.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn inside_root(&self, path: &Path) -> Result<bool, PortError> {
         let root = fs::canonicalize(&self.worktrees)
             .map_err(|error| failed(format!("{}: {error}", self.worktrees.display())))?;
@@ -639,6 +666,11 @@ impl Git for LiveGit {
             .filter(|path| !path.is_empty())
             .map(str::to_string)
             .collect())
+    }
+
+    fn ahead_of_main(&self, worktree: &Worktree) -> Result<bool, PortError> {
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        Ok(!self.contains(&worktree.path, "HEAD", &main)?)
     }
 
     fn is_ancestor(
@@ -1063,6 +1095,17 @@ mod tests {
                 .is_main_merge(&worktree, &forward, &forward)
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn ahead_of_main_is_false_on_a_fresh_branch_and_true_after_a_commit() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        assert!(!sandbox.git.ahead_of_main(&worktree).unwrap());
+
+        sandbox.write(&worktree.path, "work", "one\n");
+        sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        assert!(sandbox.git.ahead_of_main(&worktree).unwrap());
     }
 
     #[test]

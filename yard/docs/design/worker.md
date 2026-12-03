@@ -1,6 +1,6 @@
 # Design: the yard worker
 
-Status: proposal, 2026-12-02. Makes spec 4.9 real. Items marked OPEN are the owner's to decide.
+Status: proposal, 2026-12-02. Makes spec 4.9 real.
 
 ## The problem
 
@@ -55,14 +55,14 @@ One JSON object per line, with a `type`. Calls from `yardd` have an `id`; the wo
 | `result` | yardd | `id`, `key` | `JobRunner::result`. Reply: the same fields as `finished` |
 | `fetch` | yardd | `id`, `key`, `file`, `offset`, `max` | Copy a job file to `yardd`. Reply: `data` (base64), `eof` |
 | `cancel` | yardd | `id`, `key`, `kind` | `JobRunner::stop`. Under the ticket's lock: stops a running job; for a key with no job dir, creates the dir and takes its lock with `STOPPED`, a tombstone, so a `launch` for that key handled later starts nothing and reports the job `stopped`. A check also tombstones its base key. Replies once the job no longer runs and the tombstone is on disk |
-| `git` | yardd | `id`, `op`, `repo`, `ticket`, `worktree`, `args` | One `Git` port call: `op` is the method name (`worktree`, `changed`, `commit`, `current_head`, `push`, `merge_main`, `changed_paths`, `is_ancestor`, `remove_worktree`, `delete_branch`). Reply: the method's return value. `remove_worktree` writes `<state>/closed/<ticket>` before it removes anything; after that, every `git` call for the ticket but `remove_worktree` and `delete_branch` fails, so a late `push` or `worktree` from a dead pass cannot bring the branch or worktree back |
+| `git` | yardd | `id`, `op`, `repo`, `ticket`, `worktree`, `args` | One `Git` port call: `op` is the method name (`worktree`, `changed`, `commit`, `current_head`, `push`, `merge_main`, `changed_paths`, `ahead_of_main`, `is_ancestor`, `remove_worktree`, `delete_branch`). Reply: the method's return value. `remove_worktree` writes `<state>/closed/<ticket>` before it removes anything; after that, every `git` call for the ticket but `remove_worktree` and `delete_branch` fails, so a late `push` or `worktree` from a dead pass cannot bring the branch or worktree back |
 | `heartbeat` | worker | `seq`, `running` (jobs running) | Every 15 s |
 | `heartbeat_ack` | yardd | `seq` | Reply to each heartbeat, renewing the host's lease (section 5). A worker that sees none for 45 s drops the connection and reconnects; `yardd` drops a worker it has not heard from in 45 s |
 
 The `order` in `launch` is everything policy decides, resolved by `yardd`, so the worker needs no models, briefs or repo table:
 
 - all kinds: `kind`, `ticket`, `repo`, `worktree`, `findings` (ids sent), `start_within_secs` (how long the order stays valid, counted by the worker from the moment the line arrived; `yardd` sends 60);
-- model jobs: `prompt` (the filled brief text), `model`, `effort`;
+- model jobs: `prompt` (the filled brief text), `model`, `effort`, `job_timeout_ms` (from `[jobs] job_timeout_secs`; absent in older orders, which then run with no limit);
 - checks: `check`, `check_tests`, `base_branch`, `check_timeout_secs`, `check_env` (names).
 
 This splits `LiveJobRunner::start` in two: `prepare(spec) -> Order` (model pick, cross-family refusal, brief fill; stays in `yardd`) and `launch(key, order)` (job dir, supervisor; runs in the worker). `wait_for`, `result` and output parsing run in the worker as today.
@@ -82,10 +82,8 @@ Each lane host has its own clones and worktrees, at the roots in its `worker.tom
 
 The conductor does not change: it still calls `self.git` and `self.jobs`, and still reads only the event log and `GitHub::read_pr`. The pass lock in `<jobs.state>/passes` stays on the box, since every pass runs there.
 
-Git on the lane host authenticates to GitHub for fetch and push. OPEN, owner (credentials):
-- (a) The lane host's clones hold their own push credential, as the box's do today. Nothing to build.
-- (b) `yardd` mints a 1-hour agents-App installation token for the repo and sends it with each `git` call that reaches the network; the worker passes it to git through `GIT_ASKPASS` (`yard askpass`, which prints `$YARD_GIT_TOKEN`). No lane host holds a GitHub credential.
-- Recommendation: (b), as spec 4.6 already says "`yardd` issues 1-hour tokens". Build (a) first; (b) is slice 7.
+Git on the lane host authenticates to GitHub for fetch and push with tokens from `yardd`: it mints a 1-hour agents-App installation token for the repo and sends it with each `git` call that reaches the network; the worker passes it to git through `GIT_ASKPASS` (`yard askpass`, which prints `$YARD_GIT_TOKEN`). No lane host holds a GitHub credential. This is required before a host runs a repo other than yard's own.
+- Rejected: each host's clone holds its own push credential, as the box's do today. A lane can read it, and on the Mac it is the owner's own login.
 
 ## 4. Output and findings
 
@@ -112,7 +110,7 @@ A ticket's host is recorded before anything touches its disk: the Claim step app
 | Worker restarts mid-job | Supervisors run in their own sessions and outlive it (`KillMode=process` on Linux, `AbandonProcessGroup` on macOS). The worker reconnects and sends `register` with every job dir. A restarted worker has no threads, so it has no `pending` calls. A job whose supervisor died with no `exit` is stopped and reported `lost`, as `LiveJobRunner` does today. Waiting passes wake on the `finished` it sends for each job that ended while it was down. |
 | yardd restarts mid-job | Passes die; jobs do not. The worker reconnects with backoff (1 s doubling to 30 s). On `register`, `yardd` runs `reserve_unfinished` for that host against `register.jobs` instead of a local runner. The dispatcher relaunches the host's held tickets; each pass finds its job by key and waits on it. |
 | Network down for an hour | Jobs keep running on the lane host until the lease ends (`[service] worker_lease_secs`, default 7200). A pass waiting in `wait_for` gets `None` while the worker is gone and keeps renewing its claim. Any other call to a host with no connection fails with the new `PortError::HostDown { host }`, which the conductor turns into the new `Wait::HostDown`; like `RateLimited`, it does not count toward `pass_failed`. The dispatcher launches nothing for a disconnected host, and a close of a ticket there waits: its `cancel` gets `HostDown`. A `launch` that was waiting on a ticket's lock when the connection dropped never starts; if the network returns before the lease ends, `registered.stop` names it when its ticket closed meanwhile. Claims whose pass ended run out after `lease_secs` (7200), so an hour costs nothing. |
-| Host gone, with a claimed ticket | A ticket runs only on the host in its `placed` event, read from the event log by `admit`, so a lapsed claim, or a crash before `claim.done`, never moves the lane elsewhere. After `[service] host_alert_secs` (default 3600) with no worker, `yard status` shows the host as down and `yardd` logs an alert (a board post once the board exists). If the host will not return, a role runs `yard host forget <host>`. It refuses until the host's lease has ended (`worker_lease_secs` plus 60 s since the last ack), so every job there has stopped even if the host was only cut off. Then every ticket placed on it parks with the new reason `host_lost`, and its later `git` calls (cleanup after a close) run on the box's own clone, where removing a worktree that is not there succeeds. The role closes each ticket and files a fresh one. Work not pushed is lost. If a forgotten host connects again, `registered.stop` names its leftover jobs, and `yardd` sends `remove_worktree` there for each ticket `forget` parked before it sends anything else. Moving a lane between hosts is not built: it is rare, and spec 4.4 says a park reason moves into the conductor only once it recurs. |
+| Host gone, with a claimed ticket | A ticket runs only on the host in its `placed` event (or its newest `placement.moved`, which only a role's mark writes: parks.md section 3), read from the event log by `admit`, so a lapsed claim, or a crash before `claim.done`, never moves the lane elsewhere. After `[service] host_alert_secs` (default 3600) with no worker, `yard status` shows the host as down and `yardd` logs an alert (a board post once the board exists). If the host will not return, a role runs `yard host forget <host>`. It refuses until the host's lease has ended (`worker_lease_secs` plus 60 s since the last ack), so every job there has stopped even if the host was only cut off. Then every ticket placed on it parks with the new reason `host_lost`, and its later `git` calls (cleanup after a close) run on the box's own clone, where removing a worktree that is not there succeeds. The role closes each ticket and files a fresh one. Work not pushed is lost. If a forgotten host connects again, `registered.stop` names its leftover jobs, and `yardd` sends `remove_worktree` there for each ticket `forget` parked before it sends anything else. Moving a lane between hosts is not built: it is rare, and spec 4.4 says a park reason moves into the conductor only once it recurs. |
 
 ## 6. Lane cap and build slots per host
 
@@ -126,7 +124,16 @@ Both caps already exist per host: `[hosts.<name>] lanes` and `builds` in the con
 
 ## 7. Linux pieces
 
-Three units, all system units, so they start at boot with nobody logged in. `yardd` runs as `yard`; the worker as `yard-lane` (spec 4.6: lanes run as their own user), in group `yard`.
+Four units, all system units, so they start at boot with nobody logged in. `yardd` runs as `yard`. The worker is two processes, as identities.md section 3 requires:
+
+| Unit | User | Holds | Does |
+|---|---|---|---|
+| `yard-worker.service` | `yard-worker` | The worker token | Talks to `yardd`, drives the conductors, and asks the runner to start each job, check and git command. Never opens a worktree file |
+| `yard-runner.service` | `yard-lane` | No token | Listens on `/run/yard/runner.sock` (0660, owner `yard-lane`, group `yard-worker`); starts what the worker asks for in a worktree, with that lane's token in the job's environment, and answers with results |
+
+The runner speaks the same messages the worker takes from `yardd` (`launch`, `find`, `cancel`, `git`, `fetch`, `result`; section 2), so the worker forwards them and adds nothing. Recovery is unchanged: supervisors are the runner's children and outlive both units.
+
+Rejected: one worker process as `yard-lane`, which this section proposed first and W1 and W2 built. Repository code a job runs then shares a uid with the worker, reads its token from its file or `/proc/<pid>/environ`, registers as the worker, and can record an approving review. No host runs a repo other than yard's own until W5 has made the split.
 
 `deploy/yard-lanes.slice`:
 
@@ -146,13 +153,13 @@ CPUWeight=50
 [Unit]
 Description=yard worker
 Wants=network-online.target
-After=network-online.target yardd.service
+After=network-online.target yardd.service yard-runner.service
+Requires=yard-runner.service
 
 [Service]
 Type=simple
-User=yard-lane
-Group=yard
-Slice=yard-lanes.slice
+User=yard-worker
+Group=yard-clients
 Environment=YARD_WORKER_CONFIG=/etc/yard/worker.toml
 ExecStart=/usr/local/bin/yard worker
 Restart=always
@@ -166,16 +173,31 @@ OOMPolicy=continue
 WantedBy=multi-user.target
 ```
 
-- Every job is a child of the worker, so it lands in `yard-lanes.slice`: lanes get 80% of memory at most and half the CPU weight of `yardd` and the roles, which stay in `system.slice`. Today checks run inside `yardd`'s unit; slice 1 moves them out.
+- `deploy/yard-runner.service` is the same unit with `User=yard-lane`, `Group=yard-worker`, `Slice=yard-lanes.slice`, `RuntimeDirectory=yard` and `ExecStart=/usr/local/bin/yard runner`; it keeps `KillMode=process` and `OOMPolicy=continue`.
+- Every job is a child of the runner, so it lands in `yard-lanes.slice`: lanes get 80% of memory at most and half the CPU weight of `yardd` and the roles, which stay in `system.slice`. Today checks run inside `yardd`'s unit; slice 1 moves them out.
 - `yardd.service` is unchanged. `After=yardd.service` only orders the box's worker; a worker starts fine before `yardd` and retries.
 - The percentages are a starting point for flywheel to tune; they are not the owner's call.
-- Still UNVERIFIED (spec 4.9): that harness logins for `yard-lane` work from a unit with no login, and whether Fiber refuses a prompt from a process systemd started (fiber#4483). Slice 5 tests both.
+- Harness logins. Each harness on the box keeps its login in a file under the user's home, not a keyring, so a unit that sets `HOME` can read it with no login session. Still UNVERIFIED as `yard-lane`: nobody has run a harness as that user, and no Claude login exists on the box today. Slice 5 tests each harness the config names.
+- A harness that needs a user session. One harness runs a per-user hub as a systemd user service, which needs the user's service manager, and a system unit with `User=yard-lane` has none. The owner's steps therefore turn on lingering for `yard-lane` (`loginctl enable-linger yard-lane`), and the runner unit sets `XDG_RUNTIME_DIR=/run/user/<uid>`. Rejected: a second system unit for the hub. It would put one harness's layout into yard's units. Slice 5's test starts a job of that harness from the runner after a boot with nobody logged in.
+- The uid split is the only containment. The harnesses' own sandboxes cannot start on the box (unprivileged user namespaces are restricted), and a new user does not change that. Nothing in this design counts on a harness sandbox.
+- A test that must not descend from a model session runs as the conductor's check, never inside a job's own session: a check the runner starts has no harness for a parent. A repo with such tests says so in its briefs (fiber#5398 is the case).
+- `gh` and jobs. A job's `YARD_TOKEN` can ask `yard gh-token` only for a `contents` read token on its ticket's repo (identities.md section 5), which is what its git fetch uses. It gets no `GH_TOKEN` and can mint no token that writes. The conductor opens the PR, writes its body and posts the verdict; a job reads its ticket from its brief. Briefs do not tell a job to run `gh`, and a job that does is refused by GitHub, not by yard.
 
-macOS: OPEN, owner (installing something that keeps running):
-- (a) A LaunchDaemon with `UserName` set to the lane user: starts at boot with no login, but the harnesses' Keychain logins may not be readable outside a login session.
-- (b) A LaunchAgent in the lane user's login session: Keychain works; lanes run only while that user is logged in.
-- (c) No unit: the owner starts `yard worker` by hand.
-- Recommendation: (b). The Mac is a lane host, not the factory, so requirement 2 of spec 4.9 (restart at boot with no login) is met by the box alone. Either unit sets `AbandonProcessGroup` so jobs outlive a worker restart.
+Moving an existing host to `yard-lane`: the runner starts from fresh clones under its own roots. Worktrees and build directories made under another account are not handed over; tickets in flight there finish or are relaunched (below), and the old trees are removed by the role that owns the host once nothing runs in them. Build caches under the old account's home do not carry over, so the first builds are cold; with a build directory per slot (repos.md section 3) that is `builds` cold builds, not one per lane.
+
+A ticket's record holds its worktree's path (`claim.done`), and the runner cannot use a path outside its roots. So, on any host:
+
+| Rule | Detail |
+|---|---|
+| Before a step that needs the worktree | The runner tests that the recorded path is under its worktrees root and is a worktree of its clone |
+| When it is not | The runner makes a worktree for the ticket's branch under its own root, from the newer of the branch's head on origin and the head saved under `refs/yard/wip/<branch>` (parks.md section 3), and the conductor appends `worktree.rerooted` with the old path, the new path and the commit. Later steps read the newest of `claim.done` and `worktree.rerooted` |
+| What that needs | One of the two on origin. A ticket with neither has nothing to start from, and parks `job_failed` with `seen` `no worktree at <path> and no pushed branch` |
+| At the move | Before the runner is switched on, every in-flight ticket's worktree head is pushed by the account that owns it, so nothing is on the old trees alone. With a push at every job's end (parks.md P5) that is already true |
+
+macOS: no unit. The Mac worker is started by hand as the owner's account and takes only tickets marked for it (identities.md section 3). The Mac is a lane host, not the factory, so requirement 2 of spec 4.9 (restart at boot with no login) is met by the box alone.
+- Rejected: a LaunchDaemon with `UserName` set to a lane user: it starts at boot with no login, but the harnesses' Keychain logins may not be readable outside a login session, and it needs a second macOS user.
+- Rejected: a LaunchAgent in a lane user's login session, for the same second user.
+- The worker sets `AbandonProcessGroup`-like behaviour itself on macOS: jobs are started in their own process group, so they outlive a worker restart.
 
 ## 8. A single-host install keeps working
 
@@ -255,20 +277,22 @@ Done when:
 Depends on: W1 (runs best after W5).
 
 Done when:
-- `deploy/yard-lanes.slice` and `deploy/yard-worker.service` exist as in section 7; `deploy/INSTALL.md` adds the `yard-lane` user, `/etc/yard/worker.toml`, the token file (owner step) and `systemctl enable --now yard-worker`.
-- On the box, after a reboot with nobody logged in, `yard status` shows the box's worker connected and a ticket runs to `check.done` with its jobs in `yard-lanes.slice` (`systemctl status yard-lanes.slice` lists them).
-- The two UNVERIFIED items in spec 4.9 about boot and fiber#4483 are tested and the spec line updated with the result.
+- `yard runner` exists and the worker forwards `launch`, `find`, `cancel`, `git`, `fetch` and `result` to it over `/run/yard/runner.sock`; the worker starts no job, check or git command itself. A test runs a job that tries to read the worker's token file and `/proc/<worker pid>/environ` and is refused by the kernel; another restarts the worker mid-job and `find` returns the running job's handle from the runner.
+- `deploy/yard-lanes.slice`, `deploy/yard-worker.service` and `deploy/yard-runner.service` exist as in section 7; `deploy/INSTALL.md` adds the `yard-worker` and `yard-lane` users, `/etc/yard/worker.toml`, the token file (owner step) and `systemctl enable --now yard-runner yard-worker`. `yard-worker.service` has `Requires=` and `After=yard-runner.service`, so starting the worker starts the runner.
+- On the box, after a reboot with nobody logged in, both units are active, `yard status` shows the box's worker connected and a ticket runs to `check.done` with its jobs in `yard-lanes.slice` (`systemctl status yard-lanes.slice` lists them).
+- A ticket whose recorded worktree is outside the runner's roots is re-rooted from its pushed branch with `worktree.rerooted`, and one with no pushed branch parks; a test covers each. A lane token's `gh-token` returns `contents` read only; a test asks for a push with it and is refused.
+- The two UNVERIFIED items in spec 4.9 about boot and fiber#4483 are tested and the spec line updated with the result: after a boot with nobody logged in, one job of each configured harness runs from the runner unit, the one that needs a user session included.
 
 ### W7. The Mac as a second lane host
 
-Depends on: W5, W6, and the owner's answers to the two OPEN items.
+Depends on: W5, W6, and identities.md ticket 12 (a host that takes only marked tickets).
 
 Done when:
 - `[service] worker_listen` is the box's tailnet address; the Mac's worker registers with its own token.
-- If the owner picks (b) in section 3: `GitHub::git_token(repo)` mints a 1-hour agents-App token, `git` calls that reach the network carry it, and `yard askpass` hands it to git; the Mac clone holds no credential.
-- If the owner picks a launchd unit in section 7: `deploy/yard-worker.plist` with `AbandonProcessGroup` set, and its install steps in `deploy/INSTALL.md`.
+- `GitHub::git_token(repo)` mints a 1-hour agents-App token, `git` calls that reach the network carry it, and `yard askpass` hands it to git; the Mac clone holds no credential, and neither does the box's.
+- `yard worker` started by hand on the Mac registers, and its jobs outlive a restart of the worker; `deploy/INSTALL.md` gives the command. No plist ships.
 - One ticket runs from claim to merge on the Mac while `yardd` runs on the box.
 
 ## Owner's steps
 
-Not decisions, but only the owner can do them: make each worker's token file (`openssl rand -hex 32` into a file readable only by `yard` on the box and by the lane user on its host); allow the Mac to reach the box's `worker_listen` port in the tailnet's access rules; log the lane user in to each harness on each lane host.
+Not decisions, but only the owner can do them: turn on lingering for `yard-lane` (`loginctl enable-linger yard-lane`); make each worker's token file (`openssl rand -hex 32` into a file readable only by `yard` on the box and by the lane user on its host); allow the Mac to reach the box's `worker_listen` port in the tailnet's access rules; log the lane user in to each harness on each lane host.

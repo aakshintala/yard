@@ -57,6 +57,8 @@ pub enum Wait {
     Pr(PrWait),
     /// The PR was not read, so its checks are unknown.
     PrNotRead,
+    /// GitHub refused the merge, saying this; the PR is read again next pass.
+    MergeRefused(String),
     /// At least one check is still running, and none has failed.
     ChecksPending,
     /// GitHub rate limited a call and asked for a wait longer than the adapter
@@ -100,11 +102,18 @@ pub enum ParkReason {
     HeadMoved,
     /// Passes in a row ended in an error; `yardd` parked the ticket.
     PassFailed,
+    /// GitHub refused the merge [`MERGE_REFUSALS`] times.
+    ///
+    /// [`MERGE_REFUSALS`]: super::position::MERGE_REFUSALS
+    MergeRefused,
     /// The last [`NO_PROGRESS`] events of the record are the same event: a
     /// step that runs and changes nothing.
     ///
     /// [`NO_PROGRESS`]: super::position::NO_PROGRESS
     NoProgress,
+    /// A build job left the branch with no commit main lacks: nothing to
+    /// push or review.
+    NothingBuilt,
 }
 
 /// The short report the conductor writes when it stops a ticket: the step,

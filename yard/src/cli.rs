@@ -27,6 +27,7 @@ use crate::store::{
 };
 use crate::types::{BadTicketId, FindingId, IssueNumber, TicketId, Tier, Timestamp};
 
+pub mod doctor;
 mod lessons;
 pub use lessons::{LessonCommand, SessionCommand};
 
@@ -119,6 +120,21 @@ pub enum Command {
         #[arg(long)]
         note_file: Option<PathBuf>,
     },
+    /// Adopt a head pushed by hand to a ticket parked `head_moved`: the
+    /// worktree must be clean and its head the PR's head on GitHub,
+    /// descending from the last pushed commit. The ticket runs again, with
+    /// the check, the CI wait and the first review on that head.
+    Adopt {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The role adopting the head. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+        /// Why the head was pushed by hand.
+        #[arg(long)]
+        note: String,
+    },
     /// Answer the questions a ticket parked on: record the answer as a
     /// decision its briefs carry, and let it run again.
     Answer {
@@ -207,12 +223,18 @@ pub enum Command {
         /// root's first line.
         #[arg(long, conflicts_with_all = ["after", "kind", "open_questions"])]
         open_topics: bool,
+        /// The owner's answers to the name's questions, oldest first: each in
+        /// the `read` format, then `signed` or `unsigned` and the label of
+        /// the passkey behind it, or `-`. Only a signed answer approves a
+        /// keep-list item.
+        #[arg(long, conflicts_with_all = ["after", "kind", "open_questions", "open_topics"])]
+        decisions: bool,
         /// One post by id, unfiltered.
-        #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics"])]
+        #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "decisions"])]
         id: Option<i64>,
         /// The topic this post is in: a line with its root, state and who
         /// owes the next post, then the root and every reply in order.
-        #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "id"])]
+        #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "decisions", "id"])]
         topic: Option<i64>,
     },
     /// Close the topic a post is in, appending a post of kind `closed`.
@@ -299,6 +321,26 @@ pub enum Command {
     Session {
         #[command(subcommand)]
         command: SessionCommand,
+    },
+    /// Stop a ticket's running jobs. yardd only.
+    Job {
+        #[command(subcommand)]
+        command: JobCommand,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobCommand {
+    /// Stop every job of the ticket that has not ended. Its pass then parks
+    /// the ticket with `job_failed`; `yard unpark` lets it run again.
+    Stop {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// Who stops it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
     },
 }
 
@@ -669,9 +711,11 @@ fn request(command: &Command) -> Result<Request, CliError> {
 /// [`run`], with `yard` as the binary the job runner starts supervisors with.
 fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let config = Config::load(&cli.config)?;
-    let store = Store::open(&config.database, Arc::new(SystemClock))?;
+    let store = Store::open_configured(&config, Arc::new(SystemClock))?;
     let repo = match &cli.command {
-        Command::Run { ticket, .. } => Some(store.ticket(*ticket)?.repo),
+        Command::Run { ticket, .. } | Command::Adopt { ticket, .. } => {
+            Some(store.ticket(*ticket)?.repo)
+        }
         _ => None,
     };
     let live = live_ports(&config, yard, repo.as_deref())?;
@@ -718,11 +762,12 @@ pub fn live_ports(
         check_tests: None,
         deep_paths: Vec::new(),
         ci_start_minutes: crate::config::DEFAULT_CI_START_MINUTES,
+        required_checks: Vec::new(),
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
     // The call log writes through its own connection to the same database.
-    let log = Store::open(&config.database, Arc::new(SystemClock))?;
+    let log = Store::open_configured(config, Arc::new(SystemClock))?;
     let app = |app: &crate::config::App| AppConfig {
         app_id: app.app_id,
         key_path: app.key_path.clone(),
@@ -740,7 +785,7 @@ pub fn live_ports(
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
         yard: yard.to_path_buf(),
         delegate: config.jobs.delegate.clone(),
-        path: None,
+        path: config.jobs.path.clone().map(Into::into),
         state: config.jobs.state.clone(),
         briefs: config.jobs.briefs.clone(),
         models: models(&config.models),
@@ -752,6 +797,7 @@ pub fn live_ports(
         check_tmp: config.jobs.check_tmp.clone(),
         check_env: config.jobs.check_env.clone(),
         check_timeout: config.check_timeout(),
+        job_timeout: Some(config.job_timeout()),
     });
     Ok(LivePorts { git, github, jobs })
 }
@@ -796,6 +842,11 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
             host,
             holder,
         } => run_pass(*ticket, host.as_deref(), holder.as_deref(), env),
+        Command::Adopt { ticket, by, note } => {
+            let by = named(by)?;
+            let rows = conductor::adopt(env.store, env.git, env.github, *ticket, by, note)?;
+            adopted(&rows)
+        }
         command => execute_store(command, env.store, env.config, stdin),
     }
 }
@@ -837,6 +888,7 @@ pub fn execute_store_guarded(
             by,
         } => lessons::miss(store, *post, kind, named(by)?, why),
         Command::Session { command } => lessons::session_command(command, store),
+        Command::Job { .. } => Err(CliError::NeedsService("job stop")),
         Command::Claim {
             ticket,
             holder,
@@ -853,6 +905,7 @@ pub fn execute_store_guarded(
             Output::new(claim, text)
         }
         Command::Run { .. } => Err(CliError::NeedsService("run")),
+        Command::Adopt { .. } => Err(CliError::NeedsService("adopt")),
         Command::Pause => Err(CliError::NeedsService("pause")),
         Command::Resume => Err(CliError::NeedsService("resume")),
         Command::Status {
@@ -860,8 +913,12 @@ pub fn execute_store_guarded(
             doing,
             waiting,
         } => {
-            let status =
-                store.set_role_status(role, doing.as_deref().unwrap_or_default(), waiting)?;
+            let status = store.set_role_status(
+                &config.role_names(),
+                role,
+                doing.as_deref().unwrap_or_default(),
+                waiting,
+            )?;
             let text = format!("{}: {}", status.name, status.doing);
             Output::new(status, text)
         }
@@ -908,6 +965,7 @@ pub fn execute_store_guarded(
             kind,
             open_questions,
             open_topics,
+            decisions,
             id,
             topic,
         } => match (id, topic, for_name) {
@@ -920,6 +978,19 @@ pub fn execute_store_guarded(
                 let topic = store.topic(*id)?;
                 let text = topic_lines(&topic);
                 Output::new(topic, text)
+            }
+            (None, None, Some(name)) if *decisions => {
+                let answers = store.owner_answers(name)?;
+                let text = answers
+                    .iter()
+                    .map(|answer| {
+                        let signed = if answer.signed { "signed" } else { "unsigned" };
+                        let passkey = answer.passkey.as_deref().unwrap_or("-");
+                        format!("{}\t{signed}\t{passkey}", post_line(&answer.post))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Output::new(answers, text)
             }
             (None, None, Some(name)) if *open_topics => {
                 let topics = store.open_topics(name)?;
@@ -1092,15 +1163,21 @@ pub fn execute_store_guarded(
 /// The longest note `yard unpark --note` takes, in characters.
 const NOTE_MAX: usize = 2_000;
 
+/// What `yard adopt` prints: the rows it appended.
+pub(crate) fn adopted(rows: &[EventRow]) -> Result<Output, CliError> {
+    let text = rows.iter().map(event_line).collect::<Vec<_>>().join("\n");
+    Output::new(rows, text)
+}
+
 /// The name a record carries as `by`. yardd and `--direct` set it with
 /// [`set_by`] before a command runs, so none here is a caller that did not.
-fn named(by: &Option<String>) -> Result<&str, CliError> {
+pub(crate) fn named(by: &Option<String>) -> Result<&str, CliError> {
     by.as_deref()
         .ok_or_else(|| CliError::Usage("give --by".to_string()))
 }
 
 /// The `by` of a command whose record carries one: `ack`, `unpark`,
-/// `answer`, `settle`, `ticket close`, `ticket tier`, `miss` and
+/// `adopt`, `answer`, `settle`, `ticket close`, `ticket tier`, `miss` and
 /// `session record`.
 pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
     match command {
@@ -1110,13 +1187,48 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         }
         | Command::Ack { by, .. }
         | Command::Unpark { by, .. }
+        | Command::Adopt { by, .. }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
+        | Command::Job {
+            command: JobCommand::Stop { by, .. },
+        }
         | Command::Ticket {
             command: TicketCommand::Close { by, .. } | TicketCommand::Tier { by, .. },
         } => Some(by),
         _ => None,
     }
+}
+
+/// `yard job stop`: for each job of `ticket` that has not ended, append
+/// `job.stopped`, then `stop` it by key. The event goes first, so the pass
+/// that sees the job end failed always finds it and parks.
+pub fn stop_jobs(
+    store: &Store,
+    ticket: TicketId,
+    by: &Option<String>,
+    stop: &dyn Fn(&str) -> Result<(), ConductorError>,
+) -> Result<Output, CliError> {
+    let by = named(by)?;
+    let jobs = store.unfinished_jobs(ticket)?;
+    if jobs.is_empty() {
+        return Err(CliError::Service(format!("{ticket} has no job running")));
+    }
+    let mut lines = Vec::new();
+    for job in &jobs {
+        let event = Event::JobStopped {
+            job: job.id,
+            by: by.to_string(),
+        };
+        let (name, payload) = event.to_row()?;
+        store.append_event(ticket, &name, &payload)?;
+        stop(&job.key)?;
+        lines.push(format!(
+            "stopped {} job {} of {ticket}; its pass parks it",
+            job.kind, job.id
+        ));
+    }
+    Output::new(jobs, lines.join("\n"))
 }
 
 /// Set the `by` a command's record carries to `name`: where the caller gave
@@ -1439,9 +1551,17 @@ fn run_pass(
     if !hosts.contains_key(host) {
         return Err(CliError::UnknownHost(host.to_string()));
     }
-    let (deep_paths, ci_start) = match env.config.repos.get(&repo) {
-        Some(repo) => (repo.deep_paths.clone(), repo.ci_start()),
-        None => (Vec::new(), crate::config::Repo::default_ci_start()),
+    let (deep_paths, ci_start, required_checks) = match env.config.repos.get(&repo) {
+        Some(repo) => (
+            repo.deep_paths.clone(),
+            repo.ci_start(),
+            repo.required_checks.clone(),
+        ),
+        None => (
+            Vec::new(),
+            crate::config::Repo::default_ci_start(),
+            Vec::new(),
+        ),
     };
     let conductor = Conductor {
         store: env.store,
@@ -1455,6 +1575,7 @@ fn run_pass(
             passes: env.config.jobs.state.join("passes"),
             deep_paths,
             ci_start,
+            required_checks,
         },
     };
     outcome(&conductor.run(ticket)?)
@@ -1497,6 +1618,7 @@ fn waiting_on(wait: &Wait) -> String {
         }
         Wait::Pr(PrWait::NoChecks) => "the PR has no checks yet".to_string(),
         Wait::PrNotRead => "the PR was not read".to_string(),
+        Wait::MergeRefused(message) => format!("GitHub refused the merge: {message}"),
         Wait::ChecksPending => "checks are still running".to_string(),
         Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
         Wait::PassRunning => "another pass over the ticket is running on this host".to_string(),
@@ -2328,6 +2450,22 @@ mod tests {
     }
 
     #[test]
+    fn status_takes_the_roles_the_config_names() {
+        let mut world = World::new("role-status-config");
+        let text = testing::text("yard.db") + "\n[roles.coordinator]\n\n[roles.design]\n";
+        world.config.roles = Config::parse(&text, Path::new("")).unwrap().roles;
+        let set = world.yard(&["status", "--role", "coordinator", "--doing", "x"]);
+        assert_eq!(set.unwrap().text, "coordinator: x");
+        let refused = world.yard(&["status", "--role", "surveyor", "--doing", "x"]);
+        assert!(
+            refused
+                .unwrap_err()
+                .to_string()
+                .contains("surveyor is not a role")
+        );
+    }
+
+    #[test]
     fn a_blank_resolution_note_is_refused() {
         for note in ["", "   ", "\n\t"] {
             let args = [
@@ -2596,7 +2734,7 @@ mod tests {
         assert_eq!(park.value["report"]["reason"], "job_failed");
         assert_eq!(
             park.text,
-            "park at check: job_failed\nthe check job failed\nlogs: logs/job-3.log"
+            "park at check: job_failed\nthe local check on c1 failed with no exit recorded\nlogs: logs/job-3.log"
         );
     }
 
@@ -2677,7 +2815,7 @@ esac
                 reply("", 200, "[]")
             }
             "POST /repos/example/widgets/pulls" => reply("", 201, pull),
-            other => reply("", 599, &format!("unexpected `{other}`")),
+            other => reply("", 404, &format!("unexpected `{other}`")),
         }
     }
 
@@ -2955,7 +3093,7 @@ esac
     #[test]
     fn a_commitment_is_added_listed_fired_to_a_waiter_and_closed() {
         let mut world = World::new("commitments");
-        world.config.roles.insert(
+        world.config.roles.get_or_insert_default().insert(
             "flywheel".to_string(),
             crate::config::Role {
                 commitments_cap: 1,
@@ -3044,7 +3182,7 @@ esac
     #[test]
     fn lessons_are_added_listed_by_subject_rescoped_and_retired() {
         let mut world = World::new("lessons");
-        world.config.roles.insert(
+        world.config.roles.get_or_insert_default().insert(
             "flywheel".to_string(),
             crate::config::Role {
                 lessons_always_max_bytes: 40,
@@ -3484,5 +3622,49 @@ esac
         let body = world.yard(&["read", "--id", "1"]).unwrap();
         assert!(body.raw);
         assert_eq!(body.text, "hello\n");
+    }
+
+    #[test]
+    fn read_decisions_prints_whether_each_owner_answer_was_signed() {
+        let world = World::new("board-decisions");
+        let store = &world.store;
+        let post = |sender: &str, kind, reply_to, body: &str| {
+            let addressee = (kind == PostKind::Question).then(|| "owner".to_string());
+            store
+                .new_post(&NewPost {
+                    sender: sender.to_string(),
+                    addressee,
+                    kind,
+                    ticket: None,
+                    reply_to,
+                    body: body.to_string(),
+                })
+                .unwrap()
+                .id
+        };
+        let mut answers = Vec::new();
+        for (label, signed) in [(Some("phone"), true), (Some("mac"), false), (None, false)] {
+            let question = post("switchyard", PostKind::Question, None, "May I?");
+            let answer = post("owner", PostKind::Answer, Some(question), "A. Yes");
+            if let Some(label) = label {
+                store.record_owner_write(answer, label, signed).unwrap();
+            }
+            answers.push(answer);
+        }
+        let out = world
+            .yard(&["read", "--for", "switchyard", "--decisions"])
+            .unwrap();
+        let lines: Vec<&str> = out.text.lines().collect();
+        assert_eq!(lines.len(), 3, "{}", out.text);
+        for ((line, id), end) in lines.iter().zip(&answers).zip([
+            "\tA. Yes\tsigned\tphone",
+            "\tA. Yes\tunsigned\tmac",
+            "\tA. Yes\tunsigned\t-",
+        ]) {
+            assert!(line.starts_with(&format!("{id}\t")), "{line}");
+            assert!(line.ends_with(end), "{line}");
+        }
+        let none = world.yard(&["read", "--for", "flywheel", "--decisions"]);
+        assert_eq!(none.unwrap().text, "");
     }
 }

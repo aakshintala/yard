@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::dispatcher::brake;
+use crate::dispatcher::{Medians, brake};
 use crate::ports::PortError;
 use crate::ports::job_runner::{
     JobHandle, JobKind, JobModel, JobResult, JobRunner, JobSpec, JobState,
@@ -123,6 +123,14 @@ impl BuildSlots {
         }
     }
 
+    /// Stop the job under `key` and free its slot once the runner confirms
+    /// the stop. A key holding no slot only stops.
+    pub fn stop(&self, jobs: &dyn JobRunner, key: &str) -> Result<(), PortError> {
+        jobs.stop(key)?;
+        self.free_key(key);
+        Ok(())
+    }
+
     fn free_key(&self, key: &str) {
         let mut taken = self.lock();
         taken.handles.retain(|_, held| held != key);
@@ -178,7 +186,7 @@ impl Gated<'_> {
     /// job the conductor recorded under `key` is ended as not started, so
     /// no unfinished job is left behind the stop.
     fn brake(&self, key: &str, spec: &JobSpec) -> Result<(), PortError> {
-        match brake(self.store, spec.ticket, &mut None) {
+        match brake(self.store, spec.ticket, &mut Medians::new()) {
             Ok(false) => Ok(()),
             Ok(true) => {
                 let message = format!(
@@ -203,13 +211,14 @@ impl Gated<'_> {
     fn still_held(&self, ticket: crate::types::TicketId) -> Result<(), PortError> {
         match self.store.holds_claim(ticket, self.holder) {
             Ok(true) => Ok(()),
-            Ok(false) => Err(failed(
-                StoreError::ClaimLost {
+            Ok(false) => Err(PortError::ClaimLost {
+                port: "yardd",
+                message: StoreError::ClaimLost {
                     ticket,
                     holder: self.holder.to_string(),
                 }
                 .to_string(),
-            )),
+            }),
             Err(error) => Err(failed(format!("reading the claim: {error}"))),
         }
     }
@@ -267,9 +276,7 @@ impl JobRunner for Gated<'_> {
     }
 
     fn stop(&self, key: &str) -> Result<(), PortError> {
-        self.jobs.stop(key)?;
-        self.slots.free_key(key);
-        Ok(())
+        self.slots.stop(self.jobs, key)
     }
 
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
@@ -569,6 +576,7 @@ mod tests {
         slots.free_key("b0");
 
         let lost = queued.join().unwrap();
+        assert!(matches!(lost, PortError::ClaimLost { .. }), "{lost:?}");
         assert!(
             lost.to_string().contains("no longer holds the claim"),
             "{lost}"

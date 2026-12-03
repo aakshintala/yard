@@ -4,13 +4,15 @@
 //! works out where the ticket is ([`position`]), runs that step, appends what
 //! happened and starts again.
 
+mod adopt;
 mod drive;
 mod event;
 mod position;
 mod rounds;
 mod step;
 
-pub use drive::{Conductor, ConductorError, Config, Report};
+pub use adopt::adopt;
+pub use drive::{Conductor, ConductorError, Config, Report, run_outcome};
 pub use event::Event;
 pub use position::{Derived, Facts, MERGE_REPAIRS, MergeRepair, Position, place, position};
 pub use rounds::{ALERT_AT, Rounds, STOP_AT};

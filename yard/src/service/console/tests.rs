@@ -10,6 +10,8 @@ use crate::types::Tier;
 
 struct World {
     dir: PathBuf,
+    /// The console's config, for a test that calls it directly.
+    config: Config,
     addr: SocketAddr,
     store: Store,
     shared: Arc<Shared>,
@@ -23,28 +25,41 @@ impl Drop for World {
 }
 
 fn world(name: &str, timeout: Duration) -> World {
-    world_at(name, timeout, None, false)
+    world_at(name, timeout, None, false, "")
+}
+
+/// A world whose config ends with `more`, such as `[roles.<name>]` tables.
+fn world_config(name: &str, more: &str) -> World {
+    world_at(name, Duration::from_secs(5), None, false, more)
 }
 
 /// A world whose config has `[console] origin`.
 fn world_with(name: &str, timeout: Duration, origin: Option<&str>) -> World {
-    world_at(name, timeout, origin, false)
+    world_at(name, timeout, origin, false, "")
 }
 
 /// A world whose console is a WebAuthn relying party on `localhost`.
 fn world_with_passkeys(name: &str) -> World {
-    world_at(name, Duration::from_secs(5), None, true)
+    world_at(name, Duration::from_secs(5), None, true, "")
 }
 
-fn world_at(name: &str, timeout: Duration, origin: Option<&str>, passkeys: bool) -> World {
+fn world_at(
+    name: &str,
+    timeout: Duration,
+    origin: Option<&str>,
+    passkeys: bool,
+    more: &str,
+) -> World {
     let dir = std::env::temp_dir().join(format!("yard-console-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let mut config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let text = crate::config::testing::text("yard.db") + more;
+    let mut config = Config::parse(&text, &dir).unwrap();
     config.console = origin.map(|origin| crate::config::Console {
         listen: "127.0.0.1:7878".parse().unwrap(),
         origin: Some(origin.to_string()),
         rp_id: None,
+        session_days: 7,
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -57,10 +72,11 @@ fn world_at(name: &str, timeout: Duration, origin: Option<&str>, passkeys: bool)
             listen: addr,
             rp_id: Some("localhost".to_string()),
             origin: Some(format!("http://localhost:{}", addr.port())),
+            session_days: 7,
         });
     }
     let console = Console {
-        config,
+        config: config.clone(),
         clock,
         shared: shared.clone(),
         timeout,
@@ -68,6 +84,7 @@ fn world_at(name: &str, timeout: Duration, origin: Option<&str>, passkeys: bool)
     std::thread::spawn(move || console.serve(listener));
     World {
         dir,
+        config,
         addr,
         store,
         shared,

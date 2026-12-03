@@ -1,0 +1,175 @@
+//! The git adapter for a host whose lanes live in its worker (`yard worker`):
+//! each call goes over the worker's connection as a `git` message, and the
+//! worker runs it with [`super::live::LiveGit`] on its own clones and
+//! worktrees. See `docs/design/worker.md` section 3.
+
+use std::sync::Arc;
+
+use serde::de::DeserializeOwned;
+
+use super::{Git, MergeMain, Worktree};
+use crate::ports::PortError;
+use crate::ports::job_runner::remote::Workers;
+use crate::types::{CommitSha, TicketId};
+use crate::worker::protocol::{GitCall, Message};
+
+const PORT: &str = "git";
+
+fn failed(message: String) -> PortError {
+    PortError::Failed {
+        port: PORT,
+        message,
+    }
+}
+
+/// [`Git`] over a host's worker connection.
+pub struct RemoteGit {
+    pub workers: Arc<Workers>,
+    pub host: String,
+    /// The repo's default branch, merged into every lane.
+    pub main: String,
+}
+
+impl RemoteGit {
+    /// Send `call` about `ticket` and read the method's return value.
+    fn call<T: DeserializeOwned>(&self, ticket: TicketId, call: GitCall) -> Result<T, PortError> {
+        let connection = self
+            .workers
+            .get(&self.host)
+            .ok_or_else(|| failed(format!("the worker for {} is not connected", self.host)))?;
+        let base_branch = self.main.clone();
+        let reply = connection.call_for(PORT, |id| Message::Git {
+            id,
+            ticket,
+            base_branch,
+            call,
+        })?;
+        let Message::Reply { ok, .. } = reply else {
+            return Err(failed(format!("unexpected reply to git: {reply:?}")));
+        };
+        serde_json::from_value(ok).map_err(|e| failed(format!("a git reply: {e}")))
+    }
+
+    /// Send a call that works in `worktree`, about the ticket its branch names.
+    fn in_worktree<T: DeserializeOwned>(
+        &self,
+        worktree: &Worktree,
+        call: impl FnOnce(Worktree) -> GitCall,
+    ) -> Result<T, PortError> {
+        let ticket = worktree
+            .branch
+            .strip_prefix("yard/")
+            .and_then(|ticket| ticket.parse::<TicketId>().ok())
+            .ok_or_else(|| {
+                failed(format!(
+                    "branch {} names no ticket (expected yard/t-<n>)",
+                    worktree.branch
+                ))
+            })?;
+        self.call(ticket, call(worktree.clone()))
+    }
+}
+
+impl Git for RemoteGit {
+    fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
+        let repo = repo.to_string();
+        self.call(ticket, GitCall::Worktree { repo })
+    }
+
+    fn changed(&self, worktree: &Worktree) -> Result<bool, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::Changed { worktree })
+    }
+
+    fn commit(&self, worktree: &Worktree, message: &str) -> Result<CommitSha, PortError> {
+        let message = message.to_string();
+        self.in_worktree(worktree, |worktree| GitCall::Commit { worktree, message })
+    }
+
+    fn current_head(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::CurrentHead { worktree })
+    }
+
+    fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::Push { worktree })
+    }
+
+    fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::MergeMain { worktree })
+    }
+
+    fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::AbortMerge { worktree })
+    }
+
+    fn reset(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError> {
+        let to = to.clone();
+        self.in_worktree(worktree, |worktree| GitCall::Reset { worktree, to })
+    }
+
+    fn parents(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Vec<CommitSha>, PortError> {
+        let commit = commit.clone();
+        self.in_worktree(worktree, |worktree| GitCall::Parents { worktree, commit })
+    }
+
+    fn conflict_markers(
+        &self,
+        worktree: &Worktree,
+        paths: &[String],
+    ) -> Result<Vec<String>, PortError> {
+        let paths = paths.to_vec();
+        self.in_worktree(worktree, |worktree| GitCall::ConflictMarkers {
+            worktree,
+            paths,
+        })
+    }
+
+    fn is_main_merge(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        onto: &CommitSha,
+    ) -> Result<bool, PortError> {
+        let (commit, onto) = (commit.clone(), onto.clone());
+        self.in_worktree(worktree, |worktree| GitCall::IsMainMerge {
+            worktree,
+            commit,
+            onto,
+        })
+    }
+
+    fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::ChangedPaths { worktree })
+    }
+
+    fn ahead_of_main(&self, worktree: &Worktree) -> Result<bool, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::AheadOfMain { worktree })
+    }
+
+    fn is_ancestor(
+        &self,
+        worktree: &Worktree,
+        ancestor: &CommitSha,
+        descendant: &CommitSha,
+    ) -> Result<bool, PortError> {
+        let (ancestor, descendant) = (ancestor.clone(), descendant.clone());
+        self.in_worktree(worktree, |worktree| GitCall::IsAncestor {
+            worktree,
+            ancestor,
+            descendant,
+        })
+    }
+
+    fn remove_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
+        let repo = repo.to_string();
+        self.call(ticket, GitCall::RemoveWorktree { repo })
+    }
+
+    fn delete_branch(&self, repo: &str, ticket: TicketId) -> Result<String, PortError> {
+        let repo = repo.to_string();
+        self.call(ticket, GitCall::DeleteBranch { repo })
+    }
+}

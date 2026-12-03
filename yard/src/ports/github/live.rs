@@ -24,8 +24,8 @@ use serde_json::{Value, json};
 use ureq::http::{Request, Response};
 
 use super::{
-    Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, Rerun, ReviewStatus,
-    RunAttempt,
+    BaseCi, Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, Rerun,
+    ReviewStatus, RunAttempt,
 };
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
@@ -44,6 +44,9 @@ const RETRIES: u32 = 3;
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// The wait GitHub asks for when a secondary rate limit gives no time.
 const DEFAULT_WAIT: Duration = Duration::from_secs(20);
+/// The wait after a 5xx answer or a failed connection: GitHub or the network
+/// is down, and the pass is tried again after this long.
+const OUTAGE_WAIT: Duration = Duration::from_secs(60);
 /// An installation token lasts an hour; it is renewed after this long.
 const TOKEN_LIFE: Duration = Duration::from_secs(50 * 60);
 
@@ -167,6 +170,16 @@ impl Answer {
 fn failed(message: String) -> PortError {
     PortError::Failed {
         port: "github",
+        message,
+    }
+}
+
+/// GitHub or the network is down: a wait, not a failure, so an outage does
+/// not count toward a ticket's errors in a row (#172).
+fn unavailable(message: String) -> PortError {
+    PortError::RateLimited {
+        port: "github",
+        wait: OUTAGE_WAIT,
         message,
     }
 }
@@ -608,6 +621,13 @@ impl LiveGitHub {
                 ticket: self.ticket.get(),
             });
             let (answer, wait) = sent.result?;
+            if answer.status >= 500 {
+                return Err(unavailable(format!(
+                    "{method} {route}: GitHub answered {}: {}",
+                    answer.status,
+                    answer.message()
+                )));
+            }
             match wait {
                 Some(wait) if attempt < RETRIES && slept + wait <= LONGEST_WAIT => {
                     (self.sleep)(wait);
@@ -644,7 +664,7 @@ impl LiveGitHub {
     /// One request. The status and rate limit are kept even when the body
     /// cannot be read, so the call log shows the answer that came.
     fn send_once(&self, bearer: &str, method: &str, url: &str, body: Option<&Value>) -> Attempt {
-        let transport = |error: ureq::Error| failed(format!("{method} {url}: {error}"));
+        let transport = |error: ureq::Error| unavailable(format!("{method} {url}: {error}"));
         let mut response = match self.exchange(bearer, method, url, body) {
             Ok(response) => response,
             Err(error) => {
@@ -696,7 +716,7 @@ impl LiveGitHub {
         url: &str,
         body: Option<&Value>,
     ) -> Result<Response<ureq::Body>, PortError> {
-        let transport = |error: ureq::Error| failed(format!("{method} {url}: {error}"));
+        let transport = |error: ureq::Error| unavailable(format!("{method} {url}: {error}"));
         let request = Request::builder()
             .method(method)
             .uri(url)
@@ -784,6 +804,10 @@ struct Pull {
     /// `null` while GitHub is still computing it.
     #[serde(default)]
     mergeable: Option<bool>,
+    /// `behind` when the branch lacks commits on its base; absent or another
+    /// word otherwise.
+    #[serde(default)]
+    mergeable_state: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -944,6 +968,7 @@ impl GitHub for LiveGitHub {
             state,
             checks,
             conflicting: pull.mergeable == Some(false),
+            behind: pull.mergeable_state.as_deref() == Some("behind"),
         })
     }
 
@@ -1161,10 +1186,18 @@ impl GitHub for LiveGitHub {
         })
     }
 
-    fn base_ci_green(&self, repo: &str) -> Result<bool, PortError> {
+    fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
         let checks = self.checks(repo, &self.config.base_branch)?;
-        let passed = checks.iter().all(|check| check.state == CheckState::Passed);
-        Ok(!checks.is_empty() && passed)
+        let states = || checks.iter().map(|check| check.state);
+        Ok(
+            if checks.is_empty() || states().any(|s| s == CheckState::Pending) {
+                BaseCi::Pending
+            } else if states().any(|s| s == CheckState::Failed) {
+                BaseCi::Red
+            } else {
+                BaseCi::Green
+            },
+        )
     }
 
     fn set_ticket(&self, ticket: Option<TicketId>) {
