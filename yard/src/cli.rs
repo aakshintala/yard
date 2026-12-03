@@ -835,32 +835,28 @@ pub fn live_ports(
     Ok(LivePorts { git, github, jobs })
 }
 
-/// The model of each model job kind at each review tier. The kinds that take
-/// no tier run the same model at every tier.
-fn models(models: &crate::config::Models) -> HashMap<(JobKind, Tier), live_jobs::Model> {
+/// The list of each model job kind at each ticket tier.
+fn models(models: &crate::config::Models) -> HashMap<(JobKind, Tier), Vec<live_jobs::Model>> {
     let model = |model: &crate::config::Model| live_jobs::Model {
         model: model.model.clone(),
         effort: model.effort.clone(),
         family: model.family.clone(),
+        provider: model.provider(),
+        weight: model.weight,
     };
-    let untiered = [
-        (JobKind::Diagnose, model(&models.diagnose)),
-        (JobKind::Build, model(&models.build)),
-        (JobKind::Questions, model(&models.questions)),
-        (JobKind::Fix, model(&models.fix)),
-    ];
-    let tiered = [
+    let steps = [
+        (JobKind::Diagnose, &models.diagnose),
+        (JobKind::Build, &models.build),
+        (JobKind::Questions, &models.questions),
+        (JobKind::Fix, &models.fix),
         (JobKind::Review, &models.review),
         (JobKind::Behaviour, &models.behaviour),
         (JobKind::Verify, &models.verify),
     ];
     let mut map = HashMap::new();
     for tier in Tier::ALL {
-        for (kind, model) in &untiered {
-            map.insert((*kind, tier), model.clone());
-        }
-        for (kind, tiers) in tiered {
-            map.insert((kind, tier), model(tiers.get(tier)));
+        for (kind, step) in steps {
+            map.insert((kind, tier), step.get(tier).iter().map(model).collect());
         }
     }
     map
@@ -1741,6 +1737,7 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::PassRunning => "another pass over the ticket is running on this host".to_string(),
         Wait::Rerun => "CI was asked to rerun the failed jobs".to_string(),
         Wait::FailedRunNotDone => "a failed run still has jobs running".to_string(),
+        Wait::NoModel(why) => why.clone(),
     }
 }
 
@@ -1830,7 +1827,7 @@ mod tests {
     use crate::ports::github::live::stub::{Reply, Stub, reply};
     use crate::ports::github::live::tests::key_file;
     use crate::ports::job_runner::fake::FakeJobRunner;
-    use crate::ports::job_runner::{JobHandle, JobModel, JobOutput, JobResult, JobSpec, JobState};
+    use crate::ports::job_runner::{JobHandle, JobOutput, JobResult, JobSpec, JobState, Pick};
     use crate::store::Cause;
     use crate::types::Timestamp;
 
@@ -2622,15 +2619,23 @@ mod tests {
         }
         assert_eq!(models.len(), 7 * 3);
         assert_eq!(
-            models[&(JobKind::Behaviour, Tier::Small)].family,
+            models[&(JobKind::Behaviour, Tier::Small)][0].family,
             "family-b"
         );
-        assert_eq!(models[&(JobKind::Build, Tier::Deep)].family, "family-a");
+        assert_eq!(models[&(JobKind::Build, Tier::Deep)][0].family, "family-a");
         assert_eq!(
-            models[&(JobKind::Review, Tier::Deep)].effort.as_deref(),
+            models[&(JobKind::Build, Tier::Small)][0].model,
+            "model-a-small"
+        );
+        assert_eq!(
+            models[&(JobKind::Fix, Tier::Deep)][0].model,
+            "model-a-large"
+        );
+        assert_eq!(
+            models[&(JobKind::Review, Tier::Deep)][0].effort.as_deref(),
             Some("high")
         );
-        assert_eq!(models[&(JobKind::Review, Tier::Small)].effort, None);
+        assert_eq!(models[&(JobKind::Review, Tier::Small)][0].effort, None);
     }
 
     #[test]
@@ -2896,8 +2901,8 @@ mod tests {
     }
 
     impl JobRunner for During<'_> {
-        fn model(&self, kind: JobKind, tier: Tier) -> Option<JobModel> {
-            self.jobs.model(kind, tier)
+        fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+            self.jobs.pick(spec)
         }
         fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
             let handle = self.jobs.start(key, spec)?;
@@ -3356,15 +3361,20 @@ esac
             names,
             [
                 "claim.done",
+                "job.model_picked",
                 "questions.done",
+                "job.model_picked",
                 "build.done",
                 "check.done",
                 "push.done",
                 "open_pr.done"
             ]
         );
-        assert_eq!(events[5]["payload"]["pr"], 1);
-        let pushed = events[4]["payload"]["commit"].as_str().unwrap();
+        assert_eq!(events[1]["payload"]["model"], "model-a");
+        assert_eq!(events[1]["payload"]["provider"], "model:model-a");
+        assert_eq!(events[3]["payload"]["model"], "model-a");
+        assert_eq!(events[7]["payload"]["pr"], 1);
+        let pushed = events[6]["payload"]["commit"].as_str().unwrap();
         let remote = std::process::Command::new("git")
             .args([
                 "-C",
