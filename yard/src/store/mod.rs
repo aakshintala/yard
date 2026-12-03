@@ -11,6 +11,7 @@ mod filings;
 mod github_calls;
 mod posts;
 mod reviews;
+mod roles;
 mod runs;
 mod service;
 mod slots;
@@ -37,6 +38,7 @@ pub use events::EventRow;
 pub use github_calls::GithubCall;
 pub use posts::{NewPost, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic};
 pub use reviews::{Finding, FindingState, ReviewKind, Verdict};
+pub use roles::{ROLES, RoleStatus};
 pub use runs::{Job, Run};
 pub use service::{Spend, UnfinishedJob};
 pub use slots::Caps;
@@ -145,6 +147,10 @@ pub enum StoreError {
         "commitment C-{id} is {state}: only an open or fired one can be marked done or dropped"
     )]
     CommitmentNotLive { id: i64, state: String },
+    #[error("{0} is not a role: the roles are surveyor, flywheel and switchyard")]
+    UnknownRole(String),
+    #[error("say what the role is doing: --doing is blank")]
+    BlankDoing,
 }
 
 fn list(tickets: &[TicketId]) -> String {

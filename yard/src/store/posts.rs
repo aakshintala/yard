@@ -219,9 +219,9 @@ pub(super) fn check_sender(name: &str) -> Result<(), StoreError> {
     }
 }
 
-const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic";
+pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic";
 
-fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
+pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
     Ok(Post {
         id: row.get(0)?,
         at: Timestamp(row.get(1)?),

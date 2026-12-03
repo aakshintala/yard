@@ -1,64 +1,64 @@
 {
-  "name": "surveyor",
   "doing": "triaging 4 new fiber issues",
-  "since": 1796221080000,
-  "waiting": [
-    "your answer to Q-1 (t-49)",
-    "flywheel to ratify D-58-1"
-  ],
+  "name": "surveyor",
   "posts": [
     {
-      "id": 204,
       "at": 1796212500000,
-      "sender": "surveyor",
-      "kind": "decision",
-      "ticket": "t-58",
-      "lines": [
-        "t-58 gets a plan before a lane takes it."
-      ],
       "decision": {
         "id": "D-58-1",
-        "ratified_by": null,
-        "ratified_at": null
-      }
+        "ratified_at": null,
+        "ratified_by": null
+      },
+      "id": 11,
+      "kind": "decision",
+      "lines": [
+        "D-58-1: t-58 gets a plan before a lane takes it."
+      ],
+      "sender": "surveyor",
+      "ticket": "t-58"
     },
     {
-      "id": 203,
       "at": 1796212320000,
-      "sender": "surveyor",
+      "decision": null,
+      "id": 10,
       "kind": "report",
-      "ticket": "t-58",
       "lines": [
         "t-58 touches 2 modules: status bar, git watcher",
         "Plan first, then ready"
       ],
-      "decision": null
+      "sender": "surveyor",
+      "ticket": "t-58"
     },
     {
-      "id": 202,
       "at": 1796202120000,
-      "sender": "surveyor",
+      "decision": null,
+      "id": 6,
       "kind": "report",
-      "ticket": null,
       "lines": [
         "Triage: 3 issues in; 2 ticketed (t-55, t-58), 1 duplicate of t-47"
       ],
-      "decision": null
+      "sender": "surveyor",
+      "ticket": null
     },
     {
-      "id": 201,
       "at": 1796200260000,
-      "sender": "surveyor",
-      "kind": "decision",
-      "ticket": "t-39",
-      "lines": [
-        "The base run uses the base branch's tip."
-      ],
       "decision": {
         "id": "D-39-1",
-        "ratified_by": "flywheel",
-        "ratified_at": 1796200380000
-      }
+        "ratified_at": null,
+        "ratified_by": "flywheel"
+      },
+      "id": 5,
+      "kind": "decision",
+      "lines": [
+        "D-39-1: the base run uses the base branch's tip."
+      ],
+      "sender": "surveyor",
+      "ticket": "t-39"
     }
+  ],
+  "since": 1796221080000,
+  "waiting": [
+    "your answer to Q-1 (t-49)",
+    "flywheel to ratify D-58-1"
   ]
 }
