@@ -1437,22 +1437,25 @@ impl JobRunner for LiveJobRunner {
         if kind == JobKind::Check {
             return self.wait_check(key, timeout);
         }
-        if self.dir(key).join(TIMED_OUT).exists() {
+        // A job past its deadline fails, whether it still runs or ended
+        // while nobody watched: the deadline is read again after the watch,
+        // which may return a little after it.
+        let left = self.time_left(key)?;
+        if self.dir(key).join(TIMED_OUT).exists() || left == Some(Duration::ZERO) {
             return self.time_out(key).map(Some);
         }
         let begun = Instant::now();
-        let left = self.time_left(key)?;
         let timeout = left.map_or(timeout, |left| timeout.min(left));
         let ended = match self.model_id(key, timeout)? {
             None => None,
             Some(Err(state)) => return Ok(Some(state)),
             Some(Ok(id)) => self.watch(&id, timeout.saturating_sub(begun.elapsed()))?,
         };
+        if self.time_left(key)? == Some(Duration::ZERO) {
+            return self.time_out(key).map(Some);
+        }
         let Some(watched) = ended else {
-            return match self.time_left(key)? {
-                Some(Duration::ZERO) => self.time_out(key).map(Some),
-                _ => Ok(None),
-            };
+            return Ok(None);
         };
         let sent = self.sent_for(kind, key)?;
         Ok(Some(record_state(kind, watched.record.as_ref(), &sent)))

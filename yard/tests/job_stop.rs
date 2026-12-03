@@ -98,9 +98,15 @@ impl World {
         self.store.new_ticket(&new).unwrap().id
     }
 
-    /// One pass in which the first job of `kind`, scripted to fail once
-    /// stopped, is stopped by `yard job stop` while the pass waits on it.
-    fn run_stopping(&self, ticket: TicketId, kind: JobKind, output: JobOutput) -> Outcome {
+    /// One pass in which the first job of `kind`, scripted to end in
+    /// `state`, is stopped by `yard job stop` while the pass waits on it.
+    fn run_stopping(
+        &self,
+        ticket: TicketId,
+        kind: JobKind,
+        state: JobState,
+        output: JobOutput,
+    ) -> Outcome {
         let during = |inner: &FakeJobRunner| {
             let by = Some("admin".to_string());
             stop_jobs(&self.store, ticket, &by, &|key| Ok(inner.stop(key)?)).unwrap();
@@ -112,11 +118,17 @@ impl World {
             waited: Cell::new(false),
             during: &during,
         };
-        jobs.inner.script(kind, JobState::Failed, output);
+        jobs.inner.script(kind, state, output);
+        let outcome = self.run(ticket, &jobs);
+        assert_eq!(jobs.inner.stopped().len(), 1);
+        outcome
+    }
+
+    fn run(&self, ticket: TicketId, jobs: &dyn JobRunner) -> Outcome {
         let conductor = Conductor {
             store: &self.store,
             github: &self.github,
-            jobs: &jobs,
+            jobs,
             git: &self.git,
             config: Config {
                 holder: "lane-a".to_string(),
@@ -127,9 +139,7 @@ impl World {
                 ci_start: Duration::from_secs(15 * 60),
             },
         };
-        let outcome = conductor.run(ticket).unwrap().outcome;
-        assert_eq!(jobs.inner.stopped().len(), 1);
-        outcome
+        conductor.run(ticket).unwrap().outcome
     }
 
     fn events(&self, ticket: TicketId) -> Vec<Event> {
@@ -158,7 +168,7 @@ fn a_stopped_build_parks_with_job_failed_naming_who_stopped_it() {
     let world = World::new("build");
     let ticket = world.ticket();
 
-    let outcome = world.run_stopping(ticket, JobKind::Build, JobOutput::None);
+    let outcome = world.run_stopping(ticket, JobKind::Build, JobState::Failed, JobOutput::None);
 
     assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
     let park = the_park(&world, ticket);
@@ -182,9 +192,10 @@ fn a_stopped_check_parks_and_starts_no_repair() {
     let output = JobOutput::Check {
         failed: vec!["widget::holds_three".to_string()],
         failed_on_base: Vec::new(),
+        exit: "exit 101".to_string(),
     };
 
-    let outcome = world.run_stopping(ticket, JobKind::Check, output);
+    let outcome = world.run_stopping(ticket, JobKind::Check, JobState::Failed, output);
 
     assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
     let park = the_park(&world, ticket);
@@ -195,6 +206,121 @@ fn a_stopped_check_parks_and_starts_no_repair() {
         .into_iter()
         .any(|event| matches!(event, Event::CheckFailed { .. }));
     assert!(!repaired);
+}
+
+/// Review finding: a job that ended well after `yard job stop` chose it,
+/// before the stop reached it, still parks: the stop was accepted.
+#[test]
+fn a_stopped_job_that_ended_well_still_parks() {
+    let world = World::new("succeeded");
+    let ticket = world.ticket();
+
+    let outcome = world.run_stopping(ticket, JobKind::Build, JobState::Succeeded, JobOutput::None);
+
+    assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+    let park = the_park(&world, ticket);
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert_eq!(park.seen, "the build job was stopped by admin");
+    let built = world
+        .events(ticket)
+        .into_iter()
+        .any(|event| matches!(event, Event::Built { .. }));
+    assert!(!built);
+}
+
+/// A fake `delegate`: job 1, the question pass, is done with no questions;
+/// every later job never ends until cancelled, and its `run` backdates the
+/// job dir's lock, so the job is past its timeout as soon as it starts.
+const FAKE_DELEGATE: &str = r#"#!/bin/sh
+bin=$(dirname "$0")
+case "$1" in
+run)
+    n=$(cat "$bin/count" 2>/dev/null || echo 0)
+    n=$((n + 1))
+    echo "$n" > "$bin/count"
+    while [ $# -gt 0 ]; do
+        if [ "$1" = --prompt-file ]; then prompt=$2; fi
+        shift
+    done
+    if [ "$n" -gt 1 ]; then touch -t 200001010000 "$(dirname "$prompt")/lock"; fi
+    echo "job-$n"
+    ;;
+watch)
+    if [ "$2" = job-1 ]; then cat "$bin/questions.json"; exit 0; fi
+    if [ -f "$bin/$2.cancelled" ]; then echo '{"status":"CANCELLED"}'; exit 0; fi
+    echo '{"status":"RUNNING"}'
+    exit 1
+    ;;
+status)
+    if [ "$2" = job-1 ]; then echo "$2: DONE"
+    elif [ -f "$bin/$2.cancelled" ]; then echo "$2: CANCELLED"
+    else echo "$2: RUNNING"; fi
+    ;;
+cancel) : > "$bin/$2.cancelled" ;;
+*) exit 2 ;;
+esac
+"#;
+
+/// #181, the ticket's test: a build whose `delegate` job never ends parks
+/// with `job_failed` once past `job_timeout_secs`, through the live runner.
+#[test]
+fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
+    use std::collections::HashMap;
+    use std::os::unix::fs::PermissionsExt;
+    use yard::ports::job_runner::live::{LiveConfig, LiveJobRunner, Model};
+
+    let world = World::new("timeout");
+    let root = world.passes.with_extension("root");
+    let _ = std::fs::remove_dir_all(&root);
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let delegate = bin.join("delegate");
+    std::fs::write(&delegate, FAKE_DELEGATE).unwrap();
+    std::fs::set_permissions(&delegate, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let text = "```yard-questions\n{\"questions\": []}\n```\n\nSTATUS: DONE";
+    let record = serde_json::json!({
+        "status": "DONE",
+        "result": {"status": "DONE", "text": text,
+                   "usage": {"inputTokens": 1, "outputTokens": 1}},
+    });
+    std::fs::write(bin.join("questions.json"), record.to_string()).unwrap();
+    let model = Model {
+        model: "example/builder".to_string(),
+        effort: None,
+        family: "example".to_string(),
+    };
+    let mut models = HashMap::new();
+    for tier in Tier::ALL {
+        for kind in [JobKind::Questions, JobKind::Diagnose, JobKind::Build] {
+            models.insert((kind, tier), model.clone());
+        }
+    }
+    let jobs = LiveJobRunner::new(LiveConfig {
+        yard: env!("CARGO_BIN_EXE_yard").into(),
+        delegate,
+        path: None,
+        state: root.join("state"),
+        briefs: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
+        models,
+        check: "true".to_string(),
+        check_tests: None,
+        base_branch: "main".to_string(),
+        clones: root.join("clones"),
+        worktrees: root.join("worktrees"),
+        check_tmp: root.join("tmp"),
+        check_env: Vec::new(),
+        check_timeout: Duration::from_secs(60),
+        job_timeout: Some(Duration::from_secs(60)),
+    });
+    let ticket = world.ticket();
+
+    let outcome = world.run(ticket, &jobs);
+
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+    let park = the_park(&world, ticket);
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert_eq!(park.seen, "the build job failed");
 }
 
 #[test]

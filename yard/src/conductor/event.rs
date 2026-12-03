@@ -216,7 +216,7 @@ pub enum Event {
         commit: Option<CommitSha>,
     },
     /// `yard job stop` stopped the job `job`, which had not ended: when it
-    /// ends failed, the conductor parks with `job_failed` and no retry or
+    /// ends, failed or not, the conductor parks with `job_failed` and no retry or
     /// check repair. Appended by `by`, not the conductor.
     #[serde(rename = "job.stopped")]
     JobStopped { job: JobId, by: String },

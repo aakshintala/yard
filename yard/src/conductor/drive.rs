@@ -1301,7 +1301,7 @@ impl Conductor<'_> {
                 };
                 let (job, state, result) = loop {
                     let (job, state, result, retried) =
-                        self.run_job(run, &spec, Some(main), true)?;
+                        self.run_job(Step::MergeMain, run, &spec, Some(main), true)?;
                     if !retried {
                         break (job, state, result);
                     }
@@ -1612,8 +1612,8 @@ impl Conductor<'_> {
     /// adopted: it checked that commit, not this one, so it is stopped, ended
     /// as discarded, and a fresh check starts.
     ///
-    /// A failed job that `job.stopped` names parks at `step` with
-    /// `job_failed`, whatever `retry` says.
+    /// A job that `job.stopped` names parks at `step` with `job_failed`,
+    /// however it ended and whatever `retry` says.
     ///
     /// With `retry`, a failed job that never reached a model, of a kind not
     /// yet retried on this head, ends in the same transaction that appends
@@ -1687,11 +1687,9 @@ impl Conductor<'_> {
             }
         };
         let result = self.jobs.result(&handle)?;
-        // A job `yard job stop` stopped parks, with no retry or check repair.
-        let stopped = match state {
-            JobState::Failed => Facts::fold(&self.events(spec.ticket)?).stopped,
-            JobState::Succeeded => Vec::new(),
-        };
+        // A job `yard job stop` stopped parks, with no retry or check repair,
+        // also when it ended well before the stop reached it.
+        let stopped = Facts::fold(&self.events(spec.ticket)?).stopped;
         if let Some((_, by)) = stopped.into_iter().find(|(stopped, _)| *stopped == job) {
             self.store
                 .end_job_with_next_write(spec.ticket, job, state, &result.log, result.tokens);
