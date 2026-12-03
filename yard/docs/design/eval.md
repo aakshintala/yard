@@ -32,10 +32,11 @@ Why mirrors and not forks: an account cannot fork its own repo, and a pull reque
 | Make | Two new public repos. Public, because hosted runners are free there; on a private repo the macOS jobs bill at ten times the Linux rate |
 | Fill | `git push --mirror` from a clone reset to the pinned commit. Issues and pull requests do not come with a mirror |
 | CI | Enable Actions. The product repo's PR checks run on hosted runners and read no secrets or repo variables. Workflows that are not PR checks and need secrets (release, scheduled jobs) are disabled on the mirror |
-| Required checks | Copy the base branch's ruleset by hand: rulesets do not come with a mirror. A script of the old tools that names the ruleset by id reads the mirror's id from config |
+| Required checks | Copy the base branch's ruleset by hand: rulesets do not come with a mirror. The one script of the old tools that names the ruleset by id reads the mirror's id from config; the rest read required checks by branch |
 | Yard's Apps | The agents App and the reviewer App are installed on the `yard` arm's mirror only |
 | Issues | The 10 issues are created on both mirrors from the frozen text of section 4, in the same order, so a ticket has the same number in both |
-| Clones | Each arm works from its own clone of its own mirror, under its own worktree root. No eval worktree is cut from a clone of the real repo |
+| Clones | Each arm works from its own clone of its own mirror, under its own worktree root and run directory. No eval worktree is cut from a clone of the real repo |
+| Branch names | Every eval branch starts `eval-`. A mirror's issues number from 1, so without the prefix an eval branch could carry the name of an old branch of the real repo |
 | After | Both mirrors are archived when the report is written. Nothing is carried back to the real repo by the eval; a ticket's fix lands there later through whichever system is in use |
 
 UNVERIFIED: that the product repo's CI passes on a mirror at the pinned commit with no change. E2 checks it before any ticket runs.
@@ -122,7 +123,7 @@ Both arms are priced with yard's price list, from token counts, so a subscriptio
 |---|---|---|
 | `yard` | Each job's four token counts and cost; each activation's usage | None once jobs record cost |
 | `old`, delegated jobs | The old tools' cost ledger, one line per finished job, joined to the ticket by its worktree path | A job that was killed may report fewer tokens than it used, on harnesses that report usage only at the end |
-| `old`, sessions | The orchestrator's and the scheduler's session transcripts, usage per turn. A turn caused by one ticket is that ticket's. A turn that served several is split: its input tokens evenly, since they are mostly the shared context, and its output tokens by the count of tool calls that name each ticket | In-session subagents are counted only if the transcript carries their usage. UNVERIFIED |
+| `old`, sessions | The orchestrator's and the scheduler's session transcripts, usage per turn. A turn caused by one ticket is that ticket's. A turn that served several is split: its input tokens evenly, since they are mostly the shared context, and its output tokens by the count of tool calls that name each ticket | None known: an in-session subagent writes its own transcript with usage per message, and those are summed with the session's. They are in no ledger, so a script that reads only the ledger undercounts |
 
 The report gives each arm's cost with the estimated part shown apart. The report also gives the share of the `old` arm's cost that came from split turns. A comparison that turns on the estimated part, or an `old` cost of which more than a fifth came from split turns, is reported as not settled.
 
