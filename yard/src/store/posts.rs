@@ -313,6 +313,7 @@ impl Store {
             body: new.body.clone(),
             topic,
         })?;
+        self.fire_on_post(&post)?;
         tx.commit()?;
         Ok(post)
     }
@@ -348,6 +349,7 @@ impl Store {
             body: text.unwrap_or_default().to_string(),
             topic: Some(root.id),
         })?;
+        self.fire_on_post(&post)?;
         tx.commit()?;
         Ok(post)
     }

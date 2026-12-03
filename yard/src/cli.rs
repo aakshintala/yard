@@ -297,8 +297,10 @@ pub enum CommitmentCommand {
         /// The role that owns it.
         #[arg(long)]
         role: String,
-        /// ticket:<id>:closed, ticket:<id>:merged, ticket:<id>:parked or
-        /// ticket:<id>:parked:<reason>.
+        /// ticket:<id>:closed, ticket:<id>:merged, ticket:<id>:parked,
+        /// ticket:<id>:parked:<reason>, post:<kind>, post:<kind>:<ticket>,
+        /// topic:<id>:closed, at:<YYYY-MM-DDTHH:MMZ> (UTC), or in:<n>m,
+        /// in:<n>h, in:<n>d (stored as at:).
         #[arg(long)]
         when: String,
         /// What to do when it fires, at most 400 bytes.
