@@ -190,8 +190,8 @@ A ticket's record holds its worktree's path (`claim.done`), and the runner canno
 | Rule | Detail |
 |---|---|
 | Before a step that needs the worktree | The runner tests that the recorded path is under its worktrees root and is a worktree of its clone |
-| When it is not | The runner makes a worktree for the ticket's branch under its own root, from the branch's head on origin, and the conductor appends `worktree.rerooted` with the old path, the new path and the commit. Later steps read the newest of `claim.done` and `worktree.rerooted` |
-| What that needs | The branch on origin. A ticket whose branch was never pushed has nothing to start from, and parks `job_failed` with `seen` `no worktree at <path> and no pushed branch` |
+| When it is not | The runner makes a worktree for the ticket's branch under its own root, from the newer of the branch's head on origin and the head saved under `refs/yard/wip/<branch>` (parks.md section 3), and the conductor appends `worktree.rerooted` with the old path, the new path and the commit. Later steps read the newest of `claim.done` and `worktree.rerooted` |
+| What that needs | One of the two on origin. A ticket with neither has nothing to start from, and parks `job_failed` with `seen` `no worktree at <path> and no pushed branch` |
 | At the move | Before the runner is switched on, every in-flight ticket's worktree head is pushed by the account that owns it, so nothing is on the old trees alone. With a push at every job's end (parks.md P5) that is already true |
 
 macOS: no unit. The Mac worker is started by hand as the owner's account and takes only tickets marked for it (identities.md section 3). The Mac is a lane host, not the factory, so requirement 2 of spec 4.9 (restart at boot with no login) is met by the box alone.

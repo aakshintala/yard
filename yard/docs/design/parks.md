@@ -68,6 +68,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `round_limit` | flywheel | A brake |
 | `no_progress` | flywheel | A brake |
 | `spend.stopped` | flywheel | A brake. The record is `spend.stopped`, not `parked`; it gets a taker and a topic the same way |
+| `stopped` (console-api.md, the stop-lane button) | flywheel | Someone stopped the job by hand; `seen` names who |
 | `ci_missing` | switchyard | CI did not start: tooling. `seen` says why, below |
 | `environment` (review-rounds.md) | switchyard | The host or a tool failed, not the change |
 | `denied` | switchyard | A guard refused a command the job needed. Rules below |
@@ -81,6 +82,22 @@ Three reasons get more than a taker:
 | `ci_missing` | Before parking, the conductor reads why no check exists on the head. A PR that conflicts with its base parks `merge_conflict`, as today. Otherwise `seen` is one of `no workflow run was created for <sha>` or `every changed path is ignored by the workflows`, so switchyard can pass the second to surveyor in one move |
 | `environment` | A job's result may say the host or a tool stopped it, with the evidence (the result block gains `blocked: {kind: "environment", text}`), and a verify may give a finding the cause `environment` (review-rounds.md). Either parks here with no fix round. A plain `yard unpark` after the repair runs the step again |
 | `denied` | A job's result may say a guard refused a command (`blocked: {kind: "denied", command, text}`). The taker fixes the guard, changes the brief, or rules that the job does not need the command. It does not run the command for the job, and it does not tell the job to try again another way: an action a guard refused is never passed to another session. A command only the owner may allow becomes a `question` to the owner from the taker. Jobs do not push; the conductor does (contracts.md), so a refused push is a brief that should not have asked for one |
+
+How a job says it. The briefs that end with a `STATUS:` line (`build.md`, `fix.md`, `merge.md`, `check-repair.md`, `diagnose.md`) gain, word for word:
+
+> If the host or a tool stopped you and the change is not the cause (a command killed for memory, a full disk, a service that is down, a missing program), end with `STATUS: BLOCKED environment: <what failed, with the command and its last error line>`.
+> If a permission guard refused a command you need, do not try another way to run it. End with `STATUS: BLOCKED denied: <the exact command>`.
+
+The conductor reads the first word after `BLOCKED`: `environment:` or `denied:` gives the `blocked` result of that kind, with the rest of the line as `text` or `command`. Any other `STATUS: BLOCKED` line is a failed job, as today.
+
+When the owner is the taker. A `workflow_edit` park with no grant holder, and any park moved to `owner`, has its topic on the console like every topic the owner owes. Two console writes end it, both signed (identities.md section 4):
+
+| Write | Effect |
+|---|---|
+| `POST /api/tickets/{id}/unpark` with `{"note": "..."}` or `{}` | `yard unpark` by `owner`, with the note when given |
+| `POST /api/tickets/{id}/park-move` with `{"to": "<role>", "why": "..."}` | `yard park move` by `owner` |
+
+A reply in the topic is a session write, as for any topic. A ruling, a new ticket body or a model choice stays a role's: the owner who wants one moves the park to the role with the reason.
 
 The table is the default. A role's `parks` list in config (roles.md section 1) moves a reason to that role; when two roles list one reason, config load fails naming both. So a reason is never on no list and never on two.
 
@@ -132,8 +149,19 @@ What a role does to a ticket that is not parked. A job is one run with one brief
 |---|---|
 | Leave guidance for the next job | `yard note <ticket> --text <text> [--replaces <note>]`: a `ticket` decision post (roles.md section 2b), so it is in every later brief's Amendments. `--replaces` withdraws an earlier note that was wrong, and briefs then leave the withdrawn one out |
 | Stop a job that is going wrong | `yard job cancel <job>`, then a note; the ticket parks `job_failed` for the canceller's `yard unpark` |
-| Run it on another host | `yard ticket host <ticket> <host>`: sets the ticket's `host:<name>` mark (identities.md). The conductor pushes the lane's branch at the end of every job, not only before review, so the next job starts on the new host from the pushed head and no commit lives on one host only |
+| Run it on another host | `yard ticket mark <ticket> host:<name>` (identities.md section 3), the command that already sets the mark. The next job starts on that host from the ticket's saved head (below) |
 | Hold it for another ticket or PR | `yard ticket block <ticket> --on <ticket>`: a blocker edge, removed with `--remove`. A hold that is a guess is still an edge, with the reason in a note |
+
+Saving work after each job. A commit that exists on one host only is lost when that host is, and cannot follow the ticket to another. Pushing the lane's branch after every job would fix that and start a CI run each time, on a repo whose CI takes most of an hour. So:
+
+| Rule | Detail |
+|---|---|
+| Where it goes | After each job that changed the worktree, the conductor pushes the head to `refs/yard/wip/<branch>`. A ref outside `refs/heads/` and `refs/tags/` is not a branch: it moves no PR and starts no workflow |
+| The branch | Pushed at the push step only, after the local check, as today. CI runs once per checked head |
+| Who reads the saved ref | A job that starts on another host, and the re-rooting of worker.md section 7, both of which take the newer of the branch and the saved ref |
+| Removed | With the remote branch, after merge or close |
+
+UNVERIFIED: that the agents App's token may push to a ref under `refs/yard/`, and that no workflow trigger fires for it. P5 tests both on the scratch repo before the rule is relied on.
 
 A ticket that can run only on some hosts is not a park: it carries the `host:<name>` mark from the start, set by whoever files it or by flywheel.
 
@@ -177,7 +205,10 @@ UNVERIFIED: that a role activation clears a `job_failed` or `ci_failed` park as 
 | contracts.md Events, reasons | Adds `environment`, `denied` |
 | contracts.md Jobs | A job's result may carry `blocked` (`kind`, `text`, `command`) |
 | contracts.md Conductor | The lane's branch is pushed at the end of every job; `ci_missing` records its cause; a conflicting PR with no checks parks `merge_conflict` |
-| contracts.md CLI | `yard note`, `yard ticket host`, `yard ticket block` |
+| contracts.md CLI | `yard note`; `yard ticket mark` and `yard ticket block` exist |
+| contracts.md Conductor | After each job the lane's head is pushed to `refs/yard/wip/<branch>` |
+| briefs | `build.md`, `fix.md`, `merge.md`, `check-repair.md`, `diagnose.md` gain the `STATUS: BLOCKED` forms of section 2 |
+| console-api.md | `POST /api/tickets/{id}/unpark`, `POST /api/tickets/{id}/park-move` |
 | roles.md section 1, `parks` | A reason on no role's list takes the default of section 2; two roles listing one reason fail config load |
 
 ## Tickets
@@ -227,9 +258,10 @@ Done when:
 Depends on: P1; roles.md R2 for decision posts with `--replaces`.
 
 Done when:
-- [ ] `yard note`, `yard ticket host` and `yard ticket block` exist as section 3 gives them; a replaced note is left out of later briefs.
-- [ ] The conductor pushes the lane's branch at the end of every job.
+- [ ] `yard note` exists as section 3 gives it; a replaced note is left out of later briefs. `yard ticket mark` and `yard ticket block` are the existing commands.
+- [ ] The five briefs carry section 2's text, and the two `STATUS: BLOCKED` forms parse to `blocked`; any other `STATUS: BLOCKED` line is `job_failed` as today.
+- [ ] After each job that changed the worktree, the conductor commits as today and pushes the head to `refs/yard/wip/<branch>`; the branch itself is pushed only at the push step. After merge or close the ref is deleted with the branch.
 - [ ] A job result with `blocked` parks `environment` or `denied` to switchyard with no fix round and no check; `ci_missing` carries its cause in `seen`, and a conflicting PR parks `merge_conflict` in its place.
 - [ ] `[parks] absent_minutes` applies while the taker has no running activation and no connected waiter.
 - [ ] `GET /api/rounds` returns `park_moves[]`.
-- [ ] Tests: a note replaced by a second appears once in the next brief; a ticket moved to another host starts its next job from the pushed head; a `blocked` result of each kind parks to switchyard and starts no fix job; a park whose taker has no waiter alerts the owner after 30 minutes on the fake clock, and one whose taker is connected does not.
+- [ ] Tests: a note replaced by a second appears once in the next brief; a ticket marked for another host starts its next job from the head saved under `refs/yard/wip/`, and no CI run starts for a job-end push on the fake `GitHub`; a `blocked` result of each kind parks to switchyard and starts no fix job; a park whose taker has no waiter alerts the owner after 30 minutes on the fake clock, and one whose taker is connected does not.
