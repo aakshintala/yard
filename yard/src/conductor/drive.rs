@@ -17,7 +17,7 @@ use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Worktree};
 use crate::ports::github::{
     BaseCi, CheckState, GitHub, IssueClose, OpenPr, PrRead, PrSnapshot, PrState, PrWait, Rerun,
-    ReviewStatus,
+    Reruns, ReviewStatus,
 };
 use crate::ports::job_runner::{
     CheckEnd, CheckFailure, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
@@ -649,16 +649,14 @@ impl Conductor<'_> {
                 let commit = need(&facts.pushed, "a pushed commit")?.clone();
                 // A pass that died after GitHub accepted a rerun and before
                 // `wait_ci.rerun` left green checks and no rerun in the
-                // record. `rerun_failed` is idempotent: asked again, it reruns
-                // nothing and reports any run already past its first attempt,
-                // so the rerun is recorded now and the pass after it takes
-                // the passed-on-rerun path.
+                // record. `GitHub::past_reruns` only reads: any run already past
+                // its first attempt is the rerun of a pass that died, so it
+                // is recorded now and the pass after it takes the
+                // passed-on-rerun path. A failed run nobody reran is not one.
                 if facts.rerun.as_ref() != Some(&commit) {
                     let github = self.github.for_ticket(ticket.id);
-                    if let Rerun::Requested { runs, tests } =
-                        github.rerun_failed(&ticket.repo, &commit)?
-                        && runs.iter().any(|run| run.attempt > 1)
-                    {
+                    let Reruns { runs, tests } = github.past_reruns(&ticket.repo, &commit)?;
+                    if !runs.is_empty() {
                         let event = Event::RerunRequested {
                             commit,
                             tests,

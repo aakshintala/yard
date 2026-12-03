@@ -1463,6 +1463,36 @@ fn rerun_failed_reads_every_page_of_runs_and_of_jobs() {
 }
 
 #[test]
+fn past_reruns_reads_the_runs_past_their_first_attempt_and_asks_for_nothing() {
+    let log = "test widgets::late ... FAILED\n";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        // Run 1 failed its first attempt and nobody reran it, run 2 passed,
+        // run 3 was rerun, and run 4 is a first attempt still failing.
+        runs_on_c1(
+            1,
+            &[
+                (1, 1, "completed", FAILURE),
+                (2, 1, "completed", SUCCESS),
+                (3, 2, "completed", SUCCESS),
+                (4, 1, "in_progress", "null"),
+            ],
+        ),
+        first_attempt_jobs(3, 1, &[(31, "completed", FAILURE)]),
+        reply("GET /repos/example/widgets/actions/jobs/31/logs", 200, log),
+    ]);
+    let h = harness(&stub, "past-reruns");
+    let found = h
+        .github
+        .past_reruns(REPO, &CommitSha("c1".to_string()))
+        .unwrap();
+    assert_eq!(found.runs, [RunAttempt { run: 3, attempt: 2 }]);
+    assert_eq!(found.tests, ["widgets::late"]);
+    assert!(posts(&stub).is_empty());
+}
+
+#[test]
 fn a_failed_actions_check_carries_its_run_and_attempt() {
     let runs = r#"{"total_count": 3, "check_runs": [
         {"id": 51, "name": "test", "status": "completed", "conclusion": "failure",

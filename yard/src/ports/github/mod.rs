@@ -163,6 +163,16 @@ pub enum Rerun {
     Refused(String),
 }
 
+/// The reruns already made on a commit, read without asking for any.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Reruns {
+    /// The Actions runs on a later attempt than the first, each at its
+    /// latest attempt. Empty when nothing was rerun.
+    pub runs: Vec<RunAttempt>,
+    /// The failed tests the logs of those runs' first attempts name.
+    pub tests: Vec<String>,
+}
+
 /// The review status yard posts on a commit. The ruleset on `main` requires it
 /// on the exact commit being merged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,6 +255,11 @@ pub trait GitHub {
     /// The tests named are those [`failed_tests`] reads in the first
     /// attempt's failed jobs' logs; empty when no log names one.
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError>;
+
+    /// The reruns already made on `commit`, whoever asked for them. Asks for
+    /// nothing, so it is safe to call on a commit that has no failed run:
+    /// only a run past its first attempt is reported.
+    fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError>;
 
     /// CI on the head of the base branch: green when every check passed, red
     /// when all have finished and one failed, pending while any is still
@@ -343,6 +358,10 @@ impl GitHub for ForTicket<'_> {
 
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
         self.scoped(|github| github.rerun_failed(repo, commit))
+    }
+
+    fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
+        self.scoped(|github| github.past_reruns(repo, commit))
     }
 
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {

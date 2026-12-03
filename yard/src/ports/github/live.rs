@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use ureq::http::{Request, Response};
 
 use super::{
-    BaseCi, Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, Rerun,
+    BaseCi, Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, Rerun, Reruns,
     ReviewStatus, RunAttempt,
 };
 use crate::ports::PortError;
@@ -351,6 +351,56 @@ impl LiveGitHub {
             }
         }
         Ok(all)
+    }
+
+    /// The Actions runs on `commit`, every page.
+    fn ci_runs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<CiRun>, PortError> {
+        #[derive(Deserialize)]
+        struct Runs {
+            workflow_runs: Vec<CiRun>,
+        }
+        self.every_page(
+            repo,
+            "/repos/{owner}/{repo}/actions/runs",
+            &format!(
+                "/repos/{repo}/actions/runs?{}",
+                query(&[("head_sha", &commit.0)])
+            ),
+            &format!("list the CI runs on {commit}"),
+            |runs: Runs| runs.workflow_runs,
+        )
+    }
+
+    /// Add to `tests` each test the logs of run `run`'s first attempt's
+    /// failed jobs name. A log that cannot be had names none.
+    fn first_attempt_tests(
+        &self,
+        repo: &str,
+        run: i64,
+        tests: &mut Vec<String>,
+    ) -> Result<(), PortError> {
+        for job in self
+            .jobs(repo, run, 1)?
+            .iter()
+            .filter(|job| failed_conclusion(&job.status, job.conclusion.as_deref()))
+        {
+            let log = self.call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
+                &format!("/repos/{repo}/actions/jobs/{}/logs", job.id),
+                None,
+            )?;
+            if log.ok() {
+                for name in super::failed_tests(&log.body) {
+                    if !tests.contains(&name) {
+                        tests.push(name);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The jobs of one attempt of an Actions run.
@@ -851,6 +901,15 @@ struct Job {
     conclusion: Option<String>,
 }
 
+/// One Actions run on a commit, at its latest attempt.
+#[derive(Deserialize)]
+struct CiRun {
+    id: i64,
+    run_attempt: u32,
+    status: String,
+    conclusion: Option<String>,
+}
+
 /// The one definition of failed for a check run, an Actions run and a job:
 /// completed, with any conclusion but success, neutral or skipped. So
 /// `timed_out`, `cancelled` and `startup_failure` are failures.
@@ -1105,27 +1164,7 @@ impl GitHub for LiveGitHub {
     /// rerun (403, 404 or 422), or no run to rerun, is [`Rerun::Refused`]:
     /// for a refusal, `<status>: <message>`.
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
-        #[derive(Deserialize)]
-        struct Runs {
-            workflow_runs: Vec<Run>,
-        }
-        #[derive(Deserialize)]
-        struct Run {
-            id: i64,
-            run_attempt: u32,
-            status: String,
-            conclusion: Option<String>,
-        }
-        let runs = self.every_page(
-            repo,
-            "/repos/{owner}/{repo}/actions/runs",
-            &format!(
-                "/repos/{repo}/actions/runs?{}",
-                query(&[("head_sha", &commit.0)])
-            ),
-            &format!("list the CI runs on {commit}"),
-            |runs: Runs| runs.workflow_runs,
-        )?;
+        let runs = self.ci_runs(repo, commit)?;
         let job_failed = |job: &Job| failed_conclusion(&job.status, job.conclusion.as_deref());
         for run in &runs {
             if run.run_attempt == 1
@@ -1144,23 +1183,7 @@ impl GitHub for LiveGitHub {
                 continue;
             }
             let id = run.id;
-            for job in self.jobs(repo, id, 1)?.iter().filter(|job| job_failed(job)) {
-                let log = self.call(
-                    App::Agents,
-                    repo,
-                    "GET",
-                    "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
-                    &format!("/repos/{repo}/actions/jobs/{}/logs", job.id),
-                    None,
-                )?;
-                if log.ok() {
-                    for name in super::failed_tests(&log.body) {
-                        if !tests.contains(&name) {
-                            tests.push(name);
-                        }
-                    }
-                }
-            }
+            self.first_attempt_tests(repo, id, &mut tests)?;
             let mut attempt = run.run_attempt;
             if first_failed {
                 let answer = self.call(
@@ -1192,6 +1215,23 @@ impl GitHub for LiveGitHub {
             runs: requested,
             tests,
         })
+    }
+
+    /// Lists the Actions runs on `commit`, every page, and keeps those past
+    /// their first attempt, with the tests the logs of their first attempts'
+    /// failed jobs name. Asks for no rerun.
+    fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
+        let mut found = Reruns::default();
+        for run in self.ci_runs(repo, commit)? {
+            if run.run_attempt > 1 {
+                self.first_attempt_tests(repo, run.id, &mut found.tests)?;
+                found.runs.push(RunAttempt {
+                    run: run.id,
+                    attempt: run.run_attempt,
+                });
+            }
+        }
+        Ok(found)
     }
 
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {

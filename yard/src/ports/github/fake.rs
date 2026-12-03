@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 
 use super::{
-    BaseCi, Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, Rerun,
+    BaseCi, Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, Rerun, Reruns,
     ReviewStatus, RunAttempt,
 };
 use crate::ports::PortError;
@@ -27,6 +27,7 @@ pub struct FakeGitHub {
     die_after_rerun: Cell<bool>,
     failed_tests: RefCell<Vec<(CommitSha, Vec<String>)>>,
     reruns: RefCell<Vec<CommitSha>>,
+    extra_runs: RefCell<Vec<(CommitSha, RunAttempt, bool)>>,
     next_rerun: RefCell<Option<Rerun>>,
     base: Cell<BaseCi>,
     opens_with: Cell<CheckState>,
@@ -55,6 +56,7 @@ impl FakeGitHub {
             die_after_rerun: Cell::new(false),
             failed_tests: RefCell::new(Vec::new()),
             reruns: RefCell::new(Vec::new()),
+            extra_runs: RefCell::new(Vec::new()),
             next_rerun: RefCell::new(None),
             base: Cell::new(BaseCi::Green),
             opens_with: Cell::new(CheckState::Passed),
@@ -86,6 +88,17 @@ impl FakeGitHub {
     /// Make the next `rerun_failed` answer `answer` and do nothing else.
     pub fn answer_next_rerun(&self, answer: Rerun) {
         self.next_rerun.replace(Some(answer));
+    }
+
+    /// A failed Actions run on `commit` that none of the PR's checks shows,
+    /// on its first attempt: an older run a later one superseded, or one
+    /// that failed after the PR was read. `finished` is whether it has
+    /// completed; `rerun_failed` asks for nothing while it has not.
+    pub fn add_failed_run(&self, commit: &CommitSha, run: i64, finished: bool) {
+        let run = RunAttempt { run, attempt: 1 };
+        self.extra_runs
+            .borrow_mut()
+            .push((commit.clone(), run, finished));
     }
 
     /// Replace what GitHub shows for `pr`.
@@ -349,6 +362,23 @@ impl GitHub for FakeGitHub {
         let mut runs = Vec::new();
         let mut rerun = false;
         let first = !self.reruns.borrow().contains(commit);
+        if self
+            .extra_runs
+            .borrow()
+            .iter()
+            .any(|(on, _, finished)| on == commit && !finished)
+        {
+            return Ok(Rerun::NotYet);
+        }
+        for (on, run, _) in self.extra_runs.borrow_mut().iter_mut() {
+            if first && on == commit && run.attempt == 1 {
+                run.attempt += 1;
+                rerun = true;
+            }
+            if on == commit && run.attempt > 1 {
+                runs.push(*run);
+            }
+        }
         for pr in self.prs.borrow_mut().iter_mut() {
             if pr.head != *commit {
                 continue;
@@ -377,6 +407,28 @@ impl GitHub for FakeGitHub {
         let found = tests.iter().find(|(on, _)| on == commit);
         let tests = found.map(|(_, tests)| tests.clone()).unwrap_or_default();
         Ok(Rerun::Requested { runs, tests })
+    }
+
+    /// The runs on `commit` past their first attempt, and the failed tests
+    /// set for it. Changes nothing.
+    fn past_reruns(&self, _repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
+        let mut runs = Vec::new();
+        for pr in self.prs.borrow().iter().filter(|pr| pr.head == *commit) {
+            for run in pr.checks.iter().filter_map(|check| check.run.as_ref()) {
+                if run.attempt > 1 && !runs.contains(run) {
+                    runs.push(*run);
+                }
+            }
+        }
+        for (on, run, _) in self.extra_runs.borrow().iter() {
+            if on == commit && run.attempt > 1 {
+                runs.push(*run);
+            }
+        }
+        let tests = self.failed_tests.borrow();
+        let found = tests.iter().find(|(on, _)| on == commit);
+        let tests = found.map(|(_, tests)| tests.clone()).unwrap_or_default();
+        Ok(Reruns { runs, tests })
     }
 
     fn base_ci(&self, _repo: &str) -> Result<BaseCi, PortError> {

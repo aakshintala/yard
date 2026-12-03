@@ -17,7 +17,7 @@ use yard::ports::git::{Git, MergeMain, Worktree};
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::github::{
     BaseCi, Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, PrWait, Rerun,
-    ReviewStatus,
+    Reruns, ReviewStatus,
 };
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
@@ -1166,6 +1166,10 @@ impl GitHub for Limited<'_> {
         self.inner.rerun_failed(repo, commit)
     }
 
+    fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
+        self.inner.past_reruns(repo, commit)
+    }
+
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
         self.inner.base_ci(repo)
     }
@@ -2300,6 +2304,53 @@ fn a_rerun_whose_event_was_lost_still_records_the_flake_sighting() {
         ["wait_ci.rerun", "flake.seen", "wait_ci.done"]
     );
     assert_eq!(world.github.reruns(), [sha("c1")]);
+}
+
+/// Green checks never start CI work. A failed run on the commit that nobody
+/// reran (an older run a later one superseded, or one that failed after the
+/// PR was read) is not a lost rerun: recovering one only reads.
+#[test]
+fn green_checks_beside_a_failed_run_nobody_reran_rerun_nothing() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.add_failed_run(&sha("c1"), 7, true);
+
+    assert_eq!(world.run(ticket), done());
+
+    let record = world.record(ticket);
+    assert!(!record.contains(&"wait_ci.rerun".to_string()), "{record:?}");
+    assert!(record.contains(&"wait_ci.done".to_string()));
+    assert!(world.github.reruns().is_empty());
+}
+
+/// The pass died after GitHub accepted the rerun. Another run on the commit
+/// is on its first attempt with a failed job and has not completed, which
+/// would make `rerun_failed` answer "not yet". Recovery reads only, so the
+/// rerun is still recorded and its sighting kept.
+#[test]
+fn a_lost_rerun_is_recorded_though_another_run_is_still_failing() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let flaky = "widgets::holds_three";
+    world.github.set_failed_tests(&sha("c1"), &[flaky]);
+    world.github.open_with(CheckState::Failed);
+    world.github.die_after_next_rerun();
+    assert!(world.conductor("lane-a").run(ticket).is_err());
+    world.github.add_failed_run(&sha("c1"), 9, false);
+    let green = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Passed, 2);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+
+    assert_eq!(world.run(ticket), done());
+
+    let record = world.record(ticket);
+    let at = record
+        .iter()
+        .position(|name| name == "wait_ci.rerun")
+        .unwrap();
+    assert_eq!(
+        record[at..at + 3],
+        ["wait_ci.rerun", "flake.seen", "wait_ci.done"]
+    );
 }
 
 /// GitHub merged and the pass died before `merge.done`. The next pass finds
