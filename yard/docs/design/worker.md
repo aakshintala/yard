@@ -121,6 +121,9 @@ Both caps already exist per host: `[hosts.<name>] lanes` and `builds` in the con
 - Each tick, the dispatcher runs held tickets on their own host as today, then places each ready ticket on the connected host that serves its repo (`capacity.repos`) and has the most free lanes, ties in config order. The sweep rule and red-main rule stay as they are.
 - `admit` counts lanes per host. `yard run <ticket>` through `yardd` accepts `--host` naming any connected host.
 - `yard status` lists each host: connected or down since when, lanes in use of cap, builds in use of cap.
+- A host whose worker never connected shows `connected: false`, `down_since: null`. A host with no `worker_token` shows `connected: true`, `in_process: true` (D-58-1).
+- `yard run --host <h>` is refused up front when `<h>` does not list the ticket's repo, naming both (D-58-1).
+- A ready ticket whose repo no connected host lists appears in `yard status` as `unplaced: [{ticket, repo, why}]`, with one log line per ticket per run of `yardd`, not per tick (D-58-1).
 
 ## 7. Linux pieces
 

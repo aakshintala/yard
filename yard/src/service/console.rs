@@ -440,17 +440,13 @@ impl Console {
     pub fn system(&self) -> Result<Value, crate::store::StoreError> {
         let store = Store::open_configured(&self.config, self.clock.clone())?;
         let state = self.shared.lock().clone();
-        let service_host = &self.config.service.host;
         let mut hosts = Vec::new();
         for (name, host) in &self.config.hosts {
             let caps = store.caps(name)?.unwrap_or(Caps {
                 lanes: host.lanes,
                 builds: host.builds,
             });
-            let builds_busy = match name == service_host {
-                true => self.shared.slots.in_use(),
-                false => 0,
-            };
+            let builds_busy = self.shared.slots(name).in_use();
             hosts.push(json!({
                 "name": name,
                 "lanes": caps.lanes,

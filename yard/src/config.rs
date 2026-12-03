@@ -30,6 +30,10 @@ pub struct Config {
     pub repos: BTreeMap<String, Repo>,
     /// The hosts lanes run on, by name.
     pub hosts: BTreeMap<String, Host>,
+    /// The `[hosts.<name>]` names in the order the file gives them: ties in
+    /// placement go to the earlier.
+    #[serde(skip)]
+    pub host_order: Vec<String>,
     pub github: GitHub,
     pub jobs: Jobs,
     pub models: Models,
@@ -507,6 +511,23 @@ const RESERVED_NAMES: [&str; 3] = ["owner", "admin", "all"];
 pub const DEFAULT_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
 
 impl Config {
+    /// Whether `host`'s jobs and git run in its worker: it has a
+    /// `worker_token`.
+    /// The hosts in the order the config file lists them.
+    pub fn host_order(&self) -> Vec<&String> {
+        let mut hosts: Vec<&String> = self.hosts.keys().collect();
+        hosts.sort_by_key(|host| self.host_order.iter().position(|h| h == *host));
+        hosts
+    }
+
+    pub fn remote(&self, host: &str) -> bool {
+        self.hosts
+            .get(host)
+            .is_some_and(|host| host.worker_token.is_some())
+    }
+}
+
+impl Config {
     /// The roles: the keys of `[roles]`, or [`DEFAULT_ROLES`] without it.
     /// The names `yard status --role` takes and the console lists.
     pub fn role_names(&self) -> Vec<&str> {
@@ -543,6 +564,11 @@ impl Config {
     /// Parse config text, reading relative paths against `base`.
     pub fn parse(text: &str, base: &Path) -> Result<Config, toml::de::Error> {
         let mut config: Config = toml::from_str(text)?;
+        config.host_order = text
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("[hosts.")?.strip_suffix(']'))
+            .map(|name| name.trim().trim_matches('"').to_string())
+            .collect();
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;
         for path in [

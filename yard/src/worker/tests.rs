@@ -45,6 +45,8 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         // Roots yard.toml does not name: git runs in the worker.
         clones: dir.join("worker/clones"),
         worktrees: dir.join("worker/worktrees"),
+        lanes: None,
+        builds: None,
     }
 }
 
@@ -184,7 +186,10 @@ fn worker_toml_requires_every_key_refuses_unknown_ones_and_reads_paths_against_t
     let beside = example.replacen("delegate = \"delegate\"", "delegate = \"./delegate\"", 1);
     let config = WorkerConfig::parse(&beside, Path::new("/etc/yard")).unwrap();
     assert_eq!(config.delegate, PathBuf::from("/etc/yard/./delegate"));
-    let unknown = format!("{example}\nlanes = 2\n");
+    let ceilings = format!("{example}\nlanes = 2\nbuilds = 1\n");
+    let config = WorkerConfig::parse(&ceilings, Path::new("")).unwrap();
+    assert_eq!((config.lanes, config.builds), (Some(2), Some(1)));
+    let unknown = format!("{example}\nlane_cap = 2\n");
     let error = WorkerConfig::parse(&unknown, Path::new("")).unwrap_err();
     assert!(error.to_string().contains("unknown field"), "{error}");
     let missing = example.replacen("check_tmp = ", "# check_tmp = ", 1);
@@ -209,7 +214,7 @@ fn listen_with(dir: &Path, shared: Arc<Shared>, silence: Duration) -> (Config, S
         config: config.clone(),
         yard: yard_binary(),
         shared,
-        workers: Arc::new(Workers::default()),
+
         silence,
     };
     std::thread::spawn(move || listener.serve(tcp));
@@ -547,16 +552,17 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
         &NoLanes,
         &shared,
         ticket,
+        None,
         &mut Default::default(),
     );
     let refused = admit.unwrap();
     assert!(refused.unwrap_err().contains("has not registered"));
-    assert_eq!(shared.slots.in_use(), 0);
+    assert_eq!(shared.slots("lane-host").in_use(), 0);
 
     let worker = Arc::new(Worker::new(worker).unwrap());
     std::thread::spawn(move || worker.connect_once());
     wait_until("the reserve", || shared.lock().awaiting.is_empty());
-    assert_eq!(shared.slots.in_use(), 1);
+    assert_eq!(shared.slots("lane-host").in_use(), 1);
     let unfinished = store.unfinished_jobs_on("lane-host").unwrap();
     assert_eq!(unfinished.len(), 1, "{unfinished:?}");
     let _ = fs::remove_dir_all(&dir);
@@ -663,12 +669,12 @@ impl Lane {
         config.jobs.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
         config.jobs.delegate = delegate.clone();
         config.repos.get_mut("example/widgets").unwrap().check = check.to_string();
-        let workers = Arc::new(Workers::default());
+        let workers = shared.workers.clone();
         let listener = Listener {
             config: config.clone(),
             yard: yard_binary(),
             shared: shared.clone(),
-            workers: workers.clone(),
+
             silence: crate::service::workers::SILENCE,
         };
         std::thread::spawn(move || listener.serve(tcp));
@@ -726,7 +732,7 @@ impl Lane {
             jobs: &self.jobs,
             git: &self.git,
         };
-        let _ = run_pass(ports, &self.config, &self.shared, self.ticket);
+        let _ = run_pass(ports, &self.config, &self.shared, "lane-host", self.ticket);
     }
 
     fn events(&self) -> Vec<crate::store::EventRow> {
@@ -833,6 +839,7 @@ fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
     let names = lane.names();
     let through = names.iter().position(|name| name == "push.done");
     let expected = [
+        "placed",
         "claim.done",
         "questions.done",
         "build.done",
@@ -1493,5 +1500,51 @@ fn a_tombstone_syncs_every_directory_above_it_even_one_the_ticket_lock_made() {
         [state.join("closed"), state.clone(), dir.clone()]
     );
     assert_eq!(synced.last().map(PathBuf::as_path), Some(Path::new("/")));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn capacity_follows_registered_and_a_reread_sends_the_new_ceiling() {
+    let dir = temp_dir("capacity");
+    let shared = Arc::new(Shared::new(1));
+    let (_, addr) = listen(&dir, shared.clone());
+    let mut config = worker_config(&dir, &addr, RIGHT);
+    config.lanes = Some(1);
+    fs::create_dir_all(config.clones.join("example/widgets")).unwrap();
+    fs::create_dir_all(config.clones.join("example/gadgets")).unwrap();
+    // The file a `SIGHUP` rereads: the same config with another ceiling.
+    let file = dir.join("worker.toml");
+    let text = |lanes: u32| {
+        format!(
+            "yardd = {:?}\nhost = \"lane-host\"\ntoken_file = {:?}\nyard = {:?}\ndelegate = {:?}\n\
+             state = {:?}\ncheck_tmp = {:?}\nclones = {:?}\nworktrees = {:?}\nlanes = {lanes}\n",
+            config.yardd,
+            config.token_file,
+            config.yard,
+            config.delegate,
+            config.state,
+            config.check_tmp,
+            config.clones,
+            config.worktrees,
+        )
+    };
+    let mut worker = Worker::new(config.clone()).unwrap();
+    worker.path = Some(file.clone());
+    let worker = Arc::new(worker);
+    let serving = worker.clone();
+    std::thread::spawn(move || serving.connect_once());
+    let capacity = || shared.workers.get("lane-host").and_then(|c| c.capacity());
+    wait_until("the capacity", || capacity().is_some());
+    let sent = capacity().unwrap();
+    assert_eq!((sent.lanes, sent.builds), (Some(1), None));
+    assert_eq!(sent.repos, ["example/gadgets", "example/widgets"]);
+
+    fs::write(&file, text(3)).unwrap();
+    // The flag is the process's: another test's worker may take it first,
+    // so it is raised until this worker answers.
+    wait_until("the new capacity", || {
+        RELOAD.store(true, Ordering::SeqCst);
+        capacity().is_some_and(|c| c.lanes == Some(3))
+    });
     let _ = fs::remove_dir_all(&dir);
 }

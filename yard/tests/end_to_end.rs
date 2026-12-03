@@ -105,9 +105,12 @@ impl World {
     }
 
     /// The names in the ticket's record, oldest first.
+    /// The ticket's record, less its `placed`, which says where it runs,
+    /// not how far it got. The first test checks it.
     fn record(&self, ticket: TicketId) -> Vec<String> {
         let events = self.store.events(ticket).unwrap();
-        events.into_iter().map(|event| event.name).collect()
+        let names = events.into_iter().map(|event| event.name);
+        names.filter(|name| name != "placed").collect()
     }
 
     fn job_kinds(&self) -> Vec<JobKind> {
@@ -188,6 +191,10 @@ fn a_ticket_runs_from_claim_to_after_merge_with_each_step_in_the_record_once() {
     let dependant = world.ticket(TicketKind::Task, &[ticket]);
 
     assert_eq!(world.run(ticket), done());
+    // The host goes in the record before the worktree is made.
+    let events = world.store.events(ticket).unwrap();
+    assert_eq!(events[0].name, "placed");
+    assert_eq!(events[1].name, "claim.done");
 
     let record = [
         "claim.done",

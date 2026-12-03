@@ -22,6 +22,11 @@ pub struct FakeGit {
     main_merges: RefCell<HashMap<CommitSha, CommitSha>>,
     removed: RefCell<Vec<Worktree>>,
     fail_remove: Cell<bool>,
+    /// The next `merge_main` fails, as a pass that dies after its worktree
+    /// is made.
+    fail_merge: Cell<bool>,
+    /// How many times `worktree` was called.
+    worktrees: Cell<u32>,
     deleted: RefCell<Vec<String>>,
     unchanged: Cell<u32>,
     changed_paths: RefCell<Vec<String>>,
@@ -65,6 +70,8 @@ impl FakeGit {
             main_merges: RefCell::new(HashMap::new()),
             removed: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
+            fail_merge: Cell::new(false),
+            worktrees: Cell::new(0),
             deleted: RefCell::new(Vec::new()),
             unchanged: Cell::new(0),
             changed_paths: RefCell::new(Vec::new()),
@@ -159,6 +166,16 @@ impl FakeGit {
         self.fail_remove.set(true);
     }
 
+    pub fn fail_next_merge_main(&self) {
+        self.fail_merge.set(true);
+    }
+
+    /// How many times `worktree` was called: each returns the ticket's one
+    /// worktree, made or found.
+    pub fn worktree_calls(&self) -> u32 {
+        self.worktrees.get()
+    }
+
     /// Every commit pushed so far, oldest first.
     pub fn pushed(&self) -> Vec<CommitSha> {
         self.pushed.borrow().clone()
@@ -195,6 +212,7 @@ impl Default for FakeGit {
 
 impl Git for FakeGit {
     fn worktree(&self, _repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
+        self.worktrees.set(self.worktrees.get() + 1);
         Ok(located(ticket))
     }
 
@@ -254,6 +272,12 @@ impl Git for FakeGit {
 
     /// A `Merged` commit already at the head is `UpToDate`: main is in it.
     fn merge_main(&self, _worktree: &Worktree) -> Result<MergeMain, PortError> {
+        if self.fail_merge.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "merge_main failed".to_string(),
+            });
+        }
         let result = self.merge_main.borrow().clone();
         match &result {
             MergeMain::Merged(commit) => {
@@ -387,7 +411,8 @@ impl Git for FakeGit {
     }
 }
 
-fn located(ticket: TicketId) -> Worktree {
+/// The worktree `worktree` gives `ticket`, made or found.
+pub fn located(ticket: TicketId) -> Worktree {
     Worktree {
         path: PathBuf::from(format!("worktrees/{ticket}")),
         branch: format!("yard/{ticket}"),

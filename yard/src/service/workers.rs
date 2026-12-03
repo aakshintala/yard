@@ -21,7 +21,7 @@ use super::{ServiceError, Shared, reserve_unfinished};
 use crate::cli::live_ports;
 use crate::config::Config;
 use crate::ports::clock::SystemClock;
-use crate::ports::job_runner::remote::{Connection, RemoteJobRunner, Workers};
+use crate::ports::job_runner::remote::{Connection, RemoteJobRunner};
 use crate::store::Store;
 use crate::worker::protocol::{Message, VERSION};
 
@@ -132,7 +132,6 @@ pub struct Listener {
     pub config: Config,
     pub yard: PathBuf,
     pub shared: Arc<Shared>,
-    pub workers: Arc<Workers>,
     /// How long a registered worker may send nothing before it is dropped.
     pub silence: Duration,
 }
@@ -206,7 +205,7 @@ impl Listener {
             return;
         }
         let connection = Arc::new(Connection::new(&host, writer));
-        if !self.workers.insert(connection.clone()) {
+        if !self.shared.workers.insert(connection.clone()) {
             let reason = format!("a worker for {host} is already connected");
             let _ = connection.send(&Message::Refused { reason });
             connection.close();
@@ -217,7 +216,7 @@ impl Listener {
             stop: Vec::new(),
         };
         if connection.send(&registered).is_err() {
-            self.workers.remove(&connection);
+            self.shared.workers.remove(&connection);
             return;
         }
         self.reserve(&host, connection.clone());
@@ -230,7 +229,7 @@ impl Listener {
                 Ok(None) | Err(_) => break,
             }
         }
-        self.workers.remove(&connection);
+        self.shared.workers.remove(&connection);
     }
 
     /// The host a `register` proves, or why it is refused.
@@ -273,7 +272,11 @@ impl Listener {
             return;
         }
         let (config, yard) = (self.config.clone(), self.yard.clone());
-        let (shared, workers, host) = (self.shared.clone(), self.workers.clone(), host.to_string());
+        let (shared, workers, host) = (
+            self.shared.clone(),
+            self.shared.workers.clone(),
+            host.to_string(),
+        );
         std::thread::spawn(move || {
             let attempt = || -> Result<(), ServiceError> {
                 let store = Store::open_configured(&config, Arc::new(SystemClock))?;
@@ -283,7 +286,7 @@ impl Listener {
                     host: host.clone(),
                     policy,
                 };
-                reserve_unfinished(&store, &host, &shared.slots, &jobs)
+                reserve_unfinished(&store, &host, &shared.slots(&host), &jobs)
             };
             let what = format!("reserving jobs on {host}");
             if retry_while(|| connection.alive(), RESERVE_RETRY, &what, attempt) {
@@ -350,7 +353,7 @@ mod tests {
             config,
             yard: PathBuf::from("yard"),
             shared: Arc::new(Shared::new(1)),
-            workers: Arc::new(Workers::default()),
+
             silence: SILENCE,
         };
         std::thread::spawn(move || listener.serve(tcp));
@@ -446,7 +449,7 @@ mod tests {
             config,
             yard: PathBuf::from("yard"),
             shared: Arc::new(Shared::new(1)),
-            workers: Arc::new(Workers::default()),
+
             silence: SILENCE,
         };
         std::thread::spawn(move || listener.serve(tcp));

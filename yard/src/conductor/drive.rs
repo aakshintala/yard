@@ -13,7 +13,7 @@ use super::position::{
 };
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::touches_deep;
-use crate::dispatcher::UNPARKED;
+use crate::dispatcher::{PLACED, UNPARKED, placed};
 use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Worktree};
 use crate::ports::github::{
@@ -517,6 +517,15 @@ impl Conductor<'_> {
         let brief = self.brief(ticket)?;
         let event = match step {
             Step::Claim => {
+                // The host goes in the record before anything touches its
+                // disk, so a pass that dies here runs again on this host
+                // and finds the worktree it made.
+                let host = &self.config.host;
+                if placed(&self.store.events(ticket.id)?) != Some(host.as_str()) {
+                    let payload = serde_json::json!({ "host": host });
+                    self.store
+                        .append_held(self.held(ticket.id), PLACED, &payload)?;
+                }
                 let worktree = self.git.worktree(&ticket.repo, ticket.id)?;
                 if let MergeMain::Conflict { paths, .. } = self.git.merge_main(&worktree)? {
                     self.git.abort_merge(&worktree)?;

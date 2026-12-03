@@ -2667,7 +2667,7 @@ mod tests {
             .into_iter()
             .map(|e| e.name)
             .collect();
-        assert_eq!(events, ["claim.done", "close.requested"]);
+        assert_eq!(events, ["placed", "claim.done", "close.requested"]);
         assert!(world.git.pushed().is_empty());
         assert!(world.github.opened().is_empty());
     }
@@ -2811,7 +2811,9 @@ mod tests {
         );
         assert_eq!(world.value(&["ticket", "show", "t-1"])["state"], "closed");
         let events = world.value(&["events", "t-1"]);
-        assert_eq!(events[0]["payload"]["holder"], "run@lane-host");
+        assert_eq!(events[0]["name"], "placed");
+        assert_eq!(events[0]["payload"]["host"], "lane-host");
+        assert_eq!(events[1]["payload"]["holder"], "run@lane-host");
     }
 
     #[test]
@@ -2877,7 +2879,9 @@ mod tests {
         let done = world.yard(&["run", "t-1"]).unwrap();
         assert_eq!(done.code, EXIT_DONE);
         let events = world.value(&["events", "t-1"]);
-        assert_eq!(events[0]["payload"]["holder"], "run@lane-host");
+        assert_eq!(events[0]["name"], "placed");
+        assert_eq!(events[0]["payload"]["host"], "lane-host");
+        assert_eq!(events[1]["payload"]["holder"], "run@lane-host");
 
         let mut two = World::new("run-two-hosts");
         two.new_ticket("Work", &[]);
@@ -3018,6 +3022,7 @@ esac
         assert_eq!(
             names,
             [
+                "placed",
                 "claim.done",
                 "questions.done",
                 "build.done",
@@ -3026,8 +3031,8 @@ esac
                 "open_pr.done"
             ]
         );
-        assert_eq!(events[5]["payload"]["pr"], 1);
-        let pushed = events[4]["payload"]["commit"].as_str().unwrap();
+        assert_eq!(events[6]["payload"]["pr"], 1);
+        let pushed = events[5]["payload"]["commit"].as_str().unwrap();
         let remote = std::process::Command::new("git")
             .args([
                 "-C",

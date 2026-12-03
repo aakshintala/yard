@@ -223,7 +223,7 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
         .store
         .claim(ticket, &holder("lane-host"), Duration::from_secs(60))
         .unwrap();
-    world.shared.slots.reserve("build-1", None);
+    world.shared.slots("lane-host").reserve("build-1", None);
     {
         let mut state = world.shared.lock();
         state.paused = true;

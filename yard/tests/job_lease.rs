@@ -178,7 +178,10 @@ fn a_wait_whose_claim_lapsed_and_was_taken_ends_the_pass_with_claim_lost() {
         lost,
         Err(ConductorError::Store(StoreError::ClaimLost { holder, .. })) if holder == "lane-a"
     ));
-    assert_eq!(world.names(ticket), ["claim.done", "questions.done"]);
+    assert_eq!(
+        world.names(ticket),
+        ["placed", "claim.done", "questions.done"]
+    );
     // Not an error: the run counts toward no pass_failed park.
     let run = world.store.runs(ticket).unwrap().pop().unwrap();
     assert_eq!(run.outcome.as_deref(), Some("claim_lost"));

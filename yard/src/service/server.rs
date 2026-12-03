@@ -28,7 +28,7 @@ use crate::cli::{
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
-use crate::dispatcher::{admit, parked, pass};
+use crate::dispatcher::{self, admit, parked, pass};
 use crate::ports::clock::Clock;
 use crate::store::{Store, StoreError};
 use crate::types::TicketId;
@@ -262,18 +262,21 @@ impl Server {
                 host: asked,
                 holder: as_holder,
             } => {
-                if asked.as_ref().is_some_and(|asked| asked != host) {
-                    return Err(CliError::Service(format!(
-                        "yardd runs passes on {host}; run on another host with --direct"
-                    )));
-                }
-                if as_holder
-                    .as_ref()
-                    .is_some_and(|as_holder| *as_holder != holder(host))
+                if let Some(asked) = asked
+                    && !self.config.hosts.contains_key(asked)
                 {
                     return Err(CliError::Service(format!(
-                        "yardd runs passes as {}; use another holder with --direct",
-                        holder(host)
+                        "host {asked} is not in yardd's [hosts]"
+                    )));
+                }
+                let on = asked.as_ref().unwrap_or(host);
+                if as_holder
+                    .as_ref()
+                    .is_some_and(|as_holder| *as_holder != holder(on))
+                {
+                    return Err(CliError::Service(format!(
+                        "yardd runs passes on {on} as {}; use another holder with --direct",
+                        holder(on)
                     )));
                 }
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
@@ -283,6 +286,7 @@ impl Server {
                     &*self.lanes,
                     &self.shared,
                     *ticket,
+                    asked.as_deref(),
                     &mut Default::default(),
                 )?
                 .map_err(|reason| CliError::Service(format!("{ticket} not run: {reason}")))?;
@@ -348,17 +352,55 @@ impl Server {
 
     fn status(&self) -> Result<Output, CliError> {
         let store = Store::open_configured(&self.config, self.clock.clone())?;
-        let held = store.held_by(&holder(&self.config.service.host))?;
+        let mut held = Vec::new();
+        for name in self.config.hosts.keys() {
+            held.extend(store.held_by(&holder(name))?);
+        }
         let parked = parked(&store, &held)?;
+        let in_flight = dispatcher::in_flight(&store, &self.config, &self.shared, None)?;
         let state = self.shared.lock().clone();
-        let slots = &self.shared.slots;
+        let mut hosts = Vec::new();
+        let mut host_lines = Vec::new();
+        for name in self.config.host_order() {
+            let caps = dispatcher::caps(&store, &self.config, &self.shared, name)?;
+            let slots = self.shared.slots(name);
+            let lanes = in_flight.iter().filter(|(on, _)| on == name).count();
+            let in_process = !self.config.remote(name);
+            let connected = dispatcher::connected(&self.config, &self.shared, name);
+            let down_since = self.shared.workers.down_since(name);
+            hosts.push(json!({
+                "name": name,
+                "connected": connected,
+                "in_process": in_process,
+                "down_since": down_since,
+                "lanes": {"in_use": lanes, "cap": caps.lanes},
+                "builds": {"in_use": slots.in_use(), "cap": caps.builds},
+            }));
+            let standing = match (connected, down_since) {
+                (true, _) => "connected".to_string(),
+                (false, Some(at)) => format!("down since {at} (ms since the epoch)"),
+                (false, None) => "never connected".to_string(),
+            };
+            host_lines.push(format!(
+                "\nhost {name}: {standing}; lanes {lanes} of {}; builds {} of {}",
+                caps.lanes,
+                slots.in_use(),
+                caps.builds
+            ));
+        }
+        let unplaced: Vec<_> = state
+            .unplaced
+            .iter()
+            .map(|(ticket, (repo, why))| json!({"ticket": ticket, "repo": repo, "why": why}))
+            .collect();
         let value = json!({
             "host": self.config.service.host,
             "paused": state.paused,
             "red": state.red,
             "running": state.running,
             "parked": parked,
-            "builds": {"in_use": slots.in_use(), "cap": slots.cap()},
+            "hosts": hosts,
+            "unplaced": unplaced,
         });
         let mut text = match state.paused {
             true => "launching: paused".to_string(),
@@ -373,7 +415,10 @@ impl Server {
         text += &format!("\nrunning: {}", list(running));
         let parked = parked.iter().map(ToString::to_string).collect();
         text += &format!("\nparked: {}", list(parked));
-        text += &format!("\nbuilds: {} of {}", slots.in_use(), slots.cap());
+        text += &host_lines.concat();
+        for (ticket, (repo, why)) in &state.unplaced {
+            text += &format!("\nunplaced: {ticket} ({repo}): {why}");
+        }
         Ok(Output {
             value,
             text,
