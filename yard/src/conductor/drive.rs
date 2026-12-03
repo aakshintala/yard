@@ -514,9 +514,13 @@ impl Conductor<'_> {
         let job = |kind, worktree: &Worktree, brief, findings| {
             job_on(kind, worktree, brief, findings, None)
         };
-        // Only the jobs that write to the branch are told of the work on it.
+        // Only the jobs that write to the branch are told of the work on it:
+        // build, diagnose and fix, the repairs of a failed check and of a
+        // conflicting merge of main included, which run as a build or fix job.
         let existing = match step {
             Step::Diagnose | Step::Build | Step::Fix => self.existing_work(ticket)?,
+            Step::Check if facts.check_failed.is_some() => self.existing_work(ticket)?,
+            Step::MergeMain if facts.merge_repair.is_some() => self.existing_work(ticket)?,
             _ => None,
         };
         let brief = self.brief(ticket, existing.as_deref())?;
@@ -1697,12 +1701,20 @@ impl Conductor<'_> {
         let github = self.github.for_ticket(ticket.id);
         // The record names the PR once its open is recorded. A crash between
         // the open and that event leaves no number, so a close looks the lane
-        // branch's PR up.
-        let pr = match (facts.pr, &facts.worktree, &facts.close_reason) {
-            (Some(pr), _, _) => Some(pr),
-            (None, Some(lane), Some(_)) => {
+        // branch's PR up. A moved ticket's PR is on its own `branch`, which
+        // exists before any claim: a close before the first claim has no
+        // worktree on record and still closes that PR.
+        let pr = match (
+            facts.pr,
+            &facts.worktree,
+            &facts.close_reason,
+            &ticket.branch,
+        ) {
+            (Some(pr), ..) => Some(pr),
+            (None, Some(lane), Some(_), _) => {
                 github.find_pr(&ticket.repo, &pr_branch(ticket, lane))?
             }
+            (None, None, Some(_), Some(branch)) => github.find_pr(&ticket.repo, branch)?,
             _ => None,
         };
         // A close request does not say whether its PR merged. GitHub does, and

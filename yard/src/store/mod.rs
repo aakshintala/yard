@@ -89,6 +89,8 @@ pub enum StoreError {
     Closed(TicketId),
     #[error("ticket {ticket} is blocked by {}", list(.by))]
     Blocked { ticket: TicketId, by: Vec<TicketId> },
+    #[error("ticket {0} is held: `yard ticket hold {0} --clear` lifts it")]
+    Held(TicketId),
     #[error("ticket {ticket} is claimed by {holder} until {}", .expires_at.0)]
     AlreadyClaimed {
         ticket: TicketId,

@@ -200,11 +200,43 @@ impl Store {
         Ok(ticket)
     }
 
-    /// Put `hold` on an open ticket. A date hold replaces the ticket's date
-    /// hold; a sighting or issue hold it has changes nothing.
+    /// Whether the ticket has a hold that has not ended.
+    pub fn is_held(&self, id: TicketId) -> Result<bool, StoreError> {
+        self.is_held_at(id, self.now())
+    }
+
+    /// [`Store::is_held`] with the clock already read as `now`.
+    pub(super) fn is_held_at(&self, id: TicketId, now: Timestamp) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM tickets WHERE id = :id AND {HELD})"),
+            rusqlite::named_params! {":id": id.0, ":now": now.0},
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Put `hold` on an open ticket that no live claim holds, checked in the
+    /// same transaction as the insert, so a claim cannot land between the
+    /// two ([`StoreError::AlreadyClaimed`] otherwise). A date hold replaces
+    /// the ticket's date hold; a sighting or issue hold it has changes
+    /// nothing.
     pub fn hold(&self, id: TicketId, hold: &Hold) -> Result<(), StoreError> {
         let tx = self.transaction()?;
         self.open_ticket(id)?;
+        let live = self
+            .conn
+            .query_row(
+                "SELECT holder, expires_at FROM claims WHERE ticket_id = ?1 AND expires_at > ?2",
+                params![id.0, self.now().0],
+                |row| Ok((row.get(0)?, Timestamp(row.get(1)?))),
+            )
+            .optional()?;
+        if let Some((holder, expires_at)) = live {
+            return Err(StoreError::AlreadyClaimed {
+                ticket: id,
+                holder,
+                expires_at,
+            });
+        }
         let (kind, issue, until) = hold_row(hold);
         self.conn.execute(
             "INSERT INTO holds (ticket_id, kind, issue, until, set_at) VALUES (?1, ?2, ?3, ?4, ?5)
@@ -824,6 +856,30 @@ mod tests {
             store.hold(id, &Hold::Sighting),
             Err(StoreError::Closed(_))
         ));
+    }
+
+    #[test]
+    fn a_held_ticket_cannot_be_claimed_except_to_close_it_and_a_claimed_one_cannot_be_held() {
+        let (store, _) = store();
+        let id = ticket(&store, "a", &[]).id;
+        let lease = std::time::Duration::from_secs(60);
+        store.hold(id, &Hold::Sighting).unwrap();
+        assert!(matches!(
+            store.claim(id, "lane-a", lease),
+            Err(StoreError::Held(held)) if held == id
+        ));
+        assert!(!store.is_claimed(id).unwrap());
+        // The close path goes past a hold.
+        store.claim_for_close(id, "lane-a", lease).unwrap();
+        store.release_claim(id, "lane-a").unwrap();
+        store.clear_hold(id, None).unwrap();
+        store.claim(id, "lane-a", lease).unwrap();
+        // The hold is refused in its own transaction while the claim lives.
+        assert!(matches!(
+            store.hold(id, &Hold::Sighting),
+            Err(StoreError::AlreadyClaimed { .. })
+        ));
+        assert_eq!(store.holds(id).unwrap(), Vec::new());
     }
 
     #[test]

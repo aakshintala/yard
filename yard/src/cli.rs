@@ -1757,13 +1757,16 @@ fn hold(
     if holds.is_empty() {
         return usage("name a hold: --until <YYYY-MM-DD>, --sighting or --issue <n>; or --clear");
     }
-    if let Some(holder) = store.live_holder(ticket)? {
-        return usage(&format!(
-            "{ticket} is running (claimed by {holder}): hold it once it stops"
-        ));
-    }
     for hold in &holds {
-        store.hold(ticket, hold)?;
+        match store.hold(ticket, hold) {
+            // Checked by the store in the transaction that inserts the hold.
+            Err(StoreError::AlreadyClaimed { holder, .. }) => {
+                return usage(&format!(
+                    "{ticket} is running (claimed by {holder}): hold it once it stops"
+                ));
+            }
+            other => other?,
+        }
     }
     Ok(())
 }
@@ -1815,8 +1818,9 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     if ticket.diagnose_first {
         text += "\ndiagnose first";
     }
-    for hold in store.holds(id)? {
-        text += &format!("\nheld {}", hold_line(&hold));
+    let holds = store.holds(id)?;
+    for hold in &holds {
+        text += &format!("\nheld {}", hold_line(hold));
     }
     if !ticket.body.is_empty() {
         text += &format!("\n\n{}", ticket.body);
@@ -1824,6 +1828,7 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     let mut value = serde_json::to_value(ticket)?;
     value["effective_tier"] = json!(effective);
     value["blocked_by"] = json!(blockers);
+    value["holds"] = json!(holds);
     Output::new(value, text)
 }
 
@@ -2583,6 +2588,15 @@ mod tests {
             assert!(shown.contains(line), "{line}: {shown}");
         }
         assert_eq!(ready(), 1);
+        let held = world.value(&["ticket", "show", "t-1", "--json"]);
+        assert_eq!(
+            held["holds"],
+            json!([
+                {"kind": "date", "until": crate::store::parse_day("2026-12-25").unwrap().0},
+                {"kind": "sighting"},
+                {"kind": "issue", "issue": 41},
+            ])
+        );
         world.value(&["ticket", "hold", "t-1", "--clear", "--until"]);
         world.value(&["ticket", "hold", "t-1", "--clear", "--issue", "41"]);
         let shown = world.yard(&["ticket", "show", "t-1"]).unwrap().text;

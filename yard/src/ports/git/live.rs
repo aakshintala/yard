@@ -500,12 +500,19 @@ impl Git for LiveGit {
         let local = format!("refs/heads/{}", located.branch);
         {
             let _clone = self.lock_clone(&relative)?;
+            // Ask the remote itself: a fetch without pruning keeps the
+            // tracking ref of a branch deleted there, and a local branch or
+            // worktree says nothing about whether origin still has it.
+            let heads = format!("refs/heads/{branch}");
+            if self
+                .git(&clone, &["ls-remote", "--heads", REMOTE, &heads])?
+                .is_empty()
+            {
+                return Ok(None);
+            }
             self.git(&clone, &["fetch", "--quiet", REMOTE])?;
             if !located.path.exists() && !self.exists(&clone, &local)? {
                 let start = format!("{REMOTE}/{branch}");
-                if !self.exists(&clone, &format!("refs/remotes/{start}"))? {
-                    return Ok(None);
-                }
                 // The branch is made here, tracking the remote one, so the
                 // add below checks it out as it is.
                 self.git(&clone, &["branch", "--track", &located.branch, &start])?;
@@ -998,6 +1005,49 @@ mod tests {
                 .git
                 .exists(&sandbox.root.join("remote.git"), "fix/thing")
                 .unwrap()
+        );
+    }
+
+    #[test]
+    fn a_remote_branch_deleted_after_a_fetch_is_gone_even_with_a_local_worktree() {
+        let sandbox = Sandbox::new();
+        let other = sandbox.checkout("other");
+        sandbox.run(&other, &["checkout", "--quiet", "-b", "fix/thing"]);
+        sandbox.write(&other, "old", "work\n");
+        sandbox.run(&other, &["add", "old"]);
+        sandbox.run(&other, &["commit", "--quiet", "-m", "old work"]);
+        sandbox.run(&other, &["push", "--quiet", "origin", "fix/thing"]);
+        // The first call fetches the branch and leaves a worktree behind.
+        assert!(
+            sandbox
+                .git
+                .worktree_on(REPO, TICKET, "fix/thing")
+                .unwrap()
+                .is_some()
+        );
+        sandbox.run(
+            &other,
+            &["push", "--quiet", "origin", "--delete", "fix/thing"],
+        );
+        // The stale tracking ref and the local worktree must not hide it.
+        assert_eq!(
+            sandbox.git.worktree_on(REPO, TICKET, "fix/thing").unwrap(),
+            None
+        );
+        // Nor a stale tracking ref with no local branch yet.
+        let second = TicketId(8);
+        sandbox.run(&other, &["push", "--quiet", "origin", "fix/thing"]);
+        sandbox.run(
+            &sandbox.git.clones.join(REPO),
+            &["fetch", "--quiet", "origin"],
+        );
+        sandbox.run(
+            &other,
+            &["push", "--quiet", "origin", "--delete", "fix/thing"],
+        );
+        assert_eq!(
+            sandbox.git.worktree_on(REPO, second, "fix/thing").unwrap(),
+            None
         );
     }
 
