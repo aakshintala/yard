@@ -24,6 +24,12 @@
 //! - `exit`: how the command ended, `0`, `exit <n>`, `signal` or `timeout`,
 //!   or `cleanup` when the temp dir could not be removed, written last and
 //!   with write-then-rename, after the temp dir is gone.
+//! - `timeout`: with `--job-timeout-ms`, for a model job. Once `delegate run`
+//!   ended well, the supervisor watches the `delegate` job whose id it
+//!   printed until the limit, counted from the lock's time. When the job
+//!   still runs then, it writes this file, the note the job's log ends with,
+//!   and cancels the job. It is written after `exit`, so the runner reads the
+//!   job's end as before; the runner confirms the cancel.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -48,12 +54,23 @@ pub const LOCKED: i32 = 3;
 pub const STOPPED: &str = "stopped";
 /// The exit code for bad arguments or a job dir it cannot use.
 pub const BROKEN: i32 = 2;
+/// The file a model job's dir holds once it ran past its limit.
+pub const TIMED_OUT: &str = "timeout";
+
+/// The note a timed-out model job's log ends with.
+pub(super) fn timeout_note(limit: Duration) -> String {
+    format!(
+        "yard: the job ran past its timeout of {} s and was cancelled\n",
+        limit.as_secs()
+    )
+}
 
 struct Args {
     dir: PathBuf,
     cwd: Option<PathBuf>,
     tmp: Option<PathBuf>,
     timeout: Option<Duration>,
+    job_timeout: Option<Duration>,
     merge_stderr: bool,
     command: Vec<OsString>,
 }
@@ -64,6 +81,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         cwd: None,
         tmp: None,
         timeout: None,
+        job_timeout: None,
         merge_stderr: false,
         command: Vec::new(),
     };
@@ -79,6 +97,12 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
                 let ms = ms.to_str().and_then(|ms| ms.parse().ok());
                 parsed.timeout = Some(Duration::from_millis(ms.ok_or("bad --timeout-ms")?));
             }
+            Some("--job-timeout-ms") => {
+                let ms = value()?;
+                let ms = ms.to_str().and_then(|ms| ms.parse().ok());
+                let ms = ms.ok_or("bad --job-timeout-ms")?;
+                parsed.job_timeout = Some(Duration::from_millis(ms));
+            }
             Some("--merge-stderr") => parsed.merge_stderr = true,
             Some("--") => {
                 parsed.command = args.cloned().collect();
@@ -88,7 +112,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         }
     }
     if parsed.dir.as_os_str().is_empty() || parsed.command.is_empty() {
-        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--timeout-ms <ms>] [--merge-stderr] -- <command...>".into());
+        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--merge-stderr] -- <command...>".into());
     }
     Ok(parsed)
 }
@@ -133,12 +157,60 @@ pub fn main(args: &[OsString]) -> i32 {
         let _ = append(&args.dir.join(log), &note);
         ended = "cleanup".to_string();
     }
-    match write_atomic(&args.dir.join("exit"), &ended) {
-        Ok(()) => 0,
-        Err(error) => {
-            let _ = writeln!(io::stderr(), "yard supervise: exit: {error}");
-            BROKEN
+    if let Err(error) = write_atomic(&args.dir.join("exit"), &ended) {
+        let _ = writeln!(io::stderr(), "yard supervise: exit: {error}");
+        return BROKEN;
+    }
+    if let Some(limit) = args.job_timeout.filter(|_| ended == "0") {
+        hold_to(&args.dir, &args.command[0], limit);
+    }
+    0
+}
+
+/// Hold the `delegate` job `delegate run` printed the id of to `limit`,
+/// counted from the time of the job dir's `lock`: watch it until then, and
+/// when it still runs, write [`TIMED_OUT`] and cancel it. The lock's time is
+/// read on every turn, so a test can move it.
+fn hold_to(dir: &Path, delegate: &OsString, limit: Duration) {
+    let stdout = fs::read_to_string(dir.join("stdout")).unwrap_or_default();
+    let Some(id) = stdout
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    else {
+        return;
+    };
+    let delegate = |args: &[&str]| {
+        Command::new(delegate)
+            .args(args)
+            // Under Claude Code `delegate watch` ignores `--timeout`.
+            .env_remove("CLAUDECODE")
+            .env_remove("CLAUDE_CODE_ENTRYPOINT")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+    };
+    loop {
+        let started = fs::metadata(dir.join("lock")).and_then(|meta| meta.modified());
+        let Ok(started) = started else { return };
+        let left = limit.saturating_sub(started.elapsed().unwrap_or_default());
+        if left.is_zero() {
+            break;
         }
+        let seconds = left.as_millis().div_ceil(1000).max(1).to_string();
+        match delegate(&["watch", id, "--timeout", &seconds]).map(|status| status.code()) {
+            Ok(Some(0)) => return,
+            // Still running at the watch's timeout, or the watch failed: look
+            // at the clock again.
+            _ => thread::sleep(Duration::from_millis(20)),
+        }
+    }
+    let note = timeout_note(limit);
+    let _ = append(&dir.join("stderr"), &format!("\n{note}"));
+    if write_atomic(&dir.join(TIMED_OUT), &note).is_ok() {
+        let _ = delegate(&["cancel", id]);
     }
 }
 

@@ -30,13 +30,14 @@ use serde::Serialize;
 use crate::cli::live_ports;
 use crate::conductor::{self, Conductor, ConductorError, Report};
 use crate::config::{Config, ConfigError};
-use crate::dispatcher::Dispatcher;
+use crate::dispatcher::{self, Dispatcher};
 use crate::ports::PortError;
 use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::git::Git;
 use crate::ports::git::remote::RemoteGit;
 use crate::ports::github::GitHub;
 use crate::ports::job_runner::JobRunner;
+use crate::ports::job_runner::live::LiveJobRunner;
 use crate::ports::job_runner::remote::{RemoteJobRunner, Workers};
 use crate::store::{EventRow, Store, StoreError};
 use crate::types::TicketId;
@@ -86,6 +87,10 @@ pub struct State {
     /// launches there.
     #[serde(skip)]
     pub awaiting: BTreeSet<String>,
+    /// Tickets yardd stopped whose jobs it could not stop: tried again each
+    /// tick while the ticket stays stopped.
+    #[serde(skip)]
+    pub unstopped: BTreeSet<TicketId>,
 }
 
 impl Shared {
@@ -119,6 +124,23 @@ pub trait Lanes: Send + Sync {
 
     /// Whether CI is green on the head of the repo's base branch.
     fn main_green(&self, repo: &str) -> Result<bool, ConductorError>;
+
+    /// Stop the ticket's unfinished jobs on this host through [`stop_jobs`],
+    /// after yardd stopped the ticket. Lanes that start no job of their own
+    /// have none to stop.
+    fn stop_jobs(&self, _ticket: TicketId, _shared: &Shared) -> Result<(), ServiceError> {
+        Ok(())
+    }
+
+    /// Stop the ticket's job started under `key` on this host, through the
+    /// runner its passes use, and return once it no longer runs.
+    fn stop_job(&self, ticket: TicketId, key: &str) -> Result<(), ConductorError> {
+        let _ = ticket;
+        Err(ConductorError::Port(PortError::Failed {
+            port: "job_runner",
+            message: format!("this yardd runs no jobs, so cannot stop {key}"),
+        }))
+    }
 
     /// `yard adopt`: [`crate::conductor::adopt`] with this host's git and
     /// GitHub for the ticket's repo.
@@ -206,6 +228,10 @@ pub fn run_pass(
 /// running, and one that won the race is stopped. The row is then ended as not
 /// started, unfenced, since yardd holds no claim yet and serves nothing; the
 /// conductor's next pass starts a fresh job.
+///
+/// A row whose ticket is stopped (a park or a spend stop with no release
+/// after it) holds no slot either: no pass waits on it, so the slot would
+/// never free. It is stopped and ended, as [`stop_jobs`] does.
 pub fn reserve_unfinished(
     store: &Store,
     host: &str,
@@ -213,16 +239,44 @@ pub fn reserve_unfinished(
     jobs: &dyn JobRunner,
 ) -> Result<(), ServiceError> {
     for job in store.unfinished_jobs_on(host)? {
-        if let Some(handle) = jobs.find(&job.key)? {
+        if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
+            jobs.stop(&job.key)?;
+            store.end_job_unfenced(&job.key, STOPPED)?;
+        } else if let Some(handle) = jobs.find(&job.key)? {
             if gate::takes_a_slot(job.kind) {
                 slots.reserve(&job.key, Some(&handle));
             }
         } else {
             jobs.stop(&job.key)?;
-            store.end_unstarted_job_at_startup(
+            store.end_job_unfenced(
                 &job.key,
                 "not started: yardd restarted before the job began",
             )?;
+        }
+    }
+    Ok(())
+}
+
+/// The log of a job yardd stopped because its ticket was stopped.
+const STOPPED: &str = "stopped: yardd stopped the ticket; yard unpark lets it run";
+
+/// Stop and end every unfinished job of `ticket` on `host`, freeing each
+/// one's build slot. yardd calls this once it has stopped the ticket itself
+/// (a `pass_failed` park or a spend stop): no pass waits on those jobs until
+/// a release, so nothing else would end them or free their slots. Each is
+/// ended `failed`, unfenced, since yardd holds no claim; the next pass after
+/// a release starts the step's job afresh.
+pub fn stop_jobs(
+    store: &Store,
+    host: &str,
+    slots: &BuildSlots,
+    jobs: &dyn JobRunner,
+    ticket: TicketId,
+) -> Result<(), ServiceError> {
+    for job in store.unfinished_jobs_on(host)? {
+        if job.ticket == ticket {
+            slots.stop(jobs, &job.key)?;
+            store.end_job_unfenced(&job.key, STOPPED)?;
         }
     }
     Ok(())
@@ -276,6 +330,14 @@ impl Lanes for LiveLanes {
         run_pass(ports, &self.config, shared, ticket)
     }
 
+    fn stop_jobs(&self, ticket: TicketId, shared: &Shared) -> Result<(), ServiceError> {
+        let store = Store::open(&self.config.database, Arc::new(SystemClock))?;
+        let repo = store.ticket(ticket)?.repo;
+        let jobs = self.jobs(live_ports(&self.config, &self.yard, Some(&repo))?.jobs);
+        let host = &self.config.service.host;
+        stop_jobs(&store, host, &shared.slots, &*jobs, ticket)
+    }
+
     fn main_green(&self, repo: &str) -> Result<bool, ConductorError> {
         let live = live_ports(&self.config, &self.yard, Some(repo))?;
         Ok(live.github.base_ci_green(repo)?)
@@ -291,6 +353,34 @@ impl Lanes for LiveLanes {
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config, &self.yard, Some(&repo))?;
         crate::conductor::adopt(&store, &live.git, &live.github, ticket, by, note)
+    }
+
+    fn stop_job(&self, ticket: TicketId, key: &str) -> Result<(), ConductorError> {
+        let store = Store::open(&self.config.database, Arc::new(SystemClock))?;
+        let repo = store.ticket(ticket)?.repo;
+        let live = live_ports(&self.config, &self.yard, Some(&repo))?;
+        Ok(self.jobs(live.jobs).stop(key)?)
+    }
+}
+
+impl LiveLanes {
+    /// The host's job runner: its worker's when it has a `worker_token`,
+    /// otherwise `live`, in this process.
+    fn jobs(&self, live: LiveJobRunner) -> Box<dyn JobRunner> {
+        let host = &self.config.service.host;
+        let remote = self
+            .config
+            .hosts
+            .get(host)
+            .is_some_and(|host| host.worker_token.is_some());
+        match remote {
+            true => Box::new(RemoteJobRunner {
+                workers: self.workers.clone(),
+                host: host.clone(),
+                policy: live,
+            }),
+            false => Box::new(live),
+        }
     }
 }
 
@@ -327,6 +417,8 @@ pub enum ServiceError {
     WorkerToken(String),
     #[error("the yard binary: {0}")]
     Exe(std::io::Error),
+    #[error("this install cannot run a ticket (see `yard doctor`):\n{0}")]
+    Install(String),
 }
 
 /// Bind the CLI's socket. A socket file nobody answers on is left from a
@@ -411,6 +503,15 @@ fn bind_new(path: &Path) -> Result<UnixListener, ServiceError> {
     }
 }
 
+/// Refuse to start where a pass could not run: a directory yardd writes
+/// that it cannot, or a brief it cannot read.
+fn check_install(config: &Config) -> Result<(), ServiceError> {
+    match crate::cli::doctor::failures(&crate::cli::doctor::start_checks(config)) {
+        Some(failures) => Err(ServiceError::Install(failures)),
+        None => Ok(()),
+    }
+}
+
 /// The build cap the config gives `host`, before any set in the store.
 fn configured_build_cap(config: &Config) -> Result<u32, ServiceError> {
     let host = &config.service.host;
@@ -438,6 +539,7 @@ struct Args {
 pub fn main() -> Result<(), ServiceError> {
     let args = Args::parse();
     let config = Config::load(&args.config)?;
+    check_install(&config)?;
     workers::check_tokens(&config).map_err(ServiceError::WorkerToken)?;
     let yard = std::env::current_exe().map_err(ServiceError::Exe)?;
     let shared = Arc::new(Shared::new(configured_build_cap(&config)?));
@@ -508,6 +610,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn yardd_will_not_start_without_its_briefs() {
+        let dir = temp_dir("briefs");
+        let text = crate::config::testing::text("yard.db");
+        let config = Config::parse(&text, &dir).unwrap();
+        let error = check_install(&config).unwrap_err().to_string();
+        assert!(error.contains("[jobs] briefs review.md: "), "{error}");
+        let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let text = text.replacen("\"briefs\"", &format!("{briefs:?}"), 1);
+        let config = Config::parse(&text, &dir).unwrap();
+        assert!(check_install(&config).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

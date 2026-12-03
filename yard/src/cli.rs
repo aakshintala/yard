@@ -27,6 +27,7 @@ use crate::store::{
 };
 use crate::types::{BadTicketId, FindingId, IssueNumber, TicketId, Tier, Timestamp};
 
+pub mod doctor;
 mod lessons;
 pub use lessons::{LessonCommand, SessionCommand};
 
@@ -307,6 +308,26 @@ pub enum Command {
     Session {
         #[command(subcommand)]
         command: SessionCommand,
+    },
+    /// Stop a ticket's running jobs. yardd only.
+    Job {
+        #[command(subcommand)]
+        command: JobCommand,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobCommand {
+    /// Stop every job of the ticket that has not ended. Its pass then parks
+    /// the ticket with `job_failed`; `yard unpark` lets it run again.
+    Stop {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// Who stops it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
     },
 }
 
@@ -748,7 +769,7 @@ pub fn live_ports(
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
         yard: yard.to_path_buf(),
         delegate: config.jobs.delegate.clone(),
-        path: None,
+        path: config.jobs.path.clone().map(Into::into),
         state: config.jobs.state.clone(),
         briefs: config.jobs.briefs.clone(),
         models: models(&config.models),
@@ -760,6 +781,7 @@ pub fn live_ports(
         check_tmp: config.jobs.check_tmp.clone(),
         check_env: config.jobs.check_env.clone(),
         check_timeout: config.check_timeout(),
+        job_timeout: Some(config.job_timeout()),
     });
     Ok(LivePorts { git, github, jobs })
 }
@@ -850,6 +872,7 @@ pub fn execute_store_guarded(
             by,
         } => lessons::miss(store, *post, kind, named(by)?, why),
         Command::Session { command } => lessons::session_command(command, store),
+        Command::Job { .. } => Err(CliError::NeedsService("job stop")),
         Command::Claim {
             ticket,
             holder,
@@ -1109,11 +1132,45 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         | Command::Adopt { by, .. }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
+        | Command::Job {
+            command: JobCommand::Stop { by, .. },
+        }
         | Command::Ticket {
             command: TicketCommand::Close { by, .. } | TicketCommand::Tier { by, .. },
         } => Some(by),
         _ => None,
     }
+}
+
+/// `yard job stop`: for each job of `ticket` that has not ended, append
+/// `job.stopped`, then `stop` it by key. The event goes first, so the pass
+/// that sees the job end failed always finds it and parks.
+pub fn stop_jobs(
+    store: &Store,
+    ticket: TicketId,
+    by: &Option<String>,
+    stop: &dyn Fn(&str) -> Result<(), ConductorError>,
+) -> Result<Output, CliError> {
+    let by = named(by)?;
+    let jobs = store.unfinished_jobs(ticket)?;
+    if jobs.is_empty() {
+        return Err(CliError::Service(format!("{ticket} has no job running")));
+    }
+    let mut lines = Vec::new();
+    for job in &jobs {
+        let event = Event::JobStopped {
+            job: job.id,
+            by: by.to_string(),
+        };
+        let (name, payload) = event.to_row()?;
+        store.append_event(ticket, &name, &payload)?;
+        stop(&job.key)?;
+        lines.push(format!(
+            "stopped {} job {} of {ticket}; its pass parks it",
+            job.kind, job.id
+        ));
+    }
+    Output::new(jobs, lines.join("\n"))
 }
 
 /// Set the `by` a command's record carries to `name`: where the caller gave

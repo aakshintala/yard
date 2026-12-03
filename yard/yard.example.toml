@@ -78,9 +78,16 @@ briefs = "briefs"
 check_tmp = "tmp"
 # How long a check may run before it is killed and fails, in seconds.
 check_timeout_secs = 1800
+# Optional: how long a model job may run before it is cancelled and its
+# ticket parks with job_failed, in seconds. Default 14400 (four hours).
+job_timeout_secs = 14400
 # Optional: environment names the check inherits besides PATH, HOME, USER,
 # LANG, CARGO_HOME and RUSTUP_HOME. Default none.
 check_env = []
+# Optional: the PATH delegate and the check run with, and a bare delegate
+# is looked up on. Default yardd's own, which under systemd has neither
+# rustup's cargo nor anything outside the system directories.
+# path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
 
 # The model per model job kind, as a `delegate models` id, with an
 # optional effort (low, medium, high, xhigh or max) and the model's family.

@@ -33,7 +33,7 @@ pub enum JobDirState {
 /// How a call failed, as `PortError` names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallError {
-    /// `failed`, `head_moved`, `rate_limited` or `not_mergeable`.
+    /// `failed`, `head_moved`, `rate_limited`, `not_mergeable` or `claim_lost`.
     pub kind: String,
     /// The error's message without its port, which the receiving side adds.
     pub message: String,
@@ -51,6 +51,7 @@ impl CallError {
                 ("rate_limited", message.clone(), Some(wait.as_secs()))
             }
             PortError::Failed { message, .. } => ("failed", message.clone(), None),
+            PortError::ClaimLost { message, .. } => ("claim_lost", message.clone(), None),
             PortError::NotImplemented { .. } => ("failed", error.to_string(), None),
         };
         CallError {
@@ -65,6 +66,7 @@ impl CallError {
         match self.kind.as_str() {
             "head_moved" => PortError::HeadMoved { port, message },
             "not_mergeable" => PortError::NotMergeable { port, message },
+            "claim_lost" => PortError::ClaimLost { port, message },
             "rate_limited" => PortError::RateLimited {
                 port,
                 wait: std::time::Duration::from_secs(self.wait_secs.unwrap_or(0)),
@@ -391,6 +393,7 @@ mod tests {
                 check_timeout_ms: 1000,
                 check_env: vec!["CI".to_string()],
             }),
+            job_timeout_ms: None,
         };
         let key = "t-1-check-1-1".to_string();
         round_trip(Message::Launch { id: 1, key, order }, "launch");

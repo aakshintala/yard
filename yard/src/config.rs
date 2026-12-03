@@ -310,6 +310,23 @@ pub struct Repo {
 /// The default `ci_start_minutes`, and the window for a repo not in the config.
 pub const DEFAULT_CI_START_MINUTES: u32 = 15;
 
+/// How long a model job may run when `[jobs]` names no `job_timeout_secs`:
+/// four hours.
+pub const DEFAULT_JOB_TIMEOUT_SECS: u64 = 4 * 3600;
+
+fn default_job_timeout_secs() -> u64 {
+    DEFAULT_JOB_TIMEOUT_SECS
+}
+
+/// A timeout of zero would fail every model job as soon as it starts.
+fn at_least_one_second<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    use serde::de::Error;
+    match u64::deserialize(deserializer)? {
+        0 => Err(D::Error::custom("job_timeout_secs must be at least 1")),
+        secs => Ok(secs),
+    }
+}
+
 fn default_ci_start_minutes() -> u32 {
     DEFAULT_CI_START_MINUTES
 }
@@ -396,10 +413,21 @@ pub struct Jobs {
     pub check_tmp: PathBuf,
     /// How long a check may run before it is killed and fails.
     pub check_timeout_secs: u64,
+    /// How long a model job may run before it is cancelled and fails. At
+    /// least 1.
+    #[serde(
+        default = "default_job_timeout_secs",
+        deserialize_with = "at_least_one_second"
+    )]
+    pub job_timeout_secs: u64,
     /// Environment names the check inherits besides `PATH`, `HOME`, `USER`,
     /// `LANG`, `CARGO_HOME` and `RUSTUP_HOME`.
     #[serde(default)]
     pub check_env: Vec<String>,
+    /// The `PATH` `delegate` and the check run with, and a bare `delegate`
+    /// is looked up on. Absent, yardd's own.
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 /// The model each kind of model job runs on. The check is not a model job.
@@ -587,6 +615,10 @@ impl Config {
     pub fn check_timeout(&self) -> Duration {
         Duration::from_secs(self.jobs.check_timeout_secs)
     }
+
+    pub fn job_timeout(&self) -> Duration {
+        Duration::from_secs(self.jobs.job_timeout_secs)
+    }
 }
 
 #[cfg(test)]
@@ -639,6 +671,7 @@ mod tests {
         assert_eq!(jobs.briefs, PathBuf::from("etc/briefs"));
         assert_eq!(jobs.check_tmp, PathBuf::from("etc/tmp"));
         assert_eq!(config.check_timeout(), Duration::from_secs(1_800));
+        assert_eq!(config.job_timeout(), Duration::from_secs(14_400));
         assert!(jobs.check_env.is_empty());
         assert_eq!(config.models.diagnose.effort.as_deref(), Some("high"));
         assert_eq!(config.models.review.normal.model, "model-b");
@@ -699,6 +732,31 @@ mod tests {
             error
                 .to_string()
                 .contains("ci_start_minutes must be at least 1"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn job_timeout_secs_is_read_defaults_to_four_hours_and_rejects_zero() {
+        let text = testing::text("yard.db");
+        let line = "job_timeout_secs = 14400\n";
+        let set = text.replacen(line, "job_timeout_secs = 60\n", 1);
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(config.job_timeout(), Duration::from_secs(60));
+
+        let unset = text.replacen(line, "", 1);
+        let config = Config::parse(&unset, Path::new("")).unwrap();
+        assert_eq!(
+            config.job_timeout(),
+            Duration::from_secs(DEFAULT_JOB_TIMEOUT_SECS)
+        );
+
+        let zero = text.replacen(line, "job_timeout_secs = 0\n", 1);
+        let error = Config::parse(&zero, Path::new("")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("job_timeout_secs must be at least 1"),
             "{error}"
         );
     }
