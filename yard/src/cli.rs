@@ -4006,7 +4006,10 @@ esac
     fn read_decisions_takes_the_ticket_and_repo_a_brief_names_when_it_leaves_decisions_out() {
         let world = World::new("read-decisions-scope");
         let repo = "example/widgets";
-        let ticket = world.new_ticket("T", &[])["id"].as_str().unwrap().to_string();
+        let ticket = world.new_ticket("T", &[])["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
         let post = |text: &str, more: &[&str]| {
             let mut args = vec![
                 "post", "--from", "surveyor", "--to", "flywheel", "--kind", "decision", "--text",
@@ -4016,13 +4019,22 @@ esac
             world.yard(&args).unwrap()
         };
         post("Use a queue.", &["--ticket", &ticket]);
-        post("No cycles.", &["--reach", "repo", "--repo", repo, "--doc", "d.md"]);
+        post(
+            "No cycles.",
+            &["--reach", "repo", "--repo", repo, "--doc", "d.md"],
+        );
         let by_ticket = world
             .yard(&["read", "--decisions", "--ticket", &ticket])
             .unwrap();
         assert_eq!(by_ticket.text.lines().count(), 1, "{}", by_ticket.text);
-        assert!(by_ticket.text.contains("Use a queue."), "{}", by_ticket.text);
-        let by_repo = world.yard(&["read", "--decisions", "--repo", repo]).unwrap();
+        assert!(
+            by_ticket.text.contains("Use a queue."),
+            "{}",
+            by_ticket.text
+        );
+        let by_repo = world
+            .yard(&["read", "--decisions", "--repo", repo])
+            .unwrap();
         assert_eq!(by_repo.text.lines().count(), 1, "{}", by_repo.text);
         assert!(by_repo.text.contains("No cycles."), "{}", by_repo.text);
         let other = world
