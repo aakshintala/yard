@@ -163,7 +163,7 @@ Saving work after each job. A commit that exists on one host only is lost when t
 | Starting from a saved commit | A job on another host checks out the last real commit and lays the saved tree over it as uncommitted changes, so the lane sees what the last job left |
 | The branch | Pushed at the push step only, after the local check, as today. CI runs once per checked head |
 | Who reads the saved ref | A job that starts on another host, and the re-rooting of worker.md section 7. A clone does not bring such a ref, so the runner fetches `refs/yard/wip/<branch>` by name. It starts from the saved head when that descends from the branch's head, and from the branch's head otherwise: ancestry decides, not dates |
-| A save that fails | Is not a job failure. The conductor appends `wip.failed` with git's error and the ticket goes on; its work is then on one host only, and a move to another host parks `environment` saying so. One known cause: an App token without the `workflows` permission is refused any push whose commits touch `.github/workflows/`, to any ref |
+| A save is proved, not assumed | After a push that succeeds the conductor appends `wip.saved` with the commit it pushed. A push that fails appends `wip.failed` with git's error, is not a job failure, and the ticket goes on. A crash between the push and the record leaves neither, which reads as not saved. One known cause of a failed push: an App token without the `workflows` permission is refused any push whose commits touch `.github/workflows/`, to any ref |
 | Who can read it | Anyone who can read the repo, as with a pushed branch. A saved head can hold half-finished work |
 | Removed | With the remote branch, after merge or close |
 
@@ -173,7 +173,7 @@ Moving a placed ticket. Today nothing moves one: a lapsed claim never sends a la
 |---|---|
 | When it is allowed | The ticket has no job running or pending. A role that wants to move a running ticket cancels its job first (`yard job cancel`) |
 | What is written | `placement.moved` (`from`, `to`, `by`) in the same transaction that sets the mark and releases the old host's claim. `admit` reads the newest of `placed` and `placement.moved` |
-| Unsaved work | When the ticket's last save failed (`wip.failed`) or the old host never saved, the move is refused, naming the commit that is on the old host only. `--from-branch` gives that work up and starts from the branch's head |
+| Unsaved work | The move goes ahead only when a `wip.saved` follows the ticket's last job's end in the record. Anything else, a `wip.failed`, no record at all, or a `wip.saved` older than the last job, means the saved ref may be stale, and the move is refused saying so. The test is what the record shows, because the old host may be down and cannot be asked. `--from-branch` gives the unsaved work up and starts from the branch's head |
 | The old host | Its worktree is no longer the ticket's. The worker removes it when it next registers, and a job it reports for the ticket after the move is stopped and its result dropped |
 | The new host | Makes its worktree from the saved head, as below |
 
@@ -222,7 +222,7 @@ UNVERIFIED: that a role activation clears a `job_failed` or `ci_failed` park as 
 | contracts.md Jobs | A job's result may carry `blocked` (`kind`, `text`, `command`) |
 | contracts.md Conductor | After every job the work is saved to `refs/yard/wip/<branch>`, and the branch is pushed at the push step only; `ci_missing` records its cause; a conflicting PR with no checks parks `merge_conflict` |
 | contracts.md CLI | `yard note`; `yard ticket mark` and `yard ticket block` exist |
-| contracts.md Events | New `placement.moved` (`from`, `to`, `by`), `wip.failed` (`error`) |
+| contracts.md Events | New `placement.moved` (`from`, `to`, `by`), `wip.saved` (`commit`), `wip.failed` (`error`) |
 | worker.md section 5 | A ticket runs on the host its newest `placed` or `placement.moved` names |
 | briefs | `build.md`, `fix.md`, `merge.md`, `check-repair.md`, `diagnose.md` gain the `STATUS: BLOCKED` forms of section 2 |
 | console-api.md | `POST /api/tickets/{id}/unpark`, `POST /api/tickets/{id}/park-move` |
@@ -277,10 +277,10 @@ Depends on: P1; roles.md R2 for decision posts with `--replaces`.
 Done when:
 - [ ] `yard note` exists as section 3 gives it; a replaced note is left out of later briefs. `yard ticket mark` and `yard ticket block` are the existing commands.
 - [ ] The five briefs carry section 2's text, and the two `STATUS: BLOCKED` forms parse to `blocked`; any other `STATUS: BLOCKED` line is `job_failed` as today. An `environment` park's `seen` holds the host reading and the job log's path; a `denied` park's holds `command`, `cwd` and `refused`.
-- [ ] After every job the conductor pushes the head to `refs/yard/wip/<branch>`; a failed or stopped job's dirty worktree is saved as one commit on top of the head without moving the worktree, its index or the branch, and a job on another host starts with those files uncommitted; a failed save appends `wip.failed` and fails no job; the runner fetches the saved ref by name and uses it only when it descends from the branch's head; the branch itself is pushed only at the push step. After merge or close the ref is deleted with the branch.
+- [ ] After every job the conductor pushes the head to `refs/yard/wip/<branch>`; a failed or stopped job's dirty worktree is saved as one commit on top of the head without moving the worktree, its index or the branch, and a job on another host starts with those files uncommitted; a save that succeeds appends `wip.saved` with its commit and one that fails appends `wip.failed` and fails no job; the runner fetches the saved ref by name and uses it only when it descends from the branch's head; the branch itself is pushed only at the push step. After merge or close the ref is deleted with the branch.
 - [ ] A job result with `blocked` parks `environment` or `denied` to switchyard with no fix round and no check; `ci_missing` carries its cause in `seen`, and a conflicting PR parks `merge_conflict` in its place.
 - [ ] `[parks] absent_minutes` applies while the taker has no running activation and no connected waiter.
 - [ ] `GET /api/rounds` returns `park_moves[]`.
 - [ ] Tests: a note replaced by a second appears once in the next brief; a ticket marked for another host starts its next job from the head saved under `refs/yard/wip/`, and no CI run starts for a job-end push on the fake `GitHub`; a `blocked` result of each kind parks to switchyard and starts no fix job; a park whose taker has no waiter alerts the owner after 30 minutes on the fake clock, and one whose taker is connected does not.
 - [ ] By hand on the scratch repo, before the saved ref is relied on, with the result written into this document: the agents App's installation token pushes `refs/yard/wip/<branch>`; `git/matching-refs/yard/wip/` lists it; no workflow run exists for its commit, with one workflow in the repo that has a bare `on: push`.
-- [ ] `yard ticket mark <ticket> host:<name>` on a placed ticket follows the table "Moving a placed ticket". Tests: refused while a job runs; refused after `wip.failed` and allowed with `--from-branch`; after a move the old host is offered nothing for the ticket and its late job result is dropped; the new host starts from the saved head.
+- [ ] `yard ticket mark <ticket> host:<name>` on a placed ticket follows the table "Moving a placed ticket". Tests: refused while a job runs; refused after `wip.failed`, refused when the last job's end has no `wip.saved` after it (a crash after the push), refused when the only `wip.saved` is older than the last job, and each allowed with `--from-branch`; after a move the old host is offered nothing for the ticket and its late job result is dropped; the new host starts from the saved head.
