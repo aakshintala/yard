@@ -58,6 +58,9 @@ pub struct JobSpec {
     /// The model families recorded on the ticket's build and fix jobs, which
     /// wrote the change. A review or verify job may not run on any of them.
     pub authors: Vec<String>,
+    /// The family recorded on the ticket's latest build job: a fix job
+    /// prefers it. `None` before the build and for other kinds.
+    pub builder: Option<String>,
     /// The ticket's effective review tier when the job starts. It picks the
     /// model of a review, behaviour or verify job.
     pub tier: Tier,
@@ -93,11 +96,35 @@ pub struct CheckFailure {
     pub log: String,
 }
 
-/// The model a job runs on and that model's family.
+/// The entry a job runs on: the model at its effort, written
+/// `<model>:<effort>`, its family, the provider it draws on and its spend
+/// weight.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobModel {
     pub model: String,
     pub family: String,
+    pub provider: String,
+    pub weight: u32,
+}
+
+impl JobModel {
+    /// An entry of weight 1 with no provider of its own: `model:<model>`.
+    pub fn of(model: &str, family: &str) -> JobModel {
+        JobModel {
+            model: model.to_string(),
+            family: family.to_string(),
+            provider: format!("model:{model}"),
+            weight: 1,
+        }
+    }
+}
+
+/// What a pick over a step's list found: the entry taken, `None` when no
+/// entry may run, and each entry passed over before it with why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pick {
+    pub chosen: Option<JobModel>,
+    pub skipped: Vec<(String, String)>,
 }
 
 /// The runner's own name for a job it started.
@@ -249,11 +276,12 @@ impl CheckEnd {
 }
 
 pub trait JobRunner {
-    /// The model a job of `kind` at review `tier` starts on, recorded on the
-    /// job's row before it starts. `None` for a kind that runs no model, or a
-    /// runner that cannot tell.
-    fn model(&self, kind: JobKind, tier: Tier) -> Option<JobModel> {
-        let _ = (kind, tier);
+    /// The entry a job for `spec` starts on, picked from its step's list at
+    /// the ticket's tier by the family rules, recorded on the job's row
+    /// before it starts. `None` for a kind that runs no model, or a runner
+    /// that cannot tell.
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        let _ = spec;
         None
     }
 

@@ -256,6 +256,16 @@ pub enum Event {
         #[serde(default)]
         commit: Option<CommitSha>,
     },
+    /// The entry the job `job` starts on, and each entry of its list passed
+    /// over before it with why (`docs/design/models.md`, section 3).
+    #[serde(rename = "job.model_picked")]
+    JobModelPicked {
+        job: JobId,
+        model: String,
+        provider: String,
+        #[serde(default)]
+        skipped: Vec<Skipped>,
+    },
     /// `yard job stop` stopped the job `job`, which had not ended: when it
     /// ends, failed or not, the conductor parks with `job_failed` and no retry or
     /// check repair. Appended by `by`, not the conductor.
@@ -269,10 +279,14 @@ pub enum Event {
     #[serde(rename = "rounds.acknowledged")]
     RoundsAcknowledged { by: String },
     /// A role let a parked ticket go on (`yard unpark`, `yard answer`).
+    /// `ruling` names the role decision that came with it: the unpark's own
+    /// note, or a decision recorded since the park it releases.
     #[serde(rename = "unparked")]
     Unparked {
         #[serde(default)]
         by: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ruling: Option<String>,
     },
     /// A name this build does not know, with its stored payload.
     #[serde(skip)]
@@ -281,6 +295,13 @@ pub enum Event {
     #[doc(hidden)]
     #[serde(other)]
     Unknown,
+}
+
+/// An entry a pick passed over, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Skipped {
+    pub model: String,
+    pub why: String,
 }
 
 impl Event {
@@ -388,10 +409,17 @@ mod tests {
         assert_eq!(
             by,
             Event::Unparked {
-                by: "flywheel".to_string()
+                by: "flywheel".to_string(),
+                ruling: None,
             }
         );
         let bare = Event::from_row(&row("unparked", json!({}))).unwrap();
-        assert_eq!(bare, Event::Unparked { by: String::new() });
+        assert_eq!(
+            bare,
+            Event::Unparked {
+                by: String::new(),
+                ruling: None
+            }
+        );
     }
 }

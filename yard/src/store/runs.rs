@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{Held, Store, StoreError, parsed, text};
-use crate::ports::job_runner::{JobKind, JobState};
+use crate::ports::job_runner::{JobKind, JobModel, JobState};
 use crate::types::{CommitSha, JobId, RunId, TicketId, Timestamp};
 
 /// One conductor invocation on a ticket.
@@ -41,6 +41,8 @@ pub struct Job {
     /// Empty for a check.
     pub model: Option<String>,
     pub family: Option<String>,
+    /// The provider the model draws on, recorded with the model.
+    pub provider: Option<String>,
     /// The commit a check was started on, recorded before it starts. Empty
     /// for other jobs.
     pub commit: Option<CommitSha>,
@@ -59,7 +61,8 @@ pub(super) struct JobEnd {
 }
 
 const JOB_COLUMNS: &str = "jobs.id, run_id, kind, key, handle, state, log, tokens,
-                           jobs.started_at, jobs.ended_at, model, family, commit_sha";
+                           jobs.started_at, jobs.ended_at, model, family, commit_sha,
+                           provider";
 
 fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
     Ok(Job {
@@ -79,6 +82,7 @@ fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
         model: row.get(10)?,
         family: row.get(11)?,
         commit: row.get::<_, Option<String>>(12)?.map(CommitSha),
+        provider: row.get(13)?,
     })
 }
 
@@ -190,20 +194,43 @@ impl Store {
             tokens: None,
             model: None,
             family: None,
+            provider: None,
             commit: None,
             started_at,
             ended_at: None,
         })
     }
 
-    /// Record the model a job is started on and its family, before the
-    /// runner is asked to start it.
-    pub fn set_job_model(&self, job: JobId, model: &str, family: &str) -> Result<(), StoreError> {
+    /// Record the entry a job is started on: its model, family, provider
+    /// and spend weight, before the runner is asked to start it.
+    pub fn set_job_model(&self, job: JobId, model: &JobModel) -> Result<(), StoreError> {
         self.conn.execute(
-            "UPDATE jobs SET model = ?2, family = ?3 WHERE id = ?1",
-            params![job.0, model, family],
+            "UPDATE jobs SET model = ?2, family = ?3, provider = ?4, weight = ?5 WHERE id = ?1",
+            params![
+                job.0,
+                model.model,
+                model.family,
+                model.provider,
+                model.weight
+            ],
         )?;
         Ok(())
+    }
+
+    /// The family recorded on the ticket's latest build job: a fix job
+    /// prefers it.
+    pub fn build_family(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+        let family = self
+            .conn
+            .query_row(
+                "SELECT family FROM jobs JOIN runs ON runs.id = jobs.run_id
+                 WHERE runs.ticket_id = ?1 AND kind = ?2 AND family IS NOT NULL
+                 ORDER BY jobs.id DESC LIMIT 1",
+                params![ticket.0, text(&JobKind::Build)?],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(family)
     }
 
     /// The families recorded on the ticket's build and fix jobs: the models
@@ -494,7 +521,9 @@ mod tests {
         let elsewhere = store.start_run(other, "test-host").unwrap();
         let record = |run, ticket, kind, family: &str| {
             let job = store.new_job(run, ticket, kind).unwrap().id;
-            store.set_job_model(job, "some/model", family).unwrap();
+            store
+                .set_job_model(job, &JobModel::of("some/model", family))
+                .unwrap();
         };
         record(run, id, JobKind::Build, "claude");
         record(run, id, JobKind::Fix, "codex");
@@ -555,6 +584,7 @@ mod tests {
                 log: Some("logs/job-1.log".to_string()),
                 tokens: Some(1_200),
                 model: None,
+                provider: None,
                 family: None,
                 commit: None,
                 started_at: Timestamp(1_000),

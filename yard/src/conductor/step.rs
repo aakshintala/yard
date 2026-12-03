@@ -75,6 +75,8 @@ pub enum Wait {
     /// A failed Actions run has jobs still running, so it cannot be rerun
     /// yet; nothing was asked.
     FailedRunNotDone,
+    /// No entry of the step's model list may run, for the reasons given.
+    NoModel(String),
 }
 
 /// Why the conductor left the common path.

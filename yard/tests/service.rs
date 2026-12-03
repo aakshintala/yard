@@ -18,7 +18,7 @@ use yard::ports::git::fake::FakeGit;
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::github::{BaseCi, CheckState};
 use yard::ports::job_runner::fake::FakeJobRunner;
-use yard::ports::job_runner::{JobKind, JobOutput, JobRunner, JobSpec, JobState};
+use yard::ports::job_runner::{JobKind, JobModel, JobOutput, JobRunner, JobSpec, JobState};
 use yard::service::server::{Request, Response, Server};
 use yard::service::{Lanes, Ports, ServiceError, Shared, run_pass};
 use yard::store::{Caps, Cause, NewTicket, Store, TicketKind};
@@ -882,10 +882,142 @@ fn the_spend_brake_stops_a_ticket_at_three_times_the_median() {
     let stop = events.last().unwrap();
     assert_eq!(stop.name, "spend.stopped");
     assert_eq!(stop.payload["median_tokens"], 100);
+    // With no weights, weighted tokens are the tokens.
+    assert_eq!(stop.payload["weighted_tokens"], 301);
+    assert_eq!(stop.payload["median_weighted_tokens"], 100);
+    assert_eq!(stop.payload["estimated_jobs"], 0);
 
     // Once unparked, the brake lets it run.
     world.ask(&["unpark", "t-4", "--by", "flywheel"]);
     assert_eq!(world.tick(), [costly]);
+}
+
+/// A started build job on `id` that reported `tokens`, on an entry of
+/// `weight`.
+fn spent_on(store: &Store, id: TicketId, tokens: Option<u64>, weight: Option<u32>) {
+    let run = store.start_run(id, "lane-host").unwrap();
+    let job = store.new_job(run, id, JobKind::Build).unwrap();
+    if let Some(weight) = weight {
+        let model = JobModel {
+            weight,
+            ..JobModel::of("example/large", "example")
+        };
+        store.set_job_model(job.id, &model).unwrap();
+    }
+    store.set_job_handle(job.id, "job").unwrap();
+    store
+        .finish_job(job.id, JobState::Succeeded, "log", tokens)
+        .unwrap();
+    store.end_run(run, "done").unwrap();
+}
+
+/// Three merged tickets of 100 tokens each at weight 1: a median of 100.
+fn merged_at_100(world: &World) {
+    for title in ["m1", "m2", "m3"] {
+        let merged = world.ticket(title, TicketKind::Task);
+        spent_on(&world.store, merged, Some(100), None);
+        let merge = json!({"pr": 1, "commit": "m"});
+        world
+            .store
+            .append_event(merged, "merge.done", &merge)
+            .unwrap();
+    }
+}
+
+fn braked(world: &World, ticket: TicketId) -> Option<serde_json::Value> {
+    let mut medians = yard::dispatcher::Medians::new();
+    let stopped = yard::dispatcher::brake(&world.store, ticket, &mut medians).unwrap();
+    let events = world.store.events(ticket).unwrap();
+    let stop = events
+        .into_iter()
+        .find(|event| event.name == "spend.stopped");
+    assert_eq!(stopped, stop.is_some());
+    stop.map(|stop| stop.payload)
+}
+
+/// A ticket whose jobs ran on an entry of weight 3 is stopped at a third of
+/// the raw tokens.
+#[test]
+fn the_spend_brake_counts_tokens_times_the_entrys_weight() {
+    let world = World::new("brake-weight");
+    merged_at_100(&world);
+    let under = world.ticket("under", TicketKind::Task);
+    spent_on(&world.store, under, Some(100), Some(3));
+    assert_eq!(braked(&world, under), None);
+
+    let over = world.ticket("over", TicketKind::Task);
+    spent_on(&world.store, over, Some(101), Some(3));
+    let stop = braked(&world, over).unwrap();
+    assert_eq!(
+        stop,
+        json!({
+            "tokens": 101, "median_tokens": 100, "weighted_tokens": 303,
+            "median_weighted_tokens": 100, "estimated_jobs": 0, "for": "flywheel"
+        })
+    );
+}
+
+/// A step none of whose jobs reported counts as zero in the brake, so `yard
+/// status` shows how many jobs of each step reported none.
+#[test]
+fn status_shows_the_jobs_without_tokens_per_step() {
+    let world = World::new("status-tokenless");
+    assert_eq!(
+        world.ask(&["status"]).value["jobs_without_tokens"],
+        json!({})
+    );
+    let ticket = world.ticket("silent", TicketKind::Task);
+    spent_on(&world.store, ticket, None, None);
+    spent_on(&world.store, ticket, None, None);
+    spent_on(&world.store, ticket, Some(50), None);
+    // A job never started is not one that reported no tokens.
+    let run = world.store.start_run(ticket, "lane-host").unwrap();
+    let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    world
+        .store
+        .finish_job(job.id, JobState::Failed, "not started", None)
+        .unwrap();
+    world.store.end_run(run, "done").unwrap();
+
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["jobs_without_tokens"], json!({"build": 2}));
+    assert!(
+        status.text.contains("jobs_without_tokens: build\t2"),
+        "{}",
+        status.text
+    );
+}
+
+/// A job that reported no tokens counts at the upper median of its kind's
+/// jobs that did, times its weight, so a ticket of such jobs is stopped.
+#[test]
+fn the_spend_brake_stops_a_ticket_whose_jobs_report_no_tokens_on_the_estimate() {
+    let world = World::new("brake-estimate");
+    merged_at_100(&world);
+    let silent = world.ticket("silent", TicketKind::Task);
+    for _ in 0..3 {
+        spent_on(&world.store, silent, None, None);
+    }
+    // Three jobs at the estimate of 100 is not past three times 100.
+    assert_eq!(braked(&world, silent), None);
+    spent_on(&world.store, silent, None, None);
+    let stop = braked(&world, silent).unwrap();
+    assert_eq!(stop["tokens"], 0);
+    assert_eq!(stop["weighted_tokens"], 400);
+    assert_eq!(stop["estimated_jobs"], 4);
+
+    // A job never started is not counted at the estimate.
+    let unstarted = world.ticket("unstarted", TicketKind::Task);
+    for _ in 0..4 {
+        let run = world.store.start_run(unstarted, "lane-host").unwrap();
+        let job = world.store.new_job(run, unstarted, JobKind::Build).unwrap();
+        world
+            .store
+            .finish_job(job.id, JobState::Failed, "not started", None)
+            .unwrap();
+        world.store.end_run(run, "done").unwrap();
+    }
+    assert_eq!(braked(&world, unstarted), None);
 }
 
 #[test]
@@ -1259,6 +1391,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
         brief: String::new(),
         findings: Vec::new(),
         authors: Vec::new(),
+        builder: None,
         tier: Tier::Normal,
         repair: None,
         conflict: None,
@@ -1320,6 +1453,7 @@ impl World {
             brief: String::new(),
             findings: Vec::new(),
             authors: Vec::new(),
+            builder: None,
             tier: Tier::Normal,
             repair: None,
             conflict: None,

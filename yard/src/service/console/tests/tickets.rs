@@ -191,7 +191,10 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     let job = world.store.new_job(run, done, JobKind::Review).unwrap();
     world
         .store
-        .set_job_model(job.id, "a-model", "codex")
+        .set_job_model(
+            job.id,
+            &crate::ports::job_runner::JobModel::of("a-model", "codex"),
+        )
         .unwrap();
     at(&world, 1_796_205_300_000);
     append(
