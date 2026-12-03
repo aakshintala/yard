@@ -306,7 +306,7 @@ Reads need no sign-in. The app shows a sign-in sheet when a write answers 401 `s
 
 ### Each signed write
 
-Only with `[console] signed_writes` on. An answer to a question whose `keep_list` is set, and each action button:
+An answer to a question whose `keep_list` is set, and each action button. With `[console] signed_writes` off, step 1 answers `{"id", "assertion": false}`, step 2 is skipped, step 3 sends the id in `X-Yard-Challenge`, and step 4 checks everything but the assertion. With it on:
 
 1. The app posts `{"method": "POST", "path": "/api/...", "body": "<the body as text>"}` to `POST /auth/challenge`. `yardd` stores a challenge with the SHA-256 of `method`, `path` (the request target, query included) and `body`, for 2 minutes, and answers with WebAuthn request options. At most 64 challenges wait at once; over that the answer is 503. With no passkey registered it is 409.
 2. The app calls `navigator.credentials.get` with those options: the device asks for the owner's face, finger or PIN.
