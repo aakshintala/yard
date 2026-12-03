@@ -132,7 +132,17 @@ Both arms are priced with yard's price list, from token counts, so a subscriptio
 
 The report gives each arm's cost with the estimated part shown apart. The report also gives the share of the `old` arm's cost that came from split turns. A comparison that turns on the estimated part, or an `old` cost of which more than a fifth came from split turns, is reported as not settled.
 
-The `old` arm's scheduler does fixed work at each turn (the lane check, the inbox, the count against the cap) that the real repo spreads over about twelve live lanes and the eval over about two. The report gives the `old` arm's role cost per ticket twice: as measured, and with that fixed work scaled to the real repo's count of live lanes. The report leads with the measured figure. Where the two figures give different results under section 9, it is reported as not settled. What counts as fixed work at a turn, and the real repo's count of live lanes (its median over a named window), are written into `eval/config` before the run starts and not changed after.
+The `old` arm's scheduler does fixed work at each tick (the lane check, the inbox, the count against the cap) that the real repo spreads over about twelve live lanes and the eval over about two. The report gives each `old` ticket's share of that work twice.
+
+| Term | Meaning |
+|---|---|
+| Tick | A scheduler turn started by the tick prompt. A turn started by a lane's report, a peer's message or a ruling is caused by a ticket and is that ticket's, as above |
+| No-op tick | A tick whose tool calls name no ticket |
+| F | The median cost of a session's no-op ticks. A tick that also acted on tickets counts F, or its whole cost if less, as fixed; the rest is split as a shared turn |
+| Measured share | Over the eval's ticks during the ticket's life, the sum of the eval session's F divided by the eval's count of live lanes at that tick |
+| Scaled share | The number of those ticks, times the real repo's F, divided by the real repo's median count of live lanes. Both are taken from the real scheduler's transcript over the same days, at the same prices. The real session's context is many times larger, so the scaled share can be the higher one |
+
+The report leads with the measured figure. Where the two figures give different results under section 9, it is reported as not settled. The window, and the rule for a no-op tick, are written into `eval/config` before the run starts and not changed after.
 
 ## 8. Running it
 
@@ -158,7 +168,7 @@ A run after the first uses the same two mirrors.
 | Tickets | A new draw. The last run's pull requests cannot be deleted and stay readable, so a ticket is never run twice on the same mirrors. Running the same 10 again would need new mirrors |
 | Bases | New base branches under `eval/r<r>/`, cut from the run's own pinned commit |
 | Issues | New issues from the new frozen text. The last run's issues stay closed and lose the label that marks a ticket ready |
-| The `old` arm's state | Cleared by a script of E2: the lane list, the inbox and its read copies, every per-ticket state and note file, the scheduler's action log, file claims for the mirror, and the worktrees under the eval's root. A file left behind attaches to whatever ticket next has its number |
+| The `old` arm's state | Cleared by a script of E2, on every host that holds a copy of the run directory: the lane list; the inbox, its read copies and the eval role's inbox outside the run directory; every per-ticket file (state, steers, findings, notes, and the next-slot, waiting-on and handoff files), wherever the tools keep it; the scheduler's action log; file claims for the mirror; the worktrees under the eval's root; and the scheduler session's saved memory, which is keyed by its working directory. A file left behind attaches to whatever ticket next has its number. Kept: the copy of the standing rules the eval's scheduler starts from. Job records are not cleared: they are joined to a ticket by its worktree path under the eval's root, which carries the run |
 | The `yard` arm's state | The last run's tickets are closed in yard. Nothing is deleted |
 | Sessions | A new scheduler session; new activations as always |
 
@@ -238,7 +248,8 @@ Blocked on E1 and E7. Done when:
 In yard's repo under `eval/`. Done when:
 
 - [ ] One command, given a ticket and an arm, prints the layer A row of section 7 from that arm's records, and names each field it could not fill.
-- [ ] The cost of an `old` ticket is the sum of section 7.1's sources, with the estimated part apart; a test covers the even split of a shared turn.
+- [ ] The cost of an `old` ticket is the sum of section 7.1's sources, with the estimated part apart; a test covers the even split of a shared turn. Delegated jobs are joined by worktree path under the eval's root, never by a time window: the real repo's jobs run on the same host at the same time.
+- [ ] One command prints a ticket's measured and scaled share of the scheduler's fixed work, as section 7.1 defines them; a test covers a tick that also acted on a ticket.
 - [ ] One command writes the judge's input for a merged ticket: the frozen issue and the squashed diff with names, trailers and harness markers removed, the run's issue numbers rewritten to `T01` to `T10` and PR numbers removed. The same rewrite is applied to a question on its way to the ruling role. A test shows a diff from each arm is not told apart by any string the strip should remove.
 - [ ] The rubric of section 7 is a file the judge is given word for word.
 - [ ] One command lists the added lines of a merged diff that first appear in another ticket's branch or pull request on the same mirror.
