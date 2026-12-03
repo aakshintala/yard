@@ -123,25 +123,68 @@ fn a_reply_is_refused_with_the_status_the_table_names() {
     assert_eq!(topic(&world, between).replies.len(), 0, "nothing written");
 }
 
+/// The four write paths, each at a target that would take the write.
+fn write_paths(world: &World) -> [(String, &'static str); 4] {
+    let note = root(world, "owner", "surveyor", PostKind::Note, "hello");
+    let closing = root(world, "owner", "flywheel", PostKind::Note, "hi");
+    let question = root(world, "surveyor", "owner", PostKind::Question, Q95);
+    [
+        (format!("/api/topics/{note}/reply"), r#"{"text": "hi"}"#),
+        (format!("/api/topics/{closing}/close"), "{}"),
+        (
+            format!("/api/questions/{question}/answer"),
+            r#"{"option": "A"}"#,
+        ),
+        ("/api/roles/surveyor/notes".to_string(), r#"{"text": "hi"}"#),
+    ]
+}
+
+/// The posts in every topic the owner is a party to, as a count.
+fn posts(world: &World) -> usize {
+    let open = world.store.open_topics("owner").unwrap();
+    let closed = world.store.closed_topics("owner").unwrap();
+    open.iter()
+        .chain(&closed)
+        .map(|t| 1 + t.replies.len())
+        .sum()
+}
+
 #[test]
 fn a_write_needs_json_under_the_size_limit_and_a_post() {
     let world = world("w-transport", Duration::from_secs(5));
-    let note = root(&world, "owner", "surveyor", PostKind::Note, "hello");
-    let path = format!("/api/topics/{note}/reply");
-    let body = r#"{"text": "hi"}"#;
-    for content_type in ["Content-Type: text/plain\r\n", ""] {
-        let answer = send(
-            world.addr,
-            format!(
-                "POST {path} HTTP/1.1\r\n{content_type}Content-Length: {}\r\n\r\n{body}",
-                body.len()
-            )
-            .as_bytes(),
+    let paths = write_paths(&world);
+    let before = posts(&world);
+    for (path, body) in &paths {
+        for content_type in ["Content-Type: text/plain\r\n", ""] {
+            let answer = send(
+                world.addr,
+                format!(
+                    "POST {path} HTTP/1.1\r\n{content_type}Content-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+            assert_eq!(status(&answer), "415", "{path} {content_type:?}");
+            let value: Value = serde_json::from_str(self::body(&answer)).unwrap();
+            assert_eq!(value["ok"], false);
+        }
+
+        let big = format!(
+            "POST {path} HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            MAX_BODY + 1
         );
-        assert_eq!(status(&answer), "415", "{content_type:?}");
+        let answer = send(world.addr, big.as_bytes());
+        assert_eq!(status(&answer), "413", "{path}");
         let value: Value = serde_json::from_str(self::body(&answer)).unwrap();
         assert_eq!(value["ok"], false);
+
+        let get = get(world.addr, path);
+        assert_eq!(status(&get), "405", "{path}");
+        assert_eq!(header(&get, "allow"), Some("POST"));
     }
+    assert_eq!(posts(&world), before, "nothing written");
+
+    let (path, body) = &paths[0];
     let charset = send(
         world.addr,
         format!(
@@ -152,20 +195,28 @@ fn a_write_needs_json_under_the_size_limit_and_a_post() {
         .as_bytes(),
     );
     assert_eq!(status(&charset), "200");
+    assert_eq!(posts(&world), before + 1, "only the charset one");
+}
 
-    let big = format!(
-        "POST {path} HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
-        MAX_BODY + 1
-    );
-    let answer = send(world.addr, big.as_bytes());
-    assert_eq!(status(&answer), "413");
-    let value: Value = serde_json::from_str(self::body(&answer)).unwrap();
-    assert_eq!(value["ok"], false);
-
-    let get = get(world.addr, &path);
-    assert_eq!(status(&get), "405");
-    assert_eq!(header(&get, "allow"), Some("POST"));
-    assert_eq!(topic(&world, note).replies.len(), 1, "only the charset one");
+#[test]
+fn a_write_whose_body_ends_early_writes_nothing() {
+    let world = world("w-truncated", Duration::from_secs(5));
+    let paths = write_paths(&world);
+    let before = posts(&world);
+    for (path, body) in &paths {
+        let mut stream = TcpStream::connect(world.addr).unwrap();
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len() + 8
+        );
+        stream.write_all(request.as_bytes()).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        assert_eq!(status(&answer), "400", "{path}: {answer}");
+    }
+    assert_eq!(posts(&world), before, "nothing written");
 }
 
 #[test]
@@ -200,8 +251,15 @@ fn a_close_is_refused_with_the_status_the_table_names() {
     let world = world("w-close-refused", Duration::from_secs(5));
     let note = root(&world, "owner", "surveyor", PostKind::Note, "hello");
     let path = format!("/api/topics/{note}/close");
-    for body in [r#"{"text": 3}"#, r#"{"other": "x"}"#, "[]", ""] {
+    for body in [
+        r#"{"text": 3}"#,
+        r#"{"text": null}"#,
+        r#"{"other": "x"}"#,
+        "[]",
+        "",
+    ] {
         assert_eq!(refused(world.addr, &path, body), "400", "{body}");
+        assert!(topic(&world, note).open, "{body}");
     }
     // A topic for `all` someone else opened, and one between two roles.
     let theirs = root(&world, "surveyor", "all", PostKind::Note, "to all");

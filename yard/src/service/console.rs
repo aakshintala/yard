@@ -162,7 +162,18 @@ impl Console {
         };
         // Read the whole body, also when no endpoint takes it, so closing
         // does not reset the connection before the client reads the answer.
+        let length = body.len() + rest;
         if (&stream).take(rest as u64).read_to_end(&mut body).is_err() {
+            return;
+        }
+        // A body cut short by the client's end of stream is no request.
+        if body.len() < length {
+            let _ = write(
+                &mut stream,
+                &Answer::error(400, true),
+                method == "HEAD",
+                true,
+            );
             return;
         }
         let path = target.split(['?', '#']).next().unwrap_or("");

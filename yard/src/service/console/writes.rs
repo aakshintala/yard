@@ -80,8 +80,9 @@ struct Text {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Close {
+    /// Omitted is empty; `null` is not a string and is refused.
     #[serde(default)]
-    text: Option<String>,
+    text: String,
 }
 
 #[derive(Deserialize)]
@@ -128,7 +129,7 @@ pub fn run(store: &Store, target: &Target, body: &[u8]) -> Result<Value, Refusal
         }
         Target::Close(id) => {
             let Close { text } = parse(body)?;
-            store.close_topic(post_id(id)?, OWNER, text.as_deref())?;
+            store.close_topic(post_id(id)?, OWNER, Some(&text))?;
             Ok(json!({ "ok": true, "text": "Topic closed" }))
         }
         Target::Answer(id) => {
