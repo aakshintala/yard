@@ -121,7 +121,7 @@ A job that fails for any other reason parks `job_failed`, as today. Quota moves 
 | Item | Rule |
 |---|---|
 | The command | `yard unpark <ticket> --model <model>[:<effort>]`, on a `job_failed`, `finding_stuck`, `round_limit` or `no_progress` park |
-| Who | A role that holds the `models` grant (identities.md, `may`). The default config gives it to flywheel alone |
+| Who | A role that holds the `models` grant (identities.md, `may`). The default config gives it to the roles that run tickets: flywheel, and switchyard, which runs the tickets that maintain the tools |
 | What it may name | An entry on the list of the step the ticket parked at, by model and, when the list holds the model at more than one effort, by effort too. Raising the effort on the same model is the common move. Where the step is written by tier, an entry of any of its tiers may be named, which is how a role moves one ticket up from the medium model to the large one. A model or effort on none of the step's lists is refused, naming the list, so what can run is still what config says |
 | What still applies | The family rules and the quota rules of this section. A named entry that fails them is refused, saying which rule |
 | How long it lasts | For that step on that ticket until it merges or closes: later fix jobs do not drift back. A later `--model` replaces it |

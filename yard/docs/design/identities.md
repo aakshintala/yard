@@ -38,7 +38,7 @@ Rejected: one token per host shared by its lanes (a lane could then post as any 
 | `note` (parks.md) | | yes | yes | yes | yes | | | |
 | `park move` | yes, with passkey | yes | the park's taker | the park's taker | the park's taker | | | |
 | `unpark --ruling`, `--body`, `--ci-job`, `--waive-proof` | | yes | the park's taker | the park's taker | the park's taker | | | |
-| `unpark --model` (models.md) | | yes | | yes | | | | |
+| `unpark --model` (models.md) | | yes | | yes | yes | | | |
 | `job cancel` | | yes | | yes | yes | | | |
 | `caps` (repos.md) | | yes | | yes | lower only | | | |
 | `cache clear` (repos.md) | | yes | | yes | yes | | | |
@@ -73,7 +73,7 @@ Roles come from `[roles.<name>]` in the config, so the table's three role column
 - `surveyor`, `flywheel` and `switchyard` hold by default the grants their columns show, so the table stays true for them with no `may` line.
 - `own role` in a cell means the role acts on its own rows only: a role cannot add another role's commitment or change another's lessons. It is part of the shared set and is not a grant.
 - `the park's taker` means the role named in the park's `for` (parks.md section 2). It is checked against the park, not granted by `may`.
-- `lower only`: the role that tends the host may reduce a cap when the host is short of memory or disk; raising one is the scheduler's call. `unpark --model` is the one row whose grant is not named by its command: it is the `models` grant of models.md section 3, which flywheel holds by default, and `may = ["models"]` gives it to another role. It stays with that grant alone: a role that finds a harness failing on one model moves the park to the grant's holder with the reason.
+- `lower only`: the role that tends the host may reduce a cap when the host is short of memory or disk; raising one is the scheduler's call. `unpark --model` is the one row whose grant is not named by its command: it is the `models` grant of models.md section 3. Flywheel and switchyard hold it by default, because each runs tickets, and `may = ["models"]` gives it to another role.
 - No row releases a claim by hand. A ticket's claim is a lease: when its holder dies the lease runs out and the next claim replaces it (contracts.md, Store). Per-ticket file claims are cut (spec section 6), so there is none to leak.
 - A post sent with `--direct` carries the sender's own identity from its token, as every post does; the flag changes delivery, not the sender, so it needs no row.
 - A lane posts nothing to the board. It asks through its job's result, which parks (parks.md section 3), so the board's refusal of a sender `lane:t-<n>` is the intended rule and the `post` row's Lane cell is read as `read` and `wait` only.
