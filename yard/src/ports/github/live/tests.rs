@@ -1652,8 +1652,23 @@ fn instances_sharing_a_cache_make_one_token() {
     assert_eq!(made, 1, "{lines:?}");
 }
 
+/// A clock that counts its reads: a pass reads it on its way to making a
+/// token, so a second read shows the pass got past the cache.
+struct CountedClock {
+    inner: Arc<FakeClock>,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+impl Clock for CountedClock {
+    fn now(&self) -> crate::types::Timestamp {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.now()
+    }
+}
+
 #[test]
 fn passes_that_find_the_token_missing_together_make_one() {
+    use std::sync::atomic::Ordering::SeqCst;
     let pulls = || {
         read(
             pull(7, "open", "null", "c1"),
@@ -1661,34 +1676,49 @@ fn passes_that_find_the_token_missing_together_make_one() {
             statuses(&[]),
         )
     };
-    // The stub answers one request at a time, and is slow to answer the
-    // installation: the second pass is already looking for a token by then.
+    let (store, fake) = store();
+    let clock = Arc::new(CountedClock {
+        inner: fake.clone(),
+        reads: Default::default(),
+    });
+    // The first pass is making the token when the second starts. The second
+    // finds no token, so a second clock read means it went on to make one
+    // too; the stub waits for that read before it answers the first.
+    let (go, started) = std::sync::mpsc::channel::<()>();
+    let go = std::sync::Mutex::new(go);
+    let counted = clock.clone();
     let stub = Stub::serve(move |line| {
-        let slow = installation().before_send(|| std::thread::sleep(Duration::from_millis(300)));
-        std::iter::once(slow)
-            .chain(std::iter::once(token(1)))
+        let (counted, go) = (counted.clone(), go.lock().unwrap().clone());
+        let slow = token(1).before_send(move || {
+            let before = counted.reads.load(SeqCst);
+            go.send(()).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while counted.reads.load(SeqCst) < before + 2 && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+        });
+        std::iter::once(installation())
+            .chain(std::iter::once(slow))
             .chain(pulls())
             .find(|reply| reply.expect == line)
             .unwrap_or_else(|| reply("", 599, line))
     });
-    let h = harness(&stub, "together");
-    let (config, clock) = (h.github.config.clone(), h.clock.clone());
+    let config = harness_on(&stub, "together", store, fake)
+        .github
+        .config
+        .clone();
     let cache = TokenCache::default();
-    let barrier = Arc::new(std::sync::Barrier::new(2));
-    let passes: Vec<_> = (0..2)
-        .map(|_| {
-            let (config, clock) = (config.clone(), clock.clone());
-            let (cache, barrier) = (cache.clone(), barrier.clone());
-            std::thread::spawn(move || {
-                let github = LiveGitHub::new(config, clock, Box::new(|_| Ok(()))).with_cache(cache);
-                barrier.wait();
-                github.fetch_pr(REPO, PrNumber(7)).unwrap();
-            })
-        })
-        .collect();
-    for pass in passes {
-        pass.join().unwrap();
-    }
+    let pass = move |cache: TokenCache| {
+        let clock = clock.clone() as Arc<dyn Clock>;
+        LiveGitHub::new(config.clone(), clock, Box::new(|_| Ok(()))).with_cache(cache)
+    };
+    let first = pass(cache.clone());
+    let second = std::thread::spawn(move || {
+        started.recv().unwrap();
+        pass(cache).fetch_pr(REPO, PrNumber(7)).unwrap();
+    });
+    first.fetch_pr(REPO, PrNumber(7)).unwrap();
+    second.join().unwrap();
 
     let made = stub
         .lines()
