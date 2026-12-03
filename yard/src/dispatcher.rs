@@ -1109,7 +1109,11 @@ mod tests {
         let blocker = ticket(&store, "blocker", &[]).id;
         let closing = ticket(&store, "closing", &[blocker]).id;
         store
-            .claim(held, &holder(&config.service.host), Duration::from_secs(3600))
+            .claim(
+                held,
+                &holder(&config.service.host),
+                Duration::from_secs(3600),
+            )
             .unwrap();
         let park = json!({"reason": "nothing_built", "step": "build"});
         store.append_event(held, "parked", &park).unwrap();
@@ -1118,12 +1122,18 @@ mod tests {
             .append_event(held, UNPARKED, &json!({ "by": "yard unpark" }))
             .unwrap();
         let close = json!({"reason": "duplicate", "by": "flywheel"});
-        store.append_event(closing, "close.requested", &close).unwrap();
+        store
+            .append_event(closing, "close.requested", &close)
+            .unwrap();
         let wait = Duration::from_secs(config.service.wait_secs);
         let shared = Arc::new(Shared::new(1));
-        let mut dispatcher =
-            Dispatcher::new(config.clone(), clock, Arc::new(Limited(wait)), shared.clone())
-                .unwrap();
+        let mut dispatcher = Dispatcher::new(
+            config.clone(),
+            clock,
+            Arc::new(Limited(wait)),
+            shared.clone(),
+        )
+        .unwrap();
 
         assert_eq!(dispatcher.tick().unwrap(), [blocker, closing]);
         dispatcher.settle();
@@ -1137,7 +1147,9 @@ mod tests {
         );
         assert_eq!(
             refused.unwrap(),
-            Err(format!("{held} is blocked by {blocker}: it runs once they close"))
+            Err(format!(
+                "{held} is blocked by {blocker}: it runs once they close"
+            ))
         );
 
         store.close_ticket(blocker).unwrap();
