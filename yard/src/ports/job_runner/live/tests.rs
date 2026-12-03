@@ -2350,3 +2350,23 @@ fn a_model_job_whose_delegate_run_hangs_past_its_timeout_is_killed_and_fails() {
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
     assert!(log.contains("ran past its timeout of 60 s"), "{log}");
 }
+
+/// A reviewer now reports an unsettled behaviour as a `spec_gap` finding with
+/// no `UNDECIDED:` prefix. Until RR4 the fix and verify briefs treat it as an
+/// undecided finding, so a fix proposes a doc line and a verify holds a
+/// user-visible one for surveyor.
+#[test]
+fn the_fix_and_verify_briefs_treat_a_spec_gap_finding_as_undecided() {
+    for name in ["fix.md", "verify.md"] {
+        let brief = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("briefs")
+                .join(name),
+        )
+        .unwrap();
+        assert!(
+            brief.contains("UNDECIDED") && brief.contains("`spec_gap`"),
+            "{name}"
+        );
+    }
+}
