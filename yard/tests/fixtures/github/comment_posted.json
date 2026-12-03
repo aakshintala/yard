@@ -1,0 +1,10 @@
+{
+  "source": "https://docs.github.com/en/rest/issues/comments#create-an-issue-comment (201 example, trimmed)",
+  "status": 201,
+  "body": {
+    "body": "Me too",
+    "user": {
+      "login": "octocat"
+    }
+  }
+}

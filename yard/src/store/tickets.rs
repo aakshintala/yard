@@ -208,6 +208,8 @@ impl Store {
     pub fn close_ticket(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
         let tx = self.transaction()?;
         let unblocked = self.close(id)?;
+        // No `after_merge.done` follows, so `closed` commitments fire too.
+        self.fire_on_close(id, false)?;
         tx.commit()?;
         Ok(unblocked)
     }
@@ -299,8 +301,12 @@ impl Store {
     ) -> Result<Vec<TicketId>, StoreError> {
         self.while_held(held, || {
             let unblocked = self.close(held.ticket)?;
+            // The close rule fires all but the `closed` commitments, which
+            // `after_merge.done` fires; any it leaves open fire after it.
+            self.fire_on_close(held.ticket, true)?;
             let (name, payload) = event(&unblocked)?;
             self.append_event(held.ticket, &name, &payload)?;
+            self.fire_on_close(held.ticket, false)?;
             self.release_claim(held.ticket, held.holder)?;
             Ok(unblocked)
         })

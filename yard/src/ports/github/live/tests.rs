@@ -14,6 +14,8 @@ use rsa::RsaPrivateKey;
 use rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
 use serde_json::Value;
 
+mod replay;
+
 use super::stub::{Reply, Stub, reply};
 use super::*;
 use crate::conductor::{Conductor, Config, Outcome};

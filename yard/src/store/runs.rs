@@ -47,6 +47,16 @@ pub struct Job {
     pub ended_at: Option<Timestamp>,
 }
 
+/// How a job ended, held until the write that records its outcome.
+#[derive(Debug)]
+pub(super) struct JobEnd {
+    ticket: TicketId,
+    job: JobId,
+    state: JobState,
+    log: String,
+    tokens: Option<u64>,
+}
+
 const JOB_COLUMNS: &str = "jobs.id, run_id, kind, key, handle, state, log, tokens,
                            jobs.started_at, jobs.ended_at, model, family, commit_sha";
 
@@ -253,6 +263,48 @@ impl Store {
             ],
         )?;
         Ok(())
+    }
+
+    /// Record that `job` of `ticket` ended, in the next transaction fenced by
+    /// a claim on `ticket`: the one that writes what the job led to, its done
+    /// event, review, verify or park. The job's row and that outcome commit
+    /// together, so a pass that dies between them leaves the job unfinished
+    /// and the next pass adopts it rather than starting another. A later call
+    /// replaces an end not yet written.
+    pub fn end_job_with_next_write(
+        &self,
+        ticket: TicketId,
+        job: JobId,
+        state: JobState,
+        log: &str,
+        tokens: Option<u64>,
+    ) {
+        let log = log.to_string();
+        let end = JobEnd {
+            ticket,
+            job,
+            state,
+            log,
+            tokens,
+        };
+        self.ending.replace(Some(end));
+    }
+
+    /// Drop a job end not yet written. The job stays unfinished, for the next
+    /// pass to adopt. A pass calls this as it ends.
+    pub fn forget_job_end(&self) {
+        self.ending.take();
+    }
+
+    /// Write the job end waiting for `ticket`, if any, inside the caller's
+    /// transaction. `true` when one was written.
+    pub(super) fn write_job_end(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        let ending = self.ending.borrow();
+        let Some(end) = ending.as_ref().filter(|end| end.ticket == ticket) else {
+            return Ok(false);
+        };
+        self.finish_job(end.job, end.state, &end.log, end.tokens)?;
+        Ok(true)
     }
 
     /// [`Store::finish_job`] and the append of one event, in one transaction

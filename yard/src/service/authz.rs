@@ -2,7 +2,7 @@
 //! `docs/design/identities.md`, as one function.
 
 use super::actor::Actor;
-use crate::cli::{Command, TicketCommand, TokenCommand};
+use crate::cli::{Command, CommitmentCommand, TicketCommand, TokenCommand};
 use crate::conductor::{Event, ParkReason};
 use crate::store::{Store, StoreError, TicketKind};
 use crate::types::TicketId;
@@ -201,6 +201,14 @@ pub fn authorize(actor: &Actor, command: &Command, facts: &dyn Facts) -> Result<
             _ if role => Ok(()),
             _ => refuse("use the board"),
         },
+        // Not in the table: a commitment is a role's own note of what it
+        // owes (`docs/design/roles.md`). Anyone reads them; a role or admin
+        // writes them, and `add --role` is held to the caller's name.
+        Command::Commitment { command } => match (command, who) {
+            (CommitmentCommand::List { .. }, _) | (_, Admin) => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("add, finish or drop a commitment"),
+        },
         Command::Token { command } => match (command, who) {
             // Rotate acts on the token the request carries, whoever holds it.
             (TokenCommand::Rotate, _) | (_, Admin) => Ok(()),
@@ -377,6 +385,27 @@ mod tests {
             &["token", "issue", "--identity", "surveyor"],
             &facts,
             "-y-------",
+        );
+        row(&["commitment", "list"], &facts, "yyyyyyyy-");
+        row(
+            &[
+                "commitment",
+                "add",
+                "--role",
+                "surveyor",
+                "--when",
+                "ticket:1:closed",
+                "--then",
+                "T",
+            ],
+            &facts,
+            "-yyyy----",
+        );
+        row(&["commitment", "done", "C-1"], &facts, "-yyyy----");
+        row(
+            &["commitment", "drop", "C-1", "--why", "W"],
+            &facts,
+            "-yyyy----",
         );
         row(&["token", "list"], &facts, "-y-------");
         row(&["token", "revoke", "--all"], &facts, "-y-------");

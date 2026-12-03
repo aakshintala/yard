@@ -44,7 +44,9 @@ impl Store {
     /// Run `write` under the claim, as one transaction: renew `held`, then
     /// write. When the holder has no live claim the transaction fails with
     /// [`StoreError::ClaimLost`] before `write` runs, and nothing is written.
-    /// `write` must not open a transaction of its own.
+    /// `write` must not open a transaction of its own. A job end left by
+    /// [`Store::end_job_with_next_write`] for the ticket is written in the
+    /// same transaction.
     pub(super) fn while_held<T>(
         &self,
         held: Held<'_>,
@@ -58,7 +60,11 @@ impl Store {
             });
         }
         let written = write()?;
+        let ending = self.write_job_end(held.ticket)?;
         tx.commit()?;
+        if ending {
+            self.ending.take();
+        }
         Ok(written)
     }
 
