@@ -3842,6 +3842,149 @@ fn a_pass_sets_its_hosts_own_build_cap_not_the_first_hosts_or_the_last_ticks() {
     assert_eq!(world.shared.slots("lane-host").cap(), 1);
 }
 
+/// The fakes' runner, which runs `then` once, when the first job's result
+/// is read: between that job and the pass's next, with no tick between.
+struct AfterFirstJob<'a> {
+    jobs: &'a FakeJobRunner,
+    then: Mutex<Option<Box<dyn FnOnce() + 'a>>>,
+}
+
+impl JobRunner for AfterFirstJob<'_> {
+    fn pick(&self, spec: &JobSpec) -> Option<yard::ports::job_runner::Pick> {
+        self.jobs.pick(spec)
+    }
+    fn start(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+    ) -> Result<yard::ports::job_runner::JobHandle, yard::ports::PortError> {
+        self.jobs.start(key, spec)
+    }
+    fn find(
+        &self,
+        key: &str,
+    ) -> Result<Option<yard::ports::job_runner::JobHandle>, yard::ports::PortError> {
+        self.jobs.find(key)
+    }
+    fn stop(&self, key: &str) -> Result<(), yard::ports::PortError> {
+        self.jobs.stop(key)
+    }
+    fn wait(
+        &self,
+        job: &yard::ports::job_runner::JobHandle,
+    ) -> Result<JobState, yard::ports::PortError> {
+        self.jobs.wait(job)
+    }
+    fn result(
+        &self,
+        job: &yard::ports::job_runner::JobHandle,
+    ) -> Result<yard::ports::job_runner::JobResult, yard::ports::PortError> {
+        let result = self.jobs.result(job);
+        if let Some(then) = self.then.lock().unwrap().take() {
+            then();
+        }
+        result
+    }
+}
+
+/// A worker connection for `host` in `shared` whose `capacity` gives
+/// `builds` as its ceiling, inserted as the listener would but without the
+/// listener applying it to the host's slots. The peer end is returned.
+fn worker_with_ceiling(
+    shared: &Shared,
+    host: &str,
+    builds: Option<u32>,
+) -> (
+    Arc<yard::ports::job_runner::remote::Connection>,
+    std::net::TcpStream,
+) {
+    use yard::ports::job_runner::remote::Connection;
+    use yard::worker::protocol::Message;
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let peer = std::net::TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let connection = Arc::new(Connection::new(host, tcp.accept().unwrap().0));
+    connection.receive(Message::Capacity {
+        lanes: None,
+        builds,
+        repos: vec!["example/widgets".to_string()],
+    });
+    assert!(shared.workers.insert(connection.clone()));
+    (connection, peer)
+}
+
+/// Run one pass over a new ticket on far-host, whose configured build cap
+/// is 2 and one of whose slots another pass holds. `before` runs before the
+/// pass and `between` after its first job, the questions job, and before its
+/// build, with no tick between. The kinds of the jobs it started.
+fn pass_with_change_before_the_build<T>(
+    name: &str,
+    before: impl FnOnce(&Shared) -> T,
+    between: impl FnOnce(&Shared, &T),
+) -> Vec<JobKind> {
+    // A short lease, so a build queued for a slot gives up in a second.
+    let world = two_hosts(name, |text| {
+        text.replacen("lease_secs = 7200\n", "lease_secs = 2\n", 1)
+            .replacen(
+                "builds = 1\nworker_token = \"keys/far",
+                "builds = 2\nworker_token = \"keys/far",
+                1,
+            )
+    });
+    let a = world.ticket("a", TicketKind::Task);
+    world.shared.slots("far-host").reserve("another-pass", None);
+    let kept = before(&world.shared);
+    let store = Store::open(&world.config().database, world.clock.clone()).unwrap();
+    let github = world.lanes.github.lock().unwrap();
+    let fakes = world.lanes.jobs.lock().unwrap();
+    let git = world.lanes.git.lock().unwrap();
+    let jobs = AfterFirstJob {
+        jobs: &fakes,
+        then: Mutex::new(Some(Box::new(|| between(&world.shared, &kept)))),
+    };
+    let ports = Ports {
+        store: &store,
+        github: &*github,
+        jobs: &jobs,
+        git: &*git,
+    };
+    run_pass(ports, world.config(), &world.shared, "far-host", a).unwrap();
+    fakes.started().into_iter().map(|spec| spec.kind).collect()
+}
+
+#[test]
+fn a_build_ceiling_lowered_between_ticks_holds_for_the_next_build_a_running_pass_takes() {
+    let started = pass_with_change_before_the_build(
+        "lowered",
+        |shared| worker_with_ceiling(shared, "far-host", None),
+        |_, (connection, _)| {
+            // The worker lowers its ceiling to 1, the slot another pass holds.
+            connection.receive(yard::worker::protocol::Message::Capacity {
+                lanes: None,
+                builds: Some(1),
+                repos: vec!["example/widgets".to_string()],
+            });
+        },
+    );
+    // The build after the questions job is queued, not started.
+    assert_eq!(started, [JobKind::Questions]);
+}
+
+#[test]
+fn a_newly_connected_hosts_own_build_ceiling_holds_for_the_next_build_taken() {
+    let peer = Mutex::new(None);
+    let started = pass_with_change_before_the_build(
+        "connected",
+        |_| (),
+        |shared, ()| {
+            let (_, connected) = worker_with_ceiling(shared, "far-host", Some(1));
+            *peer.lock().unwrap() = Some(connected);
+        },
+    );
+    assert!(peer.lock().unwrap().is_some());
+    // The build after the questions job is queued, not started.
+    assert_eq!(started, [JobKind::Questions]);
+}
+
 #[test]
 fn a_pass_that_dies_after_its_worktree_runs_again_on_that_host_and_reuses_it() {
     let mut world = two_hosts("dies", |text| {

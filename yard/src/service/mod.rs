@@ -237,8 +237,7 @@ pub fn run_pass(
     let host = &host.to_string();
     let held_by = holder(host);
     let slots = shared.slots(host);
-    // The cap the host has now, not the last tick's.
-    dispatcher::apply_caps(ports.store, config, shared, host)?;
+    let apply_caps = || dispatcher::apply_caps(ports.store, config, shared, host).map(drop);
     let github = HoldMerges {
         github: ports.github,
         shared,
@@ -247,6 +246,7 @@ pub fn run_pass(
     let jobs = Gated {
         jobs: ports.jobs,
         slots: &slots,
+        apply_caps: &apply_caps,
         store: ports.store,
         holder: &held_by,
         lease: config.lease(),
@@ -833,6 +833,77 @@ mod tests {
         let git = lanes.git(&host, LiveGit::new(&dir, &dir));
         let error = git.current_head(&worktree).unwrap_err();
         assert!(matches!(error, PortError::HostDown { .. }), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adopting_a_ticket_placed_on_a_remote_host_reads_its_worktree_through_that_hosts_worker() {
+        use crate::conductor::{Event, ParkReason, ParkReport, Step};
+        use crate::ports::git::Worktree;
+        use crate::types::{CommitSha, PrNumber};
+        let dir = temp_dir("adopt-placed");
+        // yardd's own host runs in this process; far-host has a worker.
+        let text = crate::config::testing::text("yard.db")
+            .replacen(
+                "\n[github]\n",
+                "\n[hosts.far-host]\nlanes = 1\nbuilds = 1\nworker_token = \"keys/far.token\"\n\n[github]\n",
+                1,
+            )
+            .replacen(
+                "[service]\n",
+                "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
+                1,
+            );
+        let config = Config::parse(&text, &dir).unwrap();
+        assert!(!config.remote(&config.service.host));
+        assert!(config.remote("far-host"));
+        let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+        let id = crate::store::testing::ticket(&store, "t", &[]).id;
+        // The worktree's path is on far-host's machine, not this one.
+        let worktree = Worktree {
+            path: dir.join("on-far-host"),
+            branch: format!("yard/{id}"),
+        };
+        let record = [
+            Event::Other {
+                name: dispatcher::PLACED.to_string(),
+                payload: serde_json::json!({"host": "far-host"}),
+            },
+            Event::Claimed {
+                holder: holder("far-host"),
+                worktree,
+            },
+            Event::Pushed {
+                commit: CommitSha("c1".to_string()),
+            },
+            Event::PrOpened { pr: PrNumber(1) },
+            Event::Parked(ParkReport {
+                step: Step::WaitCi,
+                reason: ParkReason::HeadMoved,
+                seen: "the PR shows c2".to_string(),
+                logs: Vec::new(),
+            }),
+        ];
+        for event in record {
+            let (name, payload) = event.to_row().unwrap();
+            store.append_event(id, &name, &payload).unwrap();
+        }
+        let lanes = LiveLanes {
+            config,
+            yard: PathBuf::from("yard"),
+            workers: Arc::new(Workers::default()),
+            tokens: TokenCache::default(),
+        };
+        // far-host's worker is not connected: the adoption's first read goes
+        // to it and finds the host down. It does not read the path here.
+        let error = lanes.adopt(id, "flywheel", "fixed by hand").unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                ConductorError::Port(PortError::HostDown { host }) if host == "far-host"
+            ),
+            "{error}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
