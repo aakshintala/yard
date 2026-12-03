@@ -269,7 +269,7 @@ fn the_jwt_is_signed_with_the_time_taken_after_the_key_is_read() {
         now: Timestamp(1_000_000_000),
         key: key.clone(),
     };
-    let jwt = auth::jwt(AGENTS_APP, &key, &clock).unwrap();
+    let jwt = auth::jwt("agents", AGENTS_APP, &key, &clock).unwrap();
     let claims = jwt_claims(&format!("Bearer {jwt}"));
     assert_eq!(claims["iat"], 1_000_000 - 60);
     assert_eq!(claims["exp"], 1_000_000 + 540);
@@ -755,7 +755,7 @@ fn a_rate_limited_answer_is_retried_after_the_wait_it_gives() {
             r#"{"message": "You have exceeded a secondary rate limit."}"#,
         )
         .header("retry-after", "7"),
-        reply(get, 429, r#"{"message": "Too many requests"}"#),
+        reply(get, 429, r#"{"message": "Too many requests"}"#).header("retry-after", "20"),
         // The fake clock reads 1 s; the window resets at 31 s.
         reply(get, 403, r#"{"message": "API rate limit exceeded"}"#)
             .header("x-ratelimit-remaining", "0")
@@ -804,11 +804,35 @@ fn a_rate_limited_answer_is_retried_after_the_wait_it_gives() {
 }
 
 #[test]
+fn a_secondary_rate_limit_with_no_wait_given_is_waited_out_for_a_minute() {
+    let get = "GET /repos/example/widgets/pulls/7";
+    let limited = || {
+        reply(
+            get,
+            403,
+            r#"{"message": "You have exceeded a secondary rate limit"}"#,
+        )
+    };
+    let stub = Stub::start(vec![installation(), token(1), limited(), limited()]);
+    let h = harness(&stub, "secondary");
+
+    let error = h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err();
+    // One wait of GitHub's minimum, then the repeat goes to the conductor.
+    assert_eq!(*h.slept.borrow(), [Duration::from_secs(60)]);
+    assert!(
+        matches!(error, PortError::RateLimited { wait, .. } if wait >= Duration::from_secs(60)),
+        "{error}"
+    );
+}
+
+#[test]
 fn retries_stop_after_a_bound_and_a_plain_403_is_not_retried() {
     let get = "GET /repos/example/widgets/pulls/7";
     let mut script = vec![installation(), token(1)];
     for _ in 0..4 {
-        script.push(reply(get, 429, r#"{"message": "Too many requests"}"#));
+        script.push(
+            reply(get, 429, r#"{"message": "Too many requests"}"#).header("retry-after", "5"),
+        );
     }
     script.push(reply(
         get,
@@ -1468,4 +1492,55 @@ fn base_ci_is_green_only_when_every_check_on_the_base_branch_passed() {
         .map(|_| h.github.base_ci_green(REPO).unwrap())
         .collect();
     assert_eq!(answers, [true, false, false]);
+}
+
+#[test]
+fn a_key_that_cannot_be_read_names_the_app_and_not_the_path() {
+    let stub = Stub::start(vec![]);
+    let h = harness(&stub, "no-key");
+    let missing = std::env::temp_dir().join(format!("yard-no-such-key-{}.pem", std::process::id()));
+    let config = LiveConfig {
+        agents: AppConfig {
+            app_id: AGENTS_APP,
+            key_path: missing.clone(),
+        },
+        ..h.github.config.clone()
+    };
+    let github = LiveGitHub::new(config, h.clock.clone(), Box::new(|_| Ok(())));
+
+    let error = github.fetch_pr(REPO, PrNumber(7)).unwrap_err().to_string();
+    assert!(error.contains("agents App"), "{error}");
+    assert!(error.contains("cannot read the key file"), "{error}");
+    assert!(!error.contains(missing.to_str().unwrap()), "{error}");
+    assert!(!error.contains("yard-no-such-key"), "{error}");
+}
+
+#[test]
+fn instances_sharing_a_cache_make_one_token() {
+    let mut script = vec![installation(), token(1)];
+    for _ in 0..2 {
+        script.extend(read(
+            pull(7, "open", "null", "c1"),
+            check_runs(&[("build", "completed", r#""success""#)]),
+            statuses(&[]),
+        ));
+    }
+    let stub = Stub::start(script);
+    let first = harness(&stub, "cache-1");
+    let second = harness(&stub, "cache-2");
+    let cache = TokenCache::default();
+    let (one, two) = (
+        first.github.with_cache(cache.clone()),
+        second.github.with_cache(cache),
+    );
+
+    one.fetch_pr(REPO, PrNumber(7)).unwrap();
+    two.fetch_pr(REPO, PrNumber(7)).unwrap();
+
+    let lines = stub.lines();
+    let made = lines
+        .iter()
+        .filter(|line| line.starts_with("POST /app/installations/42/access_tokens"))
+        .count();
+    assert_eq!(made, 1, "{lines:?}");
 }

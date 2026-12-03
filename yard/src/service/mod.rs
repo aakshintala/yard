@@ -35,6 +35,7 @@ use crate::ports::PortError;
 use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::git::Git;
 use crate::ports::github::GitHub;
+use crate::ports::github::live::TokenCache;
 use crate::ports::job_runner::JobRunner;
 use crate::ports::job_runner::remote::{RemoteJobRunner, Workers};
 use crate::store::{Store, StoreError};
@@ -204,13 +205,15 @@ pub struct LiveLanes {
     /// The workers' connections. A host with a `worker_token` runs its jobs
     /// through its worker; any other host in this process.
     pub workers: Arc<Workers>,
+    /// The GitHub tokens, kept across passes and main reads.
+    pub tokens: TokenCache,
 }
 
 impl Lanes for LiveLanes {
     fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
         let store = Store::open(&self.config.database, Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
-        let live = live_ports(&self.config, &self.yard, Some(&repo))?;
+        let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
         let host = &self.config.service.host;
         let remote = self
             .config
@@ -240,7 +243,7 @@ impl Lanes for LiveLanes {
     }
 
     fn main_green(&self, repo: &str) -> Result<bool, ConductorError> {
-        let live = live_ports(&self.config, &self.yard, Some(repo))?;
+        let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
         Ok(live.github.base_ci_green(repo)?)
     }
 }
@@ -402,7 +405,7 @@ pub fn main() -> Result<(), ServiceError> {
             shared.lock().awaiting.insert(host.clone());
         }
         None => {
-            let live = live_ports(&config, &yard, None)?;
+            let live = live_ports(&config, &yard, None, &TokenCache::default())?;
             reserve_unfinished(&store, host, &shared.slots, &live.jobs)?;
         }
     }
@@ -412,6 +415,7 @@ pub fn main() -> Result<(), ServiceError> {
         config: config.clone(),
         yard: yard.clone(),
         workers: workers.clone(),
+        tokens: TokenCache::default(),
     });
     let listener = bind(&config.service.socket)?;
     if let Some(addr) = config.service.worker_listen {

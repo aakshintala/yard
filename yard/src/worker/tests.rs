@@ -499,8 +499,13 @@ impl Lane {
             })
             .unwrap()
             .id;
-        let live =
-            crate::cli::live_ports(&config, &yard_binary(), Some("example/widgets")).unwrap();
+        let live = crate::cli::live_ports(
+            &config,
+            &yard_binary(),
+            Some("example/widgets"),
+            &Default::default(),
+        )
+        .unwrap();
         let jobs = RemoteJobRunner {
             workers,
             host: "lane-host".to_string(),

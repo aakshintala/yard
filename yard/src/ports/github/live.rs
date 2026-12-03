@@ -11,11 +11,11 @@ pub(crate) mod stub;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -42,8 +42,10 @@ const RETRIES: u32 = 3;
 /// at once as [`PortError::RateLimited`]: the conductor holds a claim on the
 /// ticket, and a sleep that outlasts it lets another lane take the ticket.
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
-/// The wait GitHub asks for when a secondary rate limit gives no time.
-const DEFAULT_WAIT: Duration = Duration::from_secs(20);
+/// The wait GitHub asks for when a secondary rate limit gives no time: at
+/// least a minute, and longer on each repeat, which the budget above makes a
+/// [`PortError::RateLimited`] for the conductor to wait out.
+const DEFAULT_WAIT: Duration = Duration::from_secs(60);
 /// An installation token lasts an hour; it is renewed after this long.
 const TOKEN_LIFE: Duration = Duration::from_secs(50 * 60);
 
@@ -99,6 +101,19 @@ struct Token {
     renew_at: Timestamp,
 }
 
+#[derive(Default)]
+struct Caches {
+    /// Installation ids by App and repo; they do not change.
+    installations: HashMap<(App, String), Installation>,
+    tokens: HashMap<(App, String), Token>,
+}
+
+/// The installation ids and tokens, kept by App and repo. One cache is shared
+/// by every [`LiveGitHub`] a process builds, so a token is made once and
+/// renewed on schedule, not made again for each pass.
+#[derive(Clone, Default)]
+pub struct TokenCache(Arc<Mutex<Caches>>);
+
 pub struct LiveGitHub {
     config: LiveConfig,
     http: ureq::Agent,
@@ -110,9 +125,7 @@ pub struct LiveGitHub {
     sleep: Box<dyn Fn(Duration)>,
     /// The ticket calls are made for now, set by `ForTicket`.
     ticket: Cell<Option<TicketId>>,
-    /// Installation ids by App and repo; they do not change.
-    installations: RefCell<HashMap<(App, String), Installation>>,
-    tokens: RefCell<HashMap<(App, String), Token>>,
+    cache: TokenCache,
 }
 
 /// One request as it went: the status and rate limit when an answer came, and
@@ -188,9 +201,19 @@ impl LiveGitHub {
             warn: Box::new(|message| eprintln!("{message}")),
             sleep: Box::new(std::thread::sleep),
             ticket: Cell::new(None),
-            installations: RefCell::new(HashMap::new()),
-            tokens: RefCell::new(HashMap::new()),
+            cache: TokenCache::default(),
         }
+    }
+
+    /// Keep installations and tokens in `cache`, which other instances share.
+    pub fn with_cache(mut self, cache: TokenCache) -> LiveGitHub {
+        self.cache = cache;
+        self
+    }
+
+    /// The caches, for one lookup or update: never held across a request.
+    fn caches(&self) -> MutexGuard<'_, Caches> {
+        self.cache.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Replace how a rate-limit wait is slept, so a test need not wait.
@@ -454,8 +477,8 @@ impl LiveGitHub {
     /// `app` on `repo` has made its token.
     fn login(&self, app: App, repo: &str) -> Result<String, PortError> {
         let found = self
+            .caches()
             .installations
-            .borrow()
             .get(&(app, repo.to_string()))
             .cloned();
         match found {
@@ -491,7 +514,7 @@ impl LiveGitHub {
         if answer.status != 401 {
             return Ok(answer);
         }
-        self.tokens.borrow_mut().remove(&(app, repo.to_string()));
+        self.caches().tokens.remove(&(app, repo.to_string()));
         let token = self.token(app, repo)?;
         self.send(app, &token, method, route, path, body)
     }
@@ -507,7 +530,14 @@ impl LiveGitHub {
         body: Option<&Value>,
     ) -> Result<Answer, PortError> {
         let config = self.app(app);
-        let sign = || auth::jwt(config.app_id, &config.key_path, self.clock.as_ref());
+        let sign = || {
+            auth::jwt(
+                app.name(),
+                config.app_id,
+                &config.key_path,
+                self.clock.as_ref(),
+            )
+        };
         let answer = self.send(app, &sign()?, method, route, path, body)?;
         if answer.status != 401 {
             return Ok(answer);
@@ -520,12 +550,12 @@ impl LiveGitHub {
     fn token(&self, app: App, repo: &str) -> Result<String, PortError> {
         let key = (app, repo.to_string());
         let now = self.clock.now();
-        if let Some(token) = self.tokens.borrow().get(&key)
+        if let Some(token) = self.caches().tokens.get(&key)
             && now < token.renew_at
         {
             return Ok(token.value.clone());
         }
-        let cached = self.installations.borrow().get(&key).cloned();
+        let cached = self.caches().installations.get(&key).cloned();
         let installation = match cached {
             Some(installation) => installation,
             None => {
@@ -552,8 +582,8 @@ impl LiveGitHub {
             }
         };
         let installation_id = installation.id;
-        self.installations
-            .borrow_mut()
+        self.caches()
+            .installations
             .insert(key.clone(), installation);
 
         #[derive(Deserialize)]
@@ -572,7 +602,7 @@ impl LiveGitHub {
             )?
             .expect_ok(&what)?;
         let value = answer.json::<AccessToken>(&what)?.token;
-        self.tokens.borrow_mut().insert(
+        self.caches().tokens.insert(
             key,
             Token {
                 value: value.clone(),
