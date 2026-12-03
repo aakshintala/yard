@@ -717,6 +717,9 @@ mod tests {
         assert_eq!(sed(&moved), moved);
         let tail = format!("{text}\n{elsewhere}");
         assert!(sed(&tail).ends_with(elsewhere));
+        // An indented table header still ends `[jobs]`.
+        let indented = "[jobs]\nstate = \"s\"\n  [repos.\"o/r\"]\n  check = \"\"\"\n  cat > f <<EOF\nbriefs = \"briefs\"\nEOF\n\"\"\"\n";
+        assert_eq!(sed(indented), indented);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
