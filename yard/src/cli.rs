@@ -225,7 +225,7 @@ pub enum Command {
     /// line each. With `--id`, print one post's body unescaped instead.
     Read {
         /// The name reading.
-        #[arg(long = "for", required_unless_present_any = ["id", "topic"])]
+        #[arg(long = "for", required_unless_present_any = ["id", "topic", "ticket", "repo"])]
         for_name: Option<String>,
         /// Only posts with an id above this.
         #[arg(long)]
@@ -247,6 +247,14 @@ pub enum Command {
         /// keep-list item.
         #[arg(long, conflicts_with_all = ["after", "kind", "open_questions", "open_topics"])]
         decisions: bool,
+        /// With `--decisions`: every live decision on this ticket, newest
+        /// first, one line each. Takes no `--for`.
+        #[arg(long, requires = "decisions", conflicts_with = "for_name", value_parser = parse_ticket)]
+        ticket: Option<TicketId>,
+        /// With `--decisions`: every live `repo` decision of this repo,
+        /// newest first, one line each. Takes no `--for`.
+        #[arg(long, requires = "decisions", conflicts_with = "for_name")]
+        repo: Option<String>,
         /// One post by id, unfiltered.
         #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "decisions"])]
         id: Option<i64>,
@@ -1069,6 +1077,8 @@ pub fn execute_store_guarded(
             open_questions,
             open_topics,
             decisions,
+            ticket,
+            repo,
             id,
             topic,
         } => match (id, topic, for_name) {
@@ -1081,6 +1091,17 @@ pub fn execute_store_guarded(
                 let topic = store.topic(*id)?;
                 let text = topic_lines(&topic);
                 Output::new(topic, text)
+            }
+            (None, None, None) if *decisions && (ticket.is_some() || repo.is_some()) => {
+                let mut lines = Vec::new();
+                if let Some(ticket) = ticket {
+                    lines.extend(crate::brief::ticket_decision_lines(store, *ticket)?);
+                }
+                if let Some(repo) = repo {
+                    lines.extend(crate::brief::repo_decision_lines(store, repo)?);
+                }
+                let text = lines.join("\n");
+                Output::new(lines, text)
             }
             (None, None, Some(name)) if *decisions => {
                 let answers = store.owner_answers(name)?;
@@ -3979,6 +4000,35 @@ esac
         let body = world.yard(&["read", "--id", "1"]).unwrap();
         assert!(body.raw);
         assert_eq!(body.text, "hello\n");
+    }
+
+    #[test]
+    fn read_decisions_takes_the_ticket_and_repo_a_brief_names_when_it_leaves_decisions_out() {
+        let world = World::new("read-decisions-scope");
+        let repo = "example/widgets";
+        let ticket = world.new_ticket("T", &[])["id"].as_str().unwrap().to_string();
+        let post = |text: &str, more: &[&str]| {
+            let mut args = vec![
+                "post", "--from", "surveyor", "--to", "flywheel", "--kind", "decision", "--text",
+                text,
+            ];
+            args.extend(more);
+            world.yard(&args).unwrap()
+        };
+        post("Use a queue.", &["--ticket", &ticket]);
+        post("No cycles.", &["--reach", "repo", "--repo", repo, "--doc", "d.md"]);
+        let by_ticket = world
+            .yard(&["read", "--decisions", "--ticket", &ticket])
+            .unwrap();
+        assert_eq!(by_ticket.text.lines().count(), 1, "{}", by_ticket.text);
+        assert!(by_ticket.text.contains("Use a queue."), "{}", by_ticket.text);
+        let by_repo = world.yard(&["read", "--decisions", "--repo", repo]).unwrap();
+        assert_eq!(by_repo.text.lines().count(), 1, "{}", by_repo.text);
+        assert!(by_repo.text.contains("No cycles."), "{}", by_repo.text);
+        let other = world
+            .yard(&["read", "--decisions", "--repo", "no/such"])
+            .unwrap();
+        assert_eq!(other.text, "");
     }
 
     #[test]

@@ -580,7 +580,7 @@ struct Entry {
     text: String,
 }
 
-fn ticket_entries(store: &Store, ticket: TicketId) -> Result<Vec<Entry>, BriefError> {
+fn ticket_entries(store: &Store, ticket: TicketId) -> Result<Vec<Entry>, StoreError> {
     let mut entries: Vec<Entry> = store
         .ticket_decision_posts(ticket)?
         .iter()
@@ -616,6 +616,24 @@ fn ticket_entries(store: &Store, ticket: TicketId) -> Result<Vec<Entry>, BriefEr
     }
     entries.sort_by_key(|entry| std::cmp::Reverse(entry.at));
     Ok(entries)
+}
+
+/// Every live decision on `ticket`, newest first, one uncut line each: what
+/// part 7's "decisions left out" line sends a role to read.
+pub fn ticket_decision_lines(store: &Store, ticket: TicketId) -> Result<Vec<String>, StoreError> {
+    Ok(ticket_entries(store, ticket)?
+        .into_iter()
+        .map(|entry| entry.text)
+        .collect())
+}
+
+/// Every live `repo` decision of `repo`, newest first, one uncut line each.
+pub fn repo_decision_lines(store: &Store, repo: &str) -> Result<Vec<String>, StoreError> {
+    Ok(store
+        .live_repo_decisions(repo)?
+        .iter()
+        .map(repo_entry)
+        .collect())
 }
 
 fn repo_entry(decision: &RepoDecision) -> String {
