@@ -701,9 +701,15 @@ impl Conductor<'_> {
                     self.append(ticket.id, &event)?;
                     return Ok(());
                 }
+                // A branch behind main after a refused merge, not a conflict:
+                // GitHub's refusals bound these merges, not the conflict cap,
+                // and a read of `behind` that is stale is a refused merge to
+                // try again, not a conflict (#172).
+                let behind =
+                    matches!(pr, Some(PrRead::Ready(read)) if read.behind && !read.conflicting);
                 let before = head;
                 let seen = match self.git.merge_main(worktree)? {
-                    MergeMain::Merged(_) if facts.main_merges >= MAIN_MERGES => {
+                    MergeMain::Merged(_) if facts.main_merges >= MAIN_MERGES && !behind => {
                         self.git.reset(worktree, &before)?;
                         format!(
                             "the pull request conflicts with main after {} merges of main",
@@ -727,10 +733,13 @@ impl Conductor<'_> {
                         self.append(ticket.id, &Event::MergeRepairStarted { main, files })?;
                         return Ok(());
                     }
+                    MergeMain::UpToDate if behind => {
+                        return self.step(Step::Merge, ticket, run, facts, pr);
+                    }
                     MergeMain::UpToDate => {
                         // GitHub's view of main is ahead of the fetch, or its
                         // answer is stale: merging again would loop in this pass.
-                        "GitHub reports the pull request conflicts with or is behind main, and main is \
+                        "GitHub reports the pull request conflicts with main, and main is \
                          already merged into the branch"
                             .to_string()
                     }
