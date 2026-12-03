@@ -13,7 +13,7 @@ use crate::dispatcher::UNPARKED;
 use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Worktree};
 use crate::ports::github::{
-    GitHub, IssueClose, OpenPr, PrRead, PrState, PrWait, Rerun, ReviewStatus,
+    CheckState, GitHub, IssueClose, OpenPr, PrRead, PrState, PrWait, Rerun, ReviewStatus,
 };
 use crate::ports::job_runner::{
     CheckFailure, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
@@ -221,13 +221,7 @@ impl Conductor<'_> {
                 Position::Finished => Outcome::Done,
                 Position::Wait { step, on } => Outcome::Wait { step, on },
                 Position::Park(report) => Outcome::Park(report),
-                Position::Run(step) => match self.step(step, ticket, run, &facts) {
-                    // GitHub can show the old failed checks just after a rerun
-                    // is asked for, so read the PR again on a later pass.
-                    Ok(()) if step == Step::RerunCi => Outcome::Wait {
-                        step: Step::WaitCi,
-                        on: Wait::Rerun,
-                    },
+                Position::Run(step) => match self.step(step, ticket, run, &facts, pr.as_ref()) {
                     Ok(()) => continue,
                     Err(Halt::Park(report)) => Outcome::Park(report),
                     Err(Halt::Parked(report)) => {
@@ -363,7 +357,14 @@ impl Conductor<'_> {
         }
     }
 
-    fn step(&self, step: Step, ticket: &Ticket, run: RunId, facts: &Facts) -> Result<(), Halt> {
+    fn step(
+        &self,
+        step: Step,
+        ticket: &Ticket,
+        run: RunId,
+        facts: &Facts,
+        pr: Option<&PrRead>,
+    ) -> Result<(), Halt> {
         // The families that wrote the change: a review or verify may not run
         // on one of them.
         let authors = self.store.author_families(ticket.id)?;
@@ -501,21 +502,66 @@ impl Conductor<'_> {
                 }
                 Event::CiPassed { commit }
             }
+            // CI builds the merge with main. When main moved, a rerun cannot
+            // help: merge main and let the check, push and CI wait run on the
+            // merged head, with its own check repair. Only a branch that has
+            // main's head already asks for a rerun.
             Step::RerunCi => {
+                let worktree = need(&facts.worktree, "a worktree")?;
+                let head = need(&facts.head, "a commit")?;
+                let merged = match self.git.merge_main(worktree)? {
+                    MergeMain::Merged(commit) => Some(commit),
+                    MergeMain::Conflict { paths } => {
+                        return Err(Halt::Park(ParkReport {
+                            step: Step::WaitCi,
+                            reason: ParkReason::MergeConflict,
+                            seen: format!("merging main conflicts in {}", paths.join(", ")),
+                            logs: Vec::new(),
+                        }));
+                    }
+                    // A pass that died after the merge commit and before its
+                    // event left the worktree ahead of the record.
+                    MergeMain::UpToDate => {
+                        Some(self.git.current_head(worktree)?).filter(|now| now != head)
+                    }
+                };
+                if let Some(commit) = merged {
+                    let event = Event::MainMergedBeforeRerun { commit };
+                    self.append(ticket.id, &event)?;
+                    return Ok(());
+                }
                 let commit = need(&facts.pushed, "a pushed commit")?.clone();
                 let github = self.github.for_ticket(ticket.id);
                 match github.rerun_failed(&ticket.repo, &commit)? {
-                    Rerun::Requested { runs, tests } => Event::RerunRequested {
-                        commit,
-                        tests,
-                        runs,
-                    },
+                    Rerun::Requested { runs, tests } => {
+                        let event = Event::RerunRequested {
+                            commit,
+                            tests,
+                            runs,
+                        };
+                        self.append(ticket.id, &event)?;
+                        // GitHub can show the old failed checks just after a
+                        // rerun is asked for, so read the PR again later.
+                        return Err(Halt::Wait(Wait::Rerun));
+                    }
                     Rerun::NotYet => return Err(Halt::Wait(Wait::FailedRunNotDone)),
                     Rerun::Refused(reason) => {
+                        let failed: Vec<&str> = match pr {
+                            Some(PrRead::Ready(snapshot)) => snapshot
+                                .checks
+                                .iter()
+                                .filter(|check| check.state == CheckState::Failed)
+                                .map(|check| check.name.as_str())
+                                .collect(),
+                            _ => Vec::new(),
+                        };
                         return Err(Halt::Park(ParkReport {
                             step: Step::WaitCi,
                             reason: ParkReason::CiFailed,
-                            seen: format!("failed checks cannot be rerun: {reason}"),
+                            seen: format!(
+                                "CI failed on {}; rerun refused: {reason}",
+                                failed.join(", ")
+                            ),
                             logs: Vec::new(),
                         }));
                     }

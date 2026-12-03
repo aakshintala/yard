@@ -1343,7 +1343,7 @@ fn a_run_that_timed_out_was_cancelled_or_failed_to_start_is_rerun() {
 
 #[test]
 fn a_rerun_github_refuses_or_no_run_to_rerun_is_refused() {
-    for status in [403, 422] {
+    for status in [403, 404, 422] {
         let stub = Stub::start(vec![
             installation(),
             token(1),
@@ -1360,9 +1360,7 @@ fn a_rerun_github_refuses_or_no_run_to_rerun_is_refused() {
         };
         assert_eq!(
             reason,
-            format!(
-                "GitHub refused to rerun CI run 1: {status}: This workflow run cannot be rerun"
-            )
+            format!("{status}: This workflow run cannot be rerun")
         );
     }
     let stub = Stub::start(vec![installation(), token(1), runs_on_c1(1, &[])]);

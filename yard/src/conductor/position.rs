@@ -179,6 +179,17 @@ impl Facts {
                     facts.check_failed = None;
                     facts.main_merges += 1;
                 }
+                // A CI failure's merge: the lane's last build or fix answers
+                // for the merged tree, with one repair of its own.
+                Event::MainMergedBeforeRerun { commit } => {
+                    facts.head = Some(commit.clone());
+                    facts.head_job = Some(match facts.fixes {
+                        0 => JobKind::Build,
+                        _ => JobKind::Fix,
+                    });
+                    facts.repaired = false;
+                    facts.check_failed = None;
+                }
                 Event::RerunRequested {
                     commit,
                     tests,
@@ -442,8 +453,9 @@ fn merge_main(step: Step, facts: &Facts) -> Position {
 }
 
 /// Conflicting with main: merge main, up to [`MAIN_MERGES`] times, then park.
-/// Green: record it. Failed: rerun the failed jobs once per pushed commit,
-/// and park when they fail again. Otherwise wait.
+/// Green: record it. Failed: the rerun step first merges main when it moved,
+/// and reruns the failed jobs once per pushed commit only when it had not;
+/// they park when they fail again. Otherwise wait.
 ///
 /// GitHub can go on showing a rerun run's failed first attempt for a while,
 /// so a failure parks after a rerun only when its attempt is at least the one
@@ -952,6 +964,29 @@ mod tests {
             }
             other => panic!("expected a park, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_merge_before_a_rerun_keeps_the_lane_s_job_with_a_repair_of_its_own() {
+        let built = Event::Built {
+            job: JobId(1),
+            commit: sha("c1"),
+        };
+        let repaired = Event::CheckRepaired {
+            job: JobId(2),
+            commit: sha("c2"),
+        };
+        let mut events = vec![claimed(), built, repaired];
+        assert!(Facts::fold(&events).repaired);
+        events.push(Event::MainMergedBeforeRerun { commit: sha("m1") });
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.head, Some(sha("m1")));
+        assert_eq!(facts.head_job, Some(JobKind::Build));
+        assert!(!facts.repaired);
+        assert_eq!(facts.main_merges, 0);
+        // A merge for a conflicting read keeps the present rule: no job.
+        events.push(Event::MainMerged { commit: sha("m2") });
+        assert_eq!(Facts::fold(&events).head_job, None);
     }
 
     #[test]

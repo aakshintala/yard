@@ -1684,6 +1684,8 @@ fn a_failed_check_is_rerun_once_and_a_second_failure_parks_with_its_name() {
     }
     assert_eq!(world.github.reruns(), [sha("c1")]);
     let reruns = world.record(ticket);
+    // Main was in the branch already, so the rerun came with no merge.
+    assert!(!reruns.contains(&"wait_ci.merged_main_before_rerun".to_string()));
     assert_eq!(
         reruns
             .iter()
@@ -1708,22 +1710,123 @@ fn a_rerun_not_yet_possible_waits_and_one_refused_parks_and_neither_is_recorded(
     );
 
     world.github.answer_next_rerun(Rerun::Refused(
-        "GitHub refused to rerun CI run 1".to_string(),
+        "403: Must have admin rights to Repository.".to_string(),
     ));
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
+    assert_eq!(report.step, Step::WaitCi);
     assert_eq!(report.reason, ParkReason::CiFailed);
     assert_eq!(
         report.seen,
-        "failed checks cannot be rerun: GitHub refused to rerun CI run 1"
+        "CI failed on ci; rerun refused: 403: Must have admin rights to Repository."
     );
+    // Not retried: the park is the pass's end, and only one rerun was asked.
+    assert!(world.github.reruns().is_empty());
     assert!(
         !world
             .record(ticket)
             .iter()
             .any(|name| name == "wait_ci.rerun")
     );
+}
+
+/// A ticket whose PR at `c1` waits on a pending `ci`, then shows it failed,
+/// with main moved to `m1` since the branch was made.
+fn ci_failed_after_main_moved(world: &World) -> TicketId {
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    let pending = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::ChecksPending,
+    };
+    assert_eq!(world.run(ticket).outcome, pending);
+    let failed = FakeGitHub::snapshot(&sha("c1"), CheckState::Failed);
+    world.github.set_pr(PrNumber(1), failed).unwrap();
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    ticket
+}
+
+/// The names in `record` from the merge before a rerun on, `count` of them.
+fn from_ci_merge(record: &[String], count: usize) -> Vec<String> {
+    let at = record
+        .iter()
+        .position(|name| name == "wait_ci.merged_main_before_rerun");
+    record[at.expect("a merge before a rerun")..][..count].to_vec()
+}
+
+#[test]
+fn a_ci_failure_after_main_moved_merges_main_and_a_failing_merged_tree_goes_to_the_build() {
+    let world = World::new();
+    // The build's check passes; the merged tree's fails on a test the base
+    // passes, as a new enum variant meeting a new exhaustive match would.
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Succeeded, JobOutput::None);
+    let output = local_failure(&[], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    let ticket = ci_failed_after_main_moved(&world);
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let record = world.record(ticket);
+    assert_eq!(
+        from_ci_merge(&record, 5),
+        [
+            "wait_ci.merged_main_before_rerun",
+            "check.failed",
+            "check.repaired",
+            "check.done",
+            "push.done"
+        ]
+    );
+    let builds = jobs_of(&world, JobKind::Build);
+    assert_eq!(builds.len(), 2);
+    assert_eq!(builds[1].brief, builds[0].brief);
+    assert!(builds[1].repair.is_some());
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("c2")]);
+    assert!(world.github.reruns().is_empty());
+    assert!(record.contains(&"merge.done".to_string()));
+}
+
+#[test]
+fn a_ci_failure_after_main_moved_pushes_a_merged_tree_that_passes_and_asks_no_rerun() {
+    let world = World::new();
+    let ticket = ci_failed_after_main_moved(&world);
+
+    let report = world.run(ticket);
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                step: Step::WaitCi,
+                on: Wait::Pr(PrWait::StaleHead { .. })
+            }
+        ),
+        "{report:?}"
+    );
+    assert_eq!(
+        from_ci_merge(&world.record(ticket), 3),
+        [
+            "wait_ci.merged_main_before_rerun",
+            "check.done",
+            "push.done"
+        ]
+    );
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("m1")]);
+    assert!(world.github.reruns().is_empty());
+    assert!(!world.record(ticket).contains(&"wait_ci.rerun".to_string()));
+
+    // CI runs on the merge, and a failure there, with main in the branch,
+    // asks for a rerun of the merge.
+    let failed = FakeGitHub::snapshot(&sha("m1"), CheckState::Failed);
+    world.github.set_pr(PrNumber(1), failed).unwrap();
+    let rerun = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::Rerun,
+    };
+    assert_eq!(world.run(ticket).outcome, rerun);
+    assert_eq!(world.github.reruns(), [sha("m1")]);
 }
 
 #[test]

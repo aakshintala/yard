@@ -59,7 +59,8 @@ impl FakeGit {
     }
 
     /// What `merge_main` returns from now on. The default is `UpToDate`. A
-    /// `Merged` commit becomes the branch head.
+    /// `Merged` commit becomes the branch head; once it is, merging again is
+    /// `UpToDate`.
     pub fn set_merge_main(&self, result: MergeMain) {
         *self.merge_main.borrow_mut() = result;
     }
@@ -151,9 +152,13 @@ impl Git for FakeGit {
         Ok(head)
     }
 
+    /// A `Merged` commit already at the head is `UpToDate`: main is in it.
     fn merge_main(&self, _worktree: &Worktree) -> Result<MergeMain, PortError> {
         let result = self.merge_main.borrow().clone();
         if let MergeMain::Merged(commit) = &result {
+            if self.head.borrow().as_ref() == Some(commit) {
+                return Ok(MergeMain::UpToDate);
+            }
             *self.head.borrow_mut() = Some(commit.clone());
         }
         Ok(result)

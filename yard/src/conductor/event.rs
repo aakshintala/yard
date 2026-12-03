@@ -76,6 +76,12 @@ pub enum Event {
     /// merging main into the branch made `commit`, the new head.
     #[serde(rename = "wait_ci.merged_main")]
     MainMerged { commit: CommitSha },
+    /// CI failed on the pushed head and main had commits the branch lacked,
+    /// so main was merged before any rerun was asked: `commit` is the new
+    /// head. Unlike [`Event::MainMerged`] it keeps the lane's last build or
+    /// fix as the head's job, with a check repair of its own.
+    #[serde(rename = "wait_ci.merged_main_before_rerun")]
+    MainMergedBeforeRerun { commit: CommitSha },
     /// `test` failed in CI on `commit` and passed when rerun.
     #[serde(rename = "flake.seen")]
     FlakeSeen { test: String, commit: CommitSha },
