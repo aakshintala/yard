@@ -24,7 +24,7 @@ function boot({ fixtures, fetch, hash = "", wide = false }) {
     document, URLSearchParams, JSON, Promise, Date, setTimeout, clearTimeout, console,
     location: { search: fixtures ? "?fixtures=1" : "", hash },
     window: { addEventListener: (n, f) => { winListeners[n] = f; }, scrollTo() {}, matchMedia: () => ({ matches: isWide }) },
-    setInterval() {}, fetch,
+    setInterval() {}, fetch, AbortSignal: { timeout: ms => AbortSignal.timeout(Math.min(ms, 50)) },
     localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) }
   });
   vm.runInContext(src, ctx);
@@ -293,6 +293,54 @@ test("a draft reply survives switching to another topic and back", async () => {
   assert.doesNotMatch(page.run(`topicView(${JSON.stringify(topic(2))})`), /half a thought/);
   page.go("needs/topic/1");
   assert.match(page.run(`topicView(${JSON.stringify(topic(1))})`), /half a thought/);
+});
+
+/* A fetch over fixtures/*.json for the real api/ paths; `over` maps a path to a reply (or a function), else the fixture. */
+const fixtureFetch = over => async url => {
+  const name = url.replace(/^api\//, "");
+  if (name in over) return over[name]();
+  const file = path.join(__dirname, "fixtures", name.startsWith("topics?") ? "topics.json" : `${name}.json`);
+  const body = name.startsWith("topics?") ? JSON.stringify({ topics: [], next_before: null }) : fs.readFileSync(file, "utf8");
+  return { ok: true, status: 200, text: async () => body };
+};
+
+test("leaving a detail that failed to load clears its error from the footer", async () => {
+  const page = boot({ fixtures: false, hash: "#tickets/t/t-999", fetch: fixtureFetch({ "tickets/t-999": down }) });
+  await tick(); await tick();
+  assert.match(page.el("#foot").textContent, /Could not reach/);
+  page.go("tickets");
+  for (let i = 0; i < 5; i++) await tick();
+  await page.run("refresh()");
+  assert.doesNotMatch(page.el("#foot").textContent, /Could not reach/);
+});
+
+test("a topic that closes after Show older does not drop another closed topic", async () => {
+  let closed = closedTopics(25, { ticket: null });
+  const reply = url => {
+    const q = new URLSearchParams(url.split("?")[1]);
+    const before = q.get("before");
+    const all = closed.slice().sort((a, b) => b.closed_post - a.closed_post).filter(t => !before || t.closed_post < Number(before));
+    const pg = all.slice(0, 20);
+    return { ok: true, status: 200, text: async () => JSON.stringify({ topics: pg, next_before: all.length > 20 ? pg[19].closed_post : null }) };
+  };
+  const page = boot({ fixtures: false, hash: "#needs/archive/closed", fetch: async url => /^api\/topics\?state=closed/.test(url) ? reply(url) : fixtureFetch({})(url) });
+  await tick(); await tick();
+  const first = page.run('data["topics?state=closed"]');
+  await page.click({ dataset: { older: String(first.next_before) } });
+  assert.equal(page.run("older.length"), 5);
+  closed = [...closed, ...closedTopics(1, { id: 5000, title: "newest", closed_post: 9500 })];
+  await page.run("refresh()");
+  const shown = new Set(page.run('data["topics?state=closed"].topics.concat(older).map(t => t.id)'));
+  assert.equal(shown.size, 26);
+  assert.equal(page.run('data["topics?state=closed"].topics.concat(older)').length, 26);
+});
+
+test("a fetch that never completes becomes an error in the footer", async () => {
+  const never = (url, opt) => new Promise((_, rej) => opt.signal.addEventListener("abort", () => rej(new Error("timed out"))));
+  const page = boot({ fixtures: false, fetch: never });
+  await new Promise(r => setTimeout(r, 120));
+  assert.equal(page.run('errors["needs-you"]'), "timed out");
+  assert.match(page.el("#foot").textContent, /Could not reach yardd/);
 });
 
 (async () => {

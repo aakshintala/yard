@@ -4,6 +4,7 @@
 
 const FIXTURES = new URLSearchParams(location.search).get("fixtures") === "1";
 const POLL_MS = 10000;
+const FETCH_MS = 8000; // a request that has not finished by then fails, so a stalled one cannot hold the poll
 const state = { tab: "needs", tseg: "flight", afilter: "all", detail: null, src: null, seek: false };
 const data = {};   // endpoint name -> parsed JSON
 const raw = {};    // endpoint name -> response text, to skip redraws when nothing changed
@@ -25,9 +26,10 @@ function fixtureTopics(name, text) {
   const page = ts.slice(0, PAGE);
   return JSON.stringify({ topics: page, next_before: ts.length > PAGE ? page[PAGE - 1].closed_post : null });
 }
+const getJSON = url => fetch(url, { cache: "no-store", headers: { Accept: "application/json" }, signal: AbortSignal.timeout(FETCH_MS) });
 async function load(name) {
   try {
-    const r = await fetch(source(name), { cache: "no-store", headers: { Accept: "application/json" } });
+    const r = await getJSON(source(name));
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     let text = await r.text();
     if (FIXTURES && name.startsWith("topics?")) text = fixtureTopics(name, text);
@@ -63,6 +65,8 @@ async function refresh() {
       const names = new Set(["needs-you", TAB_SOURCE[state.tab]]);
       detailSources().forEach(n => names.add(n));
       const changed = await Promise.all([...names].map(load));
+      for (const n of Object.keys(errors)) if (!names.has(n)) delete errors[n];   // an endpoint no longer on screen is not polled, so its error would never clear
+      if (await syncOlder()) changed.push(true);
       if (![...names].some(n => errors[n])) updatedAt = Date.now();
       if (changed.some(Boolean)) { render(); renderDetail(false); }
       renderFoot();
@@ -320,7 +324,7 @@ function openDetail(kind, id) {
   if (!state.detail) lastFocus = document.activeElement;
   state.detail = { kind, id };
   state.src = pendingSrc || null; pendingSrc = undefined;
-  older.length = 0; older.next = undefined;
+  older.length = 0; older.next = undefined; older.start = undefined;
   renderDetail(true);
   $("#detail").hidden = false; $("#detail").scrollTop = 0;
   if (kind === "t" && state.tab === "tickets") { state.seek = true; if (data.tickets) render(); }   // render marks the row
@@ -340,21 +344,48 @@ function closeDetail() {
 }
 /* Closed pages after the first, in the archive and on a ticket page, fetched by "Show older"; polling refreshes only the first. */
 const older = [];
+older.start = undefined;   // the cursor the first older page was fetched with
 const olderButton = first => { const next = older.next === undefined ? first : older.next; return next != null ? `<button type="button" class="btn" data-older="${esc(next)}">Show older</button>` : ""; };
 /* The closed-topics query behind the open archive or ticket page. */
 const closedQuery = () => state.detail.kind === "t" ? `topics?state=closed&ticket=${encodeURIComponent(state.detail.id)}` : "topics?state=closed";
+/* One page of closed topics older than `before`. */
+async function closedPage(before) {
+  const name = `${closedQuery()}&before=${encodeURIComponent(before)}`;
+  const r = await getJSON(source(name));
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const text = await r.text();
+  return JSON.parse(FIXTURES ? fixtureTopics(name, text) : text);
+}
 /* The next page of closed topics: true when it was added, else toasts why not. */
 async function loadOlder(before) {
-  const d = state.detail, name = `${closedQuery()}&before=${encodeURIComponent(before)}`;
+  const d = state.detail;
   try {
-    const r = await fetch(source(name), { cache: "no-store", headers: { Accept: "application/json" } });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const text = await r.text();
-    const j = JSON.parse(FIXTURES ? fixtureTopics(name, text) : text);
+    const j = await closedPage(before);
     if (state.detail !== d) return false;   // the owner moved on while it loaded
+    if (!older.length) older.start = before;
     older.push(...j.topics); older.next = j.next_before;
     return true;
   } catch (e) { toast(`Could not load older topics: ${e.message}`); return false; }
+}
+/* When a topic closes, the first page's last topic drops off it and the older pages start below that topic.
+   Fetch the pages again from the first page's new cursor, down to the oldest topic held. True when the list changed. */
+async function syncOlder() {
+  const d = state.detail, first = d && (d.kind === "t" || d.kind === "archive") ? data[closedQuery()] : null;
+  if (!first || !older.length || String(first.next_before) === String(older.start)) return false;
+  try {
+    const held = older.next, got = [];
+    let before = first.next_before, next = before;
+    while (before != null) {
+      const j = await closedPage(before);
+      if (state.detail !== d) return false;
+      got.push(...j.topics); next = before = j.next_before;
+      if (held != null && before != null && Number(before) <= Number(held)) break;   // reached the oldest page held
+    }
+    const onFirst = new Set(first.topics.map(t => t.id));
+    older.length = 0; older.push(...got.filter(t => !onFirst.has(t.id)));
+    older.next = next; older.start = first.next_before;
+    return true;
+  } catch (e) { return false; }   // keep the list as it is; the next poll tries again
 }
 function detailLabel() {
   const d = state.detail, t = data[`topics/${d.id}`];
