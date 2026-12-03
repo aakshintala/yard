@@ -28,7 +28,7 @@ use crate::cli::{
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
-use crate::dispatcher::{admit, pass};
+use crate::dispatcher::{admit, parked, pass};
 use crate::ports::clock::Clock;
 use crate::store::{Store, StoreError};
 use crate::types::TicketId;
@@ -347,6 +347,9 @@ impl Server {
     }
 
     fn status(&self) -> Result<Output, CliError> {
+        let store = Store::open_configured(&self.config, self.clock.clone())?;
+        let held = store.held_by(&holder(&self.config.service.host))?;
+        let parked = parked(&store, &held)?;
         let state = self.shared.lock().clone();
         let slots = &self.shared.slots;
         let value = json!({
@@ -354,6 +357,7 @@ impl Server {
             "paused": state.paused,
             "red": state.red,
             "running": state.running,
+            "parked": parked,
             "builds": {"in_use": slots.in_use(), "cap": slots.cap()},
         });
         let mut text = match state.paused {
@@ -367,6 +371,8 @@ impl Server {
         text += &format!("\nred main: {}", list(state.red.into_iter().collect()));
         let running = state.running.iter().map(ToString::to_string).collect();
         text += &format!("\nrunning: {}", list(running));
+        let parked = parked.iter().map(ToString::to_string).collect();
+        text += &format!("\nparked: {}", list(parked));
         text += &format!("\nbuilds: {} of {}", slots.in_use(), slots.cap());
         Ok(Output {
             value,

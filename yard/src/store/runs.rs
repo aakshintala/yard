@@ -102,6 +102,16 @@ impl Store {
         Ok(())
     }
 
+    /// Whether a run of the ticket started after the event numbered `seq`
+    /// was written.
+    pub fn ran_after(&self, ticket: TicketId, seq: i64) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM runs WHERE ticket_id = ?1 AND COALESCE(after_seq, 0) >= ?2)",
+            params![ticket.0, seq],
+            |row| row.get(0),
+        )?)
+    }
+
     /// A ticket's runs, oldest first.
     pub fn runs(&self, ticket: TicketId) -> Result<Vec<Run>, StoreError> {
         let mut statement = self.conn.prepare(

@@ -63,6 +63,8 @@ pub struct Facts {
     pub fix_report: Option<String>,
     /// The findings the last fix was sent, when its record names them.
     pub fix_findings: Vec<FindingId>,
+    /// Of those, the ones the last fix's report claims no fix for.
+    pub fix_unclaimed: Vec<FindingId>,
     /// The findings surveyor settled. Settlement is final: a verify that
     /// names one, before or after, does not open it again.
     pub settled: Vec<FindingId>,
@@ -354,9 +356,11 @@ impl Facts {
                     commit,
                     report,
                     findings,
+                    unclaimed,
                     ..
                 } => {
                     facts.fix_findings = findings.clone();
+                    facts.fix_unclaimed = unclaimed.clone();
                     facts.repaired_merge = None;
                     facts.fix_base = facts.head.replace(commit.clone());
                     facts.head_job = Some(JobKind::Fix);
@@ -853,6 +857,7 @@ mod tests {
             round: number,
             report: None,
             findings: Vec::new(),
+            unclaimed: Vec::new(),
         }];
         events.extend(shipped(&commit));
         events.push(Event::Verified {
@@ -980,6 +985,7 @@ mod tests {
             report: None,
             round: 1,
             findings: Vec::new(),
+            unclaimed: Vec::new(),
         });
         assert_eq!(at(&events, None), Position::Run(Step::Check));
         events.extend(shipped("c2"));
@@ -1004,6 +1010,7 @@ mod tests {
             report: None,
             round: 1,
             findings: Vec::new(),
+            unclaimed: Vec::new(),
         });
         events.extend(shipped("c2"));
         events.push(Event::FindingsSettled {
@@ -1131,6 +1138,7 @@ mod tests {
             report: None,
             round: 5,
             findings: Vec::new(),
+            unclaimed: Vec::new(),
         });
         let derived = position(TicketKind::Task, &events, None);
         assert_eq!(derived.position, Position::Run(Step::Check));
@@ -1679,6 +1687,7 @@ mod tests {
             report: None,
             round: 1,
             findings: Vec::new(),
+            unclaimed: Vec::new(),
         });
         events.extend(shipped("c2"));
         assert_eq!(Facts::fold(&events).fix_base, Some(sha("c1")));
@@ -1725,6 +1734,7 @@ mod tests {
             report: None,
             round: 1,
             findings: Vec::new(),
+            unclaimed: Vec::new(),
         });
         events.extend(shipped("c2"));
         events.push(Event::FindingsSettled {
@@ -1806,6 +1816,7 @@ mod tests {
             report: None,
             round: 1,
             findings: Vec::new(),
+            unclaimed: Vec::new(),
         });
         events.push(Event::WorktreeMoved { commit: sha("x9") });
         events.extend(shipped("x9"));

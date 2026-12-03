@@ -306,13 +306,14 @@ fn a_review_finding_is_fixed_and_verified_before_the_merge() {
         ]
     );
 
-    // The fix and the verify were each given the finding, and the verify
-    // closed it.
+    // The fix and the verify were each given the finding, the verify with
+    // the fix's claim beside it, and the verify closed it.
     let started = world.jobs.started();
     for kind in [JobKind::Fix, JobKind::Verify] {
         let spec = started.iter().find(|spec| spec.kind == kind).unwrap();
         assert_eq!(spec.findings.len(), 1, "{kind}");
-        assert_eq!(spec.findings[0].body, finding, "{kind}");
+        let body = &spec.findings[0].body;
+        assert_eq!(body.lines().next(), Some(finding), "{kind}");
     }
     assert_eq!(world.store.open_findings(ticket).unwrap(), Vec::new());
 
@@ -3147,6 +3148,79 @@ fn a_fix_that_changes_nothing_keeps_the_head_and_the_verify_gets_its_report() {
     assert_eq!(world.git.pushed(), [sha("c1")]);
 }
 
+/// Review three findings, fix them with `report` as the fix job's final
+/// text, and drive to the end: the `fix.done` payload and the verify's spec.
+fn fix_with_report(report: &str) -> (serde_json::Value, JobSpec) {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let review = JobOutput::Review {
+        findings: ["a.rs:1: one", "b.rs:2: two", "c.rs:3: three"]
+            .map(String::from)
+            .to_vec(),
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    world
+        .jobs
+        .script_text(JobKind::Fix, JobState::Succeeded, JobOutput::None, report);
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+    let events = world.store.events(ticket).unwrap();
+    let fixed = events.into_iter().find(|e| e.name == "fix.done").unwrap();
+    let started = world.jobs.started();
+    let verify = started
+        .into_iter()
+        .find(|s| s.kind == JobKind::Verify)
+        .unwrap();
+    (fixed.payload, verify)
+}
+
+/// A fix report with a `FIXED` line for every finding records none
+/// unclaimed, and the verify sees each claim beside its finding, in order.
+#[test]
+fn a_fix_that_claims_every_finding_records_none_unclaimed() {
+    let report = "F-1: FIXED a.rs:1 one_is_kept\nF-2: FIXED b.rs:2 two_is_kept\n\
+                  F-3: FIXED docs/c.md:3 no test: a doc line\nSTATUS: DONE";
+    let (fixed, verify) = fix_with_report(report);
+    assert_eq!(fixed["findings"], serde_json::json!([1, 2, 3]));
+    assert!(fixed.get("unclaimed").is_none(), "{fixed}");
+    let ids: Vec<u64> = verify.findings.iter().map(|f| f.id.0 as u64).collect();
+    assert_eq!(ids, [1, 2, 3]);
+    assert!(
+        verify.findings[1]
+            .body
+            .ends_with("The fix's claim: F-2: FIXED b.rs:2 two_is_kept"),
+        "{}",
+        verify.findings[1].body
+    );
+}
+
+/// A finding the report has no line for, and one it marks `NOT FIXED`, are
+/// recorded unclaimed; the verify sees them first, with their claims, and
+/// the ticket still ends: the verify decides.
+#[test]
+fn a_fix_report_missing_a_line_or_not_fixed_records_it_unclaimed() {
+    let report = "F-1: FIXED a.rs:1 one_is_kept\nF-3: NOT FIXED c.rs:3 is right as it is\n\
+                  STATUS: DONE";
+    let (fixed, verify) = fix_with_report(report);
+    assert_eq!(fixed["unclaimed"], serde_json::json!([2, 3]));
+    let ids: Vec<u64> = verify.findings.iter().map(|f| f.id.0 as u64).collect();
+    assert_eq!(ids, [2, 3, 1]);
+    let bodies: Vec<&str> = verify.findings.iter().map(|f| f.body.as_str()).collect();
+    assert!(bodies[0].starts_with("b.rs:2: two\n"), "{}", bodies[0]);
+    assert!(
+        bodies[0].ends_with("The fix's claim: unclaimed: the fix wrote no line for it"),
+        "{}",
+        bodies[0]
+    );
+    assert!(
+        bodies[1].ends_with("The fix's claim: unclaimed: F-3: NOT FIXED c.rs:3 is right as it is"),
+        "{}",
+        bodies[1]
+    );
+    assert!(bodies[2].ends_with("The fix's claim: F-1: FIXED a.rs:1 one_is_kept"));
+}
+
 /// A pass that dies after the fix job's commit and before `fix.done` leaves
 /// nothing to commit. The resumed pass takes the head from the worktree, so
 /// the fix commit is pushed and the verify gets a diff, not an empty range.
@@ -4243,6 +4317,7 @@ fn the_push_loop_from_the_incident_parks_and_after_an_unpark_reaches_the_ci_wait
             round: 1,
             report: None,
             findings: Vec::new(),
+            unclaimed: Vec::new(),
         },
         Event::Checked {
             job: JobId(5),

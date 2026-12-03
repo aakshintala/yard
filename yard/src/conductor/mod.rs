@@ -5,6 +5,7 @@
 //! happened and starts again.
 
 mod adopt;
+mod claims;
 mod drive;
 mod event;
 mod position;
