@@ -4,6 +4,7 @@
       "name": "box",
       "lanes": 4,
       "lanes_busy": 3,
+      "lanes_held_parked": 2,
       "builds": 2,
       "builds_busy": 1
     },
@@ -11,6 +12,7 @@
       "name": "mac",
       "lanes": 2,
       "lanes_busy": 1,
+      "lanes_held_parked": 0,
       "builds": 1,
       "builds_busy": 0
     }

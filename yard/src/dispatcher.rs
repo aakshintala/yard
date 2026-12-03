@@ -22,7 +22,7 @@
 //! `pass_failed`.
 
 use std::any::Any;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -409,19 +409,11 @@ pub fn admit(
     }
     let held = store.held_by(&holder(&config.service.host))?;
     let running = shared.lock().running.clone();
-    // Only a ticket that takes a lane counts against the cap and shares its
-    // repo with a sweep: a parked ticket gave its lane up, and an unparked
-    // one has not taken one again.
-    let mut in_flight = Vec::new();
-    for other in held.iter().chain(&running) {
-        if *other == id || in_flight.iter().any(|known: &Ticket| known.id == *other) {
-            continue;
-        }
-        if !running.contains(other) && standing(store, *other)? != Standing::Taking {
-            continue;
-        }
-        in_flight.push(store.ticket(*other)?);
-    }
+    let in_flight = lanes_in_use(store, &held, &running, Some(id))?
+        .taking
+        .into_iter()
+        .map(|other| store.ticket(other))
+        .collect::<Result<Vec<Ticket>, _>>()?;
     // A ticket this host does not hold, or one unparked and waiting, takes a
     // lane and its repo's share with a sweep when its pass starts.
     let starting = !held.contains(&id) || standing(store, id)? == Standing::Waiting;
@@ -459,6 +451,46 @@ pub fn admit(
     }
     state.running.insert(id);
     Ok(Ok(()))
+}
+
+/// A host's tickets as the lane cap counts them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LaneUse {
+    /// The tickets that take a lane: running ones, and held ones neither
+    /// parked nor unparked and waiting for a run.
+    pub taking: Vec<TicketId>,
+    /// The held tickets that take no lane: parked, or unparked with no run
+    /// started since.
+    pub held_parked: Vec<TicketId>,
+}
+
+/// How the lane cap counts `held` (the host's live claims) and `running`
+/// (its running passes; empty for a host this service does not run), less
+/// `exclude`, the ticket `admit` is judging. Only a ticket that takes a lane
+/// counts against the cap and shares its repo with a sweep: a parked ticket
+/// gave its lane up, and an unparked one has not taken one again. `admit`,
+/// the console and `yard status` all count lanes here.
+pub fn lanes_in_use(
+    store: &Store,
+    held: &[TicketId],
+    running: &BTreeSet<TicketId>,
+    exclude: Option<TicketId>,
+) -> Result<LaneUse, StoreError> {
+    let mut lanes = LaneUse::default();
+    for other in held.iter().chain(running) {
+        if Some(*other) == exclude
+            || lanes.taking.contains(other)
+            || lanes.held_parked.contains(other)
+        {
+            continue;
+        }
+        if running.contains(other) || standing(store, *other)? == Standing::Taking {
+            lanes.taking.push(*other);
+        } else {
+            lanes.held_parked.push(*other);
+        }
+    }
+    Ok(lanes)
 }
 
 /// How a held ticket stands with the lane cap.

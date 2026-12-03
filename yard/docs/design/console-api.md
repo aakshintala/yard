@@ -214,7 +214,7 @@ A role's row is one of its `decision`, `alert` or `report` posts; other posts by
 
 ### GET /api/status
 
-The whole `yard status` payload (contracts.md, Service): `host`, `paused`, `red`, `running`, `parked` (the ids this host holds that are stopped), `parks` (every parked ticket as `{ticket, reason, taker, since}`) and `builds`. A signed-in session only: without one, 401 `sign_in`. Fixture: `fixtures/status.json`.
+The whole `yard status` payload (contracts.md, Service): `host`, `paused`, `red`, `running`, `parked` (the ids this host holds that are stopped), `parks` (every parked ticket as `{ticket, reason, taker, since}`), `lanes` (`{in_use, cap}`, the lane cap's count) and `builds`. A signed-in session only: without one, 401 `sign_in`. Fixture: `fixtures/status.json`.
 
 ### GET /api/system
 
@@ -224,7 +224,8 @@ Fixture: `fixtures/system.json`.
 |---|---|---|---|
 | `hosts[].name` | string | Lane host | slots.host |
 | `hosts[].lanes` | integer | Lane cap | slots.lane_cap |
-| `hosts[].lanes_busy` | integer | Lanes in use | live claims on that host (the lane cap's count, contracts.md Service) |
+| `hosts[].lanes_busy` | integer | Lanes in use | the lane cap's own count (contracts.md Service): running tickets and held ones neither parked nor unparked and waiting for a run |
+| `hosts[].lanes_held_parked` | integer | Held tickets that take no lane | live claims on that host stopped by `parked` or `spend.stopped`, or unparked with no run started since |
 | `hosts[].builds` | integer | Build slot cap | slots.build_cap |
 | `hosts[].builds_busy` | integer | Build slots in use | memory: the build cap's count |
 | `launching.on` | bool | Launching is on | memory (pause state) |

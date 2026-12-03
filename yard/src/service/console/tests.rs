@@ -278,6 +278,61 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
     assert_eq!(value["backup"]["nightly_at"], Value::Null);
 }
 
+/// `lanes_busy` is the lane cap's count: a parked hold and an unparked one
+/// not yet run take no lane, and `lanes_held_parked` counts them.
+#[test]
+fn api_system_counts_lanes_as_the_cap_does() {
+    let world = world("system-lanes", Duration::from_secs(5));
+    let host = holder(&world.config.service.host);
+    let mut tickets = Vec::new();
+    for n in 0..6 {
+        let new = NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: format!("Ticket {n}"),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        };
+        let id = world.store.new_ticket(&new).unwrap().id;
+        world
+            .store
+            .claim(id, &host, Duration::from_secs(60))
+            .unwrap();
+        tickets.push(id);
+    }
+    world.shared.lock().running.extend(&tickets[..4]);
+    let park = json!({"reason": "questions", "step": "build"});
+    world
+        .store
+        .append_event(tickets[4], "parked", &park)
+        .unwrap();
+    world
+        .store
+        .append_event(tickets[5], "parked", &park)
+        .unwrap();
+    world
+        .store
+        .append_event(
+            tickets[5],
+            crate::dispatcher::UNPARKED,
+            &json!({ "by": "yard unpark" }),
+        )
+        .unwrap();
+
+    let answer = get(world.addr, "/api/system");
+    assert_eq!(status(&answer), "200");
+    let value: Value = serde_json::from_str(body(&answer)).unwrap();
+    let host = &value["hosts"][0];
+    assert_eq!(
+        (&host["lanes_busy"], &host["lanes_held_parked"]),
+        (&json!(4), &json!(2)),
+        "{value}"
+    );
+}
+
 #[test]
 fn bad_requests_get_their_status() {
     let world = world("bad", Duration::from_secs(5));

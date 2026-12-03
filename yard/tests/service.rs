@@ -343,6 +343,14 @@ fn status_lists_parks_with_taker_and_a_park_move_changes_the_taker() {
     world.clock.advance(Duration::from_secs(60 * 60));
 
     let status = world.ask(&["status"]);
+    // Parked tickets take no lane.
+    assert_eq!(status.value["lanes"]["in_use"], 0);
+    let cap = &status.value["lanes"]["cap"];
+    assert!(
+        status.text.contains(&format!("\nlanes: 0 of {cap}\n")),
+        "{}",
+        status.text
+    );
     let since = |id: TicketId| world.store.events(id).unwrap().last().unwrap().at;
     assert_eq!(
         status.value["parks"],
