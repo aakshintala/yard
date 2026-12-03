@@ -1134,6 +1134,65 @@ mod tests {
         dispatcher.settle();
     }
 
+    /// Every pass ends in a `NoModel` wait for the same reason.
+    struct NoEntry(&'static str);
+
+    impl Lanes for NoEntry {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            Ok(Report {
+                outcome: Outcome::Wait {
+                    step: Step::Review,
+                    on: Wait::NoModel(self.0.to_string()),
+                },
+                alerts: Vec::new(),
+            })
+        }
+
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+    }
+
+    /// The dispatcher's own pass keeps a successful `NoModel` report: it
+    /// notes the reason it told the operator, and retries after the wait.
+    #[test]
+    fn a_pass_that_waits_on_no_model_is_told_to_the_operator_and_retried_later() {
+        let config = config("no-model-pass");
+        let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+            1_000_000,
+        )));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        let shared = Shared::new(1);
+        shared.lock().running.insert(id);
+
+        let lanes = NoEntry("a-2 (family a wrote the change)");
+        let result = pass(&lanes, &shared, &clock, &config, id).unwrap();
+        assert!(matches!(
+            result.outcome,
+            Outcome::Wait {
+                step: Step::Review,
+                on: Wait::NoModel(_)
+            }
+        ));
+        let state = shared.lock();
+        assert_eq!(
+            state.no_model.get(&id).map(String::as_str),
+            Some("a-2 (family a wrote the change)")
+        );
+        assert!(state.not_before.contains_key(&id));
+        assert!(!state.running.contains(&id));
+    }
+
     #[test]
     fn a_no_model_wait_is_told_once_naming_the_step_and_that_no_entry_is_usable() {
         let wait = |why: &str| {
