@@ -26,8 +26,8 @@ Nothing in flight has to survive the switch (spec, constraint 6). That rule deci
 |---|---|---|
 | Open issue | A ticket, published, with its issue number | The spec's import |
 | Closed issue and its comments | A read-only archive row, searchable | Rulings are cited by id long after close |
-| Category label | `kind`, by a map in config (section 2) | |
-| State label | The ticket's state at import (section 3). The label itself is not carried | Yard's record is the state; a copied label drifts |
+| Category label | `kind`, by a map in config (section 2). The label stays on the issue when the repo's config carries it | A repo's CI may read it: a `bug` label can gate a PR on a failing commit |
+| Process label (ready, blocked, needs a plan, needs an answer, needs triage) | The ticket's state at import (section 3). The label is not carried, and is taken off the issue at the switch | Yard's record is the state; a copied label drifts |
 | Area label, milestone | Carried as `labels` and `milestone` (section 2) | Scope and release gating are read from them |
 | A ruling comment | A decision on the ticket, with its old id kept as `ref` | A build brief carries a ticket's decisions (roles.md) |
 | The latest plan comment | A note on the ticket (`yard note`) | The next build should read it |
@@ -41,13 +41,13 @@ Nothing in flight has to survive the switch (spec, constraint 6). That rule deci
 
 | Field | What it is | Who writes it |
 |---|---|---|
-| `labels` | A set of strings. Yard gives none a meaning. A repo's config names which are carried: `[repos."<owner>/<name>"] labels = ["area:*", "accessibility"]` | The import; then `yard ticket label <ticket> <label>` and `--remove` |
+| `labels` | A set of strings. Yard gives none a meaning. A repo's config names which are carried: `[repos."<owner>/<name>"] labels = ["area:*", "bug", "enhancement", "test-only"]` | The import; then `yard ticket label <ticket> <label>` and `--remove` |
 | `milestone` | One string, or none | The same, `yard ticket milestone` |
 | `branch` | The branch the ticket's work is on, when it is not yard's own `yard/t-<n>` | The import only |
 | `diagnose_first` | The ticket gets a diagnose step before its build, whatever its kind | The import; `yard ticket new --diagnose-first` |
 | `hold` | A condition that ends by itself, before which the ticket is not ready (section 3) | The import; `yard ticket hold` |
 
-`yard ticket list` filters by `--label` and `--milestone`. Both are published to the issue, so the public view of scope does not change.
+`yard ticket list` filters by `--label` and `--milestone`. Both are published to the issue. So a small set of labels stays on the public issues, for the record and for CI: the ones the repo's config carries, which must include every label a workflow of the repo reads. The import refuses to run when `[repos."<owner>/<name>"] ci_labels` names a label that `labels` does not carry.
 
 The kind map is config, because another repo's labels differ:
 
@@ -201,6 +201,7 @@ One evening. Every step is a command somebody runs; the order matters.
 
 | # | Step | Who |
 |---|---|---|
+| 0 | The go. The trial's bars and the preconditions holding make the switch possible, not due: the roles report that they hold, and the evening is chosen by the person the product answers to. There is no calendar date | Owner |
 | 1 | The preconditions below hold | Coordinator checks |
 | 2 | Stop the old tools launching. Park every running lane with its reason, or let it merge. About 30 minutes for parks; 4 to 8 hours to let most merge | Scheduler role |
 | 3 | Push every lane's branch. A commit that exists only in a worktree is lost otherwise | Scheduler role |
@@ -209,7 +210,7 @@ One evening. Every step is a command somebody runs; the order matters.
 | 6 | The real import | Coordinator |
 | 7 | Turn the old tools off for the repo: a marker their start, job and merge commands read and refuse on, the same three places as the trial's fence | Tooling role |
 | 8 | Start the roles on yard: their activations, the dispatcher's launches | Coordinator |
-| 9 | Remove the `yard` trial label everywhere; it has no meaning after the switch | Coordinator |
+| 9 | Remove the `yard` trial label and the process labels from every issue; neither has a meaning after the switch | Coordinator |
 
 Preconditions:
 
@@ -241,7 +242,7 @@ What a back-out loses: yard's event history for those tickets stays in the store
 
 After 14 days with no back-out the old tools are removed by their own PRs (spec section 7), and `yard export` stays as the way out of yard for any repo.
 
-Rejected: keeping state labels in step during the 14 days. It would be a second writer of state for every ticket to save one command on a path that should not be taken.
+Rejected: keeping process labels in step during the 14 days. It would be a second writer of state for every ticket to save one command on a path that should not be taken.
 
 ## 9. Roles and briefs
 
@@ -279,10 +280,7 @@ Tickets that cannot run as designed:
 
 | Question | Why it is not settled here |
 |---|---|
-| The date of the trial and of the switch | A decision about when a product's work changes hands |
-| Whether the state labels (ready, blocked, needs a plan) are removed from the public issues at the switch | It changes what a person reading the repo's issues sees |
 | A model that fails on one host only | A reading is per provider, not per host, so nothing records "this entry is dead here". Left to models.md once it has happened under yard |
-| Whether an answer the owner gives a role in the role's own session may be recorded as the owner's | It decides who may speak for the owner in the record. Today only a signed answer can (identities.md section 4) |
 
 ## Contract changes
 
@@ -290,7 +288,7 @@ Tickets that cannot run as designed:
 |---|---|
 | spec.md 4.2 | The import and the pull of outside issues are as this document gives them |
 | contracts.md Store | Tickets gain `labels`, `milestone`, `branch`, `diagnose_first`, `hold`; the ready list leaves out a held ticket; new archive table with a full-text index; decisions gain `ref` |
-| contracts.md Config | `[repos."<owner>/<name>"] labels`; `sighting_logins`, `quiet_close`; `.import` (`kind`, `diagnose_first`, `skip_labels`, `default_kind`, `state`, `blockers`, `unmapped_blocker`, `ruling_pattern`, `plan_pattern`); `.docs`; `[github] issue_poll_secs` |
+| contracts.md Config | `[repos."<owner>/<name>"] labels`, `ci_labels`; `sighting_logins`, `quiet_close`; `.import` (`kind`, `diagnose_first`, `skip_labels`, `default_kind`, `state`, `blockers`, `unmapped_blocker`, `ruling_pattern`, `plan_pattern`); `.docs`; `[github] issue_poll_secs` |
 | contracts.md Events | `parked` reason `imported`; `ticket.reopened`; a close reason `quiet` |
 | contracts.md CLI | `yard import github`, `yard export github`, `yard ticket return`, `yard ticket label`, `yard ticket milestone`, `yard ticket hold`, `yard ticket capture`, `yard ticket new --diagnose-first`, `yard archive search`, `yard archive show`; the mark `not-harness:<name>` |
 | briefs | `{{docs}}`; the existing-work paragraph of section 4 |
@@ -353,6 +351,10 @@ Depends on: V1 to V6.
 Done when:
 - [ ] The steps of section 7 are run end to end against a copy: the repo's issues imported into a scratch store with `--dry-run` reviewed by the three roles, and the differences they find fixed in the maps.
 - [ ] The step list, with the exact commands, is in the install document.
+
+### V7a. An answer given in a role's session
+
+Specified in identities.md section 4a; listed here because the switch needs it: the roles' work with the owner happens in their sessions.
 
 ### V8. Flakes: capture tickets and quiet close
 
