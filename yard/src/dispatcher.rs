@@ -220,6 +220,18 @@ impl Dispatcher {
         let mut medians = Medians::new();
         let mut launched = Vec::new();
         let mut unplaced = std::collections::BTreeMap::new();
+        // A ticket placed on a host that left `[hosts]` waits, whether it
+        // holds a claim, is blocked or is a candidate below.
+        for ticket in self.store.list_tickets()? {
+            if ticket.state != TicketState::Open {
+                continue;
+            }
+            if let Some(on) = placed(&self.store.events(ticket.id)?)
+                .filter(|on| !self.config.hosts.contains_key(*on))
+            {
+                unplaced.insert(ticket.id, (ticket.repo.clone(), not_in_hosts(ticket.id, on)));
+            }
+        }
         let now = self.clock.monotonic();
         for (id, mut host) in candidates {
             if state.not_before.get(&id).is_some_and(|at| *at > now) {
@@ -389,7 +401,8 @@ impl Dispatcher {
 }
 
 /// The caps of `host`: the store's, else the config's, each lowered to
-/// the host's own ceiling from its worker's `capacity`.
+/// the host's own ceiling from its worker's `capacity`. A connected worker
+/// that has not sent its first `capacity` has no caps: zero lanes and builds.
 pub fn caps(
     store: &Store,
     config: &Config,
@@ -404,13 +417,23 @@ pub fn caps(
         lanes: 0,
         builds: 0,
     });
-    if let Some(capacity) = shared.workers.get(host).and_then(|c| c.capacity()) {
-        caps.lanes = capacity
-            .lanes
-            .map_or(caps.lanes, |lanes| caps.lanes.min(lanes));
-        caps.builds = capacity
-            .builds
-            .map_or(caps.builds, |builds| caps.builds.min(builds));
+    if let Some(connection) = shared.workers.get(host) {
+        match connection.capacity() {
+            Some(capacity) => {
+                caps.lanes = capacity
+                    .lanes
+                    .map_or(caps.lanes, |lanes| caps.lanes.min(lanes));
+                caps.builds = capacity
+                    .builds
+                    .map_or(caps.builds, |builds| caps.builds.min(builds));
+            }
+            // Connected, ceiling not heard yet: nothing starts or builds
+            // on the configured limits, which the worker may be below.
+            None => {
+                caps.lanes = 0;
+                caps.builds = 0;
+            }
+        }
     }
     Ok(caps)
 }
@@ -618,7 +641,10 @@ pub fn admit(
     if starting {
         let lanes = caps(store, config, shared, &host)?.lanes;
         let used = in_flight.iter().filter(|(on, _)| *on == host).count();
-        if used >= lanes as usize {
+        // A close ends the ticket's work and starts none, so a ceiling at
+        // or below the lanes in use never keeps it from stopping its job.
+        let closing = events.iter().any(|event| event.name == "close.requested");
+        if used >= lanes as usize && !closing {
             return Ok(Err(format!("all {lanes} lanes on {host} are taken")));
         }
         if sweep_conflict(&ticket, in_flight.iter().map(|(_, other)| other)) {

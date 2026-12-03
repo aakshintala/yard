@@ -3893,6 +3893,110 @@ fn a_ticket_placed_on_a_host_gone_from_the_config_waits_and_never_runs_here() {
 }
 
 #[test]
+fn a_ticket_with_a_live_claim_on_a_host_gone_from_the_config_is_unplaced() {
+    // a holds a live claim on gone-host and is neither ready nor closing;
+    // b is placed there and blocked by c.
+    let mut world = two_hosts("gone-host-claimed", |text| text);
+    let [a, b, c] = ["a", "b", "c"].map(|title| world.ticket(title, TicketKind::Task));
+    let payload = json!({"host": "gone-host"});
+    world.store.append_event(a, "placed", &payload).unwrap();
+    world.store.append_event(b, "placed", &payload).unwrap();
+    world
+        .store
+        .claim(a, "run@gone-host", Duration::from_secs(3600))
+        .unwrap();
+    world.store.block(b, c).unwrap();
+
+    world.tick();
+    let unplaced = world.ask(&["status"]).value["unplaced"].clone();
+    let ids: Vec<&str> = unplaced
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["ticket"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["t-1", "t-2"], "{unplaced}");
+}
+
+#[test]
+fn a_connected_worker_that_has_sent_no_capacity_has_no_caps_until_it_does() {
+    use yard::ports::job_runner::remote::Connection;
+    use yard::worker::protocol::Message;
+    let world = two_hosts("no-capacity-yet", |text| text);
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _peer = std::net::TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let connection = Arc::new(Connection::new("far-host", tcp.accept().unwrap().0));
+    assert!(world.shared.workers.insert(connection.clone()));
+    let caps = || {
+        yard::dispatcher::apply_caps(&world.store, world.config(), &world.shared, "far-host")
+            .unwrap()
+    };
+    assert_eq!(
+        caps(),
+        Caps {
+            lanes: 0,
+            builds: 0
+        }
+    );
+    assert_eq!(world.shared.slots("far-host").cap(), 0);
+    connection.receive(Message::Capacity {
+        lanes: Some(1),
+        builds: None,
+        repos: Vec::new(),
+    });
+    assert_eq!(
+        caps(),
+        Caps {
+            lanes: 1,
+            builds: 1
+        }
+    );
+}
+
+#[test]
+fn a_build_waits_for_the_first_capacity_of_a_worker_that_connected_between_jobs() {
+    use yard::ports::job_runner::remote::Connection;
+    let peer = Mutex::new(None);
+    let started = pass_with_change_before_the_build(
+        "no-capacity-between",
+        |_| (),
+        |shared, ()| {
+            let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let far = std::net::TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+            let connection = Arc::new(Connection::new("far-host", tcp.accept().unwrap().0));
+            assert!(shared.workers.insert(connection));
+            *peer.lock().unwrap() = Some(far);
+        },
+    );
+    assert_eq!(started, [JobKind::Questions]);
+}
+
+#[test]
+fn a_close_runs_though_its_hosts_lane_ceiling_fell_to_zero() {
+    use yard::ports::job_runner::remote::Connection;
+    use yard::worker::protocol::Message;
+    let mut world = two_hosts("close-no-lane", |text| text);
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _peer = std::net::TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let connection = Arc::new(Connection::new("far-host", tcp.accept().unwrap().0));
+    connection.receive(Message::Capacity {
+        lanes: Some(0),
+        builds: None,
+        repos: vec!["example/widgets".to_string()],
+    });
+    assert!(world.shared.workers.insert(connection));
+    let a = world.ticket("a", TicketKind::Task);
+    let payload = json!({"host": "far-host"});
+    world.store.append_event(a, "placed", &payload).unwrap();
+    world.ask(&[
+        "ticket", "close", "t-1", "--note", "dup", "--by", "surveyor",
+    ]);
+
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.last_event(a), "after_merge.done");
+}
+
+#[test]
 fn a_pass_sets_its_hosts_own_build_cap_not_the_first_hosts_or_the_last_ticks() {
     // The first cap `Shared` was given is lane-host's, 1; far-host's own is 3.
     let world = two_hosts("pass-cap", |text| {
