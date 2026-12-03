@@ -114,7 +114,11 @@ When `parked` is appended, in the same transaction, `yardd` opens a topic to the
 
 So the board's "who owes" answers "what is stuck and on whom" with no new view, and a role's activation on a park (roles.md R5) has a topic as its subject from the start. Before R5 is built, the topic reaches a long role session through `yard wait`, like any post.
 
-`yard status` lists parked tickets with reason, taker and age (#182). `GET /api/status` gains `parked[]` with the same fields.
+`yard status` lists parked tickets with reason, taker and age (#182). `parked` keeps its meaning, the ids this host holds; a new key `parks` lists every parked ticket as `{ticket, reason, taker, since}`. `GET /api/status` returns the whole `yard status` payload, to a signed-in session only (D-45-1).
+
+Backfill: the migration that adds the `park` kind gives every ticket whose last record is a park a taker by the default table (`filed_by` where the table says so, surveyor when it is NULL) and an open `park` topic, so every park has a taker and something for `unparked` to close (D-45-1).
+
+A second `parked` with the same reason while the park's topic is open keeps the topic and the taker; when `seen` changed, the new `seen` is posted as a reply in it. A different reason closes the topic and opens a new one, taker recomputed. A role whose `parks` list changed in between uses `yard park move` (D-45-1).
 
 Rejected: an `alert` to flywheel for every park (the first form of #182). Flywheel would forward most of them, and the board would not show who owes. Rejected: the conductor choosing the taker. The routing would then be code in each step, and a new park reason could ship with none.
 

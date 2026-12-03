@@ -12,6 +12,7 @@ mod filings;
 mod github_calls;
 mod lessons;
 mod owner;
+mod parks;
 mod posts;
 mod reviews;
 mod roles;
@@ -44,6 +45,7 @@ pub use lessons::{
     Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject, SubjectKind, render_always,
 };
 pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerAnswer, OwnerCredential, Session};
+pub use parks::{PARK_MOVED, Park, ParkRouting};
 pub use posts::{NewPost, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic};
 pub use reviews::{Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
@@ -141,6 +143,8 @@ pub enum StoreError {
     CloseByPost,
     #[error("only yardd writes a post of kind due, when a commitment fires")]
     DueByPost,
+    #[error("only yardd writes a post of kind park, when a ticket parks")]
+    ParkByPost,
     #[error("\"{0}\" is not a trigger; the forms are: {forms}", forms = commitments::TRIGGER_FORMS)]
     BadTrigger(String),
     #[error("{0} is not in the future: act now instead")]
@@ -225,6 +229,8 @@ pub struct Store {
     clock: Arc<dyn Clock>,
     /// A job end waiting for the next write fenced by its ticket's claim.
     ending: std::cell::RefCell<Option<runs::JobEnd>>,
+    /// Who takes each park: from config in `yardd` and the CLI.
+    routing: ParkRouting,
 }
 
 impl Store {
@@ -270,7 +276,10 @@ impl Store {
         config: &crate::config::Config,
         clock: Arc<dyn Clock>,
     ) -> Result<Store, StoreError> {
-        Store::open_backed_up(&config.database, clock, &config.service.backup_dir)
+        Ok(
+            Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?
+                .with_routing(config.park_routing()),
+        )
     }
 
     fn connect(path: &Path) -> Result<Connection, StoreError> {
@@ -295,6 +304,7 @@ impl Store {
             conn,
             clock,
             ending: Default::default(),
+            routing: ParkRouting::default(),
         };
         store.migrate()?;
         Ok(store)
@@ -691,6 +701,7 @@ mod tests {
             conn,
             clock: Arc::new(SystemClock),
             ending: Default::default(),
+            routing: Default::default(),
         };
         store
             .conn
@@ -902,6 +913,7 @@ mod tests {
             conn,
             clock: Arc::new(SystemClock),
             ending: Default::default(),
+            routing: Default::default(),
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),

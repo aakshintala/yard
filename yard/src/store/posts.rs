@@ -25,6 +25,9 @@ pub enum PostKind {
     Closed,
     /// A commitment fired: written by `yardd` only.
     Due,
+    /// A ticket parked: a topic from `yardd` to the park's taker, written
+    /// and closed by `yardd` only (`docs/design/parks.md`, section 2).
+    Park,
 }
 
 impl PostKind {
@@ -41,12 +44,13 @@ impl PostKind {
             PostKind::Reply => "reply",
             PostKind::Closed => "closed",
             PostKind::Due => "due",
+            PostKind::Park => "park",
         }
     }
 
-    /// A question or a note: the kinds that open a topic.
+    /// A question, a note or a park: the kinds that open a topic.
     fn opens_topic(self) -> bool {
-        matches!(self, PostKind::Question | PostKind::Note)
+        matches!(self, PostKind::Question | PostKind::Note | PostKind::Park)
     }
 }
 
@@ -259,6 +263,7 @@ impl Store {
         let (addressee, topic) = match (new.kind, new.reply_to) {
             (PostKind::Closed, _) => return Err(StoreError::CloseByPost),
             (PostKind::Due, _) => return Err(StoreError::DueByPost),
+            (PostKind::Park, _) => return Err(StoreError::ParkByPost),
             (PostKind::Answer, None) => return Err(StoreError::AnswerWithoutQuestion),
             (PostKind::Reply, None) => return Err(StoreError::ReplyWithoutPost),
             (PostKind::Answer | PostKind::Reply, Some(id)) => {
@@ -391,7 +396,7 @@ impl Store {
             .prepare(
                 "SELECT r.id, r.at, r.sender, r.addressee, r.kind, r.ticket, r.reply_to, r.body, r.topic
                  FROM posts r
-                 WHERE r.kind IN ('question', 'note')
+                 WHERE r.kind IN ('question', 'note', 'park')
                    AND ?2 = NOT EXISTS (SELECT 1 FROM posts c
                                    WHERE c.topic = r.id AND c.kind IN ('answer', 'closed'))
                    AND (r.sender = ?1
@@ -1206,6 +1211,7 @@ mod tests {
             conn,
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
+            routing: Default::default(),
         };
         let upto = super::super::MIGRATIONS
             .iter()

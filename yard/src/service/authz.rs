@@ -184,6 +184,11 @@ pub fn authorize(actor: &Actor, command: &Command, facts: &dyn Facts) -> Result<
             Lane(_) => refuse("unpark a ticket other than its own"),
             _ => refuse("unpark a ticket"),
         },
+        Command::Park { .. } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("move a park to another taker"),
+        },
         Command::Answer { .. } => match who {
             Admin => Ok(()),
             _ if role => Ok(()),

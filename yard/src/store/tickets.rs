@@ -76,8 +76,24 @@ fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {
 impl Store {
     /// Create an open ticket. The store picks the id.
     pub fn new_ticket(&self, new: &NewTicket) -> Result<Ticket, StoreError> {
+        self.new_ticket_by(None, new)
+    }
+
+    /// [`Store::new_ticket`], recording `filed_by` as the ticket's filer:
+    /// the default taker of its `questions` and `spec_gap` parks.
+    pub fn new_ticket_by(
+        &self,
+        filed_by: Option<&str>,
+        new: &NewTicket,
+    ) -> Result<Ticket, StoreError> {
         let tx = self.transaction()?;
         let ticket = self.insert_ticket(new)?;
+        if filed_by.is_some() {
+            self.conn.execute(
+                "UPDATE tickets SET filed_by = ?1 WHERE id = ?2",
+                params![filed_by, ticket.id.0],
+            )?;
+        }
         tx.commit()?;
         Ok(ticket)
     }

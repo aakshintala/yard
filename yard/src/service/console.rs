@@ -348,6 +348,7 @@ impl Console {
                     Answer::error(500, true)
                 }
             },
+            "/api/status" => self.status(request),
             "/api/activity" => self.read("/api/activity", |store| activity::list(store).map(Some)),
             "/api/tickets" => self.read("/api/tickets", |store| tickets::list(store).map(Some)),
             "/api/roles" => {
@@ -431,6 +432,30 @@ impl Console {
             Ok(None) => Answer::error(404, true),
             Err(error) => {
                 eprintln!("yardd: console {what}: {error}");
+                Answer::error(500, true)
+            }
+        }
+    }
+
+    /// `GET /api/status`: the whole `yard status` payload, to a signed-in
+    /// session only.
+    fn status(&self, request: &Request<'_>) -> Answer {
+        let value = Store::open_configured(&self.config, self.clock.clone()).and_then(|store| {
+            let hash = request
+                .session
+                .map(|value| crate::service::owner::sha256_hex(value.as_bytes()));
+            match hash {
+                Some(hash) if store.session(&hash)?.is_some() => {
+                    super::server::status(&self.config, &self.clock, &self.shared).map(Some)
+                }
+                _ => Ok(None),
+            }
+        });
+        match value {
+            Ok(Some((value, _))) => Answer::json(200, &value),
+            Ok(None) => passkey::sign_in("sign in with your passkey").answer(),
+            Err(error) => {
+                eprintln!("yardd: console /api/status: {error}");
                 Answer::error(500, true)
             }
         }
