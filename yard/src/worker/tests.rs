@@ -664,7 +664,7 @@ impl Lane {
         config.jobs.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
         config.jobs.delegate = delegate.clone();
         config.repos.get_mut("example/widgets").unwrap().check = check.to_string();
-        let workers = Arc::new(Workers::default());
+        let workers = shared.workers.clone();
         let listener = Listener {
             config: config.clone(),
             yard: yard_binary(),
@@ -1484,6 +1484,204 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
     let prompt = prompt.recv_timeout(Duration::from_secs(10)).unwrap();
     assert!(prompt.contains("## The local check failed"), "{prompt}");
     assert!(!prompt.contains("SECRET"), "{prompt}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The lane's job runner, which drops the host's worker as the build starts.
+struct DropAtBuild<'a>(&'a RemoteJobRunner);
+
+impl JobRunner for DropAtBuild<'_> {
+    fn model(&self, kind: JobKind, tier: Tier) -> Option<crate::ports::job_runner::JobModel> {
+        self.0.model(kind, tier)
+    }
+    fn start(
+        &self,
+        key: &str,
+        spec: &crate::ports::job_runner::JobSpec,
+    ) -> Result<JobHandle, PortError> {
+        if spec.kind == JobKind::Build
+            && let Some(connection) = self.0.workers.get(&self.0.host)
+        {
+            self.0.workers.remove(&connection);
+        }
+        self.0.start(key, spec)
+    }
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.0.find(key)
+    }
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.0.stop(key)
+    }
+    fn wait(&self, job: &JobHandle) -> Result<crate::ports::job_runner::JobState, PortError> {
+        self.0.wait(job)
+    }
+    fn wait_for(
+        &self,
+        job: &JobHandle,
+        timeout: Duration,
+    ) -> Result<Option<crate::ports::job_runner::JobState>, PortError> {
+        self.0.wait_for(job, timeout)
+    }
+    fn result(&self, job: &JobHandle) -> Result<crate::ports::job_runner::JobResult, PortError> {
+        self.0.result(job)
+    }
+}
+
+/// Passes over a lane's ticket as `yardd`'s dispatcher runs them, with the
+/// worker dropped as the build starts.
+struct DroppingLanes {
+    config: Config,
+    workers: Arc<Workers>,
+}
+
+impl crate::service::Lanes for DroppingLanes {
+    fn pass(
+        &self,
+        ticket: TicketId,
+        shared: &Shared,
+    ) -> Result<crate::conductor::Report, crate::conductor::ConductorError> {
+        use crate::service::{Ports, run_pass};
+        let store = Store::open(&self.config.database, Arc::new(SystemClock))?;
+        let live = crate::cli::live_ports(
+            &self.config,
+            &yard_binary(),
+            Some("example/widgets"),
+            &Default::default(),
+        )
+        .unwrap();
+        let remote = RemoteJobRunner {
+            workers: self.workers.clone(),
+            host: "lane-host".to_string(),
+            policy: live.jobs,
+        };
+        let git = crate::ports::git::remote::RemoteGit {
+            workers: self.workers.clone(),
+            host: "lane-host".to_string(),
+            main: "main".to_string(),
+        };
+        let github = crate::ports::github::fake::FakeGitHub::new();
+        let ports = Ports {
+            store: &store,
+            github: &github,
+            jobs: &DropAtBuild(&remote),
+            git: &git,
+        };
+        run_pass(ports, &self.config, shared, ticket)
+    }
+
+    fn main_ci(
+        &self,
+        _: &str,
+    ) -> Result<crate::ports::github::BaseCi, crate::conductor::ConductorError> {
+        Ok(crate::ports::github::BaseCi::Green)
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+    ) -> Result<Vec<crate::store::EventRow>, crate::conductor::ConductorError> {
+        unreachable!("the test adopts nothing")
+    }
+}
+
+#[test]
+fn a_ticket_whose_worker_drops_at_its_build_waits_and_does_not_park() {
+    use crate::conductor::{Outcome, Wait};
+    use crate::ports::clock::Clock;
+
+    let lane = Lane::new("host-down", "test -f widget.txt");
+    let lanes = DroppingLanes {
+        config: lane.config.clone(),
+        workers: lane.jobs.workers.clone(),
+    };
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    for _ in 0..crate::dispatcher::MAX_ERRORS {
+        let report =
+            crate::dispatcher::pass(&lanes, &lane.shared, &clock, &lane.config, lane.ticket)
+                .unwrap();
+        assert!(
+            matches!(
+                &report.outcome,
+                Outcome::Wait { on: Wait::HostDown(host), .. } if host == "lane-host"
+            ),
+            "{:?}",
+            report.outcome
+        );
+    }
+    let names = lane.names();
+    assert!(names.contains(&"questions.done".to_string()), "{names:?}");
+    assert!(!names.contains(&"build.done".to_string()), "{names:?}");
+    assert!(!names.contains(&"parked".to_string()), "{names:?}");
+
+    // Nothing launches on the host until its worker is back.
+    let refused = crate::dispatcher::admit(
+        &lane.store,
+        &lane.config,
+        &lanes,
+        &lane.shared,
+        lane.ticket,
+        &mut Default::default(),
+    )
+    .unwrap();
+    assert!(
+        refused.as_ref().unwrap_err().contains("not connected"),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_call_to_a_worker_that_is_gone_or_drops_under_it_fails_with_host_down() {
+    use crate::ports::job_runner::remote::Connection;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    // The worker's end reads calls, says which it read, and never answers.
+    let (server, _) = listener.accept().unwrap();
+    let (read_call, call_read) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(server);
+        while let Ok(Some(message)) = read(&mut reader) {
+            let _ = read_call.send(message);
+        }
+    });
+    let connection = Arc::new(Connection::new("lane-host", client));
+    let workers = Arc::new(Workers::default());
+    assert!(workers.insert(connection.clone()));
+    let dir = temp_dir("host-down-call");
+    let runner = RemoteJobRunner {
+        workers: workers.clone(),
+        host: "lane-host".to_string(),
+        policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
+    };
+    let down = PortError::HostDown {
+        host: "lane-host".to_string(),
+    };
+
+    // A drop once the worker has the `find`, while it waits on its reply.
+    let dropping = connection.clone();
+    let dropper = std::thread::spawn(move || {
+        let call = call_read.recv().unwrap();
+        assert!(matches!(call, Message::Find { .. }), "{call:?}");
+        workers.remove(&dropping);
+    });
+    assert_eq!(runner.find("t-1-build-1000-1"), Err(down.clone()));
+    dropper.join().unwrap();
+
+    // No connection at all.
+    assert_eq!(runner.find("t-1-build-1000-1"), Err(down.clone()));
+    assert_eq!(runner.stop("t-1-build-1000-1"), Err(down.clone()));
+    let job = JobHandle("t-1-build-1000-1".to_string());
+    assert_eq!(runner.result(&job).unwrap_err(), down);
+    // The git port reaches the worker the same way.
+    let git = crate::ports::git::remote::RemoteGit {
+        workers: runner.workers.clone(),
+        host: "lane-host".to_string(),
+        main: "main".to_string(),
+    };
+    use crate::ports::git::Git;
+    assert_eq!(git.worktree("example/widgets", TicketId(1)), Err(down));
     let _ = fs::remove_dir_all(&dir);
 }
 

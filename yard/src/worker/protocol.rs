@@ -52,7 +52,9 @@ impl CallError {
             }
             PortError::Failed { message, .. } => ("failed", message.clone(), None),
             PortError::ClaimLost { message, .. } => ("claim_lost", message.clone(), None),
-            PortError::NotImplemented { .. } => ("failed", error.to_string(), None),
+            PortError::NotImplemented { .. } | PortError::HostDown { .. } => {
+                ("failed", error.to_string(), None)
+            }
         };
         CallError {
             kind: kind.to_string(),
