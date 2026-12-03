@@ -2048,6 +2048,14 @@ fn the_socket_refuses_an_unpark_by_owner() {
 }
 
 #[test]
+fn the_socket_refuses_an_adopt_by_owner() {
+    let args = ["adopt", "t-1", "--by", "owner", "--note", "fixed by hand"];
+    refused_as_owner("adopt", &args, |world| {
+        park(world, TicketId(1), "head_moved");
+    });
+}
+
+#[test]
 fn the_socket_refuses_an_answer_by_owner() {
     let args = ["answer", "t-1", "--by", "owner", "--text", "A: yes"];
     refused_as_owner("answer", &args, |world| {
