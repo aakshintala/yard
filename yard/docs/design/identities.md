@@ -458,7 +458,7 @@ Done when:
 - [ ] Decision kind `owner_session` with `recorded_by`; `yard answer --owner-said` and `yard decision record --owner-said` write it for a role token and are refused for a lane, a worker and admin.
 - [ ] It counts as an owner answer, keep-list items included, with the same weight as a console answer; the later holds, by `--said-at`.
 - [ ] `yardd` posts the owner a note per record; `POST /api/decisions/{id}/retract` is a session write that appends `decision.retracted`, stops the decision counting, parks again an unmerged ticket it unparked, and tells the recording role.
-- [ ] Tests: each refusal; a retracted decision is absent from the next brief and from `yard read --decisions`'s live set; a signed answer beats a newer one in session.
+- [ ] Tests: each refusal; a retracted decision is absent from the next brief and from `yard read --decisions`'s live set; an answer in session given later than a console answer holds over it, and the console answer holds over an earlier one.
 
 ### 15. The signed tier behind a setting
 
