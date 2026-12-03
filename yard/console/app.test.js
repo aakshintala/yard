@@ -13,7 +13,8 @@ function boot({ fixtures, fetch, hash = "", wide = false }) {
   let isWide = wide;
   const el = sel => els[sel] || (els[sel] = {
     sel, innerHTML: "", textContent: "", value: "", hidden: false, open: false, disabled: false, dataset: {}, style: {},
-    classList: { toggle() {} }, setAttribute() {}, focus() {}, showModal() {}, close() {}, click() { this.clicked = (this.clicked || 0) + 1; }
+    classList: { toggle() {} }, setAttribute() {}, focus() { this.focused = (this.focused || 0) + 1; }, showModal() {}, close() {}, click() { this.clicked = (this.clicked || 0) + 1; },
+    contains: () => true, querySelector: el
   });
   const document = {
     title: "", hidden: false, activeElement: null, body: { style: {} },
@@ -293,6 +294,67 @@ test("a draft reply survives switching to another topic and back", async () => {
   assert.doesNotMatch(page.run(`topicView(${JSON.stringify(topic(2))})`), /half a thought/);
   page.go("needs/topic/1");
   assert.match(page.run(`topicView(${JSON.stringify(topic(1))})`), /half a thought/);
+});
+
+test("a segment, a tab and an activity filter keep keyboard focus through the re-render they cause", async () => {
+  for (const [dataset, sel] of [[{ seg: "parked" }, '[data-seg="parked"]'], [{ filter: "alerts" }, '[data-filter="alerts"]'], [{ tab: "roles" }, '[data-tab="roles"]']]) {
+    const page = boot({ fixtures: true, fetch: down });
+    await tick();
+    const pressed = { dataset };
+    page.document.activeElement = pressed;
+    await page.click(pressed);
+    if (dataset.tab) page.go(dataset.tab);   // a tab click sets the hash; the hashchange redraws
+    assert.equal(page.el(sel).focused, 1, `${sel} got focus back`);
+  }
+});
+
+test("a poll's re-render puts focus back on a list row, and leaves focus in the detail alone", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  page.document.activeElement = { dataset: { open: "topic", id: "7", src: "alert" } };
+  page.run("render()");
+  assert.equal(page.el('[data-open="topic"][data-id="7"][data-src="alert"]').focused, 1);
+  page.el("#main").contains = () => false; page.el("#tabbar").contains = () => false;   // focus is in the detail pane
+  page.document.activeElement = { dataset: { open: "t", id: "t-5" } };
+  page.run("render()");
+  assert.equal(page.el('[data-open="t"][data-id="t-5"]').focused, undefined);
+});
+
+test("the detail pane keeps focus on its buttons and links through a poll's redraw", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  page.run(`state.detail = { kind: "archive", id: "closed" }; data["topics?state=closed"] = { topics: [], next_before: null }`);
+  page.document.activeElement = { dataset: { older: "90" } };   // the cursor in the new button may differ
+  page.run("renderDetail(false)");
+  assert.equal(page.el("[data-older]").focused, 1);
+  page.document.activeElement = { dataset: { ext: "PR #3" }, getAttribute: () => "https://example.com/pull/3" };
+  page.run("renderDetail(false)");
+  assert.equal(page.el('[data-ext="PR #3"][href="https://example.com/pull/3"]').focused, 1);
+});
+
+test("a failed poll that fails the same way again does not redraw", async () => {
+  const page = boot({ fixtures: false, fetch: down });
+  await tick();
+  assert.equal(await page.run('load("needs-you")'), false);   // the boot refresh already saw HTTP 404
+  assert.equal(page.run("errors['needs-you']"), "HTTP 404");
+  page.run("delete errors['needs-you']");
+  assert.equal(await page.run('load("needs-you")'), true);    // a new message is news
+});
+
+test("on a phone the list and tab bar under an open detail are inert", async () => {
+  const page = boot({ fixtures: true, fetch: down, wide: false });
+  await tick();
+  page.go("needs/topic/1");
+  assert.equal(page.el(".app").inert, true);
+  assert.equal(page.el("nav.tabs").inert, true);
+  page.resize(true);
+  assert.equal(page.el(".app").inert, false);
+  assert.equal(page.el("nav.tabs").inert, false);
+  page.resize(false);
+  assert.equal(page.el(".app").inert, true);
+  page.go("needs");
+  assert.equal(page.el(".app").inert, false);
+  assert.equal(page.el("nav.tabs").inert, false);
 });
 
 (async () => {
