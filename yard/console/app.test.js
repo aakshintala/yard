@@ -13,11 +13,8 @@ function boot({ fixtures, fetch, hash = "", wide = false }) {
   let isWide = wide;
   const el = sel => els[sel] || (els[sel] = {
     sel, innerHTML: "", textContent: "", value: "", hidden: false, open: false, disabled: false, dataset: {}, style: {},
-<<<<<<< HEAD
-    classList: { toggle() {} }, setAttribute() {}, focus() {}, showModal() {}, close() {}, querySelector: () => null
-=======
-    classList: { toggle() {} }, setAttribute() {}, focus() {}, showModal() {}, close() {}, click() { this.clicked = (this.clicked || 0) + 1; }
->>>>>>> origin/main
+    classList: { toggle() {} }, setAttribute() {}, focus() {}, showModal() {}, close() {}, querySelector: () => null,
+    click() { this.clicked = (this.clicked || 0) + 1; }
   });
   const document = {
     title: "", hidden: false, activeElement: null, body: { style: {} },
