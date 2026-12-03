@@ -1,30 +1,147 @@
 # Installing yardd
 
-yardd runs as a systemd system unit, so it starts at boot with nobody logged in. These steps are for the box (Linux).
+yardd runs as a systemd system unit, so it starts at boot with nobody logged in. These steps are for the box (Linux). Run them from the `yard/` directory of a checkout. `owner/name` stands for each repo yard serves; repeat its steps per repo.
 
-1. Build and install both binaries:
+## 1. Binaries and briefs
 
-   ```sh
-   cargo build --release
-   sudo install -m 755 target/release/yard target/release/yardd /usr/local/bin/
-   ```
+```sh
+cargo build --release
+sudo install -m 755 target/release/yard target/release/yardd /usr/local/bin/
+sudo install -d -m 755 /usr/local/share/yard/briefs
+sudo install -m 644 briefs/*.md /usr/local/share/yard/briefs/
+```
 
-2. Make the `yard` user and group. Add each lane user to the group so their CLI can reach the socket (mode 0660):
+yardd reads the briefs at run time and will not start without all eight.
 
-   ```sh
-   sudo useradd --system --create-home --home-dir /var/lib/yard yard
-   ```
+## 2. Users and the socket group
 
-3. Write `/etc/yard/yard.toml` from `yard.example.toml`. Point `database`, `[service] socket` and `[service] backup_dir` at paths the `yard` user owns, for example under `/var/lib/yard`; put `backup_dir` on the second disk. `[service] host` names the `[hosts]` entry yardd runs passes on.
+```sh
+sudo useradd --system --create-home --home-dir /var/lib/yard --shell /usr/sbin/nologin yard
+sudo chmod 700 /var/lib/yard
+sudo usermod -aG yard <lane-user>     # once per lane user
+```
 
-4. Install and start the unit:
+The socket's group is `yard`, yardd's primary group, and its mode is 0660. The unit makes `/run/yard` (mode 0750) for it, so a lane user in the group reaches the socket and nothing else of yardd's. The database stays in `/var/lib/yard`, which only `yard` can enter. A lane user picks up the group at their next login.
 
-   ```sh
-   sudo install -m 644 deploy/yardd.service /etc/systemd/system/
-   sudo systemctl daemon-reload
-   sudo systemctl enable --now yardd
-   ```
+## 3. Directories
 
-5. Check it: `YARD_CONFIG=/etc/yard/yard.toml yard status`. Logs: `journalctl -u yardd`.
+Every path yardd writes must belong to `yard`. A relative path in the config is read against the config file's directory, `/etc/yard`, which `yard` cannot write, so give every path key an absolute path.
+
+```sh
+sudo install -d -o yard -g yard -m 0750 \
+  /var/lib/yard/clones /var/lib/yard/worktrees /var/lib/yard/jobs /var/lib/yard/tmp
+sudo install -d -o yard -g yard -m 0700 /srv/backup/yard   # on the second disk
+```
+
+## 4. Toolchain and delegate
+
+Jobs and the check run with `[jobs] path` as their `PATH`. systemd's default `PATH` has neither of the programs below.
+
+- The check: `yard/rust-toolchain.toml` pins a toolchain, so `cargo` must be rustup's. Install rustup as `yard`, without its shell profile edits:
+
+  ```sh
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o rustup-init.sh
+  sudo -u yard -H sh rustup-init.sh -y --no-modify-path --profile minimal
+  ```
+
+  Its `cargo` is then in `/var/lib/yard/.cargo/bin`.
+- `delegate`: install it in `/usr/local/bin` (its own instructions), then log the `yard` user in to each harness it runs (spec 4.6, owner's steps), for example `sudo -u yard -H <harness> login`.
+
+## 5. GitHub Apps
+
+Two Apps (spec 4.6): one the agents act through, and the reviewer, which only posts the review status. Note each App's id, and store each private key where only root writes and `yard` reads:
+
+```sh
+sudo install -d -o root -g yard -m 0750 /etc/yard/keys
+sudo install -o root -g yard -m 0640 <agents-key> /etc/yard/keys/agents.pem
+sudo install -o root -g yard -m 0640 <reviewer-key> /etc/yard/keys/reviewer.pem
+```
+
+## 6. Clone, push credential and git identity
+
+yardd fetches, commits and pushes in one clone per repo at `<clones>/owner/name`, with `git` from the system `PATH`. Git never prompts (`GIT_TERMINAL_PROMPT=0`), so a missing credential fails at once.
+
+```sh
+sudo -u yard -H git config --global user.name "yard"
+sudo -u yard -H git config --global user.email "<the address commits carry>"
+sudo -u yard -H git clone git@github.com:owner/name.git /var/lib/yard/clones/owner/name
+```
+
+The clone holds its own push credential (`docs/design/worker.md`, section 3, (a)): for example a deploy key with write access in `/var/lib/yard/.ssh/`, mode 0600, and an `ssh` origin as above.
+
+## 7. Config
+
+```sh
+sudo install -o root -g yard -m 0640 yard.example.toml /etc/yard/yard.toml
+```
+
+Edit it. Set at least:
+
+| Key | Value |
+| --- | --- |
+| `database` | `/var/lib/yard/yard.db` |
+| `clones` | `/var/lib/yard/clones` |
+| `worktrees` | `/var/lib/yard/worktrees` |
+| `[repos."owner/name"]` | One table per repo, replacing the example's |
+| `[github.agents]` `app_id`, `key_path` | The agents App's id, `/etc/yard/keys/agents.pem` |
+| `[github.reviewer]` `app_id`, `key_path` | The reviewer App's id, `/etc/yard/keys/reviewer.pem` |
+| `[jobs] state` | `/var/lib/yard/jobs` |
+| `[jobs] briefs` | `/usr/local/share/yard/briefs` |
+| `[jobs] check_tmp` | `/var/lib/yard/tmp` |
+| `[jobs] path` | `/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin` |
+| `[service] socket` | `/run/yard/yardd.sock` |
+| `[service] backup_dir` | `/srv/backup/yard` |
+| `[service] host` | The `[hosts]` entry yardd runs passes on |
+
+Lane users read the same file (group `yard`), so their `yard` command finds the socket.
+
+## 8. Start and check
+
+```sh
+sudo install -m 644 deploy/yardd.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now yardd
+sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor
+```
+
+yardd will not start while a path it writes is not writable by `yard` or a brief is missing; `journalctl -u yardd` names each. `yard doctor` checks those and the rest: the key files, each clone (present, `origin` reachable, a git identity set), `delegate` and each program the check starts on `[jobs] path`. It prints one line per check and exits 1 if any failed. Run it as `yard`, after the start (the socket directory exists only while yardd runs). `yard status` alone does not show that a ticket can run.
+
+## Logs
+
+- yardd: `journalctl -u yardd`.
+- Each job: `<[jobs] state>/<job key>/`. Nothing rotates them; remove the dirs of closed tickets by hand.
+
+## Upgrade
+
+Build, then:
+
+```sh
+sudo systemctl stop yardd
+sudo install -m 755 target/release/yard target/release/yardd /usr/local/bin/
+sudo install -m 644 briefs/*.md /usr/local/share/yard/briefs/
+sudo systemctl start yardd
+```
+
+A stop kills running passes; the next start reruns them.
+
+## Restore
+
+```sh
+sudo systemctl stop yardd
+sudo -u yard cp <[service] backup_dir>/<backup> /var/lib/yard/yard.db
+sudo rm -f /var/lib/yard/yard.db-wal /var/lib/yard/yard.db-shm
+sudo systemctl start yardd
+```
+
+## Uninstall
+
+```sh
+sudo systemctl disable --now yardd
+sudo rm /etc/systemd/system/yardd.service /usr/local/bin/yard /usr/local/bin/yardd
+sudo rm -r /usr/local/share/yard /etc/yard
+sudo userdel --remove yard    # removes /var/lib/yard: the database, clones and job logs
+```
+
+The backups on the second disk stay until you remove them.
 
 The CLI talks to yardd over the socket. `yard --direct` opens the database itself; use it only for tests and recovery while yardd is stopped.

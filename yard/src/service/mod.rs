@@ -278,6 +278,8 @@ pub enum ServiceError {
     WorkerToken(String),
     #[error("the yard binary: {0}")]
     Exe(std::io::Error),
+    #[error("this install cannot run a ticket (see `yard doctor`):\n{0}")]
+    Install(String),
 }
 
 /// Bind the CLI's socket. A socket file nobody answers on is left from a
@@ -362,6 +364,15 @@ fn bind_new(path: &Path) -> Result<UnixListener, ServiceError> {
     }
 }
 
+/// Refuse to start where a pass could not run: a directory yardd writes
+/// that it cannot, or a brief it cannot read.
+fn check_install(config: &Config) -> Result<(), ServiceError> {
+    match crate::cli::doctor::failures(&crate::cli::doctor::start_checks(config)) {
+        Some(failures) => Err(ServiceError::Install(failures)),
+        None => Ok(()),
+    }
+}
+
 /// The build cap the config gives `host`, before any set in the store.
 fn configured_build_cap(config: &Config) -> Result<u32, ServiceError> {
     let host = &config.service.host;
@@ -389,6 +400,7 @@ struct Args {
 pub fn main() -> Result<(), ServiceError> {
     let args = Args::parse();
     let config = Config::load(&args.config)?;
+    check_install(&config)?;
     workers::check_tokens(&config).map_err(ServiceError::WorkerToken)?;
     let yard = std::env::current_exe().map_err(ServiceError::Exe)?;
     let shared = Arc::new(Shared::new(configured_build_cap(&config)?));
@@ -458,6 +470,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn yardd_will_not_start_without_its_briefs() {
+        let dir = temp_dir("briefs");
+        let text = crate::config::testing::text("yard.db");
+        let config = Config::parse(&text, &dir).unwrap();
+        let error = check_install(&config).unwrap_err().to_string();
+        assert!(error.contains("[jobs] briefs review.md: "), "{error}");
+        let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let text = text.replacen("\"briefs\"", &format!("{briefs:?}"), 1);
+        let config = Config::parse(&text, &dir).unwrap();
+        assert!(check_install(&config).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
