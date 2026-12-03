@@ -38,7 +38,7 @@ use crate::ports::git::remote::RemoteGit;
 use crate::ports::github::GitHub;
 use crate::ports::job_runner::JobRunner;
 use crate::ports::job_runner::remote::{RemoteJobRunner, Workers};
-use crate::store::{Store, StoreError};
+use crate::store::{EventRow, Store, StoreError};
 use crate::types::TicketId;
 
 use gate::{BuildSlots, Gated};
@@ -119,6 +119,15 @@ pub trait Lanes: Send + Sync {
 
     /// Whether CI is green on the head of the repo's base branch.
     fn main_green(&self, repo: &str) -> Result<bool, ConductorError>;
+
+    /// `yard adopt`: [`crate::conductor::adopt`] with this host's git and
+    /// GitHub for the ticket's repo.
+    fn adopt(
+        &self,
+        ticket: TicketId,
+        by: &str,
+        note: &str,
+    ) -> Result<Vec<EventRow>, ConductorError>;
 }
 
 /// The ports one pass runs with.
@@ -261,6 +270,18 @@ impl Lanes for LiveLanes {
     fn main_green(&self, repo: &str) -> Result<bool, ConductorError> {
         let live = live_ports(&self.config, &self.yard, Some(repo))?;
         Ok(live.github.base_ci_green(repo)?)
+    }
+
+    fn adopt(
+        &self,
+        ticket: TicketId,
+        by: &str,
+        note: &str,
+    ) -> Result<Vec<EventRow>, ConductorError> {
+        let store = Store::open(&self.config.database, Arc::new(SystemClock))?;
+        let repo = store.ticket(ticket)?.repo;
+        let live = live_ports(&self.config, &self.yard, Some(&repo))?;
+        crate::conductor::adopt(&store, &live.git, &live.github, ticket, by, note)
     }
 }
 

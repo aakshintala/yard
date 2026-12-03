@@ -163,7 +163,7 @@ pub fn authorize(actor: &Actor, command: &Command, facts: &dyn Facts) -> Result<
             _ if role => Ok(()),
             _ => refuse("acknowledge a round alert"),
         },
-        Command::Unpark { ticket, .. } => match who {
+        Command::Unpark { ticket, .. } | Command::Adopt { ticket, .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             Lane(own) if own == *ticket => check(

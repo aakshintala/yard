@@ -455,6 +455,7 @@ fn step_text(event: &Event) -> Option<String> {
         Event::CheckRepaired { .. } => "Check repaired".to_string(),
         Event::WorktreeMoved { .. } => "A commit by hand found in the worktree".to_string(),
         Event::Pushed { .. } => "Pushed".to_string(),
+        Event::HeadAdopted { by, .. } => format!("Head pushed by hand adopted by {by}"),
         Event::PrOpened { pr } => format!("PR #{} opened", pr.0),
         Event::CiPassed { .. } => "CI green".to_string(),
         Event::RerunRequested { .. } => "CI failed: rerun asked".to_string(),
