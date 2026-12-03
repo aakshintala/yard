@@ -530,16 +530,7 @@ impl Conductor<'_> {
                     None => self.git.worktree(&ticket.repo, ticket.id)?,
                     Some(branch) => match self.git.worktree_on(&ticket.repo, ticket.id, branch)? {
                         Some(worktree) => worktree,
-                        None => {
-                            return Err(Halt::Park(ParkReport {
-                                step,
-                                reason: ParkReason::BranchMissing,
-                                seen: format!(
-                                    "the ticket's branch `{branch}` is not on the remote"
-                                ),
-                                logs: Vec::new(),
-                            }));
-                        }
+                        None => return Err(branch_missing(step, branch)),
                     },
                 };
                 if let MergeMain::Conflict { paths, .. } = self.git.merge_main(&worktree)? {
@@ -705,6 +696,16 @@ impl Conductor<'_> {
                     self.github
                         .for_ticket(ticket.id)
                         .set_pr_body(&ticket.repo, pr, &body)?;
+                }
+                // The branch was on the remote when the worktree was made; a
+                // push would make it again if it was deleted since.
+                if let Some(branch) = &ticket.branch
+                    && self
+                        .git
+                        .worktree_on(&ticket.repo, ticket.id, branch)?
+                        .is_none()
+                {
+                    return Err(branch_missing(step, branch));
                 }
                 let commit = self.git.push(worktree)?;
                 Event::Pushed { commit }
@@ -2198,6 +2199,17 @@ fn preexisting_ticket(from: &Ticket, finding: &Finding) -> NewTicket {
         from.id, finding.id, finding.body
     );
     filed(from, format!("Pre-existing: {first}"), body)
+}
+
+/// The park for a ticket whose `branch` is gone from the remote: it never
+/// falls back to a fresh branch.
+fn branch_missing(step: Step, branch: &str) -> Halt {
+    Halt::Park(ParkReport {
+        step,
+        reason: ParkReason::BranchMissing,
+        seen: format!("the ticket's branch `{branch}` is not on the remote"),
+        logs: Vec::new(),
+    })
 }
 
 fn unusable(step: Step, kind: JobKind, result: JobResult) -> Halt {

@@ -142,11 +142,15 @@ pub fn authorize(actor: &Actor, command: &Command, facts: &dyn Facts) -> Result<
                 Admin | Surveyor | Flywheel => Ok(()),
                 _ => refuse("block or unblock a ticket"),
             },
-            TicketCommand::Label { .. }
-            | TicketCommand::Milestone { .. }
-            | TicketCommand::Hold { .. } => match who {
+            TicketCommand::Label { .. } | TicketCommand::Milestone { .. } => match who {
                 Admin | Surveyor | Flywheel => Ok(()),
-                _ => refuse("set a ticket's labels, milestone or holds"),
+                _ => refuse("set a ticket's labels or milestone"),
+            },
+            // move.md section 3: a role can set a hold on any ticket that is
+            // not running; switchyard is a role.
+            TicketCommand::Hold { .. } => match who {
+                Admin | Surveyor | Flywheel | Switchyard => Ok(()),
+                _ => refuse("set a ticket's holds"),
             },
         },
         Command::Events { .. } | Command::Status { .. } => Ok(()),
@@ -404,6 +408,19 @@ mod tests {
         );
         row(
             &["ticket", "unblock", "t-1", "--by", "t-2"],
+            &facts,
+            "-yyy-----",
+        );
+        // A role may set a hold, switchyard included; labels and milestone
+        // stay with surveyor and flywheel.
+        row(
+            &["ticket", "hold", "t-1", "--until", "2026-12-25"],
+            &facts,
+            "-yyyy----",
+        );
+        row(&["ticket", "hold", "t-1", "--clear"], &facts, "-yyyy----");
+        row(
+            &["ticket", "milestone", "t-1", "--clear"],
             &facts,
             "-yyy-----",
         );

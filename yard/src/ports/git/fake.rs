@@ -40,6 +40,8 @@ pub struct FakeGit {
     by_hand: RefCell<Vec<CommitSha>>,
     /// Remote branches `worktree_on` does not find.
     missing: RefCell<Vec<String>>,
+    /// Remote branches that `worktree_on` finds once, then not.
+    vanishing: RefCell<Vec<String>>,
     /// The remote branch each `worktree_on` started from, oldest first.
     started_on: RefCell<Vec<String>>,
 }
@@ -79,6 +81,7 @@ impl FakeGit {
             markers: RefCell::new(Vec::new()),
             by_hand: RefCell::new(Vec::new()),
             missing: RefCell::new(Vec::new()),
+            vanishing: RefCell::new(Vec::new()),
             started_on: RefCell::new(Vec::new()),
         }
     }
@@ -86,6 +89,12 @@ impl FakeGit {
     /// Make `worktree_on` find no remote branch `branch`.
     pub fn remove_remote_branch(&self, branch: &str) {
         self.missing.borrow_mut().push(branch.to_string());
+    }
+
+    /// Delete the remote branch `branch` as `worktree_on` first finds it: the
+    /// worktree is made, and the next `worktree_on` finds no branch.
+    pub fn remove_remote_branch_after_claim(&self, branch: &str) {
+        self.vanishing.borrow_mut().push(branch.to_string());
     }
 
     /// The remote branch each `worktree_on` started a worktree from.
@@ -251,6 +260,11 @@ impl Git for FakeGit {
             return Ok(None);
         }
         self.started_on.borrow_mut().push(branch.to_string());
+        let mut vanishing = self.vanishing.borrow_mut();
+        if let Some(at) = vanishing.iter().position(|name| name == branch) {
+            vanishing.remove(at);
+            self.missing.borrow_mut().push(branch.to_string());
+        }
         Ok(Some(located(ticket)))
     }
 

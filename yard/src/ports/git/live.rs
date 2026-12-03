@@ -511,11 +511,27 @@ impl Git for LiveGit {
                 return Ok(None);
             }
             self.git(&clone, &["fetch", "--quiet", REMOTE])?;
-            if !located.path.exists() && !self.exists(&clone, &local)? {
-                let start = format!("{REMOTE}/{branch}");
+            let start = format!("{REMOTE}/{branch}");
+            if !self.exists(&clone, &local)? {
                 // The branch is made here, tracking the remote one, so the
                 // add below checks it out as it is.
                 self.git(&clone, &["branch", "--track", &located.branch, &start])?;
+            } else if !self.contains(&clone, &start, &local)?
+                && self.contains(&clone, &local, &start)?
+            {
+                // The ticket's branch holds nothing the remote branch lacks,
+                // and the remote has moved on: a conflict was repaired there,
+                // or someone pushed. Take what is there, so a claim that
+                // parked on a conflict meets the repair, not the same
+                // conflict again.
+                if located.path.exists() {
+                    self.git(&located.path, &["merge", "--ff-only", "--quiet", &start])?;
+                } else {
+                    // A worktree lost in a crash leaves an entry that holds
+                    // the branch.
+                    self.git(&clone, &["worktree", "prune"])?;
+                    self.git(&clone, &["branch", "--force", &located.branch, &start])?;
+                }
             }
         }
         self.worktree(repo, ticket).map(Some)
@@ -1014,6 +1030,63 @@ mod tests {
                 .exists(&sandbox.root.join("remote.git"), "fix/thing")
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn a_worktree_on_a_remote_branch_takes_commits_pushed_to_it_since() {
+        let sandbox = Sandbox::new();
+        let other = sandbox.checkout("other");
+        sandbox.run(&other, &["checkout", "--quiet", "-b", "fix/thing"]);
+        sandbox.write(&other, "old", "work\n");
+        sandbox.run(&other, &["add", "old"]);
+        sandbox.run(&other, &["commit", "--quiet", "-m", "old work"]);
+        sandbox.run(&other, &["push", "--quiet", "origin", "fix/thing"]);
+        let worktree = sandbox
+            .git
+            .worktree_on(REPO, TICKET, "fix/thing")
+            .unwrap()
+            .unwrap();
+
+        // Someone repairs the branch on the remote; the ticket has no commit
+        // of its own, as after a claim that parked on a conflict.
+        sandbox.write(&other, "repair", "fixed\n");
+        sandbox.run(&other, &["add", "repair"]);
+        sandbox.run(&other, &["commit", "--quiet", "-m", "repair"]);
+        sandbox.run(&other, &["push", "--quiet", "origin", "fix/thing"]);
+        assert_eq!(
+            sandbox.git.worktree_on(REPO, TICKET, "fix/thing").unwrap(),
+            Some(worktree.clone())
+        );
+        assert_eq!(
+            sandbox.run(&worktree.path, &["rev-parse", "HEAD"]),
+            sandbox.remote_head("fix/thing")
+        );
+
+        // The same with the worktree gone.
+        sandbox.write(&other, "again", "more\n");
+        sandbox.run(&other, &["add", "again"]);
+        sandbox.run(&other, &["commit", "--quiet", "-m", "again"]);
+        sandbox.run(&other, &["push", "--quiet", "origin", "fix/thing"]);
+        fs::remove_dir_all(&worktree.path).unwrap();
+        let back = sandbox
+            .git
+            .worktree_on(REPO, TICKET, "fix/thing")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            sandbox.run(&back.path, &["rev-parse", "HEAD"]),
+            sandbox.remote_head("fix/thing")
+        );
+
+        // Commits of the ticket's own are kept, not overwritten.
+        sandbox.write(&back.path, "mine", "x\n");
+        let mine = sandbox.git.commit(&back, "t-7: mine").unwrap();
+        sandbox.write(&other, "theirs", "y\n");
+        sandbox.run(&other, &["add", "theirs"]);
+        sandbox.run(&other, &["commit", "--quiet", "-m", "theirs"]);
+        sandbox.run(&other, &["push", "--quiet", "origin", "fix/thing"]);
+        sandbox.git.worktree_on(REPO, TICKET, "fix/thing").unwrap();
+        assert_eq!(sandbox.git.head(&back.path).unwrap(), mine);
     }
 
     #[test]
