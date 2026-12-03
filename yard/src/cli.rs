@@ -809,6 +809,7 @@ pub fn execute_store(
             let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
             let decision = store.record_answer(
                 *ticket,
+                by,
                 answer.trim(),
                 parked_on_questions,
                 &[answered, unparked],
@@ -830,7 +831,7 @@ pub fn execute_store(
                 findings: findings.clone(),
                 by: by.clone(),
             };
-            let (name, payload) = event.to_row()?;
+            let settled = event.to_row()?;
             let held = |rows: &[EventRow]| {
                 let events = rows
                     .iter()
@@ -844,8 +845,8 @@ pub fn execute_store(
                 &findings,
                 held,
                 text.trim(),
-                &name,
-                &payload,
+                by,
+                &settled,
             )?;
             let text = format!("{} recorded; findings settled on {ticket}", decision.name());
             Output::new(decision, text)

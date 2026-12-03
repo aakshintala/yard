@@ -36,7 +36,7 @@ pub use github_calls::GithubCall;
 pub use posts::{NewPost, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic};
 pub use reviews::{Finding, FindingState, ReviewKind, Verdict};
 pub use runs::{Job, Run};
-pub use service::{Spend, UnfinishedJob};
+pub use service::{MainChange, Spend, UnfinishedJob};
 pub use slots::Caps;
 pub use tickets::{NewTicket, Ticket, TicketKind, TicketState};
 pub use tokens::{NewToken, Revoke, Token};

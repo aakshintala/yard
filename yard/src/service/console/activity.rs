@@ -1,0 +1,179 @@
+//! `GET /api/activity` (`docs/design/console-api.md`): today's record,
+//! newest first. yardd's own rows come from the ticket events below, from the
+//! record of main turning red or green, and from the owner's own posts; the
+//! roles' rows are their decision, alert and report posts.
+
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+
+use serde_json::{Value, json};
+
+use super::tickets::{park_reason, repo_name, start_of_day};
+use crate::conductor::Event;
+use crate::dispatcher::{SPEND_STOPPED, UNPARKED};
+use crate::store::{Post, PostKind, Store, StoreError, Ticket};
+use crate::types::{TicketId, Timestamp};
+
+/// The owner's name on the board.
+const OWNER: &str = "owner";
+
+/// `GET /api/activity`.
+pub fn list(store: &Store) -> Result<Value, StoreError> {
+    let today = start_of_day(store.now());
+    let mut tickets = BTreeMap::new();
+    let mut items: Vec<(Timestamp, Value)> = Vec::new();
+    for row in store.events_since(today)? {
+        let kind = match row.name.as_str() {
+            "merge.done" => "merge",
+            "parked" | UNPARKED | SPEND_STOPPED => "park",
+            "push.done" | "wait_ci.done" | "wait_ci.rerun" => "ci",
+            _ => continue,
+        };
+        let ticket = ticket(store, &mut tickets, row.ticket)?;
+        let event = Event::from_row(&row).unwrap_or(Event::Unknown);
+        let text = event_text(&row.name, &event, ticket);
+        items.push((row.at, yardd(row.at, kind, Some(row.ticket), &text)));
+    }
+    for change in store.main_changes_since(today)? {
+        let repo = repo_name(&change.repo);
+        let text = match change.red {
+            true => format!("Main on {repo} red; launches and merges held"),
+            false => format!("Main on {repo} green again"),
+        };
+        items.push((change.at, yardd(change.at, "ci", None, &text)));
+    }
+    for post in store.posts_since(today)? {
+        if post.sender == OWNER {
+            if let Some(text) = owner_text(&post) {
+                items.push((post.at, yardd(post.at, "button", post.ticket, &text)));
+            }
+        } else if matches!(
+            post.kind,
+            PostKind::Decision | PostKind::Alert | PostKind::Report
+        ) {
+            items.push((post.at, role_row(store, &post)?));
+        }
+    }
+    // Stable, so rows at the same time keep the order above.
+    items.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    let items: Vec<Value> = items.into_iter().map(|(_, item)| item).collect();
+    Ok(json!({ "items": items }))
+}
+
+fn ticket<'a>(
+    store: &Store,
+    tickets: &'a mut BTreeMap<TicketId, Ticket>,
+    id: TicketId,
+) -> Result<&'a Ticket, StoreError> {
+    Ok(match tickets.entry(id) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => entry.insert(store.ticket(id)?),
+    })
+}
+
+fn yardd(at: Timestamp, kind: &str, ticket: Option<TicketId>, text: &str) -> Value {
+    json!({
+        "at": at.0,
+        "source": "yardd",
+        "kind": kind,
+        "ticket": ticket.map(|id| id.to_string()),
+        "text": text,
+        "post": null,
+    })
+}
+
+/// One line for a ticket event the activity shows.
+fn event_text(name: &str, event: &Event, ticket: &Ticket) -> String {
+    let (id, repo) = (ticket.id, repo_name(&ticket.repo));
+    match (name, event) {
+        (_, Event::Merged { pr, .. }) => format!("{id} merged, PR #{} ({repo})", pr.0),
+        (_, Event::Parked(report)) => {
+            format!("{id} parked: {} ({repo})", park_reason(report.reason))
+        }
+        (_, Event::Unparked { by }) if !by.is_empty() => format!("{id} unparked by {by}"),
+        (_, Event::Pushed { .. }) => format!("{id} pushed; CI starts ({repo})"),
+        (_, Event::CiPassed { .. }) => format!("{id} CI green ({repo})"),
+        (_, Event::RerunRequested { .. }) => format!("{id} CI failed: rerun asked ({repo})"),
+        (SPEND_STOPPED, _) => format!("{id} stopped by the spend brake ({repo})"),
+        (UNPARKED, _) => format!("{id} unparked"),
+        (name, _) => format!("{id} {name} ({repo})"),
+    }
+}
+
+/// The line for one of the owner's own writes, or `None` for a kind the
+/// owner's buttons do not write.
+fn owner_text(post: &Post) -> Option<String> {
+    let to = &post.addressee;
+    Some(match post.kind {
+        PostKind::Reply => format!("You replied to {to}"),
+        PostKind::Answer => format!("You answered {to}'s question"),
+        PostKind::Closed => format!("You closed a topic with {to}"),
+        PostKind::Note => format!("You left a note for {to}"),
+        _ => return None,
+    })
+}
+
+/// A role's post, as `roles/{name}.posts` shows it.
+fn role_row(store: &Store, post: &Post) -> Result<Value, StoreError> {
+    let decision = match post.kind {
+        PostKind::Decision => decision(store, &post.body)?,
+        _ => Value::Null,
+    };
+    let lines: Vec<&str> = post.body.lines().collect();
+    let ticket = post.ticket.map(|id| id.to_string());
+    Ok(json!({
+        "at": post.at.0,
+        "source": post.sender,
+        "kind": post.kind.word(),
+        "ticket": ticket,
+        "text": null,
+        "post": {
+            "id": post.id,
+            "at": post.at.0,
+            "sender": post.sender,
+            "kind": post.kind.word(),
+            "ticket": ticket,
+            "lines": lines,
+            "decision": decision,
+        },
+    }))
+}
+
+/// The decision a decision post names: the first `D-<ticket>-<n>` in its
+/// body that the store has. With none, every field is null.
+fn decision(store: &Store, body: &str) -> Result<Value, StoreError> {
+    for (ticket, n) in decision_names(body) {
+        if let Some(decision) = store.decisions(ticket)?.into_iter().find(|d| d.n == n) {
+            return Ok(json!({
+                "id": decision.name(),
+                "ratified_by": decision.ratified_by,
+                "ratified_at": decision.ratified_at.map(|at| at.0),
+            }));
+        }
+    }
+    Ok(json!({ "id": null, "ratified_by": null, "ratified_at": null }))
+}
+
+/// Every `D-<ticket>-<n>` in `text`, in order.
+fn decision_names(text: &str) -> Vec<(TicketId, i64)> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .filter_map(|word| {
+            let (ticket, n) = word.strip_prefix("D-")?.split_once('-')?;
+            Some((TicketId(ticket.parse().ok()?), n.parse().ok()?))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decision_names_are_read_from_a_post_body() {
+        assert_eq!(
+            decision_names("Hold t-56 (D-56-2), not D-x-1 or D-3.\nSee D-7-10."),
+            [(TicketId(56), 2), (TicketId(7), 10)]
+        );
+        assert!(decision_names("no decision here").is_empty());
+    }
+}
