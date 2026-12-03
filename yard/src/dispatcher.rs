@@ -308,6 +308,21 @@ impl Dispatcher {
         for (_, path) in kept.into_iter().take(extra) {
             std::fs::remove_file(&path).map_err(error)?;
         }
+        // The copies taken before migrating, `yard-before-<migration>-<UTC
+        // time>.db`, are kept to the newest `backup_keep` of their own.
+        let mut before: Vec<(Timestamp, PathBuf)> = std::fs::read_dir(dir)
+            .map_err(error)?
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                let at = crate::store::pre_migration_copy_time(path.file_name()?.to_str()?)?;
+                Some((at, path))
+            })
+            .collect();
+        before.sort();
+        let extra = before.len().saturating_sub(service.backup_keep);
+        for (_, path) in before.into_iter().take(extra) {
+            std::fs::remove_file(&path).map_err(error)?;
+        }
         Ok(())
     }
 }
