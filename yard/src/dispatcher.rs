@@ -20,6 +20,7 @@
 //! `pass_failed`.
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -168,7 +169,7 @@ impl Dispatcher {
         let candidates = held.iter().copied();
         let candidates = candidates.chain(ready.iter().map(|ticket| ticket.id));
         let candidates = candidates.chain(closes);
-        let mut medians = None;
+        let mut medians = Medians::new();
         let mut launched = Vec::new();
         for id in candidates {
             if state.not_before.get(&id).is_some_and(|at| *at > now) {
@@ -288,7 +289,7 @@ pub fn admit(
     config: &Config,
     shared: &Shared,
     id: TicketId,
-    medians: &mut Option<Option<Spend>>,
+    medians: &mut Medians,
 ) -> Result<Result<(), String>, StoreError> {
     let mut state = shared.lock();
     if state.paused {
@@ -535,16 +536,15 @@ fn park_failed(
     Ok(())
 }
 
+/// The median spend of merged tickets, per repo, as one pass reads it.
+pub type Medians = HashMap<String, Option<Spend>>;
+
 /// The spend brake: stop the ticket when its tokens pass [`SPEND_FACTOR`]
-/// times the median of merged tickets, by appending [`SPEND_STOPPED`].
+/// times the median of its repo's merged tickets, by appending [`SPEND_STOPPED`].
 /// Checked at launch and before each job starts. Wall time is not spend
 /// and is not braked on. Once a role unparks a ticket the brake stopped, it
 /// does not stop that ticket again.
-pub fn brake(
-    store: &Store,
-    ticket: TicketId,
-    medians: &mut Option<Option<Spend>>,
-) -> Result<bool, StoreError> {
+pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<bool, StoreError> {
     if store
         .events(ticket)?
         .iter()
@@ -552,10 +552,12 @@ pub fn brake(
     {
         return Ok(false);
     }
-    if medians.is_none() {
-        *medians = Some(median(&store.merged_spends()?));
+    let repo = store.ticket(ticket)?.repo;
+    if !medians.contains_key(&repo) {
+        let median = median(&store.merged_spends(&repo)?);
+        medians.insert(repo.clone(), median);
     }
-    let Some(Some(median)) = *medians else {
+    let Some(median) = medians[&repo] else {
         return Ok(false);
     };
     let spend = store.spend(ticket)?;

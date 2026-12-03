@@ -17,7 +17,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
 use super::live::{LiveJobRunner, check_key};
-use super::{JobHandle, JobKind, JobModel, JobResult, JobRunner, JobSpec, JobState};
+use super::{JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState};
 use crate::ports::PortError;
 use crate::types::Tier;
 use crate::worker::key_kind;
@@ -328,10 +328,17 @@ impl JobRunner for RemoteJobRunner {
         for file in &ended.files {
             copy(&connection, key, file, &dir)?;
         }
+        // A worker that predates the check's `exit` still sends it here.
+        let mut output = ended.output;
+        if let JobOutput::Check { exit, .. } = &mut output
+            && exit.is_empty()
+        {
+            exit.clone_from(&ended.exit);
+        }
         Ok(JobResult {
             log: dir.join(&ended.log).display().to_string(),
             tokens: ended.tokens,
-            output: ended.output,
+            output,
         })
     }
 }

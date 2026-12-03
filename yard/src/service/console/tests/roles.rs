@@ -33,7 +33,10 @@ fn write(
 fn set(world: &World, ms: i64, role: &str, doing: &str, waiting: &[&str]) {
     at(world, ms);
     let waiting: Vec<String> = waiting.iter().map(|item| item.to_string()).collect();
-    world.store.set_role_status(role, doing, &waiting).unwrap();
+    world
+        .store
+        .set_role_status(&crate::config::DEFAULT_ROLES, role, doing, &waiting)
+        .unwrap();
 }
 
 #[test]
@@ -393,4 +396,35 @@ fn a_role_with_no_status_has_nulls_and_an_unknown_role_is_404() {
         assert_eq!(status(&answer), "404", "{path}");
         assert_eq!(header(&answer, "cache-control"), Some("no-store"));
     }
+}
+
+const TWO_ROLES: &str = "\n[roles.coordinator]\n\n[roles.design]\n";
+
+#[test]
+fn the_roles_are_the_configs_roles_tables() {
+    let world = world_config("roles-config", TWO_ROLES);
+    let names: Vec<Value> = json_of(&world, "/api/roles")["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|role| role["name"].clone())
+        .collect();
+    assert_eq!(names, [json!("coordinator"), json!("design")]);
+    assert_eq!(status(&get(world.addr, "/api/roles/coordinator")), "200");
+    assert_eq!(status(&get(world.addr, "/api/roles/surveyor")), "404");
+}
+
+#[test]
+fn with_no_roles_table_the_three_defaults_are_the_roles() {
+    let world = world("roles-default", Duration::from_secs(5));
+    let names: Vec<Value> = json_of(&world, "/api/roles")["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|role| role["name"].clone())
+        .collect();
+    assert_eq!(
+        names,
+        [json!("surveyor"), json!("flywheel"), json!("switchyard")]
+    );
 }

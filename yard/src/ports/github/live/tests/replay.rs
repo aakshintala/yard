@@ -197,6 +197,7 @@ fn an_open_pr_whose_mergeable_is_still_null_reads_open_not_conflicting() {
             state: PrState::Open,
             checks: vec![passed("check")],
             conflicting: false,
+            behind: false,
         }
     );
     r.done();
