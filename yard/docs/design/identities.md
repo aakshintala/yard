@@ -80,7 +80,7 @@ The unpark list leaves out `round_limit`, `spend.stopped`, `questions` and `surv
 ### Issue, scope, expiry, revocation
 
 - Role tokens: `yard token issue --identity surveyor --bind-uid <uid> --expires-days 90`, run as admin. The owner puts the printed token in the role user's token file (mode 0600).
-- Worker tokens: `yard token issue --identity worker:<host> --expires-days 30`. The worker calls `yard token rotate` when less than 7 days remain; rotate revokes the caller's token with `UPDATE ... WHERE id = ? AND revoked_at IS NULL` and issues the new one in the same transaction only when that update changed a row, so two concurrent rotates yield one new token, not two.
+- Worker tokens: `yard token issue --identity worker:<host> --expires-days 30`. The worker calls `yard token rotate` when less than 7 days remain; rotate stores the new token with `replaces` naming the caller's token and leaves the old one live, so a lost reply loses nothing. The new token's first use revokes the old one in the same transaction. A rotate revokes any earlier unused replacement, so at most one unused replacement is live (#98).
 - Lane tokens: issued by `yardd` only, never by a command (section 2, "A lane's token").
 - Every request looks up the hash. Missing, expired or revoked is `unauthorized`, with no detail about which. There is no cache, so revocation is immediate.
 - `yard token revoke <id>`, `yard token revoke --identity <name>` (every live token of that identity) or `yard token revoke --all`. `yard token list` shows live tokens with `last_used_at` and `last_used_from`, never a hash.
@@ -104,6 +104,7 @@ The unpark list leaves out `round_limit`, `spend.stopped`, `questions` and `surv
 - Every record's actor field (`by` in event payloads, `ratified_by`, a decision's author, a post's sender, a claim's holder) is filled by `yardd` from the actor.
 - During migration `--by` stays accepted and must equal the actor's name; a mismatch is an error under `enforce = "on"` and a logged warning under `"warn"`. A later release removes `--by` from `ack`, `unpark`, `answer`, `settle`, `ticket close` and `ticket tier`.
 - `yard post` is built without `--from`. The sender is the actor.
+- Until then the socket refuses `post --from owner` and `post --from admin` from every peer, admin included, and `warn` logs a `--from` that is not the actor (#114). It refuses `close --by owner` and `close --by admin` the same way, and `owner` as the `--by` of `ack`, `unpark`, `answer`, `settle`, `ticket close` and `ticket tier` and the `--role` of `status` and `commitment add`, under every `enforce` value: a write as owner comes only from the console (#139).
 - `yard claim --holder` and `yard run --holder` are accepted only from admin. A worker's holder is always `run@<host>` for its own host.
 - `ticket block --by` and `unblock --by` name a ticket, not an actor, and are unchanged.
 - `--direct` opens the database file, which only the `yard` uid can read. Records it writes carry `by: "direct:<uid>"`.

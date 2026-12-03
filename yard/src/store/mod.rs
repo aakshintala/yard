@@ -4,10 +4,14 @@
 //! block. The schema lives in `migrations/`, applied in name order at open.
 
 mod claims;
+mod commitments;
 mod decisions;
 mod events;
+mod experiment;
 mod filings;
 mod github_calls;
+mod lessons;
+mod owner;
 mod posts;
 mod reviews;
 mod roles;
@@ -31,9 +35,15 @@ use crate::ports::clock::Clock;
 use crate::types::{TicketId, Timestamp};
 
 pub use claims::{Claim, Held};
+pub use commitments::{Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD};
 pub use decisions::{Decision, DecisionKind};
 pub use events::EventRow;
+pub use experiment::{Miss, MissKind, SessionDay};
 pub use github_calls::GithubCall;
+pub use lessons::{
+    Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject, SubjectKind, render_always,
+};
+pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerCredential};
 pub use posts::{NewPost, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic};
 pub use reviews::{Finding, FindingState, ReviewKind, Verdict};
 pub use roles::{ROLES, RoleStatus};
@@ -129,6 +139,75 @@ pub enum StoreError {
     NoAddressee,
     #[error("close a topic with yard close, not a post of kind closed")]
     CloseByPost,
+    #[error("only yardd writes a post of kind due, when a commitment fires")]
+    DueByPost,
+    #[error("\"{0}\" is not a trigger; the forms are: {forms}", forms = commitments::TRIGGER_FORMS)]
+    BadTrigger(String),
+    #[error("{0} is not in the future: act now instead")]
+    PastTime(String),
+    #[error("{role} has {cap} open commitments, the cap: mark one done or drop it first")]
+    CommitmentCap { role: String, cap: u32 },
+    #[error("the text is blank")]
+    BlankCommitmentText,
+    #[error("the text is {0} bytes; at most {max} are allowed", max = commitments::TEXT_MAX_BYTES)]
+    CommitmentTextTooLong(usize),
+    #[error("commitment C-{0} does not exist")]
+    NoCommitment(i64),
+    #[error(
+        "commitment C-{id} is {state}: only an open or fired one can be marked done or dropped"
+    )]
+    CommitmentNotLive { id: i64, state: String },
+    #[error("\"{0}\" is not a scope; the forms are: {forms}", forms = lessons::SCOPE_FORMS)]
+    BadScope(String),
+    #[error("name at least one scope with --scope")]
+    NoScope,
+    #[error("the scope always cannot be combined with another scope")]
+    AlwaysWithOthers,
+    #[error("\"{0}\" is not evidence: name a post P-<id>, an event E-<seq> or a miss M-<id>")]
+    BadEvidence(String),
+    #[error("evidence {0} does not exist")]
+    NoEvidence(String),
+    #[error("a command lesson holds its command in a code span: `like this`")]
+    NoCodeSpan,
+    #[error("the text is blank")]
+    BlankLessonText,
+    #[error("the text is {0} bytes; at most {max} are allowed", max = commitments::TEXT_MAX_BYTES)]
+    LessonTextTooLong(usize),
+    #[error("a lesson is one paragraph on one line: the text has a line break")]
+    LessonTextLines,
+    #[error("lesson L-{0} does not exist")]
+    NoLesson(i64),
+    #[error("lesson L-{0} is retired: only a live lesson can be replaced, rescoped or retired")]
+    LessonNotLive(i64),
+    #[error("lesson L-{id} is {owner}'s, not {role}'s")]
+    NotOwnLesson {
+        id: i64,
+        role: String,
+        owner: String,
+    },
+    #[error(
+        "lessons_always_max_bytes is {max}: the always lessons are {size} bytes now and would be \
+         {with} bytes with this one; retire or narrow one first"
+    )]
+    AlwaysBudget {
+        max: usize,
+        size: usize,
+        with: usize,
+    },
+    #[error(
+        "\"{0}\" is not a subject: write topic:<id>, post:<id>, park:<seq>, due:<id> or improve"
+    )]
+    BadSubject(String),
+    #[error("event E-{0} is not a parked event")]
+    NoParkEvent(i64),
+    #[error("\"{0}\" is not a kind of miss: context or commitment")]
+    BadMissKind(String),
+    #[error("say why, with --why")]
+    BlankWhy,
+    #[error("\"{0}\" is not a day: write YYYY-MM-DD")]
+    BadDay(String),
+    #[error("a count cannot be negative")]
+    NegativeCount,
     #[error("{0} is not a role: the roles are surveyor, flywheel and switchyard")]
     UnknownRole(String),
     #[error("say what the role is doing: --doing is blank")]
@@ -144,6 +223,8 @@ fn list(tickets: &[TicketId]) -> String {
 pub struct Store {
     conn: Connection,
     clock: Arc<dyn Clock>,
+    /// A job end waiting for the next write fenced by its ticket's claim.
+    ending: std::cell::RefCell<Option<runs::JobEnd>>,
 }
 
 impl Store {
@@ -166,7 +247,11 @@ impl Store {
     fn prepare(conn: Connection, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", true)?;
-        let store = Store { conn, clock };
+        let store = Store {
+            conn,
+            clock,
+            ending: Default::default(),
+        };
         store.migrate()?;
         Ok(store)
     }
@@ -438,6 +523,7 @@ mod tests {
         let store = Store {
             conn,
             clock: Arc::new(SystemClock),
+            ending: Default::default(),
         };
         store
             .conn
@@ -517,6 +603,7 @@ mod tests {
         let store = Store {
             conn,
             clock: Arc::new(SystemClock),
+            ending: Default::default(),
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),

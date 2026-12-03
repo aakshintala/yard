@@ -47,6 +47,16 @@ pub struct Job {
     pub ended_at: Option<Timestamp>,
 }
 
+/// How a job ended, held until the write that records its outcome.
+#[derive(Debug)]
+pub(super) struct JobEnd {
+    ticket: TicketId,
+    job: JobId,
+    state: JobState,
+    log: String,
+    tokens: Option<u64>,
+}
+
 const JOB_COLUMNS: &str = "jobs.id, run_id, kind, key, handle, state, log, tokens,
                            jobs.started_at, jobs.ended_at, model, family, commit_sha";
 
@@ -75,7 +85,9 @@ impl Store {
     pub fn start_run(&self, ticket: TicketId, host: &str) -> Result<RunId, StoreError> {
         self.ticket(ticket)?;
         let id = self.conn.query_row(
-            "INSERT INTO runs (ticket_id, host, started_at) VALUES (?1, ?2, ?3) RETURNING id",
+            "INSERT INTO runs (ticket_id, host, started_at, after_seq)
+             VALUES (?1, ?2, ?3, (SELECT COALESCE(MAX(seq), 0) FROM events WHERE ticket_id = ?1))
+             RETURNING id",
             params![ticket.0, host, self.now().0],
             |row| row.get(0),
         )?;
@@ -109,6 +121,22 @@ impl Store {
             })?
             .collect::<Result<_, _>>()?;
         Ok(runs)
+    }
+
+    /// How many of the ticket's latest runs started after its event `seq`
+    /// ended in `error`, counting back to the latest run with another outcome.
+    /// A run with no outcome yet neither counts nor breaks the count, and a run
+    /// recorded before runs noted their event is taken to precede every event.
+    pub fn errors_in_a_row(&self, ticket: TicketId, seq: i64) -> Result<u32, StoreError> {
+        let count = self.conn.query_row(
+            "SELECT COUNT(*) FROM runs
+             WHERE ticket_id = ?1 AND COALESCE(after_seq, 0) >= ?2 AND outcome = 'error'
+               AND id > (SELECT COALESCE(MAX(id), 0) FROM runs
+                         WHERE ticket_id = ?1 AND outcome <> 'error')",
+            params![ticket.0, seq],
+            |row| row.get(0),
+        )?;
+        Ok(count)
     }
 
     /// The unfinished job of this kind for the ticket, or a new one, chosen in
@@ -253,6 +281,48 @@ impl Store {
             ],
         )?;
         Ok(())
+    }
+
+    /// Record that `job` of `ticket` ended, in the next transaction fenced by
+    /// a claim on `ticket`: the one that writes what the job led to, its done
+    /// event, review, verify or park. The job's row and that outcome commit
+    /// together, so a pass that dies between them leaves the job unfinished
+    /// and the next pass adopts it rather than starting another. A later call
+    /// replaces an end not yet written.
+    pub fn end_job_with_next_write(
+        &self,
+        ticket: TicketId,
+        job: JobId,
+        state: JobState,
+        log: &str,
+        tokens: Option<u64>,
+    ) {
+        let log = log.to_string();
+        let end = JobEnd {
+            ticket,
+            job,
+            state,
+            log,
+            tokens,
+        };
+        self.ending.replace(Some(end));
+    }
+
+    /// Drop a job end not yet written. The job stays unfinished, for the next
+    /// pass to adopt. A pass calls this as it ends.
+    pub fn forget_job_end(&self) {
+        self.ending.take();
+    }
+
+    /// Write the job end waiting for `ticket`, if any, inside the caller's
+    /// transaction. `true` when one was written.
+    pub(super) fn write_job_end(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        let ending = self.ending.borrow();
+        let Some(end) = ending.as_ref().filter(|end| end.ticket == ticket) else {
+            return Ok(false);
+        };
+        self.finish_job(end.job, end.state, &end.log, end.tokens)?;
+        Ok(true)
     }
 
     /// [`Store::finish_job`] and the append of one event, in one transaction
@@ -413,5 +483,38 @@ mod tests {
                 outcome: Some("park".to_string()),
             }]
         );
+    }
+
+    #[test]
+    fn errors_in_a_row_count_back_to_another_outcome_and_after_the_event() {
+        // The clock never moves: order comes from the record, not from time.
+        let (store, _clock) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let ended = |outcome: Option<&str>| {
+            let run = store.start_run(id, "test-host").unwrap();
+            if let Some(outcome) = outcome {
+                store.end_run(run, outcome).unwrap();
+            }
+        };
+
+        ended(Some("error"));
+        ended(Some("wait"));
+        ended(Some("error"));
+        // A run still going, or cut off by a crash, is passed over.
+        ended(None);
+        ended(Some("error"));
+        assert_eq!(store.errors_in_a_row(id, 0).unwrap(), 2);
+
+        let seq = store
+            .append_event(id, "unparked", &serde_json::json!({ "by": "yard unpark" }))
+            .unwrap()
+            .seq;
+        assert_eq!(store.errors_in_a_row(id, seq).unwrap(), 0);
+        ended(Some("error"));
+        assert_eq!(store.errors_in_a_row(id, seq).unwrap(), 1);
+        assert_eq!(store.errors_in_a_row(id, 0).unwrap(), 3);
+
+        ended(Some("done"));
+        assert_eq!(store.errors_in_a_row(id, 0).unwrap(), 0);
     }
 }

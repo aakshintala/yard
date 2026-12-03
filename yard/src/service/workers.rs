@@ -39,7 +39,11 @@ impl Listener {
             match stream {
                 Ok(stream) => {
                     let me = me.clone();
-                    std::thread::spawn(move || me.connection(stream));
+                    // No thread for it: the connection drops, the loop goes on.
+                    let spawned = std::thread::Builder::new().spawn(move || me.connection(stream));
+                    if let Err(error) = spawned {
+                        eprintln!("yardd: worker connection: {error}");
+                    }
                 }
                 Err(error) => eprintln!("yardd: worker accept: {error}"),
             }

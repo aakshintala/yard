@@ -1,0 +1,5 @@
+{
+  "source": "gh api repos/<this repo>/pulls?state=open&head=<owner>:<branch> for a branch with no PR",
+  "status": 200,
+  "body": []
+}

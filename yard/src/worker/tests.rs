@@ -676,9 +676,12 @@ fn a_park_after_a_failed_check_names_a_file_on_yardds_side_with_the_checks_outpu
         .iter()
         .map(|log| PathBuf::from(log.as_str().unwrap()))
         .collect();
-    let check = logs
-        .iter()
-        .find(|log| log.to_string_lossy().contains("-check-"));
+    // Match the job key, not the whole path: run under a yard check, the
+    // temp dir is itself named for a check job.
+    let check = logs.iter().find(|log| {
+        log.strip_prefix(&lane.config.jobs.state)
+            .is_ok_and(|key| key.to_string_lossy().contains("-check-"))
+    });
     let check = check.unwrap_or_else(|| panic!("{logs:?}"));
     assert!(check.starts_with(&lane.config.jobs.state), "{check:?}");
     assert_eq!(check.file_name().unwrap(), "stdout");
@@ -1046,5 +1049,111 @@ fn a_git_call_for_a_worktree_on_another_tickets_branch_is_refused() {
     let error = git_err(&mut yardd, 1, GitCall::Push { worktree });
     assert!(error.contains("not t-1's branch"), "{error}");
     yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A worker that names a file of `yardd`'s as a check's log gets it neither
+/// as the job's log nor quoted in the repair job's prompt: `result` refuses a
+/// log that is not a job file, and `prepare` reads a log only inside
+/// `yardd`'s job dirs.
+#[test]
+fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
+    use crate::ports::job_runner::live::Model;
+    use crate::ports::job_runner::remote::Connection;
+    use crate::ports::job_runner::{CheckFailure, JobKind, JobOutput, JobSpec, JobState};
+    use protocol::Ended;
+    use std::sync::mpsc;
+
+    let dir = temp_dir("named-path");
+    let secret = dir.join("app-key.pem");
+    fs::write(&secret, "SECRET\n").unwrap();
+    let named = secret.display().to_string();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new("lane-host", client.try_clone().unwrap()));
+    let receiving = connection.clone();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(client);
+        while let Ok(Some(message)) = read(&mut reader) {
+            receiving.receive(message);
+        }
+    });
+    let (prompts, prompt) = mpsc::channel();
+    let mut replies = server.try_clone().unwrap();
+    let log = named.clone();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(server);
+        while let Ok(Some(message)) = read(&mut reader) {
+            let reply = match message {
+                Message::Result { id, .. } => {
+                    let ended = Ended {
+                        state: JobState::Failed,
+                        exit: "exit 1".to_string(),
+                        log: log.clone(),
+                        tokens: None,
+                        output: JobOutput::Check {
+                            failed: vec!["x".to_string()],
+                            failed_on_base: Vec::new(),
+                        },
+                        files: Vec::new(),
+                    };
+                    let ok = serde_json::to_value(ended).unwrap();
+                    Message::Reply { id, ok }
+                }
+                Message::Find { id, .. } => Message::Reply {
+                    id,
+                    ok: serde_json::Value::Null,
+                },
+                Message::Launch { id, key, order } => {
+                    prompts.send(order.prompt.unwrap_or_default()).unwrap();
+                    let handle = key.clone();
+                    Message::Started { id, key, handle }
+                }
+                other => panic!("{other:?}"),
+            };
+            replies.write_all(reply.line().as_bytes()).unwrap();
+        }
+    });
+    let workers = Arc::new(Workers::default());
+    assert!(workers.insert(connection));
+    let mut config = worker_config(&dir, "127.0.0.1:1", "right").live();
+    config.state = dir.join("yardd-jobs");
+    config.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    let model = Model {
+        model: "example/builder".to_string(),
+        effort: None,
+        family: "example".to_string(),
+    };
+    config.models.insert((JobKind::Build, Tier::Normal), model);
+    let runner = RemoteJobRunner {
+        workers,
+        host: "lane-host".to_string(),
+        policy: LiveJobRunner::new(config),
+    };
+
+    let error = runner
+        .result(&JobHandle("t-1-check-1000-1".to_string()))
+        .unwrap_err();
+    assert!(error.to_string().contains("is not a job file"), "{error}");
+
+    let spec = JobSpec {
+        ticket: TicketId(1),
+        kind: JobKind::Build,
+        worktree: dir.join("worktrees/t-1"),
+        brief: "Add the widget".to_string(),
+        findings: Vec::new(),
+        authors: Vec::new(),
+        tier: Tier::Normal,
+        repair: Some(CheckFailure {
+            tests: vec!["x".to_string()],
+            log: named,
+        }),
+    };
+    runner.start("t-1-build-1001-2", &spec).unwrap();
+    let prompt = prompt.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(prompt.contains("## The local check failed"), "{prompt}");
+    assert!(!prompt.contains("SECRET"), "{prompt}");
     let _ = fs::remove_dir_all(&dir);
 }

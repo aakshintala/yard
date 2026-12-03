@@ -18,9 +18,25 @@ pub struct EventRow {
 }
 
 impl Store {
-    /// Append one event to a ticket's record. Events are never changed or
-    /// deleted: the schema refuses both.
+    /// Append one event to a ticket's record, and fire every open commitment
+    /// whose trigger it matches, in one transaction: the caller's when it has
+    /// one. Events are never changed or deleted: the schema refuses both.
     pub fn append_event(
+        &self,
+        ticket: TicketId,
+        name: &str,
+        payload: &Value,
+    ) -> Result<EventRow, StoreError> {
+        if !self.conn.is_autocommit() {
+            return self.append_and_fire(ticket, name, payload);
+        }
+        let tx = self.transaction()?;
+        let row = self.append_and_fire(ticket, name, payload)?;
+        tx.commit()?;
+        Ok(row)
+    }
+
+    fn append_and_fire(
         &self,
         ticket: TicketId,
         name: &str,
@@ -34,13 +50,32 @@ impl Store {
             params![ticket.0, name, payload.to_string(), at.0],
             |row| row.get(0),
         )?;
-        Ok(EventRow {
+        let row = EventRow {
             seq,
             ticket,
             name: name.to_string(),
             payload: payload.clone(),
             at,
-        })
+        };
+        self.fire_on_event(&row)?;
+        Ok(row)
+    }
+
+    /// [`Store::append_event`] after `check`, in one transaction. `check`
+    /// reads inside it, so what it saw still holds when the event is
+    /// written; when it refuses, nothing is written.
+    pub fn append_event_checked(
+        &self,
+        ticket: TicketId,
+        name: &str,
+        payload: &Value,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<EventRow, StoreError> {
+        let tx = self.transaction()?;
+        check().map_err(|reason| StoreError::Refused { ticket, reason })?;
+        let row = self.append_event(ticket, name, payload)?;
+        tx.commit()?;
+        Ok(row)
     }
 
     /// Append one event as the holder of the ticket's claim, renewing the

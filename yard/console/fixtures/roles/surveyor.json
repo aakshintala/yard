@@ -1,5 +1,16 @@
 {
+  "commitments": [
+    {
+      "fired_at": null,
+      "id": "C-4",
+      "state": "open",
+      "text": "file the git watcher follow-up",
+      "trigger": "ticket:t-58:merged"
+    }
+  ],
   "doing": "triaging 4 new fiber issues",
+  "lessons": [],
+  "lessons_changed_7d": 0,
   "name": "surveyor",
   "posts": [
     {

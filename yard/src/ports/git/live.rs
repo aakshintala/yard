@@ -202,6 +202,19 @@ impl LiveGit {
         self.git(dir, &["rev-parse", "HEAD"]).map(CommitSha)
     }
 
+    /// Whether `ancestor` is in the history of `descendant`, with no fetch.
+    fn contains(&self, dir: &Path, ancestor: &str, descendant: &str) -> Result<bool, PortError> {
+        let args = ["merge-base", "--is-ancestor", ancestor, descendant];
+        // Exit 0 is yes and exit 1 is no. Anything else, such as an unknown
+        // commit, is a failure to answer.
+        let output = self.run(dir, &args)?;
+        match output.code {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(output.failure(&args)),
+        }
+    }
+
     /// Whether `reference` names a commit in the repo at `dir`.
     fn exists(&self, dir: &Path, reference: &str) -> Result<bool, PortError> {
         let commit = format!("{reference}^{{commit}}");
@@ -437,6 +450,36 @@ impl Git for LiveGit {
         })
     }
 
+    fn is_main_merge(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        onto: &CommitSha,
+    ) -> Result<bool, PortError> {
+        let path = &worktree.path;
+        {
+            // The fetch writes the shared `origin/main` ref: queue behind other lanes.
+            let _clone = self.lock_clone_of(worktree)?;
+            self.git(path, &["fetch", "--quiet", REMOTE, &self.main])?;
+        }
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        // A fast-forward: `git merge` makes no commit when `onto` is in main.
+        if commit != onto
+            && self.contains(path, &onto.0, &commit.0)?
+            && self.contains(path, &commit.0, &main)?
+        {
+            return Ok(true);
+        }
+        let parents = self.git(path, &["rev-parse", &format!("{}^@", commit.0)])?;
+        let parents: Vec<&str> = parents.lines().collect();
+        let [first, second] = parents[..] else {
+            return Ok(false);
+        };
+        Ok(first == onto.0
+            && self.contains(path, second, &main)?
+            && !self.contains(path, second, &onto.0)?)
+    }
+
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
         let main = format!("refs/remotes/{REMOTE}/{}...HEAD", self.main);
         // `-z`: each path is written as stored, with no quoting for non-ASCII,
@@ -469,20 +512,7 @@ impl Git for LiveGit {
             let _clone = self.lock_clone_of(worktree)?;
             self.git(path, &["fetch", "--quiet", REMOTE, &worktree.branch])?;
         }
-        let args = [
-            "merge-base",
-            "--is-ancestor",
-            ancestor.0.as_str(),
-            descendant.0.as_str(),
-        ];
-        // Exit 0 is yes and exit 1 is no. Anything else, such as an unknown
-        // commit, is a failure to answer.
-        let output = self.run(path, &args)?;
-        match output.code {
-            Some(0) => Ok(true),
-            Some(1) => Ok(false),
-            _ => Err(output.failure(&args)),
-        }
+        self.contains(path, &ancestor.0, &descendant.0)
     }
 
     fn remove_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
@@ -835,6 +865,63 @@ mod tests {
         let main = sandbox.remote_head("main");
         assert_eq!(parents, format!("{} {} {main}", merged.0, mine.0));
         assert!(path.join("upstream").exists());
+    }
+
+    #[test]
+    fn a_merge_of_main_by_hand_is_a_main_merge_and_a_plain_commit_is_not() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let path = &worktree.path;
+        sandbox.write(path, "work", "one\n");
+        let mine = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        sandbox.push_to_main("other", "upstream", "upstream\n");
+        sandbox.run(path, &["fetch", "--quiet", "origin", "main"]);
+        sandbox.run(path, &["merge", "--quiet", "--no-edit", "origin/main"]);
+        let merged = sandbox.git.head(path).unwrap();
+
+        let git = &sandbox.git;
+        assert!(git.is_main_merge(&worktree, &merged, &mine).unwrap());
+        // Onto another commit than its first parent: not this branch's merge.
+        let base = CommitSha(sandbox.run(path, &["rev-parse", "HEAD^2^"]));
+        assert!(!git.is_main_merge(&worktree, &merged, &base).unwrap());
+
+        sandbox.write(path, "work", "two\n");
+        let by_hand = git.commit(&worktree, "by hand").unwrap();
+        assert!(!git.is_main_merge(&worktree, &by_hand, &merged).unwrap());
+
+        // A merge by hand of a branch that is not main is not a main merge.
+        sandbox.run(path, &["switch", "--quiet", "-c", "side", mine.0.as_str()]);
+        sandbox.write(path, "side", "side\n");
+        let side = git.commit(&worktree, "side").unwrap();
+        sandbox.run(path, &["switch", "--quiet", "yard/t-7"]);
+        sandbox.run(path, &["merge", "--quiet", "--no-edit", side.0.as_str()]);
+        let side_merge = git.head(path).unwrap();
+        assert!(!git.is_main_merge(&worktree, &side_merge, &by_hand).unwrap());
+    }
+
+    #[test]
+    fn a_fast_forward_to_main_is_a_main_merge() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let onto = sandbox.git.head(&worktree.path).unwrap();
+        sandbox.push_to_main("other", "upstream", "upstream\n");
+        let MergeMain::Merged(forward) = sandbox.git.merge_main(&worktree).unwrap() else {
+            panic!("expected a fast-forward");
+        };
+        assert_eq!(forward.0, sandbox.remote_head("main"));
+        assert!(
+            sandbox
+                .git
+                .is_main_merge(&worktree, &forward, &onto)
+                .unwrap()
+        );
+        // Main's head is no merge onto itself.
+        assert!(
+            !sandbox
+                .git
+                .is_main_merge(&worktree, &forward, &forward)
+                .unwrap()
+        );
     }
 
     #[test]

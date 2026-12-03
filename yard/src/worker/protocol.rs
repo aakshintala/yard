@@ -99,6 +99,11 @@ pub enum GitCall {
     MergeMain {
         worktree: Worktree,
     },
+    IsMainMerge {
+        worktree: Worktree,
+        commit: CommitSha,
+        onto: CommitSha,
+    },
     ChangedPaths {
         worktree: Worktree,
     },
@@ -124,6 +129,7 @@ impl GitCall {
             | GitCall::CurrentHead { worktree }
             | GitCall::Push { worktree }
             | GitCall::MergeMain { worktree }
+            | GitCall::IsMainMerge { worktree, .. }
             | GitCall::ChangedPaths { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }

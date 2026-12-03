@@ -97,6 +97,20 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::MergeMain { worktree })
     }
 
+    fn is_main_merge(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        onto: &CommitSha,
+    ) -> Result<bool, PortError> {
+        let (commit, onto) = (commit.clone(), onto.clone());
+        self.in_worktree(worktree, |worktree| GitCall::IsMainMerge {
+            worktree,
+            commit,
+            onto,
+        })
+    }
+
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::ChangedPaths { worktree })
     }
