@@ -5,8 +5,10 @@
 //!
 //! One thread per connection, at most [`MAX_CONNECTIONS`]; a connection over
 //! the cap is closed unanswered. One request per connection, answered with
-//! `Connection: close`. `GET` and `HEAD` read; `POST` to a topic write
-//! writes, through [`Console::write`].
+//! `Connection: close`. `GET` and `HEAD` read. Every other method under
+//! `/api/` is a write and runs only past [`Console::guard`], which wants the
+//! owner's passkey assertion over that request ([`passkey`]); `POST` to a
+//! topic write then writes, through [`Console::write`].
 //!
 //! A request must name the console in `Host`: the listen address,
 //! `localhost` on its port, or the host of `[console] origin`; anything else
@@ -45,6 +47,12 @@ const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self' 'u
 const INDEX: &str = include_str!("../../console/index.html");
 const APP_JS: &str = include_str!("../../console/app.js");
 const APP_CSS: &str = include_str!("../../console/app.css");
+/// A write route only the tests have: it answers with the passkey's label.
+#[cfg(test)]
+const TEST_WRITE: &str = "/api/test/write";
+
+const ENROL: &str = include_str!("../../console/enrol.html");
+const ENROL_JS: &str = include_str!("../../console/enrol.js");
 
 pub struct Console {
     pub config: Config,
@@ -95,14 +103,16 @@ fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         400 => "Bad Request",
-        403 => "Forbidden",
+        401 => "Unauthorized",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        403 => "Forbidden",
         409 => "Conflict",
         413 => "Content Too Large",
         415 => "Unsupported Media Type",
         421 => "Misdirected Request",
         431 => "Request Header Fields Too Large",
+        503 => "Service Unavailable",
         _ => "Internal Server Error",
     }
 }
@@ -113,6 +123,8 @@ enum Incoming {
         method: String,
         target: String,
         content_type: Option<String>,
+        /// The `X-Yard-Assertion` header: the passkey assertion of a write.
+        assertion: Option<String>,
         /// The body's bytes that came with the head.
         start: Vec<u8>,
         /// The body's bytes still to read.
@@ -163,17 +175,27 @@ impl Console {
 
     fn connection(&self, stream: &TcpStream, names: &Names) {
         let mut request = Timed::new(stream, self.timeout);
-        let (method, target, content_type, mut body, rest, host, origin) =
+        let (method, target, content_type, assertion, mut body, rest, host, origin) =
             match read_request(&mut request) {
                 Incoming::Request {
                     method,
                     target,
                     content_type,
+                    assertion,
                     start,
                     rest,
                     host,
                     origin,
-                } => (method, target, content_type, start, rest, host, origin),
+                } => (
+                    method,
+                    target,
+                    content_type,
+                    assertion,
+                    start,
+                    rest,
+                    host,
+                    origin,
+                ),
                 Incoming::Refuse(status, head_only) => {
                     // The path may not be known, so every refusal is `no-store`.
                     let mut answer = Timed::new(stream, self.timeout);
@@ -204,7 +226,7 @@ impl Console {
             return;
         }
         let path = target.split(['?', '#']).next().unwrap_or("");
-        let api = path.starts_with("/api/");
+        let api = path.starts_with("/api/") || path.starts_with("/auth/");
         let answer = if !host.is_some_and(|host| names.hosts.contains(&host)) {
             Answer::error(421, api)
         } else if method != "GET"
@@ -213,7 +235,14 @@ impl Console {
         {
             Answer::error(403, api)
         } else {
-            self.route(&method, path, &target, content_type.as_deref(), &body)
+            self.route(
+                &method,
+                path,
+                &target,
+                content_type.as_deref(),
+                assertion.as_deref(),
+                &body,
+            )
         };
         let mut out = Timed::new(stream, self.timeout);
         let _ = write(&mut out, &answer, method == "HEAD", api);
@@ -225,21 +254,45 @@ impl Console {
         path: &str,
         target: &str,
         content_type: Option<&str>,
+        assertion: Option<&str>,
         body: &[u8],
     ) -> Answer {
         let api = path.starts_with("/api/");
+        let read = method == "GET" || method == "HEAD";
+        // Every write passes here before anything else about it is looked
+        // at: its target, its route, its content type.
+        let by = match api && !read {
+            true => match self.guard(method, target, body, assertion) {
+                Ok(by) => Some(by),
+                Err(refusal) => return refusal.answer(),
+            },
+            false => None,
+        };
         if !target.starts_with('/') || target.contains("..") {
             return Answer::error(400, api);
         }
-        if let Some(write) = writes::Target::of(path) {
-            if method != "POST" {
-                let mut answer = Answer::error(405, true);
-                answer.allow = Some("POST");
-                return answer;
-            }
-            return self.write(&write, content_type, body);
+        if let Some(route) = path.strip_prefix("/auth/") {
+            return self.auth(method, route, content_type, body);
         }
-        if method != "GET" && method != "HEAD" {
+        #[cfg(test)]
+        if let Some(by) = &by
+            && path == TEST_WRITE
+        {
+            return Answer::json(200, &json!({ "ok": true, "by": by.label }));
+        }
+        if let Some(write) = writes::Target::of(path) {
+            // `by` is there only for a write past the guard.
+            return match (&by, method) {
+                (Some(_), "POST") => self.write(&write, content_type, body),
+                _ => {
+                    let mut answer = Answer::error(405, true);
+                    answer.allow = Some("POST");
+                    answer
+                }
+            };
+        }
+        let _ = by;
+        if !read {
             let mut answer = Answer::error(405, api);
             answer.allow = Some("GET, HEAD");
             return answer;
@@ -248,6 +301,8 @@ impl Console {
             "/" => Answer::new(200, "text/html; charset=utf-8", INDEX),
             "/app.js" => Answer::new(200, "text/javascript; charset=utf-8", APP_JS),
             "/app.css" => Answer::new(200, "text/css; charset=utf-8", APP_CSS),
+            "/enrol" => Answer::new(200, "text/html; charset=utf-8", ENROL),
+            "/enrol.js" => Answer::new(200, "text/javascript; charset=utf-8", ENROL_JS),
             "/api/system" => match self.system() {
                 Ok(value) => Answer::json(200, &value),
                 Err(error) => {
@@ -291,8 +346,8 @@ impl Console {
         }
     }
 
-    /// Answer a topic write: every `POST` the console takes comes through
-    /// here, so one guard around this call covers them all.
+    /// Answer a topic write: every topic write comes through here, and
+    /// only past [`Console::guard`].
     fn write(&self, target: &writes::Target, content_type: Option<&str>, body: &[u8]) -> Answer {
         let json = content_type
             .and_then(|value| value.split(';').next())
@@ -504,6 +559,7 @@ fn read_request(stream: &mut impl Read) -> Incoming {
     }
     let mut body = 0usize;
     let mut content_type = None;
+    let mut assertion = None;
     let (mut host, mut origin) = (None, None);
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
@@ -517,6 +573,8 @@ fn read_request(stream: &mut impl Read) -> Incoming {
             }
         } else if name.eq_ignore_ascii_case("content-type") {
             content_type = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case(passkey::ASSERTION_HEADER) {
+            assertion = Some(value.to_string());
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
             // The app sends a length, so no chunked reader.
             return refuse(400, &head);
@@ -540,6 +598,7 @@ fn read_request(stream: &mut impl Read) -> Incoming {
         method: method.to_string(),
         target: target.to_string(),
         content_type,
+        assertion,
         start,
         rest: body.saturating_sub(already),
         host,
@@ -586,7 +645,11 @@ fn write(
 }
 
 mod activity;
+mod passkey;
 mod roles;
+#[cfg(test)]
+use passkey::CHALLENGE_LIFE;
+pub use passkey::relying_party;
 mod tickets;
 mod topics;
 mod writes;

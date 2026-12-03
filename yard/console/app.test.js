@@ -8,7 +8,7 @@ const assert = require("node:assert/strict");
 const src = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
 
 /* A page whose elements are made on first use, one per selector. */
-function boot({ fixtures, fetch, hash = "", wide = false }) {
+function boot({ fixtures, fetch, get, hash = "", wide = false }) {
   const els = {}, listeners = {}, winListeners = {}, store = new Map();
   let isWide = wide;
   const el = sel => els[sel] || (els[sel] = {
@@ -23,9 +23,12 @@ function boot({ fixtures, fetch, hash = "", wide = false }) {
   };
   const ctx = vm.createContext({
     document, URLSearchParams, JSON, Promise, Date, setTimeout, clearTimeout, console,
-    location: { search: fixtures ? "?fixtures=1" : "", hash },
+    location: { search: fixtures ? "?fixtures=1" : "", hash, href: "https://yard.example/" },
     window: { addEventListener: (n, f) => { winListeners[n] = f; }, scrollTo() {}, matchMedia: () => ({ matches: isWide }) },
-    setInterval() {}, fetch,
+    setInterval() {}, fetch, URL, btoa,
+    /* A browser with a passkey: `get` stands in for the device's prompt. */
+    PublicKeyCredential: { parseRequestOptionsFromJSON: o => o },
+    navigator: { credentials: { get: get || (async () => ({ toJSON: () => ({ id: "cred" }) })) } },
     localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) }
   });
   vm.runInContext(src, ctx);
@@ -131,11 +134,16 @@ test("a reply left as sent clears the box and its draft", async () => {
   assert.equal(page.store.has("yard.draft.1"), false);
 });
 
-test("reply, close, answer and note post to yardd outside fixtures mode", async () => {
-  const sent = [];
-  const page = boot({ fixtures: false, fetch: async (url, opt) => {
+test("reply, close, answer and note post to yardd outside fixtures mode, each signed", async () => {
+  const sent = [], asked = [];
+  const page = boot({ fixtures: false, get: async () => ({ toJSON: () => ({ id: "cred" }) }), fetch: async (url, opt) => {
     if (!opt || opt.method !== "POST") return down();
-    sent.push([url, opt.headers["Content-Type"], JSON.parse(opt.body)]);
+    if (/auth\/challenge$/.test(String(url))) {
+      asked.push(JSON.parse(opt.body).path);
+      return { ok: true, status: 200, json: async () => ({ publicKey: { challenge: "c" } }) };
+    }
+    assert.deepEqual(JSON.parse(atob(opt.headers["X-Yard-Assertion"])), { id: "cred" });
+    sent.push([String(url).replace("https://yard.example/", ""), opt.headers["Content-Type"], JSON.parse(opt.body)]);
     return { ok: true, status: 200, json: async () => ({ ok: true, text: "done", post: 9, topic: 9 }) };
   } });
   await tick();
@@ -158,6 +166,53 @@ test("reply, close, answer and note post to yardd outside fixtures mode", async 
     ["api/questions/1/answer", "application/json", { option: "A" }],
     ["api/roles/flywheel/notes", "application/json", { text: "look" }],
   ]);
+  assert.deepEqual(asked, sent.map(([url]) => "/" + url));
+});
+
+test("a write gets a challenge for exactly that request and carries the passkey's assertion", async () => {
+  const calls = [];
+  const fetch = async (url, opt) => {
+    if (!opt || opt.method !== "POST") return down();
+    calls.push([String(url), opt]);
+    return { ok: true, status: 200, json: async () => /auth\/challenge$/.test(String(url)) ? { publicKey: { challenge: "c-1" } } : { ok: true, text: "done" } };
+  };
+  let asked;
+  const page = boot({ fixtures: false, fetch, get: async o => { asked = o; return { toJSON: () => ({ id: "cred", response: { signature: "s" } }) }; } });
+  await tick();
+  const sent = await page.run(`send("actions/stop-lane", { ticket: "t-49" }, "done")`);
+  assert.equal(sent.ok, true);
+  assert.equal(calls.length, 2);
+  const body = JSON.stringify({ ticket: "t-49" });
+  assert.equal(calls[0][0], "https://yard.example/auth/challenge");
+  assert.deepEqual(JSON.parse(calls[0][1].body), { method: "POST", path: "/api/actions/stop-lane", body });
+  assert.equal(JSON.stringify(asked), JSON.stringify({ publicKey: { challenge: "c-1" } }));
+  assert.equal(calls[1][0], "https://yard.example/api/actions/stop-lane");
+  assert.equal(calls[1][1].body, body);
+  assert.deepEqual(JSON.parse(atob(calls[1][1].headers["X-Yard-Assertion"])), { id: "cred", response: { signature: "s" } });
+});
+
+test("a write the passkey does not sign is not sent", async () => {
+  const refusals = [
+    [async () => { throw new Error("The operation was cancelled"); }, { ok: true, status: 200, json: async () => ({ publicKey: {} }) }, /Not sent: The operation was cancelled/],
+    [undefined, { ok: false, status: 409, json: async () => ({ ok: false, error: "no passkey is registered" }) }, /Not sent: no passkey is registered/]
+  ];
+  for (const [get, challenge, shown] of refusals) {
+    const posts = [];
+    const page = boot({ fixtures: false, get, fetch: async (url, opt) => { if (!opt || opt.method !== "POST") return down(); posts.push(String(url)); return challenge; } });
+    await tick();
+    assert.equal(await page.run(`send("actions/pause", {}, "done")`), false);
+    assert.deepEqual(posts, ["https://yard.example/auth/challenge"]);
+    assert.match(page.el("#toast").textContent, shown);
+  }
+});
+
+test("the confirm sheet asks for the passkey", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  page.run(`openSheet("<h3>Pause launching</h3>", () => true, "Confirm")`);
+  assert.match(page.el("#sheet-body").innerHTML, /Passkey required/);
+  assert.match(page.el("#sheet-body").innerHTML, /asks for your passkey when you confirm/);
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /later slice/);
 });
 
 test("the page title counts the topics that owe the owner", async () => {

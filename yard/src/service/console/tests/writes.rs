@@ -1,20 +1,15 @@
 //! The topic writes through a socket: reply, close, answer and note, with a
-//! test per status code.
+//! test per status code. Each write is signed by an enrolled passkey.
 
+use super::passkey::{Authenticator, enrolled, request, sign};
 use super::topics::Q95;
 use super::*;
 use crate::store::{NewPost, PostKind, Topic};
 
-fn post_json(addr: SocketAddr, path: &str, body: &str) -> (String, Value) {
-    let answer = send(
-        addr,
-        format!(
-            "POST {path} HTTP/1.1\r\nOrigin: http://{addr}\r\n\
-             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        )
-        .as_bytes(),
-    );
+/// `body` posted as JSON to `path`, signed by `phone`.
+fn post_json(addr: SocketAddr, phone: &Authenticator, path: &str, body: &str) -> (String, Value) {
+    let assertion = sign(addr, phone, path, body);
+    let answer = request(addr, "POST", path, body, Some(&assertion));
     let value = serde_json::from_str(self::body(&answer)).unwrap_or(Value::Null);
     (status(&answer).to_string(), value)
 }
@@ -39,8 +34,8 @@ fn topic(world: &World, id: i64) -> Topic {
 }
 
 /// The status, and that the reply is `{"ok": false, "error": ...}`.
-fn refused(addr: SocketAddr, path: &str, body: &str) -> String {
-    let (status, value) = post_json(addr, path, body);
+fn refused(addr: SocketAddr, phone: &Authenticator, path: &str, body: &str) -> String {
+    let (status, value) = post_json(addr, phone, path, body);
     assert_eq!(value["ok"], false, "{path} {body}: {value}");
     assert!(value["error"].as_str().is_some_and(|e| !e.is_empty()));
     status
@@ -48,7 +43,7 @@ fn refused(addr: SocketAddr, path: &str, body: &str) -> String {
 
 #[test]
 fn a_reply_goes_to_the_other_party_and_returns_its_post() {
-    let world = world("w-reply", Duration::from_secs(5));
+    let (world, phone) = enrolled("w-reply");
     let note = root(&world, "owner", "surveyor", PostKind::Note, "look at t-3");
     let theirs = world
         .store
@@ -64,7 +59,7 @@ fn a_reply_goes_to_the_other_party_and_returns_its_post() {
 
     // Any post in the topic names it.
     let path = format!("/api/topics/{}/reply", theirs.id);
-    let (status, value) = post_json(world.addr, &path, r#"{"text": "thanks"}"#);
+    let (status, value) = post_json(world.addr, &phone, &path, r#"{"text": "thanks"}"#);
     assert_eq!(status, "200", "{value}");
     assert_eq!(value["ok"], true);
     assert!(value["text"].as_str().is_some());
@@ -92,7 +87,7 @@ fn a_reply_goes_to_the_other_party_and_returns_its_post() {
 
 #[test]
 fn a_reply_is_refused_with_the_status_the_table_names() {
-    let world = world("w-reply-refused", Duration::from_secs(5));
+    let (world, phone) = enrolled("w-reply-refused");
     let note = root(&world, "owner", "surveyor", PostKind::Note, "hello");
     let path = format!("/api/topics/{note}/reply");
     for body in [
@@ -103,22 +98,31 @@ fn a_reply_is_refused_with_the_status_the_table_names() {
         r#"{"text": "hi", "extra": 1}"#,
         "not json",
     ] {
-        assert_eq!(refused(world.addr, &path, body), "400", "{body}");
+        assert_eq!(refused(world.addr, &phone, &path, body), "400", "{body}");
     }
     let between = root(&world, "flywheel", "surveyor", PostKind::Note, "roles");
     let path = format!("/api/topics/{between}/reply");
-    assert_eq!(refused(world.addr, &path, r#"{"text": "hi"}"#), "403");
+    assert_eq!(
+        refused(world.addr, &phone, &path, r#"{"text": "hi"}"#),
+        "403"
+    );
     let report = root(&world, "surveyor", "owner", PostKind::Report, "done");
     for path in [
         "/api/topics/9999/reply".to_string(),
         "/api/topics/x/reply".to_string(),
         format!("/api/topics/{report}/reply"),
     ] {
-        assert_eq!(refused(world.addr, &path, r#"{"text": "hi"}"#), "404");
+        assert_eq!(
+            refused(world.addr, &phone, &path, r#"{"text": "hi"}"#),
+            "404"
+        );
     }
     world.store.close_topic(note, "surveyor", None).unwrap();
     let path = format!("/api/topics/{note}/reply");
-    assert_eq!(refused(world.addr, &path, r#"{"text": "hi"}"#), "409");
+    assert_eq!(
+        refused(world.addr, &phone, &path, r#"{"text": "hi"}"#),
+        "409"
+    );
     assert_eq!(topic(&world, note).replies.len(), 1, "nothing written");
     assert_eq!(topic(&world, between).replies.len(), 0, "nothing written");
 }
@@ -151,16 +155,17 @@ fn posts(world: &World) -> usize {
 
 #[test]
 fn a_write_needs_json_under_the_size_limit_and_a_post() {
-    let world = world("w-transport", Duration::from_secs(5));
+    let (world, phone) = enrolled("w-transport");
     let paths = write_paths(&world);
     let before = posts(&world);
     for (path, body) in &paths {
         for content_type in ["Content-Type: text/plain\r\n", ""] {
+            let assertion = sign(world.addr, &phone, path, body);
             let answer = send(
                 world.addr,
                 format!(
                     "POST {path} HTTP/1.1\r\nOrigin: http://{}\r\n{content_type}\
-                     Content-Length: {}\r\n\r\n{body}",
+                     X-Yard-Assertion: {assertion}\r\nContent-Length: {}\r\n\r\n{body}",
                     world.addr,
                     body.len()
                 )
@@ -189,12 +194,13 @@ fn a_write_needs_json_under_the_size_limit_and_a_post() {
     assert_eq!(posts(&world), before, "nothing written");
 
     let (path, body) = &paths[0];
+    let assertion = sign(world.addr, &phone, path, body);
     let charset = send(
         world.addr,
         format!(
             "POST {path} HTTP/1.1\r\nOrigin: http://{}\r\n\
              Content-Type: application/json; charset=utf-8\r\n\
-             Content-Length: {}\r\n\r\n{body}",
+             X-Yard-Assertion: {assertion}\r\nContent-Length: {}\r\n\r\n{body}",
             world.addr,
             body.len()
         )
@@ -206,7 +212,7 @@ fn a_write_needs_json_under_the_size_limit_and_a_post() {
 
 #[test]
 fn a_write_whose_body_ends_early_writes_nothing() {
-    let world = world("w-truncated", Duration::from_secs(5));
+    let (world, _phone) = enrolled("w-truncated");
     let paths = write_paths(&world);
     let before = posts(&world);
     for (path, body) in &paths {
@@ -227,9 +233,14 @@ fn a_write_whose_body_ends_early_writes_nothing() {
 
 #[test]
 fn a_close_writes_a_closed_post_from_the_owner_with_or_without_text() {
-    let world = world("w-close", Duration::from_secs(5));
+    let (world, phone) = enrolled("w-close");
     let plain = root(&world, "surveyor", "owner", PostKind::Note, "fyi");
-    let (status, value) = post_json(world.addr, &format!("/api/topics/{plain}/close"), "{}");
+    let (status, value) = post_json(
+        world.addr,
+        &phone,
+        &format!("/api/topics/{plain}/close"),
+        "{}",
+    );
     assert_eq!(status, "200", "{value}");
     assert_eq!(value["ok"], true);
     let closed = topic(&world, plain);
@@ -247,14 +258,14 @@ fn a_close_writes_a_closed_post_from_the_owner_with_or_without_text() {
 
     let worded = root(&world, "owner", "flywheel", PostKind::Note, "hi");
     let path = format!("/api/topics/{worded}/close");
-    let (status, _) = post_json(world.addr, &path, r#"{"text": "done, thanks"}"#);
+    let (status, _) = post_json(world.addr, &phone, &path, r#"{"text": "done, thanks"}"#);
     assert_eq!(status, "200");
     assert_eq!(topic(&world, worded).replies[0].body, "done, thanks");
 }
 
 #[test]
 fn a_close_is_refused_with_the_status_the_table_names() {
-    let world = world("w-close-refused", Duration::from_secs(5));
+    let (world, phone) = enrolled("w-close-refused");
     let note = root(&world, "owner", "surveyor", PostKind::Note, "hello");
     let path = format!("/api/topics/{note}/close");
     for body in [
@@ -264,7 +275,7 @@ fn a_close_is_refused_with_the_status_the_table_names() {
         "[]",
         "",
     ] {
-        assert_eq!(refused(world.addr, &path, body), "400", "{body}");
+        assert_eq!(refused(world.addr, &phone, &path, body), "400", "{body}");
         assert!(topic(&world, note).open, "{body}");
     }
     // A topic for `all` someone else opened, and one between two roles.
@@ -272,7 +283,7 @@ fn a_close_is_refused_with_the_status_the_table_names() {
     let between = root(&world, "flywheel", "surveyor", PostKind::Note, "roles");
     for id in [theirs, between] {
         assert_eq!(
-            refused(world.addr, &format!("/api/topics/{id}/close"), "{}"),
+            refused(world.addr, &phone, &format!("/api/topics/{id}/close"), "{}"),
             "403"
         );
         assert!(topic(&world, id).open);
@@ -280,21 +291,21 @@ fn a_close_is_refused_with_the_status_the_table_names() {
     let report = root(&world, "surveyor", "owner", PostKind::Report, "done");
     for id in ["9999".to_string(), report.to_string()] {
         assert_eq!(
-            refused(world.addr, &format!("/api/topics/{id}/close"), "{}"),
+            refused(world.addr, &phone, &format!("/api/topics/{id}/close"), "{}"),
             "404"
         );
     }
     world.store.close_topic(note, "surveyor", None).unwrap();
-    assert_eq!(refused(world.addr, &path, "{}"), "409");
+    assert_eq!(refused(world.addr, &phone, &path, "{}"), "409");
     assert_eq!(topic(&world, note).replies.len(), 1, "nothing written");
 }
 
 #[test]
 fn an_answer_writes_the_options_key_and_label_and_closes_the_question() {
-    let world = world("w-answer", Duration::from_secs(5));
+    let (world, phone) = enrolled("w-answer");
     let question = root(&world, "surveyor", "owner", PostKind::Question, Q95);
     let path = format!("/api/questions/{question}/answer");
-    let (status, value) = post_json(world.addr, &path, r#"{"option": "A"}"#);
+    let (status, value) = post_json(world.addr, &phone, &path, r#"{"option": "A"}"#);
     assert_eq!(status, "200", "{value}");
     assert_eq!(value["ok"], true);
     let answered = topic(&world, question);
@@ -313,7 +324,7 @@ fn an_answer_writes_the_options_key_and_label_and_closes_the_question() {
 
 #[test]
 fn an_answer_is_refused_with_the_status_the_table_names() {
-    let world = world("w-answer-refused", Duration::from_secs(5));
+    let (world, phone) = enrolled("w-answer-refused");
     let question = root(&world, "surveyor", "owner", PostKind::Question, Q95);
     let path = format!("/api/questions/{question}/answer");
     for body in [
@@ -322,32 +333,42 @@ fn an_answer_is_refused_with_the_status_the_table_names() {
         r#"{}"#,
         "[\"A\"]",
     ] {
-        assert_eq!(refused(world.addr, &path, body), "400", "{body}");
+        assert_eq!(refused(world.addr, &phone, &path, body), "400", "{body}");
     }
     let to_all = root(&world, "surveyor", "all", PostKind::Question, Q95);
     let between = root(&world, "flywheel", "surveyor", PostKind::Question, Q95);
     for id in [to_all, between] {
         let path = format!("/api/questions/{id}/answer");
-        assert_eq!(refused(world.addr, &path, r#"{"option": "A"}"#), "403");
+        assert_eq!(
+            refused(world.addr, &phone, &path, r#"{"option": "A"}"#),
+            "403"
+        );
         assert!(topic(&world, id).open);
     }
     let note = root(&world, "surveyor", "owner", PostKind::Note, "fyi");
     let report = root(&world, "surveyor", "owner", PostKind::Report, "done");
     for id in [note.to_string(), report.to_string(), "9999".to_string()] {
         let path = format!("/api/questions/{id}/answer");
-        assert_eq!(refused(world.addr, &path, r#"{"option": "A"}"#), "404");
+        assert_eq!(
+            refused(world.addr, &phone, &path, r#"{"option": "A"}"#),
+            "404"
+        );
     }
     assert_eq!(topic(&world, note).replies.len(), 0);
     world.store.close_topic(question, "surveyor", None).unwrap();
-    assert_eq!(refused(world.addr, &path, r#"{"option": "A"}"#), "409");
+    assert_eq!(
+        refused(world.addr, &phone, &path, r#"{"option": "A"}"#),
+        "409"
+    );
     assert_eq!(topic(&world, question).replies.len(), 1, "nothing written");
 }
 
 #[test]
 fn a_note_opens_a_topic_with_the_role_and_returns_its_id() {
-    let world = world("w-note", Duration::from_secs(5));
+    let (world, phone) = enrolled("w-note");
     let (status, value) = post_json(
         world.addr,
+        &phone,
         "/api/roles/flywheel/notes",
         r#"{"text": "Check the Mac's disk."}"#,
     );
@@ -369,17 +390,50 @@ fn a_note_opens_a_topic_with_the_role_and_returns_its_id() {
 
 #[test]
 fn a_note_is_refused_with_the_status_the_table_names() {
-    let world = world("w-note-refused", Duration::from_secs(5));
+    let (world, phone) = enrolled("w-note-refused");
     for body in [r#"{"text": " \n "}"#, r#"{}"#, r#"{"text": null}"#] {
         assert_eq!(
-            refused(world.addr, "/api/roles/surveyor/notes", body),
+            refused(world.addr, &phone, "/api/roles/surveyor/notes", body),
             "400",
             "{body}"
         );
     }
     for name in ["nobody", "owner", "all", "lane:t-3"] {
         let path = format!("/api/roles/{name}/notes");
-        assert_eq!(refused(world.addr, &path, r#"{"text": "hi"}"#), "404");
+        assert_eq!(
+            refused(world.addr, &phone, &path, r#"{"text": "hi"}"#),
+            "404"
+        );
     }
     assert!(world.store.open_topics("owner").unwrap().is_empty());
+}
+
+/// The write at `paths[at]` sent with no assertion: 401, and nothing written.
+fn unsigned_writes_nothing(name: &str, at: usize) {
+    let (world, _phone) = enrolled(name);
+    let (path, body) = &write_paths(&world)[at];
+    let before = posts(&world);
+    let answer = request(world.addr, "POST", path, body, None);
+    assert_eq!(status(&answer), "401", "{path}: {answer}");
+    assert_eq!(posts(&world), before, "nothing written");
+}
+
+#[test]
+fn a_reply_without_an_assertion_gets_401_and_writes_nothing() {
+    unsigned_writes_nothing("w-reply-unsigned", 0);
+}
+
+#[test]
+fn a_close_without_an_assertion_gets_401_and_writes_nothing() {
+    unsigned_writes_nothing("w-close-unsigned", 1);
+}
+
+#[test]
+fn an_answer_without_an_assertion_gets_401_and_writes_nothing() {
+    unsigned_writes_nothing("w-answer-unsigned", 2);
+}
+
+#[test]
+fn a_note_without_an_assertion_gets_401_and_writes_nothing() {
+    unsigned_writes_nothing("w-note-unsigned", 3);
 }

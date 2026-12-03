@@ -252,6 +252,11 @@ pub enum Command {
         #[command(subcommand)]
         command: TokenCommand,
     },
+    /// Enrol, list and revoke the owner's passkeys. Admin only.
+    Owner {
+        #[command(subcommand)]
+        command: OwnerCommand,
+    },
     /// Add, list, mark done and drop a role's commitments: "when <trigger>
     /// then <text>". yardd posts a `due` post to the role when one fires.
     Commitment {
@@ -262,14 +267,32 @@ pub enum Command {
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum OwnerCommand {
+    /// Print a one-time code, good for 10 minutes, that enrols one passkey
+    /// on the console's /enrol page.
+    Enroll {
+        /// What to call the passkey: phone, mac.
+        #[arg(long)]
+        label: String,
+    },
+    /// Print the live passkeys.
+    List,
+    /// Revoke a passkey by its id.
+    Revoke { id: i64 },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CommitmentCommand {
     /// Add an open commitment. Prints its id, `C-<n>`.
     Add {
         /// The role that owns it.
         #[arg(long)]
         role: String,
-        /// ticket:<id>:closed, ticket:<id>:merged, ticket:<id>:parked or
-        /// ticket:<id>:parked:<reason>.
+        /// ticket:<id>:closed, ticket:<id>:merged, ticket:<id>:parked,
+        /// ticket:<id>:parked:<reason>, post:<kind>, post:<kind>:<ticket>,
+        /// topic:<id>:closed, at:<YYYY-MM-DDTHH:MMZ> (UTC), or in:<n>m,
+        /// in:<n>h, in:<n>d (stored as at:).
         #[arg(long)]
         when: String,
         /// What to do when it fires, at most 400 bytes.
@@ -796,6 +819,7 @@ pub fn execute_store_guarded(
         }
         Command::Status { .. } => Err(CliError::NeedsService("status")),
         Command::Token { .. } => Err(CliError::NeedsService("token")),
+        Command::Owner { .. } => Err(CliError::NeedsService("owner")),
         Command::Post {
             from,
             to,
