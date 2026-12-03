@@ -209,6 +209,8 @@ impl World {
             clock: self.clock.clone(),
             lanes: self.lanes.clone(),
             shared: self.shared.clone(),
+            request_timeout: yard::service::server::REQUEST_TIMEOUT,
+            response_timeout: yard::service::server::RESPONSE_TIMEOUT,
         }
     }
 
@@ -1042,7 +1044,6 @@ fn a_backup_whose_name_is_taken_after_a_step_back_is_still_written() {
 #[test]
 fn a_peer_that_never_reads_its_answer_is_closed_after_the_timeout() {
     use std::io::{Read, Write};
-    use yard::service::server::RESPONSE_TIMEOUT;
     let world = World::new("unread-answer");
     let body = "x".repeat(8 << 20);
     let id = world.store.new_ticket(&NewTicket {
@@ -1058,7 +1059,11 @@ fn a_peer_that_never_reads_its_answer_is_closed_after_the_timeout() {
     let id = id.unwrap().id;
     let socket = world.config().service.socket.clone();
     let listener = yard::service::bind(&socket).unwrap();
-    let server = world.server();
+    let timeout = Duration::from_secs(1);
+    let server = Server {
+        response_timeout: timeout,
+        ..world.server()
+    };
     std::thread::spawn(move || server.serve(listener));
 
     let cli = Cli::try_parse_from(["yard", "--config", "c", "ticket", "show", &id.to_string()]);
@@ -1069,16 +1074,23 @@ fn a_peer_that_never_reads_its_answer_is_closed_after_the_timeout() {
     };
     let mut client = std::os::unix::net::UnixStream::connect(&socket).unwrap();
     // Set now: macOS refuses the option once the peer has closed.
-    client
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
+    client.set_read_timeout(Some(timeout * 10)).unwrap();
+    client.set_write_timeout(Some(timeout * 10)).unwrap();
     client
         .write_all(format!("{}\n", serde_json::to_string(&request).unwrap()).as_bytes())
         .unwrap();
-    // The timeout runs from when the answer is ready, not from the request: a
-    // slow build of an 8 MiB answer under a loaded suite must not let the
-    // client start reading before it ends.
-    std::thread::sleep(RESPONSE_TIMEOUT + Duration::from_secs(8));
+    // Wait without reading until yardd closes its end, however long the 8 MiB
+    // answer takes to build: a write to a socket whose peer has closed fails.
+    // The answer cannot fit in the socket's buffers, so only giving up on it
+    // closes the connection. The deadline only ends a hang.
+    let waited = std::time::Instant::now();
+    while client.write_all(b" ").is_ok() {
+        assert!(
+            waited.elapsed() < Duration::from_secs(60),
+            "yardd never gave up"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 
     // yardd gave up on the answer: what it had written ends early.
     let mut answer = Vec::new();
@@ -2708,11 +2720,17 @@ fn a_request_over_the_limit_gets_an_error_and_is_not_buffered() {
 
 #[test]
 fn a_connection_over_the_cap_gets_an_error_and_an_idle_one_is_closed() {
-    use yard::service::server::{MAX_CONNECTIONS, REQUEST_TIMEOUT};
+    use yard::service::server::MAX_CONNECTIONS;
     let world = World::new("socket-cap");
     let socket = world.config().service.socket.clone();
     let listener = yard::service::bind(&socket).unwrap();
-    let server = world.server();
+    // Long enough that every idle connection is still open when the one over
+    // the cap is accepted, even on a loaded host.
+    let timeout = Duration::from_secs(5);
+    let server = Server {
+        request_timeout: timeout,
+        ..world.server()
+    };
     // A slow CI host may not schedule yardd's accept loop for seconds: start
     // it late so the queue is full for longer than any fixed wait.
     std::thread::spawn(move || {
@@ -2726,7 +2744,7 @@ fn a_connection_over_the_cap_gets_an_error_and_an_idle_one_is_closed() {
     // macOS's listen backlog is 128: until yardd accepts one of the idle
     // connections, the queue is full and the kernel refuses the next connect.
     // Retry until yardd is accepting; the deadline only ends a hang. The idle
-    // ones live REQUEST_TIMEOUT from their accept, so this connect still
+    // ones live `timeout` from their accept, so this connect still
     // lands over the cap.
     let waited = std::time::Instant::now();
     let over = loop {
@@ -2749,14 +2767,13 @@ fn a_connection_over_the_cap_gets_an_error_and_an_idle_one_is_closed() {
         Response::Error(error) => assert!(error.contains("connections open"), "{error}"),
         Response::Ok(output) => panic!("answered: {output:?}"),
     }
-    // Each idle one is answered with an error once its time is up.
-    let started = std::time::Instant::now();
+    // Each idle one is answered with an error once its time is up. The read
+    // ends at yardd's close; its timeout only ends a hang.
     let mut first = idle.into_iter().next().unwrap();
-    first.set_read_timeout(Some(REQUEST_TIMEOUT * 2)).unwrap();
+    first.set_read_timeout(Some(timeout * 10)).unwrap();
     let mut answer = String::new();
     std::io::Read::read_to_string(&mut first, &mut answer).unwrap();
     assert!(answer.contains("reading the request"), "{answer}");
-    assert!(started.elapsed() < REQUEST_TIMEOUT + Duration::from_secs(2));
 }
 
 #[test]

@@ -79,6 +79,12 @@ pub struct Server {
     pub clock: Arc<dyn Clock>,
     pub lanes: Arc<dyn Lanes>,
     pub shared: Arc<Shared>,
+    /// How long a client has to send its whole request: [`REQUEST_TIMEOUT`]
+    /// outside tests.
+    pub request_timeout: Duration,
+    /// How long a peer has to read the whole answer: [`RESPONSE_TIMEOUT`]
+    /// outside tests.
+    pub response_timeout: Duration,
 }
 
 impl Server {
@@ -117,7 +123,7 @@ impl Server {
     fn connection(&self, stream: UnixStream) {
         let deadline = Deadline {
             stream: &stream,
-            until: Some(Instant::now() + REQUEST_TIMEOUT),
+            until: Some(Instant::now() + self.request_timeout),
         };
         let read = read_line_max(&mut BufReader::new(deadline), MAX_REQUEST);
         let response = match read {
@@ -135,7 +141,7 @@ impl Server {
         };
         let mut answer = serde_json::to_vec(&response).unwrap_or_default();
         answer.push(b'\n');
-        let _ = write_by(&stream, &answer, Instant::now() + RESPONSE_TIMEOUT);
+        let _ = write_by(&stream, &answer, Instant::now() + self.response_timeout);
     }
 
     /// Run one command, as a peer on yardd's own uid, and say how it went.
