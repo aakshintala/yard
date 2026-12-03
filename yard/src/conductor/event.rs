@@ -148,7 +148,8 @@ pub enum Event {
         #[serde(default)]
         surveyor: Vec<FindingId>,
     },
-    /// Surveyor settled `UNDECIDED` findings held for it; they are closed.
+    /// A role settled open findings, held for surveyor or not; they are
+    /// closed.
     #[serde(rename = "findings.settled")]
     FindingsSettled {
         findings: Vec<FindingId>,

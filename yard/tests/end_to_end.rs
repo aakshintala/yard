@@ -723,6 +723,71 @@ fn rounds_alert_from_round_4_and_round_6_waits_for_an_acknowledgement() {
     assert_eq!(fixes(), 6);
 }
 
+/// A role settles the last open finding after the pass has read the record
+/// and before it appends the `round_limit` park it derived. The stale park
+/// must not be written: the ticket goes on to merge.
+#[test]
+fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    one_finding(&world);
+    for _ in 0..5 {
+        let still_open = JobOutput::Verify {
+            open: vec![FindingId(1)],
+            new: Vec::new(),
+            surveyor: Vec::new(),
+            preexisting: Vec::new(),
+        };
+        world
+            .jobs
+            .script(JobKind::Verify, JobState::Succeeded, still_open);
+    }
+    let verifies = || {
+        let kinds = world.job_kinds();
+        kinds.iter().filter(|k| **k == JobKind::Verify).count()
+    };
+    let settle = || {
+        // Only the read that precedes the park: five verifies ran, the
+        // finding is still open.
+        if verifies() < 5 || world.store.open_findings(ticket).unwrap().is_empty() {
+            return;
+        }
+        let settled = Event::FindingsSettled {
+            findings: vec![FindingId(1)],
+            by: "flywheel".to_string(),
+        };
+        let (name, payload) = settled.to_row().unwrap();
+        world
+            .store
+            .settle_findings(ticket, &[FindingId(1)], &name, &payload)
+            .unwrap();
+    };
+    let github = Limited {
+        inner: &world.github,
+        on_open: Cell::new(false),
+        on_read: Cell::new(false),
+        after_read: &settle,
+    };
+    let conductor = Conductor {
+        github: &github,
+        ..world.conductor("lane-a")
+    };
+    let outcome = loop {
+        let report = conductor.run(ticket).unwrap();
+        let Outcome::Wait { on, .. } = &report.outcome else {
+            break report.outcome;
+        };
+        let Wait::Pr(PrWait::StaleHead { pushed, .. }) = on else {
+            panic!("unexpected wait: {on:?}");
+        };
+        let caught_up = FakeGitHub::snapshot(pushed, CheckState::Passed);
+        world.github.set_pr(PrNumber(1), caught_up).unwrap();
+    };
+
+    assert_eq!(outcome, Outcome::Done);
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+}
+
 /// The fake job runner with something a test makes happen while a job runs:
 /// `started` is called with the kind of each job just after it starts, and
 /// `wait` before each wait. An error from either is the conductor dying there.
@@ -975,6 +1040,9 @@ struct Limited<'a> {
     inner: &'a FakeGitHub,
     on_open: Cell<bool>,
     on_read: Cell<bool>,
+    /// Called after each read of the PR: something that lands between the
+    /// pass reading the record and placing the ticket.
+    after_read: &'a dyn Fn(),
 }
 
 const LIMIT_WAIT: Duration = Duration::from_secs(300);
@@ -1002,7 +1070,9 @@ impl GitHub for Limited<'_> {
 
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
         limited(&self.on_read)?;
-        self.inner.fetch_pr(repo, pr)
+        let snapshot = self.inner.fetch_pr(repo, pr)?;
+        (self.after_read)();
+        Ok(snapshot)
     }
 
     fn post_status(
@@ -1075,6 +1145,7 @@ fn a_rate_limited_call_ends_the_pass_as_a_wait_and_the_next_pass_goes_on() {
             inner: &world.github,
             on_open: Cell::new(on_open),
             on_read: Cell::new(!on_open),
+            after_read: &|| {},
         };
         let conductor = Conductor {
             github: &github,

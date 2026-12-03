@@ -252,11 +252,62 @@ impl Conductor<'_> {
                     Err(Halt::Error(error)) => return Err(error),
                 },
             };
-            if let Outcome::Park(report) = &outcome {
-                self.append(ticket.id, &Event::Parked(report.clone()))?;
+            // When a settle landed since the record was read, place again.
+            if let Outcome::Park(report) = &outcome
+                && !self.append_park(ticket, report, pr.as_ref())?
+            {
+                continue;
             }
             return Ok(Report { outcome, alerts });
         }
+    }
+
+    /// Append the park. A `round_limit` or `surveyor` park comes from the
+    /// open findings, which a role settles without the claim: the record is
+    /// read again inside the write transaction, and the park is written only
+    /// when it is still what the record places. Returns whether it was
+    /// written; when not, the caller places the ticket again.
+    fn append_park(
+        &self,
+        ticket: &Ticket,
+        report: &ParkReport,
+        pr: Option<&PrRead>,
+    ) -> Result<bool, ConductorError> {
+        let (name, payload) = Event::Parked(report.clone())
+            .to_row()
+            .map_err(StoreError::Json)?;
+        let from_findings = matches!(report.reason, ParkReason::RoundLimit | ParkReason::Surveyor);
+        let mut written = true;
+        let mut failure = None;
+        self.store.append_held_if(self.held(ticket.id), |rows| {
+            if from_findings {
+                let mut events = Vec::with_capacity(rows.len());
+                for row in rows {
+                    match Event::from_row(row) {
+                        Ok(event) => events.push(event),
+                        Err(source) => {
+                            failure = Some(ConductorError::BadEvent {
+                                seq: row.seq,
+                                name: row.name.clone(),
+                                source,
+                            });
+                            return Ok(None);
+                        }
+                    }
+                }
+                let placed = place(ticket.kind, &Facts::fold(&events), pr).position;
+                let still = matches!(
+                    placed,
+                    Position::Park(ref now) if now.reason == report.reason
+                );
+                if !still {
+                    written = false;
+                    return Ok(None);
+                }
+            }
+            Ok(Some((name, payload)))
+        })?;
+        failure.map_or(Ok(written), Err)
     }
 
     /// Park the ticket as `ci_missing` when no check started on `pushed` within
