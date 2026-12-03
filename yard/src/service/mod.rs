@@ -62,6 +62,8 @@ pub struct Shared {
     pub slots: BuildSlots,
     /// `yard wait` requests being answered now.
     pub waits: AtomicUsize,
+    /// The workers' connections, so admission can see a host's is down.
+    pub workers: Arc<Workers>,
 }
 
 /// The service's state. It is not stored: a restart resumes launching and
@@ -108,6 +110,7 @@ impl Shared {
             admission: Mutex::new(()),
             slots: BuildSlots::new(build_cap),
             waits: AtomicUsize::new(0),
+            workers: Arc::new(Workers::default()),
         }
     }
 
@@ -620,7 +623,7 @@ pub fn main() -> Result<(), ServiceError> {
         }
     }
     drop(store);
-    let workers = Arc::new(Workers::default());
+    let workers = shared.workers.clone();
     let lanes: Arc<dyn Lanes> = Arc::new(LiveLanes {
         config: config.clone(),
         yard: yard.clone(),

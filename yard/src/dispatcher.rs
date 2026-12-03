@@ -354,8 +354,9 @@ pub fn caps(store: &Store, config: &Config) -> Result<Caps, StoreError> {
 /// nothing starts.
 ///
 /// No pass starts while launching is paused, while one over the ticket
-/// runs, while a park or a spend stop has no release after it, or while it
-/// has an open blocker and no close request, held or not. A ticket
+/// runs, while the host's worker is not connected, while a park or a spend
+/// stop has no release after it, or while it has an open blocker and no
+/// close request, held or not. A ticket
 /// this host does not hold needs a free lane, a green main and no sweep
 /// sharing its repo; a held ticket that was unparked and has not run since
 /// needs a free lane and no sweep sharing its repo too. A held ticket
@@ -376,6 +377,14 @@ pub fn admit(
     let _admitting = shared.admission();
     if let Some(refused) = refused(&shared.lock(), config, id) {
         return Ok(Err(refused));
+    }
+    let host = &config.service.host;
+    let worker_host = config
+        .hosts
+        .get(host)
+        .is_some_and(|h| h.worker_token.is_some());
+    if worker_host && shared.workers.get(host).is_none() {
+        return Ok(Err(format!("the worker for {host} is not connected")));
     }
     let ticket = store.ticket(id)?;
     let events = store.events(id)?;
