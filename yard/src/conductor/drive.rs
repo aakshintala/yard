@@ -1023,8 +1023,8 @@ impl Conductor<'_> {
     /// command ran and failed goes on to [`Conductor::check_failed`]. A lost
     /// check is recorded as `check.lost` and runs again, up to
     /// [`LOST_CHECKS`] times on the head; a timeout, or a check that never
-    /// ran, parks at once: no model can repair either. A result with no
-    /// exit is judged as a failed run.
+    /// ran, parks at once: no model can repair either, nor a failure whose
+    /// exit is unknown.
     fn check_ended(
         &self,
         ticket: &Ticket,
@@ -1038,12 +1038,7 @@ impl Conductor<'_> {
             _ => "",
         };
         let short = &commit.0[..commit.0.len().min(7)];
-        // A worker that predates `exit` sends none: judge it as before.
-        let end = match exit {
-            "" => CheckEnd::Failed,
-            exit => CheckEnd::of(exit),
-        };
-        let seen = match end {
+        let seen = match CheckEnd::of(exit) {
             CheckEnd::Passed | CheckEnd::Failed => {
                 return self.check_failed(ticket, facts, job, commit, result);
             }
@@ -1057,6 +1052,9 @@ impl Conductor<'_> {
             CheckEnd::TimedOut => format!(
                 "the local check on {short} timed out after check_timeout_secs; no repair job started"
             ),
+            CheckEnd::NotRun(exit) if exit.is_empty() => {
+                format!("the local check on {short} failed with no exit recorded")
+            }
             CheckEnd::NotRun(exit) => {
                 format!("the local check on {short} did not run to a result: {exit}")
             }

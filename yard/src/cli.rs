@@ -2369,7 +2369,7 @@ mod tests {
         assert_eq!(park.value["report"]["reason"], "job_failed");
         assert_eq!(
             park.text,
-            "park at check: job_failed\nthe check job failed\nlogs: logs/job-3.log"
+            "park at check: job_failed\nthe local check on c1 failed with no exit recorded\nlogs: logs/job-3.log"
         );
     }
 

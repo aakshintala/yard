@@ -575,7 +575,10 @@ fn a_failed_job_parks_with_a_report_and_the_next_pass_tries_the_step_again() {
     };
     assert_eq!(report.step, Step::Check);
     assert_eq!(report.reason, ParkReason::JobFailed);
-    assert_eq!(report.seen, "the check job failed");
+    assert_eq!(
+        report.seen,
+        "the local check on c1 failed with no exit recorded"
+    );
     assert_eq!(report.logs, ["logs/job-3.log"]);
 
     // The report is the last thing in the record.
@@ -2213,6 +2216,22 @@ fn a_check_that_never_ran_or_was_killed_parks_naming_its_exit_and_starts_no_repa
         assert_eq!(jobs_of(&world, JobKind::Build).len(), 1, "{exit}");
         assert!(!world.record(ticket).contains(&"check.failed".to_string()));
     }
+}
+
+#[test]
+fn a_failed_check_with_no_exit_recorded_parks_and_starts_no_repair() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Failed, check_ended(""));
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert!(report.seen.contains("no exit recorded"), "{}", report.seen);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+    assert!(!world.record(ticket).contains(&"check.failed".to_string()));
 }
 
 #[test]

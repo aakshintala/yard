@@ -822,6 +822,22 @@ fn a_result_copies_the_job_files_to_yardd_keeping_the_last_64_mib_of_a_larger_on
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A worker built before a check's output carried its `exit` still sends the
+/// supervisor's `exit` beside it: the result carries that one.
+#[test]
+fn a_check_result_from_an_older_worker_carries_the_exit_it_sent() {
+    use crate::ports::job_runner::JobOutput;
+    let files = vec![("stdout".to_string(), b"ok\n".to_vec())];
+    let (runner, dir) = runner_with_files("old-exit", files, 0);
+    let key = "t-1-check-1000-1";
+    let result = runner.result(&JobHandle(key.to_string())).unwrap();
+    let JobOutput::Check { exit, .. } = result.output else {
+        panic!("expected a check's output");
+    };
+    assert_eq!(exit, "exit 1");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_job_file_that_ends_before_its_advertised_size_fails_the_copy() {
     let files = vec![("text".to_string(), b"half a rep".to_vec())];
