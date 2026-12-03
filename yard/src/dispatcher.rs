@@ -31,6 +31,7 @@ use crate::conductor::{
     place,
 };
 use crate::config::Config;
+use crate::ports::PortError;
 use crate::ports::clock::Clock;
 use crate::service::{Lanes, Shared, holder};
 use crate::store::{Caps, EventRow, Spend, Store, StoreError, Ticket, TicketKind, TicketState};
@@ -174,7 +175,15 @@ impl Dispatcher {
             {
                 continue;
             }
-            if admit(&self.store, &self.config, &self.shared, id, &mut medians)?.is_err() {
+            let admitted = admit(
+                &self.store,
+                &self.config,
+                &*self.lanes,
+                &self.shared,
+                id,
+                &mut medians,
+            )?;
+            if admitted.is_err() {
                 continue;
             }
             self.start(id);
@@ -259,6 +268,7 @@ pub fn caps(store: &Store, config: &Config) -> Result<Caps, StoreError> {
 pub fn admit(
     store: &Store,
     config: &Config,
+    lanes: &dyn Lanes,
     shared: &Shared,
     id: TicketId,
     medians: &mut Option<Option<Spend>>,
@@ -304,6 +314,15 @@ pub fn admit(
         }
     }
     if brake(store, id, medians)? {
+        // A pass that errored mid-job left the job running: stop it so its
+        // build slot frees. The ticket counts as running meanwhile, so no
+        // pass a release lets in starts beside the stop.
+        state.running.insert(id);
+        drop(state);
+        if let Err(error) = lanes.stop_jobs(id, shared) {
+            eprintln!("yardd: stopping {id}'s jobs after the spend brake: {error}");
+        }
+        shared.lock().running.remove(&id);
         return Ok(Err(format!("the spend brake stopped {id}")));
     }
     state.running.insert(id);
@@ -313,7 +332,7 @@ pub fn admit(
 /// The name of the last stop in `events` when no release follows it: any
 /// other record after a park (a tier change, an ack, a settle) leaves the
 /// ticket stopped.
-fn stopped(events: &[EventRow]) -> Option<&str> {
+pub fn stopped(events: &[EventRow]) -> Option<&str> {
     let at = events
         .iter()
         .rposition(|event| STOPS.contains(&event.name.as_str()))?;
@@ -341,7 +360,8 @@ pub fn pass(
     let wait = Duration::from_secs(config.service.wait_secs);
     let result = lanes.pass(id, shared);
     let stored = match &result {
-        Err(ConductorError::PassRunning(_)) | Ok(_) => None,
+        Err(error) if uncounted(error) => None,
+        Ok(_) => None,
         Err(_) => stored_errors(config, clock, id)
             .inspect_err(|error| eprintln!("yardd: reading {id}'s errors in a row: {error}"))
             .ok(),
@@ -369,8 +389,9 @@ pub fn pass(
         None => state.not_before.remove(&id),
     };
     let failed = match &result {
-        // Another pass over the ticket is at work: this one did nothing.
-        Err(ConductorError::PassRunning(_)) => None,
+        // Another pass over the ticket is at work, or the claim went (a
+        // close request drops it): neither is this pass failing.
+        Err(error) if uncounted(error) => None,
         Err(error) => {
             let (since, count) = state.errors.entry(id).or_insert((0, 0));
             // An unpark since the last error starts the count again.
@@ -396,19 +417,38 @@ pub fn pass(
     drop(state);
     let parked = park_failed(config, clock, id, &error);
     let mut state = shared.lock();
-    state.running.remove(&id);
     match parked {
         // The count clears only once the park is in: a park that failed is
         // tried again on the next error.
         Ok(()) => {
             state.errors.remove(&id);
+            drop(state);
+            // No pass waits on the ticket's jobs now: stop them so their
+            // build slots free. It still counts as running meanwhile.
+            if let Err(error) = lanes.stop_jobs(id, shared) {
+                eprintln!("yardd: stopping {id}'s jobs after its park: {error}");
+            }
+            shared.lock().running.remove(&id);
         }
         Err(park) => {
+            state.running.remove(&id);
             drop(state);
             eprintln!("yardd: parking {id} after {MAX_ERRORS} errors: {park}");
         }
     }
     result
+}
+
+/// Errors that neither count toward [`MAX_ERRORS`] nor reset the count:
+/// another pass over the ticket is running, or the pass lost its claim, as a
+/// close request makes it.
+fn uncounted(error: &ConductorError) -> bool {
+    matches!(
+        error,
+        ConductorError::PassRunning(_)
+            | ConductorError::Store(StoreError::ClaimLost { .. })
+            | ConductorError::Port(PortError::ClaimLost { .. })
+    )
 }
 
 /// The seq of the ticket's latest `unparked` (0 if none), and how many of its
@@ -528,7 +568,6 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::ports::PortError;
     use crate::store::testing::{new_ticket, ticket};
 
     /// Every pass ends in an error before reaching the conductor.
@@ -632,6 +671,60 @@ mod tests {
         assert!(pass(&Failing, &shared, &clock, &config, id).is_err());
         assert_eq!(store.events(id).unwrap().last().unwrap().name, "parked");
         assert!(!shared.lock().errors.contains_key(&id));
+    }
+
+    /// Every pass loses its claim, as a pass waiting on a job does once a
+    /// close request drops it.
+    struct Losing(fn(TicketId) -> ConductorError);
+
+    impl Lanes for Losing {
+        fn pass(&self, id: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            Err(self.0(id))
+        }
+
+        fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn a_lost_claim_after_a_close_request_neither_counts_nor_parks() {
+        let lost: [fn(TicketId) -> ConductorError; 2] = [
+            // The conductor's renewal in a job wait.
+            |ticket| {
+                ConductorError::Store(StoreError::ClaimLost {
+                    ticket,
+                    holder: "run@h".to_string(),
+                })
+            },
+            // The gate's check before a queued start.
+            |_| {
+                ConductorError::Port(PortError::ClaimLost {
+                    port: "yardd",
+                    message: "lost".to_string(),
+                })
+            },
+        ];
+        for (n, lost) in lost.into_iter().enumerate() {
+            let config = config(&format!("claim-lost-{n}"));
+            let shared = Shared::new(1);
+            let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(
+                Timestamp(1_000_000),
+            ));
+            let store = Store::open(&config.database, clock.clone()).unwrap();
+            let id = ticket(&store, "a", &[]).id;
+            let close = json!({"reason": "duplicate", "by": "flywheel"});
+            store.append_event(id, "close.requested", &close).unwrap();
+
+            for _ in 0..MAX_ERRORS {
+                shared.lock().running.insert(id);
+                assert!(pass(&Losing(lost), &shared, &clock, &config, id).is_err());
+            }
+            let last = store.events(id).unwrap().pop().unwrap();
+            assert_eq!(last.name, "close.requested", "case {n}");
+            assert!(!shared.lock().errors.contains_key(&id), "case {n}");
+            assert!(!shared.lock().running.contains(&id), "case {n}");
+        }
     }
 
     /// Every pass records a run that ends in an error, as the conductor does.

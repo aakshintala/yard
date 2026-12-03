@@ -29,12 +29,13 @@ use serde::Serialize;
 use crate::cli::live_ports;
 use crate::conductor::{self, Conductor, ConductorError, Report};
 use crate::config::{Config, ConfigError};
-use crate::dispatcher::Dispatcher;
+use crate::dispatcher::{self, Dispatcher};
 use crate::ports::PortError;
 use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::git::Git;
 use crate::ports::github::GitHub;
 use crate::ports::job_runner::JobRunner;
+use crate::ports::job_runner::live::LiveJobRunner;
 use crate::ports::job_runner::remote::{RemoteJobRunner, Workers};
 use crate::store::{Store, StoreError};
 use crate::types::{TicketId, Timestamp};
@@ -104,6 +105,13 @@ pub trait Lanes: Send + Sync {
 
     /// Whether CI is green on the head of the repo's base branch.
     fn main_green(&self, repo: &str) -> Result<bool, ConductorError>;
+
+    /// Stop the ticket's unfinished jobs on this host through [`stop_jobs`],
+    /// after yardd stopped the ticket. Lanes that start no job of their own
+    /// have none to stop.
+    fn stop_jobs(&self, _ticket: TicketId, _shared: &Shared) -> Result<(), ServiceError> {
+        Ok(())
+    }
 }
 
 /// The ports one pass runs with.
@@ -173,6 +181,10 @@ pub fn run_pass(
 /// running, and one that won the race is stopped. The row is then ended as not
 /// started, unfenced, since yardd holds no claim yet and serves nothing; the
 /// conductor's next pass starts a fresh job.
+///
+/// A row whose ticket is stopped (a park or a spend stop with no release
+/// after it) holds no slot either: no pass waits on it, so the slot would
+/// never free. It is stopped and ended, as [`stop_jobs`] does.
 pub fn reserve_unfinished(
     store: &Store,
     host: &str,
@@ -180,16 +192,44 @@ pub fn reserve_unfinished(
     jobs: &dyn JobRunner,
 ) -> Result<(), ServiceError> {
     for job in store.unfinished_jobs_on(host)? {
-        if let Some(handle) = jobs.find(&job.key)? {
+        if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
+            jobs.stop(&job.key)?;
+            store.end_job_unfenced(&job.key, STOPPED)?;
+        } else if let Some(handle) = jobs.find(&job.key)? {
             if gate::takes_a_slot(job.kind) {
                 slots.reserve(&job.key, Some(&handle));
             }
         } else {
             jobs.stop(&job.key)?;
-            store.end_unstarted_job_at_startup(
+            store.end_job_unfenced(
                 &job.key,
                 "not started: yardd restarted before the job began",
             )?;
+        }
+    }
+    Ok(())
+}
+
+/// The log of a job yardd stopped because its ticket was stopped.
+const STOPPED: &str = "stopped: yardd stopped the ticket; yard unpark lets it run";
+
+/// Stop and end every unfinished job of `ticket` on `host`, freeing each
+/// one's build slot. yardd calls this once it has stopped the ticket itself
+/// (a `pass_failed` park or a spend stop): no pass waits on those jobs until
+/// a release, so nothing else would end them or free their slots. Each is
+/// ended `failed`, unfenced, since yardd holds no claim; the next pass after
+/// a release starts the step's job afresh.
+pub fn stop_jobs(
+    store: &Store,
+    host: &str,
+    slots: &BuildSlots,
+    jobs: &dyn JobRunner,
+    ticket: TicketId,
+) -> Result<(), ServiceError> {
+    for job in store.unfinished_jobs_on(host)? {
+        if job.ticket == ticket {
+            slots.stop(jobs, &job.key)?;
+            store.end_job_unfenced(&job.key, STOPPED)?;
         }
     }
     Ok(())
@@ -205,37 +245,44 @@ pub struct LiveLanes {
     pub workers: Arc<Workers>,
 }
 
+impl LiveLanes {
+    /// The host's job runner: its worker's when it has a `worker_token`,
+    /// else this process's.
+    fn jobs(&self, live: LiveJobRunner) -> Box<dyn JobRunner> {
+        let host = &self.config.service.host;
+        match self.config.hosts.get(host) {
+            Some(caps) if caps.worker_token.is_some() => Box::new(RemoteJobRunner {
+                workers: self.workers.clone(),
+                host: host.clone(),
+                policy: live,
+            }),
+            _ => Box::new(live),
+        }
+    }
+}
+
 impl Lanes for LiveLanes {
     fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
         let store = Store::open(&self.config.database, Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config, &self.yard, Some(&repo))?;
-        let host = &self.config.service.host;
-        let remote = self
-            .config
-            .hosts
-            .get(host)
-            .is_some_and(|host| host.worker_token.is_some());
         let (git, github) = (live.git, live.github);
-        let remote_jobs;
-        let jobs: &dyn JobRunner = match remote {
-            true => {
-                remote_jobs = RemoteJobRunner {
-                    workers: self.workers.clone(),
-                    host: host.clone(),
-                    policy: live.jobs,
-                };
-                &remote_jobs
-            }
-            false => &live.jobs,
-        };
+        let jobs = self.jobs(live.jobs);
         let ports = Ports {
             store: &store,
             github: &github,
-            jobs,
+            jobs: &*jobs,
             git: &git,
         };
         run_pass(ports, &self.config, shared, ticket)
+    }
+
+    fn stop_jobs(&self, ticket: TicketId, shared: &Shared) -> Result<(), ServiceError> {
+        let store = Store::open(&self.config.database, Arc::new(SystemClock))?;
+        let repo = store.ticket(ticket)?.repo;
+        let jobs = self.jobs(live_ports(&self.config, &self.yard, Some(&repo))?.jobs);
+        let host = &self.config.service.host;
+        stop_jobs(&store, host, &shared.slots, &*jobs, ticket)
     }
 
     fn main_green(&self, repo: &str) -> Result<bool, ConductorError> {
