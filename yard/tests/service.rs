@@ -343,6 +343,14 @@ fn status_lists_parks_with_taker_and_a_park_move_changes_the_taker() {
     world.clock.advance(Duration::from_secs(60 * 60));
 
     let status = world.ask(&["status"]);
+    // Parked tickets take no lane.
+    assert_eq!(status.value["lanes"]["in_use"], 0);
+    let cap = &status.value["lanes"]["cap"];
+    assert!(
+        status.text.contains(&format!("\nlanes: 0 of {cap}\n")),
+        "{}",
+        status.text
+    );
     let since = |id: TicketId| world.store.events(id).unwrap().last().unwrap().at;
     assert_eq!(
         status.value["parks"],
@@ -772,6 +780,23 @@ fn pause_stops_launching_until_resume() {
 
     world.ask(&["resume"]);
     assert_eq!(world.tick(), [a]);
+}
+
+#[test]
+fn pause_holds_its_reason_until_resume() {
+    let world = World::new("pause-reason");
+    let paused = world.ask(&["pause", "--reason", "box upgrade"]);
+    assert_eq!(paused.value["pause_reason"], "box upgrade");
+    assert!(
+        paused.text.starts_with("launching: paused: box upgrade"),
+        "{}",
+        paused.text
+    );
+    let resumed = world.ask(&["resume"]);
+    assert_eq!(resumed.value["pause_reason"], serde_json::Value::Null);
+    let long = "x".repeat(201);
+    let refused = ask_as(&world, &["pause", "--reason", &long], own(), None);
+    assert!(matches!(refused, Response::Error(_)));
 }
 
 #[test]
@@ -1442,7 +1467,7 @@ fn a_peer_that_never_reads_its_answer_is_closed_after_the_timeout() {
 
 #[test]
 fn the_unit_leaves_job_supervisors_running_when_yardd_stops() {
-    let unit = include_str!("../deploy/yardd.service");
+    let unit = include_str!("../deploy/systemd/yardd.service");
     let modes: Vec<&str> = unit
         .lines()
         .filter(|line| line.starts_with("KillMode="))
@@ -3868,4 +3893,86 @@ fn under_on_a_worker_creates_no_ticket_through_the_command() {
     let filed = ask_as(&world, &new, role_uid(), Some(&flywheel));
     assert!(matches!(filed, Response::Ok(_)), "{filed:?}");
     assert_eq!(world.store.list_tickets().unwrap().len(), 1);
+}
+
+#[test]
+fn gh_token_is_refused_for_another_repo_than_the_lane_s_the_review_worker_and_a_role() {
+    let world = World::new("gh-token-refusals");
+    let ticket = world.ticket("T", TicketKind::Task);
+    let token = |identity: &str| {
+        issued(ask_as(
+            &world,
+            &["token", "issue", "--identity", identity],
+            own(),
+            None,
+        ))
+    };
+    let refused = |args: &[&str], token: &str| match ask_as(&world, args, own() + 1, Some(token)) {
+        Response::Error(error) => error,
+        Response::Ok(output) => panic!("{args:?} answered {}", output.value),
+    };
+    // yardd mints lane tokens at launch; this test puts one in the store.
+    let lane = "yard_lane_test".to_string();
+    let new = yard::store::NewToken {
+        identity: format!("lane:{ticket}"),
+        hash: yard::service::actor::hash(&lane),
+        scope: serde_json::json!({}),
+        bind_uid: None,
+        ticket: Some(ticket),
+        claim_gen: None,
+        expires_at: None,
+    };
+    world.store.issue_token(&new, "admin").unwrap();
+    let other = refused(&["gh-token", "--repo", "example/other"], &lane);
+    assert!(other.contains("other than its ticket's"), "{other}");
+    let review = refused(
+        &["gh-token", "--repo", "example/widgets"],
+        &token("worker:review"),
+    );
+    assert!(review.contains("worker:review may not"), "{review}");
+    let surveyor = issued(ask_as(
+        &world,
+        &[
+            "token",
+            "issue",
+            "--identity",
+            "role:surveyor",
+            "--bind-uid",
+            &(own() + 1).to_string(),
+        ],
+        own(),
+        None,
+    ));
+    let role = refused(&["gh-token", "--repo", "example/widgets"], &surveyor);
+    assert!(role.contains("surveyor may not"), "{role}");
+    // Admin may ask for any repo the config names, and no other.
+    let Response::Error(unknown) = ask_as(
+        &world,
+        &["gh-token", "--repo", "example/other"],
+        own(),
+        None,
+    ) else {
+        panic!("a token for a repo yard does not serve");
+    };
+    assert!(unknown.contains("not a repo yard serves"), "{unknown}");
+    // Every request above, the ones admission refused too, left one row with
+    // its actor, repo and outcome.
+    let rows: Vec<_> = world
+        .store
+        .github_calls(yard::types::Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .map(|(_, call)| (call.actor.unwrap(), call.route, call.outcome.unwrap()))
+        .collect();
+    let row =
+        |actor: String, repo: &str, outcome: &str| (actor, repo.to_string(), outcome.to_string());
+    assert_eq!(
+        rows,
+        [
+            row(format!("lane:{ticket}"), "example/other", "refused"),
+            row("worker:review".to_string(), "example/widgets", "refused"),
+            row("surveyor".to_string(), "example/widgets", "refused"),
+            row("admin".to_string(), "example/other", "unconfigured"),
+        ]
+    );
 }

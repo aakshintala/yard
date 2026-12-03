@@ -59,7 +59,10 @@ api = "https://api.github.com"
 # The App agents act through: opens, reads and merges PRs.
 [github.agents]
 app_id = 1
-# The App's private key file. Read at use, never copied.
+# The App's private key file. Read at use, never copied. On the box, use
+# key_credential = "agents.pem" instead: the key's name in
+# $CREDENTIALS_DIRECTORY, which systemd's LoadCredential= fills for yardd.
+# Set exactly one of the two.
 key_path = "keys/agents.pem"
 
 # The App that posts the review status and nothing else.

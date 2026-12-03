@@ -1610,13 +1610,18 @@ fn usage(record: &Value) -> Usage {
 /// `DONE_WITH_CONCERNS` (what a reviewer with findings ends on: the job did
 /// its work, and the check and the reviews judge the result), its text is a string holding the output its kind must end with, and its
 /// token count, if it has one, is well formed. Anything else failed: never a
-/// guess.
+/// guess. One exception: a questions job that ends `NEEDS_CONTEXT` with one
+/// valid `yard-questions` block holding at least one question has done its
+/// job, since asking is what it is for (t-100).
 fn record_state(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> JobState {
     let Some(record) = record else {
         return JobState::Failed;
     };
     let output = text(record).and_then(|text| parse_output(kind, text, sent));
-    match done(record) && output.is_some() && tokens(record).is_ok() {
+    let asked = kind == JobKind::Questions
+        && record.pointer(STATUS).and_then(Value::as_str) == Some("NEEDS_CONTEXT")
+        && matches!(&output, Some(JobOutput::Questions { questions }) if !questions.is_empty());
+    match (done(record) || asked) && output.is_some() && tokens(record).is_ok() {
         true => JobState::Succeeded,
         false => JobState::Failed,
     }

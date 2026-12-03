@@ -293,7 +293,7 @@ fn stop(read: &Read) -> Option<&Event> {
         Some(Group::Parked) => read
             .rows
             .iter()
-            .rposition(|row| row.name != crate::store::PARK_MOVED)
+            .rposition(|row| !crate::store::is_annotation(&row.name))
             .and_then(|at| read.events.get(at)),
         _ => None,
     }
