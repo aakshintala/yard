@@ -23,7 +23,7 @@ use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
     JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, MergeConflict,
 };
-use yard::store::{NewTicket, Store, StoreError, TicketKind, TicketState};
+use yard::store::{Cause, NewTicket, Store, StoreError, TicketKind, TicketState};
 use yard::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, TicketId, Tier, Timestamp};
 
 const REPO: &str = "example/widgets";
@@ -259,7 +259,7 @@ fn a_review_finding_is_fixed_and_verified_before_the_merge() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     let finding = "The widget drops its fourth item without an error.";
     let review = JobOutput::Review {
-        findings: vec![finding.to_string()],
+        findings: vec![(finding.to_string(), Cause::TestGap)],
     };
     world
         .jobs
@@ -314,8 +314,22 @@ fn a_review_finding_is_fixed_and_verified_before_the_merge() {
         assert_eq!(spec.findings.len(), 1, "{kind}");
         let body = &spec.findings[0].body;
         assert_eq!(body.lines().next(), Some(finding), "{kind}");
+        assert_eq!(spec.findings[0].cause, Cause::TestGap, "{kind}");
     }
     assert_eq!(world.store.open_findings(ticket).unwrap(), Vec::new());
+    // `review.done` gives each finding's cause in the order of its ids.
+    let reviews: Vec<_> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "review.done")
+        .map(|event| event.payload["causes"].clone())
+        .collect();
+    assert_eq!(
+        reviews,
+        [serde_json::json!(["test_gap"]), serde_json::json!([])]
+    );
 
     // The review status went on the fixed commit, the one that merged.
     assert_eq!(
@@ -692,7 +706,10 @@ fn rounds_alert_from_round_4_and_round_6_waits_for_an_acknowledgement() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
-        findings: vec!["The widget drops its fourth item.".to_string()],
+        findings: vec![(
+            "The widget drops its fourth item.".to_string(),
+            Cause::Implementation,
+        )],
     };
     world
         .jobs
@@ -891,7 +908,10 @@ fn claim_lost(result: Result<Report, ConductorError>) -> bool {
 }
 
 fn one_finding(world: &World) {
-    let findings = vec!["The widget drops its fourth item.".to_string()];
+    let findings = vec![(
+        "The widget drops its fourth item.".to_string(),
+        Cause::Implementation,
+    )];
     let review = JobOutput::Review { findings };
     world
         .jobs
@@ -2214,7 +2234,7 @@ fn a_check_failed_on_a_merge_before_a_rerun_sends_the_fix_the_findings_it_was_se
     let world = World::new();
     let finding = "The widget drops its fourth item without an error.";
     let review = JobOutput::Review {
-        findings: vec![finding.to_string()],
+        findings: vec![(finding.to_string(), Cause::Implementation)],
     };
     world
         .jobs
@@ -2594,7 +2614,7 @@ fn a_check_failed_after_a_fix_round_sends_the_fix_back_with_its_findings() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     let finding = "The widget drops its fourth item without an error.";
     let review = JobOutput::Review {
-        findings: vec![finding.to_string()],
+        findings: vec![(finding.to_string(), Cause::Implementation)],
     };
     world
         .jobs
@@ -2941,7 +2961,7 @@ fn a_behaviour_finding_blocks_and_the_scoped_verify_may_add_one_from_the_fix_dif
     let ticket = world.ticket(TicketKind::Task, &[]);
     let finding = "src/widget.rs:9: a fifth item is dropped silently";
     let review = JobOutput::Review {
-        findings: vec![finding.to_string()],
+        findings: vec![(finding.to_string(), Cause::Implementation)],
     };
     world
         .jobs
@@ -2985,7 +3005,7 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
     let ticket = world.ticket(TicketKind::Task, &[]);
     let finding = "UNDECIDED: does a full widget refuse or drop a fifth item?";
     let review = JobOutput::Review {
-        findings: vec![finding.to_string()],
+        findings: vec![(finding.to_string(), Cause::Implementation)],
     };
     world
         .jobs
@@ -3035,8 +3055,14 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
         findings: vec![
-            "UNDECIDED: does a full widget refuse a fifth item?".to_string(),
-            "src/widget.rs:9: off by one".to_string(),
+            (
+                "UNDECIDED: does a full widget refuse a fifth item?".to_string(),
+                Cause::Implementation,
+            ),
+            (
+                "src/widget.rs:9: off by one".to_string(),
+                Cause::Implementation,
+            ),
         ],
     };
     world
@@ -3101,7 +3127,10 @@ fn a_fix_that_changes_nothing_keeps_the_head_and_the_verify_gets_its_report() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
-        findings: vec!["src/widget.rs:9: a fifth item is dropped".to_string()],
+        findings: vec![(
+            "src/widget.rs:9: a fifth item is dropped".to_string(),
+            Cause::Implementation,
+        )],
     };
     world
         .jobs
@@ -3155,7 +3184,7 @@ fn fix_with_report(report: &str) -> (serde_json::Value, JobSpec) {
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
         findings: ["a.rs:1: one", "b.rs:2: two", "c.rs:3: three"]
-            .map(String::from)
+            .map(|text| (text.to_string(), Cause::Implementation))
             .to_vec(),
     };
     world
@@ -3229,7 +3258,10 @@ fn a_fix_committed_before_the_pass_died_is_pushed_and_verified() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
-        findings: vec!["src/widget.rs:9: a fifth item is dropped".to_string()],
+        findings: vec![(
+            "src/widget.rs:9: a fifth item is dropped".to_string(),
+            Cause::Implementation,
+        )],
     };
     world
         .jobs
@@ -3268,7 +3300,10 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
-        findings: vec!["the widget crashes on an empty list".to_string()],
+        findings: vec![(
+            "the widget crashes on an empty list".to_string(),
+            Cause::Implementation,
+        )],
     };
     world
         .jobs
@@ -5101,7 +5136,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
     // The review of c3 finds a new blocking defect.
     let blocking = "src/widget.rs:4: the hand repair drops the fifth item";
     let review = JobOutput::Review {
-        findings: vec![blocking.to_string()],
+        findings: vec![(blocking.to_string(), Cause::Implementation)],
     };
     world
         .jobs

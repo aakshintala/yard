@@ -1714,6 +1714,7 @@ mod tests {
     use crate::ports::github::live::tests::key_file;
     use crate::ports::job_runner::fake::FakeJobRunner;
     use crate::ports::job_runner::{JobHandle, JobModel, JobOutput, JobResult, JobSpec, JobState};
+    use crate::store::Cause;
     use crate::types::Timestamp;
 
     /// A temp directory with a config file and its database, the fakes, and
@@ -1807,13 +1808,17 @@ mod tests {
         let run = store.start_run(ticket, "lane-host").unwrap();
         let job = store.new_job(run, ticket, JobKind::Review).unwrap().id;
         let commit = CommitSha("c1".to_string());
+        let bodies: Vec<(String, Cause)> = bodies
+            .iter()
+            .map(|body| (body.clone(), Cause::Implementation))
+            .collect();
         let (_, findings) = store
             .record_review(
                 held,
                 ReviewKind::Code,
                 &commit,
                 job,
-                bodies,
+                &bodies,
                 |review, ids| {
                     Event::Reviewed {
                         job,
@@ -1821,6 +1826,7 @@ mod tests {
                         commit: commit.clone(),
                         findings: ids.to_vec(),
                         kind: ReviewKind::Code,
+                        causes: vec![Cause::Implementation; ids.len()],
                     }
                     .to_row()
                 },
@@ -1891,7 +1897,10 @@ mod tests {
     fn parked_on_round_limit(name: &str, bodies: &[&str]) -> World {
         let world = World::new(name);
         world.new_ticket("Work", &[]);
-        let findings = bodies.iter().map(|body| body.to_string()).collect();
+        let findings = bodies
+            .iter()
+            .map(|body| (body.to_string(), Cause::Implementation))
+            .collect();
         let review = JobOutput::Review { findings };
         world
             .jobs
@@ -2076,7 +2085,7 @@ mod tests {
 
         // The review finds one thing; its fix is pushed.
         let review = JobOutput::Review {
-            findings: vec!["off by one".to_string()],
+            findings: vec![("off by one".to_string(), Cause::Implementation)],
         };
         world
             .jobs
@@ -2103,7 +2112,7 @@ mod tests {
         let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
         world.yard(&unpark).unwrap();
         let review = JobOutput::Review {
-            findings: vec!["off by one".to_string()],
+            findings: vec![("off by one".to_string(), Cause::Implementation)],
         };
         world
             .jobs
@@ -2775,7 +2784,10 @@ mod tests {
         let world = World::new("run-wait");
         world.new_ticket("Work", &[]);
         let review = JobOutput::Review {
-            findings: vec!["The widget drops its fourth item.".to_string()],
+            findings: vec![(
+                "The widget drops its fourth item.".to_string(),
+                Cause::Implementation,
+            )],
         };
         world
             .jobs

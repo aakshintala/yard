@@ -803,6 +803,7 @@ mod tests {
             commit: sha("c1"),
             findings: findings.iter().copied().map(FindingId).collect(),
             kind,
+            causes: Vec::new(),
         }
     }
 
@@ -1784,6 +1785,7 @@ mod tests {
                 commit: sha("x9"),
                 findings: Vec::new(),
                 kind,
+                causes: Vec::new(),
             });
         }
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
