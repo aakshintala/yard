@@ -115,6 +115,28 @@ pub struct Console {
     /// The address it listens on. Loopback only until the console has sign-in.
     #[serde(deserialize_with = "loopback")]
     pub listen: std::net::SocketAddr,
+    /// Optional: the origin a proxy serves the console under, such as
+    /// `https://box.example.ts.net`. Its host is accepted in `Host`, and it
+    /// in `Origin`, beside the listen address and `localhost`.
+    #[serde(default, deserialize_with = "origin")]
+    pub origin: Option<String>,
+}
+
+/// An origin is a scheme, `http` or `https`, and a host with an optional
+/// port: no path, query or user.
+fn origin<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    use serde::de::Error;
+    let text = String::deserialize(deserializer)?;
+    let host = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"))
+        .unwrap_or("");
+    match !host.is_empty() && !host.contains(['/', '?', '#', '@', ' ']) {
+        true => Ok(Some(text)),
+        false => Err(D::Error::custom(format!(
+            "console origin {text:?} is not a scheme and host such as https://box.example.ts.net"
+        ))),
+    }
 }
 
 /// The console has no sign-in yet, so it must not be reachable off the host.
@@ -657,6 +679,24 @@ mod tests {
         }
         let junk = format!("{text}\n[console]\nlisten = \"localhost\"\n");
         assert!(Config::parse(&junk, Path::new("")).is_err());
+
+        let origin = format!("{on}origin = \"https://Box.example.ts.net\"\n");
+        let console = Config::parse(&origin, Path::new(""))
+            .unwrap()
+            .console
+            .unwrap();
+        assert_eq!(
+            console.origin.as_deref(),
+            Some("https://Box.example.ts.net")
+        );
+        for bad in ["box.example", "https://", "https://box/x", "ftp://box"] {
+            let bad = format!("{on}origin = \"{bad}\"\n");
+            let error = Config::parse(&bad, Path::new("")).unwrap_err();
+            assert!(
+                error.to_string().contains("is not a scheme and host"),
+                "{error}"
+            );
+        }
     }
 
     #[test]

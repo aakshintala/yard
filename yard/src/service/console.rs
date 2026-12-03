@@ -6,13 +6,21 @@
 //! One thread per connection, at most [`MAX_CONNECTIONS`]; a connection over
 //! the cap is closed unanswered. One request per connection, answered with
 //! `Connection: close`. Only `GET` and `HEAD` are served.
+//!
+//! A request must name the console in `Host`: the listen address,
+//! `localhost` on its port, or the host of `[console] origin`; anything else
+//! gets 421, so a page that rebinds its DNS name to this address reads
+//! nothing. Any other method also needs `Origin` to be one of those, over
+//! `http` or, for the configured origin, as given; else 403. A client has
+//! [`Console::timeout`] to send its whole request, then as long again to
+//! read the whole answer, however it spaces its bytes.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -41,7 +49,8 @@ pub struct Console {
     pub config: Config,
     pub clock: Arc<dyn Clock>,
     pub shared: Arc<Shared>,
-    /// How long a client may take to send its request, and to read the answer.
+    /// How long a client may take to send its whole request, and then to
+    /// read the whole answer.
     pub timeout: Duration,
 }
 
@@ -84,9 +93,11 @@ fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         400 => "Bad Request",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         413 => "Content Too Large",
+        421 => "Misdirected Request",
         431 => "Request Header Fields Too Large",
         _ => "Internal Server Error",
     }
@@ -98,6 +109,8 @@ enum Incoming {
         method: String,
         target: String,
         body: usize,
+        host: Option<String>,
+        origin: Option<String>,
     },
     /// Answer with this status and close; the flag is whether the request
     /// was a `HEAD`, which gets no body.
@@ -109,6 +122,15 @@ enum Incoming {
 impl Console {
     /// Answer connections until the listener fails.
     pub fn serve(self, listener: TcpListener) {
+        let listen = match listener.local_addr() {
+            Ok(listen) => listen,
+            Err(error) => {
+                eprintln!("yardd: console listener: {error}");
+                return;
+            }
+        };
+        let origin = self.config.console.as_ref().and_then(|c| c.origin.clone());
+        let names = Arc::new(Names::new(listen, origin.as_deref()));
         let console = Arc::new(self);
         let open = Arc::new(AtomicUsize::new(0));
         for stream in listener.incoming() {
@@ -123,41 +145,51 @@ impl Console {
                 open.fetch_sub(1, Ordering::SeqCst);
                 continue;
             }
-            let (console, open) = (console.clone(), open.clone());
+            let (console, open, names) = (console.clone(), open.clone(), names.clone());
             std::thread::spawn(move || {
-                console.connection(stream);
+                console.connection(&stream, &names);
                 open.fetch_sub(1, Ordering::SeqCst);
             });
         }
     }
 
-    fn connection(&self, mut stream: TcpStream) {
-        let timeout = Some(self.timeout);
-        if stream.set_read_timeout(timeout).is_err() || stream.set_write_timeout(timeout).is_err() {
-            return;
-        }
-        let (method, target, body) = match read_request(&mut stream) {
+    fn connection(&self, stream: &TcpStream, names: &Names) {
+        let mut request = Timed::new(stream, self.timeout);
+        let (method, target, body, host, origin) = match read_request(&mut request) {
             Incoming::Request {
                 method,
                 target,
                 body,
-            } => (method, target, body),
+                host,
+                origin,
+            } => (method, target, body, host, origin),
             Incoming::Refuse(status, head_only) => {
                 // The path may not be known, so every refusal is `no-store`.
-                let _ = write(&mut stream, &Answer::error(status, true), head_only, true);
+                let mut answer = Timed::new(stream, self.timeout);
+                let _ = write(&mut answer, &Answer::error(status, true), head_only, true);
                 return;
             }
             Incoming::Drop => return,
         };
         // Read the body away, so closing does not reset the connection
         // before the client reads the answer.
-        if std::io::copy(&mut (&stream).take(body as u64), &mut std::io::sink()).is_err() {
+        if std::io::copy(&mut (&mut request).take(body as u64), &mut std::io::sink()).is_err() {
             return;
         }
         let path = target.split(['?', '#']).next().unwrap_or("");
         let api = path.starts_with("/api/");
-        let answer = self.route(&method, path, &target);
-        let _ = write(&mut stream, &answer, method == "HEAD", api);
+        let answer = if !host.is_some_and(|host| names.hosts.contains(&host)) {
+            Answer::error(421, api)
+        } else if method != "GET"
+            && method != "HEAD"
+            && !origin.is_some_and(|origin| names.origins.contains(&origin))
+        {
+            Answer::error(403, api)
+        } else {
+            self.route(&method, path, &target)
+        };
+        let mut out = Timed::new(stream, self.timeout);
+        let _ = write(&mut out, &answer, method == "HEAD", api);
     }
 
     fn route(&self, method: &str, path: &str, target: &str) -> Answer {
@@ -305,8 +337,74 @@ fn newest_backup(dir: &Path) -> Option<Timestamp> {
         .map(Timestamp)
 }
 
+/// The names a request may give the console: `host[:port]` for `Host`, and
+/// `scheme://host[:port]` for `Origin`, all lower case.
+struct Names {
+    hosts: Vec<String>,
+    origins: Vec<String>,
+}
+
+impl Names {
+    fn new(listen: SocketAddr, origin: Option<&str>) -> Names {
+        let mut hosts = vec![listen.to_string(), format!("localhost:{}", listen.port())];
+        let mut origins: Vec<String> = hosts.iter().map(|host| format!("http://{host}")).collect();
+        if let Some(origin) = origin.map(str::to_ascii_lowercase) {
+            if let Some((_, host)) = origin.split_once("://") {
+                hosts.push(host.to_string());
+            }
+            origins.push(origin);
+        }
+        Names { hosts, origins }
+    }
+}
+
+/// A connection's stream that fails with `TimedOut` once its deadline
+/// passes, so a client that spaces its bytes cannot outlast it.
+struct Timed<'a> {
+    stream: &'a TcpStream,
+    until: Instant,
+}
+
+impl<'a> Timed<'a> {
+    fn new(stream: &'a TcpStream, timeout: Duration) -> Timed<'a> {
+        Timed {
+            stream,
+            until: Instant::now() + timeout,
+        }
+    }
+
+    fn left(&self) -> std::io::Result<Option<Duration>> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        match left.is_zero() {
+            true => Err(std::io::ErrorKind::TimedOut.into()),
+            false => Ok(Some(left)),
+        }
+    }
+}
+
+impl Read for Timed<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.stream.set_read_timeout(self.left()?)?;
+        let mut stream = self.stream;
+        stream.read(buf)
+    }
+}
+
+impl Write for Timed<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.stream.set_write_timeout(self.left()?)?;
+        let mut stream = self.stream;
+        stream.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let mut stream = self.stream;
+        stream.flush()
+    }
+}
+
 /// Read the request line and headers, and the body's length.
-fn read_request(stream: &mut TcpStream) -> Incoming {
+fn read_request(stream: &mut impl Read) -> Incoming {
     let mut head = Vec::new();
     let mut byte = [0u8; 1024];
     let end = loop {
@@ -341,6 +439,7 @@ fn read_request(stream: &mut TcpStream) -> Incoming {
         return refuse(400, &head);
     }
     let mut body = 0usize;
+    let (mut host, mut origin) = (None, None);
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             return refuse(400, &head);
@@ -354,6 +453,15 @@ fn read_request(stream: &mut TcpStream) -> Incoming {
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
             // No endpoint takes a body yet, so no chunked reader.
             return refuse(400, &head);
+        } else if name.eq_ignore_ascii_case("host") || name.eq_ignore_ascii_case("origin") {
+            let slot = match name.eq_ignore_ascii_case("host") {
+                true => &mut host,
+                false => &mut origin,
+            };
+            // Two of either leave which one counts to the reader: refuse.
+            if slot.replace(value.to_ascii_lowercase()).is_some() {
+                return refuse(400, &head);
+            }
         }
     }
     if body > MAX_BODY {
@@ -363,6 +471,8 @@ fn read_request(stream: &mut TcpStream) -> Incoming {
         method: method.to_string(),
         target: target.to_string(),
         body: body.saturating_sub(already),
+        host,
+        origin,
     }
 }
 
@@ -377,7 +487,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 fn write(
-    stream: &mut TcpStream,
+    stream: &mut impl Write,
     answer: &Answer,
     head_only: bool,
     api: bool,
