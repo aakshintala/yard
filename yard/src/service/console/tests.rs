@@ -288,6 +288,145 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
     assert_eq!(value["backup"]["nightly_at"], Value::Null);
 }
 
+/// `recorded_answers` lists the owner answers recorded in session in the
+/// last 30 days by when they were recorded, newest first, retracted ones
+/// marked; one recorded 31 days ago is gone.
+#[test]
+fn api_system_lists_the_answers_recorded_in_the_last_30_days() {
+    let world = world("system-answers", Duration::from_secs(5));
+    let day = 86_400_000;
+    let id = crate::store::testing::ticket(&world.store, "one", &[]).id;
+    let record = |at: i64, text: &str, said_at: i64| {
+        world.clock.step(Timestamp(at * day));
+        world
+            .store
+            .record_owner_said(&crate::store::OwnerSaid {
+                ticket: Some(id),
+                topic: None,
+                text,
+                recorded_by: "surveyor",
+                said_at: Timestamp(said_at * day),
+            })
+            .unwrap()
+    };
+    record(100, "Too old.", 100);
+    let live = record(102, "Ship it.", 60);
+    let gone = record(130, "Not that.", 130);
+    world.store.retract_decision(&gone.name(), "owner").unwrap();
+    world.clock.step(Timestamp(131 * day));
+
+    let answer = get(world.addr, "/api/system");
+    assert_eq!(status(&answer), "200");
+    let value: Value = serde_json::from_str(body(&answer)).unwrap();
+    assert_eq!(
+        value["recorded_answers"],
+        json!([
+            {
+                "decision": gone.name(),
+                "text": "Not that.",
+                "role": "surveyor",
+                "said_at": 130 * day,
+                "recorded_at": 130 * day,
+                "topic": null,
+                "retracted": true,
+            },
+            {
+                "decision": live.name(),
+                "text": "Ship it.",
+                "role": "surveyor",
+                "said_at": 60 * day,
+                "recorded_at": 102 * day,
+                "topic": null,
+                "retracted": false,
+            },
+        ])
+    );
+}
+
+/// More than 200 recent answers: the response holds the newest 200 by when
+/// they were recorded, so the limit is applied after the sort.
+#[test]
+fn api_system_lists_at_most_the_newest_200_recorded_answers() {
+    let world = world("system-answers-max", Duration::from_secs(5));
+    let day = 86_400_000;
+    let id = crate::store::testing::ticket(&world.store, "one", &[]).id;
+    for n in 0..205 {
+        let at = Timestamp(100 * day + n * 1_000);
+        world.clock.step(at);
+        world
+            .store
+            .record_owner_said(&crate::store::OwnerSaid {
+                ticket: Some(id),
+                topic: None,
+                text: &n.to_string(),
+                recorded_by: "surveyor",
+                said_at: at,
+            })
+            .unwrap();
+    }
+    world.clock.step(Timestamp(101 * day));
+
+    let answer = get(world.addr, "/api/system");
+    assert_eq!(status(&answer), "200");
+    let value: Value = serde_json::from_str(body(&answer)).unwrap();
+    let texts: Vec<String> = value["recorded_answers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["text"].as_str().unwrap().to_string())
+        .collect();
+    let newest: Vec<String> = (5..205).rev().map(|n| n.to_string()).collect();
+    assert_eq!(texts, newest);
+}
+
+/// An answer on a topic with no ticket is listed with its topic id and the
+/// `D-P<topic>-<n>` name the retract endpoint takes.
+#[test]
+fn api_system_lists_a_topic_only_answer_by_its_topic_and_name() {
+    let world = world("system-answers-topic", Duration::from_secs(5));
+    let question = r#"{"topic": "t", "keep_list": true, "title": "May I?", "context": [], "options": [{"key": "A", "label": "Yes", "recommended": true, "for": [], "against": []}], "recommendation": "A."}"#;
+    let topic = world
+        .store
+        .new_post(&crate::store::NewPost {
+            sender: "surveyor".into(),
+            addressee: Some("owner".into()),
+            kind: crate::store::PostKind::Question,
+            ticket: None,
+            reply_to: None,
+            body: question.into(),
+        })
+        .unwrap()
+        .id;
+    let said_at = world.clock.now();
+    let decision = world
+        .store
+        .record_owner_said(&crate::store::OwnerSaid {
+            ticket: None,
+            topic: Some(topic),
+            text: "Yes.",
+            recorded_by: "surveyor",
+            said_at,
+        })
+        .unwrap();
+    assert_eq!(decision.name(), format!("D-P{topic}-1"));
+
+    let answer = get(world.addr, "/api/system");
+    assert_eq!(status(&answer), "200");
+    let value: Value = serde_json::from_str(body(&answer)).unwrap();
+    assert_eq!(
+        value["recorded_answers"],
+        json!([{
+            "decision": format!("D-P{topic}-1"),
+            "text": "Yes.",
+            "role": "surveyor",
+            "said_at": said_at.0,
+            "recorded_at": said_at.0,
+            "topic": topic,
+            "retracted": false,
+        }])
+    );
+}
+
 /// `lanes_busy` is the lane cap's count: a parked hold and an unparked one
 /// not yet run take no lane, and `lanes_held_parked` counts them.
 #[test]

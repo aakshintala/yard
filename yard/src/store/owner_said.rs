@@ -461,6 +461,25 @@ impl Store {
             .collect()
     }
 
+    /// The owner answers recorded in session at or after `since`, retracted
+    /// ones included, newest recorded first, at most `limit`, each with when
+    /// it was recorded: the console's "Answers recorded for you".
+    pub fn recorded_answers(
+        &self,
+        since: Timestamp,
+        limit: i64,
+    ) -> Result<Vec<(Decision, Timestamp)>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS}, at FROM decisions
+             WHERE kind = 'owner_session' AND at >= ?1
+             ORDER BY at DESC, id DESC LIMIT ?2"
+        ))?;
+        let rows = statement.query_map(params![since.0, limit], |row| {
+            Ok((row_decision(row)?, Timestamp(row.get(12)?)))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Retract the `owner_session` decision `name` for `by` (the owner),
     /// in one transaction: mark it, append `decision.retracted` to its
     /// ticket's record and an audit row, park again with reason
