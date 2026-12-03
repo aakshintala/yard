@@ -231,9 +231,11 @@ pub enum Command {
         #[arg(long, conflicts_with_all = ["after", "kind", "open_questions"])]
         open_topics: bool,
         /// The owner's answers to the name's questions, oldest first: each in
-        /// the `read` format, then `signed` or `unsigned` and the label of
-        /// the passkey behind it, or `-`. Only a signed answer approves a
-        /// keep-list item.
+        /// the `read` format, then `signed`, `session` or `unsigned` and the
+        /// label of the passkey behind it, or `-`. A `signed` or `session`
+        /// answer approves the keep-list item its question asks about;
+        /// `session` is one the console made with `[console] signed_writes`
+        /// off. An answer to a question without `keep_list` approves nothing.
         #[arg(long, conflicts_with_all = ["after", "kind", "open_questions", "open_topics"])]
         decisions: bool,
         /// One post by id, unfiltered.
@@ -271,7 +273,13 @@ pub enum Command {
         timeout: Option<u64>,
     },
     /// Stop yardd launching passes. Passes running go on.
-    Pause,
+    Pause {
+        /// Why, in one line of at most 200 bytes. yardd holds it with the
+        /// pause, in memory, until a resume; a resume from the console asks
+        /// the owner to confirm while one is held.
+        #[arg(long)]
+        reason: Option<String>,
+    },
     /// Let yardd launch passes again.
     Resume,
     /// Print yardd's state: paused, red mains, running passes, build slots.
@@ -1037,7 +1045,7 @@ pub fn execute_store_guarded(
         }
         Command::Run { .. } => Err(CliError::NeedsService("run")),
         Command::Adopt { .. } => Err(CliError::NeedsService("adopt")),
-        Command::Pause => Err(CliError::NeedsService("pause")),
+        Command::Pause { .. } => Err(CliError::NeedsService("pause")),
         Command::Resume => Err(CliError::NeedsService("resume")),
         Command::Status {
             role: Some(role),
@@ -1119,7 +1127,7 @@ pub fn execute_store_guarded(
                 let text = answers
                     .iter()
                     .map(|answer| {
-                        let signed = if answer.signed { "signed" } else { "unsigned" };
+                        let signed = answer.how();
                         let passkey = answer.passkey.as_deref().unwrap_or("-");
                         format!("{}\t{signed}\t{passkey}", post_line(&answer.post))
                     })
@@ -4395,15 +4403,23 @@ esac
             }
             answers.push(answer);
         }
+        // A keep-list question answered on the console's session alone, as
+        // with `[console] signed_writes` off: it approves, and prints `session`.
+        let keep_list = r#"{"topic": "t", "keep_list": true, "title": "May I?", "context": [], "options": [{"key": "A", "label": "Yes", "recommended": true, "for": [], "against": []}], "recommendation": "A"}"#;
+        let question = post("switchyard", PostKind::Question, None, keep_list);
+        let answer = post("owner", PostKind::Answer, Some(question), "A. Yes");
+        store.record_owner_write(answer, "mac", false).unwrap();
+        answers.push(answer);
         let out = world
             .yard(&["read", "--for", "switchyard", "--decisions"])
             .unwrap();
         let lines: Vec<&str> = out.text.lines().collect();
-        assert_eq!(lines.len(), 3, "{}", out.text);
+        assert_eq!(lines.len(), 4, "{}", out.text);
         for ((line, id), end) in lines.iter().zip(&answers).zip([
             "\tA. Yes\tsigned\tphone",
             "\tA. Yes\tunsigned\tmac",
             "\tA. Yes\tunsigned\t-",
+            "\tA. Yes\tsession\tmac",
         ]) {
             assert!(line.starts_with(&format!("{id}\t")), "{line}");
             assert!(line.ends_with(end), "{line}");
