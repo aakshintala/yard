@@ -30,10 +30,11 @@ use crate::types::{CommitSha, ReviewId, TicketId, Tier};
 const FAKE_DELEGATE: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 case "$1" in
-run)
+run|resume)
     n=$(cat "$dir/count" 2>/dev/null || echo 0)
     n=$((n + 1))
     echo "$n" > "$dir/count"
+    echo "$1" > "$dir/run-$n.cmd"
     shift
     echo "$@" > "$dir/run-$n.args"
     hold() {
@@ -230,6 +231,7 @@ impl Setup {
             tier: Tier::Normal,
             repair: None,
             conflict: None,
+            merge_review: None,
         }
     }
 }
@@ -253,17 +255,175 @@ fn yard_binary() -> PathBuf {
     yard
 }
 
-/// Wait for `path` to appear, failing the test after a deadline.
+/// A watch on a directory, taken before the caller looks, so an entry made
+/// after it is never missed. `wait` blocks in the kernel, with no sleeping.
+struct DirWatch {
+    dir: PathBuf,
+    queue: std::os::fd::OwnedFd,
+    #[cfg(not(target_os = "linux"))]
+    _dir: fs::File,
+}
+
+#[cfg(target_os = "linux")]
+impl DirWatch {
+    fn new(dir: &Path) -> DirWatch {
+        use std::ffi::CString;
+        use std::os::fd::{FromRawFd, OwnedFd};
+        use std::os::unix::ffi::OsStrExt;
+
+        // SAFETY: inotify_init1 takes a flag and returns a new fd we own.
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: `fd` is new and owned by nothing else.
+        let queue = unsafe { OwnedFd::from_raw_fd(fd) };
+        let path = CString::new(dir.as_os_str().as_bytes()).unwrap();
+        let mask = libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE;
+        // SAFETY: `fd` is an inotify fd and `path` a valid C string.
+        let watch = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), mask) };
+        assert!(watch >= 0, "{}", std::io::Error::last_os_error());
+        DirWatch {
+            dir: dir.to_path_buf(),
+            queue,
+        }
+    }
+
+    /// `true` once something happened in the directory since the watch was
+    /// taken, `false` at the timeout.
+    fn wait(&self, timeout: Duration) -> bool {
+        use std::os::fd::AsRawFd;
+
+        let mut poll = libc::pollfd {
+            fd: self.queue.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let millis = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
+        // SAFETY: `poll` is one valid pollfd.
+        let ready = unsafe { libc::poll(&mut poll, 1, millis) };
+        if ready > 0 {
+            // Drain the queue so the next wait sees only newer events.
+            let mut buffer = [0u8; 4096];
+            // SAFETY: the buffer is valid for its length; the fd is ours.
+            let drained = unsafe { libc::read(poll.fd, buffer.as_mut_ptr().cast(), buffer.len()) };
+            assert!(drained > 0, "{}", std::io::Error::last_os_error());
+        }
+        ready > 0
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl DirWatch {
+    fn new(dir: &Path) -> DirWatch {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+        // SAFETY: kqueue takes no arguments and returns a new fd we own.
+        let fd = unsafe { libc::kqueue() };
+        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: `fd` is new and owned by nothing else.
+        let queue = unsafe { OwnedFd::from_raw_fd(fd) };
+        let handle = fs::File::open(dir).unwrap();
+        // SAFETY: kevent is plain data, valid zeroed.
+        let mut change: libc::kevent = unsafe { std::mem::zeroed() };
+        change.ident = handle.as_raw_fd() as libc::uintptr_t;
+        change.filter = libc::EVFILT_VNODE;
+        change.flags = libc::EV_ADD | libc::EV_CLEAR;
+        change.fflags = libc::NOTE_WRITE;
+        let none = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: one valid change, no event wanted; the queue is ours.
+        let ready = unsafe { libc::kevent(fd, &change, 1, std::ptr::null_mut(), 0, &none) };
+        assert!(ready >= 0, "{}", std::io::Error::last_os_error());
+        DirWatch {
+            dir: dir.to_path_buf(),
+            queue,
+            _dir: handle,
+        }
+    }
+
+    /// `true` once something happened in the directory since the watch was
+    /// taken, `false` at the timeout.
+    fn wait(&self, timeout: Duration) -> bool {
+        use std::os::fd::AsRawFd;
+
+        let limit = libc::timespec {
+            tv_sec: libc::time_t::try_from(timeout.as_secs()).unwrap_or(libc::time_t::MAX),
+            tv_nsec: libc::c_long::from(timeout.subsec_nanos() as i32),
+        };
+        // SAFETY: kevent is plain data, valid zeroed.
+        let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+        // SAFETY: room for one event, valid; the queue is ours.
+        let ready = unsafe {
+            libc::kevent(
+                self.queue.as_raw_fd(),
+                std::ptr::null(),
+                0,
+                &mut event,
+                1,
+                &limit,
+            )
+        };
+        assert!(ready >= 0, "{}", std::io::Error::last_os_error());
+        ready > 0
+    }
+}
+
+/// The closest directory that exists above `path`.
+fn nearest_dir(path: &Path) -> PathBuf {
+    path.ancestors()
+        .skip(1)
+        .find(|dir| dir.is_dir())
+        .unwrap_or(Path::new("/"))
+        .to_path_buf()
+}
+
+/// Wait for `path` to appear, failing the test after a deadline. It blocks
+/// on a watch of the nearest directory above it, taken before each look.
 fn wait_for_file(path: &Path) {
     let deadline = Instant::now() + Duration::from_secs(20);
-    while !path.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "{} never appeared",
-            path.display()
-        );
-        thread::sleep(Duration::from_millis(5));
+    loop {
+        let watch = DirWatch::new(&nearest_dir(path));
+        if path.exists() {
+            return;
+        }
+        // A directory made since the watch was taken needs a watch of its own.
+        if nearest_dir(path) != watch.dir {
+            continue;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "{} never appeared", path.display());
+        watch.wait(left);
     }
+}
+
+/// An entry made after the watch is taken wakes it; with none, it times out.
+#[test]
+fn a_dir_watch_wakes_for_an_entry_made_after_it_was_taken() {
+    let setup = Setup::new("dir-watch");
+    let watch = DirWatch::new(&setup.root);
+    assert!(!watch.wait(Duration::from_millis(20)));
+
+    fs::write(setup.root.join("made"), "").unwrap();
+
+    assert!(watch.wait(MINUTE));
+}
+
+/// A file in a directory that does not exist yet is waited for too.
+#[test]
+fn wait_for_file_finds_a_file_in_a_directory_made_later() {
+    let setup = Setup::new("wait-nested");
+    let path = setup.root.join("later/deeper/file");
+    let made = path.clone();
+    let (ready, go) = mpsc::channel::<()>();
+    let maker = thread::spawn(move || {
+        go.recv().unwrap();
+        fs::create_dir_all(made.parent().unwrap()).unwrap();
+        fs::write(&made, "").unwrap();
+    });
+    ready.send(()).unwrap();
+    wait_for_file(&path);
+    maker.join().unwrap();
 }
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -406,8 +566,13 @@ fn a_review_whose_output_does_not_parse_fails_with_the_raw_text_kept() {
             runner.wait_for(&job, MINUTE).unwrap(),
             Some(JobState::Failed)
         );
+        // Done with no block that parses: the conductor's `no_block` retry.
         let result = runner.result(&job).unwrap();
-        assert_eq!(result.output, JobOutput::None);
+        assert!(
+            matches!(result.output, JobOutput::NoBlock { .. }),
+            "{:?}",
+            result.output
+        );
         assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
     }
 }
@@ -944,6 +1109,23 @@ fn kill_supervisor(setup: &Setup, key: &str) {
 /// Whether the process `pid` runs and is not a zombie.
 fn running(pid: &str) -> bool {
     process_start(pid.trim().parse().unwrap()).is_some()
+}
+
+/// `wait_gone` blocks while the process runs and returns once it ends.
+#[test]
+fn wait_gone_returns_only_once_the_process_has_ended() {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "read line"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    assert!(!super::wait_gone(pid, Duration::from_millis(50)).unwrap());
+
+    drop(child.stdin.take());
+    assert!(super::wait_gone(pid, MINUTE).unwrap());
+    child.wait().unwrap();
+    assert!(super::wait_gone(pid, MINUTE).unwrap());
 }
 
 /// A supervisor killed before it recorded an exit leaves a failed job, and
@@ -2059,6 +2241,7 @@ fn a_left_behind_job_dir_is_checked_at_the_tier_it_launches_at() {
         tier: Tier::Deep,
         repair: None,
         conflict: None,
+        merge_review: None,
         ..setup.spec(JobKind::Review)
     };
     let error = runner.start(key, &deep).unwrap_err();
@@ -2165,6 +2348,56 @@ fn a_fix_job_sent_a_conflicted_merge_gets_the_merge_brief_with_main_and_the_file
     assert!(prompt.contains("- `src/lib.rs`\n- `README.md`\n"));
     assert!(!prompt.contains("Fix review findings"));
     assert!(!prompt.contains("{{"));
+}
+
+#[test]
+fn the_review_of_a_merge_resolution_gets_the_merge_review_brief_with_its_section() {
+    let setup = Setup::new("review-merge");
+    let section =
+        "This branch (t-3): Widget\n\n- `src/lib.rs`: main moves\n\n```diff\n+{{brief}}\n```";
+    let spec = JobSpec {
+        merge_review: Some(section.to_string()),
+        ..setup.spec(JobKind::Review)
+    };
+    let runner = LiveJobRunner::new(setup.config());
+    runner.start("t-3-review-1-1", &spec).unwrap();
+
+    let prompt = fs::read_to_string(setup.root.join("state/t-3-review-1-1/prompt.md")).unwrap();
+    assert!(
+        prompt.contains("# Review the merge of main into t-3"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("this is how a conflict with the base branch was resolved"));
+    // The section as given: a placeholder quoted in its diff is left alone.
+    assert!(prompt.contains(section), "{prompt}");
+    assert!(prompt.contains("```yard-review"));
+}
+
+/// The format the merge review brief shows must be one the parser takes: a
+/// reviewer who copies it records its finding instead of failing the job.
+#[test]
+fn the_merge_review_brief_example_parses_and_names_the_spec_gap_cause() {
+    let setup = Setup::new("review-merge-format");
+    let brief = fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/review-merge.md"),
+    )
+    .unwrap();
+    assert!(brief.contains("`spec_gap`") && brief.contains("`UNDECIDED:`"));
+    let example = brief
+        .split("```yard-review\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n```").next())
+        .unwrap();
+    let runner = setup.runner();
+    setup.record("DONE", &format!("```yard-review\n{example}\n```"));
+    let job = runner
+        .start("t-3-review-1-1", &setup.spec(JobKind::Review))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let JobOutput::Review { findings } = runner.result(&job).unwrap().output else {
+        panic!("not a review");
+    };
+    assert_eq!(findings.len(), 1);
 }
 
 /// The log a repair brief quotes comes from the store, where a worker's
@@ -2283,12 +2516,11 @@ fn a_model_job_that_ended_within_its_limit_keeps_its_end_however_late_it_is_seen
     wait_for_file(&setup.root.join(format!("state/{key}/exit")));
     // The supervisor saw the job end within its limit and has gone.
     let lock = fs::read_to_string(setup.root.join(format!("state/{key}/lock"))).unwrap();
-    let pid = lock.split_whitespace().next().unwrap().to_string();
-    let until = Instant::now() + MINUTE;
-    while running(&pid) {
-        assert!(Instant::now() < until, "the supervisor did not end");
-        thread::sleep(Duration::from_millis(20));
-    }
+    let pid = lock.split_whitespace().next().unwrap().parse().unwrap();
+    assert!(
+        super::wait_gone(pid, MINUTE).unwrap(),
+        "the supervisor did not end"
+    );
     started_ago(&setup, key, 2 * MINUTE);
 
     assert_eq!(
@@ -2349,6 +2581,115 @@ fn a_model_job_whose_delegate_run_hangs_past_its_timeout_is_killed_and_fails() {
     assert_eq!(fs::read_to_string(exit).unwrap(), "timeout");
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
     assert!(log.contains("ran past its timeout of 60 s"), "{log}");
+}
+
+/// H2: the `no_block` retry resumes the first job's `delegate` session with
+/// the short ask, as a new job under its own key. A job with no session to
+/// resume fails the resume before any job dir exists, so the fresh start under
+/// that key runs `delegate run`.
+#[test]
+fn a_resume_runs_delegate_resume_on_the_first_jobs_session() {
+    let setup = Setup::new("resume");
+    let runner = setup.runner();
+    setup.record("DONE", "I read the diff and found nothing.\n");
+    let spec = setup.spec(JobKind::Review);
+
+    let first = runner.start("t-3-review-1-1", &spec).unwrap();
+    wait_for_file(&setup.root.join("state/t-3-review-1-1/exit"));
+    assert!(runner.can_resume(&first));
+
+    let block = "```yard-review\n{\"findings\": []}\n```\n";
+    setup.record("DONE", block);
+    let second = runner
+        .resume("t-3-review-1-2", &first, &spec, "Reply with the block.")
+        .unwrap();
+    assert_eq!(second, JobHandle("t-3-review-1-2".to_string()));
+    wait_for_file(&setup.root.join("state/t-3-review-1-2/exit"));
+    assert_eq!(
+        fs::read_to_string(setup.bin("run-2.cmd")).unwrap(),
+        "resume\n"
+    );
+    let prompt = setup.root.join("state/t-3-review-1-2/prompt.md");
+    let args = fs::read_to_string(setup.bin("run-2.args")).unwrap();
+    assert_eq!(
+        args,
+        format!(
+            "job-1 --model example/reviewer:medium --prompt-file {}\n",
+            prompt.display()
+        )
+    );
+    assert_eq!(fs::read_to_string(prompt).unwrap(), "Reply with the block.");
+    assert_eq!(
+        runner.wait_for(&second, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert_eq!(
+        runner.result(&second).unwrap().output,
+        JobOutput::Review {
+            findings: Vec::new()
+        }
+    );
+
+    // A job that never started has no session: the resume fails and leaves no
+    // job dir, so a start under the same key is a fresh `delegate run`.
+    let gone = JobHandle("t-3-review-1-7".to_string());
+    assert!(!runner.can_resume(&gone));
+    assert!(
+        runner
+            .resume("t-3-review-1-8", &gone, &spec, "ask")
+            .is_err()
+    );
+    assert!(!setup.root.join("state/t-3-review-1-8").exists());
+    runner.start("t-3-review-1-8", &spec).unwrap();
+    wait_for_file(&setup.root.join("state/t-3-review-1-8/exit"));
+    assert_eq!(fs::read_to_string(setup.bin("run-3.cmd")).unwrap(), "run\n");
+}
+
+/// H2: a job that ended done with no block, or one that does not parse,
+/// failed only in delivering it, and its result says so. A block that parses
+/// but names a finding not sent, or one twice, or a status other than done,
+/// is an ordinary failure.
+#[test]
+fn a_done_job_with_no_block_fails_with_the_parse_error() {
+    let setup = Setup::new("no-block");
+    let runner = setup.runner();
+    setup.record("DONE", "I read the diff and found nothing.\n");
+
+    let job = runner
+        .start("t-3-review-1-1", &setup.spec(JobKind::Review))
+        .unwrap();
+    wait_for_file(&setup.root.join("state/t-3-review-1-1/exit"));
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let JobOutput::NoBlock { error } = runner.result(&job).unwrap().output else {
+        panic!("expected no block");
+    };
+    assert!(error.contains("yard-review"), "{error}");
+
+    let record = |status: &str, text: &str| serde_json::json!({ "status": status, "result": { "text": text } });
+    let sent = [FindingId(7)];
+    let malformed = record("DONE", "```yard-review\n{\"findings\": \"one\"}\n```\n");
+    let error = no_block(JobKind::Review, Some(&malformed), &sent).unwrap();
+    assert!(error.contains("does not parse"), "{error}");
+    let lost = serde_json::json!({ "status": "DONE" });
+    assert!(no_block(JobKind::Verify, Some(&lost), &sent).is_some());
+
+    let blocked = record("BLOCKED", "no block");
+    assert_eq!(no_block(JobKind::Review, Some(&blocked), &sent), None);
+    let concerns = record("DONE_WITH_CONCERNS", "no block");
+    assert_eq!(no_block(JobKind::Review, Some(&concerns), &sent), None);
+    let unsent = record("DONE", "```yard-verify\n{\"open\": [9]}\n```\n");
+    assert_eq!(no_block(JobKind::Verify, Some(&unsent), &sent), None);
+    let twice = record("DONE", "```yard-verify\n{\"open\": [7, 7]}\n```\n");
+    assert_eq!(no_block(JobKind::Verify, Some(&twice), &sent), None);
+    assert_eq!(
+        record_state(JobKind::Verify, Some(&twice), &sent),
+        JobState::Failed
+    );
+    let build = record("DONE", "no block");
+    assert_eq!(no_block(JobKind::Build, Some(&build), &sent), None);
 }
 
 /// A reviewer now reports an unsettled behaviour as a `spec_gap` finding with

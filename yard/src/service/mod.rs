@@ -35,6 +35,7 @@ use crate::ports::PortError;
 use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::git::Git;
 use crate::ports::git::remote::RemoteGit;
+use crate::ports::github::live::TokenCache;
 use crate::ports::github::{BaseCi, GitHub};
 use crate::ports::job_runner::JobRunner;
 use crate::ports::job_runner::live::LiveJobRunner;
@@ -347,13 +348,15 @@ pub struct LiveLanes {
     /// The workers' connections. A host with a `worker_token` runs its jobs
     /// through its worker; any other host in this process.
     pub workers: Arc<Workers>,
+    /// The GitHub tokens, kept across passes and main reads.
+    pub tokens: TokenCache,
 }
 
 impl Lanes for LiveLanes {
     fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
         let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
-        let live = live_ports(&self.config, &self.yard, Some(&repo))?;
+        let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
         let host = &self.config.service.host;
         let remote = self
             .config
@@ -395,13 +398,13 @@ impl Lanes for LiveLanes {
     ) -> Result<(), ServiceError> {
         let store = Store::open(&self.config.database, Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
-        let jobs = self.jobs(live_ports(&self.config, &self.yard, Some(&repo))?.jobs);
+        let jobs = self.jobs(live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?.jobs);
         let host = &self.config.service.host;
         stop_jobs(&store, host, shared, &*jobs, ticket, keys)
     }
 
     fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {
-        let live = live_ports(&self.config, &self.yard, Some(repo))?;
+        let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
         Ok(live.github.base_ci(repo)?)
     }
 
@@ -413,14 +416,14 @@ impl Lanes for LiveLanes {
     ) -> Result<Vec<EventRow>, ConductorError> {
         let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
-        let live = live_ports(&self.config, &self.yard, Some(&repo))?;
+        let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
         crate::conductor::adopt(&store, &live.git, &live.github, ticket, by, note)
     }
 
     fn stop_job(&self, ticket: TicketId, key: &str) -> Result<(), ConductorError> {
         let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
-        let live = live_ports(&self.config, &self.yard, Some(&repo))?;
+        let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
         Ok(self.jobs(live.jobs).stop(key)?)
     }
 }
@@ -615,7 +618,7 @@ pub fn main() -> Result<(), ServiceError> {
             shared.lock().awaiting.insert(host.clone());
         }
         None => {
-            let live = live_ports(&config, &yard, None)?;
+            let live = live_ports(&config, &yard, None, &TokenCache::default())?;
             reserve_unfinished(&store, host, &shared, &live.jobs)?;
         }
     }
@@ -625,6 +628,7 @@ pub fn main() -> Result<(), ServiceError> {
         config: config.clone(),
         yard: yard.clone(),
         workers: workers.clone(),
+        tokens: TokenCache::default(),
     });
     let listener = bind(&config.service.socket)?;
     if let Some(addr) = config.service.worker_listen {

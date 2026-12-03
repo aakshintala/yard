@@ -60,3 +60,24 @@ fn the_upgrade_creates_the_briefs_directory_before_it_copies_into_it() {
         "Upgrade does not create the briefs directory first"
     );
 }
+
+/// With the old relative `briefs`, the start fails: the upgrade tells the
+/// operator to edit the config before it starts yardd, and to run
+/// `yard doctor` the way section 8 does (as `yard`, with `YARD_CONFIG`).
+#[test]
+fn the_upgrade_fixes_the_briefs_path_before_it_starts_yardd() {
+    let text =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/INSTALL.md"))
+            .unwrap();
+    let upgrade = text
+        .split("\n## ")
+        .find(|section| section.starts_with("Upgrade"))
+        .expect("INSTALL.md has an Upgrade section");
+    let edit = upgrade.find("briefs = \"/usr/local/share/yard/briefs\"");
+    let start = upgrade.find("systemctl start yardd");
+    assert!(
+        edit.is_some() && edit < start,
+        "Upgrade starts yardd before the briefs edit"
+    );
+    assert!(upgrade.contains("sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor"));
+}

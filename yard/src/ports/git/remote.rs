@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 
-use super::{Git, MergeMain, Worktree};
+use super::{Git, MergeMain, MergeTree, Resolution, Worktree};
 use crate::ports::PortError;
 use crate::ports::job_runner::remote::Workers;
 use crate::types::{CommitSha, TicketId};
@@ -146,6 +146,32 @@ impl Git for RemoteGit {
     fn reproduces_merge(&self, worktree: &Worktree, commit: &CommitSha) -> Result<bool, PortError> {
         let commit = commit.clone();
         self.in_worktree(worktree, |worktree| GitCall::ReproducesMerge {
+            worktree,
+            commit,
+        })
+    }
+
+    fn merge_tree(
+        &self,
+        worktree: &Worktree,
+        ours: &CommitSha,
+        theirs: &CommitSha,
+    ) -> Result<MergeTree, PortError> {
+        let (ours, theirs) = (ours.clone(), theirs.clone());
+        self.in_worktree(worktree, |worktree| GitCall::MergeTree {
+            worktree,
+            ours,
+            theirs,
+        })
+    }
+
+    fn resolution(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Option<Resolution>, PortError> {
+        let commit = commit.clone();
+        self.in_worktree(worktree, |worktree| GitCall::Resolution {
             worktree,
             commit,
         })

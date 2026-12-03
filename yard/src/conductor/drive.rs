@@ -8,14 +8,14 @@ use std::time::Duration;
 use super::claims;
 use super::event::Event;
 use super::position::{
-    CheckFailed, Facts, LOST_CHECKS, MAIN_MERGES, MERGE_REPAIRS, MergeRepair, Position, REVIEWS,
-    failed_checks, next_step, place, stuck_seen,
+    CheckFailed, Facts, LOST_CHECKS, MAIN_MERGES, MERGE_REPAIRS, MergeRepair, MergeResolved,
+    Position, REVIEWS, failed_checks, next_step, place, stuck_seen,
 };
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::touches_deep;
 use crate::dispatcher::UNPARKED;
 use crate::ports::PortError;
-use crate::ports::git::{Git, MergeMain, Worktree};
+use crate::ports::git::{Git, MergeMain, Resolution, Worktree};
 use crate::ports::github::{
     BaseCi, CheckState, GitHub, IssueClose, OpenPr, PrRead, PrSnapshot, PrState, PrWait, Rerun,
     Reruns, ReviewStatus,
@@ -25,7 +25,7 @@ use crate::ports::job_runner::{
     MergeConflict,
 };
 use crate::store::{
-    DecisionKind, EventRow, Finding, Held, NewTicket, ReviewKind, Store, StoreError, Ticket,
+    DecisionKind, EventRow, Finding, Held, Job, NewTicket, ReviewKind, Store, StoreError, Ticket,
     TicketKind, Verdict,
 };
 use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
@@ -448,6 +448,29 @@ impl Conductor<'_> {
         Ok(())
     }
 
+    /// Append `event`, which makes `commit`, a merge of main, the head. When
+    /// git's own merge of its parents conflicts or gives another tree,
+    /// `merge.resolved` goes in with it, in one transaction, so the head is
+    /// never recorded without the review its resolution needs.
+    fn append_merge(
+        &self,
+        ticket: TicketId,
+        worktree: &Worktree,
+        event: Event,
+        commit: &CommitSha,
+    ) -> Result<(), ConductorError> {
+        let mut rows = vec![row(&event)?];
+        if let Some(resolution) = self.git.resolution(worktree, commit)? {
+            rows.push(row(&Event::MergeResolved {
+                commit: commit.clone(),
+                conflicted: resolution.conflicted,
+                differs: resolution.differs,
+            })?);
+        }
+        self.store.append_held_all(self.held(ticket), &rows)?;
+        Ok(())
+    }
+
     /// Read the PR once it is open and until the record shows it merged.
     ///
     /// A head the record never pushed is `Moved` when git says it is not in
@@ -515,6 +538,7 @@ impl Conductor<'_> {
                 tier: self.tier(ticket.id, step)?,
                 repair: None,
                 conflict: None,
+                merge_review: None,
             };
             self.job(step, run, &spec, on)
         };
@@ -654,6 +678,7 @@ impl Conductor<'_> {
                     tier: self.tier(ticket.id, step)?,
                     repair: None,
                     conflict: None,
+                    merge_review: None,
                 };
                 let (job, state, result, _) =
                     self.run_job(step, run, &spec, Some(&commit), false)?;
@@ -762,8 +787,10 @@ impl Conductor<'_> {
                 }
                 match self.git.merge_main(worktree)? {
                     MergeMain::Merged(commit) => {
-                        let event = Event::MainMergedBeforeRerun { commit };
-                        self.append(ticket.id, &event)?;
+                        let event = Event::MainMergedBeforeRerun {
+                            commit: commit.clone(),
+                        };
+                        self.append_merge(ticket.id, worktree, event, &commit)?;
                         return Ok(());
                     }
                     MergeMain::Conflict { paths, .. } => {
@@ -848,11 +875,15 @@ impl Conductor<'_> {
                 let head = self.git.current_head(worktree)?;
                 let recorded = need(&facts.head, "a commit")?;
                 if recorded != &head {
-                    let event = match self.git.is_main_merge(worktree, &head, recorded)? {
-                        true => Event::MainMerged { commit: head },
-                        false => Event::WorktreeMoved { commit: head },
-                    };
-                    self.append(ticket.id, &event)?;
+                    match self.git.is_main_merge(worktree, &head, recorded)? {
+                        true => {
+                            let event = Event::MainMerged {
+                                commit: head.clone(),
+                            };
+                            self.append_merge(ticket.id, worktree, event, &head)?;
+                        }
+                        false => self.append(ticket.id, &Event::WorktreeMoved { commit: head })?,
+                    }
                     return Ok(());
                 }
                 // A branch behind main after a refused merge, not a conflict:
@@ -871,7 +902,10 @@ impl Conductor<'_> {
                         )
                     }
                     MergeMain::Merged(commit) => {
-                        self.append(ticket.id, &Event::MainMerged { commit })?;
+                        let event = Event::MainMerged {
+                            commit: commit.clone(),
+                        };
+                        self.append_merge(ticket.id, worktree, event, &commit)?;
                         return Ok(());
                     }
                     MergeMain::Conflict { paths, .. } if facts.merge_repairs >= MERGE_REPAIRS => {
@@ -911,8 +945,12 @@ impl Conductor<'_> {
                 let commit = need(&facts.head, "a commit")?.clone();
                 // The code review, then the behaviour review: one per pass
                 // of the loop, each recorded with its findings.
-                let Some(kind) = REVIEWS.into_iter().find(|k| !facts.reviewed.contains(k)) else {
-                    return Err(Halt::Error(ConductorError::Missing("a review to run")));
+                // Then the review of a merge of main's resolution, when one
+                // is due.
+                let kind = match REVIEWS.into_iter().find(|k| !facts.reviewed.contains(k)) {
+                    Some(kind) => kind,
+                    None if !facts.resolution.is_empty() => ReviewKind::Merge,
+                    None => return Err(Halt::Error(ConductorError::Missing("a review to run"))),
                 };
                 let job_kind = match kind {
                     ReviewKind::Behaviour => JobKind::Behaviour,
@@ -921,7 +959,35 @@ impl Conductor<'_> {
                 // A review left behind by a pass that died is the review of
                 // the commit it started on: on another head it is discarded,
                 // so a head adopted since is never merged on an old review.
-                let (job, result) = job_on(job_kind, worktree, brief, Vec::new(), Some(&commit))?;
+                let (job, result) = match &facts.resolution[..] {
+                    resolutions if !resolutions.is_empty() && kind == ReviewKind::Merge => {
+                        // Every merge of main still unread goes in: a second
+                        // merge never hides the resolution of the first.
+                        let mut sections = Vec::new();
+                        for resolved in resolutions {
+                            let resolution = self
+                                .git
+                                .resolution(worktree, &resolved.commit)?
+                                .unwrap_or_default();
+                            sections.push(resolution_section(ticket, resolved, &resolution));
+                        }
+                        let spec = JobSpec {
+                            ticket: ticket.id,
+                            ticket_kind: ticket.kind,
+                            kind: JobKind::Review,
+                            worktree: worktree.path.clone(),
+                            brief,
+                            findings: Vec::new(),
+                            authors: authors.clone(),
+                            tier: self.tier(ticket.id, step)?,
+                            repair: None,
+                            conflict: None,
+                            merge_review: Some(sections.join("\n\n")),
+                        };
+                        self.job(step, run, &spec, Some(&commit))?
+                    }
+                    _ => job_on(job_kind, worktree, brief, Vec::new(), Some(&commit))?,
+                };
                 let JobOutput::Review { findings } = result.output else {
                     return Err(unusable(step, job_kind, result));
                 };
@@ -1187,9 +1253,10 @@ impl Conductor<'_> {
     /// head other than the one the record gives, as a role that committed a
     /// repair there leaves it. When it is, that head is recorded before any
     /// step judges the old one (a CI failure on it included): a merge of main
-    /// onto the recorded head whose tree git's own merge reproduces as
-    /// `main.merged`, which keeps the reviews, and any other commit as
-    /// `worktree.moved`, which both reviews read again. A dirty worktree is
+    /// onto the recorded head as `wait_ci.merged_main`, which keeps the
+    /// reviews (with `merge.resolved` when git's own merge does not give its
+    /// tree), and any other commit as `worktree.moved`, which both reviews
+    /// read again. A dirty worktree is
     /// left to the step, which parks as before.
     fn unparked_head(&self, ticket: TicketId, facts: &Facts) -> Result<bool, ConductorError> {
         let (true, false, Some(worktree), Some(recorded)) = (
@@ -1204,13 +1271,15 @@ impl Conductor<'_> {
         if &commit == recorded || self.git.changed(worktree)? {
             return Ok(false);
         }
-        let event = match self.git.is_main_merge(worktree, &commit, recorded)?
-            && self.git.reproduces_merge(worktree, &commit)?
-        {
-            true => Event::MainMerged { commit },
-            false => Event::WorktreeMoved { commit },
-        };
-        self.append(ticket, &event)?;
+        match self.git.is_main_merge(worktree, &commit, recorded)? {
+            true => {
+                let event = Event::MainMerged {
+                    commit: commit.clone(),
+                };
+                self.append_merge(ticket, worktree, event, &commit)?;
+            }
+            false => self.append(ticket, &Event::WorktreeMoved { commit })?,
+        }
         Ok(true)
     }
 
@@ -1231,11 +1300,15 @@ impl Conductor<'_> {
         if &commit == head {
             return Ok(false);
         }
-        let event = match self.git.is_main_merge(worktree, &commit, head)? {
-            true => Event::MainMergedBeforeRerun { commit },
-            false => Event::WorktreeMoved { commit },
-        };
-        self.append(ticket, &event)?;
+        match self.git.is_main_merge(worktree, &commit, head)? {
+            true => {
+                let event = Event::MainMergedBeforeRerun {
+                    commit: commit.clone(),
+                };
+                self.append_merge(ticket, worktree, event, &commit)?;
+            }
+            false => self.append(ticket, &Event::WorktreeMoved { commit })?,
+        }
         Ok(true)
     }
 
@@ -1441,6 +1514,7 @@ impl Conductor<'_> {
                 log: failure.log.clone(),
             }),
             conflict: None,
+            merge_review: None,
         };
         let (job, log, tokens) = match recovered {
             Some(done) => {
@@ -1533,6 +1607,7 @@ impl Conductor<'_> {
                         main: main.clone(),
                         files: pending.files.clone(),
                     }),
+                    merge_review: None,
                 };
                 let (job, state, result) = loop {
                     let (job, state, result, retried) =
@@ -1574,11 +1649,11 @@ impl Conductor<'_> {
                 }
                 let event = Event::MergeRepaired {
                     job,
-                    commit,
+                    commit: commit.clone(),
                     main: main.clone(),
                     files: pending.files.clone(),
                 };
-                return Ok(self.append(ticket.id, &event)?);
+                return Ok(self.append_merge(ticket.id, worktree, event, &commit)?);
             }
         };
         let why = failed.unwrap_or_default();
@@ -1841,22 +1916,57 @@ impl Conductor<'_> {
                 continue;
             }
             let facts = Facts::fold(&self.events(spec.ticket)?);
+            let mut logs = vec![result.log];
             let retried = facts
                 .retried
                 .into_iter()
-                .find(|(k, c, _)| *k == kind && *c == facts.head);
-            let seen = match retried {
-                Some((_, _, rule)) => format!(
+                .filter(|(k, c, _)| *k == kind && *c == facts.head)
+                .map(|(_, _, rule)| rule)
+                .collect::<Vec<_>>();
+            let no_block = match retried.iter().any(|rule| rule == NO_BLOCK) {
+                true => self.no_block_retried(spec)?,
+                false => None,
+            };
+            let first_tail = no_block.map(|first| {
+                let text = std::fs::read_to_string(&first.log).unwrap_or_default();
+                let tail = tail(&text, NO_BLOCK_SEEN).to_string();
+                // The first job's own parse error, when its result still reads.
+                let error = first
+                    .handle
+                    .and_then(|handle| self.jobs.result(&JobHandle(handle)).ok())
+                    .and_then(|first| match first.output {
+                        JobOutput::NoBlock { error } => Some(error),
+                        _ => None,
+                    });
+                logs.push(first.log);
+                (error, tail)
+            });
+            let seen = match (&result.output, first_tail, retried.first()) {
+                (JobOutput::NoBlock { error }, Some((_, tail)), _) => format!(
+                    "the {kind} job failed its parse twice, retried once ({NO_BLOCK}): \
+                     {error}. The first job's last message, its last {NO_BLOCK_SEEN} \
+                     bytes:\n\n{tail}"
+                ),
+                (_, Some((error, tail)), _) => {
+                    let error = error.unwrap_or_else(|| "no parse error recorded".to_string());
+                    format!(
+                        "the {kind} job failed, retried once after its first run's output \
+                         failed its parse ({NO_BLOCK}: {error}), and the retry failed for \
+                         another reason (its log is attached). The first job's last message, \
+                         its last {NO_BLOCK_SEEN} bytes:\n\n{tail}"
+                    )
+                }
+                (_, None, Some(rule)) => format!(
                     "the {kind} job failed, retried once after its first run never reached a \
                      model ({rule})"
                 ),
-                None => format!("the {kind} job failed"),
+                (_, None, None) => format!("the {kind} job failed"),
             };
             return Err(Halt::Park(ParkReport {
                 step,
                 reason: ParkReason::JobFailed,
                 seen,
-                logs: vec![result.log],
+                logs,
             }));
         }
     }
@@ -1923,7 +2033,7 @@ impl Conductor<'_> {
                             self.store
                                 .set_job_model(job.id, &model.model, &model.family)?;
                         }
-                        self.jobs.start(&job.key, spec)?
+                        self.start_or_resume(spec, &job)?
                     }
                 };
                 self.store.set_job_handle(job.id, &handle.0)?;
@@ -1959,7 +2069,7 @@ impl Conductor<'_> {
         }
         let ended = (state, result.log.as_str(), result.tokens);
         let retried = match retry {
-            true => self.retried(spec, job, state, &result.log)?,
+            true => self.retried(spec, job, state, &result)?,
             false => None,
         };
         match &retried {
@@ -1978,29 +2088,37 @@ impl Conductor<'_> {
         Ok((job, state, result, retried.is_some()))
     }
 
-    /// The `job.retried` event for a job that ended in `state` with its final
-    /// text at `log`: `None` unless it failed without reaching a model and
-    /// its kind has had no retry on this head.
+    /// The `job.retried` event for a job that ended in `state` with `result`:
+    /// `None` unless it failed without reaching a model, or failed only in
+    /// delivering its block ([`JobOutput::NoBlock`], rule `no_block`), and its
+    /// kind has had no retry under that rule on this head. Each rule counts
+    /// its own retry.
     fn retried(
         &self,
         spec: &JobSpec,
         job: JobId,
         state: JobState,
-        log: &str,
+        result: &JobResult,
     ) -> Result<Option<Event>, Halt> {
         if state != JobState::Failed {
             return Ok(None);
         }
-        let text = std::fs::read_to_string(log).unwrap_or_default();
-        let Some(rule) = never_reached_model(state, &text) else {
-            return Ok(None);
+        let rule = match &result.output {
+            JobOutput::NoBlock { .. } => NO_BLOCK,
+            _ => {
+                let text = std::fs::read_to_string(&result.log).unwrap_or_default();
+                let Some(rule) = never_reached_model(state, &text) else {
+                    return Ok(None);
+                };
+                rule
+            }
         };
         let facts = Facts::fold(&self.events(spec.ticket)?);
         let kind = spec.kind;
         if facts
             .retried
             .iter()
-            .any(|(k, c, _)| *k == kind && *c == facts.head)
+            .any(|(k, c, r)| *k == kind && *c == facts.head && r == rule)
         {
             return Ok(None);
         }
@@ -2011,6 +2129,94 @@ impl Conductor<'_> {
             commit: facts.head,
         }))
     }
+
+    /// Start `job`, or, when it is the `no_block` retry of a job the runner
+    /// can resume, resume that job's session with [`NO_BLOCK_ASK`]. A resume
+    /// that cannot start falls back to a fresh start: still the one retry.
+    fn start_or_resume(&self, spec: &JobSpec, job: &Job) -> Result<JobHandle, Halt> {
+        let from = self
+            .store
+            .jobs(spec.ticket)?
+            .into_iter()
+            .rev()
+            .find(|earlier| earlier.kind == spec.kind && earlier.id < job.id);
+        let resumable = match from {
+            Some(from) if self.retried_for_no_block(spec.ticket, from.id)? => {
+                from.handle.map(JobHandle)
+            }
+            _ => None,
+        };
+        if let Some(from) = resumable.filter(|from| self.jobs.can_resume(from)) {
+            match self.jobs.resume(&job.key, &from, spec, NO_BLOCK_ASK) {
+                Ok(handle) => return Ok(handle),
+                Err(PortError::Failed { .. } | PortError::NotImplemented { .. }) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(self.jobs.start(&job.key, spec)?)
+    }
+
+    /// Whether `job` ended with a `job.retried` under rule `no_block`.
+    fn retried_for_no_block(&self, ticket: TicketId, job: JobId) -> Result<bool, Halt> {
+        Ok(self.events(ticket)?.iter().any(|event| {
+            matches!(event, Event::JobRetried { job: id, rule, .. } if *id == job && rule == NO_BLOCK)
+        }))
+    }
+
+    /// The log of the job of `spec`'s kind whose `no_block` retry is recorded
+    /// on the present head, when there is one.
+    fn no_block_retried(&self, spec: &JobSpec) -> Result<Option<FirstJob>, Halt> {
+        let facts = Facts::fold(&self.events(spec.ticket)?);
+        let first = self
+            .events(spec.ticket)?
+            .into_iter()
+            .find_map(|event| match event {
+                Event::JobRetried {
+                    job,
+                    kind,
+                    rule,
+                    commit,
+                } if kind == spec.kind && rule == NO_BLOCK && commit == facts.head => Some(job),
+                _ => None,
+            });
+        let Some(first) = first else {
+            return Ok(None);
+        };
+        let jobs = self.store.jobs(spec.ticket)?;
+        Ok(jobs
+            .into_iter()
+            .find(|job| job.id == first)
+            .map(|job| FirstJob {
+                log: job.log.unwrap_or_default(),
+                handle: job.handle,
+            }))
+    }
+}
+
+/// The job whose `no_block` retry is recorded: its log and runner handle.
+struct FirstJob {
+    log: String,
+    handle: Option<String>,
+}
+
+/// The retry rule for a job that ended done but whose last message held no
+/// block, or one that did not parse.
+const NO_BLOCK: &str = "no_block";
+
+/// What a `no_block` retry that resumes the job's session asks of it.
+const NO_BLOCK_ASK: &str = "Your last message did not end with the one block the brief asks \
+for; reply with that block and the `STATUS:` line only.";
+
+/// How many bytes of the first job's last message a `no_block` park shows.
+const NO_BLOCK_SEEN: usize = 2000;
+
+/// The last `bytes` bytes of `text` at most, starting on a char boundary.
+fn tail(text: &str, bytes: usize) -> &str {
+    let mut start = text.len().saturating_sub(bytes);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    &text[start..]
 }
 
 /// A test on a failed job's final text.
@@ -2110,11 +2316,48 @@ fn row(event: &Event) -> Result<(String, serde_json::Value), StoreError> {
 fn merge_note(main: &CommitSha, files: &[String], commit: &CommitSha) -> String {
     format!(
         "The merge of main {main} conflicted in {} and a fix job repaired it as {commit}. A \
-         model wrote that merge and no review has read it, so the code review, the behaviour \
-         review and any verify run again on {commit}. (A clean merge of main keeps earlier \
-         reviews.)",
+         model wrote that merge, so one review of the resolution reads it on {commit}: each \
+         file where the merge differs from git's own merge of its parents. It replaces running \
+         the code and behaviour reviews again; their findings so far still count. (A clean \
+         merge of main keeps earlier reviews.)",
         files.join(", ")
     )
+}
+
+/// The merge review's section: the ticket's title for what this branch
+/// meant, per file the subjects of the base branch's commits since the merge
+/// base, and the diff of the resolution, which names only the files
+/// `merge.resolved` names.
+fn resolution_section(
+    ticket: &Ticket,
+    resolved: &MergeResolved,
+    resolution: &Resolution,
+) -> String {
+    let list = |files: &[String]| match files.is_empty() {
+        true => "none".to_string(),
+        false => files
+            .iter()
+            .map(|file| format!("`{file}`"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
+    let mut text = format!(
+        "This branch ({}): {}\n\nThe merge commit: {}. Conflicted: {}. Differs from git's own \
+         merge: {}.\n\nThe base branch, per file, its commits since the merge base:\n\n",
+        ticket.id,
+        ticket.title,
+        resolved.commit,
+        list(&resolved.conflicted),
+        list(&resolved.differs)
+    );
+    for (file, subjects) in &resolution.subjects {
+        let subjects = match subjects.is_empty() {
+            true => "(none touched it)".to_string(),
+            false => subjects.join("; "),
+        };
+        text.push_str(&format!("- `{file}`: {subjects}\n"));
+    }
+    format!("{text}\n## The resolution\n\n{}", resolution.diff)
 }
 
 fn filed(from: &Ticket, title: String, body: String) -> NewTicket {

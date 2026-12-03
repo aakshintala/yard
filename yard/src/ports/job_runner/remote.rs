@@ -281,6 +281,34 @@ impl JobRunner for RemoteJobRunner {
         }
     }
 
+    /// A model job's session lives on its worker, which says at launch
+    /// whether it can be resumed: a resume it cannot start is an error, and
+    /// the caller starts the job fresh.
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        key_kind(&job.0).is_some_and(|kind| kind != JobKind::Check)
+    }
+
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        let connection = self.connection()?;
+        if let Some(handle) = self.find(key)? {
+            return Ok(handle);
+        }
+        let mut order = self.policy.prepare(spec)?;
+        order.prompt = Some(prompt.to_string());
+        order.resume = Some(from.0.clone());
+        let key = key.to_string();
+        match connection.call(|id| Message::Launch { id, key, order })? {
+            Message::Started { handle, .. } => Ok(JobHandle(handle)),
+            other => Err(failed(format!("unexpected reply to launch: {other:?}"))),
+        }
+    }
+
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
         let key = key.to_string();
         match self.connection()?.call(|id| Message::Find { id, key })? {
