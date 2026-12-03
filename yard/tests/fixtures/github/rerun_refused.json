@@ -1,0 +1,9 @@
+{
+  "source": "https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api#resource-not-accessible (403 an App gets without actions:write on POST /actions/runs/{id}/rerun-failed-jobs)",
+  "status": 403,
+  "body": {
+    "message": "Resource not accessible by integration",
+    "documentation_url": "https://docs.github.com/en/rest/actions/workflow-runs#re-run-failed-jobs-from-a-workflow-run",
+    "status": "403"
+  }
+}
