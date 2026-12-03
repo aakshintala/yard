@@ -335,9 +335,9 @@ pub fn caps(store: &Store, config: &Config) -> Result<Caps, StoreError> {
 /// runs, or while a park or a spend stop has no release after it. A ticket
 /// this host does not hold needs a free lane, a green main and no sweep
 /// sharing its repo; a held ticket that was unparked and has not run since
-/// needs a free lane too. A held ticket stopped by a park or a spend stop,
-/// or unparked and waiting for a lane, takes no lane and keeps no repo to
-/// itself. The spend brake may stop it here.
+/// needs a free lane and no sweep sharing its repo too. A held ticket
+/// stopped by a park or a spend stop, or unparked and waiting, takes no lane
+/// and keeps no repo to itself until its pass starts. The spend brake may stop it here.
 pub fn admit(
     store: &Store,
     config: &Config,
@@ -376,10 +376,16 @@ pub fn admit(
         }
         in_flight.push(store.ticket(*other)?);
     }
-    if !held.contains(&id) || standing(store, id)? == Standing::Waiting {
+    // A ticket this host does not hold, or one unparked and waiting, takes a
+    // lane and its repo's share with a sweep when its pass starts.
+    let starting = !held.contains(&id) || standing(store, id)? == Standing::Waiting;
+    if starting {
         let lanes = caps(store, config)?.lanes;
         if in_flight.len() >= lanes as usize {
             return Ok(Err(format!("all {lanes} lanes on this host are taken")));
+        }
+        if sweep_conflict(&ticket, in_flight.iter()) {
+            return Ok(Err(format!("a sweep keeps {} to itself", ticket.repo)));
         }
     }
     if !held.contains(&id) {
@@ -387,9 +393,6 @@ pub fn admit(
         // not stop a ticket that could not start anyway.
         if shared.lock().red.contains(&ticket.repo) {
             return Ok(Err(format!("main of {} is red", ticket.repo)));
-        }
-        if sweep_conflict(&ticket, in_flight.iter()) {
-            return Ok(Err(format!("a sweep keeps {} to itself", ticket.repo)));
         }
     }
     if brake(store, id, medians)? {

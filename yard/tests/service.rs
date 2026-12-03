@@ -319,9 +319,10 @@ fn an_unparked_ticket_still_waits_for_a_lane_after_a_later_record() {
 }
 
 /// A parked ticket does not keep its repo to a sweep, nor a parked sweep to
-/// itself.
+/// itself; unparked, it waits until the sweep, or the ticket beside it, is
+/// done.
 #[test]
-fn a_parked_ticket_does_not_conflict_with_a_sweep() {
+fn a_parked_ticket_does_not_conflict_with_a_sweep_until_unparked() {
     let mut world = World::new("parked-sweep");
     world.pending_ci();
     let sweep = world.ticket("sweep", TicketKind::Sweep);
@@ -331,6 +332,14 @@ fn a_parked_ticket_does_not_conflict_with_a_sweep() {
     world.clock.advance(WAIT);
     assert_eq!(world.tick(), [task]);
 
+    // The task runs: the unparked sweep may not start beside it.
+    world.ask(&["unpark", "t-1", "--by", "flywheel"]);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [task]);
+    park(&world, task, "job_failed");
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [sweep]);
+
     let mut world = World::new("parked-task");
     world.pending_ci();
     let task = world.ticket("task", TicketKind::Task);
@@ -339,6 +348,14 @@ fn a_parked_ticket_does_not_conflict_with_a_sweep() {
     park(&world, task, "job_failed");
     world.clock.advance(WAIT);
     assert_eq!(world.tick(), [sweep]);
+
+    // The sweep runs: the unparked task may not start beside it.
+    world.ask(&["unpark", "t-1", "--by", "flywheel"]);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [sweep]);
+    park(&world, sweep, "job_failed");
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [task]);
 }
 
 /// #181: `yard job stop` records who stopped each running job of the
