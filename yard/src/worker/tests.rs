@@ -1134,7 +1134,7 @@ fn a_ticket_whose_worker_drops_at_its_build_waits_and_does_not_park() {
         &lane.config,
         &lane.shared,
         lane.ticket,
-        &mut None,
+        &mut Default::default(),
     )
     .unwrap();
     assert!(
@@ -1149,8 +1149,15 @@ fn a_call_to_a_worker_that_is_gone_or_drops_under_it_fails_with_host_down() {
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    // The worker's end reads calls and never answers.
-    let (_server, _) = listener.accept().unwrap();
+    // The worker's end reads calls, says which it read, and never answers.
+    let (server, _) = listener.accept().unwrap();
+    let (read_call, call_read) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(server);
+        while let Ok(Some(message)) = read(&mut reader) {
+            let _ = read_call.send(message);
+        }
+    });
     let connection = Arc::new(Connection::new("lane-host", client));
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection.clone()));
@@ -1164,10 +1171,11 @@ fn a_call_to_a_worker_that_is_gone_or_drops_under_it_fails_with_host_down() {
         host: "lane-host".to_string(),
     };
 
-    // A drop while `find` waits on its reply.
+    // A drop once the worker has the `find`, while it waits on its reply.
     let dropping = connection.clone();
     let dropper = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(100));
+        let call = call_read.recv().unwrap();
+        assert!(matches!(call, Message::Find { .. }), "{call:?}");
         workers.remove(&dropping);
     });
     assert_eq!(runner.find("t-1-build-1000-1"), Err(down.clone()));
