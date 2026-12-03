@@ -1496,8 +1496,11 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
 struct DropAtBuild<'a>(&'a RemoteJobRunner);
 
 impl JobRunner for DropAtBuild<'_> {
-    fn model(&self, kind: JobKind, tier: Tier) -> Option<crate::ports::job_runner::JobModel> {
-        self.0.model(kind, tier)
+    fn pick(
+        &self,
+        spec: &crate::ports::job_runner::JobSpec,
+    ) -> Option<crate::ports::job_runner::Pick> {
+        self.0.pick(spec)
     }
     fn start(
         &self,
