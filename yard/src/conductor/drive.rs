@@ -1426,6 +1426,16 @@ impl Conductor<'_> {
                 logs: vec![result.log],
             }));
         }
+        // The rerun after an unpark of a repair that changed nothing parks
+        // when it fails: no second repair, and no host ticket.
+        if facts.rerun_unchanged {
+            return Err(Halt::Park(ParkReport {
+                step: Step::Check,
+                reason: ParkReason::JobFailed,
+                seen: format!("the {} job failed", JobKind::Check),
+                logs: vec![result.log],
+            }));
+        }
         let tests = match &result.output {
             JobOutput::Check {
                 failed,
@@ -1454,7 +1464,7 @@ impl Conductor<'_> {
     /// Start the job that made the head again, with its brief and the failed
     /// check, and record its commit as `check.repaired`. A repair that leaves
     /// the head where it was parks: nothing is recorded and the check is not
-    /// run again. A pass that died while the job ran waits on that job, and one
+    /// run again until an unpark, which reruns it with no repair. A pass that died while the job ran waits on that job, and one
     /// that died after it finished takes its commit. A head that no build or
     /// fix job made, with no repair job started, is not sent back: it is
     /// recorded as moved and the check runs on it.
@@ -1537,8 +1547,10 @@ impl Conductor<'_> {
             false => self.git.current_head(worktree)?,
         };
         if commit == failure.commit {
-            // The job is spent: a run after an unpark starts a new one. It
-            // ends with the park, so a pass that dies first adopts it again.
+            // The job is spent: it ends with the park, so a pass that dies
+            // first adopts it again. The park carries the failed check's log,
+            // which is how the fold knows its unpark reruns the check with
+            // no second repair.
             self.store
                 .end_job_with_next_write(ticket.id, job, JobState::Failed, &log, tokens);
             return Err(Halt::Park(ParkReport {
@@ -1868,17 +1880,21 @@ impl Conductor<'_> {
             (_, _, Some(pr), None) => format!("Resolved by #{pr}."),
             (_, _, None, _) => "Resolved.".to_string(),
         };
-        let decisions = self.store.decisions(ticket.id)?;
-        let settled: Vec<_> = decisions
-            .iter()
-            .filter(|decision| decision.settled())
-            .collect();
-        if !settled.is_empty() {
+        let (settled, console) = self.store.holding_decisions(ticket.id)?;
+        if !settled.is_empty() || !console.is_empty() {
             note.push_str("\n\nDecisions:");
         }
-        for decision in settled {
+        for post in &console {
+            note.push_str(&format!(
+                "\n- {} (owner, on the console, post {}).",
+                post.body.trim_end_matches('.'),
+                post.id
+            ));
+        }
+        for decision in &settled {
             let who = match decision.kind {
                 DecisionKind::Owner => "owner",
+                DecisionKind::OwnerSession => "owner, in session",
                 DecisionKind::Team => "team",
                 DecisionKind::Role => "role",
             };
@@ -2501,7 +2517,18 @@ fn ci_missing_report(
 /// so a lane never reads both the ruling and its correction.
 fn amendments(store: &Store, ticket: TicketId) -> Result<String, StoreError> {
     let mut text = String::new();
-    for decision in store.decisions(ticket)?.iter().filter(|d| d.settled()) {
+    // An owner answer recorded in session is carried only while it holds: a
+    // later owner answer on its subject replaces it, and a later console
+    // answer is carried in its place.
+    let (settled, console) = store.holding_decisions(ticket)?;
+    for post in &console {
+        text.push_str(&format!(
+            "- The owner answered on the console (post {}), after an earlier answer in \
+             session, and this holds: {}\n",
+            post.id, post.body
+        ));
+    }
+    for decision in &settled {
         let doc = decision.doc.as_deref().map(|doc| format!(" ({doc})"));
         text.push_str(&format!(
             "- {}: {}{}\n",

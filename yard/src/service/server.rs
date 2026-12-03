@@ -23,14 +23,15 @@ use super::owner::owner_command;
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    CliError, Command, CommitmentCommand, JobCommand, LessonCommand, Output, Pace, ParkCommand,
-    SessionCommand, TicketCommand, adopted, execute_store_guarded, named, outcome, set_by,
-    stop_jobs, wait_output,
+    CliError, Command, CommitmentCommand, DecisionCommand, JobCommand, LessonCommand, Output, Pace,
+    ParkCommand, SessionCommand, TicketCommand, adopted, execute_store_guarded, named, outcome,
+    set_by, stop_jobs, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
-use crate::dispatcher::{admit, parked, pass};
+use crate::dispatcher::{admit, caps, held_and_running, lanes_in_use, parked, pass};
 use crate::ports::clock::Clock;
+use crate::ports::github::live::{GhToken, TokenCache};
 use crate::store::{Store, StoreError};
 use crate::types::TicketId;
 
@@ -79,6 +80,12 @@ pub struct Server {
     pub clock: Arc<dyn Clock>,
     pub lanes: Arc<dyn Lanes>,
     pub shared: Arc<Shared>,
+    /// How long a client has to send its whole request: [`REQUEST_TIMEOUT`]
+    /// outside tests.
+    pub request_timeout: Duration,
+    /// How long a peer has to read the whole answer: [`RESPONSE_TIMEOUT`]
+    /// outside tests.
+    pub response_timeout: Duration,
 }
 
 impl Server {
@@ -117,7 +124,7 @@ impl Server {
     fn connection(&self, stream: UnixStream) {
         let deadline = Deadline {
             stream: &stream,
-            until: Some(Instant::now() + REQUEST_TIMEOUT),
+            until: Some(Instant::now() + self.request_timeout),
         };
         let read = read_line_max(&mut BufReader::new(deadline), MAX_REQUEST);
         let response = match read {
@@ -135,7 +142,7 @@ impl Server {
         };
         let mut answer = serde_json::to_vec(&response).unwrap_or_default();
         answer.push(b'\n');
-        let _ = write_by(&stream, &answer, Instant::now() + RESPONSE_TIMEOUT);
+        let _ = write_by(&stream, &answer, Instant::now() + self.response_timeout);
     }
 
     /// Run one command, as a peer on yardd's own uid, and say how it went.
@@ -153,7 +160,14 @@ impl Server {
     fn respond(&self, request: &Request, peer: u32, gone: &mut dyn FnMut() -> bool) -> Response {
         let result = self.caller(request, peer).and_then(|caller| {
             refuse_reserved(&request.command)?;
-            self.admit(&request.command, &caller)?;
+            if let Err(refusal) = self.admit(&request.command, &caller) {
+                // `gh-token` writes a row for every request, admission's
+                // refusals included.
+                if let Command::GhToken { repo } = &request.command {
+                    let _ = record_gh_token(&self.config, &caller.actor, repo, "refused");
+                }
+                return Err(refusal);
+            }
             // The record names the actor, never a name the caller typed.
             let mut request = request.clone();
             set_by(&mut request.command, &caller.actor.name(), false);
@@ -269,6 +283,7 @@ impl Server {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
                 owner_command(command, caller, &store)
             }
+            Command::GhToken { repo } => gh_token(&self.config, &caller.actor, repo),
             Command::Run {
                 ticket,
                 host: asked,
@@ -311,12 +326,19 @@ impl Server {
             Command::Adopt { ticket, by, note } => {
                 adopted(&self.lanes.adopt(*ticket, named(by)?, note)?)
             }
-            Command::Pause => {
-                self.shared.lock().paused = true;
+            Command::Pause { reason } => {
+                let reason = super::pause_reason(reason.as_deref()).map_err(CliError::Usage)?;
+                let mut state = self.shared.lock();
+                state.paused = true;
+                state.pause_reason = reason;
+                drop(state);
                 self.status()
             }
             Command::Resume => {
-                self.shared.lock().paused = false;
+                let mut state = self.shared.lock();
+                state.paused = false;
+                state.pause_reason = None;
+                drop(state);
                 self.status()
             }
             Command::Status { role: None, .. } => self.status(),
@@ -369,6 +391,74 @@ impl Server {
     }
 }
 
+/// `yard gh-token`: a 1-hour token of the agents App for `repo` alone, with
+/// the permissions [`authz::gh_token_permissions`] gives `actor`. Its
+/// GitHub calls are logged with the actor, and the request itself writes one
+/// `github_calls` row with the actor, the repo and how it ended, refused or
+/// not. A token whose row cannot be written is withheld. The text is the
+/// bare token; the value is `{token, expires_at}`.
+pub fn gh_token(config: &Config, actor: &actor::Actor, repo: &str) -> Result<Output, CliError> {
+    let result = issue_gh_token(config, actor, repo);
+    let outcome = match &result {
+        Ok(_) => "granted",
+        Err((outcome, _)) => outcome,
+    };
+    record_gh_token(config, actor, repo, outcome)?;
+    let issued = result.map_err(|(_, error)| error)?;
+    Ok(Output {
+        value: serde_json::to_value(&issued)?,
+        text: issued.token,
+        code: 0,
+        raw: false,
+    })
+}
+
+/// The one `github_calls` row a `gh-token` request leaves.
+fn record_gh_token(
+    config: &Config,
+    actor: &actor::Actor,
+    repo: &str,
+    outcome: &str,
+) -> Result<(), CliError> {
+    let store = Store::open_configured(config, Arc::new(crate::ports::clock::SystemClock))?;
+    store.record_github_call(&crate::store::GithubCall {
+        app: "agents".to_string(),
+        method: "gh-token".to_string(),
+        route: repo.to_string(),
+        status: None,
+        remaining: None,
+        ticket: None,
+        actor: Some(actor.name()),
+        outcome: Some(outcome.to_string()),
+    })?;
+    Ok(())
+}
+
+/// The token [`gh_token`] hands out, or the outcome its row records and the
+/// error: `unconfigured`, `refused` or `github_error`.
+fn issue_gh_token(
+    config: &Config,
+    actor: &actor::Actor,
+    repo: &str,
+) -> Result<GhToken, (&'static str, CliError)> {
+    let name = actor.name();
+    let Some(served) = config.repos.get(repo) else {
+        let error = CliError::Service(format!("{repo} is not a repo yard serves"));
+        return Err(("unconfigured", error));
+    };
+    let permissions = authz::gh_token_permissions(actor).ok_or_else(|| {
+        let error = CliError::Service(format!("{name} may not get a GitHub token"));
+        ("refused", error)
+    })?;
+    let github_error = |error: CliError| ("github_error", error);
+    let github = crate::cli::live_github(config, &served.base_branch, &TokenCache::default())
+        .map_err(|error| github_error(error.into()))?
+        .with_actor(name);
+    github
+        .scoped_token(repo, &permissions)
+        .map_err(|error| github_error(CliError::Service(error.to_string())))
+}
+
 /// The `yard status` payload and its text: launching, red mains, running
 /// tickets, `parked` (the ids this host holds that are stopped), `parks`
 /// (every parked ticket with its reason, taker and since when) and builds.
@@ -379,15 +469,18 @@ pub fn status(
     shared: &Shared,
 ) -> Result<(Value, String), StoreError> {
     let store = Store::open_configured(config, clock.clone())?;
-    let held = store.held_by(&holder(&config.service.host))?;
+    let (held, running) = held_and_running(&store, shared, &config.service.host)?;
     let parked = parked(&store, &held)?;
     let parks = store.parks()?;
     let state = shared.lock().clone();
+    let lanes = lanes_in_use(&store, &held, &running, None)?;
+    let lane_cap = caps(&store, config)?.lanes;
     let slots = &shared.slots;
     let tokenless = store.jobs_without_tokens()?;
     let value = json!({
         "host": config.service.host,
         "paused": state.paused,
+        "pause_reason": state.pause_reason,
         "red": state.red,
         "running": state.running,
         "parked": parked,
@@ -397,12 +490,15 @@ pub fn status(
             "taker": park.taker,
             "since": park.since,
         })).collect::<Vec<_>>(),
+        "lanes": {"in_use": lanes.taking.len(), "cap": lane_cap},
         "builds": {"in_use": slots.in_use(), "cap": slots.cap()},
+        "keys": state.keys,
         "jobs_without_tokens": tokenless,
     });
-    let mut text = match state.paused {
-        true => "launching: paused".to_string(),
-        false => "launching: on".to_string(),
+    let mut text = match (state.paused, &state.pause_reason) {
+        (true, Some(reason)) => format!("launching: paused: {reason}"),
+        (true, None) => "launching: paused".to_string(),
+        (false, _) => "launching: on".to_string(),
     };
     let list = |items: Vec<String>| match items.is_empty() {
         true => "none".to_string(),
@@ -413,6 +509,7 @@ pub fn status(
     text += &format!("\nrunning: {}", list(running));
     let parked = parked.iter().map(ToString::to_string).collect();
     text += &format!("\nparked: {}", list(parked));
+    text += &format!("\nlanes: {} of {lane_cap}", lanes.taking.len());
     text += &format!("\nbuilds: {} of {}", slots.in_use(), slots.cap());
     for (step, count) in &tokenless {
         text += &format!("\njobs_without_tokens: {step}\t{count}");
@@ -497,13 +594,14 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "note_file"),
         Command::Claim { .. }
+        | Command::Decision { .. }
         | Command::Settle { .. }
         | Command::Run { .. }
         | Command::Events { .. }
         | Command::Ack { .. }
         | Command::Adopt { .. }
         | Command::Park { .. }
-        | Command::Pause
+        | Command::Pause { .. }
         | Command::Resume
         | Command::Status { .. }
         | Command::Read { .. }
@@ -516,7 +614,9 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Miss { .. }
         | Command::Session { .. }
         | Command::Activation { .. }
-        | Command::Job { .. } => None,
+        | Command::Job { .. }
+        | Command::GhToken { .. }
+        | Command::Credential { .. } => None,
     }
 }
 
@@ -542,6 +642,9 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Adopt { by, .. }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
+        | Command::Decision {
+            command: DecisionCommand::Record { by, .. },
+        }
         | Command::Job {
             command: JobCommand::Stop { by, .. },
         }
@@ -591,6 +694,10 @@ impl Facts for StoreFacts<'_> {
 
     fn merged(&self, ticket: TicketId) -> Result<bool, StoreError> {
         self.store()?.merged(ticket)
+    }
+
+    fn repo(&self, ticket: TicketId) -> Result<String, StoreError> {
+        Facts::repo(&self.store()?, ticket)
     }
 }
 
@@ -672,6 +779,97 @@ pub fn ask(socket: &Path, request: &Request) -> Result<Output, CliError> {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn gh_token_answers_a_scoped_token_and_logs_its_calls_with_the_actor() {
+        use crate::ports::github::live::stub::{Stub, reply};
+        use crate::ports::github::live::tests::key_file;
+        let stub = Stub::start(vec![
+            reply(
+                "GET /repos/example/widgets/installation",
+                200,
+                r#"{"id": 42, "app_slug": "agents"}"#,
+            ),
+            reply(
+                "POST /app/installations/42/access_tokens",
+                201,
+                r#"{"token": "ghs_1", "expires_at": "2026-12-01T13:00:00Z"}"#,
+            ),
+        ]);
+        let dir = std::env::temp_dir().join(format!("yard-gh-token-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = key_file("server-gh-token");
+        let text = crate::config::testing::text("yard.db")
+            .replacen(
+                "api = \"https://api.github.com\"",
+                &format!("api = {:?}", stub.url),
+                1,
+            )
+            .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1);
+        let config = Config::parse(&text, &dir).unwrap();
+        let lane = actor::Actor::Identity("lane:t-1".to_string());
+
+        let output = gh_token(&config, &lane, "example/widgets").unwrap();
+
+        assert_eq!(output.text, "ghs_1");
+        assert_eq!(
+            output.value,
+            json!({ "token": "ghs_1", "expires_at": "2026-12-01T13:00:00Z" })
+        );
+        let sent: serde_json::Value = serde_json::from_str(&stub.sent()[1].body).unwrap();
+        assert_eq!(sent["permissions"], json!({ "contents": "read" }));
+        assert_eq!(sent["repositories"], json!(["widgets"]));
+        let store =
+            Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
+        let calls = store.github_calls(crate::types::Timestamp(0)).unwrap();
+        assert_eq!(calls.len(), 3);
+        assert!(
+            calls
+                .iter()
+                .all(|(_, call)| call.actor.as_deref() == Some("lane:t-1"))
+        );
+        assert_eq!(calls[2].1.outcome.as_deref(), Some("granted"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_refused_or_unconfigured_gh_token_request_still_leaves_a_row() {
+        let dir = std::env::temp_dir().join(format!("yard-gh-refused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = crate::config::testing::text("yard.db");
+        let config = Config::parse(&text, &dir).unwrap();
+        let surveyor = actor::Actor::Identity("surveyor".to_string());
+        let lane = actor::Actor::Identity("lane:t-1".to_string());
+
+        assert!(gh_token(&config, &surveyor, "example/widgets").is_err());
+        assert!(gh_token(&config, &lane, "example/unknown").is_err());
+
+        let store =
+            Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
+        let rows: Vec<_> = store
+            .github_calls(crate::types::Timestamp(0))
+            .unwrap()
+            .into_iter()
+            .map(|(_, call)| (call.actor, call.route, call.outcome))
+            .collect();
+        let row = |actor: &str, repo: &str, outcome: &str| {
+            (
+                Some(actor.to_string()),
+                repo.to_string(),
+                Some(outcome.to_string()),
+            )
+        };
+        assert_eq!(
+            rows,
+            [
+                row("surveyor", "example/widgets", "refused"),
+                row("lane:t-1", "example/unknown", "unconfigured"),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_post_names_its_sender_so_warn_logs_a_mismatch() {

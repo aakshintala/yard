@@ -7,8 +7,8 @@
 
 use crate::config::{ASK_MAX_BYTES, PREAMBLE_MAX_BYTES, Role};
 use crate::store::{
-    ALWAYS_HEADING, Commitment, CommitmentState, Decision, EarlierActivation, Lesson, Matched,
-    Post, RepoDecision, Store, StoreError, Subject, SubjectKind, always_part_len, render_always,
+    ALWAYS_HEADING, Commitment, CommitmentState, EarlierActivation, Lesson, Matched, Post,
+    RepoDecision, Store, StoreError, Subject, SubjectKind, always_part_len, render_always,
 };
 use crate::types::{TicketId, Timestamp};
 
@@ -710,11 +710,20 @@ fn ticket_entries(store: &Store, ticket: TicketId) -> Result<Vec<Entry>, StoreEr
     let times = store.decision_times(ticket)?;
     // A team decision no second role has ratified is a proposal, not yet a
     // ruling (spec 4.8): it is not shown, so it cannot displace one that is.
-    for decision in store
-        .decisions(ticket)?
-        .into_iter()
-        .filter(Decision::settled)
-    {
+    // An owner answer recorded in session is shown only while it holds; a
+    // later console answer that replaced it is shown in its place.
+    let (settled, console) = store.holding_decisions(ticket)?;
+    entries.extend(console.iter().map(|post| Entry {
+        at: post.at,
+        ticket,
+        text: format!(
+            "- P-{} on {ticket} by the owner on the console, {}: {}",
+            post.id,
+            when(post.at),
+            post.body.trim()
+        ),
+    }));
+    for decision in settled {
         let at = times.get(&decision.n).copied().unwrap_or(Timestamp(0));
         let by = decision.decided_by.as_deref().unwrap_or("-");
         let doc = decision
