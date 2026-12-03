@@ -1,0 +1,1192 @@
+//! Random event sequences against the position fold.
+//!
+//! A seeded generator plays tickets the way the conductor and the roles around
+//! it do: it derives the position, runs the step it names with a random
+//! outcome, and between passes lets the outside act (a commit by hand, an
+//! unpark, a settle, an answer, a close, an event another module appends) and
+//! GitHub answer with a random PR read. After every event it derives the
+//! position again and checks the invariants below, so the first failure is on
+//! the shortest prefix that fails. A failure prints its seed;
+//! `FOLD_SEED=<n> cargo test --test position_fold` replays one.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde_json::json;
+use yard::conductor::{
+    Derived, Event, Facts, ParkReason, ParkReport, Position, Rounds, Step, position,
+};
+use yard::ports::clock::fake::FakeClock;
+use yard::ports::git::Worktree;
+use yard::ports::github::{Check, CheckState, PrRead, PrSnapshot, PrState, PrWait, RunAttempt};
+use yard::ports::job_runner::JobKind;
+use yard::store::{NewTicket, ReviewKind, Store, TicketKind};
+use yard::types::{
+    CommitSha, FindingId, IssueNumber, JobId, PrNumber, ReviewId, TicketId, Tier, Timestamp,
+};
+
+/// Sequences the generator plays per test.
+const SEQUENCES: u64 = 10_000;
+/// A sequence ends at this many events, or this many passes.
+const MAX_EVENTS: usize = 60;
+const MAX_PASSES: usize = 150;
+
+// ---------------------------------------------------------------------------
+// The invariants
+
+/// How a record and a PR read become a position: the fold under test, or a
+/// mutant that shows a check can fail.
+type Derive = fn(TicketKind, &[Event], Option<&PrRead>) -> Derived;
+
+struct Case<'a> {
+    kind: TicketKind,
+    events: &'a [Event],
+    pr: Option<&'a PrRead>,
+}
+
+struct Invariant {
+    name: &'static str,
+    check: fn(Derive, &Case) -> Result<(), String>,
+}
+
+/// Every invariant the fold holds today, in the order they are checked.
+const HOLDS: &[Invariant] = &[
+    NEVER_PANICS,
+    OPEN_FINDING_NEVER_MERGES,
+    MERGE_NEEDS_CI_ON_THE_READ_HEAD,
+    A_PARK_HOLDS,
+    AFTER_MERGE_IS_TERMINAL,
+    AN_UNREAD_HEAD_NEVER_MERGES,
+];
+
+const NEVER_PANICS: Invariant = Invariant {
+    name: "the fold never panics",
+    check: |derive, case| {
+        catch_unwind(AssertUnwindSafe(|| derive(case.kind, case.events, case.pr)))
+            .map(|_| ())
+            .map_err(|panic| format!("panicked: {}", panic_text(&panic)))
+    },
+};
+
+const OPEN_FINDING_NEVER_MERGES: Invariant = Invariant {
+    name: "a ticket with an open finding never reaches Merge",
+    check: |derive, case| {
+        let model = Model::of(case.events);
+        if merges(derive, case) && !model.open.is_empty() {
+            return Err(format!("merges with open findings {:?}", model.open));
+        }
+        Ok(())
+    },
+};
+
+const MERGE_NEEDS_CI_ON_THE_READ_HEAD: Invariant = Invariant {
+    name: "Merge needs a passed CI on the head the latest reviews read",
+    check: |derive, case| {
+        let model = Model::of(case.events);
+        if !merges(derive, case) {
+            return Ok(());
+        }
+        if model.head.is_none() || model.latest_read != model.head {
+            return Err(format!(
+                "merges head {:?}; the latest review or verify read {:?}",
+                model.head, model.latest_read
+            ));
+        }
+        if model.ci_passed != model.head {
+            return Err(format!(
+                "merges head {:?}; CI last passed on {:?}",
+                model.head, model.ci_passed
+            ));
+        }
+        Ok(())
+    },
+};
+
+const A_PARK_HOLDS: Invariant = Invariant {
+    name: "a parked ticket's position is a park until an unpark, answer or settle",
+    check: |derive, case| {
+        // A park the fold itself gave, recorded: with the same PR read and no
+        // event since but more park records, the position is still a park.
+        // Parks a step or `yardd` writes (a failed job, a missing CI run)
+        // are held by the dispatcher, not by the fold.
+        let parks = case
+            .events
+            .iter()
+            .rev()
+            .take_while(|event| matches!(event, Event::Parked(_)))
+            .count();
+        if parks == 0 {
+            return Ok(());
+        }
+        let before = &case.events[..case.events.len() - parks];
+        let Position::Park(report) = derive(case.kind, before, case.pr).position else {
+            return Ok(());
+        };
+        match derive(case.kind, case.events, case.pr).position {
+            Position::Park(_) => Ok(()),
+            other => Err(format!(
+                "the record parked with {:?} and the position is now {other:?}",
+                report.reason
+            )),
+        }
+    },
+};
+
+const AFTER_MERGE_IS_TERMINAL: Invariant = Invariant {
+    name: "after_merge.done is terminal",
+    check: |derive, case| {
+        if !Model::of(case.events).finished {
+            return Ok(());
+        }
+        match derive(case.kind, case.events, case.pr).position {
+            Position::Finished => Ok(()),
+            other => Err(format!("after after_merge.done the position is {other:?}")),
+        }
+    },
+};
+
+const AN_UNREAD_HEAD_NEVER_MERGES: Invariant = Invariant {
+    name: "a head no review has read is never merged",
+    check: |derive, case| {
+        let model = Model::of(case.events);
+        match &model.head {
+            Some(head) if merges(derive, case) && !model.read.contains(head) => Err(format!(
+                "merges head {head}, which no review or verify read; they read {:?}",
+                model.read
+            )),
+            _ => Ok(()),
+        }
+    },
+};
+
+fn merges(derive: Derive, case: &Case) -> bool {
+    derive(case.kind, case.events, case.pr).position == Position::Run(Step::Merge)
+}
+
+/// The fold of `events` equals the fold of the same events stored and read
+/// back. On a difference, names the shortest prefix that differs.
+fn same_fold(events: &[Event], read: &[Event]) -> Result<(), String> {
+    if events.len() != read.len() {
+        return Err(format!(
+            "{} events stored, {} read back",
+            events.len(),
+            read.len()
+        ));
+    }
+    if Facts::fold(events) == Facts::fold(read) {
+        return Ok(());
+    }
+    let n = (1..=events.len())
+        .find(|&n| Facts::fold(&events[..n]) != Facts::fold(&read[..n]))
+        .unwrap_or(events.len());
+    Err(format!(
+        "the fold differs from the first {n} events on: stored {:?}, read back {:?}",
+        events[n - 1],
+        read[n - 1]
+    ))
+}
+
+/// What the invariants judge the fold against, worked out from the record
+/// apart from the fold.
+#[derive(Default)]
+struct Model {
+    head: Option<CommitSha>,
+    ci_passed: Option<CommitSha>,
+    /// Every commit a review or verify read. A merge of main on a read head
+    /// counts as read: it asks for no new review.
+    read: Vec<CommitSha>,
+    latest_read: Option<CommitSha>,
+    open: Vec<FindingId>,
+    settled: Vec<FindingId>,
+    finished: bool,
+}
+
+impl Model {
+    fn of(events: &[Event]) -> Model {
+        let mut model = Model::default();
+        for event in events {
+            match event {
+                Event::Built { commit, .. }
+                | Event::CheckRepaired { commit, .. }
+                | Event::WorktreeMoved { commit }
+                | Event::Fixed { commit, .. } => model.head = Some(commit.clone()),
+                Event::MainMerged { commit } => {
+                    if model.head.is_some() && model.head == model.latest_read {
+                        model.read.push(commit.clone());
+                        model.latest_read = Some(commit.clone());
+                    }
+                    model.head = Some(commit.clone());
+                }
+                Event::CiPassed { commit } => model.ci_passed = Some(commit.clone()),
+                Event::Reviewed {
+                    commit, findings, ..
+                } => {
+                    model.read(commit);
+                    let fresh = findings.iter().filter(|id| !model.settled.contains(id));
+                    model.open.extend(fresh);
+                }
+                Event::Verified { commit, open, .. } => {
+                    model.read(commit);
+                    model.open = open.clone();
+                    model.open.retain(|id| !model.settled.contains(id));
+                }
+                Event::FindingsSettled { findings, .. } => {
+                    model.settled.extend(findings);
+                    model.open.retain(|id| !findings.contains(id));
+                }
+                Event::AfterMerge { .. } => model.finished = true,
+                _ => {}
+            }
+        }
+        model
+    }
+
+    fn read(&mut self, commit: &CommitSha) {
+        self.read.push(commit.clone());
+        self.latest_read = Some(commit.clone());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The runner
+
+struct Failure {
+    seed: u64,
+    invariant: &'static str,
+    detail: String,
+    kind: TicketKind,
+    prefix: Vec<Event>,
+    pr: Option<PrRead>,
+}
+
+impl Failure {
+    fn report(&self) -> String {
+        let seed = self.seed;
+        let mut text = format!(
+            "invariant failed: {}\n  {}\n  seed {seed} (replay: FOLD_SEED={seed} cargo test --test position_fold), a {:?} ticket\n  shortest failing prefix, {} events:\n",
+            self.invariant,
+            self.detail,
+            self.kind,
+            self.prefix.len()
+        );
+        for (index, event) in self.prefix.iter().enumerate() {
+            let (name, payload) = event.to_row().unwrap_or_default();
+            text.push_str(&format!("    {:>2}. {name} {payload}\n", index + 1));
+        }
+        text.push_str(&format!("  PR read: {:?}\n", self.pr));
+        text
+    }
+}
+
+/// The seeds to play: every one, or the one `FOLD_SEED` names.
+fn seeds(count: u64) -> Vec<u64> {
+    match std::env::var("FOLD_SEED") {
+        Ok(seed) => vec![seed.parse().expect("FOLD_SEED is a number")],
+        Err(_) => (0..count).collect(),
+    }
+}
+
+fn check(invariants: &[Invariant], derive: Derive, case: &Case) -> Result<(), (&'static str, String)> {
+    for invariant in invariants {
+        let checked = catch_unwind(AssertUnwindSafe(|| (invariant.check)(derive, case)));
+        let result = checked.unwrap_or_else(|panic| Err(format!("panicked: {}", panic_text(&panic))));
+        result.map_err(|detail| (invariant.name, detail))?;
+    }
+    Ok(())
+}
+
+/// Play every seed against `invariants`, and when `round_trip`, store each
+/// sequence and check its fold reads back the same. Panics with the first
+/// failure's report and a count of failing seeds per invariant.
+fn run(invariants: &[Invariant], round_trip: bool, play: fn(u64, &mut dyn FnMut(&[Event], Option<&PrRead>, TicketKind) -> bool) -> Vec<Event>) {
+    let store = Store::in_memory(Arc::new(FakeClock::new(Timestamp(0)))).unwrap();
+    let mut failures: Vec<Failure> = Vec::new();
+    for seed in seeds(SEQUENCES) {
+        let mut failure = None;
+        let events = play(seed, &mut |events, pr, kind| {
+            let case = Case { kind, events, pr };
+            match check(invariants, position, &case) {
+                Ok(()) => true,
+                Err((invariant, detail)) => {
+                    failure = Some(Failure {
+                        seed,
+                        invariant,
+                        detail,
+                        kind,
+                        prefix: events.to_vec(),
+                        pr: pr.cloned(),
+                    });
+                    false
+                }
+            }
+        });
+        if failure.is_none() && round_trip {
+            let stored = read_back(&store, &events).and_then(|read| same_fold(&events, &read));
+            if let Err(detail) = stored {
+                failure = Some(Failure {
+                    seed,
+                    invariant: "the fold of a sequence equals the fold of it read back from a store",
+                    detail,
+                    kind: TicketKind::Task,
+                    prefix: events,
+                    pr: None,
+                });
+            }
+        }
+        failures.extend(failure);
+    }
+    if let Some(first) = failures.first() {
+        let mut counts: Vec<(&str, usize)> = Vec::new();
+        for failure in &failures {
+            match counts.iter_mut().find(|(name, _)| *name == failure.invariant) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((failure.invariant, 1)),
+            }
+        }
+        panic!("{}failing seeds per invariant: {counts:?}", first.report());
+    }
+}
+
+/// Append `events` to a new ticket in `store` and read them back.
+fn read_back(store: &Store, events: &[Event]) -> Result<Vec<Event>, String> {
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/repo".to_string(),
+            title: "A ticket".to_string(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .map_err(|error| error.to_string())?
+        .id;
+    for event in events {
+        let (name, payload) = event.to_row().map_err(|error| error.to_string())?;
+        store
+            .append_event(ticket, &name, &payload)
+            .map_err(|error| error.to_string())?;
+    }
+    let rows = store.events(ticket).map_err(|error| error.to_string())?;
+    rows.iter()
+        .map(|row| Event::from_row(row).map_err(|error| format!("{}: {error}", row.name)))
+        .collect()
+}
+
+fn panic_text(panic: &Box<dyn std::any::Any + Send>) -> String {
+    match (panic.downcast_ref::<&str>(), panic.downcast_ref::<String>()) {
+        (Some(text), _) => text.to_string(),
+        (_, Some(text)) => text.clone(),
+        _ => "(no message)".to_string(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The generator
+
+/// splitmix64: a few lines, no dependency.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+
+    fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
+
+    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        items[self.below(items.len() as u64) as usize]
+    }
+}
+
+fn sha(text: &str) -> CommitSha {
+    CommitSha(text.to_string())
+}
+
+fn worktree() -> Worktree {
+    Worktree {
+        path: PathBuf::from("worktrees/t-1"),
+        branch: "yard/t-1".to_string(),
+    }
+}
+
+fn park(step: Step, reason: ParkReason) -> Event {
+    Event::Parked(ParkReport {
+        step,
+        reason,
+        seen: "seen".to_string(),
+        logs: Vec::new(),
+    })
+}
+
+/// One ticket's world: the record, and what git and GitHub hold beside it.
+struct World {
+    rng: Rng,
+    kind: TicketKind,
+    events: Vec<Event>,
+    /// The worktree's real head: a commit by hand moves it past the record.
+    git_head: Option<CommitSha>,
+    commits: u32,
+    findings: i64,
+    jobs: i64,
+    /// The dispatcher runs no pass until a release follows the last park.
+    parked: bool,
+}
+
+impl World {
+    fn new(seed: u64) -> World {
+        let mut rng = Rng(seed);
+        let kind = rng.pick(&[TicketKind::Task, TicketKind::Bug, TicketKind::Sweep]);
+        World {
+            rng,
+            kind,
+            events: Vec::new(),
+            git_head: None,
+            commits: 0,
+            findings: 0,
+            jobs: 0,
+            parked: false,
+        }
+    }
+
+    fn commit(&mut self, prefix: &str) -> CommitSha {
+        self.commits += 1;
+        sha(&format!("{prefix}{}", self.commits))
+    }
+
+    fn job(&mut self) -> JobId {
+        self.jobs += 1;
+        JobId(self.jobs)
+    }
+
+    fn finding(&mut self) -> FindingId {
+        self.findings += 1;
+        FindingId(self.findings)
+    }
+
+    fn push(&mut self, event: Event) {
+        match &event {
+            Event::Parked(_) => self.parked = true,
+            Event::Unparked { .. } => self.parked = false,
+            _ => {}
+        }
+        self.events.push(event);
+    }
+
+    /// What GitHub answers about the PR, when there is one.
+    fn read_pr(&mut self, facts: &Facts) -> Option<PrRead> {
+        facts.pr?;
+        let pushed = facts.pushed.clone().unwrap_or_else(|| sha("c0"));
+        let roll = self.rng.below(100);
+        if roll < 5 {
+            return Some(PrRead::Wait(PrWait::NoChecks));
+        }
+        if roll < 8 {
+            let seen = sha("c0");
+            return Some(PrRead::Wait(PrWait::StaleHead { seen, pushed }));
+        }
+        if roll < 9 {
+            return Some(PrRead::Moved {
+                seen: sha("x1"),
+                pushed,
+            });
+        }
+        let state = match self.rng.below(100) {
+            0 => PrState::Merged,
+            1 => PrState::Closed,
+            _ => PrState::Open,
+        };
+        let rerun: &[RunAttempt] = match &facts.rerun {
+            Some(commit) if facts.pushed.as_ref() == Some(commit) => &facts.rerun_runs,
+            _ => &[],
+        };
+        let mut checks = Vec::new();
+        for run in 0..1 + self.rng.below(3) as i64 {
+            let state = match self.rng.below(100) {
+                0..75 => CheckState::Passed,
+                75..90 => CheckState::Failed,
+                _ => CheckState::Pending,
+            };
+            // After a rerun GitHub may go on showing the first attempt.
+            let attempt = match rerun.iter().find(|asked| asked.run == run) {
+                Some(asked) if self.rng.chance(60) => asked.attempt,
+                Some(asked) => asked.attempt - 1,
+                None => 1,
+            };
+            let run = (!self.rng.chance(5)).then_some(RunAttempt { run, attempt });
+            let name = format!("check-{checks}", checks = checks.len());
+            checks.push(Check { name, state, run });
+        }
+        Some(PrRead::Ready(PrSnapshot {
+            head: pushed,
+            state,
+            checks,
+            conflicting: self.rng.chance(8),
+        }))
+    }
+
+    /// The outside acts: a role, a person, or another module.
+    fn outside(&mut self, facts: &Facts) {
+        let release = |world: &mut World, event: Event| {
+            world.push(event);
+            if world.parked {
+                world.push(Event::Unparked {
+                    by: "flywheel".to_string(),
+                });
+            }
+        };
+        match self.rng.below(12) {
+            0 | 1 if facts.worktree.is_some() => self.git_head = Some(self.commit("h")),
+            2 => self.push(Event::Other {
+                name: "board.posted".to_string(),
+                payload: json!({ "thread": self.rng.below(3) }),
+            }),
+            3 if !facts.questions.is_empty() && !facts.questions_answered => release(
+                self,
+                Event::QuestionsAnswered {
+                    by: "surveyor".to_string(),
+                },
+            ),
+            4 if !facts.surveyor.is_empty() => {
+                let findings = facts.surveyor.clone();
+                let by = "surveyor".to_string();
+                release(self, Event::FindingsSettled { findings, by });
+            }
+            5 if facts.fixes >= 5 => release(
+                self,
+                Event::RoundsAcknowledged {
+                    by: "flywheel".to_string(),
+                },
+            ),
+            6 | 7 if self.parked => self.push(Event::Unparked {
+                by: "flywheel".to_string(),
+            }),
+            8 if self.rng.chance(10) => self.push(Event::CloseRequested {
+                reason: "won't do".to_string(),
+                by: "surveyor".to_string(),
+            }),
+            9 if facts.worktree.is_some() && facts.raised.is_none() => {
+                self.push(Event::TierRaised {
+                    to: Tier::Deep,
+                    paths: vec!["src/store/mod.rs".to_string()],
+                })
+            }
+            10 => self.push(Event::JobRetried {
+                job: JobId(self.jobs),
+                kind: JobKind::Build,
+                rule: "harness refused".to_string(),
+                commit: facts.head.clone(),
+            }),
+            _ => {}
+        }
+    }
+
+    /// Run `step` as the conductor does, with a random outcome.
+    fn step(&mut self, step: Step, facts: &Facts, pr: Option<&PrRead>) {
+        let head = facts.head.clone().unwrap_or_else(|| sha("c0"));
+        let pushed = facts.pushed.clone().unwrap_or_else(|| sha("c0"));
+        let moved = self.git_head.is_some() && self.git_head != facts.head;
+        let job_failed = |world: &mut World| world.rng.chance(4);
+        if matches!(step, Step::Build | Step::Fix | Step::Review | Step::Verify) && job_failed(self)
+        {
+            return self.push(park(step, ParkReason::JobFailed));
+        }
+        let event = match step {
+            Step::Claim => Event::Claimed {
+                holder: "lane-a".to_string(),
+                worktree: worktree(),
+            },
+            Step::Questions => {
+                let questions = match self.rng.chance(15) {
+                    true => vec!["Which flag name?".to_string()],
+                    false => Vec::new(),
+                };
+                // The conductor appends questions and their park together.
+                let job = self.job();
+                self.push(Event::QuestionsAsked { job, questions });
+                if let Position::Park(report) = position(self.kind, &self.events, None).position {
+                    self.push(Event::Parked(report));
+                }
+                return;
+            }
+            Step::Diagnose => Event::Diagnosed {
+                job: self.job(),
+                report: "logs/diagnose.log".to_string(),
+            },
+            Step::Build => {
+                let commit = self.commit("c");
+                self.git_head = Some(commit.clone());
+                Event::Built {
+                    job: self.job(),
+                    commit,
+                }
+            }
+            Step::Check if facts.check_failed.is_some() => {
+                let commit = self.commit("r");
+                self.git_head = Some(commit.clone());
+                Event::CheckRepaired {
+                    job: self.job(),
+                    commit,
+                }
+            }
+            Step::Check | Step::Push if moved => Event::WorktreeMoved {
+                commit: self.git_head.clone().unwrap(),
+            },
+            Step::Check if self.rng.chance(12) => match facts.repaired {
+                true => park(Step::Check, ParkReason::JobFailed),
+                false => Event::CheckFailed {
+                    job: self.job(),
+                    commit: head,
+                    tests: vec!["store::reads".to_string()],
+                    log: "logs/check.log".to_string(),
+                },
+            },
+            Step::Check => Event::Checked {
+                job: self.job(),
+                commit: head,
+            },
+            Step::Push => Event::Pushed { commit: head },
+            Step::OpenPr => Event::PrOpened { pr: PrNumber(5) },
+            Step::WaitCi => {
+                if facts.rerun.as_ref() == Some(&pushed) {
+                    for test in &facts.rerun_tests {
+                        let (test, commit) = (test.clone(), pushed.clone());
+                        self.push(Event::FlakeSeen { test, commit });
+                    }
+                }
+                Event::CiPassed { commit: pushed }
+            }
+            Step::RerunCi => {
+                let Some(PrRead::Ready(snapshot)) = pr else {
+                    return;
+                };
+                let failed = snapshot
+                    .checks
+                    .iter()
+                    .filter(|check| check.state == CheckState::Failed);
+                let runs = failed
+                    .filter_map(|check| check.run)
+                    .map(|run| RunAttempt {
+                        run: run.run,
+                        attempt: run.attempt + 1,
+                    })
+                    .collect();
+                Event::RerunRequested {
+                    commit: pushed,
+                    tests: vec!["flaky::test".to_string()],
+                    runs,
+                }
+            }
+            Step::MergeMain if self.rng.chance(10) => {
+                park(yard_next_step(facts), ParkReason::MergeConflict)
+            }
+            Step::MergeMain => {
+                let commit = self.commit("m");
+                self.git_head = Some(commit.clone());
+                Event::MainMerged { commit }
+            }
+            Step::Review => {
+                let kind = match facts.reviewed.contains(&ReviewKind::Code) {
+                    true => ReviewKind::Behaviour,
+                    false => ReviewKind::Code,
+                };
+                let findings = (0..self.rng.pick(&[0, 0, 1, 2]))
+                    .map(|_| self.finding())
+                    .collect();
+                Event::Reviewed {
+                    job: self.job(),
+                    review: ReviewId(self.jobs),
+                    commit: head,
+                    findings,
+                    kind,
+                }
+            }
+            Step::Fix => {
+                let commit = match self.rng.chance(80) {
+                    true => self.commit("f"),
+                    false => head,
+                };
+                self.git_head = Some(commit.clone());
+                Event::Fixed {
+                    job: self.job(),
+                    commit,
+                    round: facts.fixes + 1,
+                    report: Some("logs/fix.log".to_string()),
+                }
+            }
+            Step::Verify => {
+                let mut open: Vec<FindingId> = Vec::new();
+                for id in &facts.open_findings {
+                    if self.rng.chance(35) {
+                        open.push(*id);
+                    }
+                }
+                let surveyor = open.iter().copied().filter(|_| self.rng.chance(20));
+                let surveyor = surveyor.collect::<Vec<_>>();
+                if self.rng.chance(10) {
+                    open.push(self.finding());
+                }
+                Event::Verified {
+                    job: self.job(),
+                    commit: head,
+                    open,
+                    surveyor,
+                }
+            }
+            Step::Merge => Event::Merged {
+                pr: facts.pr.unwrap_or(PrNumber(5)),
+                commit: sha("merge"),
+            },
+            Step::AfterMerge => match () {
+                _ if !facts.merged && !facts.pr_closed && facts.pr.is_some() => {
+                    Event::PrClosed { pr: PrNumber(5) }
+                }
+                _ if !facts.noted => Event::ResolutionNoted {
+                    issue: IssueNumber(9),
+                },
+                _ if !facts.issue_closed => Event::IssueClosed {
+                    issue: IssueNumber(9),
+                },
+                _ if !facts.worktree_removed => Event::WorktreeRemoved {
+                    path: worktree().path,
+                },
+                _ if !facts.branch_deleted => Event::BranchDeleted {
+                    branch: worktree().branch,
+                },
+                _ => Event::AfterMerge {
+                    unblocked: vec![TicketId(2)],
+                },
+            },
+        };
+        self.push(event);
+    }
+}
+
+/// The step a park after a conflict names: the CI wait, or the merge once CI
+/// passed on the head.
+fn yard_next_step(facts: &Facts) -> Step {
+    match facts.ci_passed == facts.head {
+        true => Step::Merge,
+        false => Step::WaitCi,
+    }
+}
+
+/// Play one ticket from `seed`, calling `check` with the record and the PR
+/// read after every event. Stops at the first check that returns false.
+fn play_ticket(seed: u64, check: &mut dyn FnMut(&[Event], Option<&PrRead>, TicketKind) -> bool) -> Vec<Event> {
+    let mut world = World::new(seed);
+    let mut after_finish = 0;
+    for _ in 0..MAX_PASSES {
+        if world.events.len() >= MAX_EVENTS {
+            break;
+        }
+        let facts = Facts::fold(&world.events);
+        let pr = world.read_pr(&facts);
+        if !check(&world.events, pr.as_ref(), world.kind) {
+            break;
+        }
+        let derived = position(world.kind, &world.events, pr.as_ref());
+        if derived.position == Position::Finished {
+            // Nothing after the close moves a finished ticket.
+            after_finish += 1;
+            if after_finish > 3 {
+                break;
+            }
+            world.outside(&facts);
+            continue;
+        }
+        if world.parked || world.rng.chance(15) {
+            world.outside(&facts);
+            continue;
+        }
+        match derived.position {
+            Position::Run(step) => world.step(step, &facts, pr.as_ref()),
+            Position::Park(report) => world.push(Event::Parked(report)),
+            Position::Wait { .. } | Position::Finished => {}
+        }
+    }
+    world.events
+}
+
+/// Any event the store can hold, with payloads from small pools so that
+/// commits and findings meet again.
+fn any_event(rng: &mut Rng) -> Event {
+    let commit = sha(&format!("c{}", rng.below(4)));
+    let finding = FindingId(rng.below(4) as i64);
+    let job = JobId(rng.below(4) as i64);
+    let by = "flywheel".to_string();
+    match rng.below(37) {
+        0 => Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: worktree(),
+        },
+        1 => Event::QuestionsAsked {
+            job,
+            questions: (0..rng.below(2)).map(|n| format!("q{n}")).collect(),
+        },
+        2 => Event::QuestionsAnswered { by },
+        3 => Event::Diagnosed {
+            job,
+            report: "logs/d.log".to_string(),
+        },
+        4 => Event::Built { job, commit },
+        5 => Event::Checked { job, commit },
+        6 => Event::CheckFailed {
+            job,
+            commit,
+            tests: vec!["a".to_string()],
+            log: "logs/c.log".to_string(),
+        },
+        7 => Event::CheckRepaired { job, commit },
+        8 => Event::WorktreeMoved { commit },
+        9 => Event::Pushed { commit },
+        10 => Event::PrOpened { pr: PrNumber(5) },
+        11 => Event::CiPassed { commit },
+        12 => Event::RerunRequested {
+            commit,
+            tests: vec!["a".to_string()],
+            runs: vec![RunAttempt {
+                run: rng.below(2) as i64,
+                attempt: 2,
+            }],
+        },
+        13 => Event::MainMerged { commit },
+        14 => Event::FlakeSeen {
+            test: "a".to_string(),
+            commit,
+        },
+        15 => Event::FlakeFiled {
+            test: "a".to_string(),
+            ticket: TicketId(3),
+        },
+        16 => Event::HostFiled {
+            test: "a".to_string(),
+            ticket: TicketId(4),
+        },
+        17 => Event::FindingFiled {
+            finding,
+            ticket: TicketId(5),
+        },
+        18 => Event::Reviewed {
+            job,
+            review: ReviewId(1),
+            commit,
+            findings: vec![finding],
+            kind: rng.pick(&[ReviewKind::Code, ReviewKind::Behaviour, ReviewKind::Verify]),
+        },
+        19 => Event::Fixed {
+            job,
+            commit,
+            round: rng.below(8) as u32,
+            report: rng.chance(50).then(|| "logs/f.log".to_string()),
+        },
+        20 => Event::Verified {
+            job,
+            commit,
+            open: vec![finding],
+            surveyor: rng.chance(50).then_some(finding).into_iter().collect(),
+        },
+        21 => Event::FindingsSettled {
+            findings: vec![finding],
+            by,
+        },
+        22 => Event::Merged {
+            pr: PrNumber(5),
+            commit,
+        },
+        23 => Event::CloseRequested {
+            reason: "split".to_string(),
+            by,
+        },
+        24 => Event::PrClosed { pr: PrNumber(5) },
+        25 => Event::ResolutionNoted {
+            issue: IssueNumber(9),
+        },
+        26 => Event::IssueClosed {
+            issue: IssueNumber(9),
+        },
+        27 => Event::WorktreeRemoved {
+            path: worktree().path,
+        },
+        28 => Event::BranchDeleted {
+            branch: worktree().branch,
+        },
+        29 => Event::AfterMerge {
+            unblocked: Vec::new(),
+        },
+        30 => Event::TierRaised {
+            to: rng.pick(&[Tier::Small, Tier::Normal, Tier::Deep]),
+            paths: Vec::new(),
+        },
+        31 => Event::JobRetried {
+            job,
+            kind: JobKind::Fix,
+            rule: "refused".to_string(),
+            commit: rng.chance(50).then_some(commit),
+        },
+        32 => park(
+            rng.pick(&[Step::WaitCi, Step::Merge, Step::Fix]),
+            rng.pick(&[
+                ParkReason::MergeConflict,
+                ParkReason::CiFailed,
+                ParkReason::JobFailed,
+            ]),
+        ),
+        33 => Event::RoundsAcknowledged { by },
+        34 => Event::Unparked { by },
+        _ => Event::Other {
+            name: "board.posted".to_string(),
+            payload: json!({ "thread": rng.below(2) }),
+        },
+    }
+}
+
+/// Play any events at all, with any PR read the realistic generator makes.
+fn play_noise(seed: u64, check: &mut dyn FnMut(&[Event], Option<&PrRead>, TicketKind) -> bool) -> Vec<Event> {
+    let mut world = World::new(seed);
+    let length = world.rng.below(MAX_EVENTS as u64);
+    for _ in 0..length {
+        let event = any_event(&mut world.rng);
+        world.events.push(event);
+        let facts = Facts::fold(&world.events);
+        let pr = world.read_pr(&facts);
+        if !check(&world.events, pr.as_ref(), world.kind) {
+            break;
+        }
+    }
+    world.events
+}
+
+// ---------------------------------------------------------------------------
+// The tests
+
+#[test]
+fn random_tickets_hold_every_invariant() {
+    run(HOLDS, true, play_ticket);
+}
+
+/// Sequences no conductor writes: only the invariants that hold for any
+/// record, and the store round trip, which covers every event this way.
+#[test]
+fn random_records_never_panic_stay_terminal_and_read_back_the_same() {
+    run(&[NEVER_PANICS, AFTER_MERGE_IS_TERMINAL], true, play_noise);
+}
+
+// Each invariant fails on a hand-written bad state: a mutant of the fold, or
+// a record built to break it.
+
+fn claimed() -> Event {
+    Event::Claimed {
+        holder: "lane-a".to_string(),
+        worktree: worktree(),
+    }
+}
+
+/// Built at `c1`, checked, pushed, the PR open and CI green, both reviews
+/// read `c1` and left `findings` open.
+fn reviewed(findings: &[i64]) -> Vec<Event> {
+    let commit = sha("c1");
+    let review = |kind, findings: &[i64]| Event::Reviewed {
+        job: JobId(3),
+        review: ReviewId(1),
+        commit: commit.clone(),
+        findings: findings.iter().copied().map(FindingId).collect(),
+        kind,
+    };
+    vec![
+        claimed(),
+        Event::QuestionsAsked {
+            job: JobId(1),
+            questions: Vec::new(),
+        },
+        Event::Built {
+            job: JobId(2),
+            commit: commit.clone(),
+        },
+        Event::Checked {
+            job: JobId(2),
+            commit: commit.clone(),
+        },
+        Event::Pushed {
+            commit: commit.clone(),
+        },
+        Event::PrOpened { pr: PrNumber(5) },
+        Event::CiPassed {
+            commit: commit.clone(),
+        },
+        review(ReviewKind::Code, findings),
+        review(ReviewKind::Behaviour, &[]),
+    ]
+}
+
+/// Check, push and green CI on `commit`.
+fn shipped(commit: &str) -> Vec<Event> {
+    vec![
+        Event::Checked {
+            job: JobId(4),
+            commit: sha(commit),
+        },
+        Event::Pushed {
+            commit: sha(commit),
+        },
+        Event::CiPassed {
+            commit: sha(commit),
+        },
+    ]
+}
+
+fn green(head: &str) -> PrRead {
+    PrRead::Ready(PrSnapshot {
+        head: sha(head),
+        state: PrState::Open,
+        checks: vec![Check {
+            name: "ci".to_string(),
+            state: CheckState::Passed,
+            run: None,
+        }],
+        conflicting: false,
+    })
+}
+
+fn always_merge(_: TicketKind, _: &[Event], _: Option<&PrRead>) -> Derived {
+    Derived {
+        position: Position::Run(Step::Merge),
+        rounds: Rounds::during(0),
+    }
+}
+
+fn holds(invariant: &Invariant, derive: Derive, events: &[Event], pr: Option<&PrRead>) -> bool {
+    let case = Case {
+        kind: TicketKind::Task,
+        events,
+        pr,
+    };
+    check(std::slice::from_ref(invariant), derive, &case).is_ok()
+}
+
+#[test]
+fn the_panic_check_fails_on_a_fold_that_panics() {
+    let events = reviewed(&[]);
+    assert!(holds(&NEVER_PANICS, position, &events, None));
+    assert!(!holds(&NEVER_PANICS, |_, _, _| panic!("a mutant fold"), &events, None));
+}
+
+#[test]
+fn the_open_finding_check_fails_on_a_fold_that_merges_past_one() {
+    let events = reviewed(&[1]);
+    let pr = green("c1");
+    assert!(holds(&OPEN_FINDING_NEVER_MERGES, position, &events, Some(&pr)));
+    assert!(!holds(&OPEN_FINDING_NEVER_MERGES, always_merge, &events, Some(&pr)));
+}
+
+#[test]
+fn the_ci_check_fails_on_a_merge_before_ci_on_the_fixed_head() {
+    // A fix at f1, checked and pushed; its CI has not passed and no verify read it.
+    let mut events = reviewed(&[1]);
+    events.push(Event::Fixed {
+        job: JobId(5),
+        commit: sha("f1"),
+        round: 1,
+        report: None,
+    });
+    events.extend(shipped("f1").into_iter().take(2));
+    let pr = green("f1");
+    assert!(holds(&MERGE_NEEDS_CI_ON_THE_READ_HEAD, position, &events, Some(&pr)));
+    assert!(!holds(&MERGE_NEEDS_CI_ON_THE_READ_HEAD, always_merge, &events, Some(&pr)));
+
+    // A verify read f1 but CI on f1 never passed.
+    events.push(Event::Verified {
+        job: JobId(6),
+        commit: sha("f1"),
+        open: Vec::new(),
+        surveyor: Vec::new(),
+    });
+    assert!(!holds(&MERGE_NEEDS_CI_ON_THE_READ_HEAD, always_merge, &events, Some(&pr)));
+}
+
+#[test]
+fn the_park_check_fails_on_a_fold_that_runs_past_its_own_park() {
+    let mut events = vec![
+        claimed(),
+        Event::QuestionsAsked {
+            job: JobId(1),
+            questions: vec!["Which flag name?".to_string()],
+        },
+    ];
+    let Position::Park(report) = position(TicketKind::Task, &events, None).position else {
+        panic!("questions park");
+    };
+    events.push(Event::Parked(report));
+    let runs_past_a_park: Derive = |kind, events, pr| match events.last() {
+        Some(Event::Parked(_)) => Derived {
+            position: Position::Run(Step::Build),
+            rounds: Rounds::during(0),
+        },
+        _ => position(kind, events, pr),
+    };
+    assert!(holds(&A_PARK_HOLDS, position, &events, None));
+    assert!(!holds(&A_PARK_HOLDS, runs_past_a_park, &events, None));
+}
+
+#[test]
+fn the_terminal_check_fails_on_a_fold_that_moves_after_the_close() {
+    let mut events = reviewed(&[]);
+    events.push(Event::Merged {
+        pr: PrNumber(5),
+        commit: sha("m1"),
+    });
+    events.push(Event::AfterMerge {
+        unblocked: Vec::new(),
+    });
+    events.push(Event::Unparked {
+        by: "flywheel".to_string(),
+    });
+    assert!(holds(&AFTER_MERGE_IS_TERMINAL, position, &events, None));
+    assert!(!holds(&AFTER_MERGE_IS_TERMINAL, always_merge, &events, None));
+}
+
+#[test]
+fn the_unread_head_check_fails_on_a_merge_of_a_commit_by_hand() {
+    // After both reviews, someone commits h1 by hand; it is checked, pushed
+    // and green, and no review or verify reads it.
+    let mut events = reviewed(&[]);
+    events.push(Event::WorktreeMoved { commit: sha("h1") });
+    events.extend(shipped("h1"));
+    let pr = green("h1");
+    assert!(!holds(&AN_UNREAD_HEAD_NEVER_MERGES, always_merge, &events, Some(&pr)));
+    // A merge of main on the read head counts as read.
+    let mut events = reviewed(&[]);
+    events.push(Event::MainMerged { commit: sha("m1") });
+    events.extend(shipped("m1"));
+    assert!(holds(&AN_UNREAD_HEAD_NEVER_MERGES, always_merge, &events, Some(&green("m1"))));
+}
+
+#[test]
+fn the_round_trip_check_fails_on_a_store_that_drops_a_field() {
+    let mut events = reviewed(&[1]);
+    events.push(Event::Fixed {
+        job: JobId(5),
+        commit: sha("f1"),
+        round: 1,
+        report: Some("logs/fix.log".to_string()),
+    });
+    let mut read = events.clone();
+    if let Some(Event::Fixed { report, .. }) = read.last_mut() {
+        *report = None;
+    }
+    assert_eq!(same_fold(&events, &events), Ok(()));
+    let error = same_fold(&events, &read).unwrap_err();
+    assert!(error.contains(&format!("first {} events", events.len())), "{error}");
+}
