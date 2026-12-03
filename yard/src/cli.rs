@@ -849,8 +849,12 @@ pub fn execute_store_guarded(
             doing,
             waiting,
         } => {
-            let status =
-                store.set_role_status(role, doing.as_deref().unwrap_or_default(), waiting)?;
+            let status = store.set_role_status(
+                &config.role_names(),
+                role,
+                doing.as_deref().unwrap_or_default(),
+                waiting,
+            )?;
             let text = format!("{}: {}", status.name, status.doing);
             Output::new(status, text)
         }
@@ -2000,6 +2004,22 @@ mod tests {
             let args = ["yard", "--config", "c"].iter().chain(args);
             assert!(Cli::try_parse_from(args).is_err());
         }
+    }
+
+    #[test]
+    fn status_takes_the_roles_the_config_names() {
+        let mut world = World::new("role-status-config");
+        let text = testing::text("yard.db") + "\n[roles.coordinator]\n\n[roles.design]\n";
+        world.config.roles = Config::parse(&text, Path::new("")).unwrap().roles;
+        let set = world.yard(&["status", "--role", "coordinator", "--doing", "x"]);
+        assert_eq!(set.unwrap().text, "coordinator: x");
+        let refused = world.yard(&["status", "--role", "surveyor", "--doing", "x"]);
+        assert!(
+            refused
+                .unwrap_err()
+                .to_string()
+                .contains("surveyor is not a role")
+        );
     }
 
     #[test]

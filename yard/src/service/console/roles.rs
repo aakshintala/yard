@@ -6,7 +6,7 @@
 use serde_json::{Value, json};
 
 use super::tickets::start_of_day;
-use crate::store::{CommitmentState, Post, PostKind, ROLES, RoleStatus, Store, StoreError};
+use crate::store::{CommitmentState, Post, PostKind, RoleStatus, Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
 /// The kinds a role sheet lists.
@@ -20,18 +20,18 @@ fn head(name: &str, status: Option<&RoleStatus>) -> Value {
     })
 }
 
-/// `GET /api/roles`.
-pub fn list(store: &Store) -> Result<Value, StoreError> {
-    let roles = ROLES
+/// `GET /api/roles`: `roles` are the config's role names.
+pub fn list(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
+    let roles = roles
         .iter()
         .map(|name| Ok(head(name, store.role_status(name)?.as_ref())))
         .collect::<Result<Vec<_>, StoreError>>()?;
     Ok(json!({ "roles": roles }))
 }
 
-/// `GET /api/roles/{name}`; `None` for a name that is not a role.
-pub fn one(store: &Store, name: &str) -> Result<Option<Value>, StoreError> {
-    if !ROLES.contains(&name) {
+/// `GET /api/roles/{name}`; `None` for a name not in `roles`.
+pub fn one(store: &Store, roles: &[&str], name: &str) -> Result<Option<Value>, StoreError> {
+    if !roles.contains(&name) {
         return Ok(None);
     }
     let status = store.role_status(name)?;

@@ -457,7 +457,24 @@ pub enum ConfigError {
     },
 }
 
+/// The role names of a config with no `[roles]` table.
+pub const DEFAULT_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
+
 impl Config {
+    /// The roles: the keys of `[roles]`, or [`DEFAULT_ROLES`] without it.
+    /// The names `yard status --role` takes and the console lists.
+    pub fn role_names(&self) -> Vec<&str> {
+        match self.roles.is_empty() {
+            true => DEFAULT_ROLES.to_vec(),
+            false => self.roles.keys().map(String::as_str).collect(),
+        }
+    }
+
+    /// Whether `name` is one of [`Config::role_names`].
+    pub fn is_role(&self, name: &str) -> bool {
+        self.role_names().contains(&name)
+    }
+
     /// The settings of role `name`: its table, or the defaults.
     pub fn role(&self, name: &str) -> Role {
         self.roles.get(name).cloned().unwrap_or_default()
