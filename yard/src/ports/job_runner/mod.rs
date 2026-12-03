@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::PortError;
-use crate::store::{Finding, TicketKind};
+use crate::store::{Cause, Finding, TicketKind};
 use crate::types::{FindingId, TicketId, Tier};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -68,6 +68,11 @@ pub struct JobSpec {
     /// and the conflicted files. Its prompt is the merge brief, not the fix
     /// brief. `None` for every other job.
     pub conflict: Option<MergeConflict>,
+    /// For the review of a merge of main's resolution (`merge.resolved`):
+    /// the section naming the merge, what each side meant and the diff. Its
+    /// prompt is the merge review brief, not the review brief. `None` for
+    /// every other job.
+    pub merge_review: Option<String>,
 }
 
 /// A merge of main left in progress with conflicts, as the job sent to
@@ -121,9 +126,10 @@ pub struct JobResult {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum JobOutput {
     None,
-    /// A review: one entry per finding. No findings means it approves.
+    /// A review: one entry per finding, its text and cause. No findings
+    /// means it approves.
     Review {
-        findings: Vec<String>,
+        findings: Vec<(String, Cause)>,
     },
     /// A verify: the findings that are still open; new findings the fix
     /// diff itself introduced; of the open ones, the `UNDECIDED` ones whose
@@ -149,6 +155,15 @@ pub enum JobOutput {
         failed_on_base: Vec<String>,
         #[serde(default)]
         exit: String,
+    },
+    /// A job whose kind answers with a block, that ended done but whose last
+    /// message holds no block, or one that does not parse: `error` says
+    /// which. Its work may be done and only its delivery failed, so the
+    /// conductor runs it once more (rule `no_block`). A block that parses but
+    /// names a finding the job was not sent, or names one twice, is not this:
+    /// it is [`JobOutput::None`].
+    NoBlock {
+        error: String,
     },
 }
 
@@ -219,4 +234,29 @@ pub trait JobRunner {
 
     /// The result of a job that has ended.
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError>;
+
+    /// Whether the ended job `job` can be resumed: its session kept, so a
+    /// new prompt reaches the same model with what it already did.
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        let _ = job;
+        false
+    }
+
+    /// Resume the ended job `from` under `key` with `prompt`, as a new job of
+    /// `spec`'s kind: the session goes on, it is not started again. Fails on
+    /// a runner or job that cannot be resumed; the caller then starts the job
+    /// fresh with [`JobRunner::start`].
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        let _ = (key, spec, prompt);
+        Err(PortError::Failed {
+            port: "job_runner",
+            message: format!("job {} cannot be resumed", from.0),
+        })
+    }
 }

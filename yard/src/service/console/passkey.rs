@@ -93,7 +93,7 @@ fn is_json(content_type: Option<&str>) -> bool {
 }
 
 /// 401 with no live session.
-fn sign_in(detail: &str) -> Refusal {
+pub(super) fn sign_in(detail: &str) -> Refusal {
     Refusal::coded(401, "sign_in", detail)
 }
 

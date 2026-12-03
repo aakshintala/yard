@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Git, MergeMain, Worktree};
+use super::{Git, MergeMain, MergeTree, Resolution, Worktree};
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
 
@@ -664,24 +664,138 @@ impl Git for LiveGit {
     }
 
     fn reproduces_merge(&self, worktree: &Worktree, commit: &CommitSha) -> Result<bool, PortError> {
-        let path = &worktree.path;
-        let parents = self.git(path, &["rev-parse", &format!("{}^@", commit.0)])?;
-        let parents: Vec<&str> = parents.lines().collect();
-        let [first, second] = parents[..] else {
+        let parents = self.parents(worktree, commit)?;
+        let [first, second] = &parents[..] else {
             return Ok(false);
         };
-        // Exit 0 is a clean merge, its tree on the first line; a conflict
-        // (exit 1) or a failure to run is a merge git does not reproduce.
-        let args = ["merge-tree", "--write-tree", first, second];
-        let output = match self.run(path, &args) {
-            Ok(output) if output.success => output,
+        // A conflict or a failure to run is a merge git does not reproduce.
+        let merged = match self.merge_tree(worktree, first, second) {
+            Ok(merged) if merged.conflicted.is_empty() => merged,
             _ => return Ok(false),
         };
-        let Some(tree) = output.stdout.lines().next() else {
-            return Ok(false);
+        let own = self.git(
+            &worktree.path,
+            &["rev-parse", &format!("{}^{{tree}}", commit.0)],
+        )?;
+        Ok(merged.tree == own)
+    }
+
+    fn merge_tree(
+        &self,
+        worktree: &Worktree,
+        ours: &CommitSha,
+        theirs: &CommitSha,
+    ) -> Result<MergeTree, PortError> {
+        // `-z --name-only --no-messages`: the tree, then each conflicted path
+        // as stored, NUL-terminated. Exit 0 is clean, 1 a conflict; the tree
+        // is written either way.
+        let args = [
+            "merge-tree",
+            "--write-tree",
+            "-z",
+            "--name-only",
+            "--no-messages",
+            ours.0.as_str(),
+            theirs.0.as_str(),
+        ];
+        let output = self.run(&worktree.path, &args)?;
+        if !matches!(output.code, Some(0 | 1)) {
+            return Err(output.failure(&args));
+        }
+        let mut fields = output.stdout.split('\0');
+        let tree = fields.next().unwrap_or_default().trim().to_string();
+        let mut conflicted: Vec<String> = Vec::new();
+        for path in fields.take_while(|path| !path.is_empty()) {
+            if !conflicted.iter().any(|known| known == path) {
+                conflicted.push(path.to_string());
+            }
+        }
+        Ok(MergeTree { tree, conflicted })
+    }
+
+    fn resolution(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Option<Resolution>, PortError> {
+        let path = &worktree.path;
+        let parents = self.parents(worktree, commit)?;
+        let [first, second] = &parents[..] else {
+            return Ok(None);
         };
-        let own = self.git(path, &["rev-parse", &format!("{}^{{tree}}", commit.0)])?;
-        Ok(tree.trim() == own)
+        let merged = self.merge_tree(worktree, first, second)?;
+        let names = |from: &str, to: &str| -> Result<Vec<String>, PortError> {
+            let args = ["diff", "--name-only", "-z", "--no-renames", from, to];
+            let output = self.run(path, &args)?;
+            if !output.success {
+                return Err(output.failure(&args));
+            }
+            Ok(output
+                .stdout
+                .split('\0')
+                .filter(|path| !path.is_empty())
+                .map(str::to_string)
+                .collect())
+        };
+        let differs = names(&merged.tree, &commit.0)?;
+        let resolution = Resolution {
+            conflicted: merged.conflicted,
+            differs,
+            ..Resolution::default()
+        };
+        let files = resolution.files();
+        if files.is_empty() {
+            return Ok(None);
+        }
+        // Pathspecs taken as written: a file name is never a glob.
+        let literal = |files: &[String]| -> Vec<String> {
+            files
+                .iter()
+                .map(|file| format!(":(literal){file}"))
+                .collect()
+        };
+        let diff = |from: &str, files: &[String]| -> Result<String, PortError> {
+            let mut args: Vec<String> = ["diff", "--no-color", "--no-ext-diff", "--no-renames"]
+                .map(str::to_string)
+                .to_vec();
+            args.extend([from.to_string(), commit.0.clone(), "--".to_string()]);
+            args.extend(literal(files));
+            self.git(path, &args)
+        };
+        let shown = |diff: String| match diff.is_empty() {
+            true => "(no difference)".to_string(),
+            false => format!("```diff\n{diff}\n```"),
+        };
+        let mut text = String::new();
+        if !resolution.differs.is_empty() {
+            let against = shown(diff(&merged.tree, &resolution.differs)?);
+            text.push_str(&format!(
+                "### The merge commit {commit} against git's own merge of its parents\n\n{against}\n\n"
+            ));
+        }
+        if !resolution.conflicted.is_empty() {
+            for (side, parent) in [("this branch", first), ("the base branch", second)] {
+                let against = shown(diff(&parent.0, &resolution.conflicted)?);
+                text.push_str(&format!(
+                    "### The conflicted files against {side} ({parent})\n\n{against}\n\n"
+                ));
+            }
+        }
+        let range = format!("{}..{}", first.0, second.0);
+        let mut subjects = Vec::new();
+        for file in &files {
+            let spec = format!(":(literal){file}");
+            let log = self.git(
+                path,
+                &["log", "--format=%s", range.as_str(), "--", spec.as_str()],
+            )?;
+            subjects.push((file.clone(), log.lines().map(str::to_string).collect()));
+        }
+        Ok(Some(Resolution {
+            diff: text.trim_end().to_string(),
+            subjects,
+            ..resolution
+        }))
     }
 
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
@@ -1167,6 +1281,116 @@ mod tests {
         let by_hand = git.head(path).unwrap();
         assert_eq!(git.parents(&worktree, &by_hand).unwrap().len(), 2);
         assert!(!git.reproduces_merge(&worktree, &by_hand).unwrap());
+    }
+
+    #[test]
+    fn a_clean_merge_of_main_has_no_resolution() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "work", "one\n");
+        let mine = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        sandbox.push_to_main("other", "upstream", "upstream\n");
+        let MergeMain::Merged(merged) = sandbox.git.merge_main(&worktree).unwrap() else {
+            panic!("expected a merge");
+        };
+        let git = &sandbox.git;
+        let parents = git.parents(&worktree, &merged).unwrap();
+        let tree = git.merge_tree(&worktree, &parents[0], &parents[1]).unwrap();
+        assert!(tree.conflicted.is_empty());
+        let own = sandbox.run(&worktree.path, &["rev-parse", "HEAD^{tree}"]);
+        assert_eq!(tree.tree, own);
+        assert_eq!(git.resolution(&worktree, &merged).unwrap(), None);
+        // A commit with one parent is no merge to review.
+        assert_eq!(git.resolution(&worktree, &mine).unwrap(), None);
+    }
+
+    /// A branch and main that both rewrote `file` from `base`, merged with the
+    /// conflict resolved as `resolved` and `also` written into the branch's
+    /// own `work` file before the commit, when given.
+    fn conflict_resolved(resolved: &str, also: Option<&str>) -> (Sandbox, Worktree, CommitSha) {
+        let sandbox = Sandbox::new();
+        sandbox.push_to_main("base", "file", "base\n");
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "work", "one\n");
+        sandbox.write(&worktree.path, "file", "mine\n");
+        sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        sandbox.push_to_main("other", "file", "theirs\n");
+        let MergeMain::Conflict { paths, .. } = sandbox.git.merge_main(&worktree).unwrap() else {
+            panic!("expected a conflict");
+        };
+        assert_eq!(paths, ["file"]);
+        // The worktree is the merge in progress, as the merge-repair job finds it.
+        sandbox.write(&worktree.path, "file", resolved);
+        if let Some(also) = also {
+            sandbox.write(&worktree.path, "work", also);
+        }
+        // `commit` sees no change when the resolution is the branch's own
+        // version: commit the merge as the job would.
+        sandbox.run(&worktree.path, &["add", "--all"]);
+        sandbox.run(&worktree.path, &["commit", "--quiet", "--no-edit"]);
+        let merge = sandbox.git.head(&worktree.path).unwrap();
+        (sandbox, worktree, merge)
+    }
+
+    #[test]
+    fn a_resolved_conflict_names_its_file_and_the_base_branch_commits_that_touched_it() {
+        let (sandbox, worktree, merge) = conflict_resolved("mine\ntheirs\n", None);
+        let git = &sandbox.git;
+        let parents = git.parents(&worktree, &merge).unwrap();
+        assert_eq!(parents.len(), 2);
+        let tree = git.merge_tree(&worktree, &parents[0], &parents[1]).unwrap();
+        assert_eq!(tree.conflicted, ["file"]);
+        let resolution = git.resolution(&worktree, &merge).unwrap().unwrap();
+        assert_eq!(resolution.conflicted, ["file"]);
+        assert_eq!(resolution.differs, ["file"]);
+        assert_eq!(
+            resolution.subjects,
+            [("file".to_string(), vec!["main moves".to_string()])]
+        );
+        // Only the files the resolution names are in its diff.
+        assert!(resolution.diff.contains("+mine"), "{}", resolution.diff);
+        assert!(!resolution.diff.contains("work"), "{}", resolution.diff);
+    }
+
+    #[test]
+    fn a_hand_edit_to_a_file_that_did_not_conflict_is_in_the_resolution_diff() {
+        let (sandbox, worktree, merge) = conflict_resolved("mine\ntheirs\n", Some("by hand\n"));
+        let resolution = sandbox.git.resolution(&worktree, &merge).unwrap().unwrap();
+        assert_eq!(resolution.conflicted, ["file"]);
+        assert_eq!(resolution.differs, ["file", "work"]);
+        assert!(resolution.diff.contains("+by hand"), "{}", resolution.diff);
+
+        // A clean merge with only the edit: still not git's own merge.
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let path = &worktree.path;
+        sandbox.write(path, "work", "one\n");
+        sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        sandbox.push_to_main("other", "upstream", "upstream\n");
+        sandbox.run(path, &["fetch", "--quiet", "origin", "main"]);
+        sandbox.run(path, &["merge", "--quiet", "--no-commit", "origin/main"]);
+        sandbox.write(path, "work", "by hand\n");
+        let merge = sandbox.git.commit(&worktree, "t-7: merge main").unwrap();
+        let resolution = sandbox.git.resolution(&worktree, &merge).unwrap().unwrap();
+        assert!(resolution.conflicted.is_empty());
+        assert_eq!(resolution.differs, ["work"]);
+        assert!(resolution.diff.contains("-one"), "{}", resolution.diff);
+        assert!(resolution.diff.contains("+by hand"), "{}", resolution.diff);
+        assert!(!resolution.diff.contains("upstream"), "{}", resolution.diff);
+    }
+
+    #[test]
+    fn a_conflict_resolved_as_one_parents_version_shows_against_the_other() {
+        // This branch's version kept: main's change is dropped.
+        let (sandbox, worktree, merge) = conflict_resolved("mine\n", None);
+        let resolution = sandbox.git.resolution(&worktree, &merge).unwrap().unwrap();
+        assert_eq!(resolution.conflicted, ["file"]);
+        let (_, against_base) = resolution
+            .diff
+            .split_once("against the base branch")
+            .unwrap();
+        assert!(against_base.contains("-theirs"), "{}", resolution.diff);
+        assert!(against_base.contains("+mine"), "{}", resolution.diff);
     }
 
     #[test]

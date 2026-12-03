@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::actor::{self, Caller, Presented};
 use super::authz::{self, Facts};
@@ -23,13 +23,15 @@ use super::owner::owner_command;
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    CliError, Command, CommitmentCommand, JobCommand, LessonCommand, Output, Pace, SessionCommand,
-    TicketCommand, adopted, execute_store_guarded, named, outcome, set_by, stop_jobs, wait_output,
+    CliError, Command, CommitmentCommand, JobCommand, LessonCommand, Output, Pace, ParkCommand,
+    SessionCommand, TicketCommand, adopted, execute_store_guarded, named, outcome, set_by,
+    stop_jobs, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
 use crate::dispatcher::{admit, parked, pass};
 use crate::ports::clock::Clock;
+use crate::ports::github::live::TokenCache;
 use crate::store::{Store, StoreError};
 use crate::types::TicketId;
 
@@ -348,34 +350,7 @@ impl Server {
     }
 
     fn status(&self) -> Result<Output, CliError> {
-        let store = Store::open_configured(&self.config, self.clock.clone())?;
-        let held = store.held_by(&holder(&self.config.service.host))?;
-        let parked = parked(&store, &held)?;
-        let state = self.shared.lock().clone();
-        let slots = &self.shared.slots;
-        let value = json!({
-            "host": self.config.service.host,
-            "paused": state.paused,
-            "red": state.red,
-            "running": state.running,
-            "parked": parked,
-            "builds": {"in_use": slots.in_use(), "cap": slots.cap()},
-            "keys": state.keys,
-        });
-        let mut text = match state.paused {
-            true => "launching: paused".to_string(),
-            false => "launching: on".to_string(),
-        };
-        let list = |items: Vec<String>| match items.is_empty() {
-            true => "none".to_string(),
-            false => items.join(", "),
-        };
-        text += &format!("\nred main: {}", list(state.red.into_iter().collect()));
-        let running = state.running.iter().map(ToString::to_string).collect();
-        text += &format!("\nrunning: {}", list(running));
-        let parked = parked.iter().map(ToString::to_string).collect();
-        text += &format!("\nparked: {}", list(parked));
-        text += &format!("\nbuilds: {} of {}", slots.in_use(), slots.cap());
+        let (value, text) = status(&self.config, &self.clock, &self.shared)?;
         Ok(Output {
             value,
             text,
@@ -399,7 +374,7 @@ pub fn gh_token(config: &Config, actor: &actor::Actor, repo: &str) -> Result<Out
     let permissions = authz::gh_token_permissions(actor)
         .ok_or_else(|| CliError::Service(format!("{name} may not get a GitHub token")))?;
     let base = &config.repos[repo].base_branch;
-    let github = crate::cli::live_github(config, base)?.with_actor(name);
+    let github = crate::cli::live_github(config, base, &TokenCache::default())?.with_actor(name);
     let issued = github
         .scoped_token(repo, &permissions)
         .map_err(|error| CliError::Service(error.to_string()))?;
@@ -411,6 +386,73 @@ pub fn gh_token(config: &Config, actor: &actor::Actor, repo: &str) -> Result<Out
     })
 }
 
+/// The `yard status` payload and its text: launching, red mains, running
+/// tickets, `parked` (the ids this host holds that are stopped), `parks`
+/// (every parked ticket with its reason, taker and since when) and builds.
+/// `GET /api/status` returns the same payload.
+pub fn status(
+    config: &Config,
+    clock: &Arc<dyn Clock>,
+    shared: &Shared,
+) -> Result<(Value, String), StoreError> {
+    let store = Store::open_configured(config, clock.clone())?;
+    let held = store.held_by(&holder(&config.service.host))?;
+    let parked = parked(&store, &held)?;
+    let parks = store.parks()?;
+    let state = shared.lock().clone();
+    let slots = &shared.slots;
+    let value = json!({
+        "host": config.service.host,
+        "paused": state.paused,
+        "red": state.red,
+        "running": state.running,
+        "parked": parked,
+        "parks": parks.iter().map(|park| json!({
+            "ticket": park.ticket,
+            "reason": park.reason,
+            "taker": park.taker,
+            "since": park.since,
+        })).collect::<Vec<_>>(),
+        "builds": {"in_use": slots.in_use(), "cap": slots.cap()},
+        "keys": state.keys,
+    });
+    let mut text = match state.paused {
+        true => "launching: paused".to_string(),
+        false => "launching: on".to_string(),
+    };
+    let list = |items: Vec<String>| match items.is_empty() {
+        true => "none".to_string(),
+        false => items.join(", "),
+    };
+    text += &format!("\nred main: {}", list(state.red.into_iter().collect()));
+    let running = state.running.iter().map(ToString::to_string).collect();
+    text += &format!("\nrunning: {}", list(running));
+    let parked = parked.iter().map(ToString::to_string).collect();
+    text += &format!("\nparked: {}", list(parked));
+    text += &format!("\nbuilds: {} of {}", slots.in_use(), slots.cap());
+    let now = store.now();
+    for park in &parks {
+        let minutes = (now.0 - park.since.0).max(0) / 60_000;
+        text += &format!(
+            "\npark: {}\t{}\t{}\t{}",
+            park.ticket,
+            park.reason,
+            park.taker,
+            age(minutes)
+        );
+    }
+    Ok((value, text))
+}
+
+/// An age in whole minutes, as `45m`, `3h 5m` or `2d 4h`.
+fn age(minutes: i64) -> String {
+    match minutes {
+        m if m < 60 => format!("{m}m"),
+        m if m < 24 * 60 => format!("{}h {}m", m / 60, m % 60),
+        m => format!("{}d {}h", m / (24 * 60), m / 60 % 24),
+    }
+}
+
 /// Refuse a command that names `owner` as the actor it writes as, from
 /// every peer, admin included, under every `enforce` value: an owner write
 /// needs the passkey, so it comes only from the console. `post --from` and
@@ -419,6 +461,14 @@ pub fn gh_token(config: &Config, actor: &actor::Actor, repo: &str) -> Result<Out
 /// request as sent, before yardd fills an absent `--by` with the actor.
 fn refuse_reserved(command: &Command) -> Result<(), CliError> {
     let board = matches!(command, Command::Post { .. } | Command::Close { .. });
+    // A park's topic is closed by the store when the park ends, never by a
+    // caller who names yardd: that would leave the ticket stopped and
+    // unlisted.
+    if matches!(command, Command::Close { by, .. } if by == "yardd") {
+        return Err(CliError::Service(
+            "yardd takes no close from yardd on the socket; yardd closes its own topics".into(),
+        ));
+    }
     match claimed_name(command) {
         Some(name) if name == "owner" || (board && name == "admin") => {
             Err(CliError::Service(format!(
@@ -465,6 +515,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Events { .. }
         | Command::Ack { .. }
         | Command::Adopt { .. }
+        | Command::Park { .. }
         | Command::Pause
         | Command::Resume
         | Command::Status { .. }
@@ -510,7 +561,13 @@ fn claimed_name(command: &Command) -> Option<&str> {
         }
         | Command::Ticket {
             command: TicketCommand::Close { by, .. } | TicketCommand::Tier { by, .. },
+        }
+        | Command::Park {
+            command: ParkCommand::Move { by, .. },
         } => by.as_deref(),
+        Command::Ticket {
+            command: TicketCommand::New(new),
+        } => new.by.as_deref(),
         Command::Close { by: name, .. } | Command::Post { from: name, .. } => Some(name),
         Command::Status { role, .. } => role.as_deref(),
         Command::Commitment {
