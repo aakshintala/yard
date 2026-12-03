@@ -193,7 +193,7 @@ Each is filed by the coordinator.
 
 Done when:
 - [ ] Any `[models]` step loads as a list or as a table of the three tiers; a job takes the list of the ticket's tier at its start; a table missing a tier fails config load; the default config tiers `build` and `fix`.
-- [ ] Tests: a `small` ticket builds on the small list and a `deep` one on the deep list; a ticket raised to `deep` after its build runs its fix on the deep list; with every entry of the ticket's tier depleted the ticket waits and no other tier's entry is used.
+- [ ] Tests: a `small` ticket builds on the small list and a `deep` one on the deep list; a ticket raised to `deep` after its build runs its fix on the deep list. (D-56-1: the depleted-tier test moved to M2, which has the readings it needs; in M1 a list the family rules leave empty is a wait that names the step and says no entry is usable.)
 - [ ] Every `[models]` key and a role's `model` take a list or a single table; `provider` and `quota_key` load; a review list with no family outside the author lists fails config load.
 - [ ] A job takes the first entry the family rules allow, and a fix prefers the build's family; `job.model_picked` is appended and the job's row records `provider`.
 - [ ] An entry's `weight` loads, and the spend brake compares weighted tokens; jobs recorded before this ticket count at weight 1.
@@ -208,7 +208,7 @@ Done when:
 - [ ] That job is started on the next passing entry as `job.retried` with `rule` `quota`, outside the one-retry count.
 - [ ] With no passing entry the pass waits on `quota:<step>`; a ready ticket is not launched and the dispatcher opens and keeps the same condition; the alert and clearing note follow section 4.
 - [ ] An entry with no `provider` is marked under `model:<model>`; a failure that never reached a model for another reason keeps its one retry on the same model.
-- [ ] Tests on the fake runner and clock: a limit failure moves the next job to the second entry; with a list of an unknown entry then a healthy one, a limit on the healthy one retries on the unknown one; twenty ready tickets and no passing build entry give one alert with no pass run; a single-table config with no `provider` that hits a limit waits and does not fail a second job; a hub refusal is retried once on the same model; with one entry, twenty tickets give one alert and no park, and run again after the backoff.
+- [ ] Tests on the fake runner and clock: with every entry of the ticket's tier depleted the ticket waits and no other tier's entry is used (moved from M1, D-56-1); a limit failure moves the next job to the second entry; with a list of an unknown entry then a healthy one, a limit on the healthy one retries on the unknown one; twenty ready tickets and no passing build entry give one alert with no pass run; a single-table config with no `provider` that hits a limit waits and does not fail a second job; a hub refusal is retried once on the same model; with one entry, twenty tickets give one alert and no park, and run again after the backoff.
 
 ### M3. Readings from a feed
 

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::claims;
-use super::event::Event;
+use super::event::{Event, Skipped};
 use super::position::{
     CheckFailed, Facts, LOST_CHECKS, MAIN_MERGES, MERGE_REPAIRS, MergeRepair, MergeResolved,
     Position, REVIEWS, failed_checks, next_step, place, stuck_seen,
@@ -17,9 +17,10 @@ use crate::dispatcher::UNPARKED;
 use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Resolution, Worktree};
 use crate::ports::github::{
-    BaseCi, CheckState, GitHub, IssueClose, OpenPr, PrRead, PrSnapshot, PrState, PrWait, Rerun,
-    Reruns, ReviewStatus,
+    BaseCi, CheckState, FailedLog, GitHub, IssueClose, OpenPr, PrRead, PrSnapshot, PrState, PrWait,
+    Rerun, Reruns, ReviewStatus,
 };
+use crate::ports::job_runner::live::unusable as no_entry;
 use crate::ports::job_runner::{
     CheckEnd, CheckFailure, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
     MergeConflict,
@@ -535,6 +536,7 @@ impl Conductor<'_> {
                 brief,
                 findings,
                 authors: authors.clone(),
+                builder: None,
                 tier: self.tier(ticket.id, step)?,
                 repair: None,
                 conflict: None,
@@ -675,6 +677,7 @@ impl Conductor<'_> {
                     brief,
                     findings: Vec::new(),
                     authors: Vec::new(),
+                    builder: None,
                     tier: self.tier(ticket.id, step)?,
                     repair: None,
                     conflict: None,
@@ -979,6 +982,7 @@ impl Conductor<'_> {
                             brief,
                             findings: Vec::new(),
                             authors: authors.clone(),
+                            builder: None,
                             tier: self.tier(ticket.id, step)?,
                             repair: None,
                             conflict: None,
@@ -1016,6 +1020,18 @@ impl Conductor<'_> {
                 // Findings held for surveyor wait on it, not on a fix.
                 let mut findings = self.store.open_findings(ticket.id)?;
                 findings.retain(|finding| !facts.surveyor.contains(&finding.id));
+                // A ruling on a `ci_failed` park: the fix is for CI, with the
+                // ruling in the amendments, and is sent no finding.
+                let brief = match facts.fix_owed {
+                    Some(ParkReason::CiFailed) => {
+                        findings.clear();
+                        let commit = need(&facts.pushed, "a pushed commit")?;
+                        let github = self.github.for_ticket(ticket.id);
+                        let logs = github.failed_logs(&ticket.repo, commit)?;
+                        format!("{brief}\n\n{}", ci_failure(commit, &logs))
+                    }
+                    _ => brief,
+                };
                 let round = facts.fixes + 1;
                 let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
                 let (job, result) = job(JobKind::Fix, worktree, brief, findings)?;
@@ -1508,6 +1524,7 @@ impl Conductor<'_> {
             brief,
             findings,
             authors,
+            builder: None,
             tier: self.tier(ticket.id, Step::Check)?,
             repair: Some(CheckFailure {
                 tests: failure.tests.clone(),
@@ -1603,6 +1620,7 @@ impl Conductor<'_> {
                     brief,
                     findings: Vec::new(),
                     authors,
+                    builder: None,
                     tier: self.tier(ticket.id, Step::MergeMain)?,
                     repair: None,
                     conflict: Some(MergeConflict {
@@ -1995,6 +2013,37 @@ impl Conductor<'_> {
     /// [`Store::end_job_with_next_write`]). A pass that dies first leaves it
     /// unfinished, and the next pass adopts it by key instead of starting
     /// another.
+    /// Pick the entry `job` starts on, record it on the job's row and as
+    /// `job.model_picked`. With no entry the rules allow, the job ends as not
+    /// started and the pass waits at `step`.
+    fn pick(&self, step: Step, job: &crate::store::Job, spec: &JobSpec) -> Result<(), Halt> {
+        let Some(pick) = self.jobs.pick(spec) else {
+            return Ok(());
+        };
+        let Some(model) = pick.chosen else {
+            let why = no_entry(spec.kind, spec.tier, &pick.skipped);
+            let log = format!("not started: {why}");
+            self.store
+                .end_unstarted_job(self.held(spec.ticket), &job.key, &log)?;
+            return Err(Halt::Wait(step, Wait::NoModel(why)));
+        };
+        self.store.set_job_model(job.id, &model)?;
+        let event = Event::JobModelPicked {
+            job: job.id,
+            model: model.model,
+            provider: model.provider,
+            skipped: pick
+                .skipped
+                .into_iter()
+                .map(|(model, why)| Skipped { model, why })
+                .collect(),
+        };
+        let (name, payload) = event.to_row().map_err(StoreError::Json)?;
+        self.store
+            .append_held(self.held(spec.ticket), &name, &payload)?;
+        Ok(())
+    }
+
     fn run_job(
         &self,
         step: Step,
@@ -2004,6 +2053,17 @@ impl Conductor<'_> {
         retry: bool,
     ) -> Result<(JobId, JobState, JobResult, bool), Halt> {
         let kind = spec.kind;
+        // A fix prefers the family of the ticket's build.
+        let filled;
+        let spec = match kind {
+            JobKind::Fix => {
+                let mut fix = spec.clone();
+                fix.builder = self.store.build_family(spec.ticket)?;
+                filled = fix;
+                &filled
+            }
+            _ => spec,
+        };
         let (job, left_behind) = loop {
             let (job, left_behind) = self.store.reserve_job(self.held(spec.ticket), run, kind)?;
             match on {
@@ -2031,10 +2091,7 @@ impl Conductor<'_> {
                 let handle = match started {
                     Some(handle) => handle,
                     None => {
-                        if let Some(model) = self.jobs.model(kind, spec.tier) {
-                            self.store
-                                .set_job_model(job.id, &model.model, &model.family)?;
-                        }
+                        self.pick(step, &job, spec)?;
                         self.start_or_resume(spec, &job)?
                     }
                 };
@@ -2249,6 +2306,31 @@ fn never_reached_model(state: JobState, text: &str) -> Option<&'static str> {
 const NOTHING_BUILT_LINES: usize = 20;
 
 /// The last `count` lines of `text`, in order.
+/// The brief section of a fix sent for CI: what failed on `commit`, with
+/// the last [`CI_LOG_LINES`] lines of each failed job's log.
+fn ci_failure(commit: &CommitSha, logs: &[FailedLog]) -> String {
+    let mut text = format!(
+        "## CI failed\n\nCI failed on {commit} and a role ruled on it: the amendments hold \
+         the ruling. Make the change it names so CI passes, without weakening or deleting a \
+         test the ticket asked for. Leave your changes uncommitted: yard commits them. There are \
+         no findings for this fix; end with `STATUS: DONE`.\n"
+    );
+    if logs.is_empty() {
+        text.push_str("\nGitHub gave no failed job's log.\n");
+    }
+    for FailedLog { job, log } in logs {
+        let tail = match log.is_empty() {
+            true => "(GitHub no longer has this log)".to_string(),
+            false => last_lines(log, CI_LOG_LINES),
+        };
+        text.push_str(&format!("\n### {job}\n\n```text\n{tail}\n```\n"));
+    }
+    text
+}
+
+/// How many lines of each failed CI job's log a CI fix's brief carries.
+const CI_LOG_LINES: usize = 200;
+
 fn last_lines(text: &str, count: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(count)..].join("\n")
