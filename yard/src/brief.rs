@@ -625,6 +625,7 @@ fn subject_part(
 /// A decision post or row, newest first by time, as one entry.
 struct Entry {
     at: Timestamp,
+    ticket: TicketId,
     text: String,
 }
 
@@ -634,6 +635,7 @@ fn ticket_entries(store: &Store, ticket: TicketId) -> Result<Vec<Entry>, StoreEr
         .iter()
         .map(|post| Entry {
             at: post.at,
+            ticket,
             text: format!(
                 "- P-{} on {ticket} by {}, {}: {}",
                 post.id,
@@ -660,6 +662,7 @@ fn ticket_entries(store: &Store, ticket: TicketId) -> Result<Vec<Entry>, StoreEr
             .unwrap_or_default();
         entries.push(Entry {
             at,
+            ticket,
             text: format!(
                 "- {} by {by}, {}: {}{doc}",
                 decision.name(),
@@ -727,23 +730,25 @@ fn decisions(store: &Store, role: &Role, about: &About) -> Result<Part, BriefErr
     let name = "Decisions";
     let budget = role.decisions_max_bytes;
     let line = |text: &str| format!("{}\n", cut(text, DECISION_ENTRY_MAX - 1));
-    let mut ticket_total = 0;
-    let mut entries: Vec<(bool, String)> = Vec::new();
+    // Each ticket whose decisions qualify, with how many: the subject first,
+    // then each joined ticket in the joined group's order.
+    let mut tickets: Vec<(TicketId, usize)> = Vec::new();
+    // Each entry with its ticket, or none for a `repo` decision.
+    let mut entries: Vec<(Option<TicketId>, String)> = Vec::new();
     if let Some(ticket) = about.ticket {
         let (same, joined) = ticket_groups(store, ticket)?;
-        ticket_total += same.len();
-        entries.extend(
-            same.iter()
-                .take(SAME_TICKET_CAP)
-                .map(|e| (false, line(&e.text))),
-        );
-        ticket_total += joined.len();
-        entries.extend(
-            joined
-                .iter()
-                .take(JOINED_CAP)
-                .map(|e| (false, line(&e.text))),
-        );
+        tickets.push((ticket, same.len()));
+        for entry in &joined {
+            match tickets.iter_mut().find(|(id, _)| *id == entry.ticket) {
+                Some((_, total)) => *total += 1,
+                None => tickets.push((entry.ticket, 1)),
+            }
+        }
+        let shown = same
+            .iter()
+            .take(SAME_TICKET_CAP)
+            .chain(joined.iter().take(JOINED_CAP));
+        entries.extend(shown.map(|e| (Some(e.ticket), line(&e.text))));
     }
     let repo = match &about.repo {
         Some(repo) => store.live_repo_decisions(repo)?,
@@ -751,45 +756,40 @@ fn decisions(store: &Store, role: &Role, about: &About) -> Result<Part, BriefErr
     };
     entries.extend(
         repo.iter()
-            .map(|decision| (true, line(&repo_entry(decision)))),
+            .map(|decision| (None, line(&repo_entry(decision)))),
     );
     let repo_total = repo.len();
-    let ticket_arg = about
-        .ticket
-        .map_or("-".to_string(), |ticket| ticket.to_string());
     let repo_arg = about.repo.clone().unwrap_or_default();
-    let left_out = |shown_ticket: usize, shown_repo: usize| {
+    // One line per ticket with any left out, each with its own count, then
+    // the repo line: what is left out when `shown` are the entries kept.
+    let left_out = |shown: &[(Option<TicketId>, String)]| {
+        let count = |of: Option<TicketId>| shown.iter().filter(|(id, _)| *id == of).count();
         let mut text = String::new();
-        if ticket_total > shown_ticket {
-            text += &format!(
-                "{} decisions left out; `yard read --decisions --ticket {ticket_arg}`\n",
-                ticket_total - shown_ticket
-            );
+        for &(ticket, total) in &tickets {
+            let n = total - count(Some(ticket));
+            if n > 0 {
+                text +=
+                    &format!("{n} decisions left out; `yard read --decisions --ticket {ticket}`\n");
+            }
         }
-        if repo_total > shown_repo {
+        let n = repo_total - count(None);
+        if n > 0 {
             text += &format!(
-                "{} repo decisions left out; `yard read --decisions --repo {repo_arg}`\n",
-                repo_total - shown_repo
+                "{n} repo decisions left out; `yard read --decisions --repo {repo_arg}`\n"
             );
         }
         text
     };
     let head = heading(name);
-    let count = |kept: &[(bool, String)]| {
-        let repo = kept.iter().filter(|(repo, _)| *repo).count();
-        (kept.len() - repo, repo)
-    };
     let mut kept = 0;
     let mut used = head.len() + 1;
     for (index, (_, entry)) in entries.iter().enumerate() {
-        let (shown_ticket, shown_repo) = count(&entries[..=index]);
-        if used + entry.len() + left_out(shown_ticket, shown_repo).len() > budget {
+        if used + entry.len() + left_out(&entries[..=index]).len() > budget {
             break;
         }
         used += entry.len();
         kept += 1;
     }
-    let (shown_ticket, shown_repo) = count(&entries[..kept]);
     let mut text = head;
     if entries.is_empty() {
         text.push_str("None.\n");
@@ -797,7 +797,7 @@ fn decisions(store: &Store, role: &Role, about: &About) -> Result<Part, BriefErr
     entries[..kept]
         .iter()
         .for_each(|(_, entry)| text.push_str(entry));
-    text.push_str(&left_out(shown_ticket, shown_repo));
+    text.push_str(&left_out(&entries[..kept]));
     text.push('\n');
     Ok(Part { name, text, budget })
 }
@@ -1119,7 +1119,70 @@ mod tests {
         assert_eq!(decisions.matches(": SAME ").count(), SAME_TICKET_CAP);
         assert_eq!(decisions.matches(": JOINED ").count(), JOINED_CAP);
         assert!(decisions.contains(": JOINED 11\n") && !decisions.contains(": JOINED 6\n"));
-        assert_eq!(left_out(decisions, "decisions left out"), 24 - 15);
+        let footer = ticket_left_out(decisions);
+        assert_eq!(footer, vec![(2, "t-1".to_string()), (7, "t-2".to_string())]);
+    }
+
+    #[test]
+    fn the_decisions_footer_names_each_ticket_with_decisions_left_out() {
+        let (store, clock) = store();
+        let blocker = ticket(&store, "blocker", &[]).id;
+        let t1 = ticket(&store, "subject", &[blocker]).id;
+        let quiet = ticket(&store, "quiet", &[t1]).id;
+        let rule = |ticket: TicketId, body: String| {
+            clock.advance(Duration::from_secs(1));
+            decide(&store, Some(ticket), &body, NewReach::default());
+        };
+        for n in 0..=SAME_TICKET_CAP {
+            rule(t1, format!("SAME {n}"));
+        }
+        for n in 0..JOINED_CAP + 1 {
+            rule(blocker, format!("BLOCKER {n}"));
+        }
+        // The newest joined decision is shown, so its ticket gets no line.
+        rule(quiet, "QUIET".to_string());
+        let subject = write(&store, PostKind::Note, Some(t1), "What now?");
+        let subject = format!("topic:{}", subject.id);
+        let built = brief(&store, &subject);
+        let decisions = part(&built, "Decisions");
+        assert!(decisions.contains(": QUIET\n"), "{decisions}");
+        let footer = ticket_left_out(decisions);
+        let want = vec![(1, t1.to_string()), (2, blocker.to_string())];
+        assert_eq!(footer, want, "{decisions}");
+        let total: usize = footer.iter().map(|(n, _)| n).sum();
+        assert_eq!(total, 3);
+        let tail: Vec<&str> = decisions.trim_end().lines().rev().take(2).collect();
+        assert!(
+            tail[0].ends_with(&format!("--ticket {blocker}`")),
+            "{decisions}"
+        );
+        assert!(tail[1].ends_with(&format!("--ticket {t1}`")), "{decisions}");
+        // At the smallest budget the footer is reserved whole, every line
+        // and count included.
+        let role = Role {
+            decisions_max_bytes: crate::config::MIN_PART_BYTES,
+            ..Role::default()
+        };
+        let built = brief_with(&store, &role, &subject);
+        let decisions = part(&built, "Decisions");
+        assert!(decisions.len() <= role.decisions_max_bytes, "{decisions}");
+        assert!(decisions.ends_with("`\n\n"), "{decisions}");
+        let shown = decisions.lines().filter(|l| l.starts_with("- ")).count();
+        let total: usize = ticket_left_out(decisions).iter().map(|(n, _)| n).sum();
+        assert_eq!(total, SAME_TICKET_CAP + 1 + JOINED_CAP + 2 - shown);
+    }
+
+    /// The per-ticket "decisions left out" lines of part 7, in order: each
+    /// count with the ticket its command names.
+    fn ticket_left_out(part: &str) -> Vec<(usize, String)> {
+        let mark = " decisions left out; `yard read --decisions --ticket ";
+        part.lines()
+            .filter_map(|line| {
+                let (count, rest) = line.split_once(mark)?;
+                let ticket = rest.strip_suffix('`')?;
+                Some((count.parse().unwrap(), ticket.to_string()))
+            })
+            .collect()
     }
 
     /// The count in a part's last line, which must be its left-out line.
@@ -1703,30 +1766,29 @@ mod tests {
             .lines()
             .filter(|line| line.starts_with("- "))
             .count();
-        assert_eq!(
-            left_out(decisions, "decisions left out"),
-            lines.len() - shown
-        );
+        let total: usize = ticket_left_out(decisions).iter().map(|(n, _)| n).sum();
+        assert_eq!(total, lines.len() - shown);
     }
 
     #[test]
     fn the_fit_left_out_line_always_fits_across_a_digit_boundary() {
         for count in [10, 11, 100] {
-            for size in [20, 37, 58] {
+            for size in [1, 20, 37, 58, 300] {
                 for budget in 200..1_400 {
                     let entries: Vec<String> = (0..count)
-                        .map(|n| format!("{n:<w$}\n", w = size + n % 3))
+                        .map(|n| format!("{n:<w$}\n", w = size + (n % 3) * (size / 3 + 1)))
                         .collect();
                     let left_out = |n| format!("{n} things left out; `yard list --role x`\n");
-                    let (part, _) = fit("Things", &entries, budget, "None.\n", left_out);
+                    let (part, kept) = fit("Things", &entries, budget, "None.\n", left_out);
                     let floor = heading("Things").len() + 1 + left_out(count).len();
                     if budget >= floor {
                         assert!(part.text.len() <= budget, "{count} {size} {budget}");
-                        assert!(
-                            part.text.ends_with("`\n\n")
-                                || part.text.ends_with("\n\n")
-                                || !part.text.contains("left out")
-                        );
+                        // The left-out line is whole, with the final count.
+                        if kept < count {
+                            let line = format!("{}\n", left_out(count - kept));
+                            assert!(part.text.ends_with(&line), "{count} {size} {budget}");
+                        }
+                        assert_eq!(hold(part.clone()), part);
                     }
                 }
             }
@@ -1751,6 +1813,14 @@ mod tests {
         assert!(subject.contains("\"reason\":\"questions\""), "{subject}");
         assert!(subject.contains("claim.done"), "{subject}");
         assert!(subject.contains("- [ ] it works"));
+        let role = Role {
+            subject_max_bytes: crate::config::MIN_PART_BYTES,
+            ..Role::default()
+        };
+        let built = brief_with(&store, &role, &format!("park:{}", park.seq));
+        let subject = part(&built, "Subject");
+        assert!(subject.contains("\"reason\":\"questions\""), "{subject}");
+        assert!(subject.contains("claim.done"), "{subject}");
     }
 
     #[test]
@@ -1777,10 +1847,20 @@ mod tests {
             .unwrap();
         let fired = store.commitment(commitment.id).unwrap();
         assert!(fired.fired_post.is_some());
-        let built = brief(&store, &format!("due:{}", commitment.id));
-        let subject = part(&built, "Subject");
-        assert!(subject.contains("What matched"), "{subject}");
-        assert!(subject.contains("event: merge.done"), "{subject}");
+        // At the smallest subject budget config accepts, the longest text
+        // and the due post that repeats it are well past half the budget.
+        let role = Role {
+            subject_max_bytes: crate::config::MIN_PART_BYTES,
+            ..Role::default()
+        };
+        for built in [
+            brief(&store, &format!("due:{}", commitment.id)),
+            brief_with(&store, &role, &format!("due:{}", commitment.id)),
+        ] {
+            let subject = part(&built, "Subject");
+            assert!(subject.contains("What matched"), "{subject}");
+            assert!(subject.contains("event: merge.done"), "{subject}");
+        }
     }
 
     #[test]
