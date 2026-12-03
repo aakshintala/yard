@@ -133,6 +133,7 @@ fn check_order(lane: &Path) -> Order {
             check_env: Vec::new(),
         }),
         job_timeout_ms: None,
+        resume: None,
     }
 }
 
@@ -584,7 +585,7 @@ run)
 watch)
   case "$2" in
   job-q) text='```yard-questions\n{\"questions\": []}\n```\nSTATUS: DONE' ;;
-  job-r) text='```yard-review\n{\"findings\": [\"P2 widget.txt: the widget is plain\"]}\n```\nSTATUS: DONE' ;;
+  job-r) text='```yard-review\n{\"findings\": [{\"text\": \"P2 widget.txt: the widget is plain\", \"cause\": \"implementation\"}]}\n```\nSTATUS: DONE' ;;
   job-f) text='[1] refuted: the fix report says plain is the spec\n[2] refuted: the fix report says plain is the spec\nSTATUS: DONE' ;;
   job-v) text='```yard-verify\n{\"open\": [], \"new\": [], \"surveyor\": [], \"preexisting\": []}\n```\nSTATUS: DONE' ;;
   *) text='Built.\n\nSTATUS: DONE' ;;
@@ -699,8 +700,13 @@ impl Lane {
             })
             .unwrap()
             .id;
-        let live =
-            crate::cli::live_ports(&config, &yard_binary(), Some("example/widgets")).unwrap();
+        let live = crate::cli::live_ports(
+            &config,
+            &yard_binary(),
+            Some("example/widgets"),
+            &Default::default(),
+        )
+        .unwrap();
         let git = crate::ports::git::remote::RemoteGit {
             workers: workers.clone(),
             host: "lane-host".to_string(),
@@ -1477,6 +1483,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
             log: named,
         }),
         conflict: None,
+        merge_review: None,
     };
     runner.start("t-1-build-1001-2", &spec).unwrap();
     let prompt = prompt.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -1547,4 +1554,13 @@ fn capacity_follows_registered_and_a_reread_sends_the_new_ceiling() {
         capacity().is_some_and(|c| c.lanes == Some(3))
     });
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_worker_starts_on_git_2_40_or_later_and_refuses_an_older_one() {
+    assert!(git_new_enough("git version 2.40.0\n").is_ok());
+    assert!(git_new_enough("git version 2.50.1 (Apple Git-155)\n").is_ok());
+    assert!(git_new_enough("git version 3.0.0\n").is_ok());
+    assert!(git_new_enough("git version 2.39.5\n").is_err());
+    assert!(git_new_enough("").is_err());
 }

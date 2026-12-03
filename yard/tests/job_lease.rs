@@ -8,6 +8,7 @@ use std::time::Duration;
 use yard::conductor::{Conductor, ConductorError, Config, Outcome};
 use yard::ports::PortError;
 use yard::ports::clock::fake::FakeClock;
+use yard::ports::git::Git;
 use yard::ports::git::fake::FakeGit;
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::job_runner::fake::FakeJobRunner;
@@ -182,6 +183,12 @@ fn a_wait_whose_claim_lapsed_and_was_taken_ends_the_pass_with_claim_lost() {
         world.names(ticket),
         ["placed", "claim.done", "questions.done"]
     );
+    // The pass stopped at the slice whose renewal failed, not after the job
+    // ended: the build job is still unfinished, and lane A committed nothing
+    // in the worktree lane B now holds.
+    assert_eq!(world.store.unfinished_jobs(ticket).unwrap().len(), 1);
+    let worktree = world.git.worktree("example/widgets", ticket).unwrap();
+    assert!(world.git.current_head(&worktree).is_err());
     // Not an error: the run counts toward no pass_failed park.
     let run = world.store.runs(ticket).unwrap().pop().unwrap();
     assert_eq!(run.outcome.as_deref(), Some("claim_lost"));

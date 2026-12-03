@@ -79,6 +79,8 @@ struct Answer {
     allow: Option<&'static str>,
     /// A `Set-Cookie` value.
     cookie: Option<String>,
+    /// A page or script the browser must revalidate (`Cache-Control: no-cache`).
+    revalidate: bool,
 }
 
 /// A request read whole, as the routes see it.
@@ -104,6 +106,16 @@ impl Answer {
             body: body.into(),
             allow: None,
             cookie: None,
+            revalidate: false,
+        }
+    }
+
+    /// A console page or file: the browser revalidates it, so a rebuilt yardd's script
+    /// reaches an open browser.
+    fn asset(content_type: &'static str, body: &'static str) -> Answer {
+        Answer {
+            revalidate: true,
+            ..Answer::new(200, content_type, body)
         }
     }
 
@@ -336,11 +348,11 @@ impl Console {
             return answer;
         }
         match path {
-            "/" => Answer::new(200, "text/html; charset=utf-8", INDEX),
-            "/app.js" => Answer::new(200, "text/javascript; charset=utf-8", APP_JS),
-            "/app.css" => Answer::new(200, "text/css; charset=utf-8", APP_CSS),
-            "/enrol" => Answer::new(200, "text/html; charset=utf-8", ENROL),
-            "/enrol.js" => Answer::new(200, "text/javascript; charset=utf-8", ENROL_JS),
+            "/" => Answer::asset("text/html; charset=utf-8", INDEX),
+            "/app.js" => Answer::asset("text/javascript; charset=utf-8", APP_JS),
+            "/app.css" => Answer::asset("text/css; charset=utf-8", APP_CSS),
+            "/enrol" => Answer::asset("text/html; charset=utf-8", ENROL),
+            "/enrol.js" => Answer::asset("text/javascript; charset=utf-8", ENROL_JS),
             "/api/system" => match self.system() {
                 Ok(value) => Answer::json(200, &value),
                 Err(error) => {
@@ -348,6 +360,7 @@ impl Console {
                     Answer::error(500, true)
                 }
             },
+            "/api/status" => self.status(request),
             "/api/activity" => self.read("/api/activity", |store| activity::list(store).map(Some)),
             "/api/tickets" => self.read("/api/tickets", |store| tickets::list(store).map(Some)),
             "/api/roles" => {
@@ -431,6 +444,30 @@ impl Console {
             Ok(None) => Answer::error(404, true),
             Err(error) => {
                 eprintln!("yardd: console {what}: {error}");
+                Answer::error(500, true)
+            }
+        }
+    }
+
+    /// `GET /api/status`: the whole `yard status` payload, to a signed-in
+    /// session only.
+    fn status(&self, request: &Request<'_>) -> Answer {
+        let value = Store::open_configured(&self.config, self.clock.clone()).and_then(|store| {
+            let hash = request
+                .session
+                .map(|value| crate::service::owner::sha256_hex(value.as_bytes()));
+            match hash {
+                Some(hash) if store.session(&hash)?.is_some() => {
+                    super::server::status(&self.config, &self.clock, &self.shared).map(Some)
+                }
+                _ => Ok(None),
+            }
+        });
+        match value {
+            Ok(Some((value, _))) => Answer::json(200, &value),
+            Ok(None) => passkey::sign_in("sign in with your passkey").answer(),
+            Err(error) => {
+                eprintln!("yardd: console /api/status: {error}");
                 Answer::error(500, true)
             }
         }
@@ -685,6 +722,8 @@ fn write(
     );
     if api {
         out += "Cache-Control: no-store\r\n";
+    } else if answer.revalidate {
+        out += "Cache-Control: no-cache\r\n";
     }
     if let Some(allow) = answer.allow {
         out += &format!("Allow: {allow}\r\n");

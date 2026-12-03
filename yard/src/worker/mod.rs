@@ -96,6 +96,8 @@ pub enum WorkerError {
     Refused(String),
     #[error("yardd: {0}")]
     Protocol(String),
+    #[error("git: {0}")]
+    Git(String),
 }
 
 impl WorkerConfig {
@@ -487,6 +489,13 @@ impl Worker {
         if key_ticket(key) != Some(ticket.as_str()) {
             return Err(failed(format!("key {key} is not of {ticket}")));
         }
+        if let Some(from) = &order.resume
+            && key_ticket(from) != Some(ticket.as_str())
+        {
+            return Err(failed(format!(
+                "launch {key}: cannot resume {from}, of another ticket"
+            )));
+        }
         let started = self.locked(&ticket, || {
             if self.live.load(Ordering::SeqCst) != number {
                 return Err(failed(format!(
@@ -741,6 +750,16 @@ impl Worker {
                 GitCall::ReproducesMerge { worktree, commit } => json(serde_json::to_value(
                     git.reproduces_merge(&worktree, &commit)?,
                 )),
+                GitCall::MergeTree {
+                    worktree,
+                    ours,
+                    theirs,
+                } => json(serde_json::to_value(
+                    git.merge_tree(&worktree, &ours, &theirs)?,
+                )),
+                GitCall::Resolution { worktree, commit } => {
+                    json(serde_json::to_value(git.resolution(&worktree, &commit)?))
+                }
                 GitCall::ChangedPaths { worktree } => {
                     json(serde_json::to_value(git.changed_paths(&worktree)?))
                 }
@@ -849,11 +868,35 @@ struct Args {
 /// `args` starts with `worker`.
 pub fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), WorkerError> {
     let args = <Args as clap::Parser>::parse_from(args);
+    let version = std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .map_err(|e| WorkerError::Git(format!("git --version: {e}")))?;
+    git_new_enough(&String::from_utf8_lossy(&version.stdout)).map_err(WorkerError::Git)?;
     let mut worker = Worker::new(WorkerConfig::load(&args.config)?)?;
     worker.path = Some(args.config);
     // SAFETY: the handler only stores to an atomic.
     unsafe { libc::signal(libc::SIGHUP, on_hup as *const () as libc::sighandler_t) };
     Arc::new(worker).run()
+}
+
+/// The oldest git a worker runs on: `git merge-tree --write-tree` reads
+/// `merge.*` config from 2.40 on, so its merge is the one `git merge` makes.
+pub const GIT_MIN: (u32, u32) = (2, 40);
+
+/// Whether `version`, the output of `git --version`, is [`GIT_MIN`] or later.
+pub fn git_new_enough(version: &str) -> Result<(), String> {
+    let number = version.split_whitespace().nth(2).unwrap_or_default();
+    let mut parts = number.split('.').map(|part| part.parse::<u32>().ok());
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(major), Some(minor)) if (major, minor) >= GIT_MIN => Ok(()),
+        _ => Err(format!(
+            "a worker needs git {}.{} or later; found {:?}",
+            GIT_MIN.0,
+            GIT_MIN.1,
+            version.trim()
+        )),
+    }
 }
 
 #[cfg(test)]
