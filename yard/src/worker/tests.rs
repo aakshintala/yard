@@ -422,9 +422,37 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
     fs::write(job_dir.join("kind"), "build").unwrap();
     fs::write(job_dir.join("lock"), "1 running").unwrap();
 
-    let refused =
-        crate::dispatcher::admit(&store, &config, &shared, ticket, &mut Default::default())
-            .unwrap();
+    /// Admission refuses before any pass or stop.
+    struct NoLanes;
+    impl crate::service::Lanes for NoLanes {
+        fn pass(
+            &self,
+            _: TicketId,
+            _: &Shared,
+        ) -> Result<crate::conductor::Report, crate::conductor::ConductorError> {
+            unreachable!("admission refuses")
+        }
+        fn main_green(&self, _: &str) -> Result<bool, crate::conductor::ConductorError> {
+            Ok(true)
+        }
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, crate::conductor::ConductorError> {
+            unreachable!("admission refuses")
+        }
+    }
+    let admit = crate::dispatcher::admit(
+        &store,
+        &config,
+        &NoLanes,
+        &shared,
+        ticket,
+        &mut Default::default(),
+    );
+    let refused = admit.unwrap();
     assert!(refused.unwrap_err().contains("has not registered"));
     assert_eq!(shared.slots.in_use(), 0);
 
