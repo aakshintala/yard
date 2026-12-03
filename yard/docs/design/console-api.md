@@ -212,6 +212,10 @@ yardd rows come from: `merge.done` (merge); `parked`, `unparked`, `spend.stopped
 
 A role's row is one of its `decision`, `alert` or `report` posts; other posts by roles are not in the activity. A decision post's `decision` is the first `D-<ticket>-<n>` its body names that the store has, with every field `null` when it names none.
 
+### GET /api/status
+
+The whole `yard status` payload (contracts.md, Service): `host`, `paused`, `red`, `running`, `parked` (the ids this host holds that are stopped), `parks` (every parked ticket as `{ticket, reason, taker, since}`) and `builds`. A signed-in session only: without one, 401 `sign_in`. Fixture: `fixtures/status.json`.
+
 ### GET /api/system
 
 Fixture: `fixtures/system.json`.

@@ -87,7 +87,7 @@ fn read(
     let group = if ticket.state == TicketState::Closed {
         Some(Group::Done)
     } else if store.is_claimed(ticket.id)? {
-        match rows.last() {
+        match crate::store::last_record(&rows) {
             Some(last) if STOPS.contains(&last.name.as_str()) => Some(Group::Parked),
             _ => Some(Group::Flight),
         }
@@ -289,7 +289,11 @@ pub fn done_when(body: &str) -> Vec<String> {
 /// The last park or spend stop, when it is the last record.
 fn stop(read: &Read) -> Option<&Event> {
     match read.group {
-        Some(Group::Parked) => read.events.last(),
+        Some(Group::Parked) => read
+            .rows
+            .iter()
+            .rposition(|row| row.name != crate::store::PARK_MOVED)
+            .and_then(|at| read.events.get(at)),
         _ => None,
     }
 }

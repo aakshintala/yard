@@ -43,6 +43,10 @@ impl Store {
         payload: &Value,
     ) -> Result<EventRow, StoreError> {
         self.ticket(ticket)?;
+        // A park gets its taker in `for`, and its topic, here: every park,
+        // whoever writes it, has one (`docs/design/parks.md`, section 2).
+        let mut payload = payload.clone();
+        let after = self.before_append(ticket, name, &mut payload)?;
         let at = self.now();
         let seq = self.conn.query_row(
             "INSERT INTO events (ticket_id, name, payload, at) VALUES (?1, ?2, ?3, ?4)
@@ -54,9 +58,10 @@ impl Store {
             seq,
             ticket,
             name: name.to_string(),
-            payload: payload.clone(),
+            payload,
             at,
         };
+        self.after_append(&row, after)?;
         self.fire_on_event(&row)?;
         Ok(row)
     }

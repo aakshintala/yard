@@ -120,6 +120,11 @@ pub enum Command {
         #[arg(long)]
         note_file: Option<PathBuf>,
     },
+    /// Hand a parked ticket to another taker.
+    Park {
+        #[command(subcommand)]
+        command: ParkCommand,
+    },
     /// Adopt a head pushed by hand to a ticket parked `head_moved`: the
     /// worktree must be clean and its head the PR's head on GitHub,
     /// descending from the last pushed commit. The ticket runs again, with
@@ -520,6 +525,31 @@ pub struct NewArgs {
     /// A ticket that must close first. Repeat for several.
     #[arg(long = "blocked-by", value_parser = parse_ticket)]
     pub blocked_by: Vec<TicketId>,
+    /// Who files it, recorded as the ticket's filer. Checked against the
+    /// caller's token: it must be the caller's own name. Default: the caller.
+    #[arg(long)]
+    pub by: Option<String>,
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParkCommand {
+    /// Hand a parked ticket to another role: appends `park.moved`, closes
+    /// the park's topic and opens one to the new taker.
+    Move {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The new taker: a role, or `owner`.
+        #[arg(long)]
+        to: String,
+        /// Why it moves.
+        #[arg(long)]
+        why: String,
+        /// The role moving it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
 }
 
 /// A resolution note: refused when blank.
@@ -1032,6 +1062,19 @@ pub fn execute_store_guarded(
             *timeout,
             &mut || false,
         ),
+        Command::Park {
+            command:
+                ParkCommand::Move {
+                    ticket,
+                    to,
+                    why,
+                    by,
+                },
+        } => {
+            let row = store.move_park(*ticket, to, named(by)?, why, guard)?;
+            let text = event_line(&row);
+            Output::new(row, text)
+        }
         Command::Unpark {
             ticket,
             by,
@@ -1096,7 +1139,9 @@ pub fn execute_store_guarded(
             // Only a ticket whose last record is the question pass's park
             // takes an answer: the park and `questions.done` go in together,
             // so an answer cannot land between them and be parked over.
-            let parked_on_questions = |rows: &[EventRow]| match rows.last().map(Event::from_row) {
+            let parked_on_questions = |rows: &[EventRow]| match crate::store::last_record(rows)
+                .map(Event::from_row)
+            {
                 Some(Ok(Event::Parked(report))) if report.reason == ParkReason::Questions => Ok(()),
                 _ => Err(format!(
                     "{ticket} has no unanswered questions: its last record is not the questions park"
@@ -1134,8 +1179,7 @@ pub fn execute_store_guarded(
             // `surveyor` or `finding_stuck` park: the ticket goes on from where its events put
             // it. Any other stop stays the last record.
             let stop = |rows: &[EventRow], left: bool| {
-                let Some(last) = rows
-                    .last()
+                let Some(last) = crate::store::last_record(rows)
                     .filter(|last| crate::dispatcher::STOPS.contains(&last.name.as_str()))
                 else {
                     return Ok(None);
@@ -1201,7 +1245,13 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         }
         | Command::Ticket {
             command: TicketCommand::Close { by, .. } | TicketCommand::Tier { by, .. },
+        }
+        | Command::Park {
+            command: ParkCommand::Move { by, .. },
         } => Some(by),
+        Command::Ticket {
+            command: TicketCommand::New(new),
+        } => Some(&mut new.by),
         _ => None,
     }
 }
@@ -1535,16 +1585,19 @@ fn ticket_command(
                 }
                 Some(path) => std::fs::read_to_string(path).map_err(CliError::Body)?,
             };
-            let ticket = store.new_ticket(&NewTicket {
-                github_issue: new.github_issue.map(IssueNumber),
-                repo: new.repo.clone(),
-                title: new.title.clone(),
-                body,
-                kind: new.kind,
-                internal: new.internal,
-                blocked_by: new.blocked_by.clone(),
-                tier: new.tier.unwrap_or_default(),
-            })?;
+            let ticket = store.new_ticket_by(
+                new.by.as_deref(),
+                &NewTicket {
+                    github_issue: new.github_issue.map(IssueNumber),
+                    repo: new.repo.clone(),
+                    title: new.title.clone(),
+                    body,
+                    kind: new.kind,
+                    internal: new.internal,
+                    blocked_by: new.blocked_by.clone(),
+                    tier: new.tier.unwrap_or_default(),
+                },
+            )?;
             let text = ticket_line(&ticket);
             Output::new(ticket, text)
         }
@@ -2103,6 +2156,35 @@ mod tests {
         store.append_event(id, &name, &payload).unwrap();
         answer().unwrap();
         assert_eq!(world.value(&["events", "t-1"])[3]["name"], "unparked");
+    }
+
+    /// A park moved to another taker is still the ticket's last park: the
+    /// new taker answers its questions.
+    #[test]
+    fn answer_works_after_the_park_moved() {
+        use crate::conductor::{ParkReport, Step};
+
+        let world = World::new("answer-moved");
+        world.new_ticket("a", &[]);
+        let (store, id) = (&world.store, TicketId(1));
+        let park = Event::Parked(ParkReport {
+            step: Step::Questions,
+            reason: ParkReason::Questions,
+            seen: "questions no doc answers".to_string(),
+            logs: Vec::new(),
+        });
+        let (name, payload) = park.to_row().unwrap();
+        store.append_event(id, &name, &payload).unwrap();
+        world
+            .yard(&[
+                "park", "move", "t-1", "--to", "flywheel", "--why", "yours", "--by", "surveyor",
+            ])
+            .unwrap();
+        assert_eq!(store.events(id).unwrap().last().unwrap().name, "park.moved");
+        world
+            .yard(&["answer", "t-1", "--by", "flywheel", "--text", "A fade."])
+            .unwrap();
+        assert_eq!(store.events(id).unwrap().last().unwrap().name, "unparked");
     }
 
     /// A ticket whose `kind` job failed, parked `job_failed`.

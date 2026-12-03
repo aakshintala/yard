@@ -1,0 +1,11 @@
+{
+  "host": "mac",
+  "paused": false,
+  "red": [],
+  "running": ["t-12"],
+  "parked": ["t-9"],
+  "parks": [
+    {"ticket": "t-9", "reason": "questions", "taker": "surveyor", "since": 1796200000000}
+  ],
+  "builds": {"in_use": 1, "cap": 2}
+}
