@@ -28,10 +28,12 @@ impl Facts for Store {
     }
 
     fn last_park(&self, ticket: TicketId) -> Result<Option<ParkReason>, StoreError> {
-        Ok(match self.events(ticket)?.last().map(Event::from_row) {
-            Some(Ok(Event::Parked(report))) => Some(report.reason),
-            _ => None,
-        })
+        Ok(
+            match crate::store::last_record(&self.events(ticket)?).map(Event::from_row) {
+                Some(Ok(Event::Parked(report))) => Some(report.reason),
+                _ => None,
+            },
+        )
     }
 
     fn merged(&self, ticket: TicketId) -> Result<bool, StoreError> {

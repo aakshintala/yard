@@ -165,7 +165,11 @@ impl Topic {
         // Every post in a topic is addressed to the other party of its
         // writer, so the last post's addressee owes the next.
         let last = replies.last().unwrap_or(&root);
-        let owes = open.then(|| last.addressee.clone());
+        // An open park stays with its taker, whoever writes in it.
+        let owes = open.then(|| match root.kind {
+            PostKind::Park => root.addressee.clone(),
+            _ => last.addressee.clone(),
+        });
         Topic {
             root,
             replies,
@@ -335,6 +339,10 @@ impl Store {
         let tx = self.join()?;
         let root = self.topic_root(id)?;
         self.refuse_closed(root.id)?;
+        // A park's topic lives as long as the park: only `yardd` closes it.
+        if root.kind == PostKind::Park && by != super::commitments::YARDD {
+            return Err(StoreError::ParkClosedByHand(root.id));
+        }
         if root.addressee == "all" && by != root.sender {
             return Err(StoreError::MayNotClose {
                 name: by.to_string(),

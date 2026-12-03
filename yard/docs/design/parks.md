@@ -109,16 +109,16 @@ When `parked` is appended, in the same transaction, `yardd` opens a topic to the
 |---|---|
 | Kind | `park`, a new post kind, from `yardd` to the taker |
 | Body | The ticket and its title, the reason, the step, `seen`, the log paths, how many times this ticket has parked with this reason, and the commands that end it (`yard unpark`, `yard answer`, `yard settle`, `yard close`) |
-| Owes | The taker, until the ticket is unparked or closed |
-| Closed | By `yardd`, in the transaction that appends `unparked` or `close.requested`, with a `closed` post naming who did it |
+| Owes | The taker, until the ticket is unparked or closed, whoever replies in the topic |
+| Closed | By `yardd`, in the transaction that appends `unparked` or `close.requested`, with a `closed` post naming who did it; or when the park moves or parks again with another reason. No other close is accepted, `yard close` included |
 
 So the board's "who owes" answers "what is stuck and on whom" with no new view, and a role's activation on a park (roles.md R5) has a topic as its subject from the start. Before R5 is built, the topic reaches a long role session through `yard wait`, like any post.
 
 `yard status` lists parked tickets with reason, taker and age (#182). `parked` keeps its meaning, the ids this host holds; a new key `parks` lists every parked ticket as `{ticket, reason, taker, since}`. `GET /api/status` returns the whole `yard status` payload, to a signed-in session only (D-45-1).
 
-Backfill: the migration that adds the `park` kind gives every ticket whose last record is a park a taker by the default table (`filed_by` where the table says so, surveyor when it is NULL) and an open `park` topic, so every park has a taker and something for `unparked` to close (D-45-1).
+Backfill: the migration that adds the `park` kind gives every ticket whose last record is a park a taker by the default table (`filed_by` where the table says so, surveyor when it is NULL) and an open `park` topic, so every park has a taker and something for `unparked` to close (D-45-1). The migration cannot read the config, so the first open that has it sets each backfilled topic's taker from the roles' `parks` lists and the `workflows` grant (`workflow_edit` goes to the first holder, or to `owner` with none).
 
-A second `parked` with the same reason while the park's topic is open keeps the topic and the taker; when `seen` changed, the new `seen` is posted as a reply in it. A different reason closes the topic and opens a new one, taker recomputed. A role whose `parks` list changed in between uses `yard park move` (D-45-1).
+A second `parked` with the same reason while the park's topic is open keeps the topic and the taker; when `seen` changed, the new `seen` is posted as a reply in it. A different reason closes the topic and opens a new one, taker recomputed. A role whose `parks` list changed in between uses `yard park move` (D-45-1). A `park.moved` event changes who takes the park, not what the ticket last did: every check that the last record is a given park (`yard answer`, `yard settle`, `yard adopt`, a lane's own unpark, the status group) looks past it. `since` is the time of the first of the run of `parked` events with the reason the park has now, so a repeat does not reset the age.
 
 Rejected: an `alert` to flywheel for every park (the first form of #182). Flywheel would forward most of them, and the board would not show who owes. Rejected: the conductor choosing the taker. The routing would then be code in each step, and a new park reason could ship with none.
 

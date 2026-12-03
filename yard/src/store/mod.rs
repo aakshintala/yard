@@ -45,7 +45,7 @@ pub use lessons::{
     Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject, SubjectKind, render_always,
 };
 pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerAnswer, OwnerCredential, Session};
-pub use parks::{PARK_MOVED, Park, ParkRouting};
+pub use parks::{PARK_MOVED, Park, ParkRouting, last_record};
 pub use posts::{NewPost, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic};
 pub use reviews::{Cause, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
@@ -145,6 +145,10 @@ pub enum StoreError {
     DueByPost,
     #[error("only yardd writes a post of kind park, when a ticket parks")]
     ParkByPost,
+    #[error(
+        "topic {0} is a park: it closes when the ticket is unparked or closed, or the park moves"
+    )]
+    ParkClosedByHand(i64),
     #[error("\"{0}\" is not a trigger; the forms are: {forms}", forms = commitments::TRIGGER_FORMS)]
     BadTrigger(String),
     #[error("{0} is not in the future: act now instead")]
@@ -277,10 +281,10 @@ impl Store {
         config: &crate::config::Config,
         clock: Arc<dyn Clock>,
     ) -> Result<Store, StoreError> {
-        Ok(
-            Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?
-                .with_routing(config.park_routing()),
-        )
+        let store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?
+            .with_routing(config.park_routing());
+        store.route_backfilled()?;
+        Ok(store)
     }
 
     fn connect(path: &Path) -> Result<Connection, StoreError> {

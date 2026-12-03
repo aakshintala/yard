@@ -1136,7 +1136,9 @@ pub fn execute_store_guarded(
             // Only a ticket whose last record is the question pass's park
             // takes an answer: the park and `questions.done` go in together,
             // so an answer cannot land between them and be parked over.
-            let parked_on_questions = |rows: &[EventRow]| match rows.last().map(Event::from_row) {
+            let parked_on_questions = |rows: &[EventRow]| match crate::store::last_record(rows)
+                .map(Event::from_row)
+            {
                 Some(Ok(Event::Parked(report))) if report.reason == ParkReason::Questions => Ok(()),
                 _ => Err(format!(
                     "{ticket} has no unanswered questions: its last record is not the questions park"
@@ -1174,8 +1176,7 @@ pub fn execute_store_guarded(
             // `surveyor` or `finding_stuck` park: the ticket goes on from where its events put
             // it. Any other stop stays the last record.
             let stop = |rows: &[EventRow], left: bool| {
-                let Some(last) = rows
-                    .last()
+                let Some(last) = crate::store::last_record(rows)
                     .filter(|last| crate::dispatcher::STOPS.contains(&last.name.as_str()))
                 else {
                     return Ok(None);
@@ -2109,6 +2110,35 @@ mod tests {
         store.append_event(id, &name, &payload).unwrap();
         answer().unwrap();
         assert_eq!(world.value(&["events", "t-1"])[3]["name"], "unparked");
+    }
+
+    /// A park moved to another taker is still the ticket's last park: the
+    /// new taker answers its questions.
+    #[test]
+    fn answer_works_after_the_park_moved() {
+        use crate::conductor::{ParkReport, Step};
+
+        let world = World::new("answer-moved");
+        world.new_ticket("a", &[]);
+        let (store, id) = (&world.store, TicketId(1));
+        let park = Event::Parked(ParkReport {
+            step: Step::Questions,
+            reason: ParkReason::Questions,
+            seen: "questions no doc answers".to_string(),
+            logs: Vec::new(),
+        });
+        let (name, payload) = park.to_row().unwrap();
+        store.append_event(id, &name, &payload).unwrap();
+        world
+            .yard(&[
+                "park", "move", "t-1", "--to", "flywheel", "--why", "yours", "--by", "surveyor",
+            ])
+            .unwrap();
+        assert_eq!(store.events(id).unwrap().last().unwrap().name, "park.moved");
+        world
+            .yard(&["answer", "t-1", "--by", "flywheel", "--text", "A fade."])
+            .unwrap();
+        assert_eq!(store.events(id).unwrap().last().unwrap().name, "unparked");
     }
 
     /// A ticket whose `kind` job failed, parked `job_failed`.

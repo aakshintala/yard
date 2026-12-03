@@ -2,10 +2,19 @@
 -- that filed a ticket, NULL for tickets filed before this column. A new
 -- post kind `park`: a topic from `yardd` to a park's taker, which needs the
 -- `posts` kind CHECK rebuilt, as in 202612022358_commitments. Other tables
--- reference posts, so their keys are checked at commit, after the rename.
+-- reference posts, and dropping `posts` counts each referencing row as a
+-- violation that the rename does not clear, so those rows are set aside and
+-- put back after the rebuild.
 ALTER TABLE tickets ADD COLUMN filed_by TEXT;
 
-PRAGMA defer_foreign_keys = ON;
+CREATE TEMP TABLE aside_fired (id INTEGER PRIMARY KEY, fired_post INTEGER NOT NULL);
+INSERT INTO aside_fired SELECT id, fired_post FROM commitments WHERE fired_post IS NOT NULL;
+UPDATE commitments SET fired_post = NULL WHERE fired_post IS NOT NULL;
+CREATE TEMP TABLE aside_misses AS SELECT * FROM misses;
+DELETE FROM misses;
+CREATE TEMP TABLE aside_writes AS SELECT * FROM owner_writes;
+DELETE FROM owner_writes;
+
 CREATE TABLE posts_new (
     id        INTEGER PRIMARY KEY,
     at        INTEGER NOT NULL,
@@ -28,10 +37,21 @@ CREATE INDEX posts_reply_to ON posts (reply_to);
 CREATE INDEX posts_topic ON posts (topic);
 CREATE INDEX posts_at ON posts (at);
 
+UPDATE commitments SET fired_post = (SELECT fired_post FROM aside_fired WHERE aside_fired.id = commitments.id)
+WHERE id IN (SELECT id FROM aside_fired);
+INSERT INTO misses SELECT * FROM aside_misses;
+INSERT INTO owner_writes SELECT * FROM aside_writes;
+DROP TABLE aside_fired;
+DROP TABLE aside_misses;
+DROP TABLE aside_writes;
+
 -- Backfill: every ticket whose last record is a park or a spend stop gets
 -- an open `park` topic to its taker by the default table. No ticket has a
--- filer yet, so a `questions` or `spec_gap` park goes to surveyor, and a
--- `workflow_edit` park to switchyard, the default holder of the grant.
+-- filer yet, so a `questions` or `spec_gap` park goes to surveyor. The
+-- migration cannot read the config, so a `workflow_edit` park goes to
+-- switchyard, the default holder of the grant, and the topic's last line
+-- marks it: the first open that has the config sets the taker from the
+-- roles' `parks` lists and grants (`Store::route_backfilled`).
 INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic)
 SELECT e.at, 'yardd',
        CASE
