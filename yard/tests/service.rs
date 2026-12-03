@@ -2395,21 +2395,6 @@ fn a_question_whose_body_is_not_the_question_object_is_refused_and_nothing_writt
     assert_eq!(post("question", &question("Tier?")).unwrap().text, "2");
 }
 
-/// Send `bytes` to `socket` and return the one line yardd answers.
-fn send_raw(socket: &Path, bytes: &[u8]) -> String {
-    use std::io::{BufRead, Write};
-    let mut client = std::os::unix::net::UnixStream::connect(socket).unwrap();
-    client
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
-    client.write_all(bytes).unwrap();
-    let mut line = String::new();
-    std::io::BufReader::new(client)
-        .read_line(&mut line)
-        .unwrap();
-    line
-}
-
 #[test]
 fn a_request_over_the_limit_gets_an_error_and_is_not_buffered() {
     use std::io::{BufRead, Write};
@@ -2459,7 +2444,25 @@ fn a_connection_over_the_cap_gets_an_error_and_an_idle_one_is_closed() {
     let idle: Vec<_> = (0..MAX_CONNECTIONS)
         .map(|_| std::os::unix::net::UnixStream::connect(&socket).unwrap())
         .collect();
-    let line = send_raw(&socket, b"");
+    // macOS's listen backlog is 128: until yardd accepts one of the idle
+    // connections, the queue is full and the kernel refuses the next connect.
+    let waited = std::time::Instant::now();
+    let over = loop {
+        match std::os::unix::net::UnixStream::connect(&socket) {
+            Ok(stream) => break stream,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ConnectionRefused
+                    && waited.elapsed() < Duration::from_secs(2) =>
+            {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            Err(e) => panic!("connecting over the cap: {e}"),
+        }
+    };
+    over.set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(over), &mut line).unwrap();
     match serde_json::from_str::<Response>(&line).unwrap() {
         Response::Error(error) => assert!(error.contains("connections open"), "{error}"),
         Response::Ok(output) => panic!("answered: {output:?}"),
