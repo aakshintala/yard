@@ -1,0 +1,18 @@
+{
+  "source": "gh api repos/<this repo>/commits/d8c0215d249adc680f05385320440619559d875b/check-runs, trimmed",
+  "status": 200,
+  "body": {
+    "total_count": 1,
+    "check_runs": [
+      {
+        "id": 143852742210,
+        "name": "check",
+        "status": "completed",
+        "conclusion": "failure",
+        "app": {
+          "slug": "github-actions"
+        }
+      }
+    ]
+  }
+}

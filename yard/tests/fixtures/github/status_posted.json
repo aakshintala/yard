@@ -1,0 +1,9 @@
+{
+  "source": "https://docs.github.com/en/rest/commits/statuses#create-a-commit-status (201 example, trimmed)",
+  "status": 201,
+  "body": {
+    "state": "success",
+    "context": "continuous-integration/jenkins",
+    "description": "Build has completed successfully"
+  }
+}
