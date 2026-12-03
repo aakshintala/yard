@@ -42,9 +42,10 @@ pub struct Config {
     #[serde(default)]
     pub console: Option<Console>,
     /// Per-role settings, by role name. A role with no table takes the
-    /// defaults.
+    /// defaults. Absent, the roles are [`DEFAULT_ROLES`]; present, its keys
+    /// are the roles, even when there are none.
     #[serde(default)]
-    pub roles: BTreeMap<String, Role>,
+    pub roles: Option<BTreeMap<String, Role>>,
 }
 
 /// One role's settings (`docs/design/roles.md`, section 1).
@@ -457,10 +458,28 @@ pub enum ConfigError {
     },
 }
 
+/// Names that are not roles: the owner, yardd's own uid and every
+/// addressee. A role name also lands in URL paths and identity names, so
+/// it is held to a plain charset.
+const RESERVED_NAMES: [&str; 3] = ["owner", "admin", "all"];
+
+/// The role names of a config with no `[roles]` table.
+pub const DEFAULT_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
+
 impl Config {
+    /// The roles: the keys of `[roles]`, or [`DEFAULT_ROLES`] without it.
+    /// The names `yard status --role` takes and the console lists.
+    pub fn role_names(&self) -> Vec<&str> {
+        match &self.roles {
+            None => DEFAULT_ROLES.to_vec(),
+            Some(roles) => roles.keys().map(String::as_str).collect(),
+        }
+    }
+
     /// The settings of role `name`: its table, or the defaults.
     pub fn role(&self, name: &str) -> Role {
-        self.roles.get(name).cloned().unwrap_or_default()
+        let table = self.roles.as_ref().and_then(|roles| roles.get(name));
+        table.cloned().unwrap_or_default()
     }
 
     /// Read and check the config file.
@@ -504,6 +523,24 @@ impl Config {
             if let Some(token) = &mut host.worker_token {
                 resolve(token);
             }
+        }
+        if let Some(name) = config
+            .roles
+            .iter()
+            .flatten()
+            .map(|(name, _)| name)
+            .find(|name| {
+                name.is_empty()
+                    || RESERVED_NAMES.contains(&name.as_str())
+                    || !name.bytes().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'
+                    })
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "[roles.{name:?}]: a role name is lowercase letters, digits, - and _, \
+                 and not owner, admin or all"
+            )));
         }
         if config.service.worker_listen.is_none()
             && let Some((name, _)) = config
@@ -735,6 +772,44 @@ mod tests {
         let unknown = full + "\n[roles.flywheel]\nlessons_max_bytes = 1\n";
         let error = Config::parse(&unknown, Path::new("")).unwrap_err();
         assert!(error.to_string().contains("unknown field"), "{error}");
+    }
+
+    #[test]
+    fn the_roles_are_the_tables_keys_and_the_defaults_only_with_no_table() {
+        let full = testing::text("yard.db");
+        let names = |more: &str| {
+            let config = Config::parse(&(full.clone() + more), Path::new("")).unwrap();
+            config.role_names().join(" ")
+        };
+        assert_eq!(names(""), "surveyor flywheel switchyard");
+        assert_eq!(names("\n[roles]\n"), "");
+        assert_eq!(
+            names("\n[roles.design]\n\n[roles.coordinator]\n"),
+            "coordinator design"
+        );
+    }
+
+    #[test]
+    fn a_role_name_outside_the_plain_charset_or_reserved_is_refused() {
+        let full = testing::text("yard.db");
+        for name in [
+            "\"design team\"",
+            "\"worker:mac\"",
+            "\"\"",
+            "Design",
+            "owner",
+            "admin",
+            "all",
+        ] {
+            let text = format!("{full}\n[roles.{name}]\n");
+            let error = Config::parse(&text, Path::new("")).unwrap_err();
+            assert!(
+                error.to_string().contains("a role name is"),
+                "{name}: {error}"
+            );
+        }
+        let text = format!("{full}\n[roles.code-review_2]\n");
+        assert!(Config::parse(&text, Path::new("")).is_ok());
     }
 
     #[test]
