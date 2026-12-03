@@ -461,6 +461,7 @@ impl Conductor<'_> {
         let job_on = |kind, worktree: &Worktree, brief, findings, on: Option<&CommitSha>| {
             let spec = JobSpec {
                 ticket: ticket.id,
+                ticket_kind: ticket.kind,
                 kind,
                 worktree: worktree.path.clone(),
                 brief,
@@ -599,6 +600,7 @@ impl Conductor<'_> {
                 let commit = commit.clone();
                 let spec = JobSpec {
                     ticket: ticket.id,
+                    ticket_kind: ticket.kind,
                     kind: JobKind::Check,
                     worktree: worktree.path.clone(),
                     brief,
@@ -1349,6 +1351,7 @@ impl Conductor<'_> {
         };
         let spec = JobSpec {
             ticket: ticket.id,
+            ticket_kind: ticket.kind,
             kind,
             worktree: worktree.path.clone(),
             brief,
@@ -1440,6 +1443,7 @@ impl Conductor<'_> {
             None => {
                 let spec = JobSpec {
                     ticket: ticket.id,
+                    ticket_kind: ticket.kind,
                     kind: JobKind::Fix,
                     worktree: worktree.path.clone(),
                     brief,

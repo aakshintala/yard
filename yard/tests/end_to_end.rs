@@ -1843,6 +1843,7 @@ fn abandoned_mid_build(world: &World) -> (TicketId, String) {
     let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
     let spec = JobSpec {
         ticket,
+        ticket_kind: yard::store::TicketKind::Task,
         kind: JobKind::Build,
         worktree: world.worktree(ticket).path,
         brief: "Add the widget".to_string(),
@@ -2755,6 +2756,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
     let left = world.store.new_job(run, ticket, JobKind::Build).unwrap();
     let spec = JobSpec {
         ticket,
+        ticket_kind: yard::store::TicketKind::Task,
         kind: JobKind::Build,
         worktree: world.worktree(ticket).path,
         brief: String::new(),
@@ -3062,6 +3064,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         .script(JobKind::Verify, JobState::Succeeded, stale);
     let spec = JobSpec {
         ticket,
+        ticket_kind: yard::store::TicketKind::Task,
         kind: JobKind::Verify,
         worktree: world.worktree(ticket).path,
         brief: "Add the widget".to_string(),
@@ -4249,6 +4252,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
     world.store.set_job_commit(stale.id, &sha("A")).unwrap();
     let spec = JobSpec {
         ticket,
+        ticket_kind: yard::store::TicketKind::Task,
         kind: JobKind::Check,
         worktree: world.worktree(ticket).path,
         brief: String::new(),
@@ -5078,6 +5082,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
     world.store.set_job_commit(left.id, &sha("c2")).unwrap();
     let spec = JobSpec {
         ticket,
+        ticket_kind: yard::store::TicketKind::Task,
         kind: JobKind::Verify,
         worktree: world.worktree(ticket).path,
         brief: "Add the widget".to_string(),

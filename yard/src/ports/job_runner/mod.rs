@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::PortError;
-use crate::store::Finding;
+use crate::store::{Finding, TicketKind};
 use crate::types::{FindingId, TicketId, Tier};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -46,6 +46,9 @@ impl fmt::Display for JobKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobSpec {
     pub ticket: TicketId,
+    /// The ticket's kind. A `task` ticket's question brief gets one more
+    /// section.
+    pub ticket_kind: TicketKind,
     pub kind: JobKind,
     pub worktree: PathBuf,
     /// The ticket's text and, for a build, where the diagnosis report is.

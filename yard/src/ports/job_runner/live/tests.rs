@@ -24,7 +24,7 @@ use std::thread;
 
 use super::*;
 use crate::ports::job_runner::MergeConflict;
-use crate::store::{Finding, FindingState};
+use crate::store::{Finding, FindingState, TicketKind};
 use crate::types::{CommitSha, ReviewId, TicketId, Tier};
 
 const FAKE_DELEGATE: &str = r#"#!/bin/sh
@@ -220,6 +220,7 @@ impl Setup {
         };
         JobSpec {
             ticket: TicketId(3),
+            ticket_kind: TicketKind::Task,
             kind,
             worktree: self.root.join("worktree"),
             brief: "Add the widget\n\nIt should hold three items.".to_string(),
@@ -603,13 +604,56 @@ fn each_model_job_kind_has_a_brief_and_the_examples_in_them_parse() {
 }
 
 /// The question pass runs after every claim and usually finds nothing, so its
-/// brief stays short: under 120 words around the ticket.
+/// brief, as `prepare` assembles it, stays short around the ticket: under 200
+/// words for a `task`, which gets the two more checks, and under 120 for a
+/// `bug` or `sweep`.
 #[test]
 fn the_question_brief_is_short() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/questions.md");
-    let brief = fs::read_to_string(path).unwrap();
-    let words = brief.replace("{{brief}}", "").split_whitespace().count();
-    assert!(words < 120, "{words} words");
+    for (kind, limit) in [
+        (TicketKind::Task, 200),
+        (TicketKind::Bug, 120),
+        (TicketKind::Sweep, 120),
+    ] {
+        let prompt = question_prompt(kind);
+        let ticket = "Add the widget\n\nIt should hold three items.";
+        assert!(prompt.contains(ticket), "{prompt}");
+        let words = prompt.replace(ticket, "").split_whitespace().count();
+        assert!(words < limit, "{kind:?}: {words} words");
+    }
+}
+
+/// Only a `task` ticket's question brief asks for the two more checks.
+#[test]
+fn only_a_task_question_brief_holds_the_two_more_checks() {
+    let section =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/questions-task.md"))
+            .unwrap();
+    assert!(question_prompt(TicketKind::Task).contains(section.trim_end()));
+    for kind in [TicketKind::Bug, TicketKind::Sweep] {
+        assert!(
+            !question_prompt(kind).contains("Two more checks"),
+            "{kind:?}"
+        );
+    }
+}
+
+/// The question brief `prepare` builds for a ticket of `kind`.
+fn question_prompt(kind: TicketKind) -> String {
+    let setup = Setup::new("questions");
+    let mut config = setup.config();
+    let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
+    config
+        .models
+        .insert((JobKind::Questions, Tier::Normal), reviewer);
+    let spec = JobSpec {
+        ticket_kind: kind,
+        ..setup.spec(JobKind::Questions)
+    };
+    LiveJobRunner::new(config)
+        .prepare(&spec)
+        .unwrap()
+        .prompt
+        .unwrap()
 }
 
 /// A merge repair is a rare job with one narrow instruction: its brief

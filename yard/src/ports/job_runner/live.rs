@@ -55,6 +55,7 @@ use super::{
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
 use crate::ports::github::failed_tests;
+use crate::store::TicketKind;
 use crate::types::{FindingId, TicketId, Tier};
 
 const STATUS: &str = "/status";
@@ -812,6 +813,11 @@ impl LiveJobRunner {
         let template = self.config.briefs.join(name);
         let template = fs::read_to_string(&template).map_err(io_failed(&template))?;
         let mut spec = spec.clone();
+        if spec.kind == JobKind::Questions && spec.ticket_kind == TicketKind::Task {
+            let path = self.config.briefs.join(TASK_QUESTIONS_BRIEF);
+            let section = fs::read_to_string(&path).map_err(io_failed(&path))?;
+            spec.brief = format!("{}\n\n{}", spec.brief, section.trim_end());
+        }
         if let Some(failure) = &spec.repair {
             let path = self.config.briefs.join(REPAIR_BRIEF);
             let section = fs::read_to_string(&path).map_err(io_failed(&path))?;
@@ -1167,6 +1173,9 @@ fn check_state(ended: &str) -> JobState {
 /// placeholder.
 /// The section a repair job's brief gets after the ticket, in the briefs dir.
 pub const REPAIR_BRIEF: &str = "check-repair.md";
+
+/// The section a `task` ticket's question brief gets, in the briefs dir.
+pub const TASK_QUESTIONS_BRIEF: &str = "questions-task.md";
 
 /// The brief of a fix job sent a merge of main that conflicts, in the briefs
 /// dir, in place of the fix brief.
