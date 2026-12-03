@@ -1,6 +1,7 @@
 //! The owner's passkey through a socket: enrolment with a code, and the
 //! guard on every write, against [`TEST_WRITE`], a write route only the
-//! tests have. The authenticator is a throwaway P-256 key made per test.
+//! tests have. The authenticator is a throwaway P-256 key made per test;
+//! the topic write tests enrol and sign with it too.
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -17,7 +18,7 @@ const ATTESTED: u8 = 0x40;
 
 /// A passkey in software: what a phone's authenticator does, with no
 /// attestation. `counter` is the signature counter it reports next.
-struct Authenticator {
+pub(super) struct Authenticator {
     key: EcdsaKeyPair,
     rng: SystemRandom,
     id: Vec<u8>,
@@ -125,7 +126,7 @@ fn origin(addr: SocketAddr) -> String {
 }
 
 /// Send `body` as JSON with `method`, with the assertion header when given.
-fn request(
+pub(super) fn request(
     addr: SocketAddr,
     method: &str,
     path: &str,
@@ -171,7 +172,7 @@ fn enrol(addr: SocketAddr, authenticator: &Authenticator, code: &str) -> String 
 }
 
 /// A world whose owner has the passkey `phone` on the returned authenticator.
-fn enrolled(name: &str) -> (World, Authenticator) {
+pub(super) fn enrolled(name: &str) -> (World, Authenticator) {
     let world = world_with_passkeys(name);
     let phone = Authenticator::new(7);
     code(&world, "abcde-12345", "phone");
@@ -181,7 +182,12 @@ fn enrolled(name: &str) -> (World, Authenticator) {
 }
 
 /// Ask for a challenge for one write and sign it.
-fn sign(addr: SocketAddr, authenticator: &Authenticator, path: &str, body: &str) -> String {
+pub(super) fn sign(
+    addr: SocketAddr,
+    authenticator: &Authenticator,
+    path: &str,
+    body: &str,
+) -> String {
     let asked = json!({"method": "POST", "path": path, "body": body});
     let options = post(addr, "/auth/challenge", &asked);
     assert_eq!(status(&options), "200", "{options}");

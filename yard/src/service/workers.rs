@@ -1,13 +1,22 @@
 //! The worker listener: `yardd` accepts each worker's connection on
 //! `[service] worker_listen`, checks its `register` and then routes the
 //! worker's lines to its [`Connection`]. See `docs/design/worker.md`.
+//!
+//! Until `register` proves a token the peer is anyone on the network: its
+//! line is at most [`MAX_REGISTER`] bytes and must arrive within
+//! [`REGISTER_TIMEOUT`], at most [`MAX_UNREGISTERED`] such connections are
+//! open at once, and a refusal says only `refused`. A registered worker's
+//! lines are at most [`MAX_LINE`] bytes, and one silent for [`SILENCE`] is
+//! dropped.
 
-use std::io::BufReader;
+use std::io::{BufRead, BufReader};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
+use super::lines::{Deadline, read_line_max};
 use super::{ServiceError, Shared, reserve_unfinished};
 use crate::cli::live_ports;
 use crate::config::Config;
@@ -15,13 +24,108 @@ use crate::ports::clock::SystemClock;
 use crate::ports::job_runner::remote::{Connection, RemoteJobRunner, Workers};
 use crate::store::Store;
 use crate::worker::protocol::{Message, VERSION};
-use crate::worker::read;
 
 /// How long a worker's jobs may outlive its last heartbeat ack.
 pub const LEASE_SECS: u64 = 7200;
 
 /// How long a failed reservation waits before it tries again.
 const RESERVE_RETRY: Duration = Duration::from_secs(2);
+
+/// The longest first line, before its token is checked. A `register` lists
+/// the worker's job dirs; 64 KiB holds over a thousand.
+pub const MAX_REGISTER: u64 = 64 * 1024;
+
+/// The longest line from a registered worker. A `fetch` reply carries up to
+/// 4 MiB, which is about 5.6 MiB as base64.
+pub const MAX_LINE: u64 = 16 << 20;
+
+/// How long a peer has to send its whole `register`.
+pub const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a registered worker may stay silent. It sends a heartbeat every
+/// 15 s.
+pub const SILENCE: Duration = Duration::from_secs(45);
+
+/// The most connections open at once that have not registered.
+pub const MAX_UNREGISTERED: usize = 16;
+
+/// The shortest worker token yardd accepts, after trimming.
+pub const MIN_TOKEN: usize = 32;
+
+/// What a peer whose token is not proven is told, whatever the reason.
+pub const REFUSED: &str = "refused";
+
+/// The token in the file `path`, trimmed, or why it cannot be used.
+pub fn expected_token(path: &Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("worker token file {}: {e}", path.display()))?;
+    let token = text.trim();
+    if token.len() < MIN_TOKEN {
+        return Err(format!(
+            "worker token file {} holds {} bytes; a token needs at least {MIN_TOKEN}",
+            path.display(),
+            token.len()
+        ));
+    }
+    Ok(token.to_string())
+}
+
+/// Check every host's worker token file, as yardd starts.
+pub fn check_tokens(config: &Config) -> Result<(), String> {
+    for (name, host) in &config.hosts {
+        if let Some(path) = &host.worker_token {
+            expected_token(path).map_err(|e| format!("host {name}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Why a `register` was refused: `detail` goes to yardd's log, and to the
+/// peer only once it has proven its token.
+struct Refusal {
+    detail: String,
+    proven: bool,
+}
+
+impl Refusal {
+    fn unproven(detail: String) -> Refusal {
+        Refusal {
+            detail,
+            proven: false,
+        }
+    }
+
+    fn proven(detail: String) -> Refusal {
+        Refusal {
+            detail,
+            proven: true,
+        }
+    }
+}
+
+/// Holds one of the [`MAX_UNREGISTERED`] places until dropped. Unless the
+/// peer registered, dropping it shuts the connection down first, so a place
+/// is never free while its peer is still connected.
+struct Unregistered {
+    open: Arc<AtomicUsize>,
+    stream: Option<TcpStream>,
+}
+
+impl Unregistered {
+    /// The peer registered: give the place up and keep the connection.
+    fn registered(mut self) {
+        self.stream = None;
+    }
+}
+
+impl Drop for Unregistered {
+    fn drop(&mut self) {
+        if let Some(stream) = &self.stream {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+        self.open.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// The listener and what it needs to accept and serve workers.
 pub struct Listener {
@@ -32,30 +136,60 @@ pub struct Listener {
 }
 
 impl Listener {
-    /// Accept workers until the listener fails, one thread each.
+    /// Accept workers until the listener fails, one thread each. A
+    /// connection over [`MAX_UNREGISTERED`] is closed unanswered.
     pub fn serve(self, listener: TcpListener) {
         let me = Arc::new(self);
+        let unregistered = Arc::new(AtomicUsize::new(0));
         for stream in listener.incoming() {
-            match stream {
-                Ok(stream) => {
-                    let me = me.clone();
-                    std::thread::spawn(move || me.connection(stream));
+            let stream = match stream {
+                Ok(stream) => stream,
+                Err(error) => {
+                    eprintln!("yardd: worker accept: {error}");
+                    continue;
                 }
-                Err(error) => eprintln!("yardd: worker accept: {error}"),
+            };
+            if unregistered.fetch_add(1, Ordering::SeqCst) >= MAX_UNREGISTERED {
+                unregistered.fetch_sub(1, Ordering::SeqCst);
+                continue;
+            }
+            let Ok(clone) = stream.try_clone() else {
+                unregistered.fetch_sub(1, Ordering::SeqCst);
+                continue;
+            };
+            let place = Unregistered {
+                open: unregistered.clone(),
+                stream: Some(clone),
+            };
+            let me = me.clone();
+            // No thread for it: the closure drops with its place and the
+            // connection, and the loop goes on.
+            let spawned = std::thread::Builder::new().spawn(move || me.connection(stream, place));
+            if let Err(error) = spawned {
+                eprintln!("yardd: worker connection: {error}");
             }
         }
     }
 
-    fn connection(&self, stream: TcpStream) {
+    fn connection(&self, stream: TcpStream, place: Unregistered) {
         let Ok(writer) = stream.try_clone() else {
             return;
         };
-        let mut reader = BufReader::new(stream);
-        let host = match read(&mut reader) {
+        let mut reader = BufReader::new(Deadline {
+            stream: &stream,
+            until: Some(Instant::now() + REGISTER_TIMEOUT),
+        });
+        // The place is held until the token is proven or the peer is
+        // refused and closed.
+        let host = match read_message(&mut reader, MAX_REGISTER) {
             Ok(Some(message)) => match self.check(&message) {
                 Ok(host) => host,
-                Err(reason) => {
-                    eprintln!("yardd: refused a worker: {reason}");
+                Err(refusal) => {
+                    eprintln!("yardd: refused a worker: {}", refusal.detail);
+                    let reason = match refusal.proven {
+                        true => refusal.detail,
+                        false => REFUSED.to_string(),
+                    };
                     let connection = Connection::new("", writer);
                     let _ = connection.send(&Message::Refused { reason });
                     connection.close();
@@ -64,6 +198,11 @@ impl Listener {
             },
             _ => return,
         };
+        place.registered();
+        reader.get_mut().until = None;
+        if stream.set_read_timeout(Some(SILENCE)).is_err() {
+            return;
+        }
         let connection = Arc::new(Connection::new(&host, writer));
         if !self.workers.insert(connection.clone()) {
             let reason = format!("a worker for {host} is already connected");
@@ -81,7 +220,7 @@ impl Listener {
         }
         self.reserve(&host, connection.clone());
         loop {
-            match read(&mut reader) {
+            match read_message(&mut reader, MAX_LINE) {
                 Ok(Some(Message::Heartbeat { seq, .. })) => {
                     let _ = connection.send(&Message::HeartbeatAck { seq });
                 }
@@ -93,7 +232,7 @@ impl Listener {
     }
 
     /// The host a `register` proves, or why it is refused.
-    fn check(&self, message: &Message) -> Result<String, String> {
+    fn check(&self, message: &Message) -> Result<String, Refusal> {
         let Message::Register {
             host,
             token,
@@ -103,31 +242,36 @@ impl Listener {
             ..
         } = message
         else {
-            return Err(format!("the first line was not register: {message:?}"));
+            return Err(Refusal::unproven(format!(
+                "the first line was not register: {message:?}"
+            )));
         };
         let configured = self.config.hosts.get(host);
         let Some(path) = configured.and_then(|host| host.worker_token.as_ref()) else {
-            return Err(format!("host {host} has no worker_token in yard.toml"));
+            return Err(Refusal::unproven(format!(
+                "host {host} has no worker_token in yard.toml"
+            )));
         };
-        let expected = std::fs::read_to_string(path)
-            .map_err(|e| format!("token file {}: {e}", path.display()))?;
-        if !same(expected.trim().as_bytes(), token.as_bytes()) {
-            return Err(format!("wrong token for host {host}"));
+        let expected = expected_token(path).map_err(Refusal::unproven)?;
+        if !same(expected.as_bytes(), token.as_bytes()) {
+            return Err(Refusal::unproven(format!("wrong token for host {host}")));
         }
         if version != VERSION {
-            return Err(format!("worker version {version} is not yardd's {VERSION}"));
+            return Err(Refusal::proven(format!(
+                "worker version {version} is not yardd's {VERSION}"
+            )));
         }
         // Until git runs in the worker, both sides must mean the same disk.
         let (want_clones, want_worktrees) = (&self.config.clones, &self.config.worktrees);
         if clones != want_clones || worktrees != want_worktrees {
-            return Err(format!(
+            return Err(Refusal::proven(format!(
                 "the worker's clones {} and worktrees {} must equal yard.toml's clones {} \
                  and worktrees {} until git runs in the worker",
                 clones.display(),
                 worktrees.display(),
                 want_clones.display(),
                 want_worktrees.display()
-            ));
+            )));
         }
         Ok(host.clone())
     }
@@ -161,6 +305,18 @@ impl Listener {
     }
 }
 
+/// Read one message of at most `max` bytes; `None` at the end of the
+/// stream.
+fn read_message(reader: &mut impl BufRead, max: u64) -> std::io::Result<Option<Message>> {
+    let line = read_line_max(reader, max)?;
+    if line.is_empty() {
+        return Ok(None);
+    }
+    serde_json::from_str(&line)
+        .map(Some)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
 /// Run `attempt` until it succeeds (`true`), pausing `pause` after each
 /// failure, or until `alive` is false (`false`).
 fn retry_while<E: std::fmt::Display>(
@@ -189,6 +345,190 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 mod tests {
     use super::*;
     use std::cell::Cell;
+    use std::io::{Read, Write};
+
+    const TOKEN: &str = "a-worker-token-of-thirty-two-byt";
+
+    /// A listener on a fresh loopback port whose lane-host token file holds
+    /// `token`, and its address.
+    fn listening(name: &str, token: &str) -> (PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("yard-listen-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = tcp.local_addr().unwrap().to_string();
+        let config = config(&dir, &addr, token);
+        let listener = Listener {
+            config,
+            yard: PathBuf::from("yard"),
+            shared: Arc::new(Shared::new(1)),
+            workers: Arc::new(Workers::default()),
+        };
+        std::thread::spawn(move || listener.serve(tcp));
+        (dir, addr)
+    }
+
+    fn config(dir: &Path, listen: &str, token: &str) -> Config {
+        let file = dir.join("yardd.token");
+        std::fs::write(&file, token).unwrap();
+        let text = crate::config::testing::text("yard.db")
+            .replacen(
+                "builds = 1\n",
+                &format!("builds = 1\nworker_token = {file:?}\n"),
+                1,
+            )
+            .replacen(
+                "backup_keep = 24\n",
+                &format!("backup_keep = 24\nworker_listen = \"{listen}\"\n"),
+                1,
+            );
+        Config::parse(&text, dir).unwrap()
+    }
+
+    /// Send a `register` for `host` with `token` and return yardd's answer
+    /// line.
+    fn register(addr: &str, host: &str, token: &str) -> String {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let message = Message::Register {
+            host: host.to_string(),
+            token: token.to_string(),
+            version: VERSION.to_string(),
+            clones: PathBuf::from("clones"),
+            worktrees: PathBuf::from("worktrees"),
+            jobs: Vec::new(),
+        };
+        stream.write_all(message.line().as_bytes()).unwrap();
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).unwrap();
+        line
+    }
+
+    #[test]
+    fn an_endless_first_line_is_cut_off_before_it_is_buffered() {
+        let (dir, addr) = listening("endless", TOKEN);
+        let mut stream = TcpStream::connect(&addr).unwrap();
+        let chunk = vec![b'x'; 1 << 20];
+        let written = (0..128).try_for_each(|_| stream.write_all(&chunk));
+        assert!(written.is_err(), "yardd took 128 MiB with no newline");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_refusal_before_the_token_is_proven_says_only_refused() {
+        let (dir, addr) = listening("refusals", TOKEN);
+        let known = register(&addr, "lane-host", "a-wrong-token");
+        let unknown = register(&addr, "no-such-host", "a-wrong-token");
+        assert_eq!(known, "{\"type\":\"refused\",\"reason\":\"refused\"}\n");
+        assert_eq!(known, unknown);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_empty_or_short_token_file_accepts_no_token() {
+        let (dir, addr) = listening("empty-token", "\n");
+        let answer = register(&addr, "lane-host", "");
+        assert_eq!(answer, "{\"type\":\"refused\",\"reason\":\"refused\"}\n");
+        let short = config(&dir, "127.0.0.1:1", "short\n");
+        let error = check_tokens(&short).unwrap_err();
+        assert!(error.contains("at least 32"), "{error}");
+        let long = config(&dir, "127.0.0.1:1", &format!("{TOKEN}\n"));
+        assert_eq!(check_tokens(&long), Ok(()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn peers_whose_token_is_being_checked_still_count_against_the_cap() {
+        let dir = std::env::temp_dir().join(format!("yard-listen-{}-fifo", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = tcp.local_addr().unwrap().to_string();
+        let mut config = config(&dir, &addr, TOKEN);
+        // A token file that is a FIFO with no writer: each check blocks
+        // reading it.
+        let fifo = dir.join("slow.token");
+        let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        config.hosts.get_mut("lane-host").unwrap().worker_token = Some(fifo);
+        let listener = Listener {
+            config,
+            yard: PathBuf::from("yard"),
+            shared: Arc::new(Shared::new(1)),
+            workers: Arc::new(Workers::default()),
+        };
+        std::thread::spawn(move || listener.serve(tcp));
+        let message = Message::Register {
+            host: "lane-host".to_string(),
+            token: TOKEN.to_string(),
+            version: VERSION.to_string(),
+            clones: PathBuf::from("clones"),
+            worktrees: PathBuf::from("worktrees"),
+            jobs: Vec::new(),
+        };
+        let checking: Vec<TcpStream> = (0..MAX_UNREGISTERED)
+            .map(|_| {
+                let mut stream = TcpStream::connect(&addr).unwrap();
+                stream.write_all(message.line().as_bytes()).unwrap();
+                stream
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(500));
+        let started = Instant::now();
+        let mut over = TcpStream::connect(&addr).unwrap();
+        over.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut byte = [0_u8; 1];
+        assert!(matches!(over.read(&mut byte), Ok(0) | Err(_)));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "a peer over the cap was admitted"
+        );
+        drop(checking);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_place_is_freed_only_after_its_connection_is_shut() {
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut peer = TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+        let (stream, _) = tcp.accept().unwrap();
+        let open = Arc::new(AtomicUsize::new(1));
+        let place = Unregistered {
+            open: open.clone(),
+            stream: Some(stream.try_clone().unwrap()),
+        };
+        drop(place);
+        assert_eq!(open.load(Ordering::SeqCst), 0);
+        // `stream` is still held here, yet the peer sees the end.
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut byte = [0_u8; 1];
+        assert_eq!(peer.read(&mut byte).unwrap(), 0);
+        drop(stream);
+    }
+
+    #[test]
+    fn idle_peers_are_capped_and_closed_once_the_register_time_is_up() {
+        let (dir, addr) = listening("idle", TOKEN);
+        let idle: Vec<TcpStream> = (0..MAX_UNREGISTERED)
+            .map(|_| TcpStream::connect(&addr).unwrap())
+            .collect();
+        // Let the listener take every idle one before the next arrives.
+        std::thread::sleep(Duration::from_millis(200));
+        let started = Instant::now();
+        let mut over = TcpStream::connect(&addr).unwrap();
+        over.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut byte = [0_u8; 1];
+        assert!(matches!(over.read(&mut byte), Ok(0) | Err(_)));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        for mut stream in idle {
+            stream.set_read_timeout(Some(REGISTER_TIMEOUT * 2)).unwrap();
+            assert_eq!(stream.read(&mut byte).unwrap(), 0);
+        }
+        assert!(started.elapsed() < REGISTER_TIMEOUT + Duration::from_secs(2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_failed_reservation_is_tried_again_while_the_connection_lives() {

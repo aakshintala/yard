@@ -369,9 +369,7 @@ fn a_failed_run_is_rerun_and_the_test_its_log_names_is_returned() {
 fn a_403_on_rerun_is_refused_with_github_s_message() {
     assert_eq!(
         rerun("rerun-403", "rerun_refused.json"),
-        Rerun::Refused(format!(
-            "GitHub refused to rerun CI run {RUN}: 403: Resource not accessible by integration"
-        ))
+        Rerun::Refused("403: Resource not accessible by integration".to_string())
     );
 }
 
