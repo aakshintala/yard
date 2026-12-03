@@ -177,6 +177,10 @@ pub trait GitHub {
         status: ReviewStatus,
     ) -> Result<(), PortError>;
 
+    /// Set the PR's body to `body`. Idempotent: the same body twice leaves the
+    /// PR as once.
+    fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError>;
+
     /// Merge the PR if its head is still `head`. Returns the merge commit.
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError>;
 
@@ -268,6 +272,10 @@ impl GitHub for ForTicket<'_> {
         status: ReviewStatus,
     ) -> Result<(), PortError> {
         self.scoped(|github| github.post_status(repo, commit, status))
+    }
+
+    fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
+        self.scoped(|github| github.set_pr_body(repo, pr, body))
     }
 
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {

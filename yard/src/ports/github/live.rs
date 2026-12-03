@@ -921,6 +921,19 @@ impl GitHub for LiveGitHub {
         Ok(PrNumber(created.number))
     }
 
+    fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
+        self.call(
+            App::Agents,
+            repo,
+            "PATCH",
+            "/repos/{owner}/{repo}/pulls/{pull_number}",
+            &format!("/repos/{repo}/pulls/{pr}"),
+            Some(&json!({ "body": body })),
+        )?
+        .expect_ok(&format!("set the body of #{pr}"))?;
+        Ok(())
+    }
+
     fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {
         let pulls = self.pulls(repo, branch, "all")?;
         let open = pulls.iter().find(|pull| pull.state == "open");
