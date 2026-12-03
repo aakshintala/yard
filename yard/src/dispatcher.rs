@@ -8,9 +8,11 @@
 //!   wait) runs again once its wait is over. It already holds a lane.
 //! - A ticket on the ready list starts while the host has a free lane, its
 //!   repo's main is green, and no sweep shares its repo.
+//! - A ticket whose close was requested starts as a ready ticket does, even
+//!   with open blockers: the close runs whatever blocks the ticket.
 //!
-//! Neither runs while a pass over it is running, nor while its last record
-//! is a park or a spend stop: `yard unpark` puts it back. [`admit`] holds
+//! None runs while a pass over it is running, nor while a park or a spend
+//! stop has no unpark or close request after it. [`admit`] holds
 //! these checks, and `yard run` through `yardd` goes through it too.
 //!
 //! A pass that ends in an error is not a park: the ticket runs again after
@@ -31,11 +33,14 @@ use crate::conductor::{
 use crate::config::Config;
 use crate::ports::clock::Clock;
 use crate::service::{Lanes, Shared, holder};
-use crate::store::{Caps, Spend, Store, StoreError, Ticket, TicketKind, TicketState};
+use crate::store::{Caps, EventRow, Spend, Store, StoreError, Ticket, TicketKind, TicketState};
 use crate::types::{TicketId, Timestamp};
 
-/// Event names that stop a ticket until a later record (`unparked`) follows.
+/// Event names that stop a ticket until one of [`RELEASES`] follows.
 pub const STOPS: [&str; 2] = ["parked", SPEND_STOPPED];
+/// Event names that release a stop: an unpark, or a close request, which
+/// must run.
+pub const RELEASES: [&str; 2] = [UNPARKED, "close.requested"];
 /// Appended when a ticket's spend passes the brake.
 pub const SPEND_STOPPED: &str = "spend.stopped";
 /// Appended by `yard unpark`: the ticket may run again.
@@ -148,8 +153,13 @@ impl Dispatcher {
         }
         let held = self.store.held_by(&holder(&self.config.service.host))?;
         let ready = self.store.ready_list()?;
+        // A requested close drops the claim and may have open blockers, so
+        // it can be in neither list.
+        let closes = self.store.close_requested()?;
+        // A ticket in two lists is let in once: `admit` counts it running.
         let candidates = held.iter().copied();
         let candidates = candidates.chain(ready.iter().map(|ticket| ticket.id));
+        let candidates = candidates.chain(closes);
         let mut medians = None;
         let mut launched = Vec::new();
         for id in candidates {
@@ -240,9 +250,9 @@ pub fn caps(store: &Store, config: &Config) -> Result<Caps, StoreError> {
 /// nothing starts.
 ///
 /// No pass starts while launching is paused, while one over the ticket
-/// runs, or while its last record is a park or a spend stop. A ticket this
-/// host does not hold needs a free lane, a green main and no sweep sharing
-/// its repo. The spend brake may stop it here.
+/// runs, or while a park or a spend stop has no release after it. A ticket
+/// this host does not hold needs a free lane, a green main and no sweep
+/// sharing its repo. The spend brake may stop it here.
 pub fn admit(
     store: &Store,
     config: &Config,
@@ -266,14 +276,9 @@ pub fn admit(
         )));
     }
     let ticket = store.ticket(id)?;
-    let events = store.events(id)?;
-    if let Some(last) = events
-        .last()
-        .filter(|last| STOPS.contains(&last.name.as_str()))
-    {
+    if let Some(stop) = stopped(&store.events(id)?) {
         return Ok(Err(format!(
-            "{id}'s last record is {}: yard unpark it first",
-            last.name
+            "{id} is stopped by {stop}: yard unpark it first"
         )));
     }
     let held = store.held_by(&holder(&config.service.host))?;
@@ -300,6 +305,19 @@ pub fn admit(
     }
     state.running.insert(id);
     Ok(Ok(()))
+}
+
+/// The name of the last stop in `events` when no release follows it: any
+/// other record after a park (a tier change, an ack, a settle) leaves the
+/// ticket stopped.
+fn stopped(events: &[EventRow]) -> Option<&str> {
+    let at = events
+        .iter()
+        .rposition(|event| STOPS.contains(&event.name.as_str()))?;
+    let released = events[at + 1..]
+        .iter()
+        .any(|event| RELEASES.contains(&event.name.as_str()));
+    (!released).then(|| events[at].name.as_str())
 }
 
 /// Run one pass over a ticket [`admit`] let in, then stop counting it as

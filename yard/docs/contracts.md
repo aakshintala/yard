@@ -69,7 +69,7 @@ A step that finishes appends `<step>.done` to the ticket's record. The store kee
 | `tier.raised` | `to` (`deep`), `paths`: the conductor found the branch's diff under a deep path of the repo and raised the ticket's review tier. Written once, the first time a job launches with the diff in place; the effective tier is the higher of the set tier and this raise |
 | `tier.set` | `tier`, `by`: a role set the ticket's tier with `yard ticket tier`, which also writes the tier on the ticket in the same transaction. Not a conductor event |
 | `merge.done` | `pr`, `commit` (the merge commit) |
-| `close.requested` | `reason`, `by`: close with no merge (won't-do, duplicate, split, abandoned). Appended by anyone, or by `yard ticket close`, which also drops any live claim in the same transaction; the next step is after-merge |
+| `close.requested` | `reason`, `by`: close with no merge (won't-do, duplicate, split, abandoned). Appended by anyone, or by `yard ticket close`, which also drops any live claim in the same transaction; the next step is after-merge. `yardd` launches it even while the ticket has open blockers |
 | `after_merge.pr_closed` | `pr`: a close request's PR is closed, by this pass with a comment naming the reason, or found closed without a merge (no comment). A PR merged by hand makes the ticket merged, so this is not written |
 | `after_merge.noted` | `issue`: the resolution note is on the issue |
 | `after_merge.issue_closed` | `issue` |
@@ -80,7 +80,7 @@ A step that finishes appends `<step>.done` to the ticket's record. The store kee
 | `parked` | `step`, `reason`, `seen`, `logs` |
 | `rounds.acknowledged` | `by` |
 | `spend.stopped` | `tokens`, `median_tokens`: the spend brake stopped the ticket, at launch or before one of its jobs starts; appended by `yardd`, not the conductor. The brake counts tokens only: wall time is not spend |
-| `unparked` | `by`: `yard unpark` or `yard answer`; `yardd` launches a ticket whose last record is `parked` or `spend.stopped` only once this follows |
+| `unparked` | `by`: `yard unpark` or `yard answer`; `yardd` launches a ticket with a `parked` or `spend.stopped` record only once this or `close.requested` follows the last of them; any other record after it (`tier.set`, `rounds.acknowledged`, `findings.settled`) leaves the ticket stopped |
 
 `job`, `review` and finding ids are row ids in the store. `reason` is one of `job_failed`, `merge_conflict`, `ci_failed`, `ci_missing`, `pr_closed`, `round_limit`, `questions`, `surveyor`, `head_moved`, `no_progress` (the last three events were equal; `seen` names the event), `pass_failed` (appended by `yardd` after three passes in a row end in an error; `seen` carries the last error). `review.done` is written in one transaction with the review and its findings, `verify.done` with the findings it closes, the tickets it files for pre-existing findings (`finding.filed`) and the findings it adds, and `after_merge.done` with closing the ticket and releasing its claim. The conductor skips any name it does not know, but for the no-progress rule below, so another module may append its own events to a ticket.
 
