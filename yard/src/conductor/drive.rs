@@ -165,6 +165,9 @@ impl Conductor<'_> {
         };
         let run = self.store.start_run(id, &self.config.host)?;
         let result = self.drive(&ticket, run);
+        // A job whose outcome was never written stays unfinished: the next
+        // pass adopts it.
+        self.store.forget_job_end();
         let outcome = match &result {
             Ok(report) => report.outcome.name(),
             Err(_) => "error",
@@ -436,9 +439,37 @@ impl Conductor<'_> {
             Step::Build => {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let brief = with_diagnosis(brief, facts);
-                let (job, _) = job(JobKind::Build, worktree, brief, Vec::new())?;
-                let message = format!("{}: {}", ticket.id, ticket.title);
-                let commit = self.git.commit(worktree, &message)?;
+                // A build job that succeeded after every job the record names
+                // is this build's job, its `build.done` lost: a record from
+                // before a job ended with its event. Its work is taken, not
+                // done again.
+                let last = self
+                    .store
+                    .events(ticket.id)?
+                    .iter()
+                    .filter_map(|row| row.payload["job"].as_i64())
+                    .max();
+                let done = self
+                    .store
+                    .jobs(ticket.id)?
+                    .into_iter()
+                    .rev()
+                    .find(|job| job.kind == JobKind::Build)
+                    .filter(|job| job.state == Some(JobState::Succeeded))
+                    .filter(|job| Some(job.id.0) > last);
+                let job = match done {
+                    Some(done) => done.id,
+                    None => job(JobKind::Build, worktree, brief, Vec::new())?.0,
+                };
+                // As in a fix: a pass that died after the commit leaves
+                // nothing to commit, and the head is where the worktree is.
+                let commit = match self.git.changed(worktree)? {
+                    true => {
+                        let message = format!("{}: {}", ticket.id, ticket.title);
+                        self.git.commit(worktree, &message)?
+                    }
+                    false => self.git.current_head(worktree)?,
+                };
                 Event::Built { job, commit }
             }
             Step::Check => {
@@ -922,8 +953,10 @@ impl Conductor<'_> {
             false => self.git.current_head(worktree)?,
         };
         if commit == failure.commit {
-            // The job is spent: a run after an unpark starts a new one.
-            self.store.finish_job(job, JobState::Failed, &log, tokens)?;
+            // The job is spent: a run after an unpark starts a new one. It
+            // ends with the park, so a pass that dies first adopts it again.
+            self.store
+                .end_job_with_next_write(ticket.id, job, JobState::Failed, &log, tokens);
             return Err(Halt::Park(ParkReport {
                 step: Step::Check,
                 reason: ParkReason::JobFailed,
@@ -1187,6 +1220,12 @@ impl Conductor<'_> {
     /// `job.retried`, and the last field is `true`: the caller starts it once
     /// more. A pass that dies before that transaction leaves the job
     /// unfinished, and the next pass waits on it and decides again.
+    ///
+    /// Any other job ends with the step's next write under the claim: its
+    /// done event, review, verify or park (see
+    /// [`Store::end_job_with_next_write`]). A pass that dies first leaves it
+    /// unfinished, and the next pass adopts it by key instead of starting
+    /// another.
     fn run_job(
         &self,
         run: RunId,
@@ -1259,7 +1298,11 @@ impl Conductor<'_> {
                 self.store
                     .finish_job_held(held, job, ended, (&name, &payload))?;
             }
-            None => self.store.finish_job(job, ended.0, ended.1, ended.2)?,
+            None => {
+                let (state, log, tokens) = ended;
+                self.store
+                    .end_job_with_next_write(spec.ticket, job, state, log, tokens);
+            }
         }
         Ok((job, state, result, retried.is_some()))
     }

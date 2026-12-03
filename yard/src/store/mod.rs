@@ -138,6 +138,8 @@ fn list(tickets: &[TicketId]) -> String {
 pub struct Store {
     conn: Connection,
     clock: Arc<dyn Clock>,
+    /// A job end waiting for the next write fenced by its ticket's claim.
+    ending: std::cell::RefCell<Option<runs::JobEnd>>,
 }
 
 impl Store {
@@ -160,7 +162,11 @@ impl Store {
     fn prepare(conn: Connection, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", true)?;
-        let store = Store { conn, clock };
+        let store = Store {
+            conn,
+            clock,
+            ending: Default::default(),
+        };
         store.migrate()?;
         Ok(store)
     }
@@ -432,6 +438,7 @@ mod tests {
         let store = Store {
             conn,
             clock: Arc::new(SystemClock),
+            ending: Default::default(),
         };
         store
             .conn
@@ -511,6 +518,7 @@ mod tests {
         let store = Store {
             conn,
             clock: Arc::new(SystemClock),
+            ending: Default::default(),
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),
