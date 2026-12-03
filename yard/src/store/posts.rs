@@ -252,7 +252,7 @@ impl Store {
         if new.body.trim().is_empty() {
             return Err(StoreError::BlankPost);
         }
-        let tx = self.transaction()?;
+        let tx = self.join()?;
         if let Some(ticket) = new.ticket {
             self.ticket(ticket)?;
         }
@@ -314,7 +314,9 @@ impl Store {
             topic,
         })?;
         self.fire_on_post(&post)?;
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(post)
     }
 
@@ -325,7 +327,7 @@ impl Store {
     /// nothing, on a closed topic and on a post in no topic.
     pub fn close_topic(&self, id: i64, by: &str, text: Option<&str>) -> Result<Post, StoreError> {
         check_sender(by)?;
-        let tx = self.transaction()?;
+        let tx = self.join()?;
         let root = self.topic_root(id)?;
         self.refuse_closed(root.id)?;
         if root.addressee == "all" && by != root.sender {
@@ -350,7 +352,9 @@ impl Store {
             topic: Some(root.id),
         })?;
         self.fire_on_post(&post)?;
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(post)
     }
 

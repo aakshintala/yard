@@ -85,28 +85,55 @@ setInterval(() => {
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 
 /* ---------- writes ---------- */
-/* Every write carries a passkey assertion over exactly that request: yardd issues a challenge for the method, path and body,
-   the device signs it after checking who holds it, and yardd runs the write only if the assertion matches (design: Passkey). */
-async function assertion(path, body) {
+/* Writes come in two tiers (identities.md section 4). A reply, a close, a note and an answer to a question without
+   keep_list go out on the session cookie alone. A keep-list answer and every action button also carry a passkey
+   assertion over exactly that request: yardd issues a challenge for the method, path and body to this session, the
+   device signs it after checking who holds it, and yardd runs the write only if the assertion matches (design: Passkey).
+   A write refused with sign_in signs in with the passkey, which sets the session cookie, and is sent once more. */
+const why = (j, r) => j.detail || j.error || "HTTP " + r.status;
+async function postJSON(path, body) {
+  const r = await fetch(new URL(path, location.href), { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body) });
+  return [r, await r.json().catch(() => ({}))];
+}
+async function passkey(publicKey) {
   if (typeof PublicKeyCredential === "undefined" || !PublicKeyCredential.parseRequestOptionsFromJSON) throw new Error("this browser has no passkeys here: open the console over https");
-  const r = await fetch(new URL("auth/challenge", location.href), { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ method: "POST", path, body }) });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || "HTTP " + r.status);
-  const got = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(j.publicKey) });
-  return btoa(JSON.stringify(got.toJSON()));
+  return (await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(publicKey) })).toJSON();
+}
+async function signIn() {
+  let [r, j] = await postJSON("auth/login/options", {});
+  if (!r.ok) throw new Error(why(j, r));
+  [r, j] = await postJSON("auth/login", { credential: await passkey(j.publicKey) });
+  if (!r.ok) throw new Error(why(j, r));
+}
+const needsSignIn = (r, j) => r.status === 401 && j.error === "sign_in";
+/* The assertion for one write, or null when this browser has no live session. */
+async function assertion(path, body) {
+  const [r, j] = await postJSON("auth/challenge", { method: "POST", path, body });
+  if (needsSignIn(r, j)) return null;
+  if (!r.ok) throw new Error(why(j, r));
+  return btoa(JSON.stringify(await passkey(j.publicKey)));
 }
 /* Resolves to yardd's reply when it accepted the write, else false. */
-async function send(path, body, done) {
+async function send(path, body, done, signed) {
   if (FIXTURES) { toast("fixtures: nothing was sent"); return false; }
   try {
     const url = new URL(`api/${path}`, location.href), text = JSON.stringify(body);
-    const signed = await assertion(url.pathname + url.search, text);
-    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json", "X-Yard-Assertion": signed }, body: text });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j.ok) { toast(`Not sent: ${j.error || "HTTP " + r.status}`); return false; }
-    toast(j.text || done);
-    refresh();
-    return j;
+    for (let tried = false; ; tried = true) {
+      const headers = { "Content-Type": "application/json", Accept: "application/json" };
+      if (signed) {
+        const a = await assertion(url.pathname + url.search, text);
+        if (a === null && !tried) { await signIn(); continue; }
+        if (a === null) throw new Error("not signed in");
+        headers["X-Yard-Assertion"] = a;
+      }
+      const r = await fetch(url, { method: "POST", headers, body: text });
+      const j = await r.json().catch(() => ({}));
+      if (needsSignIn(r, j) && !tried) { await signIn(); continue; }
+      if (!r.ok || !j.ok) { toast(`Not sent: ${why(j, r)}`); return false; }
+      toast(j.text || done);
+      refresh();
+      return j;
+    }
   } catch (e) { toast(`Not sent: ${e.message}`); return false; }
 }
 
@@ -568,7 +595,7 @@ function roleView(r, topics) {
 }
 
 /* ---------- confirm sheet ---------- */
-const PASSKEY = `<div class="pk">Passkey required</div><p class="note">Your device asks for your passkey when you confirm, and yardd acts only once it has checked it. The press is recorded on the board with the time and your name as owner.</p>`;
+const PASSKEY = `<div class="pk">Passkey required</div><p class="note">Your device asks for your passkey when you confirm, and yardd acts only once it has checked it. The press is recorded on the board with the time, your name as owner and the passkey's name, as signed.</p>`;
 function openSheet(html, onConfirm, confirmLabel, plain, check) {
   const s = $("#sheet");
   $("#sheet-body").innerHTML = html + (plain ? "" : PASSKEY) + `
@@ -594,7 +621,7 @@ async function sheetForAction(k, lane) {
   if (!H) return;
   openSheet(`<h3 id="sheet-title">${H[0]}</h3>${H[1]}`, v => {
     const body = k === "restart-role" ? { role: v } : k === "stop-lane" ? { ticket: v } : {};
-    return send(`actions/${k}`, body, `${H[0]}${v ? " " + v : ""}: recorded on the board`);
+    return send(`actions/${k}`, body, `${H[0]}${v ? " " + v : ""}: recorded on the board`, true);
   }, "Confirm");
 }
 
@@ -625,10 +652,10 @@ document.addEventListener("click", async e => {
     openSheet(`<h3 id="sheet-title">Answer ${esc(t.from)} with ${esc(o.key)}</h3><p class="meta">${esc(t.title)}</p><p><strong>Your answer:</strong> ${esc(o.key)}. ${esc(o.label)}</p>
       <p>This closes the question. ${t.ticket ? `${esc(t.ticket)} relaunches when ${esc(t.from)} records it.` : `${esc(t.from)} acts on it.`}</p>`,
       async () => {
-        const sent = await send(`questions/${t.id}/answer`, { option: o.key }, "Answer recorded on the board");
+        const sent = await send(`questions/${t.id}/answer`, { option: o.key }, "Answer recorded on the board", !!t.keep_list);
         if (sent) { draft.set(t.id, ""); $("#sheet").close(); navigate(state.tab, null); }
         return sent;
-      }, "Send");
+      }, "Send", !t.keep_list);
     return;
   }
   if (d.reply) {
@@ -653,7 +680,7 @@ document.addEventListener("click", async e => {
         const sent = await send(`topics/${d.close}/close`, text ? { text } : {}, "Topic closed");
         if (sent) { draft.set(d.close, ""); $("#sheet").close(); navigate(state.tab, null); }
         return sent;
-      }, "Close it");
+      }, "Close it", true);
     return;
   }
   if (d.note) {

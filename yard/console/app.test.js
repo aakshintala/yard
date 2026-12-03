@@ -134,7 +134,7 @@ test("a reply left as sent clears the box and its draft", async () => {
   assert.equal(page.store.has("yard.draft.1"), false);
 });
 
-test("reply, close, answer and note post to yardd outside fixtures mode, each signed", async () => {
+test("reply, close, answer and note post to yardd on the session; a keep-list answer is signed", async () => {
   const sent = [], asked = [];
   const page = boot({ fixtures: false, get: async () => ({ toJSON: () => ({ id: "cred" }) }), fetch: async (url, opt) => {
     if (!opt || opt.method !== "POST") return down();
@@ -142,31 +142,69 @@ test("reply, close, answer and note post to yardd outside fixtures mode, each si
       asked.push(JSON.parse(opt.body).path);
       return { ok: true, status: 200, json: async () => ({ publicKey: { challenge: "c" } }) };
     }
-    assert.deepEqual(JSON.parse(atob(opt.headers["X-Yard-Assertion"])), { id: "cred" });
-    sent.push([String(url).replace("https://yard.example/", ""), opt.headers["Content-Type"], JSON.parse(opt.body)]);
+    const signed = opt.headers["X-Yard-Assertion"];
+    if (signed) assert.deepEqual(JSON.parse(atob(signed)), { id: "cred" });
+    sent.push([String(url).replace("https://yard.example/", ""), opt.headers["Content-Type"], JSON.parse(opt.body), !!signed]);
     return { ok: true, status: 200, json: async () => ({ ok: true, text: "done", post: 9, topic: 9 }) };
   } });
   await tick();
-  page.run(`data["topics/1"] = { id: 1, state: "open", from: "surveyor", title: "t", ticket: null,
+  page.run(`data["topics/1"] = { id: 1, state: "open", from: "surveyor", title: "t", ticket: null, keep_list: false,
     question: { options: [{ key: "A", label: "Yes" }] } }`);
+  page.run(`data["topics/2"] = { id: 2, state: "open", from: "switchyard", title: "t", ticket: null, keep_list: true,
+    question: { options: [{ key: "B", label: "No" }] } }`);
   const box = page.el("#reply-text");
   Object.assign(box, { value: "hi", dataset: { draft: "1" } });
   await page.click({ dataset: { reply: "1" }, disabled: false });
   box.value = "last word";
   await page.click({ dataset: { close: "1" }, disabled: false });
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /Passkey required/);
   await page.click({ dataset: { sheet: "ok" }, disabled: false });
   await page.click({ dataset: { answer: "1", key: "A" }, disabled: false });
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /Passkey required/);
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  await page.click({ dataset: { answer: "2", key: "B" }, disabled: false });
+  assert.match(page.el("#sheet-body").innerHTML, /Passkey required/);
   await page.click({ dataset: { sheet: "ok" }, disabled: false });
   await page.click({ dataset: { note: "flywheel" }, disabled: false });
   page.el("#note-text").value = "look";
   await page.click({ dataset: { sheet: "ok" }, disabled: false });
   assert.deepEqual(sent, [
-    ["api/topics/1/reply", "application/json", { text: "hi" }],
-    ["api/topics/1/close", "application/json", { text: "last word" }],
-    ["api/questions/1/answer", "application/json", { option: "A" }],
-    ["api/roles/flywheel/notes", "application/json", { text: "look" }],
+    ["api/topics/1/reply", "application/json", { text: "hi" }, false],
+    ["api/topics/1/close", "application/json", { text: "last word" }, false],
+    ["api/questions/1/answer", "application/json", { option: "A" }, false],
+    ["api/questions/2/answer", "application/json", { option: "B" }, true],
+    ["api/roles/flywheel/notes", "application/json", { text: "look" }, false],
   ]);
-  assert.deepEqual(asked, sent.map(([url]) => "/" + url));
+  assert.deepEqual(asked, ["/api/questions/2/answer"]);
+});
+
+test("a write refused with sign_in signs in with the passkey and is sent once more", async () => {
+  const calls = [];
+  let session = false;
+  const reply = (status, j) => ({ ok: status === 200, status, json: async () => j });
+  const page = boot({ fixtures: false, get: async o => ({ toJSON: () => ({ id: "cred", for: o.publicKey.challenge }) }), fetch: async (url, opt) => {
+    if (!opt || opt.method !== "POST") return down();
+    const path = String(url).replace("https://yard.example/", "");
+    calls.push(path);
+    if (path === "auth/login/options") return reply(200, { publicKey: { challenge: "login" } });
+    if (path === "auth/login") { assert.deepEqual(JSON.parse(opt.body), { credential: { id: "cred", for: "login" } }); session = true; return reply(200, { ok: true }); }
+    if (path === "auth/challenge") return session ? reply(200, { publicKey: { challenge: "w" } }) : reply(401, { ok: false, error: "sign_in", detail: "sign in" });
+    return session ? reply(200, { ok: true, text: "done" }) : reply(401, { ok: false, error: "sign_in", detail: "sign in" });
+  } });
+  await tick();
+  assert.equal((await page.run(`send("topics/1/reply", { text: "hi" }, "done")`)).ok, true);
+  assert.deepEqual(calls, ["api/topics/1/reply", "auth/login/options", "auth/login", "api/topics/1/reply"]);
+  session = false; calls.length = 0;
+  assert.equal((await page.run(`send("actions/pause", {}, "done", true)`)).ok, true);
+  assert.deepEqual(calls, ["auth/challenge", "auth/login/options", "auth/login", "auth/challenge", "api/actions/pause"]);
+  // A session that will not take: shown, not looped.
+  const stuck = boot({ fixtures: false, fetch: async (url, opt) => {
+    if (!opt || opt.method !== "POST") return down();
+    return /auth\/login/.test(String(url)) ? reply(200, { ok: true, publicKey: {} }) : reply(401, { ok: false, error: "sign_in", detail: "sign in with your passkey" });
+  } });
+  await tick();
+  assert.equal(await stuck.run(`send("topics/1/reply", { text: "hi" }, "done")`), false);
+  assert.match(stuck.el("#toast").textContent, /Not sent: sign in with your passkey/);
 });
 
 test("a write gets a challenge for exactly that request and carries the passkey's assertion", async () => {
@@ -179,7 +217,7 @@ test("a write gets a challenge for exactly that request and carries the passkey'
   let asked;
   const page = boot({ fixtures: false, fetch, get: async o => { asked = o; return { toJSON: () => ({ id: "cred", response: { signature: "s" } }) }; } });
   await tick();
-  const sent = await page.run(`send("actions/stop-lane", { ticket: "t-49" }, "done")`);
+  const sent = await page.run(`send("actions/stop-lane", { ticket: "t-49" }, "done", true)`);
   assert.equal(sent.ok, true);
   assert.equal(calls.length, 2);
   const body = JSON.stringify({ ticket: "t-49" });
@@ -200,7 +238,7 @@ test("a write the passkey does not sign is not sent", async () => {
     const posts = [];
     const page = boot({ fixtures: false, get, fetch: async (url, opt) => { if (!opt || opt.method !== "POST") return down(); posts.push(String(url)); return challenge; } });
     await tick();
-    assert.equal(await page.run(`send("actions/pause", {}, "done")`), false);
+    assert.equal(await page.run(`send("actions/pause", {}, "done", true)`), false);
     assert.deepEqual(posts, ["https://yard.example/auth/challenge"]);
     assert.match(page.el("#toast").textContent, shown);
   }
