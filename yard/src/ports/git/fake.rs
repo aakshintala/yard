@@ -35,6 +35,9 @@ pub struct FakeGit {
     merges: RefCell<HashMap<CommitSha, Vec<CommitSha>>>,
     /// The paths whose content at the head holds conflict markers.
     markers: RefCell<Vec<String>>,
+    /// Merges of main whose tree a role changed by hand: git's own merge of
+    /// the parents gives another tree.
+    by_hand: RefCell<Vec<CommitSha>>,
 }
 
 /// What the job sent a conflicted merge leaves in the worktree, seen at the
@@ -70,6 +73,7 @@ impl FakeGit {
             repair: Cell::new(FakeRepair::Merged),
             merges: RefCell::new(HashMap::new()),
             markers: RefCell::new(Vec::new()),
+            by_hand: RefCell::new(Vec::new()),
         }
     }
 
@@ -136,6 +140,13 @@ impl FakeGit {
             .insert(commit.clone(), onto.clone());
         self.main_merges.borrow_mut().insert(commit.clone(), onto);
         self.set_head(commit);
+    }
+
+    /// As [`FakeGit::merge_main_by_hand`], with a tree git's own merge of
+    /// the parents does not give: a conflict a role resolved by hand.
+    pub fn resolve_merge_by_hand(&self, commit: CommitSha) {
+        self.by_hand.borrow_mut().push(commit.clone());
+        self.merge_main_by_hand(commit);
     }
 
     /// Every worktree removed so far, oldest first.
@@ -311,6 +322,16 @@ impl Git for FakeGit {
         onto: &CommitSha,
     ) -> Result<bool, PortError> {
         Ok(self.main_merges.borrow().get(commit) == Some(onto))
+    }
+
+    /// A merge of main git reproduces: any not resolved by hand.
+    fn reproduces_merge(
+        &self,
+        _worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<bool, PortError> {
+        Ok(self.main_merges.borrow().contains_key(commit)
+            && !self.by_hand.borrow().contains(commit))
     }
 
     /// The base is main; any commit made on the branch is not.

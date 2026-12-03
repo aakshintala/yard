@@ -113,6 +113,9 @@ pub struct Facts {
     pub retried: Vec<(JobKind, Option<CommitSha>, String)>,
     /// The jobs `yard job stop` stopped, and who stopped each.
     pub stopped: Vec<(JobId, String)>,
+    /// The record's last event is `unparked`: the pass reads the worktree's
+    /// head before anything else.
+    pub unparked: bool,
     /// Who stopped a job last, when no park or unpark has followed: the
     /// ticket parks next, whatever its job's end recorded meanwhile.
     pub stop_pending: Option<String>,
@@ -163,6 +166,7 @@ impl Facts {
         // The run is kept by reference and cloned once, at the end.
         let mut repeated: Option<(&Event, u32)> = None;
         for event in events {
+            facts.unparked = matches!(event, Event::Unparked { .. });
             match event {
                 Event::Parked(_) => facts.stop_pending = None,
                 Event::Unparked { .. } => {
