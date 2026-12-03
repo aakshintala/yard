@@ -209,6 +209,21 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("move a park to another taker"),
         },
+        // An owner answer given in a role's session is recorded by that
+        // role, with its own token (section 4a). Admin is the owner over
+        // SSH, but an owner answer needs the owner's own words heard in a
+        // session, so it records none.
+        Command::Answer {
+            owner_said: Some(_),
+            ..
+        }
+        | Command::Decision { .. } => match who {
+            _ if role => Ok(()),
+            _ => refuse(
+                "record an owner answer: only a role records what the owner said in its own \
+                 session",
+            ),
+        },
         Command::Answer { .. } => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
@@ -291,7 +306,14 @@ pub fn claim_holder(actor: &Actor) -> Option<String> {
 pub fn always_applied(command: &Command) -> bool {
     matches!(
         command,
-        Command::Token { .. } | Command::Owner { .. } | Command::Job { .. }
+        Command::Token { .. }
+            | Command::Owner { .. }
+            | Command::Job { .. }
+            | Command::Decision { .. }
+            | Command::Answer {
+                owner_said: Some(_),
+                ..
+            }
     )
 }
 
@@ -385,6 +407,29 @@ mod tests {
             merged: true,
             broken: false,
         }
+    }
+
+    /// Only a role records an owner answer given in its session: the
+    /// console owner, admin, a lane, a worker and the review worker are
+    /// refused, under every `enforce` value.
+    #[test]
+    fn only_a_role_records_an_owner_answer_given_in_session() {
+        let facts = holding();
+        let answer = ["answer", "t-1", "--owner-said", "Yes, ship it."];
+        let record = [
+            "decision",
+            "record",
+            "--owner-said",
+            "No.",
+            "--ticket",
+            "t-1",
+        ];
+        //                         oasfslwru
+        row(&answer, &facts, "--yyy----");
+        row(&record, &facts, "--yyy----");
+        assert!(always_applied(&command(&answer)));
+        assert!(always_applied(&command(&record)));
+        assert!(!always_applied(&command(&["answer", "t-1", "--text", "x"])));
     }
 
     #[test]

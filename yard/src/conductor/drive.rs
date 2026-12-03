@@ -1197,13 +1197,21 @@ impl Conductor<'_> {
     /// decisions and amendments, which override the ticket text.
     fn brief(&self, ticket: &Ticket) -> Result<String, StoreError> {
         let mut brief = format!("{}\n\n{}", ticket.title, ticket.body);
-        let decisions = self.store.decisions(ticket.id)?;
-        let settled: Vec<_> = decisions.iter().filter(|d| d.settled()).collect();
+        let mut settled = Vec::new();
+        // An owner answer recorded in session is carried only while it
+        // holds: a later owner answer on its subject replaces it.
+        for decision in self.store.decisions(ticket.id)? {
+            let holds = decision.kind != DecisionKind::OwnerSession
+                || self.store.owner_answer_holds(&decision)?;
+            if decision.settled() && holds {
+                settled.push(decision);
+            }
+        }
         brief.push_str("\n\n## Amendments\n\n");
         if settled.is_empty() {
             brief.push_str("None.\n");
         }
-        for decision in settled {
+        for decision in &settled {
             let doc = decision.doc.as_deref().map(|doc| format!(" ({doc})"));
             let line = format!(
                 "- {}: {}{}\n",
@@ -1905,6 +1913,7 @@ impl Conductor<'_> {
         for decision in settled {
             let who = match decision.kind {
                 DecisionKind::Owner => "owner",
+                DecisionKind::OwnerSession => "owner, in session",
                 DecisionKind::Team => "team",
                 DecisionKind::Role => "role",
             };

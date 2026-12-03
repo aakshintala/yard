@@ -4,7 +4,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{EventRow, Store, StoreError, parsed, text};
+use super::{EventRow, Store, StoreError, text};
 use crate::conductor::{Event, ParkReason};
 use crate::types::{TicketId, Timestamp};
 
@@ -18,6 +18,10 @@ pub enum DecisionKind {
     /// A role's answer to the question pass, its ruling on findings held
     /// for it, or its note on an unpark. Settled when recorded.
     Role,
+    /// An owner answer given in a role's session and recorded by that role
+    /// (`docs/design/identities.md`, section 4a). It counts as an owner
+    /// answer until the owner retracts it.
+    OwnerSession,
 }
 
 /// What an unpark by `by` appends before `unparked`: `rounds.acknowledged` by
@@ -47,8 +51,13 @@ pub fn round_limit_acknowledgement(
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Decision {
-    pub ticket: TicketId,
-    /// Counts from 1 per ticket.
+    /// The ticket it is on; none for a decision whose subject is a topic
+    /// that names no ticket.
+    pub ticket: Option<TicketId>,
+    /// The board topic it is on, for an owner answer recorded in session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub topic: Option<i64>,
+    /// Counts from 1 per ticket, or per topic when there is no ticket.
     pub n: i64,
     pub kind: DecisionKind,
     /// The decision in one sentence.
@@ -61,17 +70,32 @@ pub struct Decision {
     pub ratified_by: Option<String>,
     /// When it was ratified.
     pub ratified_at: Option<Timestamp>,
+    /// The role that recorded an owner answer given in its session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recorded_by: Option<String>,
+    /// When the owner said an answer recorded in session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub said_at: Option<Timestamp>,
+    /// When the owner retracted it; it no longer counts from then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retracted_at: Option<Timestamp>,
 }
 
 impl Decision {
-    /// The id the roles and the note use: `D-<ticket>-<n>`.
+    /// The id the roles and the note use: `D-<ticket>-<n>`, or
+    /// `D-P<topic>-<n>` for one on a topic with no ticket.
     pub fn name(&self) -> String {
-        format!("D-{}-{}", self.ticket.0, self.n)
+        match (self.ticket, self.topic) {
+            (None, Some(topic)) => format!("D-P{topic}-{}", self.n),
+            (ticket, _) => format!("D-{}-{}", ticket.map_or(0, |t| t.0), self.n),
+        }
     }
 
-    /// An owner answer, or a team decision that has been ratified.
+    /// An owner answer, or a team decision that has been ratified, and not
+    /// retracted.
     pub fn settled(&self) -> bool {
-        self.kind != DecisionKind::Team || self.ratified_by.is_some()
+        self.retracted_at.is_none()
+            && (self.kind != DecisionKind::Team || self.ratified_by.is_some())
     }
 }
 
@@ -201,7 +225,8 @@ impl Store {
             |row| row.get(0),
         )?;
         Ok(Decision {
-            ticket,
+            ticket: Some(ticket),
+            topic: None,
             n,
             kind,
             text: sentence.to_string(),
@@ -209,28 +234,15 @@ impl Store {
             decided_by: decided_by.map(str::to_string),
             ratified_by: ratified_by.map(str::to_string),
             ratified_at,
+            recorded_by: None,
+            said_at: None,
+            retracted_at: None,
         })
     }
 
     /// A ticket's decisions, in the order they were made.
     pub fn decisions(&self, ticket: TicketId) -> Result<Vec<Decision>, StoreError> {
-        let mut statement = self.conn.prepare(
-            "SELECT n, kind, text, doc, decided_by, ratified_by, ratified_at FROM decisions
-             WHERE ticket_id = ?1 ORDER BY n",
-        )?;
-        let rows = statement.query_map([ticket.0], |row| {
-            Ok(Decision {
-                ticket,
-                n: row.get(0)?,
-                kind: parsed(row, 1)?,
-                text: row.get(2)?,
-                doc: row.get(3)?,
-                decided_by: row.get(4)?,
-                ratified_by: row.get(5)?,
-                ratified_at: row.get::<_, Option<i64>>(6)?.map(Timestamp),
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        self.select_decisions("WHERE ticket_id = ?1 ORDER BY n", params![ticket.0])
     }
 }
 

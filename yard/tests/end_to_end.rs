@@ -6276,3 +6276,75 @@ fn a_no_block_retry_is_counted_apart_from_a_refusal() {
         .collect();
     assert_eq!(rules, ["hub_rejected_prompt", "no_block"]);
 }
+
+/// An owner answer recorded in a role's session reaches the brief while it
+/// counts. Once the owner retracts it, the ticket is parked again on its
+/// questions, and the brief of the build that runs after the next answer
+/// does not carry it.
+#[test]
+fn a_retracted_owner_answer_is_absent_from_the_next_brief() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let questions = JobOutput::Questions {
+        questions: vec!["Does the widget refuse a fifth item or drop it?".to_string()],
+    };
+    world
+        .jobs
+        .script(JobKind::Questions, JobState::Succeeded, questions);
+    assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
+
+    let said = "Drop it silently";
+    let now = world.store.now();
+    let unparked = |by: &str| {
+        vec![
+            Event::QuestionsAnswered { by: by.to_string() }
+                .to_row()
+                .unwrap(),
+            ("unparked".to_string(), serde_json::json!({ "by": by })),
+        ]
+    };
+    let decision = world
+        .store
+        .record_owner_answer(
+            &yard::store::OwnerSaid {
+                ticket: Some(ticket),
+                topic: None,
+                text: said,
+                recorded_by: "surveyor",
+                said_at: now,
+            },
+            |_| Ok(Vec::new()),
+            |_| unparked("surveyor"),
+        )
+        .unwrap();
+    let retraction = world
+        .store
+        .retract_decision(&decision.name(), "owner")
+        .unwrap();
+    assert_eq!(retraction.reparked, Some(ticket));
+    // The park is the last record, so yardd launches nothing until a
+    // role answers again.
+    let rows = world.store.events(ticket).unwrap();
+    let last = yard::store::last_record(&rows).unwrap();
+    assert_eq!(
+        (last.name.as_str(), &last.payload["reason"]),
+        ("parked", &serde_json::json!("questions"))
+    );
+
+    let answer = "The widget refuses a fifth item with an error";
+    world
+        .store
+        .record_answer(
+            ticket,
+            "surveyor",
+            answer,
+            |_| Ok(Vec::new()),
+            |_| unparked("surveyor"),
+        )
+        .unwrap();
+    assert_eq!(world.run(ticket), done());
+    let started = world.jobs.started();
+    let build = started.iter().find(|s| s.kind == JobKind::Build).unwrap();
+    assert!(build.brief.contains(answer));
+    assert!(!build.brief.contains(said), "{}", build.brief);
+}
