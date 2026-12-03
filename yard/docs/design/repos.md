@@ -16,24 +16,31 @@ Three things stand in the way:
 
 ## 1. Can one host carry the load
 
-Local checks per ticket: one after the build, one per fix round, and one each time main is merged in before a rerun. The narrower builds that jobs run in their own sessions come on top (section 3) and are not in the figure. Yard's first 14 merged tickets averaged 1.4 fix rounds, so about 2.5 checks a ticket is the planning figure.
+Build time a day is tickets × builds per ticket × minutes per build. One build slot gives 1,440 minutes a day.
 
-Tickets a day that `B` build slots can check, when a check takes `T` minutes and slots are busy all day: `B × 1440 / (2.5 × T)`.
+Measured on the large repo over 7 to 8 days, at about 23 merges a day, by the role that runs its lanes:
 
-| Check time `T` | 1 slot | 2 slots | 4 slots |
+| Measure | Value |
+|---|---|
+| Checks at a job's end, per ticket | Mean 2.8, median 2, 90th percentile 6, most 13 |
+| All builds, those inside a job's own session included, per merged PR | About 7 |
+| Check time | Two humps, since the repo's check picks its work by changed path: median 2 to 6 minutes, 90th percentile 18 to 35 |
+| The build host | 24 cores, 30 GB of memory, about 5 to 7 GB available with 12 lanes running, swap full |
+
+Slots needed at 30 merges a day, `30 × builds × minutes / 1440`:
+
+| Builds per ticket | Mean 5 min | Mean 10 min | Mean 20 min |
 |---|---|---|---|
-| 5 min | 115 | 230 | 460 |
-| 20 min | 28 | 57 | 115 |
-| 40 min | 14 | 28 | 57 |
+| 3 (the conductor's checks only) | 0.3 | 0.6 | 1.3 |
+| 7 (every build) | 0.7 | 1.5 | 2.9 |
 
-So at 30 merges a day:
-- One build slot is not enough for any check over about 19 minutes.
-- Four slots carry a 40-minute check with half the slots' time to spare, and no more than that. A base run after each failed check (section 3) and a queue that is never perfectly full both eat into it.
-- Check time is the lever. Halving it is worth as much as doubling the slots, and slots are bounded by the host's memory.
+What follows:
+- On the average day two or three slots carry it. Slot count is not the first limit.
+- The tail fills slots: a ticket at the 90th percentile of both is 6 checks of 35 minutes, three and a half hours of one slot. A queue needs room for a few of those at once.
+- The host's limit is memory. How many builds may run at once is the host's memory over one build's peak, and nobody has measured the peak (section 6 does). Section 5 admits a build by memory, not by a fixed count alone.
+- Disk is the second limit: one build directory of this repo is about 57 GB, and a directory per lane is what holds 950 GB on the host today. Section 3 makes it one per slot.
 
-What makes a check slow that yard controls: each lane's worktree has its own build directory, so a lane's first check compiles the whole workspace from nothing. Section 3 removes that.
-
-UNVERIFIED: 2.5 checks a ticket for a large repo; the figure comes from 14 tickets of a small one. Section 6 measures it.
+UNVERIFIED: the mean check time; only the median and the 90th percentile were measured.
 
 ## 2. Settings a repo owns
 
@@ -48,6 +55,10 @@ UNVERIFIED: 2.5 checks a ticket for a large repo; the figure comes from 14 ticke
 | `required_checks` | `[]` | Names of the checks a pushed head must have before CI counts as green (section 4) |
 | `main_checks` | `required_checks` | Names of the checks that decide whether main is red (section 4) |
 | `lanes`, `builds` | none | This repo's ceiling on each host, under the host's own cap (section 5) |
+| `job_build_dir` | `slot` | Where a job's own builds put their output (section 3) |
+| `cache_max_gb` | none | Size at which a slot's build directory is removed (section 3) |
+| `build_free_gb` | `0` | Free space the lanes disk must have before a build of this repo starts: one cold build directory's size (section 5) |
+| `build_mem_gb` | `0` | Available memory a build of this repo needs before it starts: its measured peak (section 5) |
 
 Briefs gain the placeholder `{{base}}`, filled with the repo's `base_branch`. `briefs/review.md` and `briefs/review-behaviour.md` use it where they name `main`.
 
@@ -57,35 +68,55 @@ Rejected: a config file per repo, checked in to that repo. A lane could then cha
 
 ## 3. Build directories belong to slots, not lanes
 
-A check runs while holding one of the host's build slots, and a slot runs one check at a time. So a build directory per slot is never used by two builds at once, and it stays warm from one ticket's check to the next.
+A check runs while holding one of the host's build slots, and a slot runs one build at a time. That rule is hard: two build tools in one directory stop on its lock. So a build directory per slot is never used by two builds at once, and it stays warm from one ticket's check to the next.
 
-`check_env` values take two placeholders, filled when the check starts:
+### The conductor's check runs in the slot's own checkout
+
+A build tool may tie its cache to the path and the file times of the source it built. Cargo does for a workspace's own crates, so a warm directory used from a different worktree may rebuild every one of them. The check therefore does not run in the lane's worktree:
+
+| Item | Rule |
+|---|---|
+| The slot's checkout | `<worktrees>/.slots/<owner>/<name>/<slot>`, a worktree of the repo's clone that the worker makes once |
+| Before a check | The worker checks out the commit to be checked there, detached. Git rewrites only the files that differ from the last checkout, so paths never change and file times change only where content did |
+| The check | Runs in that checkout, with `check_env` filled. It checks a commit, which is what the conductor's check already does: the worktree's head, read before the check (contracts.md) |
+| The base run | After a failed check, the same slot checks out the base branch and runs the check again under `base_timeout_secs`, then is free. No separate base worktree (#184, D17) |
+
+`check_env` values take two placeholders, filled when the build starts:
 
 | Placeholder | Value |
 |---|---|
-| `{slot}` | The number of the build slot the check holds, from 1 |
+| `{slot}` | The number of the build slot held, from 1 |
 | `{cache}` | `<worktrees>/.cache/<owner>/<name>`, a directory the worker makes, on the lanes disk |
 
-A Rust repo sets `check_env = ["CARGO_TARGET_DIR={cache}/target-{slot}"]`. Yard knows nothing about cargo; any build tool with a cache directory uses the same two placeholders.
+A Rust repo sets `check_env = ["CARGO_TARGET_DIR={cache}/target-{slot}", "CARGO_INCREMENTAL=0"]`. Yard knows nothing about cargo; any build tool with a cache directory uses the same two placeholders.
 
-| Effect | Detail |
-|---|---|
-| Time | A check compiles what the ticket changed against the slot's last build, not the workspace from nothing |
-| Disk | `builds` build directories per repo per host, not one per lane. A parked ticket's worktree holds source only |
-| The base run | After a failed check, the base branch is checked out to one worktree per repo, `<worktrees>/.base/<owner>/<name>`, reused across runs, and built in the same slot's directory under `base_timeout_secs` (#184, D17) |
-| Cleaning | `yard cache clear --repo <r> [--host <h>]` removes the directories while no check of the repo runs on that host. `yard status` reports free space on each host's lanes disk |
+### Builds inside a job's session take a slot too
 
-A model job also builds: a build or fix job runs the narrowest tests for its change, and a merge-repair job runs the full check, each inside its own session. Today those builds hold no slot and use the worktree's own build directory, so on a large workspace each is a compile from nothing that the build cap does not count. They go through a slot too:
+A build or fix job runs the narrowest tests for its change, and a merge-repair job runs the full check, inside its own session. On the large repo those are most of the builds and most of the disk. Today they hold no slot.
 
 | Rule | Detail |
 |---|---|
-| The command | `yard slot run -- <command>`, on the job's PATH. It waits for a build slot on the job's host, runs the command with the repo's `check_env` filled for that slot, and frees the slot when the command ends or after `check_timeout_secs` |
-| The briefs | Every brief that tells a job to build or test tells it to do so through `yard slot run` |
-| Without it | A job that runs its build tool directly still works, in its worktree's own directory, outside the cap. `yard slot run` is the fast path, not a fence. The System tab counts builds started each way (section 6), so a brief that is ignored shows |
+| The command | `yard slot run -- <command>`, on the job's PATH. It waits for a build slot on the job's host, runs the command in the job's worktree with the repo's `check_env` filled for that slot, and frees the slot when the command ends, when the caller dies, or after `check_timeout_secs` |
+| The briefs | Every brief that tells a job to build or test tells it to do so through `yard slot run`. A repo that already wraps its build tool to take a slot points the wrapper at `yard slot run` |
+| Its build directory | The repo's `job_build_dir`: `slot` (default) uses the slot's directory through `check_env`; `worktree` leaves the build in the lane's worktree and only takes the slot |
+| Without it | A job that runs its build tool directly still works, in its worktree, outside the cap. `yard slot run` is the fast path, not a fence. Section 6 counts builds started each way, so a brief that is ignored shows |
 
-Rejected: one shared build directory per repo. Two checks at once would wait on its lock, which makes every extra build slot worthless. Rejected: a build directory per lane, kept warm. With a dozen lanes it is a dozen copies of the largest thing on the disk.
+A job's build runs from the lane's worktree, a different path each ticket, so with `slot` it may rebuild the workspace's own crates every time while keeping its dependencies warm. With `worktree` it is warm after the first build and costs a build directory per lane. Which is cheaper depends on the repo, so it is a key, and S0 measures it before the default is trusted.
 
-UNVERIFIED: that a slot's directory, reused across branches, gives the same check result as a clean build. Cargo's fingerprints are meant to guarantee it. The test: for the first week, CI on the pushed head is the clean build; a check that passes locally and fails the same test in CI with no flake record is counted on the System tab as `cache_suspect`, and the first one is investigated before the count is trusted.
+### Keeping the directories small
+
+| Rule | Detail |
+|---|---|
+| Size cap | `cache_max_gb` per repo (default none). Before a build, a slot directory over the cap is removed and that build is cold. A directory gathers what every branch built in it, so without a cap it only grows |
+| By hand | `yard cache clear --repo <r> [--host <h>]` removes them while no build of the repo runs on that host |
+| Shown | `yard status` reports free space on each guarded disk (section 5) and each slot directory's size |
+
+Rejected: one shared build directory per repo. Two builds at once would wait on its lock, which makes every extra slot worthless. Rejected: a build directory per lane, kept warm, as the only choice. With a dozen lanes it is a dozen copies of the largest thing on the disk.
+
+UNVERIFIED, each measured by S0 on the large repo before S3 is built:
+- That a check in the slot's checkout, after a checkout of another branch, recompiles only what differs.
+- What a job's build costs from a new worktree path against a warm slot directory: everything, or the workspace's own crates only.
+- That a reused directory gives the same result as a clean build. CI on the pushed head is the clean build: a check that passes locally and fails the same test in CI with no flake record counts as `cache_suspect` on the System tab, and the first one is investigated before the count is trusted.
 
 ## 4. Which checks count
 
@@ -113,16 +144,25 @@ The dispatcher places a ticket only when both the host's cap and the repo's have
 
 `yard caps --host <h> --lanes <n> --builds <n>` changes a host's caps while the service runs (#184, D25); it is flywheel's and admin's.
 
-Two guards stop a full host from taking more work. The worker reports both numbers in each heartbeat:
+Guards stop a full host from taking more work. The worker reports the numbers in each heartbeat:
 
-| Guard | Config, in `worker.toml` | Effect below the floor |
+| Guard | Config, in `worker.toml` | Effect past the limit |
 |---|---|---|
-| Free space on the lanes disk | `min_free_gb` (default 20) | The host is offered no new ticket and starts no check; running work goes on |
-| Free memory | `min_free_mem_pct` (default 10) | The same |
+| Free space on each disk a build writes to | `[[disks]]` entries of `path` and `min_free_gb`. Default: the lanes disk at 20. A host whose build tool keeps its registry, compiler cache or logs on another disk lists that disk too | The host is offered no new ticket and starts no build; running work goes on |
+| Available memory | `min_avail_mem_pct` (default 10): the memory the system says a new process can have (`MemAvailable` on Linux), not free memory. A host that caches files shows no free memory while builds still fit | The same |
+| Memory pressure, Linux only | `max_mem_pressure` (default none): the 60-second `some` average from `/proc/pressure/memory`. It rises before available memory runs out | The same |
 
-Each is a wait condition `host:<name>:disk` or `host:<name>:memory` (parks.md section 1), so one alert goes to switchyard and nothing parks.
+Each is a wait condition, `host:<name>:disk` or `host:<name>:memory` (parks.md section 1), so one alert goes to switchyard and nothing parks.
 
-A check's own thread count is the repo's business: it sets `CARGO_BUILD_JOBS` or its test runner's thread variable in `check_env`. `worker.toml` gains `check_env`, appended after the repo's, so a small host can lower them for itself.
+A floor read when a ticket is placed does not stop three link steps peaking together. So a build is admitted by what it needs, each time one starts:
+
+| Rule | Detail |
+|---|---|
+| Memory | A build of a repo starts only while available memory is at least `build_mem_gb` plus the floor. Otherwise it waits for its slot as if none were free |
+| Disk | The same with `build_free_gb` on the lanes disk |
+| Setting them | Section 6 reports each repo's peak memory per build and its build directory's size; the role that owns the host sets the two keys from those. Until they are set, `builds` alone bounds the host, as today |
+
+A build's own thread count is the repo's business: it sets `CARGO_BUILD_JOBS` or its test runner's thread variable in `check_env`. Builds at once times threads per build should not pass the host's cores; `yard doctor` warns when a host's `builds` times a `*_JOBS` value in `check_env` does. `worker.toml` gains `check_env`, appended after the repo's, so a small host can lower them for itself.
 
 ## 6. What to measure
 
@@ -134,25 +174,39 @@ A check's own thread count is the repo's business: it sets `CARGO_BUILD_JOBS` or
 | `check_minutes` | Median and 90th percentile time of a check, and of a base run |
 | `slot_busy_pct` | Share of the time the host's build slots were held |
 | `slot_wait_minutes` | Median and 90th percentile time a check waited for a slot |
+| `build_peak_mem_gb` | Median and most memory one build used, from the build's process group |
+| `slot_dir_gb` | Each slot directory's size |
 | `cache_suspect` | Section 3's count |
 | `job_builds` | Builds jobs ran through `yard slot run`, and their slot minutes, so section 1's arithmetic can count them |
 
 `slot_busy_pct` above 80 with `slot_wait_minutes` rising is the sign the host is the limit, and section 1's table says what one more slot or a shorter check buys.
 
+## Not in this document
+
+Choosing a model by quota. Lanes on the large repo are paced by quota across several providers: a reading per provider when a job is placed, a floor per provider, the next model on the ladder when one has no headroom, and "no reading" treated as unknown, not as empty. Spec 4.4 says the conductor does this; it is not built. It gets its own design.
+
 ## Contract changes
 
 | Where | Change |
 |---|---|
-| contracts.md Config | The `[repos.<name>]` keys of section 2; `worker.toml` `min_free_gb`, `min_free_mem_pct`, `check_env` |
+| contracts.md Config | The `[repos.<name>]` keys of section 2; `worker.toml` `[[disks]]`, `min_avail_mem_pct`, `max_mem_pressure`, `check_env` |
 | contracts.md Conductor | CI is green by section 4's rule; the merge step judges the checks again |
 | contracts.md Service | Main is red by `main_checks`; the two host guards as wait conditions; `yard caps`; `yard cache clear` |
 | contracts.md Events, `check.started` | Adds `slot` |
-| worker.md section 2, `heartbeat` | Adds `free_gb`, `free_mem_pct` |
-| spec.md 4.4 | "Builds and checks take a slot ..." gains: a check's build directory belongs to its slot |
+| worker.md section 2, `heartbeat` | Adds `disks[]` (`path`, `free_gb`), `avail_mem_pct`, `mem_pressure` |
+| spec.md 4.4 | "Builds and checks take a slot ..." gains: a build's directory belongs to its slot, and the conductor's check runs in the slot's own checkout |
 
 ## Tickets
 
-Each is filed by the coordinator. S1 and S2 take the place of #184's D15, D16, D18 and D19; S3 takes D17; S5 takes D25. #171 and #164 stand as filed and S4 depends on them.
+Each is filed by the coordinator. S1 and S2 take the place of #184's D15, D16, D18 and D19; S3 takes D17; S5 takes D25. S0 comes first: S3's defaults wait on its numbers. #171 and #164 stand as filed and S4 depends on them.
+
+### S0. Measure a reused build directory on the large repo
+
+No code. Run by the role that owns the build host, on that host.
+
+Done when:
+- [ ] A report on the ticket gives, for the large repo: a cold check's time and build directory size; the time of a second check in the same checkout after checking out a branch that changes one leaf crate, and one that changes a shared crate; the time of the same build from a second worktree path against the first's warm directory, with which crates rebuilt; and one build's peak memory.
+- [ ] The report says which `job_build_dir` is cheaper for that repo, and proposes its `build_mem_gb`, `build_free_gb` and `cache_max_gb`.
 
 ### S1. Per-repo check settings
 
@@ -167,16 +221,16 @@ Done when:
 - [ ] `yard ticket new --repo` refuses an unconfigured repo; the dispatcher logs each skipped ticket once and `yard status` lists them.
 - [ ] Tests: both.
 
-### S3. Build directories per slot, and one base worktree per repo
+### S3. Build directories and checkouts per slot
 
-Depends on: S1.
+Depends on: S0, S1.
 
 Done when:
-- [ ] A check is given its slot's number; `{slot}` and `{cache}` are filled in `check_env`; `check.started` carries `slot`.
-- [ ] The base run uses `<worktrees>/.base/<owner>/<name>`, reused, in the failed check's slot, under `base_timeout_secs`.
-- [ ] `yard cache clear` exists and is refused while a check of that repo runs on that host; `yard status` shows free space on each host's lanes disk.
-- [ ] `yard slot run -- <command>` takes a slot on the caller's host with the lane's token, fills `check_env`, and frees the slot at exit or timeout, also when the caller dies; the build, fix and merge briefs name it.
-- [ ] Tests on the fake runner: two checks at once get different `{slot}` values and a later check reuses one; `yard slot run` waits while every slot is held and its slot is freed when its caller is killed; two failed checks in a row reuse one base worktree.
+- [ ] A check is given its slot's number and runs in the slot's checkout at the commit to be checked; `{slot}` and `{cache}` are filled in `check_env`; `check.started` carries `slot`.
+- [ ] The base run happens in the same slot's checkout under `base_timeout_secs`.
+- [ ] `yard slot run -- <command>` takes a slot on the caller's host with the lane's token, fills `check_env` by `job_build_dir`, and frees the slot at exit, at timeout and when the caller dies; the build, fix and merge briefs name it.
+- [ ] A slot directory over `cache_max_gb` is removed before the next build in it; `yard cache clear` exists and is refused while a build of that repo runs on that host; `yard status` shows each guarded disk's free space and each slot directory's size.
+- [ ] Tests on the fake runner: two checks at once get different slots and a later check reuses one, in the same checkout path; a failed check's base run uses the same slot; `yard slot run` waits while every slot is held and its slot is freed when its caller is killed; a directory over the cap is removed.
 
 ### S4. Required checks and main's checks
 
@@ -192,14 +246,16 @@ Depends on: parks.md P2 for the wait conditions.
 
 Done when:
 - [ ] `[repos.<name>] lanes` and `builds` hold per host; `yard caps` changes a host's caps with no restart.
-- [ ] The worker's heartbeat carries `free_gb` and `free_mem_pct`; below a floor the host is offered no ticket and starts no check, as a wait condition.
+- [ ] The worker's heartbeat carries each guarded disk's free space, available memory and, on Linux, memory pressure; past a limit the host is offered no ticket and starts no build, as a wait condition.
+- [ ] A build starts only while the host has `build_mem_gb` plus the floor available and `build_free_gb` free on the lanes disk; otherwise it waits for its slot.
 - [ ] `worker.toml` `check_env` is appended to the repo's.
-- [ ] Tests on fakes: a repo at its ceiling leaves a host slot for another repo; a host below `min_free_gb` gets no placement and one alert, and placement resumes when space returns.
+- [ ] Tests on fakes: a repo at its ceiling leaves a host slot for another repo; a host whose disk is below its floor gets no placement and one alert, and placement resumes when space returns; a host with free memory 0 and available memory above the floor still takes work; a build needing more memory than is available waits and starts when it is.
 
 ### S6. Check and slot measures
 
 Depends on: S3.
 
 Done when:
+- [ ] The worker records each build's peak memory.
 - [ ] `GET /api/system` returns the fields of section 6 per repo and host, and the System tab shows them.
 - [ ] Test: a store with known checks and slot holds gives the expected figures.
