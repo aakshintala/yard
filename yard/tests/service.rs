@@ -89,6 +89,28 @@ impl Lanes for FakeLanes {
     }
 }
 
+/// A new, empty, owner-only directory under `/tmp`, named for this process,
+/// the clock and `name`.
+fn private_dir(name: &str) -> PathBuf {
+    use std::os::unix::fs::DirBuilderExt;
+    for attempt in 0u32.. {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .subsec_nanos();
+        let dir = PathBuf::from("/tmp").join(format!(
+            "ys-{}-{nanos:x}{attempt}-{name}",
+            std::process::id()
+        ));
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return dir,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("create {}: {e}", dir.display()),
+        }
+    }
+    unreachable!()
+}
+
 struct World {
     dir: PathBuf,
     config_path: PathBuf,
@@ -105,11 +127,11 @@ impl World {
     }
 
     fn with(name: &str, edit: impl FnOnce(String) -> String) -> World {
-        // A fixed short root, not `temp_dir()`: a long `TMPDIR` pushes the
-        // socket path past the 104-byte `sockaddr_un` limit on macOS.
-        let dir = PathBuf::from("/tmp").join(format!("yard-svc-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        // A short root, not `temp_dir()`: a long `TMPDIR` pushes the socket
+        // path past the 104-byte `sockaddr_un` limit on macOS. The directory
+        // is new (`create_dir` fails on an existing one, so a stale directory
+        // of another user is skipped, never reused) and private (0700).
+        let dir = private_dir(name);
         let example = include_str!("../yard.example.toml");
         let config_path = dir.join("yard.toml");
         std::fs::write(&config_path, edit(example.to_string())).unwrap();
