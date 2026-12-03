@@ -57,6 +57,7 @@ fn world_at(
         listen: "127.0.0.1:7878".parse().unwrap(),
         origin: Some(origin.to_string()),
         rp_id: None,
+        session_days: 7,
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -69,6 +70,7 @@ fn world_at(
             listen: addr,
             rp_id: Some("localhost".to_string()),
             origin: Some(format!("http://localhost:{}", addr.port())),
+            session_days: 7,
         });
     }
     let console = Console {

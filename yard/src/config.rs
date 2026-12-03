@@ -154,6 +154,13 @@ pub struct Console {
     /// start. Absent, the console takes no writes.
     #[serde(default)]
     pub rp_id: Option<String>,
+    /// Days a sign-in lasts before the owner signs in again.
+    #[serde(default = "session_days")]
+    pub session_days: u32,
+}
+
+fn session_days() -> u32 {
+    7
 }
 
 /// An origin is a scheme, `http` or `https`, and a host with an optional

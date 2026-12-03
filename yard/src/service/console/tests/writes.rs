@@ -1,15 +1,15 @@
 //! The topic writes through a socket: reply, close, answer and note, with a
-//! test per status code. Each write is signed by an enrolled passkey.
+//! test per status code. Each is a session write, made in the session of an
+//! enrolled passkey, but an answer to a keep-list question, which is signed.
 
 use super::passkey::{Authenticator, enrolled, request, sign};
-use super::topics::Q95;
+use super::topics::{Q2, Q95};
 use super::*;
 use crate::store::{NewPost, PostKind, Topic};
 
-/// `body` posted as JSON to `path`, signed by `phone`.
+/// `body` posted as JSON to `path`, in `phone`'s session.
 fn post_json(addr: SocketAddr, phone: &Authenticator, path: &str, body: &str) -> (String, Value) {
-    let assertion = sign(addr, phone, path, body);
-    let answer = request(addr, "POST", path, body, Some(&assertion));
+    let answer = request(addr, Some(&phone.session), "POST", path, body, None);
     let value = serde_json::from_str(self::body(&answer)).unwrap_or(Value::Null);
     (status(&answer).to_string(), value)
 }
@@ -160,13 +160,13 @@ fn a_write_needs_json_under_the_size_limit_and_a_post() {
     let before = posts(&world);
     for (path, body) in &paths {
         for content_type in ["Content-Type: text/plain\r\n", ""] {
-            let assertion = sign(world.addr, &phone, path, body);
             let answer = send(
                 world.addr,
                 format!(
                     "POST {path} HTTP/1.1\r\nOrigin: http://{}\r\n{content_type}\
-                     X-Yard-Assertion: {assertion}\r\nContent-Length: {}\r\n\r\n{body}",
+                     Cookie: yard_session={}\r\nContent-Length: {}\r\n\r\n{body}",
                     world.addr,
+                    phone.session,
                     body.len()
                 )
                 .as_bytes(),
@@ -194,14 +194,14 @@ fn a_write_needs_json_under_the_size_limit_and_a_post() {
     assert_eq!(posts(&world), before, "nothing written");
 
     let (path, body) = &paths[0];
-    let assertion = sign(world.addr, &phone, path, body);
     let charset = send(
         world.addr,
         format!(
             "POST {path} HTTP/1.1\r\nOrigin: http://{}\r\n\
              Content-Type: application/json; charset=utf-8\r\n\
-             X-Yard-Assertion: {assertion}\r\nContent-Length: {}\r\n\r\n{body}",
+             Cookie: yard_session={}\r\nContent-Length: {}\r\n\r\n{body}",
             world.addr,
+            phone.session,
             body.len()
         )
         .as_bytes(),
@@ -408,34 +408,131 @@ fn a_note_is_refused_with_the_status_the_table_names() {
     assert!(world.store.open_topics("owner").unwrap().is_empty());
 }
 
-/// The write at `paths[at]` sent with no assertion: 401, and nothing written.
-fn unsigned_writes_nothing(name: &str, at: usize) {
-    let (world, _phone) = enrolled(name);
+/// The write at `paths[at]` sent with no session: 401 `sign_in`, and nothing
+/// written, even with a good assertion.
+fn sessionless_writes_nothing(name: &str, at: usize) {
+    let (world, phone) = enrolled(name);
     let (path, body) = &write_paths(&world)[at];
     let before = posts(&world);
-    let answer = request(world.addr, "POST", path, body, None);
-    assert_eq!(status(&answer), "401", "{path}: {answer}");
+    let assertion = sign(world.addr, &phone, path, body);
+    for assertion in [None, Some(assertion.as_str())] {
+        let answer = request(world.addr, None, "POST", path, body, assertion);
+        assert_eq!(status(&answer), "401", "{path}: {answer}");
+        let value: Value = serde_json::from_str(self::body(&answer)).unwrap();
+        assert_eq!(value["error"], "sign_in", "{value}");
+    }
     assert_eq!(posts(&world), before, "nothing written");
 }
 
 #[test]
-fn a_reply_without_an_assertion_gets_401_and_writes_nothing() {
-    unsigned_writes_nothing("w-reply-unsigned", 0);
+fn a_reply_without_a_session_gets_401_and_writes_nothing() {
+    sessionless_writes_nothing("w-reply-unsigned", 0);
 }
 
 #[test]
-fn a_close_without_an_assertion_gets_401_and_writes_nothing() {
-    unsigned_writes_nothing("w-close-unsigned", 1);
+fn a_close_without_a_session_gets_401_and_writes_nothing() {
+    sessionless_writes_nothing("w-close-unsigned", 1);
 }
 
 #[test]
-fn an_answer_without_an_assertion_gets_401_and_writes_nothing() {
-    unsigned_writes_nothing("w-answer-unsigned", 2);
+fn an_answer_without_a_session_gets_401_and_writes_nothing() {
+    sessionless_writes_nothing("w-answer-unsigned", 2);
 }
 
 #[test]
-fn a_note_without_an_assertion_gets_401_and_writes_nothing() {
-    unsigned_writes_nothing("w-note-unsigned", 3);
+fn a_note_without_a_session_gets_401_and_writes_nothing() {
+    sessionless_writes_nothing("w-note-unsigned", 3);
+}
+
+#[test]
+fn session_writes_are_recorded_with_the_passkey_label_and_unsigned() {
+    let (world, phone) = enrolled("w-recorded");
+    let paths = write_paths(&world);
+    for (path, body) in &paths {
+        let (status, value) = post_json(world.addr, &phone, path, body);
+        assert_eq!(status, "200", "{path}: {value}");
+    }
+    let answers = world.store.owner_answers("surveyor").unwrap();
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].passkey.as_deref(), Some("phone"));
+    assert!(!answers[0].signed);
+}
+
+/// A keep-list question to the owner, and the path of its answer.
+fn keep_list_question(world: &World) -> String {
+    let question = root(world, "switchyard", "owner", PostKind::Question, Q2);
+    format!("/api/questions/{question}/answer")
+}
+
+#[test]
+fn a_session_alone_cannot_answer_a_keep_list_question_or_press_a_button() {
+    let (world, phone) = enrolled("w-keep-list");
+    let path = keep_list_question(&world);
+    let before = posts(&world);
+    let s = Some(phone.session.as_str());
+    for (path, body) in [
+        (path.as_str(), r#"{"option": "A"}"#),
+        ("/api/actions/pause", "{}"),
+        ("/api/actions/resume", "{}"),
+        ("/api/actions/stop-lane", r#"{"ticket": "t-1"}"#),
+    ] {
+        let answer = request(world.addr, s, "POST", path, body, None);
+        assert_eq!(status(&answer), "401", "{path}: {answer}");
+        let value: Value = serde_json::from_str(self::body(&answer)).unwrap();
+        assert_eq!(value["error"], "assertion_required", "{value}");
+    }
+    assert_eq!(posts(&world), before, "nothing written");
+    assert!(!world.shared.lock().paused);
+}
+
+#[test]
+fn a_signed_answer_to_a_keep_list_question_is_stored_signed() {
+    let (world, phone) = enrolled("w-keep-list-signed");
+    let path = keep_list_question(&world);
+    let body = r#"{"option": "A"}"#;
+    let assertion = sign(world.addr, &phone, &path, body);
+    let s = Some(phone.session.as_str());
+    let answer = request(world.addr, s, "POST", &path, body, Some(&assertion));
+    assert_eq!(status(&answer), "200", "{answer}");
+    let answers = world.store.owner_answers("switchyard").unwrap();
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].post.body, "A. Install it now");
+    assert_eq!(answers[0].passkey.as_deref(), Some("phone"));
+    assert!(answers[0].signed);
+}
+
+#[test]
+fn a_refused_signed_answer_leaves_its_challenge_for_a_retry() {
+    let (world, phone) = enrolled("w-keep-list-retry");
+    let path = keep_list_question(&world);
+    let s = Some(phone.session.as_str());
+    // An option the question lacks: the write fails, and nothing is consumed.
+    let body = r#"{"option": "Z"}"#;
+    let assertion = sign(world.addr, &phone, &path, body);
+    let answer = request(world.addr, s, "POST", &path, body, Some(&assertion));
+    assert_eq!(status(&answer), "400", "{answer}");
+    let answer = request(world.addr, s, "POST", &path, body, Some(&assertion));
+    assert_eq!(status(&answer), "400", "{answer}");
+    assert!(world.store.owner_answers("switchyard").unwrap().is_empty());
+}
+
+#[test]
+fn two_submissions_of_one_signed_answer_at_once_answer_once() {
+    let (world, phone) = enrolled("w-keep-list-race");
+    let path = keep_list_question(&world);
+    let body = r#"{"option": "B"}"#;
+    let assertion = sign(world.addr, &phone, &path, body);
+    let (addr, s) = (world.addr, Some(phone.session.as_str()));
+    let (path, assertion) = (path.as_str(), assertion.as_str());
+    let answers: Vec<String> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..4)
+            .map(|_| scope.spawn(move || request(addr, s, "POST", path, body, Some(assertion))))
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let ran = answers.iter().filter(|a| status(a) == "200").count();
+    assert_eq!(ran, 1, "{answers:?}");
+    assert_eq!(world.store.owner_answers("switchyard").unwrap().len(), 1);
 }
 
 #[test]
