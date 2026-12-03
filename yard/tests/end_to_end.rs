@@ -3766,12 +3766,15 @@ fn a_commit_by_hand_at_the_merge_step_is_not_hidden_under_a_merge_of_main() {
     commit_by_hand_at_the_merge_step(MergeMain::Merged(sha("m1")));
 }
 
-/// A PR conflicting at the merge step parks; someone commits x9 in the
-/// worktree, not a merge of main, and unparks. `merge` is what merging main
-/// would then give. x9 is checked, pushed and reviewed twice before merge.
+/// A PR conflicting at the merge step parks once its repair leaves markers;
+/// someone commits x9 in the worktree, not a merge of main, and unparks.
+/// `merge` is what merging main would then give. x9 is checked, pushed and
+/// reviewed twice before merge.
 fn commit_by_hand_at_the_merge_step(merge: MergeMain) {
     let world = World::new();
+    world.git.set_repair(FakeRepair::Markers);
     let conflict = MergeMain::Conflict {
+        main: sha("main1"),
         paths: vec!["src/widget.rs".to_string()],
     };
     let (ticket, report) = conflicting_at_merge(&world, conflict);
