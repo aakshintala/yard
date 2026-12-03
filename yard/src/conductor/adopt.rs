@@ -97,7 +97,9 @@ fn head_moved_park(ticket: TicketId, rows: &[EventRow]) -> Result<i64, String> {
 /// The worktree's head when the worktree is clean, the head is the PR's head
 /// on GitHub, and it descends from the last pushed commit; else the refusal.
 /// The worktree is read last, after GitHub and the fetch `is_ancestor` makes,
-/// so an edit or a commit made while those wait is seen.
+/// so an edit or a commit made while those wait is seen. One made after this
+/// last read is the next pass's to catch, as on any head: a commit is
+/// `worktree.moved`, checked and reviewed before any push or merge.
 fn verify(
     git: &dyn Git,
     github: &dyn GitHub,

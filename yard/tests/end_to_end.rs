@@ -4627,3 +4627,46 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
     assert_ne!(verifies[0].payload["job"], left.id.0);
     assert_eq!(verifies[0].payload["commit"], "c4");
 }
+
+#[test]
+fn a_commit_made_just_after_an_adoption_is_moved_checked_and_reviewed_before_the_merge() {
+    let world = World::new();
+    let (ticket, by_hand) = hand_pushed(&world, CheckState::Pending);
+    world.git.leave_unchanged_for(2);
+    adopt(&world, ticket).unwrap();
+    // A role commits c3 between adopt's last read of the worktree and its
+    // append: nothing serializes yard with an editor.
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    let late = world.git.commit(&worktree, "late edit").unwrap();
+    assert_ne!(late, by_hand);
+    // Not pushed: GitHub still shows the adopted c2.
+    let green = FakeGitHub::snapshot(&by_hand, CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
+    // Yard pushed c3 itself; GitHub catches up.
+    assert_eq!(world.git.pushed().last(), Some(&late));
+    let caught_up = FakeGitHub::snapshot(&late, CheckState::Passed);
+    world.github.set_pr(PrNumber(1), caught_up).unwrap();
+    let passes = (0..6).take_while(|_| world.run(ticket) != done()).count();
+    assert!(passes < 6, "{:?}", world.record(ticket));
+
+    let events = world.store.events(ticket).unwrap();
+    let adopted = events
+        .iter()
+        .rposition(|e| e.name == "head.adopted")
+        .unwrap();
+    let after: Vec<_> = events[adopted..].iter().collect();
+    let moved = after
+        .iter()
+        .position(|e| e.name == "worktree.moved")
+        .unwrap();
+    assert_eq!(after[moved].payload["commit"], late.0);
+    let checked = after.iter().position(|e| e.name == "check.done").unwrap();
+    assert!(moved < checked);
+    assert_eq!(after[checked].payload["commit"], late.0);
+    for review in after.iter().filter(|e| e.name == "review.done") {
+        assert_eq!(review.payload["commit"], late.0);
+    }
+    let merged = after.iter().position(|e| e.name == "merge.done").unwrap();
+    assert!(checked < merged);
+}
