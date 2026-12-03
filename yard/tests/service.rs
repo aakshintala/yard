@@ -21,7 +21,7 @@ use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{JobKind, JobOutput, JobRunner, JobSpec, JobState};
 use yard::service::server::{Request, Response, Server};
 use yard::service::{Lanes, Ports, Shared, run_pass};
-use yard::store::{Caps, NewTicket, Store, TicketKind};
+use yard::store::{Caps, NewTicket, PostKind, Store, TicketKind};
 use yard::types::{TicketId, Tier, Timestamp};
 
 /// Passes over the fakes. One pass at a time: each holds the fakes.
@@ -549,6 +549,13 @@ fn the_spend_brake_stops_a_ticket_at_three_times_the_median() {
     let stop = events.last().unwrap();
     assert_eq!(stop.name, "spend.stopped");
     assert_eq!(stop.payload["median_tokens"], 100);
+    let bodies: Vec<String> = alerts(&world).into_iter().map(|(_, body)| body).collect();
+    assert_eq!(
+        bodies,
+        ["t-4 stopped by the spend brake: yard unpark lets it run"]
+    );
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["parked"][0]["reason"], "spend");
 
     // Once unparked, the brake lets it run.
     world.ask(&["unpark", "t-4", "--by", "flywheel"]);
@@ -1536,7 +1543,16 @@ fn a_busy_database_does_not_stop_an_existing_command_with_a_valid_token() {
     lock.execute_batch("BEGIN IMMEDIATE").unwrap();
     let response = ask_as(&world, &["pause"], own() + 1, Some(&token));
     lock.execute_batch("ROLLBACK").unwrap();
-    assert!(matches!(response, Response::Ok(_)), "{response:?}");
+    let Response::Ok(output) = response else {
+        panic!("{response:?}")
+    };
+    // The parked list cannot be read while the store is busy.
+    assert_eq!(output.value["parked"], json!(null));
+    assert!(
+        output.text.contains("parked: unreadable ("),
+        "{}",
+        output.text
+    );
 }
 
 /// A world under `enforce = "on"`, which loads only with the service host's
@@ -2381,4 +2397,149 @@ fn under_on_a_worker_creates_no_ticket_through_the_command() {
     let filed = ask_as(&world, &new, role_uid(), Some(&flywheel));
     assert!(matches!(filed, Response::Ok(_)), "{filed:?}");
     assert_eq!(world.store.list_tickets().unwrap().len(), 1);
+}
+
+/// The alerts `yardd` has posted, oldest first: addressee and body.
+fn alerts(world: &World) -> Vec<(String, String)> {
+    let posts = world.store.posts_since(Timestamp(0)).unwrap();
+    let alerts = posts
+        .into_iter()
+        .filter(|post| post.kind == PostKind::Alert);
+    alerts
+        .inspect(|post| assert_eq!(post.sender, "yardd"))
+        .map(|post| (post.addressee, post.body))
+        .collect()
+}
+
+#[test]
+fn a_park_posts_one_alert_naming_the_ticket() {
+    let mut world = World::new("alert-park");
+    let a = world.ticket("a", TicketKind::Task);
+    {
+        let jobs = world.lanes.jobs.lock().unwrap();
+        jobs.script(JobKind::Build, JobState::Failed, JobOutput::None);
+    }
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.last_event(a), "parked");
+    let alerts = alerts(&world);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert_eq!(alerts[0].0, "flywheel");
+    assert!(
+        alerts[0].1.starts_with("t-1 parked at build: job_failed"),
+        "{alerts:?}"
+    );
+    let posts = world.store.posts_since(Timestamp(0)).unwrap();
+    assert_eq!(posts[0].ticket, Some(a));
+
+    // A parked ticket is not launched, so it raises no second alert.
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), []);
+    assert_eq!(self::alerts(&world).len(), 1);
+}
+
+#[test]
+fn alerts_go_to_the_configured_role() {
+    let mut world = World::with("alert-to", |text| {
+        text.replacen("alerts_to = \"flywheel\"", "alerts_to = \"surveyor\"", 1)
+    });
+    world.ticket("a", TicketKind::Task);
+    {
+        let jobs = world.lanes.jobs.lock().unwrap();
+        jobs.script(JobKind::Build, JobState::Failed, JobOutput::None);
+    }
+    world.tick();
+    let to: Vec<String> = alerts(&world).into_iter().map(|(to, _)| to).collect();
+    assert_eq!(to, ["surveyor"]);
+}
+
+#[test]
+fn a_pass_failed_park_posts_an_alert() {
+    let mut world = World::new("alert-pass-failed");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    world.lanes.errors.store(3, Ordering::SeqCst);
+    for _ in 0..3 {
+        assert_eq!(world.tick(), [a]);
+        world.clock.advance(WAIT);
+    }
+    assert_eq!(world.last_event(a), "parked");
+    let alerts = alerts(&world);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(
+        alerts[0].1.starts_with("t-1 parked at claim: pass_failed"),
+        "{alerts:?}"
+    );
+    assert!(alerts[0].1.contains("cannot lock ref"), "{alerts:?}");
+}
+
+#[test]
+fn main_turning_red_and_green_posts_one_alert_each() {
+    let mut world = World::new("alert-main");
+    world.lanes.green.store(false, Ordering::SeqCst);
+    world.tick();
+    world.clock.advance(WAIT);
+    world.tick();
+    world.lanes.green.store(true, Ordering::SeqCst);
+    world.clock.advance(WAIT);
+    world.tick();
+    world.clock.advance(WAIT);
+    world.tick();
+    let bodies: Vec<String> = alerts(&world).into_iter().map(|(_, body)| body).collect();
+    assert_eq!(
+        bodies,
+        [
+            "main of example/widgets is red: nothing new launches there and its merges wait",
+            "main of example/widgets is green again",
+        ]
+    );
+}
+
+#[test]
+fn a_failed_backup_posts_one_alert_until_a_backup_succeeds() {
+    let mut world = World::new("alert-backup");
+    let dir = world.config().service.backup_dir.clone();
+    // A file where the backup directory goes: every backup fails.
+    std::fs::write(&dir, "").unwrap();
+    for _ in 0..2 {
+        assert!(world.dispatcher.tick().is_err());
+        world.clock.advance(WAIT);
+    }
+    assert_eq!(alerts(&world).len(), 1);
+    assert!(alerts(&world)[0].1.starts_with("a backup failed: "));
+
+    std::fs::remove_file(&dir).unwrap();
+    world.tick();
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::write(&dir, "").unwrap();
+    world.clock.advance(Duration::from_secs(3_600));
+    assert!(world.dispatcher.tick().is_err());
+    assert_eq!(alerts(&world).len(), 2);
+}
+
+#[test]
+fn status_lists_parked_tickets_with_reason_and_age() {
+    let mut world = World::new("status-parked");
+    let a = world.ticket("a", TicketKind::Task);
+    {
+        let jobs = world.lanes.jobs.lock().unwrap();
+        jobs.script(JobKind::Build, JobState::Failed, JobOutput::None);
+    }
+    world.tick();
+    world.clock.advance(Duration::from_secs(2 * 3_600));
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["parked"][0]["ticket"], json!(a));
+    assert_eq!(status.value["parked"][0]["reason"], "job_failed");
+    assert_eq!(status.value["parked"][0]["step"], "build");
+    assert!(
+        status
+            .text
+            .contains("parked: t-1 (job_failed at build, 2h)"),
+        "{}",
+        status.text
+    );
+
+    world.ask(&["unpark", "t-1", "--by", "flywheel"]);
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["parked"], json!([]));
+    assert!(status.text.contains("parked: none"), "{}", status.text);
 }

@@ -257,6 +257,14 @@ pub struct Service {
     /// Absent, no listener runs and every host runs its jobs in `yardd`.
     #[serde(default)]
     pub worker_listen: Option<std::net::SocketAddr>,
+    /// The role `yardd`'s alerts are posted to: parks, round alerts, spend
+    /// stops, main turning red or green, failed backups. Default `flywheel`.
+    #[serde(default = "default_alerts_to")]
+    pub alerts_to: String,
+}
+
+fn default_alerts_to() -> String {
+    "flywheel".to_string()
 }
 
 fn default_tick_secs() -> u64 {
@@ -514,6 +522,15 @@ impl Config {
             return Err(serde::de::Error::custom(format!(
                 "host {name} has a worker_token but [service] worker_listen is missing: \
                  its worker has nowhere to connect"
+            )));
+        }
+        let to = &config.service.alerts_to;
+        let mut chars = to.chars();
+        let named = chars.next().is_some_and(|first| first.is_ascii_lowercase())
+            && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if !named {
+            return Err(serde::de::Error::custom(format!(
+                "[service] alerts_to {to:?} is not a board name: [a-z][a-z0-9-]*"
             )));
         }
         let in_process = config

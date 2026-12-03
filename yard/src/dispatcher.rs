@@ -34,6 +34,7 @@ use crate::conductor::{
 };
 use crate::config::Config;
 use crate::ports::clock::Clock;
+use crate::service::alerts::{alert, park_text, pass_alerts};
 use crate::service::{Lanes, Shared, holder};
 use crate::store::{Caps, EventRow, Spend, Store, StoreError, Ticket, TicketKind, TicketState};
 use crate::types::{TicketId, Timestamp};
@@ -63,6 +64,9 @@ pub struct Dispatcher {
     shared: Arc<Shared>,
     passes: Vec<JoinHandle<()>>,
     last_backup: Option<Timestamp>,
+    /// The last backup failed: its alert is posted, and the next failure
+    /// posts none until a backup succeeds.
+    backup_failing: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -92,6 +96,7 @@ impl Dispatcher {
             shared,
             passes: Vec::new(),
             last_backup: None,
+            backup_failing: false,
         })
     }
 
@@ -121,6 +126,17 @@ impl Dispatcher {
         self.passes.retain(|pass| !pass.is_finished());
         let now = self.clock.now();
         let backup = self.backup(now);
+        if backup.is_err() != self.backup_failing {
+            self.backup_failing = backup.is_err();
+            if let Err(error) = &backup {
+                alert(
+                    &self.store,
+                    &self.config,
+                    None,
+                    &format!("a backup failed: {error}"),
+                );
+            }
+        }
         if let Err(error) = self.store.fire_due() {
             eprintln!("yardd: firing timed commitments: {error}");
         }
@@ -146,8 +162,18 @@ impl Dispatcher {
                 true => self.shared.lock().red.insert(repo.clone()),
                 false => self.shared.lock().red.remove(repo),
             };
-            if let Err(error) = self.store.record_main(repo, red) {
-                eprintln!("yardd: recording main of {repo}: {error}");
+            match self.store.record_main(repo, red) {
+                Ok(true) => {
+                    let text = match red {
+                        true => format!(
+                            "main of {repo} is red: nothing new launches there and its merges wait"
+                        ),
+                        false => format!("main of {repo} is green again"),
+                    };
+                    alert(&self.store, &self.config, None, &text);
+                }
+                Ok(false) => {}
+                Err(error) => eprintln!("yardd: recording main of {repo}: {error}"),
             }
         }
     }
@@ -330,6 +356,8 @@ pub fn admit(
         }
     }
     if brake(store, id, medians)? {
+        let text = format!("{id} stopped by the spend brake: yard unpark lets it run");
+        alert(store, config, Some(id), &text);
         return Ok(Err(format!("the spend brake stopped {id}")));
     }
     state.running.insert(id);
@@ -385,6 +413,12 @@ pub fn pass(
         wait,
     };
     let result = lanes.pass(id, shared);
+    if let Ok(report) = &result {
+        match Store::open(&config.database, clock.clone()) {
+            Ok(store) => pass_alerts(&store, config, id, report),
+            Err(error) => eprintln!("yardd: posting {id}'s alerts: {error}"),
+        }
+    }
     let stored = match &result {
         Err(ConductorError::PassRunning(_)) | Ok(_) => None,
         Err(_) => stored_errors(config, clock, id)
@@ -522,8 +556,10 @@ fn park_failed(
         seen: format!("{MAX_ERRORS} passes in a row ended in an error; the last: {error}"),
         logs: Vec::new(),
     };
+    let text = park_text(id, &report);
     let (name, payload) = Event::Parked(report).to_row()?;
     store.append_event(id, &name, &payload)?;
+    alert(&store, config, Some(id), &text);
     Ok(())
 }
 

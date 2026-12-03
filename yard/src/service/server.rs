@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::actor::{self, Caller, Presented};
+use super::alerts;
 use super::authz::{self, Facts};
 use super::lines::{Deadline, read_line_max};
 use super::owner::owner_command;
@@ -328,12 +329,18 @@ impl Server {
     fn status(&self) -> Result<Output, CliError> {
         let state = self.shared.lock().clone();
         let slots = &self.shared.slots;
+        // Best effort: a busy store must not fail `pause` or `resume`,
+        // which answer with the status.
+        let stopped = Store::open(&self.config.database, self.clock.clone())
+            .and_then(|store| alerts::stopped(&store));
+        let now = self.clock.now();
         let value = json!({
             "host": self.config.service.host,
             "paused": state.paused,
             "red": state.red,
             "running": state.running,
             "builds": {"in_use": slots.in_use(), "cap": slots.cap()},
+            "parked": stopped.as_ref().ok(),
         });
         let mut text = match state.paused {
             true => "launching: paused".to_string(),
@@ -347,6 +354,23 @@ impl Server {
         let running = state.running.iter().map(ToString::to_string).collect();
         text += &format!("\nrunning: {}", list(running));
         text += &format!("\nbuilds: {} of {}", slots.in_use(), slots.cap());
+        let parked = match &stopped {
+            Ok(stopped) => list(
+                stopped
+                    .iter()
+                    .map(|stop| {
+                        let at = stop
+                            .step
+                            .as_ref()
+                            .map_or(String::new(), |step| format!(" at {step}"));
+                        let age = alerts::age(stop.at, now);
+                        format!("{} ({}{at}, {age})", stop.ticket, stop.reason)
+                    })
+                    .collect(),
+            ),
+            Err(error) => format!("unreadable ({error})"),
+        };
+        text += &format!("\nparked: {parked}");
         Ok(Output {
             value,
             text,

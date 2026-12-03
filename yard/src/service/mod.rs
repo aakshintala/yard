@@ -7,6 +7,7 @@
 //! the build cap ([`gate`]) and the merge hold ([`hold`]).
 
 pub mod actor;
+pub mod alerts;
 pub mod authz;
 pub mod console;
 pub mod gate;

@@ -139,6 +139,9 @@ backup_dir = "backups"
 backup_secs = 3600
 # Optional: how many backups to keep. Default 24.
 backup_keep = 24
+# Optional: the role yardd posts its alerts to (parks, round alerts, spend
+# stops, main turning red or green, failed backups). Default flywheel.
+alerts_to = "flywheel"
 # Optional: the address yardd listens on for workers, the box's tailnet
 # address. Absent, no listener runs. Required by any host with worker_token.
 # worker_listen = "100.64.0.1:7879"
