@@ -1226,15 +1226,19 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
 }
 
 #[test]
-fn the_first_tombstone_syncs_every_directory_it_creates_and_the_one_above() {
+fn a_tombstone_syncs_every_directory_above_it_even_one_the_ticket_lock_made() {
     let dir = temp_dir("tombstone-sync");
     let state = dir.join("worker-jobs");
+    // The ticket's lock is taken first and creates the state root.
+    ticket_lock(&state, "t-1").unwrap();
     let synced = write_tombstone(&state.join("closed").join("t-1")).unwrap();
-    // `worker-jobs` and `closed` are new, so their parents gained entries.
-    assert_eq!(synced, [state.join("closed"), state.clone(), dir.clone()]);
     assert!(state.join("closed/t-1").is_file());
-    // Once `closed` exists, only it gains an entry.
-    let synced = write_tombstone(&state.join("closed").join("t-2")).unwrap();
-    assert_eq!(synced, [state.join("closed")]);
+    // `dir` gained the entry `worker-jobs`, so it is synced too, and so is
+    // every directory above it.
+    assert_eq!(
+        synced[..3],
+        [state.join("closed"), state.clone(), dir.clone()]
+    );
+    assert_eq!(synced.last().map(PathBuf::as_path), Some(Path::new("/")));
     let _ = fs::remove_dir_all(&dir);
 }

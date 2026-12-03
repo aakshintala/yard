@@ -626,26 +626,22 @@ impl Worker {
     }
 }
 
-/// Create the empty file `path` and its missing directories, and sync each
-/// directory that gained an entry, so the file survives a crash. Returns the
-/// directories synced, innermost first.
+/// Create the empty file `path` and its missing directories, then sync the
+/// file and every directory above it, so the file survives a crash whichever
+/// of those directories were just made, here or by an earlier call such as
+/// [`ticket_lock`]. Returns the directories synced, innermost first.
 fn write_tombstone(path: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let mut synced = Vec::new();
-    let mut dir = path.parent().unwrap_or(Path::new("."));
-    // Every directory up to the first that exists gains an entry.
-    loop {
-        synced.push(dir.to_path_buf());
-        match dir.parent() {
-            Some(parent) if !dir.exists() && !parent.as_os_str().is_empty() => dir = parent,
-            _ => break,
-        }
-    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     fs::File::create(path)?.sync_all()?;
-    for dir in &synced {
+    let mut synced = Vec::new();
+    for dir in path.ancestors().skip(1) {
+        if dir.as_os_str().is_empty() {
+            break;
+        }
         fs::File::open(dir)?.sync_all()?;
+        synced.push(dir.to_path_buf());
     }
     Ok(synced)
 }
