@@ -12,7 +12,7 @@ use serde_json::json;
 use yard::cli::{self, Cli, Output};
 use yard::conductor::{ConductorError, Report};
 use yard::config::Config;
-use yard::dispatcher::Dispatcher;
+use yard::dispatcher::{Dispatcher, MAX_ERRORS};
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
 use yard::ports::github::CheckState;
@@ -20,7 +20,7 @@ use yard::ports::github::fake::FakeGitHub;
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{JobKind, JobOutput, JobRunner, JobSpec, JobState};
 use yard::service::server::{Request, Response, Server};
-use yard::service::{Lanes, Ports, Shared, run_pass};
+use yard::service::{Lanes, Ports, ServiceError, Shared, run_pass};
 use yard::store::{Caps, NewTicket, Store, TicketKind};
 use yard::types::{TicketId, Tier, Timestamp};
 
@@ -60,6 +60,13 @@ impl Lanes for FakeLanes {
 
     fn main_green(&self, _repo: &str) -> Result<bool, ConductorError> {
         Ok(self.green.load(Ordering::SeqCst))
+    }
+
+    fn stop_jobs(&self, ticket: TicketId, shared: &Shared) -> Result<(), ServiceError> {
+        let store = Store::open(&self.config.database, self.clock.clone())?;
+        let jobs = self.jobs.lock().unwrap();
+        let host = &self.config.service.host;
+        yard::service::stop_jobs(&store, host, &shared.slots, &*jobs, ticket)
     }
 
     fn stop_job(&self, _ticket: TicketId, key: &str) -> Result<(), ConductorError> {
@@ -983,6 +990,137 @@ fn a_restart_stops_and_ends_an_unfinished_row_the_runner_cannot_find() {
     let ended = world.store.jobs(a).unwrap().pop().unwrap();
     assert_eq!(ended.state, Some(JobState::Failed));
     assert!(ended.log.unwrap().starts_with("not started"));
+}
+
+impl World {
+    /// A build of `ticket` on this host that a pass started and no pass
+    /// waits on now: unfinished, running in the runner, holding a slot.
+    fn running_build(&self, ticket: TicketId) -> String {
+        let run = self.store.start_run(ticket, "lane-host").unwrap();
+        let build = self.store.new_job(run, ticket, JobKind::Build).unwrap();
+        let spec = JobSpec {
+            ticket,
+            kind: JobKind::Build,
+            worktree: PathBuf::from("w"),
+            brief: String::new(),
+            findings: Vec::new(),
+            authors: Vec::new(),
+            tier: Tier::Normal,
+            repair: None,
+            conflict: None,
+        };
+        let jobs = self.lanes.jobs.lock().unwrap();
+        let handle = jobs.start(&build.key, &spec).unwrap();
+        self.shared.slots.reserve(&build.key, Some(&handle));
+        build.key
+    }
+
+    /// The build under `key` was stopped and ended, and holds no slot.
+    fn assert_stopped(&self, ticket: TicketId, key: &str) {
+        assert_eq!(self.shared.slots.in_use(), 0);
+        assert!(
+            self.lanes
+                .jobs
+                .lock()
+                .unwrap()
+                .stopped()
+                .contains(&key.to_string())
+        );
+        assert_eq!(self.store.unfinished_jobs(ticket).unwrap(), []);
+    }
+}
+
+#[test]
+fn a_pass_failed_park_stops_the_ticket_s_running_build_and_frees_its_slot() {
+    let mut world = World::new("park-frees");
+    let a = world.ticket("a", TicketKind::Task);
+    let key = world.running_build(a);
+    world.lanes.errors.store(MAX_ERRORS, Ordering::SeqCst);
+    for _ in 0..MAX_ERRORS {
+        assert_eq!(world.tick(), [a]);
+        world.clock.advance(WAIT);
+    }
+    assert_eq!(world.last_event(a), "parked");
+    world.assert_stopped(a, &key);
+}
+
+#[test]
+fn a_stop_that_fails_after_a_park_is_tried_again_on_the_next_tick() {
+    let mut world = World::new("park-stop-retry");
+    let a = world.ticket("a", TicketKind::Task);
+    let key = world.running_build(a);
+    world.lanes.jobs.lock().unwrap().fail_next_stop();
+    world.lanes.errors.store(MAX_ERRORS, Ordering::SeqCst);
+    for _ in 0..MAX_ERRORS {
+        assert_eq!(world.tick(), [a]);
+        world.clock.advance(WAIT);
+    }
+    assert_eq!(world.last_event(a), "parked");
+    assert_eq!(world.shared.slots.in_use(), 1);
+
+    assert_eq!(world.tick(), []);
+    world.assert_stopped(a, &key);
+    assert!(world.shared.lock().unstopped.is_empty());
+}
+
+#[test]
+fn the_spend_brake_at_launch_stops_the_ticket_s_running_build_and_frees_its_slot() {
+    let mut world = World::new("brake-frees");
+    let spent = |id: TicketId, tokens: u64| {
+        let run = world.store.start_run(id, "lane-host").unwrap();
+        let job = world.store.new_job(run, id, JobKind::Build).unwrap();
+        world
+            .store
+            .finish_job(job.id, JobState::Succeeded, "log", Some(tokens))
+            .unwrap();
+        world.store.end_run(run, "done").unwrap();
+    };
+    for title in ["m1", "m2", "m3"] {
+        let merged = world.ticket(title, TicketKind::Task);
+        spent(merged, 100);
+        let merge = json!({"pr": 1, "commit": "m"});
+        world
+            .store
+            .append_event(merged, "merge.done", &merge)
+            .unwrap();
+        world.store.close_ticket(merged).unwrap();
+    }
+    let costly = world.ticket("costly", TicketKind::Task);
+    spent(costly, 301);
+    let key = world.running_build(costly);
+
+    assert_eq!(world.tick(), []);
+    assert_eq!(world.last_event(costly), "spend.stopped");
+    world.assert_stopped(costly, &key);
+    assert!(!world.shared.lock().running.contains(&costly));
+}
+
+#[test]
+fn a_restart_stops_and_ends_a_parked_ticket_s_build_instead_of_reserving_it() {
+    let world = World::new("recover-parked");
+    let a = world.ticket("a", TicketKind::Task);
+    world
+        .store
+        .claim(a, "run@lane-host", Duration::from_secs(3600))
+        .unwrap();
+    let key = world.running_build(a);
+    world
+        .store
+        .append_event(
+            a,
+            "parked",
+            &json!({"step": "build", "reason": "pass_failed", "seen": "", "logs": []}),
+        )
+        .unwrap();
+
+    // yardd restarts: its slots are empty, the row and the job are not.
+    let shared = Shared::new(1);
+    let jobs = world.lanes.jobs.lock().unwrap();
+    assert!(jobs.find(&key).unwrap().is_some());
+    yard::service::reserve_unfinished(&world.store, "lane-host", &shared.slots, &*jobs).unwrap();
+    assert_eq!(shared.slots.in_use(), 0);
+    assert!(jobs.stopped().contains(&key));
+    assert_eq!(world.store.unfinished_jobs(a).unwrap(), []);
 }
 
 #[test]

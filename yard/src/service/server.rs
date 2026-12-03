@@ -280,6 +280,7 @@ impl Server {
                 admit(
                     &store,
                     &self.config,
+                    &*self.lanes,
                     &self.shared,
                     *ticket,
                     &mut Default::default(),

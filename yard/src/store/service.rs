@@ -30,6 +30,7 @@ pub struct MainChange {
 /// A job that has not ended: its key, kind and handle, when one was recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnfinishedJob {
+    pub ticket: TicketId,
     pub key: String,
     pub kind: JobKind,
     pub handle: Option<String>,
@@ -96,17 +97,24 @@ impl Store {
     /// The jobs started by runs on `host` that have not ended, oldest first.
     pub fn unfinished_jobs_on(&self, host: &str) -> Result<Vec<UnfinishedJob>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT jobs.key, jobs.kind, jobs.handle FROM jobs
+            "SELECT runs.ticket_id, jobs.key, jobs.kind, jobs.handle FROM jobs
              JOIN runs ON runs.id = jobs.run_id
              WHERE runs.host = ?1 AND jobs.state IS NULL ORDER BY jobs.id",
         )?;
-        let rows: Vec<(String, String, Option<String>)> = statement
-            .query_map([host], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        let rows: Vec<(i64, String, String, Option<String>)> = statement
+            .query_map([host], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
             .collect::<Result<_, _>>()?;
         let mut jobs = Vec::new();
-        for (key, kind, handle) in rows {
+        for (ticket, key, kind, handle) in rows {
             let kind = serde_json::from_value(serde_json::Value::String(kind))?;
-            jobs.push(UnfinishedJob { key, kind, handle });
+            jobs.push(UnfinishedJob {
+                ticket: TicketId(ticket),
+                key,
+                kind,
+                handle,
+            });
         }
         Ok(jobs)
     }
@@ -137,10 +145,10 @@ impl Store {
     }
 
     /// End the unfinished job under `key` as [`Store::end_unstarted_job`]
-    /// does, with no claim to fence it. For yardd's start only, before it
-    /// serves anything: the row's ticket may hold no claim then, and nothing
-    /// else writes the row.
-    pub fn end_unstarted_job_at_startup(&self, key: &str, log: &str) -> Result<(), StoreError> {
+    /// does, with no claim to fence it. For yardd only, on a job no pass will
+    /// end: at its start, before it serves anything, and on a ticket it has
+    /// just stopped, which no pass runs until a release.
+    pub fn end_job_unfenced(&self, key: &str, log: &str) -> Result<(), StoreError> {
         self.end_unstarted(key, log)
     }
 
