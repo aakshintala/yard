@@ -19,7 +19,7 @@ use crate::ports::git::live::LiveGit;
 use crate::ports::github::live::{self as live_github, AppConfig, LiveGitHub};
 use crate::ports::github::{GitHub, PrWait};
 use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
-use crate::ports::job_runner::{JobKind, JobRunner};
+use crate::ports::job_runner::{JobKind, JobRunner, JobState};
 use crate::service::server::{self, Request};
 use crate::store::{
     Commitment, CommitmentState, EventRow, NewPost, NewTicket, Post, PostFilter, PostKind,
@@ -1253,9 +1253,15 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
     }
 }
 
-/// `yard job stop`: for each job of `ticket` that has not ended, append
-/// `job.stopped`, then `stop` it by key. The event goes first, so the pass
-/// that sees the job end failed always finds it and parks.
+/// `yard job stop`: for each job of `ticket` that has not ended, `stop` it
+/// by key and, once that succeeds, append `job.stopped`. The check that the
+/// job has not ended and the append are one transaction. A job whose stop
+/// fails records nothing, and the loop goes on to the next; the first
+/// failure is returned once all were tried. Each event is written when the
+/// loop reaches its job, so a process that dies mid-loop leaves the later
+/// jobs unfinished in the record. A job that ended before its stop began
+/// gets no event: the output names it and the command fails. One that ended
+/// after the stop began is taken as ended by it, and is recorded.
 pub fn stop_jobs(
     store: &Store,
     ticket: TicketId,
@@ -1268,20 +1274,57 @@ pub fn stop_jobs(
         return Err(CliError::Service(format!("{ticket} has no job running")));
     }
     let mut lines = Vec::new();
+    let mut stopped = Vec::new();
+    let mut failed = None;
+    let mut ended = false;
     for job in &jobs {
-        let event = Event::JobStopped {
-            job: job.id,
-            by: by.to_string(),
-        };
-        let (name, payload) = event.to_row()?;
-        store.append_event(ticket, &name, &payload)?;
-        stop(&job.key)?;
-        lines.push(format!(
-            "stopped {} job {} of {ticket}; its pass parks it",
-            job.kind, job.id
-        ));
+        let began = store.now();
+        if let Err(error) = stop(&job.key) {
+            failed.get_or_insert(error);
+            continue;
+        }
+        let recorded = store.append_unless_ended_before(ticket, job.id, began, || {
+            let event = Event::JobStopped {
+                job: job.id,
+                by: by.to_string(),
+            };
+            Ok(event.to_row()?)
+        })?;
+        if recorded {
+            lines.push(format!(
+                "stopped {} job {} of {ticket}; its pass parks it",
+                job.kind, job.id
+            ));
+            stopped.push(job);
+        } else {
+            let result = match store
+                .jobs(ticket)?
+                .iter()
+                .find(|row| row.id == job.id)
+                .and_then(|row| row.state)
+            {
+                Some(JobState::Succeeded) => "succeeded",
+                Some(JobState::Failed) => "failed",
+                None => "unknown",
+            };
+            lines.push(format!(
+                "job {} had already ended ({result}); not stopped",
+                job.id
+            ));
+            ended = true;
+        }
     }
-    Output::new(jobs, lines.join("\n"))
+    if let Some(error) = failed {
+        if lines.is_empty() {
+            return Err(error.into());
+        }
+        lines.push(error.to_string());
+        return Err(CliError::Service(lines.join("\n")));
+    }
+    if ended {
+        return Err(CliError::Service(lines.join("\n")));
+    }
+    Output::new(stopped, lines.join("\n"))
 }
 
 /// Set the `by` a command's record carries to `name`: where the caller gave
