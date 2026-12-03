@@ -74,6 +74,34 @@ impl Store {
             Ok(created)
         })
     }
+
+    /// [`Store::file_once`] for the tests in `file` that some record's event
+    /// `seen` already names in its payload's `test`: a repeat sighting. The
+    /// earlier sightings are read inside the same transaction, before `then`
+    /// is appended, so of two first sightings of one test the later one sees
+    /// the earlier and files.
+    pub fn file_seen_before(
+        &self,
+        held: Held<'_>,
+        seen: &str,
+        filed: &str,
+        file: &[(String, NewTicket)],
+        then: &[(String, Value)],
+    ) -> Result<Vec<TicketId>, StoreError> {
+        self.while_held(held, || {
+            let mut repeats = Vec::new();
+            for (test, ticket) in file {
+                if self.sighted(seen, test)? {
+                    repeats.push((test.clone(), ticket.clone()));
+                }
+            }
+            let created = self.file_each(held.ticket, filed, "test", &repeats)?;
+            for (name, payload) in then {
+                self.append_event(held.ticket, name, payload)?;
+            }
+            Ok(created)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -126,6 +154,127 @@ mod tests {
             .map(|e| e.name)
             .collect();
         assert_eq!(names, ["flake.filed", "wait_ci.done"]);
+    }
+
+    #[test]
+    fn of_two_first_sightings_of_one_test_the_later_files_one_ticket() {
+        let (store, _) = store();
+        let lease = Duration::from_secs(60);
+        let one = ticket(&store, "one", &[]).id;
+        let two = ticket(&store, "two", &[]).id;
+        store.claim(one, "lane-a", lease).unwrap();
+        store.claim(two, "lane-b", lease).unwrap();
+        let held = |ticket, holder| Held {
+            ticket,
+            holder,
+            lease,
+        };
+        let file = [("a".to_string(), new_ticket("Flaky: a", &[]))];
+        let seen = |commit: &str| {
+            [(
+                "flake.seen".to_string(),
+                json!({"test": "a", "commit": commit}),
+            )]
+        };
+
+        // Each ticket's pass decided nothing before its transaction: the
+        // sighting is read inside it.
+        let first = store
+            .file_seen_before(
+                held(one, "lane-a"),
+                "flake.seen",
+                "flake.filed",
+                &file,
+                &seen("c1"),
+            )
+            .unwrap();
+        let second = store
+            .file_seen_before(
+                held(two, "lane-b"),
+                "flake.seen",
+                "flake.filed",
+                &file,
+                &seen("c2"),
+            )
+            .unwrap();
+
+        assert!(first.is_empty());
+        assert_eq!(second.len(), 1);
+        let flakes = store.list_tickets().unwrap();
+        let flakes = flakes.iter().filter(|t| t.title == "Flaky: a");
+        assert_eq!(flakes.count(), 1);
+    }
+
+    /// The earlier sighting is committed after the later pass has started
+    /// and before it holds the write lock. A sighting read before the
+    /// transaction misses it and files nothing; one read inside it files.
+    /// The later pass's wait for the lock is the sync point, so no sleep
+    /// orders the two.
+    #[test]
+    fn a_sighting_committed_while_the_later_pass_waits_for_the_lock_is_seen() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, mpsc};
+
+        use crate::ports::clock::SystemClock;
+
+        static WAITING: AtomicBool = AtomicBool::new(false);
+        let path =
+            std::env::temp_dir().join(format!("yard-filings-race-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let earlier = Store::open(&path, Arc::new(SystemClock)).unwrap();
+        let one = ticket(&earlier, "one", &[]).id;
+        let two = ticket(&earlier, "two", &[]).id;
+        let lease = Duration::from_secs(60);
+
+        let (claimed, claimed_rx) = mpsc::channel();
+        let (go, go_rx) = mpsc::channel::<()>();
+        let later = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                let mut store = Store::open(&path, Arc::new(SystemClock)).unwrap();
+                store.claim(two, "lane-b", lease).unwrap();
+                claimed.send(()).unwrap();
+                go_rx.recv().unwrap();
+                store
+                    .conn
+                    .busy_handler(Some(|_| {
+                        WAITING.store(true, Ordering::SeqCst);
+                        std::thread::yield_now();
+                        true
+                    }))
+                    .unwrap();
+                let held = Held {
+                    ticket: two,
+                    holder: "lane-b",
+                    lease,
+                };
+                let file = [("a".to_string(), new_ticket("Flaky: a", &[]))];
+                let seen = [(
+                    "flake.seen".to_string(),
+                    json!({"test": "a", "commit": "c2"}),
+                )];
+                store
+                    .file_seen_before(held, "flake.seen", "flake.filed", &file, &seen)
+                    .unwrap()
+            }
+        });
+
+        claimed_rx.recv().unwrap();
+        earlier.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let payload = json!({"test": "a", "commit": "c1"});
+        earlier.append_event(one, "flake.seen", &payload).unwrap();
+        go.send(()).unwrap();
+        while !WAITING.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        earlier.conn.execute_batch("COMMIT").unwrap();
+
+        let created = later.join().unwrap();
+        assert_eq!(created.len(), 1);
+        drop(earlier);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
     }
 
     #[test]

@@ -85,26 +85,41 @@ impl Connection {
 
     /// Send the call `make` builds with a fresh id and wait for its reply.
     pub fn call(&self, make: impl FnOnce(u64) -> Message) -> Result<Message, PortError> {
+        self.call_for(PORT, make)
+    }
+
+    /// [`Connection::call`] for `port`: its errors name that port.
+    pub fn call_for(
+        &self,
+        port: &'static str,
+        make: impl FnOnce(u64) -> Message,
+    ) -> Result<Message, PortError> {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (sent, received) = mpsc::channel();
         self.lock_pending().insert(id, sent);
         if !self.alive() {
             self.lock_pending().remove(&id);
-            return Err(self.gone());
+            return Err(self.gone(port));
         }
         if let Err(error) = self.send(&make(id)) {
             self.lock_pending().remove(&id);
-            return Err(error);
+            return Err(match error {
+                PortError::Failed { message, .. } => PortError::Failed { port, message },
+                other => other,
+            });
         }
         match received.recv() {
-            Ok(Message::Error { error, .. }) => Err(error.into_port(PORT)),
+            Ok(Message::Error { error, .. }) => Err(error.into_port(port)),
             Ok(reply) => Ok(reply),
-            Err(_) => Err(self.gone()),
+            Err(_) => Err(self.gone(port)),
         }
     }
 
-    fn gone(&self) -> PortError {
-        failed(format!("the worker for {} is not connected", self.host))
+    fn gone(&self, port: &'static str) -> PortError {
+        PortError::Failed {
+            port,
+            message: format!("the worker for {} is not connected", self.host),
+        }
     }
 
     /// Take in a line the worker sent.
@@ -175,6 +190,8 @@ impl Connection {
 #[derive(Default)]
 pub struct Workers {
     by_host: Mutex<HashMap<String, Arc<Connection>>>,
+    /// Signalled when a connection is inserted.
+    connected: Condvar,
 }
 
 impl Workers {
@@ -193,7 +210,29 @@ impl Workers {
             return false;
         }
         by_host.insert(connection.host.clone(), connection);
+        self.connected.notify_all();
         true
+    }
+
+    /// Wait up to `timeout` for a live connection to `host`: `true` once one
+    /// is there.
+    fn wait_connected(&self, host: &str, timeout: Duration) -> bool {
+        let until = Instant::now() + timeout;
+        let mut by_host = self.lock();
+        loop {
+            if by_host.get(host).is_some_and(|c| c.alive()) {
+                return true;
+            }
+            let now = Instant::now();
+            if now >= until {
+                return false;
+            }
+            by_host = self
+                .connected
+                .wait_timeout(by_host, until - now)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
     }
 
     /// Drop `connection`, if it is still its host's.
@@ -275,10 +314,10 @@ impl JobRunner for RemoteJobRunner {
 
     /// `finished` ends the wait; a job that ended before this connection was
     /// made is asked for with `result`. While no worker is connected this
-    /// waits out `timeout` and returns `None`.
+    /// waits out `timeout`, or until one connects, and returns `None`.
     fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
         let Some(connection) = self.workers.get(&self.host) else {
-            std::thread::sleep(timeout.min(Duration::from_secs(1)));
+            self.workers.wait_connected(&self.host, timeout);
             return Ok(None);
         };
         match connection.ended(&job.0) {
@@ -286,7 +325,7 @@ impl JobRunner for RemoteJobRunner {
             Ok(None) => {}
             // The connection dropped under the call: wait for the next one.
             Err(_) if !connection.alive() => {
-                std::thread::sleep(timeout.min(Duration::from_secs(1)));
+                self.workers.wait_connected(&self.host, timeout);
                 return Ok(None);
             }
             Err(error) => return Err(error),

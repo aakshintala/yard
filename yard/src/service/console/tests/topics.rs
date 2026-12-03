@@ -129,6 +129,7 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
         commit: sha("c"),
         findings: findings.iter().copied().map(FindingId).collect(),
         kind,
+        causes: Vec::new(),
     };
     let mut events = vec![
         Event::Claimed {
@@ -159,12 +160,15 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
             round,
             report: None,
             findings: Vec::new(),
+            unclaimed: Vec::new(),
         });
         events.extend(checked(&commit));
         events.push(Event::Verified {
             job: JobId(5),
             commit: sha(&commit),
-            open: vec![FindingId(1)],
+            // A new finding each round: one left open twice parks the
+            // ticket `finding_stuck`.
+            open: vec![FindingId(i64::from(round) + 1)],
             surveyor: Vec::new(),
         });
     }
@@ -474,6 +478,7 @@ fn a_round_alert_follows_the_round_that_is_starting() {
             round: 4,
             report: None,
             findings: Vec::new(),
+            unclaimed: Vec::new(),
         }],
     );
     // Round 4 starts: alert before its fix completes. Round 6 is stopped

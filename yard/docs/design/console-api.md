@@ -255,6 +255,8 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/actions/restart-role` | `{"role": "..."}` | Restarts the role's process |
 | `POST /api/actions/restart-workers` | `{}` | Restarts the worker on each lane host |
 | `POST /api/actions/stop-lane` | `{"ticket": "t-<n>"}` | Cancels the ticket's running job and parks it with reason `stopped` |
+| `POST /api/tickets/{id}/unpark` | `{}` or `{"note": "..."}` | Signed. `yard unpark` by `owner`, with the note when given (parks.md section 2). Refused with 409 when the ticket is not parked. Parked is what the position fold says, not the last record: a `tier.set` or `park.moved` after the park leaves it parked (contracts.md, `unparked`) |
+| `POST /api/tickets/{id}/park-move` | `{"to": "<role>", "why": "..."}` | Signed. `yard park move` by `owner` |
 
 Status codes for the topic writes:
 
@@ -270,7 +272,7 @@ Status codes for the topic writes:
 
 Each button press is recorded on the board as a post from `owner`.
 
-Every write needs the owner's passkey: see Passkey below. A request under `/api/` with a method other than `GET` or `HEAD` and no valid assertion, once its `Host` and `Origin` have passed (421 and 403, #115), gets 401 and `{"ok": false, "error": "<why>"}`, before its path, content type or body is looked at.
+Every write needs the owner's session, and a signed write also needs a fresh passkey assertion: see Passkey below, and `identities.md` section 4 for the two tiers (#211). A request under `/api/` with a method other than `GET` or `HEAD` that lacks what its tier needs, once its `Host` and `Origin` have passed (421 and 403, #115), gets 401 and `{"ok": false, "error": "<why>"}`, before its content type or body is looked at; `error` is `sign_in` with no live session and `assertion_required` for a signed write with no valid assertion.
 
 ## Passkey
 
@@ -294,18 +296,24 @@ The console's origin is then `https://<host>.<tailnet>.ts.net`, reachable only f
 
 A code that is unknown, used or expired gets 401. A credential that does not verify gets 400 and leaves the code good.
 
-### Each write
+### Sign in
+
+Reads need no sign-in. The app shows a sign-in sheet when a write answers 401 `sign_in`. It posts to `POST /auth/login/options`, calls `navigator.credentials.get`, and posts the credential to `POST /auth/login`, which sets the session cookie for `[console] session_days` (default 7). A reply, a note, a close and an answer to a question without `keep_list` then go out with no prompt. `POST /auth/logout` ends the session.
+
+### Each signed write
+
+An answer to a question whose `keep_list` is set, and each action button:
 
 1. The app posts `{"method": "POST", "path": "/api/...", "body": "<the body as text>"}` to `POST /auth/challenge`. `yardd` stores a challenge with the SHA-256 of `method`, `path` (the request target, query included) and `body`, for 2 minutes, and answers with WebAuthn request options. At most 64 challenges wait at once; over that the answer is 503. With no passkey registered it is 409.
 2. The app calls `navigator.credentials.get` with those options: the device asks for the owner's face, finger or PIN.
 3. The app sends the write with the header `X-Yard-Assertion`: the credential's `toJSON()` as JSON, in base64. The body is the write's own, unchanged.
-4. One guard in `yardd` checks every `/api/` request that is not a `GET` or a `HEAD`: the challenge is waiting and not expired, the request hashes to the challenge's action, and the assertion verifies (signature against the stored public key, origin, relying party, user verification, and a counter that does not go backwards). It then, in one transaction, deletes the challenge and records the use on the credential, and only if the assertion's signature counter is above the stored `sign_count` (or both are 0, for an authenticator that keeps none): the library checks the counter against the one the challenge was issued with, which two challenges issued together share. Only the request whose delete removed the row runs; a second submission of the same assertion gets 401.
+4. One guard in `yardd` checks every signed write: the request carries a live session, the challenge was issued to that session, is waiting and not expired, the request hashes to the challenge's action, and the assertion verifies (signature against the stored public key, origin, relying party, user verification, and a counter that does not go backwards). It then, in the write's own transaction, deletes the challenge and records the use on the credential, and only if the assertion's signature counter is above the stored `sign_count` (or both are 0, for an authenticator that keeps none): the library checks the counter against the one the challenge was issued with, which two challenges issued together share. Only the request whose delete removed the row runs; a second submission of the same assertion gets 401.
 
 The guard hands the write the credential that signed, so slices 4 and 7 can record its label on the board.
 
 The `/auth/` routes take `POST` with `Content-Type: application/json` only (415 otherwise), for the reason the write endpoints do.
 
-Not built here, left to identities ticket 8: sign-in and the session cookie that gates reads and binds a challenge to a session. Until then anyone who can reach the console can read it and ask for a challenge; only the passkey can sign one.
+Sign-in, the session cookie, the session tier and binding a challenge to a session are built (#211). `POST /auth/challenge` needs a live session (401 `sign_in` otherwise). A write's refusal is `{"ok": false, "error": "sign_in" | "assertion_required" | "<why>", "detail": "<why>"}`; the app signs in on `sign_in` and sends the write once more.
 
 ## Tickets
 
@@ -392,3 +400,12 @@ Done when:
 Done when:
 - [ ] `yardd` stores the last quota reading per subscription and the last nightly push time and result.
 - [ ] `GET /api/system` returns them; the System tab shows them.
+
+### 10. The owner ends or moves a park
+
+Depends on: parks.md P1; identities ticket 8.
+
+Done when:
+- [ ] `POST /api/tickets/{id}/unpark` and `POST /api/tickets/{id}/park-move` exist as signed writes and do what the CLI commands do, by `owner`.
+- [ ] A park topic the owner owes shows both as buttons, each behind a confirm sheet.
+- [ ] Tests through a socket: each write with a valid assertion changes the record; each without one is refused and writes nothing; unpark on a ticket that is not parked returns 409; unpark on a parked ticket whose last record is `park.moved` succeeds.

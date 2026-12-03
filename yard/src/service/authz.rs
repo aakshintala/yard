@@ -163,7 +163,16 @@ pub fn authorize(actor: &Actor, command: &Command, facts: &dyn Facts) -> Result<
             _ if role => Ok(()),
             _ => refuse("acknowledge a round alert"),
         },
-        Command::Unpark { ticket, .. } => match who {
+        // A note is a role decision, which every later brief carries: only
+        // what may `answer` may record one, so a lane's unpark takes none.
+        Command::Unpark {
+            note, note_file, ..
+        } if note.is_some() || note_file.is_some() => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("record a note with an unpark: only a role or admin may"),
+        },
+        Command::Unpark { ticket, .. } | Command::Adopt { ticket, .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             Lane(own) if own == *ticket => check(
@@ -183,6 +192,11 @@ pub fn authorize(actor: &Actor, command: &Command, facts: &dyn Facts) -> Result<
         Command::Settle { .. } => match who {
             Admin | Surveyor => Ok(()),
             _ => refuse("settle findings: only surveyor rules"),
+        },
+        // The CLI equivalent of the console's "stop a lane" button.
+        Command::Job { .. } => match who {
+            Owner | Admin => Ok(()),
+            _ => refuse("stop a ticket's jobs"),
         },
         Command::Pause | Command::Resume => match who {
             Owner | Admin | Flywheel => Ok(()),
@@ -248,7 +262,10 @@ pub fn claim_holder(actor: &Actor) -> Option<String> {
 /// Whether the design added `command`: its row holds under every `enforce`
 /// value. Every other command had a `warn` period.
 pub fn always_applied(command: &Command) -> bool {
-    matches!(command, Command::Token { .. } | Command::Owner { .. })
+    matches!(
+        command,
+        Command::Token { .. } | Command::Owner { .. } | Command::Job { .. }
+    )
 }
 
 #[cfg(test)]
@@ -390,6 +407,8 @@ mod tests {
         row(&["settle", "t-1", "3", "--text", "R"], &facts, "-yy------");
         row(&["pause"], &facts, "yy-y-----");
         row(&["resume"], &facts, "yy-y-----");
+        row(&["job", "stop", "t-1"], &facts, "yy-------");
+        assert!(always_applied(&command(&["job", "stop", "t-1"])));
         row(
             &[
                 "post", "--from", "x", "--to", "all", "--kind", "note", "--text", "T",
@@ -507,6 +526,18 @@ mod tests {
     }
 
     #[test]
+    fn only_a_role_or_admin_unparks_with_a_note() {
+        let facts = Fixed {
+            park: Some(ParkReason::JobFailed),
+            holder: Some("run@mac"),
+            ..Fixed::default()
+        };
+        row(&["unpark", "t-1"], &facts, "yyyyyy---");
+        row(&["unpark", "t-1", "--note", "go on"], &facts, "-yyyy----");
+        row(&["unpark", "t-1", "--note-file", "-"], &facts, "-yyyy----");
+    }
+
+    #[test]
     fn a_lane_unparks_only_the_parks_that_are_not_brakes() {
         let lane = Actor::Identity("lane:t-1".to_string());
         let unpark = command(&["unpark", "t-1"]);
@@ -519,6 +550,7 @@ mod tests {
         }
         for reason in [
             ParkReason::RoundLimit,
+            ParkReason::FindingStuck,
             ParkReason::Questions,
             ParkReason::Surveyor,
             ParkReason::CiMissing,

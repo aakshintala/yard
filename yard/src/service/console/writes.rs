@@ -38,11 +38,14 @@ impl Target {
     }
 }
 
-/// Why a write was refused, as a status and the reason the app shows.
+/// Why a request was refused, as a status and the reason the app shows:
+/// `error`, and for a tier refusal (`sign_in`, `assertion_required`) the
+/// code in `error` and the reason in `detail`.
 #[derive(Debug)]
 pub struct Refusal {
     pub status: u16,
     pub error: String,
+    pub detail: Option<String>,
 }
 
 impl Refusal {
@@ -50,7 +53,31 @@ impl Refusal {
         Refusal {
             status,
             error: error.into(),
+            detail: None,
         }
+    }
+
+    /// A refusal the app acts on by its code.
+    pub fn coded(status: u16, code: &str, detail: &str) -> Refusal {
+        Refusal {
+            status,
+            error: code.to_string(),
+            detail: Some(detail.to_string()),
+        }
+    }
+
+    pub fn answer(&self) -> super::Answer {
+        let mut value = json!({ "ok": false, "error": self.error });
+        if let Some(detail) = &self.detail {
+            value["detail"] = json!(detail);
+        }
+        super::Answer::json(self.status, &value)
+    }
+}
+
+impl From<serde_json::Error> for Refusal {
+    fn from(error: serde_json::Error) -> Refusal {
+        Refusal::from(StoreError::Json(error))
     }
 }
 
@@ -107,8 +134,14 @@ fn post_id(id: &str) -> Result<i64, Refusal> {
         .map_err(|_| Refusal::new(404, format!("post {id} does not exist")))
 }
 
-/// Make the write `target` names with `body`; the value is the reply.
-pub fn run(store: &Store, roles: &[&str], target: &Target, body: &[u8]) -> Result<Value, Refusal> {
+/// Make the write `target` names with `body`: the reply, and the post it
+/// wrote.
+pub fn run(
+    store: &Store,
+    roles: &[&str],
+    target: &Target,
+    body: &[u8],
+) -> Result<(Value, Option<i64>), Refusal> {
     match target {
         Target::Reply(id) => {
             let Text { text } = parse(body)?;
@@ -120,16 +153,17 @@ pub fn run(store: &Store, roles: &[&str], target: &Target, body: &[u8]) -> Resul
                 reply_to: Some(post_id(id)?),
                 body: text,
             })?;
-            Ok(json!({
+            let reply = json!({
                 "ok": true,
                 "text": format!("Reply sent to {}", post.addressee),
                 "post": post.id,
-            }))
+            });
+            Ok((reply, Some(post.id)))
         }
         Target::Close(id) => {
             let Close { text } = parse(body)?;
-            store.close_topic(post_id(id)?, OWNER, Some(&text))?;
-            Ok(json!({ "ok": true, "text": "Topic closed" }))
+            let post = store.close_topic(post_id(id)?, OWNER, Some(&text))?;
+            Ok((json!({ "ok": true, "text": "Topic closed" }), Some(post.id)))
         }
         Target::Answer(id) => {
             let Choice { option } = parse(body)?;
@@ -162,10 +196,11 @@ pub fn run(store: &Store, roles: &[&str], target: &Target, body: &[u8]) -> Resul
                 reply_to: Some(id),
                 body: format!("{}. {}", chosen.key, chosen.label),
             })?;
-            Ok(json!({
+            let reply = json!({
                 "ok": true,
                 "text": format!("Answered {} with {}", post.addressee, chosen.key),
-            }))
+            });
+            Ok((reply, Some(post.id)))
         }
         Target::Note(name) => {
             let Text { text } = parse(body)?;
@@ -180,11 +215,12 @@ pub fn run(store: &Store, roles: &[&str], target: &Target, body: &[u8]) -> Resul
                 reply_to: None,
                 body: text,
             })?;
-            Ok(json!({
+            let reply = json!({
                 "ok": true,
                 "text": format!("Note delivered to {name}"),
                 "topic": post.id,
-            }))
+            });
+            Ok((reply, Some(post.id)))
         }
     }
 }

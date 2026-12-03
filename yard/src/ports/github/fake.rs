@@ -1,8 +1,8 @@
 use std::cell::{Cell, RefCell};
 
 use super::{
-    Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, Rerun, ReviewStatus,
-    RunAttempt,
+    BaseCi, Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, Rerun, Reruns,
+    ReviewStatus, RunAttempt,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber};
@@ -24,11 +24,16 @@ pub struct FakeGitHub {
     closed: RefCell<Vec<(IssueNumber, IssueClose)>>,
     pr_comments: RefCell<Vec<(PrNumber, String)>>,
     fail_close: Cell<bool>,
+    fail_body: Cell<bool>,
+    before_open: RefCell<Option<Box<dyn FnOnce() + Send>>>,
     merge_on_close: Cell<bool>,
+    die_after_merge: Cell<bool>,
+    die_after_rerun: Cell<bool>,
     failed_tests: RefCell<Vec<(CommitSha, Vec<String>)>>,
     reruns: RefCell<Vec<CommitSha>>,
+    extra_runs: RefCell<Vec<(CommitSha, RunAttempt, bool)>>,
     next_rerun: RefCell<Option<Rerun>>,
-    base_green: Cell<bool>,
+    base: Cell<BaseCi>,
     opens_with: Cell<CheckState>,
     required: RefCell<Vec<String>>,
 }
@@ -51,11 +56,16 @@ impl FakeGitHub {
             closed: RefCell::new(Vec::new()),
             pr_comments: RefCell::new(Vec::new()),
             fail_close: Cell::new(false),
+            fail_body: Cell::new(false),
+            before_open: RefCell::new(None),
             merge_on_close: Cell::new(false),
+            die_after_merge: Cell::new(false),
+            die_after_rerun: Cell::new(false),
             failed_tests: RefCell::new(Vec::new()),
             reruns: RefCell::new(Vec::new()),
+            extra_runs: RefCell::new(Vec::new()),
             next_rerun: RefCell::new(None),
-            base_green: Cell::new(true),
+            base: Cell::new(BaseCi::Green),
             opens_with: Cell::new(CheckState::Passed),
             required: RefCell::new(Vec::new()),
         }
@@ -78,6 +88,7 @@ impl FakeGitHub {
                 run: Some(RunAttempt { run: 1, attempt }),
             }],
             conflicting: false,
+            merge_commit: None,
             behind: false,
         }
     }
@@ -85,6 +96,17 @@ impl FakeGitHub {
     /// Make the next `rerun_failed` answer `answer` and do nothing else.
     pub fn answer_next_rerun(&self, answer: Rerun) {
         self.next_rerun.replace(Some(answer));
+    }
+
+    /// A failed Actions run on `commit` that none of the PR's checks shows,
+    /// on its first attempt: an older run a later one superseded, or one
+    /// that failed after the PR was read. `finished` is whether it has
+    /// completed; `rerun_failed` asks for nothing while it has not.
+    pub fn add_failed_run(&self, commit: &CommitSha, run: i64, finished: bool) {
+        let run = RunAttempt { run, attempt: 1 };
+        self.extra_runs
+            .borrow_mut()
+            .push((commit.clone(), run, finished));
     }
 
     /// Replace what GitHub shows for `pr`.
@@ -124,11 +146,34 @@ impl FakeGitHub {
         self.pr_comments.borrow().clone()
     }
 
+    /// Make the next `merge` merge and then fail, as a pass that died after
+    /// GitHub merged and before it could record the merge.
+    pub fn die_after_next_merge(&self) {
+        self.die_after_merge.set(true);
+    }
+
+    /// Make the next `rerun_failed` ask for the rerun and then fail, as a
+    /// pass that died after GitHub accepted it and before it was recorded.
+    pub fn die_after_next_rerun(&self) {
+        self.die_after_rerun.set(true);
+    }
+
     /// Make the next `close_issue` fail, as a crash partway would.
     /// Make the next `close_pr` find the PR merged: a merge that won the race
     /// against the close.
     pub fn merge_during_next_close(&self) {
         self.merge_on_close.set(true);
+    }
+
+    /// Make the next `set_pr_body` fail, as a rate limit would.
+    pub fn fail_next_set_pr_body(&self) {
+        self.fail_body.set(true);
+    }
+
+    /// Run `act` as the next `open_pr` begins: something that happens
+    /// between a caller building the PR's request and GitHub opening it.
+    pub fn before_next_open(&self, act: impl FnOnce() + Send + 'static) {
+        self.before_open.replace(Some(Box::new(act)));
     }
 
     pub fn fail_next_close_issue(&self) {
@@ -151,9 +196,9 @@ impl FakeGitHub {
         self.opens_with.set(state);
     }
 
-    /// Set what [`GitHub::base_ci_green`] answers. True at first.
-    pub fn set_base_green(&self, green: bool) {
-        self.base_green.set(green);
+    /// Set what [`GitHub::base_ci`] answers. Green at first.
+    pub fn set_base(&self, ci: BaseCi) {
+        self.base.set(ci);
     }
 
     /// Make `name` a required check, as the ruleset's list does: `merge`
@@ -179,6 +224,9 @@ impl Default for FakeGitHub {
 
 impl GitHub for FakeGitHub {
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
+        if let Some(act) = self.before_open.take() {
+            act();
+        }
         let mut opened = self.opened.borrow_mut();
         let mut prs = self.prs.borrow_mut();
         // `opened` and `prs` run in step: entry n is pull request n + 1.
@@ -220,6 +268,9 @@ impl GitHub for FakeGitHub {
 
     fn set_pr_body(&self, _repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
         self.index(pr)?;
+        if self.fail_body.replace(false) {
+            return Err(failed("rate limited".to_string()));
+        }
         self.bodies.borrow_mut().push((pr, body.to_string()));
         Ok(())
     }
@@ -263,8 +314,13 @@ impl GitHub for FakeGitHub {
                 ),
             });
         }
+        let commit = CommitSha(format!("merge-{head}"));
         snapshot.state = PrState::Merged;
-        Ok(CommitSha(format!("merge-{head}")))
+        snapshot.merge_commit = Some(commit.clone());
+        if self.die_after_merge.replace(false) {
+            return Err(failed(format!("the pass died after merging #{pr}")));
+        }
+        Ok(commit)
     }
 
     fn post_resolution(
@@ -319,7 +375,10 @@ impl GitHub for FakeGitHub {
         let snapshot = &mut self.prs.borrow_mut()[index];
         if snapshot.state == PrState::Open {
             snapshot.state = match self.merge_on_close.replace(false) {
-                true => PrState::Merged,
+                true => {
+                    snapshot.merge_commit = Some(CommitSha(format!("merge-{}", snapshot.head)));
+                    PrState::Merged
+                }
                 false => PrState::Closed,
             };
         }
@@ -334,7 +393,25 @@ impl GitHub for FakeGitHub {
             return Ok(answer);
         }
         let mut runs = Vec::new();
+        let mut rerun = false;
         let first = !self.reruns.borrow().contains(commit);
+        if self
+            .extra_runs
+            .borrow()
+            .iter()
+            .any(|(on, _, finished)| on == commit && !finished)
+        {
+            return Ok(Rerun::NotYet);
+        }
+        for (on, run, _) in self.extra_runs.borrow_mut().iter_mut() {
+            if first && on == commit && run.attempt == 1 {
+                run.attempt += 1;
+                rerun = true;
+            }
+            if on == commit && run.attempt > 1 {
+                runs.push(*run);
+            }
+        }
         for pr in self.prs.borrow_mut().iter_mut() {
             if pr.head != *commit {
                 continue;
@@ -346,14 +423,18 @@ impl GitHub for FakeGitHub {
                 if first && check.state == CheckState::Failed {
                     check.state = CheckState::Pending;
                     run.attempt += 1;
+                    rerun = true;
                 }
                 if run.attempt > 1 && !runs.contains(run) {
                     runs.push(*run);
                 }
             }
         }
-        if first {
+        if rerun {
             self.reruns.borrow_mut().push(commit.clone());
+        }
+        if self.die_after_rerun.replace(false) {
+            return Err(failed(format!("the pass died after rerunning {commit}")));
         }
         let tests = self.failed_tests.borrow();
         let found = tests.iter().find(|(on, _)| on == commit);
@@ -361,8 +442,30 @@ impl GitHub for FakeGitHub {
         Ok(Rerun::Requested { runs, tests })
     }
 
-    fn base_ci_green(&self, _repo: &str) -> Result<bool, PortError> {
-        Ok(self.base_green.get())
+    /// The runs on `commit` past their first attempt, and the failed tests
+    /// set for it. Changes nothing.
+    fn past_reruns(&self, _repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
+        let mut runs = Vec::new();
+        for pr in self.prs.borrow().iter().filter(|pr| pr.head == *commit) {
+            for run in pr.checks.iter().filter_map(|check| check.run.as_ref()) {
+                if run.attempt > 1 && !runs.contains(run) {
+                    runs.push(*run);
+                }
+            }
+        }
+        for (on, run, _) in self.extra_runs.borrow().iter() {
+            if on == commit && run.attempt > 1 {
+                runs.push(*run);
+            }
+        }
+        let tests = self.failed_tests.borrow();
+        let found = tests.iter().find(|(on, _)| on == commit);
+        let tests = found.map(|(_, tests)| tests.clone()).unwrap_or_default();
+        Ok(Reruns { runs, tests })
+    }
+
+    fn base_ci(&self, _repo: &str) -> Result<BaseCi, PortError> {
+        Ok(self.base.get())
     }
 }
 

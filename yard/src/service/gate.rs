@@ -123,7 +123,16 @@ impl BuildSlots {
         }
     }
 
-    fn free_key(&self, key: &str) {
+    /// Stop the job under `key` and free its slot once the runner confirms
+    /// the stop. A key holding no slot only stops.
+    pub fn stop(&self, jobs: &dyn JobRunner, key: &str) -> Result<(), PortError> {
+        jobs.stop(key)?;
+        self.free_key(key);
+        Ok(())
+    }
+
+    /// Free the slot `key` holds, and any handle tied to it.
+    pub fn free_key(&self, key: &str) {
         let mut taken = self.lock();
         taken.handles.retain(|_, held| held != key);
         if taken.keys.remove(key) {
@@ -203,13 +212,14 @@ impl Gated<'_> {
     fn still_held(&self, ticket: crate::types::TicketId) -> Result<(), PortError> {
         match self.store.holds_claim(ticket, self.holder) {
             Ok(true) => Ok(()),
-            Ok(false) => Err(failed(
-                StoreError::ClaimLost {
+            Ok(false) => Err(PortError::ClaimLost {
+                port: "yardd",
+                message: StoreError::ClaimLost {
                     ticket,
                     holder: self.holder.to_string(),
                 }
                 .to_string(),
-            )),
+            }),
             Err(error) => Err(failed(format!("reading the claim: {error}"))),
         }
     }
@@ -267,9 +277,7 @@ impl JobRunner for Gated<'_> {
     }
 
     fn stop(&self, key: &str) -> Result<(), PortError> {
-        self.jobs.stop(key)?;
-        self.slots.free_key(key);
-        Ok(())
+        self.slots.stop(self.jobs, key)
     }
 
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
@@ -380,6 +388,7 @@ mod tests {
     fn spec(kind: JobKind) -> JobSpec {
         JobSpec {
             ticket: crate::types::TicketId(1),
+            ticket_kind: crate::store::TicketKind::Task,
             kind,
             worktree: PathBuf::from("w"),
             brief: String::new(),
@@ -569,6 +578,7 @@ mod tests {
         slots.free_key("b0");
 
         let lost = queued.join().unwrap();
+        assert!(matches!(lost, PortError::ClaimLost { .. }), "{lost:?}");
         assert!(
             lost.to_string().contains("no longer holds the claim"),
             "{lost}"

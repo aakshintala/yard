@@ -11,8 +11,9 @@
 //! - A ticket whose close was requested starts as a ready ticket does, even
 //!   with open blockers: the close runs whatever blocks the ticket.
 //!
-//! None runs while a pass over it is running, nor while a park or a spend
-//! stop has no unpark or close request after it. [`admit`] holds
+//! None runs while a pass over it is running, while a job of it whose stop
+//! failed has not stopped, nor while a park or a spend stop has no unpark or
+//! close request after it. [`admit`] holds
 //! these checks, and `yard run` through `yardd` goes through it too.
 //!
 //! A pass that ends in an error is not a park: the ticket runs again after
@@ -20,7 +21,7 @@
 //! `pass_failed`.
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -35,7 +36,8 @@ use crate::conductor::{
 };
 use crate::config::Config;
 use crate::ports::clock::Clock;
-use crate::service::{Lanes, Shared, holder};
+use crate::ports::github::BaseCi;
+use crate::service::{Lanes, Shared, State, holder};
 use crate::store::{Caps, EventRow, Spend, Store, StoreError, Ticket, TicketKind, TicketState};
 use crate::types::{TicketId, Timestamp};
 
@@ -63,7 +65,8 @@ pub struct Dispatcher {
     lanes: Arc<dyn Lanes>,
     shared: Arc<Shared>,
     passes: Vec<JoinHandle<()>>,
-    last_backup: Option<Timestamp>,
+    /// When the last backup was made, on the clock's monotonic reading.
+    last_backup: Option<Duration>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -84,7 +87,7 @@ impl Dispatcher {
         lanes: Arc<dyn Lanes>,
         shared: Arc<Shared>,
     ) -> Result<Dispatcher, StoreError> {
-        let store = Store::open(&config.database, clock.clone())?;
+        let store = Store::open_configured(&config, clock.clone())?;
         Ok(Dispatcher {
             config,
             store,
@@ -126,18 +129,21 @@ impl Dispatcher {
             eprintln!("yardd: firing timed commitments: {error}");
         }
         self.read_main();
-        let launched = self.launch(now);
+        self.stop_again();
+        let launched = self.launch();
         backup?;
         Ok(launched?)
     }
 
     /// Mark each repo whose main is red, and record each change between red
-    /// and green in the store; a repo whose CI cannot be read keeps what it
-    /// had.
+    /// and green in the store. A repo whose CI is pending or cannot be read
+    /// keeps what it had.
     fn read_main(&self) {
         for repo in self.config.repos.keys() {
-            let red = match self.lanes.main_green(repo) {
-                Ok(green) => !green,
+            let red = match self.lanes.main_ci(repo) {
+                Ok(BaseCi::Red) => true,
+                Ok(BaseCi::Green) => false,
+                Ok(BaseCi::Pending) => continue,
                 Err(error) => {
                     eprintln!("yardd: reading main of {repo}: {error}");
                     continue;
@@ -153,7 +159,37 @@ impl Dispatcher {
         }
     }
 
-    fn launch(&mut self, now: Timestamp) -> Result<Vec<TicketId>, StoreError> {
+    /// Try again to stop the jobs of each ticket whose stop failed, whatever
+    /// the ticket's state, unless a pass over it runs. Each job keeps its
+    /// build slot until its stop succeeds.
+    /// Only the jobs whose stop failed are stopped again, and not while the
+    /// host's worker has not registered: its reservation is still deciding
+    /// which jobs hold slots.
+    fn stop_again(&self) {
+        let state = self.shared.lock().clone();
+        if state.awaiting.contains(&self.config.service.host) {
+            return;
+        }
+        let mut by_ticket: BTreeMap<TicketId, Vec<String>> = BTreeMap::new();
+        for (key, id) in state.unstopped {
+            by_ticket.entry(id).or_default().push(key);
+        }
+        // A ticket whose jobs could not be listed has no keys: all of them.
+        for id in &state.unlisted {
+            by_ticket.remove(id);
+        }
+        let unlisted = state.unlisted.iter().map(|id| (*id, None));
+        let keyed = by_ticket
+            .iter()
+            .map(|(id, keys)| (*id, Some(keys.as_slice())));
+        for (id, keys) in unlisted.chain(keyed) {
+            if self.shared.lock().running.insert(id) {
+                stop_jobs(&*self.lanes, &self.shared, id, keys);
+            }
+        }
+    }
+
+    fn launch(&mut self) -> Result<Vec<TicketId>, StoreError> {
         let caps = caps(&self.store, &self.config)?;
         self.shared.slots.set_cap(caps.builds);
         let state = self.shared.lock().clone();
@@ -171,6 +207,7 @@ impl Dispatcher {
         let candidates = candidates.chain(closes);
         let mut medians = Medians::new();
         let mut launched = Vec::new();
+        let now = self.clock.monotonic();
         for id in candidates {
             if state.not_before.get(&id).is_some_and(|at| *at > now) {
                 continue;
@@ -180,7 +217,15 @@ impl Dispatcher {
             {
                 continue;
             }
-            if admit(&self.store, &self.config, &self.shared, id, &mut medians)?.is_err() {
+            let admitted = admit(
+                &self.store,
+                &self.config,
+                &*self.lanes,
+                &self.shared,
+                id,
+                &mut medians,
+            )?;
+            if admitted.is_err() {
                 continue;
             }
             if self.start(id) {
@@ -211,7 +256,7 @@ impl Dispatcher {
             Err(error) => {
                 eprintln!("yardd: starting a pass over {id}: {error}");
                 let wait = Duration::from_secs(self.config.service.wait_secs);
-                let again = self.clock.now().plus(wait);
+                let again = self.clock.monotonic() + wait;
                 let mut state = self.shared.lock();
                 state.running.remove(&id);
                 state.not_before.insert(id, again);
@@ -222,11 +267,14 @@ impl Dispatcher {
 
     /// Write a backup when none was made in this run of the service or the
     /// last is `backup_secs` old, then delete the oldest beyond
-    /// `backup_keep`.
+    /// `backup_keep`. The schedule runs on the monotonic clock; the name
+    /// carries the wall clock, so after the wall clock steps back the new
+    /// backup sorts first, and the prune never deletes it.
     fn backup(&mut self, now: Timestamp) -> Result<(), DispatchError> {
         let service = &self.config.service;
         let every = Duration::from_secs(service.backup_secs);
-        if self.last_backup.is_some_and(|last| now < last.plus(every)) {
+        let since = self.clock.monotonic();
+        if self.last_backup.is_some_and(|last| since < last + every) {
             return Ok(());
         }
         let dir = &service.backup_dir;
@@ -235,9 +283,15 @@ impl Dispatcher {
             source,
         };
         std::fs::create_dir_all(dir).map_err(error)?;
-        self.store
-            .backup_into(&dir.join(format!("yard-{}.db", now.0)))?;
-        self.last_backup = Some(now);
+        // After the wall clock steps back, `now` can name a backup kept from
+        // before the step, and `VACUUM INTO` refuses a file that exists.
+        let mut at = now.0;
+        while dir.join(format!("yard-{at}.db")).exists() {
+            at += 1;
+        }
+        let written = dir.join(format!("yard-{at}.db"));
+        self.store.backup_into(&written)?;
+        self.last_backup = Some(since);
         let mut kept: Vec<(i64, PathBuf)> = std::fs::read_dir(dir)
             .map_err(error)?
             .filter_map(|entry| {
@@ -250,10 +304,29 @@ impl Dispatcher {
                     .ok()?;
                 Some((at, path))
             })
+            .filter(|(_, path)| *path != written)
             .collect();
         kept.sort();
-        let extra = kept.len().saturating_sub(service.backup_keep);
+        // The one just written is kept whatever its name.
+        let extra = kept
+            .len()
+            .saturating_sub(service.backup_keep.saturating_sub(1));
         for (_, path) in kept.into_iter().take(extra) {
+            std::fs::remove_file(&path).map_err(error)?;
+        }
+        // The copies taken before migrating, `yard-before-<migration>-<UTC
+        // time>.db`, are kept to the newest `backup_keep` of their own.
+        let mut before: Vec<(Timestamp, PathBuf)> = std::fs::read_dir(dir)
+            .map_err(error)?
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                let at = crate::store::pre_migration_copy_time(path.file_name()?.to_str()?)?;
+                Some((at, path))
+            })
+            .collect();
+        before.sort();
+        let extra = before.len().saturating_sub(service.backup_keep);
+        for (_, path) in before.into_iter().take(extra) {
             std::fs::remove_file(&path).map_err(error)?;
         }
         Ok(())
@@ -282,59 +355,150 @@ pub fn caps(store: &Store, config: &Config) -> Result<Caps, StoreError> {
 /// No pass starts while launching is paused, while one over the ticket
 /// runs, or while a park or a spend stop has no release after it. A ticket
 /// this host does not hold needs a free lane, a green main and no sweep
-/// sharing its repo. The spend brake may stop it here.
+/// sharing its repo; a held ticket that was unparked and has not run since
+/// needs a free lane and no sweep sharing its repo too. A held ticket
+/// stopped by a park or a spend stop, or unparked and waiting, takes no lane
+/// and keeps no repo to itself until its pass starts. The spend brake may stop it here.
 pub fn admit(
     store: &Store,
     config: &Config,
+    lanes: &dyn Lanes,
     shared: &Shared,
     id: TicketId,
     medians: &mut Medians,
 ) -> Result<Result<(), String>, StoreError> {
-    let mut state = shared.lock();
-    if state.paused {
-        return Ok(Err(
-            "launching is paused: yard resume lets passes start".to_string()
-        ));
-    }
-    if state.running.contains(&id) {
-        return Ok(Err(format!("a pass over {id} is running")));
-    }
-    let host = &config.service.host;
-    if state.awaiting.contains(host) {
-        return Ok(Err(format!(
-            "the worker for {host} has not registered since yardd started"
-        )));
+    // The state lock is taken only for in-memory checks: the store calls
+    // below can wait seconds on SQLite, and every user of `state` would
+    // wait with them. The admission lock keeps two admissions from both
+    // taking the last lane.
+    let _admitting = shared.admission();
+    if let Some(refused) = refused(&shared.lock(), config, id) {
+        return Ok(Err(refused));
     }
     let ticket = store.ticket(id)?;
-    if let Some(stop) = stopped(&store.events(id)?) {
+    let events = store.events(id)?;
+    if let Some(stop) = stopped(&events) {
         return Ok(Err(format!(
             "{id} is stopped by {stop}: yard unpark it first"
         )));
     }
     let held = store.held_by(&holder(&config.service.host))?;
-    if !held.contains(&id) {
-        let mut in_flight = Vec::new();
-        for other in held.iter().chain(&state.running) {
-            if !in_flight.iter().any(|known: &Ticket| known.id == *other) {
-                in_flight.push(store.ticket(*other)?);
-            }
+    let running = shared.lock().running.clone();
+    // Only a ticket that takes a lane counts against the cap and shares its
+    // repo with a sweep: a parked ticket gave its lane up, and an unparked
+    // one has not taken one again.
+    let mut in_flight = Vec::new();
+    for other in held.iter().chain(&running) {
+        if *other == id || in_flight.iter().any(|known: &Ticket| known.id == *other) {
+            continue;
         }
+        if !running.contains(other) && standing(store, *other)? != Standing::Taking {
+            continue;
+        }
+        in_flight.push(store.ticket(*other)?);
+    }
+    // A ticket this host does not hold, or one unparked and waiting, takes a
+    // lane and its repo's share with a sweep when its pass starts.
+    let starting = !held.contains(&id) || standing(store, id)? == Standing::Waiting;
+    if starting {
         let lanes = caps(store, config)?.lanes;
         if in_flight.len() >= lanes as usize {
             return Ok(Err(format!("all {lanes} lanes on this host are taken")));
-        }
-        if state.red.contains(&ticket.repo) {
-            return Ok(Err(format!("main of {} is red", ticket.repo)));
         }
         if sweep_conflict(&ticket, in_flight.iter()) {
             return Ok(Err(format!("a sweep keeps {} to itself", ticket.repo)));
         }
     }
+    if !held.contains(&id) {
+        // Checked again under the final lock; here, so the brake below does
+        // not stop a ticket that could not start anyway.
+        if shared.lock().red.contains(&ticket.repo) {
+            return Ok(Err(format!("main of {} is red", ticket.repo)));
+        }
+    }
     if brake(store, id, medians)? {
+        // A pass that errored mid-job left the job running: stop it so its
+        // build slot frees. The ticket counts as running meanwhile, so no
+        // pass a release lets in starts beside the stop.
+        shared.lock().running.insert(id);
+        stop_jobs(lanes, shared, id, None);
         return Ok(Err(format!("the spend brake stopped {id}")));
+    }
+    let mut state = shared.lock();
+    // Paused, a worker gone, or main red, while the store was read.
+    if let Some(refused) = refused(&state, config, id) {
+        return Ok(Err(refused));
+    }
+    if !held.contains(&id) && state.red.contains(&ticket.repo) {
+        return Ok(Err(format!("main of {} is red", ticket.repo)));
     }
     state.running.insert(id);
     Ok(Ok(()))
+}
+
+/// How a held ticket stands with the lane cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// It holds a lane.
+    Taking,
+    /// A park or a spend stop has no release after it: it keeps its claim
+    /// and takes no lane.
+    Parked,
+    /// An unpark followed its last park or spend stop and no run has
+    /// started since, whatever else was recorded after the unpark: it needs
+    /// a lane, and takes none until its pass starts.
+    Waiting,
+}
+
+fn standing(store: &Store, id: TicketId) -> Result<Standing, StoreError> {
+    let events = store.events(id)?;
+    if stopped(&events).is_some() {
+        return Ok(Standing::Parked);
+    }
+    let unpark = events
+        .iter()
+        .rposition(|event| STOPS.contains(&event.name.as_str()))
+        .and_then(|stop| {
+            events[stop + 1..]
+                .iter()
+                .find(|event| event.name == UNPARKED)
+        });
+    match unpark {
+        Some(unpark) if !store.ran_after(id, unpark.seq)? => Ok(Standing::Waiting),
+        _ => Ok(Standing::Taking),
+    }
+}
+
+/// The tickets in `held` that are stopped by a park or a spend stop: they
+/// keep their claims but take no lane.
+pub fn parked(store: &Store, held: &[TicketId]) -> Result<Vec<TicketId>, StoreError> {
+    let mut parked = Vec::new();
+    for id in held {
+        if standing(store, *id)? == Standing::Parked {
+            parked.push(*id);
+        }
+    }
+    Ok(parked)
+}
+
+/// Why `state` alone refuses a pass over `id`: launching is paused, one
+/// runs, a job of it has not stopped, or the host's worker has not
+/// registered.
+fn refused(state: &State, config: &Config, id: TicketId) -> Option<String> {
+    let host = &config.service.host;
+    if state.paused {
+        Some("launching is paused: yard resume lets passes start".to_string())
+    } else if state.running.contains(&id) {
+        Some(format!("a pass over {id} is running"))
+    } else if state.unlisted.contains(&id) || state.unstopped.values().any(|ticket| *ticket == id) {
+        Some(format!("a job of {id} has not stopped yet"))
+    } else if state.awaiting.contains(host) {
+        Some(format!(
+            "the worker for {host} has not registered since yardd started"
+        ))
+    } else {
+        None
+    }
 }
 
 /// The text a panic was raised with, when it is text.
@@ -349,7 +513,7 @@ fn said(panic: &(dyn Any + Send)) -> &str {
 /// The name of the last stop in `events` when no release follows it: any
 /// other record after a park (a tier change, an ack, a settle) leaves the
 /// ticket stopped.
-fn stopped(events: &[EventRow]) -> Option<&str> {
+pub fn stopped(events: &[EventRow]) -> Option<&str> {
     let at = events
         .iter()
         .rposition(|event| STOPS.contains(&event.name.as_str()))?;
@@ -368,8 +532,10 @@ fn stopped(events: &[EventRow]) -> Option<&str> {
 /// it is. The count is the larger of this process's own and the ticket's
 /// stored runs that ended in an error, so a restart does not reset it.
 ///
-/// A panic anywhere in the pass also stops counting the ticket as running,
-/// and it runs again after the configured wait.
+/// A panic in the conductor's pass counts as an error, kept in memory only:
+/// it leaves no run with an outcome. A panic anywhere else in this function
+/// also stops counting the ticket as running, and it runs again after the
+/// configured wait.
 pub fn pass(
     lanes: &dyn Lanes,
     shared: &Shared,
@@ -385,9 +551,11 @@ pub fn pass(
         id,
         wait,
     };
-    let result = lanes.pass(id, shared);
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| lanes.pass(id, shared)))
+        .unwrap_or_else(|panic| Err(ConductorError::Panicked(said(&*panic).to_string())));
     let stored = match &result {
-        Err(ConductorError::PassRunning(_)) | Ok(_) => None,
+        Err(error) if uncounted(error) => None,
+        Ok(_) => None,
         Err(_) => stored_errors(config, clock, id)
             .inspect_err(|error| eprintln!("yardd: reading {id}'s errors in a row: {error}"))
             .ok(),
@@ -408,15 +576,16 @@ pub fn pass(
         | Err(_) => Some(wait),
         Ok(_) => None,
     };
-    let now = clock.now();
+    let now = clock.monotonic();
     let mut state = shared.lock();
     match again {
-        Some(after) => state.not_before.insert(id, now.plus(after)),
+        Some(after) => state.not_before.insert(id, now + after),
         None => state.not_before.remove(&id),
     };
     let failed = match &result {
-        // Another pass over the ticket is at work: this one did nothing.
-        Err(ConductorError::PassRunning(_)) => None,
+        // Another pass over the ticket is at work, or the claim went (a
+        // close request drops it): neither is this pass failing.
+        Err(error) if uncounted(error) => None,
         Err(error) => {
             let (since, count) = state.errors.entry(id).or_insert((0, 0));
             // An unpark since the last error starts the count again.
@@ -442,19 +611,50 @@ pub fn pass(
     drop(state);
     let parked = park_failed(config, clock, id, &error);
     let mut state = shared.lock();
-    state.running.remove(&id);
     match parked {
         // The count clears only once the park is in: a park that failed is
         // tried again on the next error.
         Ok(()) => {
             state.errors.remove(&id);
+            drop(state);
+            // No pass waits on the ticket's jobs now: stop them so their
+            // build slots free.
+            stop_jobs(lanes, shared, id, None);
         }
         Err(park) => {
+            state.running.remove(&id);
             drop(state);
             eprintln!("yardd: parking {id} after {MAX_ERRORS} errors: {park}");
         }
     }
     result
+}
+
+/// Stop the jobs of a ticket yardd has just stopped, or only those under
+/// `keys`, which counts as running until this returns, so no pass a release
+/// lets in starts beside the stop. A job whose stop fails stays in
+/// `unstopped`, for the next tick to try again; a stop of all the ticket's
+/// jobs that fails before they are listed leaves the ticket in `unlisted`.
+fn stop_jobs(lanes: &dyn Lanes, shared: &Shared, id: TicketId, keys: Option<&[String]>) {
+    let stopped = lanes.stop_jobs(id, keys, shared);
+    let mut state = shared.lock();
+    if let Err(error) = &stopped {
+        eprintln!("yardd: stopping {id}'s jobs: {error}");
+    }
+    if keys.is_none() {
+        match stopped {
+            Ok(()) => state.unlisted.remove(&id),
+            Err(_) => state.unlisted.insert(id),
+        };
+    }
+    state.running.remove(&id);
+}
+
+/// Errors that neither count toward [`MAX_ERRORS`] nor reset the count:
+/// another pass over the ticket is running, or the pass lost its claim, as a
+/// close request makes it.
+fn uncounted(error: &ConductorError) -> bool {
+    matches!(error, ConductorError::PassRunning(_)) || error.claim_lost()
 }
 
 /// Undoes a pass's admission when the pass unwinds from a panic: on a
@@ -471,7 +671,7 @@ impl Drop for Unwind<'_> {
         if !std::thread::panicking() {
             return;
         }
-        let again = self.clock.now().plus(self.wait);
+        let again = self.clock.monotonic() + self.wait;
         let mut state = self.shared.lock();
         state.running.remove(&self.id);
         state.not_before.insert(self.id, again);
@@ -485,7 +685,7 @@ fn stored_errors(
     clock: &Arc<dyn Clock>,
     id: TicketId,
 ) -> Result<(i64, u32), StoreError> {
-    let store = Store::open(&config.database, clock.clone())?;
+    let store = Store::open_configured(config, clock.clone())?;
     let since = store
         .events(id)?
         .into_iter()
@@ -504,7 +704,7 @@ fn park_failed(
     id: TicketId,
     error: &str,
 ) -> Result<(), StoreError> {
-    let store = Store::open(&config.database, clock.clone())?;
+    let store = Store::open_configured(config, clock.clone())?;
     let ticket = store.ticket(id)?;
     // An unreadable event is no reason not to park: it may be the error.
     let events: Vec<Event> = store
@@ -610,8 +810,17 @@ mod tests {
             }))
         }
 
-        fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
-            Ok(true)
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
         }
     }
 
@@ -702,6 +911,266 @@ mod tests {
         assert!(!shared.lock().errors.contains_key(&id));
     }
 
+    /// Every pass ends in the error `0` makes: a lost claim, as a pass
+    /// waiting on a job sees once a close request drops it, or another pass
+    /// over the ticket at work.
+    struct Losing(fn(TicketId) -> ConductorError);
+
+    impl Lanes for Losing {
+        fn pass(&self, id: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            Err(self.0(id))
+        }
+
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+    }
+
+    #[test]
+    fn a_lost_claim_after_a_close_request_neither_counts_nor_parks() {
+        let lost: [fn(TicketId) -> ConductorError; 2] = [
+            // The conductor's renewal in a job wait.
+            |ticket| {
+                ConductorError::Store(StoreError::ClaimLost {
+                    ticket,
+                    holder: "run@h".to_string(),
+                })
+            },
+            // The gate's check before a queued start.
+            |_| {
+                ConductorError::Port(PortError::ClaimLost {
+                    port: "yardd",
+                    message: "lost".to_string(),
+                })
+            },
+        ];
+        for (n, lost) in lost.into_iter().enumerate() {
+            let config = config(&format!("claim-lost-{n}"));
+            let shared = Shared::new(1);
+            let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(
+                Timestamp(1_000_000),
+            ));
+            let store = Store::open(&config.database, clock.clone()).unwrap();
+            let id = ticket(&store, "a", &[]).id;
+            let close = json!({"reason": "duplicate", "by": "flywheel"});
+            store.append_event(id, "close.requested", &close).unwrap();
+
+            for _ in 0..MAX_ERRORS {
+                shared.lock().running.insert(id);
+                assert!(pass(&Losing(lost), &shared, &clock, &config, id).is_err());
+            }
+            let last = store.events(id).unwrap().pop().unwrap();
+            assert_eq!(last.name, "close.requested", "case {n}");
+            assert!(!shared.lock().errors.contains_key(&id), "case {n}");
+            assert!(!shared.lock().running.contains(&id), "case {n}");
+        }
+    }
+
+    #[test]
+    fn pass_running_errors_neither_count_nor_park() {
+        let config = config("pass-running");
+        let shared = Shared::new(1);
+        let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+            1_000_000,
+        )));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+
+        for _ in 0..MAX_ERRORS {
+            shared.lock().running.insert(id);
+            assert!(matches!(
+                pass(
+                    &Losing(ConductorError::PassRunning),
+                    &shared,
+                    &clock,
+                    &config,
+                    id
+                ),
+                Err(ConductorError::PassRunning(_))
+            ));
+        }
+        assert!(reasons(&store, id).is_empty());
+        assert!(!shared.lock().errors.contains_key(&id));
+    }
+
+    #[test]
+    fn admission_refuses_a_ticket_whose_pass_is_running() {
+        let config = config("admit-running");
+        let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+            1_000_000,
+        )));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        let shared = Shared::new(1);
+        shared.lock().running.insert(id);
+
+        let admitted = admit(
+            &store,
+            &config,
+            &Failing,
+            &shared,
+            id,
+            &mut Default::default(),
+        );
+        assert_eq!(
+            admitted.unwrap(),
+            Err(format!("a pass over {id} is running"))
+        );
+        assert!(shared.lock().running.contains(&id));
+    }
+
+    /// Every pass waits on a GitHub rate limit that asked for this long.
+    struct Limited(Duration);
+
+    impl Lanes for Limited {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            let outcome = Outcome::Wait {
+                step: Step::WaitCi,
+                on: Wait::RateLimited(self.0),
+            };
+            Ok(Report {
+                outcome,
+                alerts: Vec::new(),
+            })
+        }
+
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+    }
+
+    #[test]
+    fn a_rate_limited_ticket_waits_as_long_as_github_asked() {
+        let config = config("rate-limited");
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let id = ticket(
+            &Store::open(&config.database, clock.clone()).unwrap(),
+            "a",
+            &[],
+        )
+        .id;
+        let wait = Duration::from_secs(config.service.wait_secs);
+        let asked = wait * 10;
+        let shared = Arc::new(Shared::new(1));
+        let mut dispatcher =
+            Dispatcher::new(config.clone(), clock, Arc::new(Limited(asked)), shared).unwrap();
+
+        assert_eq!(dispatcher.tick().unwrap(), [id]);
+        dispatcher.settle();
+        fake.advance(wait);
+        assert_eq!(dispatcher.tick().unwrap(), []);
+        fake.advance(asked - wait);
+        assert_eq!(dispatcher.tick().unwrap(), [id]);
+        dispatcher.settle();
+    }
+
+    /// Each pass ends with the next scripted error and records its run with
+    /// the outcome the conductor stores for it.
+    struct Scripted {
+        database: PathBuf,
+        clock: Arc<crate::ports::clock::fake::FakeClock>,
+        errors: Mutex<Vec<ConductorError>>,
+    }
+
+    impl Lanes for Scripted {
+        fn pass(&self, id: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            let store = Store::open(&self.database, self.clock.clone()).unwrap();
+            let run = store.start_run(id, "test-host").unwrap();
+            let result = Err(self.errors.lock().unwrap().remove(0));
+            store
+                .end_run(run, crate::conductor::run_outcome(&result))
+                .unwrap();
+            self.clock.advance(Duration::from_millis(1));
+            result
+        }
+
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+    }
+
+    /// An error, a claim lost to a close request, a restart, then an error
+    /// while closing: two errors, so no park, and the close can run again.
+    #[test]
+    fn a_lost_claim_between_errors_does_not_count_toward_a_park_across_a_restart() {
+        let config = config("claim-lost-restart");
+        let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+            1_000_000,
+        )));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        let failed = || {
+            ConductorError::Port(PortError::Failed {
+                port: "git",
+                message: "cannot lock ref".to_string(),
+            })
+        };
+        let lost = ConductorError::Store(StoreError::ClaimLost {
+            ticket: id,
+            holder: "run@h".to_string(),
+        });
+        let lanes = Scripted {
+            database: config.database.clone(),
+            clock: clock.clone(),
+            errors: Mutex::new(vec![failed(), lost, failed()]),
+        };
+        let dyn_clock: Arc<dyn Clock> = clock.clone();
+        let run = |shared: &Shared| {
+            shared.lock().running.insert(id);
+            assert!(pass(&lanes, shared, &dyn_clock, &config, id).is_err());
+        };
+
+        let before = Shared::new(1);
+        run(&before);
+        let close = json!({"reason": "duplicate", "by": "flywheel"});
+        store.append_event(id, "close.requested", &close).unwrap();
+        run(&before);
+        // yardd restarts: its count is gone, the stored runs are not.
+        let after = Shared::new(1);
+        run(&after);
+
+        assert!(reasons(&store, id).is_empty());
+        assert_eq!(
+            store.events(id).unwrap().pop().unwrap().name,
+            "close.requested"
+        );
+        let outcomes: Vec<_> = store
+            .runs(id)
+            .unwrap()
+            .into_iter()
+            .map(|run| run.outcome.unwrap())
+            .collect();
+        assert_eq!(outcomes, ["error", "claim_lost", "error"]);
+    }
+
     /// Every pass records a run that ends in an error, as the conductor does.
     struct Erring {
         database: PathBuf,
@@ -719,8 +1188,17 @@ mod tests {
             Failing.pass(id, &Shared::new(1))
         }
 
-        fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
-            Ok(true)
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
         }
     }
 
@@ -855,9 +1333,9 @@ mod tests {
         assert_eq!(reasons(&store, id), ["pass_failed"]);
     }
 
-    /// Main reads as `green` says; no pass is ever launched.
+    /// Main reads as `ci` says; no pass is ever launched.
     struct Main {
-        green: std::sync::atomic::AtomicBool,
+        ci: Mutex<BaseCi>,
     }
 
     impl Lanes for Main {
@@ -865,28 +1343,49 @@ mod tests {
             unreachable!("no ticket to launch")
         }
 
-        fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
-            Ok(self.green.load(std::sync::atomic::Ordering::SeqCst))
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(*self.ci.lock().unwrap())
         }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+    }
+
+    /// A dispatcher over `config` whose main reads as `main` says, and the
+    /// state it marks red.
+    fn on_main(
+        config: &Config,
+        clock: &Arc<dyn Clock>,
+        main: &Arc<Main>,
+    ) -> (Dispatcher, Arc<Shared>) {
+        let shared = Arc::new(Shared::new(1));
+        let dispatcher =
+            Dispatcher::new(config.clone(), clock.clone(), main.clone(), shared.clone());
+        (dispatcher.unwrap(), shared)
+    }
+
+    /// Every change of a main in `store`: whether red, and when.
+    fn changes(store: &Store) -> Vec<(bool, i64)> {
+        let all = store.main_changes_since(Timestamp(0)).unwrap();
+        all.iter().map(|change| (change.red, change.at.0)).collect()
     }
 
     #[test]
     fn a_red_main_is_recorded_once_and_its_record_survives_a_restart() {
-        use std::sync::atomic::Ordering::SeqCst;
         let config = config("red-main");
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
         let main = Arc::new(Main {
-            green: false.into(),
+            ci: Mutex::new(BaseCi::Red),
         });
-        let start = || {
-            let shared = Arc::new(Shared::new(1));
-            let dispatcher =
-                Dispatcher::new(config.clone(), clock.clone(), main.clone(), shared.clone());
-            (dispatcher.unwrap(), shared)
-        };
-        let (mut dispatcher, shared) = start();
+        let (mut dispatcher, shared) = on_main(&config, &clock, &main);
         dispatcher.tick().unwrap();
         fake.advance(Duration::from_secs(1));
         dispatcher.tick().unwrap();
@@ -894,22 +1393,58 @@ mod tests {
         drop(dispatcher);
 
         // A restart forgets the red state in memory, not the record.
-        let (mut dispatcher, shared) = start();
+        let (mut dispatcher, shared) = on_main(&config, &clock, &main);
         assert!(shared.lock().red.is_empty());
         let store = Store::open(&config.database, clock.clone()).unwrap();
-        let changes = |store: &Store| -> Vec<(bool, i64)> {
-            let all = store.main_changes_since(Timestamp(0)).unwrap();
-            all.iter().map(|change| (change.red, change.at.0)).collect()
-        };
         assert_eq!(changes(&store), [(true, 1_000)]);
         fake.advance(Duration::from_secs(1));
         dispatcher.tick().unwrap();
         assert_eq!(changes(&store), [(true, 1_000)], "red read again");
-        main.green.store(true, SeqCst);
+        *main.ci.lock().unwrap() = BaseCi::Green;
         fake.advance(Duration::from_secs(1));
         dispatcher.tick().unwrap();
         assert!(shared.lock().red.is_empty());
         assert_eq!(changes(&store), [(true, 1_000), (false, 4_000)]);
+    }
+
+    #[test]
+    fn a_pending_main_keeps_the_state_it_had_and_records_nothing() {
+        let config = config("pending-main");
+        let repo = config.repos.keys().next().unwrap().clone();
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let main = Arc::new(Main {
+            ci: Mutex::new(BaseCi::Pending),
+        });
+        let set = |ci| *main.ci.lock().unwrap() = ci;
+        let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let red = || shared.lock().red.contains(&repo);
+
+        // Green on first sight.
+        dispatcher.tick().unwrap();
+        assert!(!red());
+        assert_eq!(changes(&store), []);
+
+        // A finished failure turns it red; pending after it stays red.
+        set(BaseCi::Red);
+        fake.advance(Duration::from_secs(1));
+        dispatcher.tick().unwrap();
+        set(BaseCi::Pending);
+        fake.advance(Duration::from_secs(1));
+        dispatcher.tick().unwrap();
+        assert!(red());
+        assert_eq!(changes(&store), [(true, 2_000)]);
+
+        // An all-passed commit turns it green; pending after it stays green.
+        set(BaseCi::Green);
+        fake.advance(Duration::from_secs(1));
+        dispatcher.tick().unwrap();
+        set(BaseCi::Pending);
+        fake.advance(Duration::from_secs(1));
+        dispatcher.tick().unwrap();
+        assert!(!red());
+        assert_eq!(changes(&store), [(true, 2_000), (false, 4_000)]);
     }
 
     /// Every pass panics; main is green.
@@ -920,8 +1455,17 @@ mod tests {
             panic!("a pass that panics");
         }
 
-        fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
-            Ok(true)
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
         }
     }
 
@@ -946,10 +1490,139 @@ mod tests {
         let state = shared.lock();
         assert!(!state.running.contains(&id));
         let wait = Duration::from_secs(config.service.wait_secs);
-        assert_eq!(
-            state.not_before.get(&id),
-            Some(&Timestamp(1_000).plus(wait))
-        );
+        assert_eq!(state.not_before.get(&id), Some(&wait));
+    }
+
+    #[test]
+    fn a_pass_that_panics_every_time_parks_after_three() {
+        let config = config("panics-park");
+        let clock: Arc<dyn Clock> =
+            Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        let shared = Shared::new(1);
+        for _ in 0..MAX_ERRORS {
+            shared.lock().running.insert(id);
+            assert!(matches!(
+                pass(&Panicking, &shared, &clock, &config, id),
+                Err(ConductorError::Panicked(_))
+            ));
+        }
+        let parks = store.events(id).unwrap();
+        let park = parks.last().unwrap();
+        assert_eq!(park.name, "parked");
+        assert_eq!(park.payload["reason"], "pass_failed");
+        let seen = park.payload["seen"].as_str().unwrap();
+        assert!(seen.contains("a pass that panics"), "seen: {seen}");
+        assert!(!shared.lock().running.contains(&id));
+    }
+
+    /// A clock that, once armed, blocks each read until the test lets it
+    /// go: a store call that waits on SQLite.
+    struct Stalling {
+        armed: std::sync::atomic::AtomicBool,
+        entered: Mutex<std::sync::mpsc::Sender<()>>,
+        go: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl Clock for Stalling {
+        fn now(&self) -> Timestamp {
+            if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                let _ = self.entered.lock().unwrap().send(());
+                let _ = self.go.lock().unwrap().recv();
+            }
+            Timestamp(1_000)
+        }
+    }
+
+    #[test]
+    fn admit_leaves_the_state_lock_free_while_it_waits_on_the_store() {
+        let config = config("admit-lock");
+        let (entered, stalled) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel();
+        let stalling = Arc::new(Stalling {
+            armed: false.into(),
+            entered: Mutex::new(entered),
+            go: Mutex::new(wait),
+        });
+        let clock: Arc<dyn Clock> = stalling.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        let shared = Arc::new(Shared::new(1));
+
+        stalling
+            .armed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let admitting = {
+            let (config, shared, clock) = (config.clone(), shared.clone(), clock.clone());
+            std::thread::spawn(move || {
+                let store = Store::open(&config.database, clock).unwrap();
+                admit(
+                    &store,
+                    &config,
+                    &Failing,
+                    &shared,
+                    id,
+                    &mut Default::default(),
+                )
+                .unwrap()
+            })
+        };
+        stalled.recv_timeout(Duration::from_secs(10)).unwrap();
+
+        let (locked, got) = std::sync::mpsc::channel();
+        let locker = shared.clone();
+        std::thread::spawn(move || {
+            drop(locker.lock());
+            let _ = locked.send(());
+        });
+        let free = got.recv_timeout(Duration::from_millis(100));
+        go.send(()).unwrap();
+        assert!(free.is_ok(), "the state lock was held while admit waited");
+        assert_eq!(admitting.join().unwrap(), Ok(()));
+        assert!(shared.lock().running.contains(&id));
+    }
+
+    #[test]
+    fn main_turning_red_while_admit_reads_the_store_refuses_the_ticket() {
+        let config = config("admit-red");
+        let (entered, stalled) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel();
+        let stalling = Arc::new(Stalling {
+            armed: false.into(),
+            entered: Mutex::new(entered),
+            go: Mutex::new(wait),
+        });
+        let clock: Arc<dyn Clock> = stalling.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let ticket = ticket(&store, "a", &[]);
+        let shared = Arc::new(Shared::new(1));
+
+        stalling
+            .armed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let admitting = {
+            let (config, shared) = (config.clone(), shared.clone());
+            std::thread::spawn(move || {
+                let store = Store::open(&config.database, clock).unwrap();
+                admit(
+                    &store,
+                    &config,
+                    &Failing,
+                    &shared,
+                    ticket.id,
+                    &mut Default::default(),
+                )
+                .unwrap()
+            })
+        };
+        stalled.recv_timeout(Duration::from_secs(10)).unwrap();
+        shared.lock().red.insert(ticket.repo.clone());
+        go.send(()).unwrap();
+
+        let refused = admitting.join().unwrap().unwrap_err();
+        assert!(refused.contains("is red"), "{refused}");
+        assert!(!shared.lock().running.contains(&ticket.id));
     }
 
     /// Main's first read panics, the second is green; later reads block, so
@@ -964,17 +1637,26 @@ mod tests {
             unreachable!("no ticket to launch")
         }
 
-        fn main_green(&self, _: &str) -> Result<bool, ConductorError> {
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
             match self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
                 0 => panic!("main's first read panics"),
                 1 => {
                     self.second.lock().unwrap().send(()).unwrap();
-                    Ok(true)
+                    Ok(BaseCi::Green)
                 }
                 _ => loop {
                     std::thread::park();
                 },
             }
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
         }
     }
 

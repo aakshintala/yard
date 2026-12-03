@@ -23,8 +23,10 @@ pub struct FakeGit {
     removed: RefCell<Vec<Worktree>>,
     fail_remove: Cell<bool>,
     deleted: RefCell<Vec<String>>,
-    unchanged: Cell<bool>,
+    unchanged: Cell<u32>,
     changed_paths: RefCell<Vec<String>>,
+    /// Calls to `is_ancestor` left before the head moves, and where to.
+    moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
     /// A conflicted merge left in progress: the head, main and the paths.
     merging: RefCell<Option<(CommitSha, CommitSha, Vec<String>)>>,
     /// What a job leaves in a worktree with a merge in progress.
@@ -33,6 +35,9 @@ pub struct FakeGit {
     merges: RefCell<HashMap<CommitSha, Vec<CommitSha>>>,
     /// The paths whose content at the head holds conflict markers.
     markers: RefCell<Vec<String>>,
+    /// Merges of main whose tree a role changed by hand: git's own merge of
+    /// the parents gives another tree.
+    by_hand: RefCell<Vec<CommitSha>>,
 }
 
 /// What the job sent a conflicted merge leaves in the worktree, seen at the
@@ -61,12 +66,14 @@ impl FakeGit {
             removed: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
             deleted: RefCell::new(Vec::new()),
-            unchanged: Cell::new(false),
+            unchanged: Cell::new(0),
             changed_paths: RefCell::new(Vec::new()),
+            moves_on_ancestor: RefCell::new(None),
             merging: RefCell::new(None),
             repair: Cell::new(FakeRepair::Merged),
             merges: RefCell::new(HashMap::new()),
             markers: RefCell::new(Vec::new()),
+            by_hand: RefCell::new(Vec::new()),
         }
     }
 
@@ -78,7 +85,13 @@ impl FakeGit {
     /// Make the next `changed` say the worktree has nothing to commit, as
     /// after a fix job that refuted every finding.
     pub fn leave_unchanged(&self) {
-        self.unchanged.set(true);
+        self.unchanged.set(1);
+    }
+
+    /// Make the next `times` calls to `changed` say the worktree has nothing
+    /// to commit; the call after them says it has.
+    pub fn leave_unchanged_for(&self, times: u32) {
+        self.unchanged.set(times);
     }
 
     /// What `changed_paths` returns from now on: the files the branch changes
@@ -111,6 +124,12 @@ impl FakeGit {
         *self.head.borrow_mut() = Some(head);
     }
 
+    /// Move the branch head to `head` while the `call`th `is_ancestor` from
+    /// now (1 is the next) runs, as a commit made during its fetch would.
+    pub fn move_head_on_ancestor(&self, call: u32, head: CommitSha) {
+        *self.moves_on_ancestor.borrow_mut() = Some((call, head));
+    }
+
     /// Merge main onto the branch head as `commit` with no record of it, as
     /// a pass that died after the merge commit, or a role resolving a
     /// conflict by hand, leaves it.
@@ -123,6 +142,13 @@ impl FakeGit {
         self.set_head(commit);
     }
 
+    /// As [`FakeGit::merge_main_by_hand`], with a tree git's own merge of
+    /// the parents does not give: a conflict a role resolved by hand.
+    pub fn resolve_merge_by_hand(&self, commit: CommitSha) {
+        self.by_hand.borrow_mut().push(commit.clone());
+        self.merge_main_by_hand(commit);
+    }
+
     /// Every worktree removed so far, oldest first.
     pub fn removed(&self) -> Vec<Worktree> {
         self.removed.borrow().clone()
@@ -131,6 +157,33 @@ impl FakeGit {
     /// Make the next `remove_worktree` fail, as a crash partway would.
     pub fn fail_next_remove(&self) {
         self.fail_remove.set(true);
+    }
+
+    /// Whether the worktree has anything to commit, as `changed` says it.
+    fn changed_now(&self) -> bool {
+        let merging = self.merging.borrow().clone();
+        if let Some((head, main, paths)) = merging {
+            let repair = self.repair.get();
+            if repair == FakeRepair::NoCommit {
+                return true;
+            }
+            let merge = self.new_commit();
+            self.parents
+                .borrow_mut()
+                .insert(merge.clone(), head.clone());
+            self.merges
+                .borrow_mut()
+                .insert(merge.clone(), vec![head, main]);
+            *self.head.borrow_mut() = Some(merge);
+            *self.merging.borrow_mut() = None;
+            if repair == FakeRepair::Markers {
+                *self.markers.borrow_mut() = paths;
+            }
+            return false;
+        }
+        let left = self.unchanged.get();
+        self.unchanged.set(left.saturating_sub(1));
+        left == 0
     }
 
     /// Every commit pushed so far, oldest first.
@@ -177,30 +230,19 @@ impl Git for FakeGit {
     }
 
     fn changed(&self, _worktree: &Worktree) -> Result<bool, PortError> {
-        let merging = self.merging.borrow().clone();
-        if let Some((head, main, paths)) = merging {
-            let repair = self.repair.get();
-            if repair == FakeRepair::NoCommit {
-                return Ok(true);
-            }
-            let merge = self.new_commit();
-            self.parents
-                .borrow_mut()
-                .insert(merge.clone(), head.clone());
-            self.merges
-                .borrow_mut()
-                .insert(merge.clone(), vec![head, main]);
-            *self.head.borrow_mut() = Some(merge);
-            *self.merging.borrow_mut() = None;
-            if repair == FakeRepair::Markers {
-                *self.markers.borrow_mut() = paths;
-            }
-            return Ok(false);
-        }
-        Ok(!self.unchanged.replace(false))
+        Ok(self.changed_now())
     }
 
     fn commit(&self, _worktree: &Worktree, _message: &str) -> Result<CommitSha, PortError> {
+        // Where `changed` would now say false, there is nothing to commit, as
+        // live git's `nothing to commit` says. This does not consume the
+        // count `changed` reads.
+        if self.unchanged.get() > 0 && self.merging.borrow().is_none() {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "nothing to commit, working tree clean".to_string(),
+            });
+        }
         let head = self.new_commit();
         let parent = self.branch_head();
         self.parents.borrow_mut().insert(head.clone(), parent);
@@ -296,12 +338,35 @@ impl Git for FakeGit {
         Ok(self.main_merges.borrow().get(commit) == Some(onto))
     }
 
+    /// A merge of main git reproduces: any not resolved by hand.
+    fn reproduces_merge(
+        &self,
+        _worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<bool, PortError> {
+        Ok(self.main_merges.borrow().contains_key(commit)
+            && !self.by_hand.borrow().contains(commit))
+    }
+
+    /// The base is main; any commit made on the branch is not.
+    fn ahead_of_main(&self, _worktree: &Worktree) -> Result<bool, PortError> {
+        Ok(self.branch_head().0 != BASE)
+    }
+
     fn is_ancestor(
         &self,
         _worktree: &Worktree,
         ancestor: &CommitSha,
         descendant: &CommitSha,
     ) -> Result<bool, PortError> {
+        let mut moves = self.moves_on_ancestor.borrow_mut();
+        if let Some((call, head)) = moves.take() {
+            match call {
+                1 => self.set_head(head),
+                _ => *moves = Some((call - 1, head)),
+            }
+        }
+        drop(moves);
         let parents = self.parents.borrow();
         let mut at = Some(descendant);
         while let Some(commit) = at {
@@ -340,5 +405,28 @@ fn located(ticket: TicketId) -> Worktree {
     Worktree {
         path: PathBuf::from(format!("worktrees/{ticket}")),
         branch: format!("yard/{ticket}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_commit_with_nothing_changed_fails_without_a_changed_call_first() {
+        let git = FakeGit::new();
+        let worktree = git.worktree("repo", TicketId(1)).unwrap();
+        git.leave_unchanged();
+
+        assert!(git.commit(&worktree, "nothing").is_err());
+        assert!(git.pushed().is_empty());
+        // The failed commit did not use up the setting: `changed` still
+        // says nothing changed, once.
+        assert!(!git.changed(&worktree).unwrap());
+        assert!(git.changed(&worktree).unwrap());
+        assert_eq!(
+            git.commit(&worktree, "work").unwrap(),
+            CommitSha("c1".into())
+        );
     }
 }
