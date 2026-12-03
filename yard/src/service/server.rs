@@ -16,8 +16,8 @@ use super::owner::owner_command;
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    CliError, Command, CommitmentCommand, Output, Pace, TicketCommand, execute_store_guarded,
-    outcome, set_by, wait_output,
+    CliError, Command, CommitmentCommand, LessonCommand, Output, Pace, SessionCommand,
+    TicketCommand, execute_store_guarded, outcome, set_by, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -376,7 +376,10 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Wait { .. }
         | Command::Token { .. }
         | Command::Owner { .. }
-        | Command::Commitment { .. } => None,
+        | Command::Commitment { .. }
+        | Command::Lesson { .. }
+        | Command::Miss { .. }
+        | Command::Session { .. } => None,
     }
 }
 
@@ -391,8 +394,9 @@ fn command_word(command: &Command) -> String {
 
 /// The actor a command names by argument, when it names one: `--by` on
 /// `ack`, `unpark`, `answer`, `settle`, `close`, `ticket close` and
-/// `ticket tier`, `--from` on `post`, and `--role` on `status` and
-/// `commitment add`. A `--holder` is not the caller's name: the table
+/// `ticket tier`, `--from` on `post`, `--role` on `status`,
+/// `commitment add` and `lesson add`, and `--by` on `miss` and
+/// `session record`. A `--holder` is not the caller's name: the table
 /// decides who may give one.
 fn claimed_name(command: &Command) -> Option<&str> {
     match command {
@@ -407,7 +411,14 @@ fn claimed_name(command: &Command) -> Option<&str> {
         Command::Status { role, .. } => role.as_deref(),
         Command::Commitment {
             command: CommitmentCommand::Add { role, .. },
+        }
+        | Command::Lesson {
+            command: LessonCommand::Add { role, .. },
         } => Some(role),
+        Command::Miss { by, .. }
+        | Command::Session {
+            command: SessionCommand::Record { by, .. },
+        } => by.as_deref(),
         _ => None,
     }
 }
