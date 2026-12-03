@@ -536,7 +536,7 @@ A design document's ticket list is one piece of work, opened by the role that fi
 
 | The owner does | What happens |
 |---|---|
-| Starts a thread with no role named | A `note` from `owner` to the triage role, with the piece of work when the owner picked one. The triage role's activation places it, tags the roles that should answer, and writes one line saying so. It does not answer on their behalf |
+| Starts a thread with no role named | A `note` from `owner` to the triage role, with the piece of work when the owner picked one. One exception: when the owner picked a piece of work and the first message tags a role, nothing is left to triage, so the note goes to the first role tagged and the triage role is not started. The triage role's activation places it, tags the roles that should answer, and writes one line saying so. It does not answer on their behalf |
 | Starts a thread to a role, or writes in Direct | A `note` from `owner` to that role, with no piece of work |
 | Replies | A `reply`. With a post selected, `reply_to` is that post and the screen shows it quoted above the reply |
 | Tags a role | Typing `@` in the composer picks a role from a list; the page sends the picked names as `tags` beside the text (and `cc` for a copy), not as text for `yardd` to parse. The role becomes a member and an activation starts. Before sending, the composer shows which roles the post will start |
@@ -560,7 +560,7 @@ A design document's ticket list is one piece of work, opened by the role that fi
 
 `GET /api/topics` gains the queries `work=<slug>`, `general=1`, `needs=1`, `all=1` (every topic, the owner a member or not) and `state=any`. The rule "The console shows only topics the owner takes part in" becomes the default and not a limit. Each summary gains `work` (slug or null), `headline` (the newest post's), `members[]`, and `owes` as a string array.
 
-`GET /api/topics/{id}` gains, per post, `headline`, `tags[]`, `cc[]`, `reply_to`, and for a question inside the thread its `question` object and `answered` (the answer's post id or null); `kind` may be `event`, `alert` or `park`. Per topic it gains `work`, `members[]`, `summary` (`text`, `upto`, `at`, `pending`) or null, and `reading[]`: `role` and `since` for each activation now running whose subject is this topic, and for an attached live session. `live_session` is dropped in favour of `reading`. A topic the owner is no member of answers 200, not 404.
+`GET /api/topics/{id}` gains, per post, `headline`, `tags[]`, `cc[]`, `reply_to`, and for a question inside the thread its `question` object and `answered` (the answer's post id or null); `kind` may be `event`, `alert` or `park`. Per topic it gains `work`, `members[]`, `summary` (`text`, `upto`, `at`, `pending`) or null, and `continues` (the `id` and `title` of the topic its root points at, or null), `continued_in[]` (the same for each topic whose root points at this one), and `reading[]`: `role` and `since` for each activation now running whose subject is this topic, and for an attached live session. `live_session` is dropped in favour of `reading`. A topic the owner is no member of answers 200, not 404.
 
 `GET /api/direct/{role}`: the posts of every thread between the owner and that role that has no piece of work, oldest first, 50 to a page with `before=<id>`, each post with its `topic` and the topic's `state`. The composer there replies in the newest open one, or starts a new note when none is open.
 
@@ -568,7 +568,7 @@ A design document's ticket list is one piece of work, opened by the role that fi
 
 | Endpoint | Body | Effect |
 |---|---|---|
-| `POST /api/topics` | `{"text": "...", "work": "<slug>" or null, "to": "<role>" or null, "tags": [], "cc": []}`; `POST /api/topics/{id}/reply` gains `tags` and `cc` too | Starts a thread as above. Replaces `POST /api/roles/{name}/notes`, which stays as an alias |
+| `POST /api/topics` | `{"text": "...", "work": "<slug>" or null, "to": "<role>" or null, "tags": [], "cc": [], "continues": <topic id> or null}`. `to` with `work` is refused with 400. `continues` names a closed topic the owner can read: it is stored as the new root's `reply_to`, the plain pointer a root may already carry, and an `event` in the old topic says where it continues; `POST /api/topics/{id}/reply` gains `tags` and `cc` too | Starts a thread as above. Replaces `POST /api/roles/{name}/notes`, which stays as an alias |
 | `POST /api/topics/{id}/place` | `{"work": "<slug>"}` or `{"general": true}` | `yard topic place` by `owner` |
 | `POST /api/works` | `{"name": "...", "scope": "...", "stream": false}`, or with `"stream": true` also `"keeper": "<role>"` | `yard work open` by `owner`. `name` and `scope` are each one line, not blank, at most 140 bytes. `keeper` is required for a stream and must be a configured role; given without `stream` it is refused. The slug is made from the name: lower case, runs of other characters to `-`. 400 for a field that breaks these; 409 when the slug exists, naming it |
 | `POST /api/topics/{id}/summary` | `{}` | Summarise, above |
@@ -587,8 +587,8 @@ One page; the hash routes as now, with `#needs`, `#w/<slug>`, `#general`, `#dm/<
 - From 900px: three columns as in the sketch. Left: Needs you with its count, Work, Streams, Direct, and System at the foot with the "all threads" link. Middle: the thread list for what is picked, threads needing the owner first with a marked edge, then "Yours, nothing needed". Right: the open thread.
 - Under 900px: the left column is a row of chips, the list fills the screen, and a thread covers it with Back.
 - A thread: the owner's posts to the right; a role's post is its coloured initial, name, time, headline, and the body behind "Show the detail"; an `event` is one quiet line; a question is a card with its options, each with For and Against, and the recommendation; a quoted post is one line above the reply.
-- Archive: each open thread has an Archive button, which closes it (`POST /api/topics/{id}/close`) after one confirm. An archived thread is read-only and offers "Continue in a new thread", which starts one that quotes it.
-- New thread is not a form. It opens an empty thread in the right column with the usual composer; the piece of work and a role, both optional, are chips above the box, and with no role the line under the box says the triage role will place it and bring in who should answer.
+- Archive: each open thread has an Archive button, which closes it (`POST /api/topics/{id}/close`) after one confirm. An archived thread is read-only and offers "Continue in a new thread", which starts one with `continues` set, so each thread links to the other.
+- New thread is not a form. It opens an empty thread in the right column with the usual composer; above the box are two optional chips, a piece of work or a role, and picking one clears the other: a role chip makes it a Direct conversation, which has no piece of work. To put a question to a role inside a piece of work, pick the piece of work and tag the role in the message. With neither chip the line under the box says the triage role will place it and bring in who should answer.
 - Sending: Enter sends and Shift+Enter makes a new line, in every composer. Enter during text composition (`isComposing`) does nothing, so an input method's own Enter is left alone. On a touch keyboard Enter makes a new line and the Send button sends. This is the one key handler a text box has; dictation and pasted text are untouched. It replaces Cmd-Enter and Ctrl-Enter above.
 - Typing `@` in a composer opens the role picker at once.
 - The composer: for an open question to the owner, a button per option, then a text box, then Send. Below it, who is reading (`reading[]`), or "Replies take a few minutes" when nobody is. Text entry and drafts keep the rules above.
@@ -630,7 +630,7 @@ Depends on 12. Done when:
 
 Depends on 12. Done when:
 - [ ] `works`, the root's `work`, the four commands, and the `event` on placement.
-- [ ] Any role opens a piece of work; only the triage role and the owner open a stream and place (a stream's keeper excepted, below); `--work` on a root needs an open row.
+- [ ] Any role opens a piece of work; only the triage role and the owner open a stream and place (a stream's keeper excepted, below); `--work` on a root needs an existing row, current or finished; a thread started in a finished one makes it current.
 - [ ] A piece of work with no open thread and over 7 days old is listed as finished; a thread started or placed in it makes it current.
 - [ ] `--key`: a second open thread with a stream's key is refused, naming the first; a stream's keeper may place a thread out of it and no other.
 - [ ] `yard read --open-topics` gains `--work <slug>`.
@@ -640,7 +640,7 @@ Depends on 12. Done when:
 Depends on 12, 13, 14. Done when:
 - [ ] `GET /api/nav`, the new queries and fields on `GET /api/topics` and `GET /api/topics/{id}`, `GET /api/direct/{role}`.
 - [ ] `reading[]` names a running activation on the topic and an attached live session, and is empty otherwise.
-- [ ] `POST /api/topics`, `/place`, `/api/works` with each refusal in its row, each in its tier (opening a stream without its challenge gets 401, and with `signed_writes` on without an assertion `assertion_required`), and `text` on an answer.
+- [ ] `POST /api/topics`, `/place`, `/api/works` with each refusal in its row, `to` with `work` refused, `continues` stored and returned both ways and refused for an open or unknown topic, each in its tier (opening a stream without its challenge gets 401, and with `signed_writes` on without an assertion `assertion_required`), and `text` on an answer.
 - [ ] A topic the owner is no member of is readable and listed only under `all=1`.
 - [ ] The fixtures of tickets 18 and 19, held by `check.sh`, match what the server returns; where the two disagree the doc decides and the loser changes. Tests through the HTTP server.
 
@@ -668,7 +668,7 @@ Depends on nothing: it is built against fixtures (`index.html?fixtures=1`) writt
 - [ ] Needs-you rows first; a question card answers with one press and a confirm; a reply with a post selected quotes it.
 - [ ] Tagging shows which roles will start before Send, and sends names as `tags`; typing `@` opens the picker.
 - [ ] Enter sends, Shift+Enter makes a new line, Enter while composing does neither; on a touch keyboard Enter makes a new line (tests).
-- [ ] New thread is an empty thread with the composer and two optional chips; Archive closes a thread after a confirm.
+- [ ] New thread is an empty thread with the composer and two chips of which at most one is set; a continued thread and the one it continues link to each other; Archive closes a thread after a confirm.
 - [ ] A post body holding `<img>` and `<script>` renders as those characters and causes no request (test).
 - [ ] Fonts are served locally; the page makes no request to another origin (test).
 - [ ] Keys: the existing ones, with `g` then `n`, `g`, `s` for Needs you, General, System; the removed tabs' keys are gone.
