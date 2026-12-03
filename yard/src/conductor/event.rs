@@ -260,10 +260,14 @@ pub enum Event {
     #[serde(rename = "rounds.acknowledged")]
     RoundsAcknowledged { by: String },
     /// A role let a parked ticket go on (`yard unpark`, `yard answer`).
+    /// `ruling` names the role decision that came with it: the unpark's own
+    /// note, or a decision recorded since the park it releases.
     #[serde(rename = "unparked")]
     Unparked {
         #[serde(default)]
         by: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ruling: Option<String>,
     },
     /// A name this build does not know, with its stored payload.
     #[serde(skip)]
@@ -379,10 +383,17 @@ mod tests {
         assert_eq!(
             by,
             Event::Unparked {
-                by: "flywheel".to_string()
+                by: "flywheel".to_string(),
+                ruling: None,
             }
         );
         let bare = Event::from_row(&row("unparked", json!({}))).unwrap();
-        assert_eq!(bare, Event::Unparked { by: String::new() });
+        assert_eq!(
+            bare,
+            Event::Unparked {
+                by: String::new(),
+                ruling: None
+            }
+        );
     }
 }

@@ -90,7 +90,7 @@ fn event_text(name: &str, event: &Event, ticket: &Ticket) -> String {
         (_, Event::Parked(report)) => {
             format!("{id} parked: {} ({repo})", park_reason(report.reason))
         }
-        (_, Event::Unparked { by }) if !by.is_empty() => format!("{id} unparked by {by}"),
+        (_, Event::Unparked { by, .. }) if !by.is_empty() => format!("{id} unparked by {by}"),
         (_, Event::Pushed { .. }) => format!("{id} pushed; CI starts ({repo})"),
         (_, Event::CiPassed { .. }) => format!("{id} CI green ({repo})"),
         (_, Event::RerunRequested { .. }) => format!("{id} CI failed: rerun asked ({repo})"),
