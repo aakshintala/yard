@@ -62,7 +62,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `job_failed` | flywheel | A lane that cannot go on |
 | `finding_stuck` (review-rounds.md, #141) | flywheel | A finding two verifies left open: the lane cannot go on |
 | `ci_failed` | flywheel | The same |
-| `merge_conflict` | flywheel | The lane already tried once (contracts.md, Conductor) |
+| `merge_conflict` | flywheel | A repair was tried and failed (contracts.md, Conductor). Once conductor-holes.md ticket H4 is built every conflict gets a repair, so this park means the resolver could not finish one, not that the ticket had used its one try |
 | `merge_refused` | flywheel | |
 | `head_moved` | flywheel | Someone pushed to the lane's branch |
 | `round_limit` | flywheel | A brake |
@@ -127,7 +127,7 @@ Rejected: an `alert` to flywheel for every park (the first form of #182). Flywhe
 Spec 4.4 gave every park that does not wait on an edge to a lane agent: a model session that "repairs the situation and reruns the conductor, or escalates to the roles". It is removed, with its glossary line.
 
 Why:
-- A repair that recurs and is mechanical belongs in the conductor (spec 4.4's own rule), and the ones seen so far went there: a merge conflict goes back to the lane once, a failed check merges main before a rerun, a job that never reached a model is started again.
+- A repair that recurs and is mechanical belongs in the conductor (spec 4.4's own rule), and the ones seen so far went there: a merge conflict goes back to the lane (every time, once conductor-holes.md ticket H4 is built), a failed check merges main before a rerun, a job that never reached a model is started again.
 - What is left after those is judgement: is the ticket still wanted, is the finding right, is the tool broken. That is a role's work, and a role already has the ticket's history, its decisions and its lessons in its brief. A lane agent would start with none of them.
 - A session whose task is "repair whatever is wrong" has no done-when and no check, which is the kind of job that runs long (review-rounds.md, Evidence).
 

@@ -58,6 +58,24 @@ Today: three failed passes in a row park a ticket with `pass_failed`. A pass tha
 
 UNVERIFIED: whether this is already so after #165. H3's first step is a test that says; the ticket closes there when the test passes on main.
 
+## 4. A conflict with main is repaired every time
+
+Amendment of 2026-12-03. It replaces the cap of one merge repair per ticket (D-22-1) and the cap of two clean merges of main between `merge_conflict` parks.
+
+The caps were set when a conflict was rare. At 30 merges a day it is a normal event for a ticket that waits on CI. In one run of the trial set 23 repairs were started and 22 succeeded, while 32 conflicts were parked for a person across 19 tickets, six of them on one ticket.
+
+| Rule | Decision |
+|---|---|
+| Every conflict gets a repair | Whenever merging main into the branch conflicts, at the CI wait, at the merge step, or before a rerun after a failed check, the conductor starts the merge repair of contracts.md (`merge.repair_started`, one fix job on `briefs/merge.md`). There is no count per ticket. Only the claim step is left out: nothing of the ticket's is in that worktree yet, so a conflict there is a broken clone and parks |
+| A clean merge is never counted | A clean merge of main changes no reviewed code. It is made whenever a read says the PR conflicts, with no limit |
+| What stops a loop | A repair that fails parks `merge_conflict`: a failed job, uncommitted changes, no merge commit, markers left, or a failed local check on the repaired merge. Each repair is a job, so it counts toward the ticket's spend brake. `no_progress` still parks three equal records in a row. A ticket that is repaired again and again against a moving main is making progress each time and is left to finish |
+| The reviews are kept | A reviewed branch that takes a merge of main needs only its resolution read. That is the rule of section 1 and it does not change: `merge.resolved`, one review of kind `merge`, findings by the usual fix and verify path |
+| Unless the resolution is new code | The reviews are run again in full when the resolver wrote more than it merged. Measured two ways, either of which is enough. One: the merge commit differs from git's own merge in a file that did not conflict. Two: the merge commit holds more than `[review] merge_full_review_lines` (default 100) lines that are in neither parent, counted as the lines `git diff-tree --cc` marks added against both parents. Keeping both sides of a conflict gives a count near zero whatever the size of the hunks; a rewrite of the conflicted function gives its length. Past either measure the code and behaviour reviews run on the new head in place of the `merge` review, as after a commit no review read (#89) |
+| The count is recorded | `merge.resolved` gains `novel_lines`, the count above, and `full`, whether the reviews were reset, so the default can be set from the record and not from a guess |
+| The PR says what happened | The note in the PR body stays: the conflicted files, and whether the resolution had a review of its own or the full reviews again. With several repairs it lists each merge commit |
+
+Rejected: keeping a higher cap, such as three per ticket. Any number is reached by the ticket that most needs the repair, the one that has waited longest. Rejected: reading the resolution with `git show --remerge-diff` and sizing it by that diff's length. It counts the conflict markers git wrote and the side that was dropped, so a large conflict resolved by keeping both sides looks like a large change.
+
 ## Contract changes
 
 | Where | Change |
@@ -94,3 +112,14 @@ Done when:
 Done when:
 - [ ] A test makes a pass panic three times and finds a `pass_failed` park with the panic's message in `seen`. When it passes on main with no change, this ticket closes with that result.
 - [ ] Otherwise: the panic is caught at the pass boundary, counted, and the ticket's claim released; other tickets run on the same tick.
+
+### H4. A conflict with main is repaired every time
+
+Done when:
+- [ ] A ticket whose merge of main conflicts three times, each against a newer main, gets three repairs and no park, on the fake runner; the same holds at the merge step and before a rerun after a failed check.
+- [ ] Three clean merges of main in a row park nothing.
+- [ ] A repair that fails in each of the five ways of section 4 parks `merge_conflict` with `seen` naming the way; the next conflict after its unpark is repaired again.
+- [ ] `merge.resolved` records `novel_lines` and `full`. A resolution that keeps both sides of a 300-line conflict records a count under the limit and gets the `merge` review; one that adds 101 lines found in neither parent, and one that changes a file that did not conflict, get the code and behaviour reviews again and no `merge` review.
+- [ ] `[review] merge_full_review_lines` is read from config, default 100; 0 fails config load.
+- [ ] The PR body note lists each repaired merge and which review it had.
+- [ ] contracts.md's Conductor bullets on the merge of main and the merge repair, its `merge.resolved` row, and parks.md's `merge_conflict` row say what this ticket built; the two caps and "keeps the ticket's one spent" are gone from them.
