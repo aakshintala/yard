@@ -40,7 +40,8 @@
       "cc": [],
       "reply_to": 80,
       "question": null,
-      "answered": null
+      "answered": null,
+      "to": null
     }
   ],
   "summary": null,

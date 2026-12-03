@@ -34,12 +34,14 @@ function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false }) 
   });
   vm.runInContext(src, ctx);
   const run = code => vm.runInContext(code, ctx);
+  booted.push(run);
   const click = async button => listeners.click({ target: { closest: () => button }, preventDefault() {} });
   const key = (k, mods = {}) => { const e = { key: k, prevented: false, preventDefault() { this.prevented = true; }, ...mods }; listeners.keydown(e); return e; };
   const go = h => { ctx.location.hash = h; winListeners.hashchange(); };
   const resize = w => { isWide = w; winListeners.resize(); };
   return { el, run, click, key, go, ctx, resize, timeouts, input: (target, data) => listeners.input({ target, data }), change: target => listeners.change({ target }), document, store };
 }
+const booted = [];
 const tick = () => new Promise(r => setTimeout(r, 0));
 const down = async () => ({ ok: false, status: 404, text: async () => "", json: async () => ({}) });
 const closedTopics = (n, extra = {}) => Array.from({ length: n }, (_, i) => ({
@@ -49,7 +51,8 @@ const closedTopics = (n, extra = {}) => Array.from({ length: n }, (_, i) => ({
 }));
 const cases = [];
 const test = (name, fn) => cases.push([name, fn]);
-const settle = async () => { for (let i = 0; i < 6; i++) await tick(); };
+/* Waits until every page has finished its refresh, not for a count of timers. */
+const settle = async () => { do { await tick(); } while (booted.some(run => run("loading || again"))); };
 const fixture = name => JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures", name), "utf8"));
 
 test("fixture paging follows closing-post ids, even with one closed_at", async () => {
@@ -648,7 +651,7 @@ test("New thread is an empty thread with two chips, at most one set, and sends w
   const page = await liveAt("#w/eval/new/thread", posts);
   let html = page.el("#thread").innerHTML;
   assert.match(html, /New thread/);
-  assert.match(html, /data-menu="work"[^>]*>Piece of work: Eval</);
+  assert.match(page.el(".ctop").innerHTML, /data-menu="work"[^>]*>Piece of work: Eval</);   // nav named it after the form was drawn: a poll updates the chip, not the form
   assert.match(html, /data-menu="role"[^>]*>Role</);
   await page.click({ dataset: { ntrole: "design" } });
   html = page.el("#thread").innerHTML;
@@ -816,9 +819,137 @@ test("a write's text clears only when what was sent is still in the box", async 
   assert.equal(page2.store.has("yard.draft.10"), false);
 });
 
+
+/* ---------- review fixes ---------- */
+const countWrites = el => { let html = el.innerHTML, writes = 0; Object.defineProperty(el, "innerHTML", { get: () => html, set: v => { writes++; html = v; }, configurable: true }); return () => writes; };
+const post = (o = {}) => ({ id: 5, at: 1, sender: "design", kind: "reply", headline: null, text: "x", tags: [], cc: [], reply_to: null, answered: null, question: null, to: null, ...o });
+
+test("System keeps Pause, Resume, restart role, restart workers and stop lane", async () => {
+  const posts = [];
+  const page = await liveAt("#system", posts);
+  const html = page.el("#thread").innerHTML, on = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/system.json"), "utf8")).launching.on;
+  for (const k of ["pause", "resume", "restart-role", "restart-workers", "stop-lane"]) assert.match(html, new RegExp(`data-action="${k}"`));
+  assert.match(html, new RegExp(`data-action="${on ? "resume" : "pause"}"[^>]*disabled`));
+  await page.click({ dataset: { action: on ? "pause" : "resume" }, disabled: false });
+  assert.equal(posts[posts.length - 2][0], "auth/challenge");
+  assert.equal(posts[posts.length - 1][0], `api/actions/${on ? "pause" : "resume"}`);
+  await page.click({ dataset: { action: "restart-workers" } });
+  assert.equal(page.el("#sheet").open, true);
+  assert.match(page.el("#sheet-body").innerHTML, /Restart yardd's workers/);
+});
+
+test("the ticket page keeps Answer the question, Stop this lane, the review, the ready note and who decided", async () => {
+  let page = await at("#needs/t/t-49");
+  let html = page.el("#thread").innerHTML;
+  assert.match(html, /data-open="topic" data-id="2">Answer the question/);
+  assert.match(html, /data-action="stop-lane" data-lane="t-49"/);
+  page = await at("#needs/t/t-56");
+  assert.match(page.el("#thread").innerHTML, /Flywheel holds it until t-38 lands/);
+  page = await at("#needs/t/t-33");
+  assert.match(page.el("#thread").innerHTML, /<h3>Review<\/h3>/);
+  page = await at("#needs/t/t-38");
+  assert.match(page.el("#thread").innerHTML, /decided, not yet ratified|decided/);
+});
+
+test("a post with no headline shows its first line and keeps the rest behind the detail", async () => {
+  const page = await at("#needs");
+  const html = page.run(`postHtml(${JSON.stringify(post({ text: "Old heading\nImportant second line" }))}, { posts: [], ids: new Set() })`);
+  assert.match(html, /<p class="head">Old heading<\/p>/);
+  assert.match(html, /<details>.*Important second line/s);
+  const one = page.run(`postHtml(${JSON.stringify(post({ text: "Only a line" }))}, { posts: [], ids: new Set() })`);
+  assert.doesNotMatch(one, /<details>/);
+});
+
+test("opening an uncached unread thread clears its dot at once; a thread never opened here is unread", async () => {
+  const page = await liveAt("#needs/topic/70", []);
+  assert.doesNotMatch(page.el("#list").innerHTML, /class="t[^"]* unread" data-open="topic" data-id="70"/);
+  assert.equal(page.store.get("yard.seen.70"), "71");
+  const fresh = await liveAt("#needs", []);
+  assert.match(fresh.el("#list").innerHTML, /class="t[^"]* unread" data-open="topic" data-id="1"/);   // thread 1 ends with the coordinator's post
+  assert.doesNotMatch(fresh.el("#list").innerHTML, /class="t[^"]* unread" data-open="topic" data-id="30"/);   // and 30 with the owner's
+});
+
+test("a question not put to the owner is not an owner card, and is labelled with who it was put to", async () => {
+  const page = await at("#needs/topic/10");
+  assert.equal(page.run(`openQuestion(data["topics/10"]).id`), 18);
+  page.run(`data["topics/10"].posts.find(p => p.id === 18).to = "flywheel"`);
+  assert.equal(page.run(`openQuestion(data["topics/10"])`), null);
+  const html = page.run(`questionHtml(data["topics/10"].posts.find(p => p.id === 18), data["topics/10"], threadCtx(data["topics/10"]))`);
+  assert.match(html, /asked flywheel/);
+  assert.match(html, /class="question quiet"/);
+});
+
+test("Direct quotes the selected post and sends the reply into that post's thread", async () => {
+  const posts = [];
+  const page = await liveAt("#dm/coordinator", posts);
+  page.run(`data["direct/coordinator"] = { ...data["direct/coordinator"], posts: [{ id: 80, at: 1, sender: "coordinator", kind: "reply", text: "older thread", headline: "Older thread headline", tags: [], cc: [], reply_to: null, topic: 79, state: "open" }].concat(data["direct/coordinator"].posts) }`);
+  await page.click({ dataset: { sel: "80" } });
+  assert.match(page.el(".ctop").innerHTML, /Replying to Coordinator: Older thread headline/);
+  assert.match(page.el(".ctop").innerHTML, /data-unsel/);
+  box(page, "dm.coordinator", "hello");
+  await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
+  assert.deepEqual(posts.pop(), ["api/topics/79/reply", { text: "hello", reply_to: 80, tags: [], cc: [] }, false]);
+});
+
+test("a Direct poll redraws the posts and leaves the composer alone", async () => {
+  const page = await liveAt("#dm/coordinator", []);
+  const writes = countWrites(page.el("#thread"));
+  page.run(`data["direct/coordinator"] = { ...data["direct/coordinator"], posts: data["direct/coordinator"].posts.concat([{ id: 99, at: 1, sender: "coordinator", kind: "reply", text: "newest", headline: "Newest", tags: [], cc: [], reply_to: null, topic: 90, state: "open" }]) }; renderPane()`);
+  assert.equal(writes(), 0);
+  assert.match(page.el("#dm-posts").innerHTML, /Newest/);
+});
+
+test("Direct shows Show older when a page has next_before, and prepends what it fetches", async () => {
+  const base = live([]), old = { id: 40, at: 1, sender: "owner", kind: "note", text: "from long ago", headline: null, tags: [], cc: [], reply_to: null, topic: 39, state: "closed" };
+  const reply = body => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+  const page = boot({ fixtures: false, wide: true, hash: "#dm/coordinator", fetch: async (u, o) =>
+    /direct\/coordinator\?before=90$/.test(u) ? reply({ role: "coordinator", posts: [old], next_before: null })
+      : /direct\/coordinator$/.test(u) ? reply({ ...fixture("direct/coordinator.json"), next_before: 90 }) : base(u, o) });
+  await settle();
+  assert.match(page.el("#thread").innerHTML, /data-dm-older="90"/);
+  await page.click({ dataset: { dmOlder: "90" } });
+  assert.match(page.el("#dm-posts").innerHTML, /from long ago/);
+  assert.doesNotMatch(page.el("#dm-posts").innerHTML, /data-dm-older/);
+});
+
+test("a poll leaves the New piece of work form as typed", async () => {
+  const page = await liveAt("#needs/new/work", []);
+  const writes = countWrites(page.el("#thread"));
+  page.run(`data.nav = { ...data.nav, needs_you: 9 }; renderOpen(false)`);
+  assert.equal(writes(), 0);
+});
+
+test("finishing a send clears only the composer it came from", async () => {
+  let release;
+  const gate = new Promise(r => { release = r; });
+  const base = live([]);
+  const page = boot({ fixtures: false, wide: true, hash: "#needs/topic/10", fetch: async (u, o) => o && o.method === "POST" ? gate : base(u, o) });
+  await settle();
+  await page.click({ dataset: { tag: "design" } });
+  box(page, 10, "first");
+  const sending = page.click({ dataset: { send: "10" }, disabled: false });
+  await tick();
+  page.go("needs/topic/30"); await settle();
+  await page.click({ dataset: { tag: "flywheel" } });
+  await page.click({ dataset: { sel: "32" } });
+  release({ ok: true, status: 200, json: async () => ({ ok: true }) });
+  await sending;
+  assert.equal(page.run("JSON.stringify(state.tags)"), '["flywheel"]');
+  assert.equal(page.run("state.sel"), 32);
+});
+
+test("the switch and other controls with no border keep the focus outline", () => {
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  const rule = css.split("\n").find(l => /:focus\s*\{[^}]*outline: none/.test(l));
+  assert.ok(rule, "a field focus rule exists");
+  assert.doesNotMatch(rule, /(^|,\s*)input:focus/);
+  assert.match(rule, /checkbox/);
+});
+
 (async () => {
   let failed = 0;
   for (const [name, fn] of cases) {
+    booted.length = 0;   // settle waits on this test's pages only
     try { await fn(); } catch (e) { failed++; console.error(`app.test.js: FAIL ${name}\n  ${e.message}`); }
   }
   if (failed) process.exit(1);

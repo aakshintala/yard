@@ -40,7 +40,8 @@
       "cc": [],
       "reply_to": null,
       "question": null,
-      "answered": null
+      "answered": null,
+      "to": null
     },
     {
       "id": 91,
@@ -53,7 +54,8 @@
       "cc": [],
       "reply_to": null,
       "question": null,
-      "answered": null
+      "answered": null,
+      "to": null
     }
   ],
   "summary": null,

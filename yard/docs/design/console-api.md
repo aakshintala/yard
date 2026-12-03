@@ -609,6 +609,7 @@ One thread. Fixture: `fixtures/threads/*.json`.
 | `posts[].reply_to` | integer or null | The post this one answers or quotes | posts.reply_to |
 | `posts[].question` | object or null | For a question, its structured body, as `question` | the post's body |
 | `posts[].answered` | integer or null | For a question, its answer's post id | posts |
+| `posts[].to` | string or null | For a question, the name it is put to: `owner` or a role. A question's owner card shows only when this is `owner`. `null` for every other kind | posts.addressee |
 | `summary` | object or null | The stored summary, or a job running | topic_summaries |
 | `summary.text`, `summary.upto`, `summary.at` | string, integer, ms, each or null | The text, the newest post it covers, when written; `null` while the first job runs | topic_summaries |
 | `summary.pending` | bool | A summary job is running | jobs |
@@ -636,7 +637,7 @@ A muted topic stays in every list it would be in, with `muted: true`, and is lef
 
 `GET /api/topics` lists a stream's threads in full under `work=<slug>`, the owner a member or not; the default lists hold only the threads the owner takes part in, and a stream's thread only while the owner owes in it. Each summary also gains `sightings_7d`, `last_id` and `last_from`, for the row's "Seen" line, the unread mark and the row's last line.
 
-`GET /api/topics/{id}` gains, per post, `headline`, `tags[]`, `cc[]`, `reply_to`, and for a question inside the thread its `question` object and `answered` (the answer's post id or null); `kind` may be `event`, `alert` or `park`. Per topic it gains `work`, `members[]`, `summary` (`text`, `upto`, `at`, `pending`) or null, and `continues` (the `id` and `title` of the topic its root points at, or null), `continued_in[]` (the same for each topic whose root points at this one), and `reading[]`: `role` and `since` for each activation now running whose subject is this topic, and for an attached live session. `live_session` is dropped in favour of `reading`. A topic the owner is no member of answers 200, not 404.
+`GET /api/topics/{id}` gains, per post, `headline`, `tags[]`, `cc[]`, `reply_to`, and for a question inside the thread its `question` object, `answered` (the answer's post id or null) and `to` (who it is put to); `kind` may be `event`, `alert` or `park`. Per topic it gains `work`, `members[]`, `summary` (`text`, `upto`, `at`, `pending`) or null, and `continues` (the `id` and `title` of the topic its root points at, or null), `continued_in[]` (the same for each topic whose root points at this one), and `reading[]`: `role` and `since` for each activation now running whose subject is this topic, and for an attached live session. `live_session` is dropped in favour of `reading`. A topic the owner is no member of answers 200, not 404.
 
 `GET /api/direct/{role}` (table above): the posts of every thread between the owner and that role that has no piece of work, oldest first, 50 to a page with `before=<id>`, each post with its `topic` and the topic's `state`. The composer there replies in the newest open one, or starts a new note when none is open.
 
@@ -673,7 +674,7 @@ One page; the hash routes as now, with `#needs`, `#w/<slug>`, `#general`, `#dm/<
 - Typing `@` in a composer opens the role picker at once.
 - An answer needs no confirm sheet: selecting an option and pressing Send answer are the two steps. Sheets are for archive, move, pause, resume when it warns, unpark and park-move. Pressing the selected option again deselects it, and the button reads Send. A question to the owner with `keep_list` set fetches the one-use challenge on that press.
 - Each post has a visible Reply control, reachable by keyboard. Pressing it selects the post: the composer shows it quoted as its sender and headline, and the reply carries `reply_to`.
-- Unread is the page's own: the last post id seen per thread, in `localStorage`, so it is per device. No server field holds it and no count uses it. A thread is unread when its newest post is newer than that and is not the owner's; opening it clears the mark; a muted thread never shows it.
+- Unread is the page's own: the last post id seen per thread, in `localStorage`, so it is per device. No server field holds it and no count uses it. A thread is unread when its newest post is newer than that and is not the owner's; opening it clears the mark, and a thread with no last-seen id on this device is unread until it is opened; a muted thread never shows it.
 - Move, New piece of work and New stream are built as the sketch shows them.
 - The composer: for an open question to the owner, a button per option, then a text box, then Send. Below it, who is reading (`reading[]`), or "Replies take a few minutes" when nobody is. Text entry and drafts keep the rules above.
 - System: today's merges, each repo's main, workers, tickets waiting on someone with who holds each, subscription use, and Pause. A paused yard and `lanes_held_parked` over zero are stated at the top. Dashboards added later are cards on this page.

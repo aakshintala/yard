@@ -29,7 +29,7 @@ function source(name) {
   if (!FIXTURES) return `api/${name}`;
   if (name.startsWith("topics?")) return threadQuery(name) ? "fixtures/threads.json" : "fixtures/topics.json";
   if (/^topics\/\d+$/.test(name)) return `fixtures/threads/${name.slice(7)}.json`;
-  return `fixtures/${name}.json`;
+  return `fixtures/${name.split("?")[0]}.json`;
 }
 /* Fixtures mode: a list file holds every topic, so the app applies the query itself, as yardd would. */
 function fixtureTopics(name, text) {
@@ -89,6 +89,11 @@ function openSources() {
   if (o.kind === "r") return [`roles/${id}`, `topics?state=open&role=${id}`];
   return [`topics/${id}`];
 }
+/* The open thread is read as soon as it is on screen, before the list is drawn, so its row shows no unread mark. */
+function markSeen() {
+  const o = state.open, v = o && o.kind === "topic" ? data[`topics/${o.id}`] : null;
+  if (v) seen.set(v.id, v.last_id);
+}
 /* Polls what is on screen, plus nav for the counts. */
 let loading = false, again = false;
 async function refresh() {
@@ -103,6 +108,7 @@ async function refresh() {
       for (const n of Object.keys(errors)) if (!names.has(n)) delete errors[n];   // an endpoint no longer on screen is not polled, so its error would never clear
       if (await syncOlder()) changed.push(true);
       if (![...names].some(n => errors[n])) updatedAt = Date.now();
+      markSeen();
       if (changed.some(Boolean)) { render(); renderOpen(false); }
       renderFoot();
     } while (again);
@@ -199,9 +205,8 @@ const draft = { get: k => store.get(DRAFT(k)) || "", set: (k, v) => store.set(DR
 /* Unread is the page's own: the last post id seen per thread, so it is per device and feeds no count. */
 const seen = { get: id => { const v = store.get(`yard.seen.${id}`); return v == null ? null : Number(v); }, set: (id, last) => store.set(`yard.seen.${id}`, String(last)) };
 function unread(t) {
-  const s = seen.get(t.id);
-  if (s === null) { seen.set(t.id, t.last_id); return false; }   // first sight on this device: what is here now counts as read
-  return !t.muted && t.last_from !== "owner" && t.last_id > s;
+  const s = seen.get(t.id);   // never opened on this device: every post is newer than what was seen
+  return !t.muted && t.last_from !== "owner" && t.last_id > (s === null ? 0 : s);
 }
 const httpsOnly = u => typeof u === "string" && u.startsWith("https://") ? u : null;
 const failed = name => `<div class="empty">${errors[name] ? `Could not load: ${esc(errors[name])}` : "Loading…"}</div>`;
@@ -324,11 +329,19 @@ function listHtml() {
   if (g.muted.length) h += subhead("Muted") + g.muted.map(t => threadRow(t, inWork)).join("");
   return h;
 }
+/* Pages of a Direct conversation older than the one the poll reads, fetched by "Show older". */
+const dmOlder = { posts: [], next: undefined };
+const dmPosts = d => (d ? dmOlder.posts.concat(d.posts) : []);
+function directPostsHtml(d) {
+  const role = state.view.slice(3), posts = dmPosts(d), ids = new Set(posts.map(p => p.id));
+  const next = dmOlder.next === undefined ? d.next_before : dmOlder.next;
+  return (next != null ? `<button type="button" class="btn" data-dm-older="${esc(next)}">Show older</button>` : "")
+    + (posts.length ? posts.map(p => postHtml(p, { posts, ids })).join("") : `<p class="empty">Nothing between you and ${esc(role)} yet.</p>`);
+}
 function directHtml(d) {
   const role = state.view.slice(3);
-  const ids = new Set(d.posts.map(p => p.id));
   return `<header><h2>${esc(nameOf(role))}</h2><p class="where">Just you and this role. For anything about a piece of work, a thread there keeps the others in. <a href="#${esc(state.view)}/r/${esc(role)}">Status sheet</a></p></header>
-    <div class="posts">${d.posts.length ? d.posts.map(p => postHtml(p, { posts: d.posts, ids })).join("") : `<p class="empty">Nothing between you and ${esc(role)} yet.</p>`}</div>
+    <div class="posts" id="dm-posts">${directPostsHtml(d)}</div>
     ${composerHtml({ id: `dm.${role}`, direct: role })}`;
 }
 
@@ -381,9 +394,17 @@ function render() {
 }
 /* System and Direct have no list: they take the list and thread columns together. */
 function renderPane() {
-  const name = listSource(), d = data[name];
-  const body = !d ? failed(name) : state.view === "system" ? `<div class="screen"><h2>System</h2>${systemHtml(d)}</div>` : directHtml(d);
-  $("#thread").innerHTML = body;
+  const name = listSource(), d = data[name], col = $("#thread");
+  const direct = state.view.startsWith("dm/"), posts = col.querySelector("#dm-posts");
+  if (d && direct && col.dataset.pane === state.view && posts) {   // a poll redraws the posts and the composer's parts, never the box
+    const regions = [posts], key = focusKey(regions);
+    posts.innerHTML = directPostsHtml(d);
+    syncComposer();
+    restoreFocus(key, regions);
+    return;
+  }
+  col.dataset.pane = d && direct ? state.view : ""; col.dataset.topic = "";
+  col.innerHTML = !d ? failed(name) : state.view === "system" ? `<div class="screen"><h2>System</h2>${systemHtml(d)}</div>` : directHtml(d);
 }
 /* The phone's thread covers the list, so the page must not scroll under it and the covered columns are inert. */
 function syncLock() {
@@ -398,20 +419,21 @@ const step = (n, i, dir) => !n ? -1 : i < 0 ? (dir > 0 ? 0 : n - 1) : Math.max(0
 /* ---------- the open thread ---------- */
 function questionHtml(p, t, ctx) {
   const q = p.question, ans = p.answered != null ? ctx.posts.find(x => x.id === p.answered) : null;
-  const toOwner = p.kind === "question" && (p.id === t.id ? t.to === "owner" : (ctx.asked[p.id] || "owner") === "owner");
+  const toOwner = p.kind === "question" && p.to === "owner", addressee = p.to || "a role";
   const chose = ans ? firstLine(ans.text).split(".")[0].trim() : null;
   const asked = toOwner ? (ans ? `<b>${esc(nameOf(p.sender))}</b> asked you, ${hm(p.at)}. You answered at ${hm(ans.at)}.` : `<b>${esc(nameOf(p.sender))}</b> asks you, ${hm(p.at)}`)
-    : `<b>${esc(nameOf(p.sender))}</b> asked ${esc(ctx.asked[p.id] || "a role")}, ${hm(p.at)}`;
+    : `<b>${esc(nameOf(p.sender))}</b> asked ${esc(addressee)}, ${hm(p.at)}`;
   const opts = q.options.map(o => `<div class="opt${o.key === chose ? " chosen" : ""}"><span class="k">${esc(o.key)}</span><div>
       <p><b>${esc(o.label)}</b>${o.key === chose ? `<span class="chose">${ans.sender === "owner" ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}</span>` : ""}</p>
       ${o.for.map(x => `<p class="pro">For: ${esc(x)}</p>`).join("")}${o.against.map(x => `<p class="con">Against: ${esc(x)}</p>`).join("")}
       ${o.recommended ? `<p class="rec">${esc(nameOf(p.sender))} recommends this.</p>` : ""}</div></div>`).join("");
-  return `<section class="question ${toOwner && !ans ? "yours" : "quiet"}" id="post-${esc(p.id)}" aria-label="Question for ${toOwner ? "you" : esc(ctx.asked[p.id] || "a role")}">
+  return `<section class="question ${toOwner && !ans ? "yours" : "quiet"}" id="post-${esc(p.id)}" aria-label="Question for ${toOwner ? "you" : esc(addressee)}">
     <div class="who">${asked}</div><p class="head">${esc(headOf(p))}</p>
     ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}${opts}
     <p class="recw">${esc(q.recommendation)}</p>${replyButton(p)}</section>`;
 }
-const replyButton = p => `<button type="button" class="reply" data-sel="${esc(p.id)}" aria-pressed="${state.sel === p.id}" aria-label="Reply to ${esc(nameOf(p.sender))}, ${esc(hm(p.at))}">Reply</button>`;
+/* A Direct post of an archived thread takes no reply. */
+const replyButton = p => p.state === "closed" ? "" : `<button type="button" class="reply" data-sel="${esc(p.id)}" aria-pressed="${state.sel === p.id}" aria-label="Reply to ${esc(nameOf(p.sender))}, ${esc(hm(p.at))}">Reply</button>`;
 function quoteLine(p) { return p ? `${nameOf(p.sender)}: ${headOf(p)}` : "the post it answers"; }
 function postHtml(p, ctx) {
   const q = p.reply_to != null && ctx.posts.find(x => x.id === p.reply_to);
@@ -424,24 +446,22 @@ function postHtml(p, ctx) {
     return `<div class="mine" id="post-${esc(p.id)}">${quote}<div class="bubble">${bodyHtml(p.text, ctx.ids)}</div>
       <span class="meta"><time>${hm(p.at)}</time>${tagged ? `, ${tagged}` : ""} ${replyButton(p)}</span></div>`;
   }
-  const more = p.text && p.text !== p.headline;
+  // A post from before the headline column has none: its first line is the headline and the rest is the detail.
+  const detail = p.headline ? (p.text && p.text !== p.headline ? p.text : "") : String(p.text || "").slice(firstLine(p.text).length).trim();
   return `<article class="post" id="post-${esc(p.id)}">${mark(p.sender)}<div>
     <div class="who"><b>${esc(nameOf(p.sender))}</b>${p.kind === "answer" ? " answered" : ""} ${hm(p.at)}${tagged ? `, ${tagged}` : ""}</div>${quote}
     <p class="head">${esc(headOf(p))}</p>
-    ${more && p.headline ? `<details><summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary><div class="body">${bodyHtml(p.text, ctx.ids)}</div></details>` : ""}
+    ${detail ? `<details><summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary><div class="body">${bodyHtml(detail, ctx.ids)}</div></details>` : ""}
     ${replyButton(p)}</div></article>`;
 }
 /* The question in a thread the owner still owes an answer to, if any. */
 function openQuestion(t) {
   if (t.state !== "open") return null;
-  const qs = t.posts.filter(p => p.question && p.answered == null && (p.id === t.id ? t.to === "owner" : true) && p.sender !== "owner");
+  const qs = t.posts.filter(p => p.question && p.answered == null && p.to === "owner" && p.sender !== "owner");
   return qs.length && t.owes.includes("owner") ? qs[qs.length - 1] : null;
 }
 function threadCtx(t) {
-  // Who an inside question was put to: the post it follows tags them, else it is the owner's.
-  const asked = {};
-  t.posts.forEach(p => { if (p.question && p.id !== t.id) { const a = t.posts.find(x => x.reply_to === p.id && x.kind === "answer"); asked[p.id] = a ? a.sender : "owner"; } });
-  return { thread: t, posts: t.posts, ids: new Set(t.posts.map(p => p.id)), asked };
+  return { thread: t, posts: t.posts, ids: new Set(t.posts.map(p => p.id)) };
 }
 function summaryHtml(t) {
   const s = t.summary;
@@ -494,7 +514,7 @@ function composerTop(c) {
   if (c.isNew) h += `<div class="picks" role="group" aria-label="Where it goes, both optional">
       <button type="button" class="pick${state.nt.work ? " set" : ""}" data-menu="work" aria-haspopup="true" aria-expanded="${state.picker === "work"}" ${state.nt.role ? "disabled" : ""}>${state.nt.work ? `Piece of work: ${esc(workOf(state.nt.work) ? workOf(state.nt.work).name : state.nt.work)}` : "Piece of work"}</button>
       <button type="button" class="pick${state.nt.role ? " set" : ""}" data-menu="role" aria-haspopup="true" aria-expanded="${state.picker === "role"}">${state.nt.role ? `Role: ${esc(nameOf(state.nt.role))}` : "Role"}</button></div>`;
-  const sel = t && state.sel != null && t.posts.find(p => p.id === state.sel);
+  const sel = state.sel != null && (t ? t.posts : c.direct ? dmPosts(data[listSource()]) : []).find(p => p.id === state.sel);
   if (sel) h += `<div class="quote quoting"><span>Replying to ${esc(quoteLine(sel))}</span><button type="button" class="x" data-unsel aria-label="Stop quoting">×</button></div>`;
   h += `<div class="chips" role="group" aria-label="Roles this post brings in">${state.tags.map(n => `<span class="chip">@${esc(n)}<button type="button" data-untag="${esc(n)}" aria-label="Don't tag ${esc(n)}">×</button></span>`).join("")}${state.cc.map(n => `<span class="chip cc">${esc(n)}, copied<button type="button" data-untag="${esc(n)}" aria-label="Don't copy ${esc(n)}">×</button></span>`).join("")}</div>`;
   return h + pickerHtml();
@@ -546,11 +566,21 @@ function topicView(t) {
     : `<div class="archbar"><p>This thread is archived.</p><button type="button" class="send" data-continue="${esc(t.id)}">Continue in a new thread</button></div>`;
   return `${threadHead(t, BACK)}<div class="posts" id="posts">${posts}</div>${foot}`;
 }
+const newWhere = () => `${state.nt.work ? esc((workOf(state.nt.work) || {}).name || state.nt.work) + ". " : ""}${state.nt.role ? `You and ${esc(state.nt.role)}.` : "Only you so far."}`;
 function newThreadView() {
   const c = state.continues;
-  return `<header><div><h2>${BACK}New thread</h2><p class="where">${state.nt.work ? esc((workOf(state.nt.work) || {}).name || state.nt.work) + ". " : ""}${state.nt.role ? `You and ${esc(state.nt.role)}.` : "Only you so far."}</p></div></header>
+  return `<header><div><h2>${BACK}New thread</h2><p class="where">${newWhere()}</p></div></header>
     <div class="posts">${c ? `<div class="quote">Continues “${esc(c.title)}”</div>` : ""}<p class="event first">Write the first message.</p></div>${composerHtml({ id: "new", isNew: true })}`;
 }
+/* Roles arrive with nav, which may be after the form is drawn: fill the keeper menu without touching its value or the fields. */
+function fillKeepers() {
+  const sel = $("#nw-keeper"), k = roles();
+  if (!sel || sel.dataset.n === String(k.length)) return;
+  const v = sel.value;
+  sel.innerHTML = keeperOptions(k); sel.dataset.n = String(k.length);
+  sel.value = v;
+}
+const keeperOptions = k => `<option value="">Pick a role</option>${k.map(r => `<option value="${esc(r)}">${esc(nameOf(r))}</option>`).join("")}`;
 function newWorkView() {
   const k = roles();
   return `<header><div><h2>${BACK}New piece of work</h2><p class="where">Something that ends, such as a design being built. It holds threads.</p></div></header>
@@ -560,7 +590,7 @@ function newWorkView() {
       <div class="field"><label class="toggle"><input type="checkbox" role="switch" class="switch" id="nw-stream" data-stream>Standing stream</label>
         <span class="note">A flow of like threads that never ends, such as flaky tests. Its threads stay out of your lists unless one needs you.</span></div>
       <div class="field" id="nw-keeper-field" hidden><label for="nw-keeper">Keeper <span class="note">The role that looks after its threads, and moves one out when it stops being routine.</span></label>
-        <select id="nw-keeper" disabled><option value="">Pick a role</option>${k.map(r => `<option value="${esc(r)}">${esc(nameOf(r))}</option>`).join("")}</select></div>
+        <select id="nw-keeper" data-n="${k.length}" disabled>${keeperOptions(k)}</select></div>
       <p class="formline q" id="nw-line" hidden></p>
       <button type="button" class="send" id="nw-send" data-open-work>Open</button>
     </form>`;
@@ -568,15 +598,17 @@ function newWorkView() {
 /* full: rebuild the whole column. A poll never redraws over text the owner is typing: in a thread it redraws the header and posts and leaves the composer alone. */
 function renderOpen(full) {
   const o = state.open, col = $("#thread");
+  if (o) col.dataset.pane = "";
   if (!o) { if (!pane()) col.innerHTML = `<p class="placeholder">Pick a thread to read it.</p>`; else if (!full) renderPane(); return; }
-  if (o.kind === "new") {   // a poll redraws it only while focus is elsewhere, so nothing being typed or picked is lost
-    const busy = document.activeElement && document.activeElement !== document.body && col.contains(document.activeElement);
-    if (full || !busy) col.innerHTML = o.id === "work" ? newWorkView() : newThreadView();
+  if (o.kind === "new") {   // only a navigation redraws it; a poll fills in the keeper list and leaves the fields as typed
+    if (full) col.innerHTML = o.id === "work" ? newWorkView() : newThreadView();
+    else if (o.id === "work") fillKeepers();
+    else { col.querySelector("header .where").innerHTML = newWhere(); syncComposer(); }   // nav may have just named the piece of work
     return;
   }
   const [name, ...more] = openSources(), v = data[name];
   if (o.kind === "topic") {
-    if (v) { seen.set(v.id, v.last_id); }
+    markSeen();
     const shown = col.querySelector("#posts"), box = col.querySelector("#reply-text");
     if (!full && v && shown && box && col.dataset.state === v.state && col.dataset.topic === String(v.id)) {
       const regions = [col.querySelector("header"), shown], key = focusKey(regions);
@@ -624,7 +656,7 @@ function navigate(view, open) {
 }
 function applyRoute({ view, open }) {
   const viewChanged = view !== state.view;
-  if (viewChanged) { state.view = view; window.scrollTo(0, 0); }
+  if (viewChanged) { state.view = view; window.scrollTo(0, 0); dmOlder.posts = []; dmOlder.next = undefined; }
   const o = state.open, same = open && o && o.kind === open.kind && String(o.id) === String(open.id);
   if (!same) {
     const had = o;
@@ -659,7 +691,9 @@ function systemHtml(d) {
     <div><h3>Main branch</h3><dl>${d.mains.map(m => `<dt>${esc(m.repo)}</dt><dd class="${mainTag[m.state] === "red" ? "bad" : ""}">${esc(m.state)}</dd>`).join("")}</dl></div>
     <div><h3>Launching</h3><p>${on ? "On." : `Paused${d.launching.paused_by === "owner" ? " by you" : ""}.`}</p></div>
     <div><h3>Subscriptions</h3>${d.quota.length ? d.quota.map(q => `<p>${esc(q.name)}: ${Number(q.left)}% left. ${esc(q.reset)}</p>`).join("") : "<p>Not known.</p>"}</div>
-    <div><h3>Store</h3><p>${d.backup.last_at ? `Last backup ${hm(d.backup.last_at)} to ${esc(d.backup.target)}.` : "No backup yet."}</p></div></div>`;
+    <div><h3>Store</h3><p>${d.backup.last_at ? `Last backup ${hm(d.backup.last_at)} to ${esc(d.backup.target)}.` : "No backup yet."}</p></div>
+    <div><h3>Controls</h3><div class="linkrow">${[["pause", "Pause launching"], ["resume", "Resume launching"], ["restart-role", "Restart a role"], ["restart-workers", "Restart yardd's workers"], ["stop-lane", "Stop a lane"]].map(([k, l]) =>
+      `<button type="button" class="new${k === "stop-lane" || k === "restart-workers" ? " danger" : ""}" data-action="${k}" ${(k === "pause" && !on) || (k === "resume" && on) ? "disabled" : ""}>${l}</button>`).join("")}</div></div></div>`;
 }
 const TONE = { normal: "", warn: "amber", bad: "red", good: "green" };
 const tagFor = k => ({ decision: "green", alert: "red", report: "plain" }[k] || "plain");
@@ -673,15 +707,20 @@ const topicList = (ts, none) => `<div class="list">${ts.length ? ts.map(topicLin
 function ticketView(t, [openTs, closedTs]) {
   let h = `<div class="l1"><span class="id">${esc(t.id)}</span> <span class="tag plain">${esc(t.repo)}</span>${t.host ? ` <span class="meta">on the ${esc(t.host)}</span>` : ""}</div>
     <div class="qtitle">${esc(t.title)}</div><div class="pos ${TONE[t.tone] || ""}">${esc(t.position)}</div>`;
-  if (t.park) h += `<div class="card"><h3>Parked</h3><dl class="kv"><dt>Reason</dt><dd>${esc(t.park.reason)}</dd><dt>Seen</dt><dd>${esc(t.park.seen)}</dd><dt>Who has it</dt><dd>${esc(t.park.who || "not known")}</dd></dl></div>`;
+  if (t.group === "ready") h += `<div class="card"><h3>Position</h3><p>On the ready list. Nothing blocks it.${t.note ? " " + esc(t.note) : ""}</p></div>`;
+  if (t.park) h += `<div class="card"><h3>Parked</h3><dl class="kv"><dt>Reason</dt><dd>${esc(t.park.reason)}</dd><dt>Seen</dt><dd>${esc(t.park.seen)}</dd><dt>Who has it</dt><dd>${esc(t.park.who || "not known")}</dd></dl>
+      ${t.question != null ? `<button class="btn primary" type="button" data-open="topic" data-id="${esc(t.question)}">Answer the question</button>` : ""}</div>`;
   if (t.done_when.length) h += `<div class="card"><h3>Done when</h3><ul>${t.done_when.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>`;
   const links = [];
   if (httpsOnly(t.pr_url)) links.push(`<a href="${esc(t.pr_url)}" target="_blank" rel="noopener noreferrer" data-ext="PR #${esc(t.pr)}">PR #${esc(t.pr)}</a>`);
   if (httpsOnly(t.issue_url)) links.push(`<a href="${esc(t.issue_url)}" target="_blank" rel="noopener noreferrer" data-ext="issue #${esc(t.issue)}">Issue #${esc(t.issue)}</a>`);
   if (links.length) h += `<div class="card"><h3>Links</h3><div class="linkrow">${links.join("")}</div></div>`;
-  h += `<div class="card"><h3>Decisions</h3>${t.decisions.length ? t.decisions.map(d => `<p><span class="id">${esc(d.id)}</span> ${esc(d.text)}</p>`).join("") : `<p class="meta">None recorded.</p>`}</div>`;
+  if (t.review) h += `<div class="card"><h3>Review</h3><p>${esc(t.review)}</p></div>`;
+  const who = d => d.kind === "owner" ? "owner answer" : `${esc(d.decided_by || d.kind)} decided${d.ratified_by ? `, ${esc(d.ratified_by)} ratified` : d.kind === "team" ? ", not yet ratified" : ""}`;
+  h += `<div class="card"><h3>Decisions</h3>${t.decisions.length ? t.decisions.map(d => `<p><span class="id">${esc(d.id)}</span> ${esc(d.text)}<br><span class="meta">${who(d)}</span></p>`).join("") : `<p class="meta">None recorded.</p>`}</div>`;
   if (openTs && closedTs && (openTs.topics.length || closedTs.topics.length || older.length)) h += `<h3 class="sec">Threads</h3>${topicList(openTs.topics.concat(closedTs.topics, older), "None.")}${olderButton(closedTs.next_before)}`;
   if (t.steps.length) h += `<details class="card"${t.park ? " open" : ""}><summary>Steps</summary><ol class="tl">${t.steps.map(s => `<li class="${s.state === "done" ? "" : esc(s.state)}"><span class="t">${hm(s.at)}</span><span class="dot" aria-hidden="true"></span><span class="what">${esc(s.text)}${s.state === "now" ? ' <span class="sr">(current)</span>' : ""}</span></li>`).join("")}</ol></details>`;
+  if (t.group === "flight" || t.group === "parked") h += `<button type="button" class="btn danger" data-action="stop-lane" data-lane="${esc(t.id)}">Stop this lane</button>`;
   return h;
 }
 function roleView(r, topics) {
@@ -755,6 +794,26 @@ function moveSheet(id) {
     <fieldset class="pick"><legend class="q">Move it to</legend>${choices.map(([v, l], i) => `<label class="choice"><input type="radio" name="pick" value="${esc(v)}" ${i === 0 ? "checked" : ""}>${esc(l)}</label>`).join("")}</fieldset>`,
     v => send(`topics/${t.id}/place`, v ? { work: v } : { general: true }, "Moved"), "Move", true);
 }
+/* Restart a role, restart the workers and stop a lane ask first, as before the rewrite; pause and resume are one press. */
+const picker = items => `<fieldset class="pick"><legend class="q">Pick one</legend>${items.map(([v, meta, on], i) =>
+  `<label class="choice"><input type="radio" name="pick" value="${esc(v)}" ${on || (i === 0 && !items.some(x => x[2])) ? "checked" : ""}>${esc(v)} <span class="meta">${esc(meta)}</span></label>`).join("")}</fieldset>`;
+async function sheetForAction(k, lane) {
+  const need = { "restart-role": "roles", "stop-lane": "tickets" }[k];
+  if (need && !data[need]) await load(need);
+  if (need && !data[need]) { toast(`Could not load ${need}`); return; }
+  const H = {
+    "restart-role": ["Restart a role", `<p>The role's process stops and starts again. It rereads its status, its posts and your notes; nothing on the board is lost. Lanes keep running.</p>`
+      + (need === "roles" ? picker(data.roles.roles.map(r => [r.name, r.doing || ""])) : "")],
+    "restart-workers": ["Restart yardd's workers", `<p>The worker processes on each lane host restart. Running builds and checks are stopped and rerun from their last step; lanes resume from the event log. The store is not touched.</p>`],
+    "stop-lane": ["Stop a lane", `<p>The lane's current job is cancelled and the ticket is parked with the reason "stopped by you". Its worktree and PR stay.</p>`
+      + (need === "tickets" ? picker(data.tickets.tickets.filter(t => t.group === "flight" || t.group === "parked").map(t => [t.id, t.position, t.id === lane])) : "")]
+  }[k];
+  if (!H) return;
+  openSheet(`<h3 id="sheet-title">${H[0]}</h3>${H[1]}`, v => {
+    const body = k === "restart-role" ? { role: v } : k === "stop-lane" ? { ticket: v } : {};
+    return send(`actions/${k}`, body, `${H[0]}${v ? " " + v : ""}: recorded on the board`, true);
+  }, "Confirm");
+}
 function archiveSheet(id) {
   openSheet(`<h3 id="sheet-title">Archive this thread? It becomes read-only.</h3>`, async () => {
     const sent = await send(`topics/${id}/close`, {}, "Archived");
@@ -780,8 +839,10 @@ async function sendComposer(b) {
       path = "topics"; done = "Thread started";
       body = { text, work: state.nt.role ? null : state.nt.work, to: state.nt.role, tags: state.tags, cc: state.cc, continues: state.continues ? state.continues.id : null };
     } else if (c.direct) {
-      const d = data[listSource()], open = d && d.posts.filter(p => p.state === "open").pop();
-      if (open) { path = `topics/${open.topic}/reply`; body = { text, reply_to: state.sel, tags: state.tags, cc: state.cc }; }
+      // The reply goes to the thread of the post it quotes, else to the newest open one; reply_to is only sent into its own thread.
+      const all = dmPosts(data[listSource()]), quoted = state.sel != null ? all.find(p => p.id === state.sel && p.state === "open") : null;
+      const open = quoted || all.filter(p => p.state === "open").pop();
+      if (open) { path = `topics/${open.topic}/reply`; body = { text, reply_to: quoted ? quoted.id : null, tags: state.tags, cc: state.cc }; }
       else { path = "topics"; body = { text, work: null, to: c.direct, tags: state.tags, cc: state.cc, continues: null }; }
       done = "Sent";
     } else if (c.thread) {
@@ -789,14 +850,20 @@ async function sendComposer(b) {
     } else return;
   }
   b.disabled = true;
+  const mine = { sel: state.sel, pick: state.pick && state.pick.key, tags: state.tags.slice(), cc: state.cc.slice() };
   const sent = await send(path, body, done, signed).finally(() => { b.disabled = false; });
   if (!sent) return;
   // Clear only what was sent: a box edited while the request was out keeps its newer text and draft.
   const box = $("#reply-text"), now = box && box.dataset.draft === c.id ? box.value : draft.get(c.id);
   if (now.trim() === text) { draft.set(c.id, ""); if (box && box.dataset.draft === c.id) box.value = ""; }
-  state.sel = null; state.pick = null; state.tags = []; state.cc = []; state.picker = null;
+  // Clear what this request carried, and only if the owner is still in the composer it was sent from.
+  if (composerCtx().id === c.id) {
+    if (state.sel === mine.sel) state.sel = null;
+    if (state.pick && state.pick.key === mine.pick) state.pick = null;
+    state.tags = state.tags.filter(n => !mine.tags.includes(n)); state.cc = state.cc.filter(n => !mine.cc.includes(n));
+  }
   if (c.isNew && sent.topic != null) { state.continues = null; navigate(state.view, { kind: "topic", id: String(sent.topic) }); }
-  else syncComposer();
+  else if (composerCtx().id === c.id) syncComposer();
 }
 async function openWork() {
   const name = $("#nw-name").value.trim(), scope = $("#nw-scope").value.trim(), stream = $("#nw-stream").checked, keeper = $("#nw-keeper").value;
@@ -881,6 +948,19 @@ document.addEventListener("click", async e => {
   if (d.openWork !== undefined) { await openWork(); return; }
   if (d.action === "pause" || d.action === "resume") {   // one press: a 409 confirm, not a sheet, asks when it matters
     if (!b.disabled) await send(`actions/${d.action}`, {}, d.action === "pause" ? "Launching paused" : "Launching resumed", true);
+    return;
+  }
+  if (d.action) { sheetForAction(d.action, d.lane); return; }
+  if (d.dmOlder) {
+    if (b.disabled) return;
+    b.disabled = true;
+    try {
+      const role = state.view.slice(3), r = await getJSON(source(`direct/${encodeURIComponent(role)}?before=${encodeURIComponent(d.dmOlder)}`));
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j = JSON.parse(await r.text());
+      if (state.view === `dm/${role}`) { dmOlder.posts = j.posts.concat(dmOlder.posts); dmOlder.next = j.next_before; renderPane(); }
+    } catch (err) { toast(`Could not load older posts: ${err.message}`); }
+    b.disabled = false;
     return;
   }
   if (d.older) {

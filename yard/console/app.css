@@ -148,7 +148,7 @@ details:not([open]) summary .less { display: none; }
 .pick[aria-pressed="true"], .pick.set { background: var(--ink); color: var(--sheet); }
 .composer .row { display: flex; gap: 10px; align-items: flex-end; }
 .composer textarea { flex: 1; min-width: 0; resize: none; border: 1.5px solid var(--rule); border-radius: 10px; padding: 10px 12px; background: #fff; min-height: 46px; max-height: 9.5em; line-height: 1.4; }
-textarea:focus, input:focus, select:focus { border-color: var(--owner); outline: none; }
+textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus { border-color: var(--owner); outline: none; }   /* a switch, checkbox or radio has no border to change, so it keeps the global outline */
 .send { background: var(--owner); color: var(--owner-ink); border: 0; border-radius: 10px; padding: 11px 18px; font-weight: 700; }
 .hint { margin: 8px 0 0; font-size: 13px; color: var(--quiet); }
 .starts { margin: 8px 0 0; font-size: 14px; }
@@ -269,3 +269,5 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
   .t .in { padding-right: 100px; }
 }
 @media (prefers-reduced-motion: no-preference) { .t, .work button, .pick { transition: background-color .12s; } }
+
+.btn.danger, .new.danger { color: var(--red); border-color: var(--red); }
