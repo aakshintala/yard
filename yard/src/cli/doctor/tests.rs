@@ -288,6 +288,25 @@ fn shell_keywords_are_skipped_and_the_command_after_them_checked() {
 }
 
 #[test]
+fn a_quoted_keyword_is_a_command_name() {
+    assert_eq!(programs("\"if\" --help"), ["if"]);
+    assert_eq!(
+        programs("'then' x; \\do y; fo\"r\" z"),
+        ["then", "do", "for"]
+    );
+    assert_eq!(programs("\"fi\""), ["fi"]);
+}
+
+#[test]
+fn time_takes_its_flags() {
+    assert_eq!(programs("time -p cargo test"), ["cargo"]);
+    assert_eq!(
+        programs("time -p -- cargo test && time make"),
+        ["cargo", "make"]
+    );
+}
+
+#[test]
 fn a_check_with_shell_keywords_passes() {
     let dir = temp_dir("keywords");
     let path = install(&dir);

@@ -131,29 +131,36 @@ fn jobs_path(config: &Config) -> OsString {
     }
 }
 
+/// A shell word with its quoting removed, and whether any of it was quoted
+/// or escaped: only an unquoted word can be a keyword, as `"if"` names a
+/// command.
+type Word = (String, bool);
+
 /// The program each simple command in a shell line starts: the first word
 /// after any `&&`, `||`, `;` or `|` outside quotes and not escaped with a
 /// backslash, past `NAME=value` assignments, with its quoting removed.
 fn programs(line: &str) -> Vec<String> {
     let mut programs = Vec::new();
-    let mut words: Vec<String> = Vec::new();
-    let mut word: Option<String> = None;
+    let mut words: Vec<Word> = Vec::new();
+    let mut word: Option<Word> = None;
     let mut quote = None;
     let mut escaped = false;
     // A final `;` ends the last command.
     for c in line.chars().chain([';']) {
         if escaped {
             escaped = false;
-            word.get_or_insert_default().push(c);
+            let word = word.get_or_insert_default();
+            word.0.push(c);
+            word.1 = true;
             continue;
         }
         match (quote, c) {
             (None | Some('"'), '\\') => escaped = true,
             (Some(open), c) if c == open => quote = None,
-            (Some(_), c) => word.get_or_insert_default().push(c),
+            (Some(_), c) => word.get_or_insert_default().0.push(c),
             (None, '\'' | '"') => {
                 quote = Some(c);
-                word.get_or_insert_default();
+                word.get_or_insert_default().1 = true;
             }
             (None, c) if c.is_whitespace() => words.extend(word.take()),
             (None, '&' | '|' | ';') => {
@@ -161,7 +168,7 @@ fn programs(line: &str) -> Vec<String> {
                 programs.extend(program(&words));
                 words.clear();
             }
-            (None, c) => word.get_or_insert_default().push(c),
+            (None, c) => word.get_or_insert_default().0.push(c),
         }
     }
     programs
@@ -169,21 +176,35 @@ fn programs(line: &str) -> Vec<String> {
 
 /// The program a simple command's words start, if any. Leading
 /// assignments and the keywords that precede a command (`if`, `then`, `do`,
-/// `!`, ...) are dropped and the next word taken. A command that is only a
-/// closing keyword, only assignments, or a `for` or `case` head starts none.
-fn program(words: &[String]) -> Option<String> {
+/// `!`, ...) are dropped and the next word taken; `time` also takes its
+/// `-p` and `--`. A command that is only a closing keyword, only
+/// assignments, or a `for` or `case` head starts none.
+fn program(words: &[Word]) -> Option<String> {
     const LEADING: [&str; 10] = [
         "if", "then", "elif", "else", "while", "until", "do", "!", "time", "{",
     ];
-    let mut rest = words
-        .iter()
-        .skip_while(|word| assignment(word) || LEADING.contains(&word.as_str()));
-    let first = rest.next()?;
-    let closing = ["fi", "done", "esac", "}"].contains(&first.as_str());
-    match first.as_str() {
-        "for" | "case" => None,
+    let mut rest = words.iter();
+    let first = loop {
+        let (word, quoted) = rest.next()?;
+        let keyword = !quoted && LEADING.contains(&word.as_str());
+        if !quoted && word == "time" {
+            let mut flags = rest.clone().peekable();
+            while flags
+                .next_if(|(w, quoted)| !quoted && (w == "-p" || w == "--"))
+                .is_some()
+            {
+                rest.next();
+            }
+        } else if !(keyword || assignment(word)) {
+            break (word, *quoted);
+        }
+    };
+    let (name, quoted) = first;
+    let closing = !quoted && ["fi", "done", "esac", "}"].contains(&name.as_str());
+    match name.as_str() {
+        "for" | "case" if !quoted => None,
         _ if closing && rest.next().is_none() => None,
-        _ => Some(first.clone()),
+        _ => Some(name.clone()),
     }
 }
 
