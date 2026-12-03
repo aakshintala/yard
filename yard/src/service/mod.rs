@@ -111,8 +111,9 @@ pub struct State {
     /// a ticket in `running` is read.
     #[serde(skip)]
     pub on_host: HashMap<TicketId, String>,
-    /// Ready tickets whose repo no connected host lists, as the last tick
-    /// found them, with the repo and why.
+    /// Ready tickets whose repo no connected host lists, and tickets placed
+    /// on a host not in `[hosts]`, as the last tick found them, with the
+    /// repo and why.
     #[serde(skip)]
     pub unplaced: std::collections::BTreeMap<TicketId, (String, String)>,
     /// Tickets logged as unplaced in this run of yardd: each is logged once.
@@ -412,6 +413,7 @@ impl Lanes for LiveLanes {
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
         let host = &shared.host_of(ticket, &self.config);
+        known(&self.config, host)?;
         let remote = self.config.remote(host);
         let github = live.github;
         let (remote_jobs, remote_git);
@@ -452,7 +454,7 @@ impl Lanes for LiveLanes {
         let jobs = self.jobs(
             host,
             live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?.jobs,
-        );
+        )?;
         stop_jobs(&store, host, shared, &*jobs, ticket, keys)
     }
 
@@ -473,7 +475,7 @@ impl Lanes for LiveLanes {
         // The worktree is on the ticket's host: read it through that host's
         // worker when the host has one.
         let host = ticket_host(&store, &self.config, ticket)?;
-        let git = self.git(&host, live.git);
+        let git = self.git(&host, live.git)?;
         crate::conductor::adopt(&store, &*git, &live.github, ticket, by, note)
     }
 
@@ -482,7 +484,7 @@ impl Lanes for LiveLanes {
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
         let host = &ticket_host(&store, &self.config, ticket)?;
-        Ok(self.jobs(host, live.jobs).stop(key)?)
+        Ok(self.jobs(host, live.jobs)?.stop(key)?)
     }
 }
 
@@ -495,32 +497,45 @@ pub fn ticket_host(store: &Store, config: &Config, ticket: TicketId) -> Result<S
         .to_string())
 }
 
+/// A host not in `[hosts]` is down, never this process: a ticket placed on
+/// one waits, and nothing of it runs or stops here.
+fn known(config: &Config, host: &str) -> Result<(), PortError> {
+    match config.hosts.contains_key(host) {
+        true => Ok(()),
+        false => Err(PortError::HostDown {
+            host: host.to_string(),
+        }),
+    }
+}
+
 impl LiveLanes {
     /// `host`'s git: its worker's when it has a `worker_token`, since its
     /// worktrees are on its machine, otherwise `live`, in this process.
-    fn git(&self, host: &str, live: LiveGit) -> Box<dyn Git> {
-        match self.config.remote(host) {
+    fn git(&self, host: &str, live: LiveGit) -> Result<Box<dyn Git>, PortError> {
+        known(&self.config, host)?;
+        Ok(match self.config.remote(host) {
             true => Box::new(RemoteGit {
                 workers: self.workers.clone(),
                 host: host.to_string(),
                 main: live.main,
             }),
             false => Box::new(live),
-        }
+        })
     }
 
     /// `host`'s job runner: its worker's when it has a `worker_token`,
     /// otherwise `live`, in this process.
-    fn jobs(&self, host: &str, live: LiveJobRunner) -> Box<dyn JobRunner> {
+    fn jobs(&self, host: &str, live: LiveJobRunner) -> Result<Box<dyn JobRunner>, PortError> {
+        known(&self.config, host)?;
         let host = &host.to_string();
-        match self.config.remote(host) {
+        Ok(match self.config.remote(host) {
             true => Box::new(RemoteJobRunner {
                 workers: self.workers.clone(),
                 host: host.clone(),
                 policy: live,
             }),
             false => Box::new(live),
-        }
+        })
     }
 }
 
@@ -830,9 +845,43 @@ mod tests {
             path: dir.join("not-on-this-machine"),
             branch: "yard/t-1".to_string(),
         };
-        let git = lanes.git(&host, LiveGit::new(&dir, &dir));
+        let git = lanes.git(&host, LiveGit::new(&dir, &dir)).unwrap();
         let error = git.current_head(&worktree).unwrap_err();
         assert!(matches!(error, PortError::HostDown { .. }), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_ticket_placed_on_a_host_gone_from_the_config_is_stopped_and_adopted_nowhere() {
+        let dir = temp_dir("gone-host");
+        let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+        let id = crate::store::testing::ticket(&store, "t", &[]).id;
+        let payload = serde_json::json!({"host": "gone-host"});
+        store
+            .append_event(id, dispatcher::PLACED, &payload)
+            .unwrap();
+        let lanes = LiveLanes {
+            config,
+            yard: PathBuf::from("yard"),
+            workers: Arc::new(Workers::default()),
+            tokens: TokenCache::default(),
+        };
+        let down = |error: &PortError| matches!(error, PortError::HostDown { host } if host == "gone-host");
+        // None of them falls back to this process's job runner or git.
+        let shared = Shared::new(1);
+        match lanes.stop_jobs(id, None, &shared) {
+            Err(ServiceError::Port(error)) if down(&error) => {}
+            other => panic!("stop_jobs: {other:?}"),
+        }
+        match lanes.stop_job(id, &format!("{id}-build-1-1")) {
+            Err(ConductorError::Port(error)) if down(&error) => {}
+            other => panic!("stop_job: {other:?}"),
+        }
+        match lanes.adopt(id, "flywheel", "fixed by hand") {
+            Err(ConductorError::Port(error)) if down(&error) => {}
+            other => panic!("adopt: {other:?}"),
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -3815,6 +3815,83 @@ fn a_ticket_pinned_to_a_host_that_no_longer_lists_its_repo_is_refused_and_unplac
     );
 }
 
+/// Both hosts through workers: far-host's connected and lists only
+/// `example/other`; lane-host's never connected.
+fn no_host_lists_widgets(name: &str) -> (World, std::net::TcpStream) {
+    let world = two_hosts(name, |text| {
+        text.replacen(
+            "builds = 1\n",
+            "builds = 1\nworker_token = \"keys/lane.token\"\n",
+            1,
+        )
+    });
+    let far = fake_worker(&world.shared, "far-host", &["example/other"]);
+    (world, far)
+}
+
+#[test]
+fn a_close_of_a_placed_ticket_runs_on_its_host_though_no_host_lists_its_repo() {
+    let (mut world, _far) = no_host_lists_widgets("close-placed");
+    let a = world.ticket("a", TicketKind::Task);
+    let payload = json!({"host": "far-host"});
+    world.store.append_event(a, "placed", &payload).unwrap();
+    world.ask(&[
+        "ticket", "close", "t-1", "--note", "dup", "--by", "surveyor",
+    ]);
+
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.last_event(a), "after_merge.done");
+    assert_eq!(world.ask(&["status"]).value["unplaced"], json!([]));
+}
+
+#[test]
+fn a_paused_tick_still_lists_the_unplaced_tickets() {
+    let (mut world, _far) = no_host_lists_widgets("paused-unplaced");
+    world.ask(&["pause"]);
+    world.ticket("a", TicketKind::Task);
+
+    assert_eq!(world.tick(), []);
+    let why = "no connected host lists example/widgets";
+    assert_eq!(
+        world.ask(&["status"]).value["unplaced"],
+        json!([{"ticket": "t-1", "repo": "example/widgets", "why": why}])
+    );
+}
+
+#[test]
+fn a_ticket_placed_on_a_host_gone_from_the_config_waits_and_never_runs_here() {
+    // lane-host runs in yardd and lists every repo; gone-host left yard.toml
+    // after a was placed there, and a's close was requested.
+    let mut world = two_hosts("gone-host", |text| text);
+    let a = world.ticket("a", TicketKind::Task);
+    let payload = json!({"host": "gone-host"});
+    world.store.append_event(a, "placed", &payload).unwrap();
+    world.ask(&[
+        "ticket", "close", "t-1", "--note", "dup", "--by", "surveyor",
+    ]);
+
+    assert_eq!(world.tick(), []);
+    assert_eq!(world.tick(), []);
+    let why = "t-1 is placed on gone-host, which is not in [hosts]: it waits until it is";
+    let status = world.ask(&["status"]);
+    assert_eq!(
+        status.value["unplaced"],
+        json!([{"ticket": "t-1", "repo": "example/widgets", "why": why}])
+    );
+    assert!(status.text.contains(why), "{}", status.text);
+    let request = Request {
+        command: Cli::try_parse_from(["yard", "--config", "c", "run", "t-1"])
+            .unwrap()
+            .command,
+        stdin: String::new(),
+        token: None,
+    };
+    let Response::Error(refused) = world.server().answer(&request) else {
+        panic!("a ticket placed on a host gone from the config ran here");
+    };
+    assert!(refused.contains(why), "{refused}");
+}
+
 #[test]
 fn a_pass_sets_its_hosts_own_build_cap_not_the_first_hosts_or_the_last_ticks() {
     // The first cap `Shared` was given is lane-host's, 1; far-host's own is 3.

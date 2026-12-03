@@ -202,9 +202,6 @@ impl Dispatcher {
             apply_caps(&self.store, &self.config, &self.shared, host)?;
         }
         let state = self.shared.lock().clone();
-        if state.paused {
-            return Ok(Vec::new());
-        }
         // Held tickets run on the host that holds them; ready ones are
         // placed below; a requested close drops the claim and may have open
         // blockers, so it can be in neither list, and runs where it is
@@ -218,12 +215,8 @@ impl Dispatcher {
         }
         let ready = self.store.ready_list()?;
         candidates.extend(ready.iter().map(|ticket| (ticket.id, None)));
-        candidates.extend(
-            self.store
-                .close_requested()?
-                .into_iter()
-                .map(|id| (id, None)),
-        );
+        let closing = self.store.close_requested()?;
+        candidates.extend(closing.iter().map(|id| (*id, None)));
         let mut medians = Medians::new();
         let mut launched = Vec::new();
         let mut unplaced = std::collections::BTreeMap::new();
@@ -238,19 +231,38 @@ impl Dispatcher {
                 continue;
             }
             let is_ready = ready.iter().any(|ready| ready.id == id);
-            if host.is_none() && is_ready {
+            let pinned = match host {
+                Some(_) => None,
+                None => pinned(&self.store.events(id)?, &self.config),
+            };
+            match pinned {
+                // Its host left the config: it waits, as on a host that is
+                // down, and is never run here instead.
+                Some(on) if !self.config.hosts.contains_key(&on) => {
+                    unplaced.insert(id, (ticket.repo.clone(), not_in_hosts(id, &on)));
+                    continue;
+                }
+                // A close of a placed ticket runs where it is placed, whether
+                // or not any host could place it anew.
+                Some(_) if closing.contains(&id) => {}
                 // A ready ticket that is already placed runs where it is
                 // placed; one no connected host lists is unplaced all the
                 // same.
-                let pinned = pinned(&self.store.events(id)?, &self.config).is_some();
-                match place_ready(&self.store, &self.config, &self.shared, &ticket.repo)? {
-                    Ok(chosen) if !pinned => host = Some(chosen),
-                    Ok(_) => {}
-                    Err(why) => {
-                        unplaced.insert(id, (ticket.repo.clone(), why));
-                        continue;
+                _ if is_ready => {
+                    match place_ready(&self.store, &self.config, &self.shared, &ticket.repo)? {
+                        Ok(chosen) if pinned.is_none() => host = Some(chosen),
+                        Ok(_) => {}
+                        Err(why) => {
+                            unplaced.insert(id, (ticket.repo.clone(), why));
+                            continue;
+                        }
                     }
                 }
+                _ => {}
+            }
+            // Paused, nothing starts; the unplaced list above stays current.
+            if state.paused {
+                continue;
             }
             let admitted = admit(
                 &self.store,
@@ -419,16 +431,17 @@ pub fn apply_caps(
 }
 
 /// Whether `host` can take calls now: a host with no `worker_token` runs in
-/// this process and always can; any other needs its worker connected.
+/// this process and always can; any other needs its worker connected. A
+/// host not in `[hosts]` never can.
 pub fn connected(config: &Config, shared: &Shared, host: &str) -> bool {
-    !config.remote(host) || shared.workers.get(host).is_some()
+    config.hosts.contains_key(host) && (!config.remote(host) || shared.workers.get(host).is_some())
 }
 
 /// Whether `host` serves `repo`: a host in this process serves every repo
 /// in the config; a worker's host the ones its `capacity` lists.
 pub fn serves(config: &Config, shared: &Shared, host: &str, repo: &str) -> bool {
     match config.remote(host) {
-        false => config.repos.contains_key(repo),
+        false => config.hosts.contains_key(host) && config.repos.contains_key(repo),
         true => shared
             .workers
             .get(host)
@@ -686,8 +699,8 @@ pub fn parked(store: &Store, held: &[TicketId]) -> Result<Vec<TicketId>, StoreEr
 }
 
 /// Why `state` refuses a pass over `id`: launching is paused, one runs, a
-/// job of it has not stopped, or `host`'s worker is not connected or has not
-/// registered.
+/// job of it has not stopped, `host` is not in `[hosts]`, or `host`'s worker
+/// is not connected or has not registered.
 fn refused(
     state: &State,
     config: &Config,
@@ -701,6 +714,8 @@ fn refused(
         Some(format!("a pass over {id} is running"))
     } else if state.unlisted.contains(&id) || state.unstopped.values().any(|ticket| *ticket == id) {
         Some(format!("a job of {id} has not stopped yet"))
+    } else if let Some(host) = host.filter(|host| !config.hosts.contains_key(*host)) {
+        Some(not_in_hosts(id, host))
     } else if let Some(host) = host.filter(|host| state.awaiting.contains(*host)) {
         Some(format!(
             "the worker for {host} has not registered since yardd started"
@@ -709,6 +724,11 @@ fn refused(
         host.filter(|host| !connected(config, shared, host))
             .map(|host| format!("the worker for {host} is not connected"))
     }
+}
+
+/// Why a ticket placed on a host that left `[hosts]` waits.
+fn not_in_hosts(id: TicketId, host: &str) -> String {
+    format!("{id} is placed on {host}, which is not in [hosts]: it waits until it is")
 }
 
 /// The text a panic was raised with, when it is text.

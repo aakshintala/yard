@@ -176,12 +176,15 @@ pub fn key_kind(key: &str) -> Option<JobKind> {
     serde_json::from_value(serde_json::Value::String(kind.to_string())).ok()
 }
 
-/// Set by `SIGHUP`: the worker rereads its config's ceilings and sends a
-/// fresh `capacity`.
-static RELOAD: AtomicBool = AtomicBool::new(false);
+/// The reload trigger of the process's worker, which `SIGHUP` raises. Each
+/// [`Worker`] has its own, so workers sharing a process (tests) never take
+/// each other's.
+static HUP: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
 
 extern "C" fn on_hup(_: libc::c_int) {
-    RELOAD.store(true, Ordering::SeqCst);
+    if let Some(hup) = HUP.get() {
+        hup.store(true, Ordering::SeqCst);
+    }
 }
 
 /// Whether `path` is a git clone: a work tree with a `.git`, or a bare repo.
@@ -222,6 +225,9 @@ pub struct Worker {
     path: Option<PathBuf>,
     /// The ceilings `capacity` sends: the config's, as last read.
     ceiling: Mutex<(Option<u32>, Option<u32>)>,
+    /// Raised by `SIGHUP`: the worker rereads its config's ceilings and sends
+    /// a fresh `capacity`, at once or as its next connection's first.
+    hup: Arc<AtomicBool>,
     token: String,
     /// The number of the live connection; 0 while none is.
     live: AtomicU64,
@@ -247,6 +253,7 @@ impl Worker {
             token: token.trim().to_string(),
             path: None,
             ceiling: Mutex::new((config.lanes, config.builds)),
+            hup: Arc::new(AtomicBool::new(false)),
             config,
             live: AtomicU64::new(0),
             connections: AtomicU64::new(0),
@@ -309,12 +316,12 @@ impl Worker {
         self.live.store(number, Ordering::SeqCst);
         // A `SIGHUP` while no connection was live is still owed its reread:
         // the first `capacity` of this connection must carry the new ceiling.
-        if RELOAD.swap(false, Ordering::SeqCst) {
+        if self.hup.swap(false, Ordering::SeqCst) {
             self.reload();
         }
         self.send_capacity();
         self.heartbeats(number);
-        self.reloads(number);
+        let reloads = self.reloads(number);
         self.watch_unfinished();
         while let Ok(Some(message)) = read(&mut reader) {
             let worker = self.clone();
@@ -328,6 +335,9 @@ impl Worker {
         if held.as_ref().is_some_and(|(n, _)| *n == number) {
             *held = None;
         }
+        drop(held);
+        // Once this returns, a `SIGHUP` is the next connection's to answer.
+        let _ = reloads.join();
         Ok(())
     }
 
@@ -371,17 +381,17 @@ impl Worker {
 
     /// While connection `number` is live, check each second for a `SIGHUP`
     /// and answer it with a fresh `capacity`.
-    fn reloads(self: &Arc<Worker>, number: u64) {
+    fn reloads(self: &Arc<Worker>, number: u64) -> std::thread::JoinHandle<()> {
         let worker = self.clone();
         std::thread::spawn(move || {
             while worker.live.load(Ordering::SeqCst) == number {
                 std::thread::sleep(Duration::from_secs(1));
-                if RELOAD.swap(false, Ordering::SeqCst) {
+                if worker.hup.swap(false, Ordering::SeqCst) {
                     worker.reload();
                     worker.send_capacity();
                 }
             }
-        });
+        })
     }
 
     /// A heartbeat every 15 s while connection `number` is live.
@@ -887,6 +897,7 @@ pub fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), Wor
     git_new_enough(&String::from_utf8_lossy(&version.stdout)).map_err(WorkerError::Git)?;
     let mut worker = Worker::new(WorkerConfig::load(&args.config)?)?;
     worker.path = Some(args.config);
+    let _ = HUP.set(worker.hup.clone());
     // SAFETY: the handler only stores to an atomic.
     unsafe { libc::signal(libc::SIGHUP, on_hup as *const () as libc::sighandler_t) };
     Arc::new(worker).run()

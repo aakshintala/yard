@@ -123,7 +123,7 @@ Both caps already exist per host: `[hosts.<name>] lanes` and `builds` in the con
 - `yard status` lists each host: connected or down since when, lanes in use of cap, builds in use of cap.
 - A host whose worker never connected shows `connected: false`, `down_since: null`. A host with no `worker_token` shows `connected: true`, `in_process: true` (D-58-1).
 - `yard run --host <h>` is refused up front when `<h>` does not list the ticket's repo, naming both (D-58-1).
-- A ready ticket whose repo no connected host lists appears in `yard status` as `unplaced: [{ticket, repo, why}]`, with one log line per ticket per run of `yardd`, not per tick (D-58-1).
+- A ready ticket whose repo no connected host lists, or a ticket placed on a host no longer in `[hosts]` (it waits as on a down host, and nothing of it runs or stops in `yardd`), appears in `yard status` as `unplaced: [{ticket, repo, why}]`, recomputed each tick even while launching is paused, with one log line per ticket per run of `yardd`, not per tick (D-58-1).
 
 ## 7. Linux pieces
 
