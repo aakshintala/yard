@@ -754,12 +754,16 @@ fn settle_closes_findings_held_for_surveyor_with_a_ruling() {
         "{}",
         settled.text
     );
-    assert_eq!(world.last_event(a), "findings.settled");
+    assert!(
+        settled.text.ends_with("t-1 may run again"),
+        "{}",
+        settled.text
+    );
+    assert_eq!(world.last_event(a), "unparked");
     assert!(world.store.decisions(a).unwrap()[0].settled());
-    // A settle does not release the park: only an unpark does.
+    // Settling the last open finding releases the `surveyor` park: the next
+    // tick runs the ticket with no `yard unpark`.
     world.clock.advance(WAIT);
-    assert_eq!(world.tick(), []);
-    world.ask(&["unpark", "t-1", "--by", "surveyor"]);
     world.tick();
     assert_eq!(world.last_event(a), "after_merge.done");
 }
@@ -2734,10 +2738,7 @@ fn under_on_settle_is_surveyors_and_carries_its_name() {
     let surveyor = role_token(&world, "surveyor");
     let settled = ask_as(&world, &args, role_uid(), Some(&surveyor));
     assert!(matches!(settled, Response::Ok(_)), "{settled:?}");
-    assert_eq!(
-        last_by(&world, a),
-        ("findings.settled".into(), "surveyor".into())
-    );
+    assert_eq!(last_by(&world, a), ("unparked".into(), "surveyor".into()));
 }
 
 /// [`enforcing`] under `on`, with `tables` added to the config.
@@ -2836,7 +2837,7 @@ fn a_role_granted_settle_by_the_config_settles() {
     assert!(matches!(settled, Response::Ok(_)), "{settled:?}");
     assert_eq!(
         last_by(&world, a),
-        ("findings.settled".into(), "coordinator".into())
+        ("unparked".into(), "coordinator".into())
     );
 }
 
