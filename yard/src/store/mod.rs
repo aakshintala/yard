@@ -70,7 +70,7 @@ pub use posts::{
     check_headline, closed_headline, fit_headline, post_headline, red_main_title,
 };
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
-pub use reviews::{Cause, Finding, FindingState, ReviewKind, Verdict};
+pub use reviews::{Cause, Causes, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
 pub use rounds::RoundsReport;
 pub use runs::{Job, Run, Spent, TokenSum};
