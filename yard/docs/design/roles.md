@@ -745,6 +745,8 @@ What changed since `shown_seq`, in a boundary prompt:
 - Each decision, by any role, that part 7 of a brief built now would carry and that was recorded after `shown_seq`, whole, within `decisions_max_bytes`, with the part's left-out line.
 - Each lesson matching the subject that was added, rescoped or retired after `shown_seq`, within `lessons_matched_max_bytes`.
 
+What is new on the thread, in a boundary prompt: a post addressed to the role, tagging it, or replying to one of its posts is given whole. Every other post since `shown_seq` is one line, as a headline is, with `yard read --topic <id>` for the text. A role brought into a topic for one question is a member of it from then on, and the topic's later traffic is mostly not its business; it is not woken by that traffic (console-api.md, a reply's addressee), and it should not pay to read it all on its next wake either.
+
 A boundary prompt opens with how long ago the session last ran and the line "read a file or document again before you rely on what you read earlier". The store's changes are in the prompt; a checkout's are not.
 
 `shown_seq` is the cursor. Every prompt `yardd` builds for a thread, whether a brief, a boundary prompt or a restore, reads the store at one sequence number and stores it. The next prompt starts from it, so a write made while an activation was running is in the next prompt and none is skipped.
@@ -1060,7 +1062,7 @@ Done when:
 - [ ] A session starts again from a full brief only when resume fails, the role's `model` changed, or after `yard thread reset`; `resumes` is set either way.
 - [ ] A fired commitment with no ticket gets a thread per firing. No thread is reset because a ticket's pull request changed. A boundary prompt opens with the time since the session last ran and the re-read line, and lists corrections ahead of headlines, never cut.
 - [ ] `yard thread list [--role <r>]` and `yard thread show <id>` exist; `show` prints the thread's activations and the path of each session log.
-- [ ] Tests: a decision by another session of the role on a joined ticket is the first headline of the next boundary prompt; a write made while the thread's activation was running is in its next boundary prompt; a `repo` decision by another role recorded while the thread was idle is in it whole; a reply is not a headline; a changed charter reaches a resumed session whole and once; a thread reset starts fresh with the returning-subject block.
+- [ ] Tests: a decision by another session of the role on a joined ticket is the first headline of the next boundary prompt; twenty replies to `all` in a topic of three since the role last ran are twenty lines in its boundary prompt, and the one that tags it is whole; a write made while the thread's activation was running is in its next boundary prompt; a `repo` decision by another role recorded while the thread was idle is in it whole; a reply is not a headline; a changed charter reaches a resumed session whole and once; a thread reset starts fresh with the returning-subject block.
 
 Depends on: R7, R14.
 
