@@ -454,9 +454,11 @@ impl Conductor<'_> {
         ) {
             return Ok(());
         }
-        // The clock starts when a pass first sees a required check queued on
-        // this head, not at the push or the unpark: the hold's opening is that
-        // sighting. A check that starts, or a new head, clears it.
+        // The clock is the ticket's own, per head: it starts when a pass first
+        // sees a required check queued on that head (`ci.queued_seen`). A check
+        // that starts running ends the stretch (`ci.queued_gone`); a new head
+        // has no sighting. The ticket holds `ci-queued:<repo>` only once its
+        // own clock has run `ci_minutes`.
         let queued_now = match outcome {
             Outcome::Wait {
                 step: Step::WaitCi,
@@ -464,36 +466,30 @@ impl Conductor<'_> {
             } => self.queued_required(ticket)?,
             _ => Some(false),
         };
-        match queued_now {
-            Some(true) => {
-                let mut since = self.store.condition_hold(&queued, ticket.id)?;
-                // A hold that opened before this head was pushed belongs to
-                // an earlier head: this head's first sighting is now.
-                if self
-                    .pushed_at(ticket.id)?
-                    .is_some_and(|pushed| pushed > since)
-                {
-                    self.store.condition_release(
-                        &queued,
-                        ticket.id,
-                        cleared("The queued CI job"),
-                    )?;
-                    since = self.store.condition_hold(&queued, ticket.id)?;
-                }
-                if minutes(since) >= u64::from(waits.ci_minutes) {
-                    let body = format!(
-                        "{} has waited {} minutes on CI for one head; a job is queued.",
-                        ticket.id,
-                        minutes(since)
-                    );
-                    self.store.condition_alert(&queued, &body)?;
-                }
+        let Some(queued_now) = queued_now else {
+            return Ok(());
+        };
+        // A park or a close is the record's last word: nothing is written after
+        // it, so a stretch it interrupts ends at the next wait.
+        let since = self.queue_clock(
+            ticket.id,
+            queued_now,
+            matches!(outcome, Outcome::Wait { .. }),
+        )?;
+        match since {
+            Some(since) if minutes(since) >= u64::from(waits.ci_minutes) => {
+                self.store.condition_hold(&queued, ticket.id)?;
+                let body = format!(
+                    "{} has waited {} minutes on CI for one head; a job is queued.",
+                    ticket.id,
+                    minutes(since)
+                );
+                self.store.condition_alert(&queued, &body)?;
             }
-            Some(false) => {
+            _ => {
                 self.store
                     .condition_release(&queued, ticket.id, cleared("The queued CI job"))?;
             }
-            None => {}
         }
         Ok(())
     }
@@ -511,20 +507,43 @@ impl Conductor<'_> {
         })
     }
 
-    /// When the ticket's pushed head was pushed.
-    fn pushed_at(&self, ticket: TicketId) -> Result<Option<Timestamp>, ConductorError> {
-        let Some(commit) = Facts::fold(&self.events(ticket)?).pushed else {
+    /// When the pass first saw a required check queued on the ticket's pushed
+    /// head, in the stretch it is queued now; `None` when it is not queued.
+    /// The first sighting is recorded as `ci.queued_seen {head}`, once while
+    /// the stretch lasts; a pass that finds the check no longer queued
+    /// records `ci.queued_gone {head}`, so a rerun on the same head starts a
+    /// new clock. A new head has no sighting, so it starts again too.
+    fn queue_clock(
+        &self,
+        ticket: TicketId,
+        queued: bool,
+        may_write: bool,
+    ) -> Result<Option<Timestamp>, ConductorError> {
+        let Some(head) = Facts::fold(&self.events(ticket)?).pushed else {
             return Ok(None);
         };
-        Ok(self
+        let last = self
             .store
             .events(ticket)?
-            .iter()
-            .filter(|row| {
-                row.name == "push.done" && row.payload["commit"].as_str() == Some(&commit.0)
+            .into_iter()
+            .rev()
+            .find(|row| {
+                matches!(row.name.as_str(), QUEUED_SEEN | QUEUED_GONE)
+                    && row.payload["head"].as_str() == Some(&head.0)
             })
-            .map(|row| row.at)
-            .max())
+            .filter(|row| row.name == QUEUED_SEEN);
+        let payload = serde_json::json!({ "head": head.0 });
+        Ok(match (queued, last) {
+            (true, Some(seen)) => Some(seen.at),
+            (true, None) => Some(self.store.append_event(ticket, QUEUED_SEEN, &payload)?.at),
+            (false, Some(_)) => {
+                if may_write {
+                    self.store.append_event(ticket, QUEUED_GONE, &payload)?;
+                }
+                None
+            }
+            (false, None) => None,
+        })
     }
 
     /// The `seen` of a `finding_stuck` park: each stuck finding's id and the
@@ -2570,6 +2589,10 @@ struct FirstJob {
 /// What a `ci_failed` park says when GitHub refused to rerun the failed jobs:
 /// the alert to the owner reads it as no rerun left.
 const RERUN_REFUSED: &str = "rerun refused";
+/// The ticket's events that bound a stretch of one head with a required check
+/// queued; `{head}` in the payload.
+const QUEUED_SEEN: &str = "ci.queued_seen";
+const QUEUED_GONE: &str = "ci.queued_gone";
 
 const NO_BLOCK: &str = "no_block";
 

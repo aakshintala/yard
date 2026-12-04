@@ -117,12 +117,15 @@ impl World {
     }
 
     /// The names in the ticket's record, oldest first.
-    /// The ticket's record, less its `placed`, which says where it runs,
-    /// not how far it got. The first test checks it.
+    /// The ticket's record, less its `placed`, which says where it runs, and
+    /// the queue sightings, which time a wait: neither says how far it got.
+    /// The first test checks `placed`.
     fn record(&self, ticket: TicketId) -> Vec<String> {
         let events = self.store.events(ticket).unwrap();
         let names = events.into_iter().map(|event| event.name);
-        names.filter(|name| name != "placed").collect()
+        names
+            .filter(|name| name != "placed" && !name.starts_with("ci.queued_"))
+            .collect()
     }
 
     fn job_kinds(&self) -> Vec<JobKind> {
@@ -2561,6 +2564,86 @@ fn a_job_first_seen_queued_an_hour_after_the_push_alerts_once_it_has_stayed_queu
     let alerts = owner_alerts(&world);
     assert_eq!(alerts.len(), 1, "{alerts:?}");
     assert!(alerts[0].contains("61 minutes on CI"), "{alerts:?}");
+}
+
+/// A required check's queue time is the ticket's own: a ticket whose job is
+/// first seen queued while another ticket of the repo holds the condition
+/// neither holds it nor alerts until its own clock has run.
+#[test]
+fn a_second_tickets_queue_clock_starts_at_its_own_first_sighting() {
+    let world = World::new();
+    let a = world.ticket(TicketKind::Task, &[]);
+    let b = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(a);
+    world.clock.advance(Duration::from_secs(61 * 60));
+    world.run(a);
+    assert_eq!(owner_alerts(&world).len(), 1);
+
+    // B's first pass: its job is queued now, while A holds the condition.
+    world.run(b);
+    world.clock.advance(Duration::from_secs(30 * 60));
+    world.run(b);
+    // A's job starts, so A lets go. B was no holder, so the condition closes
+    // with its note.
+    let mut running = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Pending, 1);
+    running.checks[0].queued = false;
+    world.github.set_pr(PrNumber(1), running).unwrap();
+    world.run(a);
+    assert_eq!(owner_notes(&world).len(), 1, "{:?}", owner_notes(&world));
+    assert_eq!(owner_alerts(&world).len(), 1);
+
+    // B's own hour runs from its first sighting: 59 minutes, then 61.
+    world.clock.advance(Duration::from_secs(29 * 60));
+    world.run(b);
+    assert_eq!(owner_alerts(&world).len(), 1);
+    world.clock.advance(Duration::from_secs(2 * 60));
+    world.run(b);
+    let alerts = owner_alerts(&world);
+    assert_eq!(alerts.len(), 2, "{alerts:?}");
+    assert!(alerts[1].contains("61 minutes on CI"), "{alerts:?}");
+}
+
+#[test]
+fn a_new_head_starts_the_queue_clock_again() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    world.clock.advance(Duration::from_secs(59 * 60));
+    world.run(ticket);
+    assert_eq!(owner_alerts(&world), Vec::<String>::new());
+
+    // The lane's head moves: its job is queued, and its first sighting is
+    // this pass, not the earlier head's.
+    world.git.set_head(sha("c2"));
+    world.append(ticket, &Event::WorktreeMoved { commit: sha("c2") });
+    // GitHub still shows the old head until it catches up with the push.
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            on: Wait::Pr(PrWait::StaleHead { .. }),
+            ..
+        }
+    ));
+    world
+        .github
+        .set_pr(
+            PrNumber(1),
+            FakeGitHub::snapshot_at(&sha("c2"), CheckState::Pending, 1),
+        )
+        .unwrap();
+    let pending = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::ChecksPending,
+    };
+    assert_eq!(world.run(ticket).outcome, pending);
+    world.clock.advance(Duration::from_secs(2 * 60));
+    assert_eq!(world.run(ticket).outcome, pending);
+    assert_eq!(owner_alerts(&world), Vec::<String>::new());
+    world.clock.advance(Duration::from_secs(59 * 60));
+    assert_eq!(world.run(ticket).outcome, pending);
+    assert_eq!(owner_alerts(&world).len(), 1);
 }
 
 #[test]
