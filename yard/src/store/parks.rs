@@ -36,14 +36,18 @@ fn open_stop(events: &[EventRow]) -> Option<usize> {
 
 /// Whether a record only annotates what the ticket last did: a move changes
 /// who takes a park, a retraction (`decision.retracted`) withdraws an owner
-/// answer, and an edit (`ticket.edited`) changes the ticket's text; none is
-/// the ticket doing anything.
+/// answer, an edit (`ticket.edited`) changes the ticket's text, and a mark
+/// (`ticket.fixes_main`) says it fixes a red main; none is the ticket doing
+/// anything.
 pub fn is_annotation(name: &str) -> bool {
-    name == PARK_MOVED || name == super::DECISION_RETRACTED || name == super::TICKET_EDITED
+    name == PARK_MOVED
+        || name == super::DECISION_RETRACTED
+        || name == super::TICKET_EDITED
+        || name == super::TICKET_FIXES_MAIN
 }
 
 /// The last record of a ticket that is not `park.moved`,
-/// `decision.retracted` or `ticket.edited`, so a check that the last record is a given park
+/// `decision.retracted`, `ticket.edited` or `ticket.fixes_main`, so a check that the last record is a given park
 /// looks past them.
 pub fn last_record(rows: &[EventRow]) -> Option<&EventRow> {
     rows.iter().rev().find(|row| !is_annotation(&row.name))
@@ -991,6 +995,20 @@ mod tests {
             .unwrap();
         let events = store.events(id).unwrap();
         assert_eq!(events.last().unwrap().name, PARK_MOVED);
+        assert_eq!(last_record(&events).unwrap().name, "parked");
+    }
+
+    #[test]
+    fn the_last_record_looks_past_a_fixes_main_mark() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        park(&store, id, "questions", "q");
+        store
+            .set_fixes_main(id, true, "surveyor", Some("main is red"))
+            .unwrap();
+        store.set_fixes_main(id, false, "surveyor", None).unwrap();
+        let events = store.events(id).unwrap();
+        assert_eq!(events.last().unwrap().name, "ticket.fixes_main");
         assert_eq!(last_record(&events).unwrap().name, "parked");
     }
 
