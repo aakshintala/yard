@@ -62,6 +62,10 @@ const TEST_WRITE: &str = "/api/test/write";
 
 const ENROL: &str = include_str!("../../console/enrol.html");
 const ENROL_JS: &str = include_str!("../../console/enrol.js");
+/// The typeface, served from here so the page loads nothing from another origin.
+const FONT_REGULAR: &[u8] =
+    include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Regular.woff2");
+const FONT_BOLD: &[u8] = include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Bold.woff2");
 
 pub struct Console {
     pub config: Config,
@@ -121,7 +125,7 @@ impl Answer {
 
     /// A console page or file: the browser revalidates it, so a rebuilt yardd's script
     /// reaches an open browser.
-    fn asset(content_type: &'static str, body: &'static str) -> Answer {
+    fn asset(content_type: &'static str, body: impl Into<Vec<u8>>) -> Answer {
         Answer {
             revalidate: true,
             ..Answer::new(200, content_type, body)
@@ -389,6 +393,10 @@ impl Console {
             "/app.css" => Answer::asset("text/css; charset=utf-8", APP_CSS),
             "/enrol" => Answer::asset("text/html; charset=utf-8", ENROL),
             "/enrol.js" => Answer::asset("text/javascript; charset=utf-8", ENROL_JS),
+            "/fonts/AtkinsonHyperlegibleNext-Regular.woff2" => {
+                Answer::asset("font/woff2", FONT_REGULAR)
+            }
+            "/fonts/AtkinsonHyperlegibleNext-Bold.woff2" => Answer::asset("font/woff2", FONT_BOLD),
             "/api/system" => match self.system() {
                 Ok(value) => Answer::json(200, &value),
                 Err(error) => {
