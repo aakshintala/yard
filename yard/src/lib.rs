@@ -12,6 +12,7 @@
     )
 )]
 
+pub mod brief;
 pub mod cli;
 pub mod conductor;
 pub mod config;
