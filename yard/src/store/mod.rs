@@ -279,6 +279,10 @@ pub struct Store {
     /// write (descriptions.md, section 4): from config in `yardd` and the
     /// CLI; a store opened without it redacts nothing.
     redactor: Option<crate::ports::github::redact::Known>,
+    /// The GitHub tokens yardd holds now, which the redactor removes too:
+    /// set where yardd writes a post for a caller that may have asked
+    /// for one.
+    held: Option<crate::ports::github::live::TokenCache>,
 }
 
 impl Store {
@@ -358,6 +362,7 @@ impl Store {
             routing: ParkRouting::default(),
             hints: Default::default(),
             redactor: None,
+            held: None,
         };
         store.migrate()?;
         Ok(store)
@@ -806,6 +811,7 @@ mod tests {
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
+            held: None,
         };
         store
             .conn
@@ -1126,6 +1132,7 @@ mod tests {
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
+            held: None,
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),

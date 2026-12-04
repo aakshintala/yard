@@ -1234,17 +1234,72 @@ impl Store {
         self
     }
 
+    /// The store with the GitHub tokens in `tokens` removed from every post
+    /// too: those yardd holds now, which no config file names.
+    pub fn with_held_tokens(mut self, tokens: crate::ports::github::live::TokenCache) -> Store {
+        self.held = Some(tokens);
+        self
+    }
+
     /// `text` as the redactor leaves it, with the yard tokens this store
-    /// issued; unchanged when the store has no redactor.
+    /// issued and the GitHub tokens yardd holds now; unchanged when the
+    /// store has no redactor.
     fn redacted(&self, text: &str) -> String {
         match &self.redactor {
-            Some(redactor) => redactor.redact(text, &[], &|word| {
-                matches!(
-                    self.token_by_hash(&crate::service::actor::hash(word)),
-                    Ok(Some(_))
-                )
-            }),
+            Some(redactor) => {
+                let held = self
+                    .held
+                    .as_ref()
+                    .map(|tokens| tokens.held(self.now()))
+                    .unwrap_or_default();
+                redactor.redact(text, &held, &|word| {
+                    matches!(
+                        self.token_by_hash(&crate::service::actor::hash(word)),
+                        Ok(Some(_))
+                    )
+                })
+            }
             None => text.to_string(),
+        }
+    }
+
+    /// A post's body as the redactor leaves it. A question's body is JSON:
+    /// each text field is redacted as decoded, since a JSON escape can hide
+    /// a secret in the serialized text, and a redacted path can eat its
+    /// closing quote.
+    fn redacted_body(&self, kind: PostKind, body: &str) -> String {
+        if self.redactor.is_none() {
+            return body.to_string();
+        }
+        let parsed = match kind {
+            PostKind::Question => QuestionBody::parse(body).ok(),
+            _ => None,
+        };
+        let Some(question) = parsed else {
+            return self.redacted(body);
+        };
+        let each = |lines: &[String]| lines.iter().map(|line| self.redacted(line)).collect();
+        let redacted = QuestionBody {
+            topic: self.redacted(&question.topic),
+            keep_list: question.keep_list,
+            title: self.redacted(&question.title),
+            context: each(&question.context),
+            options: question
+                .options
+                .iter()
+                .map(|option| QuestionOption {
+                    key: self.redacted(&option.key),
+                    label: self.redacted(&option.label),
+                    recommended: option.recommended,
+                    for_: each(&option.for_),
+                    against: each(&option.against),
+                })
+                .collect(),
+            recommendation: self.redacted(&question.recommendation),
+        };
+        match redacted == question {
+            true => body.to_string(),
+            false => serde_json::to_string(&redacted).unwrap_or_else(|_| self.redacted(body)),
         }
     }
 
@@ -1252,7 +1307,7 @@ impl Store {
     /// body and headline go through the redactor first, whoever wrote it.
     pub(super) fn insert_post(&self, post: Post) -> Result<Post, StoreError> {
         let post = Post {
-            body: self.redacted(&post.body),
+            body: self.redacted_body(post.kind, &post.body),
             headline: post
                 .headline
                 .as_deref()
@@ -1605,6 +1660,106 @@ mod tests {
             store.post_headline(asked.id).unwrap().as_deref(),
             Some(clean)
         );
+    }
+
+    fn question_json(title: &str, context: &str) -> String {
+        serde_json::json!({
+            "topic": "yard", "keep_list": false, "title": title, "context": [context],
+            "options": [{"key": "A", "label": context, "recommended": true,
+                         "for": [context], "against": []}],
+            "recommendation": "r",
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn a_question_is_redacted_by_field_so_json_escapes_and_paths_cannot_slip_through() {
+        let (store, _) = store();
+        let store = store.with_redactor(Known::new(
+            vec!["ghp_loadedsecret1234".to_string()],
+            Some(std::path::Path::new("/srv/worktrees")),
+            vec![],
+        ));
+        // The token's first letter as a JSON escape: the serialized text never
+        // holds the token, the decoded title does.
+        let escaped = question_json("X", "c").replace('X', "\\u0067hp_loadedsecret1234 now");
+        assert!(!escaped.contains("ghp_loadedsecret1234"));
+        let asked = store
+            .new_post(&post("surveyor", "owner", PostKind::Question, &escaped))
+            .unwrap();
+        let stored = store.post(asked.id).unwrap().body;
+        assert!(!stored.contains("loadedsecret"), "{stored}");
+        assert_eq!(
+            QuestionBody::parse(&stored).unwrap().title,
+            "[redacted] now"
+        );
+        assert_eq!(
+            store.post_headline(asked.id).unwrap().as_deref(),
+            Some("[redacted] now")
+        );
+        // Escaped slashes in a home path.
+        let home =
+            question_json("Look in", "see HOME").replace("HOME", "\\/Users\\/someone\\/notes");
+        assert!(home.contains("\\/Users"));
+        let asked = store
+            .new_post(&post("surveyor", "owner", PostKind::Question, &home))
+            .unwrap();
+        let stored = QuestionBody::parse(&store.post(asked.id).unwrap().body).unwrap();
+        assert_eq!(stored.context, ["see ~/notes"]);
+        assert_eq!(stored.options[0].for_, ["see ~/notes"]);
+        // A title ending in the worktree path leaves the JSON whole.
+        let ending = question_json("Edit /srv/worktrees/acme/app/t-1", "c");
+        let asked = store
+            .new_post(&post("surveyor", "owner", PostKind::Question, &ending))
+            .unwrap();
+        let stored = QuestionBody::parse(&store.post(asked.id).unwrap().body).unwrap();
+        assert!(!stored.title.contains("/srv/worktrees"), "{}", stored.title);
+        assert_eq!(stored.options.len(), 1);
+        assert_eq!(stored.recommendation, "r");
+        // A clean question is stored as written.
+        let clean = question_json("Merge it?", "c");
+        let asked = store
+            .new_post(&post("surveyor", "owner", PostKind::Question, &clean))
+            .unwrap();
+        assert_eq!(store.post(asked.id).unwrap().body, clean);
+    }
+
+    #[test]
+    fn a_github_token_yardd_holds_is_redacted_from_a_post() {
+        let (store, _) = store();
+        let tokens = crate::ports::github::live::TokenCache::default();
+        let held = "ghs_runtimeissued0123456789";
+        tokens.hold(held, Timestamp(i64::MAX / 2));
+        let store = store
+            .with_redactor(Known::new(vec![], None, vec![]))
+            .with_held_tokens(tokens);
+        let leak = format!("token {held} here");
+        let note = store
+            .new_post(&post("surveyor", "owner", PostKind::Note, &leak))
+            .unwrap();
+        assert_eq!(note.body, "token [redacted] here");
+        let headed = store
+            .new_post_headed(
+                &post("surveyor", "owner", PostKind::Note, "body"),
+                &[],
+                &[],
+                Some(&leak),
+            )
+            .unwrap();
+        assert_eq!(
+            store.post_headline(headed.id).unwrap().as_deref(),
+            Some("token [redacted] here")
+        );
+        let asked = store
+            .new_post(&post(
+                "surveyor",
+                "owner",
+                PostKind::Question,
+                &question_json(&leak, "c"),
+            ))
+            .unwrap();
+        let stored = QuestionBody::parse(&store.post(asked.id).unwrap().body).unwrap();
+        assert_eq!(stored.title, "token [redacted] here");
     }
 
     #[test]
@@ -2107,6 +2262,7 @@ mod tests {
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
+            held: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -2152,6 +2308,7 @@ mod tests {
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
+            held: None,
         };
         let upto = super::super::MIGRATIONS
             .iter()
@@ -2645,6 +2802,7 @@ mod thread_tests {
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
+            held: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -2683,6 +2841,7 @@ mod thread_tests {
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
+            held: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
