@@ -260,6 +260,26 @@ pub trait Lanes: Send + Sync {
         }))
     }
 
+    /// The ticket's worktree's head and uncommitted paths on its host, read
+    /// before `yard job stop` stops its jobs. `None` when it has none, or
+    /// for lanes with no worktrees.
+    fn worktree_state(
+        &self,
+        ticket: TicketId,
+    ) -> Result<Option<crate::ports::git::WorktreeState>, ConductorError> {
+        let _ = ticket;
+        Ok(None)
+    }
+
+    /// Delete the ref a close saved the ticket's work to, through the git of
+    /// the ticket's host.
+    fn delete_closed(&self, ticket: TicketId) -> Result<(), ConductorError> {
+        Err(ConductorError::Port(PortError::Failed {
+            port: "git",
+            message: format!("this yardd has no git, so cannot delete {ticket}'s saved work"),
+        }))
+    }
+
     /// `yard adopt`: [`crate::conductor::adopt`] with this host's git and
     /// GitHub for the ticket's repo.
     fn adopt(
@@ -572,6 +592,25 @@ impl Lanes for LiveLanes {
         let host = ticket_host(&store, &self.config, ticket)?;
         let git = self.git(&host, live.git)?;
         crate::conductor::adopt(&store, &*git, &live.github, ticket, by, note)
+    }
+
+    fn worktree_state(
+        &self,
+        ticket: TicketId,
+    ) -> Result<Option<crate::ports::git::WorktreeState>, ConductorError> {
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
+        let repo = store.ticket(ticket)?.repo;
+        let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
+        let host = ticket_host(&store, &self.config, ticket)?;
+        Ok(self.git(&host, live.git)?.state(&repo, ticket)?)
+    }
+
+    fn delete_closed(&self, ticket: TicketId) -> Result<(), ConductorError> {
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
+        let repo = store.ticket(ticket)?.repo;
+        let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
+        let host = ticket_host(&store, &self.config, ticket)?;
+        Ok(self.git(&host, live.git)?.delete_closed(&repo, ticket)?)
     }
 
     fn stop_job(&self, ticket: TicketId, key: &str) -> Result<(), ConductorError> {
@@ -889,6 +928,63 @@ pub fn main() -> Result<(), ServiceError> {
     };
     server.serve(listener);
     Ok(())
+}
+
+/// The hosts that run a worker, in config order: those with a worker
+/// connected, and those not connected.
+pub(crate) fn workers_up(config: &Config, shared: &Shared) -> (Vec<String>, Vec<String>) {
+    let (mut up, mut down) = (Vec::new(), Vec::new());
+    for (name, host) in &config.hosts {
+        if host.worker_token.is_none() {
+            continue;
+        }
+        match shared.workers.get(name).is_some() {
+            true => up.push(name.clone()),
+            false => down.push(name.clone()),
+        }
+    }
+    (up, down)
+}
+
+/// Send `restart` to the worker of each of `hosts`, in order, and return the
+/// hosts it did not reach. The worker re-execs itself; its jobs outlive it
+/// (worker.md, section 5).
+pub(crate) fn restart_workers(shared: &Shared, hosts: &[String]) -> Vec<String> {
+    let mut missed = Vec::new();
+    for name in hosts {
+        let sent = shared
+            .workers
+            .get(name)
+            .map(|c| c.send(&crate::worker::protocol::Message::Restart));
+        if !matches!(sent, Some(Ok(()))) {
+            eprintln!("yardd: restart workers: the worker on {name} was not reached");
+            missed.push(name.clone());
+        }
+    }
+    missed
+}
+
+/// What a restart-workers press says: the hosts whose workers were sent
+/// `restart` (`restarted`), those with no worker connected (`down`), and those
+/// whose worker dropped before the message went (`missed`).
+pub(crate) fn restart_text(restarted: &[String], down: &[String], missed: &[String]) -> String {
+    let mut text = match restarted.is_empty() && missed.is_empty() {
+        true => "No worker is connected".to_string(),
+        false if restarted.is_empty() => "No worker was restarted".to_string(),
+        false => format!("Restarted the workers on {}", restarted.join(", ")),
+    };
+    if !missed.is_empty() {
+        text += &format!("; not reached: {}", missed.join(", "));
+    }
+    if !down.is_empty() {
+        let sep = if restarted.is_empty() && missed.is_empty() {
+            ": "
+        } else {
+            "; not connected: "
+        };
+        text += &format!("{sep}{}", down.join(", "));
+    }
+    text
 }
 
 #[cfg(test)]

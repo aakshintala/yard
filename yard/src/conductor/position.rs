@@ -2,6 +2,7 @@
 //! Pure: no clock, no store, no network.
 
 use super::event::Event;
+use super::evidence::Note as EvidenceNote;
 use super::measure::Full;
 use super::rounds::Rounds;
 use super::step::{ParkReason, ParkReport, Step, Wait};
@@ -66,6 +67,11 @@ pub struct Facts {
     pub fix_findings: Vec<FindingId>,
     /// Of those, the ones the last fix's report claims no fix for.
     pub fix_unclaimed: Vec<FindingId>,
+    /// The notes on the last fix's `EVIDENCE` blocks.
+    pub fix_evidence_notes: Vec<EvidenceNote>,
+    /// Each finding's latest evidence, with the fix job that gave it, in
+    /// the order the findings first got one.
+    pub evidence: Vec<(FindingId, JobId, String)>,
     /// The findings surveyor settled. Settlement is final: a verify that
     /// names one, before or after, does not open it again.
     pub settled: Vec<FindingId>,
@@ -108,6 +114,8 @@ pub struct Facts {
     pub merge_commit: Option<CommitSha>,
     /// Why the ticket is to close with no merge, when someone asked.
     pub close_reason: Option<String>,
+    /// Who asked last for the close with no merge.
+    pub closed_by: Option<String>,
     pub noted: bool,
     pub issue_closed: bool,
     pub worktree_removed: bool,
@@ -220,6 +228,9 @@ impl Facts {
         let mut repeated: Option<(&Event, u32)> = None;
         // The reason of the last park, until an unpark releases it.
         let mut last_park = None;
+        // A park that came after a close request (the close could not save
+        // the work): its unpark ends the request.
+        let mut close_parked = false;
         for event in events {
             // The look at the worktree after an unpark is owed until a pass
             // acts: an event a role or the CLI records between (a tier, a
@@ -464,6 +475,7 @@ impl Facts {
                     report,
                     findings,
                     unclaimed,
+                    evidence_notes,
                     ..
                 } => {
                     // A CI fix sent no findings: on a fix still waiting on its
@@ -474,6 +486,7 @@ impl Facts {
                     if first {
                         facts.fix_findings = findings.clone();
                         facts.fix_unclaimed = unclaimed.clone();
+                        facts.fix_evidence_notes = evidence_notes.clone();
                         facts.fix_base = before;
                         facts.fix_report = report.clone();
                     }
@@ -485,6 +498,12 @@ impl Facts {
                     facts.check_failed = None;
                     facts.fix_unverified = true;
                     facts.fixes += 1;
+                }
+                Event::FindingEvidence { job, finding, text } => {
+                    match facts.evidence.iter_mut().find(|(of, ..)| of == finding) {
+                        Some(entry) => *entry = (*finding, *job, text.clone()),
+                        None => facts.evidence.push((*finding, *job, text.clone())),
+                    }
                 }
                 Event::Verified { open, surveyor, .. } => {
                     let live = |ids: &[FindingId]| -> Vec<FindingId> {
@@ -526,9 +545,12 @@ impl Facts {
                     facts.merged = true;
                     facts.merge_commit = Some(commit.clone());
                 }
-                Event::CloseRequested { reason, .. } => {
+                Event::CloseRequested { reason, by } => {
                     facts.close_reason.get_or_insert_with(|| reason.clone());
+                    facts.closed_by = Some(by.clone());
+                    close_parked = false;
                 }
+                Event::CloseSaved { .. } | Event::CloseSavedDeleted { .. } => {}
                 Event::ResolutionNoted { .. } => facts.noted = true,
                 Event::IssueClosed { .. } => facts.issue_closed = true,
                 Event::WorktreeRemoved { .. } => facts.worktree_removed = true,
@@ -540,7 +562,7 @@ impl Facts {
                     kind, commit, rule, ..
                 } => facts.retried.push((*kind, commit.clone(), rule.clone())),
                 Event::JobModelPicked { .. } | Event::JobStarted { .. } => {}
-                Event::JobStopped { job, by } => {
+                Event::JobStopped { job, by, .. } => {
                     facts.stopped.push((*job, by.clone()));
                     facts.stop_pending = Some(by.clone());
                 }
@@ -559,12 +581,20 @@ impl Facts {
                             .as_ref()
                             .is_some_and(|failure| report.logs.contains(&failure.log));
                     last_park = Some(report.reason);
+                    close_parked = facts.close_reason.is_some();
                     if report.reason == ParkReason::MergeConflict {
                         facts.merge_repair = None;
                     }
                 }
                 Event::Unparked { ruling, .. } => {
                     facts.lost.clear();
+                    // The close's job stays stopped and the next pass runs
+                    // the ticket's step again; a later `ticket close` asks
+                    // for the close anew.
+                    if std::mem::take(&mut close_parked) && !facts.merged {
+                        facts.close_reason = None;
+                        facts.closed_by = None;
+                    }
                     // A repair that changed nothing is not started again:
                     // the check reruns, and a second failure parks.
                     if std::mem::take(&mut facts.repair_unchanged) {
@@ -697,7 +727,7 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
     } else if let Some(by) = &facts.stop_pending {
         park(
             next_step(shape, facts),
-            ParkReason::JobFailed,
+            ParkReason::Stopped,
             format!("a job was stopped by {by}"),
         )
     } else if let Some(PrRead::Moved { seen, pushed }) = pr {
@@ -1103,6 +1133,7 @@ mod tests {
             report: None,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         }];
         events.extend(shipped(&commit));
         events.push(Event::Verified {
@@ -1232,6 +1263,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         assert_eq!(at(&events, None), Position::Run(Step::Check));
         events.extend(shipped("c2"));
@@ -1257,6 +1289,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         events.extend(shipped("c2"));
         events.push(Event::FindingsSettled {
@@ -1574,6 +1607,7 @@ mod tests {
             report: None,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         let facts = Facts::fold(&events);
         assert_eq!(facts.fix_owed, None);
@@ -1626,6 +1660,7 @@ mod tests {
             report: Some("fix-1.log".to_string()),
             findings: vec![FindingId(1)],
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         events.extend(shipped("f1"));
         events.pop();
@@ -1640,6 +1675,7 @@ mod tests {
             report: Some("fix-2.log".to_string()),
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         let facts = Facts::fold(&events);
         assert_eq!(facts.head, Some(sha("f2")));
@@ -1660,6 +1696,7 @@ mod tests {
             round: 5,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         let derived = position(TicketKind::Task.into(), &events, None);
         assert_eq!(derived.position, Position::Run(Step::Check));
@@ -2250,6 +2287,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         events.extend(shipped("c2"));
         assert_eq!(Facts::fold(&events).fix_base, Some(sha("c1")));
@@ -2297,6 +2335,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         events.extend(shipped("c2"));
         events.push(Event::FindingsSettled {
@@ -2395,6 +2434,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         events.push(Event::WorktreeMoved { commit: sha("x9") });
         events.extend(shipped("x9"));
@@ -2412,12 +2452,15 @@ mod tests {
         events.push(Event::JobStopped {
             job: JobId(7),
             by: "admin".to_string(),
+            why: None,
+            head: None,
+            uncommitted: Vec::new(),
         });
         events.push(Event::Pushed { commit: sha("c1") });
         let Position::Park(report) = at(&events, None) else {
             panic!("expected a park");
         };
-        assert_eq!(report.reason, ParkReason::JobFailed);
+        assert_eq!(report.reason, ParkReason::Stopped);
         assert_eq!(report.seen, "a job was stopped by admin");
 
         let mut parked = events.clone();

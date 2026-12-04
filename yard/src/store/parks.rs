@@ -96,7 +96,11 @@ impl ParkRouting {
     /// The taker of a park with `reason` on a ticket `filed_by` filed: the
     /// role whose `parks` list holds the reason, else section 2's table.
     pub fn taker(&self, reason: &str, filed_by: Option<&str>) -> String {
-        if let Some(role) = self.parks.get(reason) {
+        // A stop by hand is flywheel's whatever a config routes: the report
+        // that comes with it goes there too (identities.md ticket 17).
+        if reason != "stopped"
+            && let Some(role) = self.parks.get(reason)
+        {
             return role.clone();
         }
         let taker = match reason {
@@ -323,9 +327,13 @@ impl Store {
             }
             _ => None,
         };
-        let taker = match &kept {
-            Some((root, _)) => root.addressee.clone(),
-            None => self
+        // A park its writer addressed (a close that could not save the
+        // work parks for the closer) keeps that taker.
+        let named = payload["for"].as_str().map(str::to_string);
+        let taker = match (&kept, named) {
+            (Some((root, _)), _) => root.addressee.clone(),
+            (None, Some(named)) => named,
+            (None, None) => self
                 .routing
                 .taker(&reason, self.filed_by(ticket)?.as_deref()),
         };

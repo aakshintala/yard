@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::evidence::Note as EvidenceNote;
 use super::measure::Full;
 use super::step::ParkReport;
 use crate::ports::git::Worktree;
@@ -193,7 +194,9 @@ pub enum Event {
     /// verify has closed them since. Absent in older records: the open ones.
     /// `unclaimed` are those of `findings` the report shows no
     /// `F-<id>: FIXED` line for: the verify is shown them first. Nothing
-    /// parks on them.
+    /// parks on them. `evidence_notes` name each `EVIDENCE` block the report
+    /// gave that was not kept as given: the verify is shown each beside its
+    /// finding.
     #[serde(rename = "fix.done")]
     Fixed {
         job: JobId,
@@ -205,6 +208,18 @@ pub enum Event {
         findings: Vec<FindingId>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unclaimed: Vec<FindingId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        evidence_notes: Vec<EvidenceNote>,
+    },
+    /// A fix job's `EVIDENCE` block for `finding`: what it measured or
+    /// found, at most 20 lines. Appended with the job's `fix.done`, whether
+    /// or not it made a commit; the latest per finding goes in the PR body
+    /// and beside the finding in the verify brief.
+    #[serde(rename = "finding.evidence")]
+    FindingEvidence {
+        job: JobId,
+        finding: FindingId,
+        text: String,
     },
     #[serde(rename = "verify.done")]
     Verified {
@@ -296,10 +311,33 @@ pub enum Event {
         revision: Option<i64>,
     },
     /// `yard job stop` stopped the job `job`, which had not ended: when it
-    /// ends, failed or not, the conductor parks with `job_failed` and no retry or
-    /// check repair. Appended by `by`, not the conductor.
+    /// ends, failed or not, the conductor parks with `stopped` and no retry
+    /// or check repair. Appended by `by`, not the conductor, with `why` and
+    /// what the worktree held just before the stop: its `head` and the
+    /// paths of its `uncommitted` files. A close's own stop has `why`
+    /// `ticket closed`. Records from before ticket 17 carry none of these.
     #[serde(rename = "job.stopped")]
-    JobStopped { job: JobId, by: String },
+    JobStopped {
+        job: JobId,
+        by: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head: Option<CommitSha>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        uncommitted: Vec<String>,
+    },
+    /// A close with no merge saved the worktree as it stood, uncommitted
+    /// files included, as `commit` under `reference` on the remote, before
+    /// anything was removed. `yardd` deletes the ref 30 days on.
+    #[serde(rename = "close.saved")]
+    CloseSaved {
+        reference: String,
+        commit: CommitSha,
+    },
+    /// `yardd` deleted the ref a close saved the work under, 30 days on.
+    #[serde(rename = "close.saved_deleted")]
+    CloseSavedDeleted { reference: String },
     /// The conductor stopped. This is a record, not a state: the next pass
     /// derives the same step and tries it again.
     #[serde(rename = "parked")]
@@ -388,6 +426,7 @@ mod tests {
             report: None,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         };
         let (name, payload) = event.to_row().unwrap();
         assert_eq!(name, "fix.done");

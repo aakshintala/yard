@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use super::{Git, MergeMain, MergeTree, Remerged, Resolution, Undone, Worktree};
+use super::{Git, MergeMain, MergeTree, Remerged, Resolution, Undone, Worktree, WorktreeState};
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
 
@@ -60,6 +60,16 @@ pub struct FakeGit {
     /// Each merge a job finished from a conflict, with the files that
     /// conflicted.
     conflicted: RefCell<HashMap<CommitSha, Vec<String>>>,
+    /// The paths `state` names as uncommitted.
+    uncommitted: RefCell<Vec<String>>,
+    /// Each closed ticket's saved commit, by ticket, while its ref lives.
+    closed: RefCell<HashMap<TicketId, CommitSha>>,
+    /// The next `save_closed` fails, as a refused push.
+    fail_save: Cell<bool>,
+    /// How many times `save_closed` ran against a worktree, failed or not.
+    saves: Cell<u32>,
+    /// The next `state` fails, as a worktree git cannot read.
+    fail_state: Cell<bool>,
     /// What the remerge diff of every merge a job finishes shows, when set:
     /// its files, the binary conflicted files and the undone changes. Unset,
     /// each conflicted file shows with no line added or removed.
@@ -119,11 +129,46 @@ impl FakeGit {
             started_on: RefCell::new(Vec::new()),
             tracking: RefCell::new(HashMap::new()),
             conflicted: RefCell::new(HashMap::new()),
+            uncommitted: RefCell::new(Vec::new()),
+            closed: RefCell::new(HashMap::new()),
+            fail_save: Cell::new(false),
+            saves: Cell::new(0),
+            fail_state: Cell::new(false),
             remerge: RefCell::new(None),
             diff_stat: RefCell::new(
                 "3 files changed, 40 insertions(+), 2 deletions(-)".to_string(),
             ),
         }
+    }
+
+    /// What `state` names as uncommitted from now on.
+    pub fn set_uncommitted(&self, paths: &[&str]) {
+        *self.uncommitted.borrow_mut() = paths.iter().map(|path| path.to_string()).collect();
+    }
+
+    /// Make the next `save_closed` fail, as a refused push.
+    pub fn fail_next_save(&self) {
+        self.fail_save.set(true);
+    }
+
+    /// Make the next `state` fail, as a worktree git cannot read.
+    pub fn fail_next_state(&self) {
+        self.fail_state.set(true);
+    }
+
+    /// How many times a close tried to save a worktree.
+    pub fn save_attempts(&self) -> u32 {
+        self.saves.get()
+    }
+
+    /// The commit saved under the ticket's closed ref, while it lives.
+    pub fn closed(&self, ticket: TicketId) -> Option<CommitSha> {
+        self.closed.borrow().get(&ticket).cloned()
+    }
+
+    /// Whether the ticket has a worktree now.
+    pub fn has_worktree(&self, ticket: TicketId) -> bool {
+        self.existing.borrow().contains(&ticket)
     }
 
     /// Make `worktree_on` find no remote branch `branch`.
@@ -629,6 +674,46 @@ impl Git for FakeGit {
             deleted.push(branch.clone());
         }
         Ok(branch)
+    }
+
+    fn state(&self, _repo: &str, ticket: TicketId) -> Result<Option<WorktreeState>, PortError> {
+        if self.fail_state.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "git status: not a git repository".to_string(),
+            });
+        }
+        if !self.has_worktree(ticket) {
+            return Ok(None);
+        }
+        Ok(Some(WorktreeState {
+            head: self.branch_head(),
+            uncommitted: self.uncommitted.borrow().clone(),
+        }))
+    }
+
+    /// The saved commit is `saved-<ticket>`; the head does not move.
+    fn save_closed(&self, _repo: &str, ticket: TicketId) -> Result<Option<CommitSha>, PortError> {
+        if !self.has_worktree(ticket) {
+            return Ok(None);
+        }
+        self.saves.set(self.saves.get() + 1);
+        if self.fail_save.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "push refs/yard/closed: refused by the fake remote".to_string(),
+            });
+        }
+        let commit = CommitSha(format!("saved-{ticket}"));
+        let parent = self.branch_head();
+        self.parents.borrow_mut().insert(commit.clone(), parent);
+        self.closed.borrow_mut().insert(ticket, commit.clone());
+        Ok(Some(commit))
+    }
+
+    fn delete_closed(&self, _repo: &str, ticket: TicketId) -> Result<(), PortError> {
+        self.closed.borrow_mut().remove(&ticket);
+        Ok(())
     }
 }
 

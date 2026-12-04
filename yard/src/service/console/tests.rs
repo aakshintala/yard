@@ -33,6 +33,8 @@ struct Stops(
     std::sync::atomic::AtomicBool,
     /// The tickets whose stop ran while a Stop held their fence.
     std::sync::Mutex<Vec<TicketId>>,
+    /// What every worktree holds, as the stop reads it.
+    std::sync::Mutex<Option<crate::ports::git::WorktreeState>>,
 );
 
 impl Stops {
@@ -75,6 +77,13 @@ impl Lanes for Stops {
             true => Err(crate::service::ServiceError::UnknownHost("down".into())),
             false => Ok(()),
         }
+    }
+
+    fn worktree_state(
+        &self,
+        _: TicketId,
+    ) -> Result<Option<crate::ports::git::WorktreeState>, crate::conductor::ConductorError> {
+        Ok(self.4.lock().unwrap().clone())
     }
 
     fn adopt(
