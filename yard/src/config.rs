@@ -834,7 +834,7 @@ pub enum ConfigError {
 /// Names that are not roles: the owner, yardd's own uid and every
 /// addressee. A role name also lands in URL paths and identity names, so
 /// it is held to a plain charset.
-const RESERVED_NAMES: [&str; 3] = ["owner", "admin", "all"];
+const RESERVED_NAMES: [&str; 4] = ["owner", "admin", "all", "yardd"];
 
 /// The role names of a config with no `[roles]` table.
 pub const DEFAULT_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
@@ -1037,7 +1037,7 @@ impl Config {
             .flatten()
             .map(|(name, _)| name)
             .find(|name| {
-                !name.starts_with(|c: char| c.is_ascii_lowercase())
+                name.is_empty()
                     || RESERVED_NAMES.contains(&name.as_str())
                     || !name.bytes().all(|b| {
                         b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'
@@ -1046,7 +1046,7 @@ impl Config {
         {
             return Err(serde::de::Error::custom(format!(
                 "[roles.{name:?}]: a role name is lowercase letters, digits, - and _, \
-                 starting with a letter, and not owner, admin or all"
+                 and not owner, admin, all or yardd"
             )));
         }
         config
@@ -1104,6 +1104,14 @@ impl Config {
         if !config.role_names().contains(&filer.as_str()) {
             return Err(serde::de::Error::custom(format!(
                 "[tickets] unknown_filer = {filer:?} names no configured role"
+            )));
+        }
+        // The note is a post to this name, and a post's addressee starts
+        // with a letter.
+        if !filer.starts_with(|c: char| c.is_ascii_lowercase()) {
+            return Err(serde::de::Error::custom(format!(
+                "[tickets] unknown_filer = {filer:?} cannot be written to: a role that \
+                 hears of tickets starts with a lowercase letter"
             )));
         }
         Ok(config)
@@ -1743,12 +1751,11 @@ mod tests {
             "\"design team\"",
             "\"worker:mac\"",
             "\"\"",
-            "\"1x\"",
-            "\"-x\"",
             "Design",
             "owner",
             "admin",
             "all",
+            "yardd",
         ] {
             let text = format!("{full}\n[roles.{name}]\n");
             let error = Config::parse(&text, Path::new("")).unwrap_err();
@@ -1757,8 +1764,10 @@ mod tests {
                 "{name}: {error}"
             );
         }
-        let text = format!("{full}\n[roles.code-review_2]\n");
-        assert!(Config::parse(&text, Path::new("")).is_ok());
+        for name in ["code-review_2", "1st", "_triage"] {
+            let text = format!("{full}\n[roles.{name}]\n");
+            assert!(Config::parse(&text, Path::new("")).is_ok(), "{name}");
+        }
     }
 
     #[test]

@@ -17,7 +17,16 @@ impl ParkRouting {
     pub fn note_to(&self, filed_by: &str) -> Option<String> {
         match filed_by {
             YARDD => None,
-            filer if self.roles.iter().any(|role| role == filer) => Some(filer.to_string()),
+            // A role may be named `unknown`; the filer `unknown` is still
+            // the stored word for "not known". A post goes only to a name
+            // that starts with a letter.
+            "unknown" => Some(self.unknown_filer.clone()),
+            filer
+                if filer.starts_with(|c: char| c.is_ascii_lowercase())
+                    && self.roles.iter().any(|role| role == filer) =>
+            {
+                Some(filer.to_string())
+            }
             _ => Some(self.unknown_filer.clone()),
         }
     }
@@ -85,10 +94,16 @@ mod tests {
     fn a_note_goes_to_a_filer_that_is_a_role_else_to_the_unknown_filer_and_never_for_yardd() {
         let routing = ParkRouting {
             unknown_filer: "switchyard".to_string(),
+            roles: ["flywheel", "unknown", "1st", "switchyard"]
+                .map(String::from)
+                .to_vec(),
             ..ParkRouting::default()
         };
         assert_eq!(routing.note_to("flywheel").as_deref(), Some("flywheel"));
-        for filer in ["unknown", "owner", "admin", "designer"] {
+        // A role named `unknown` or `1st` is not written to as a filer:
+        // the word is the stored "not known", and a post needs a name that
+        // starts with a letter.
+        for filer in ["unknown", "1st", "owner", "admin", "designer"] {
             assert_eq!(
                 routing.note_to(filer).as_deref(),
                 Some("switchyard"),
