@@ -806,6 +806,7 @@ Rejected: relying on the harness to keep the newest part of the session. Rejecte
 Each role has one standing topic with the owner, of kind `dm`, opened by `yardd` when the role is configured and never closed. It is one thread, so it is one session, which compacts as any other does.
 
 - A post from `owner` to the role with no ticket and no `reply_to` lands in it as a reply. One with a ticket goes to the ticket's thread.
+- The console's Direct view of a role (console-api.md, `GET /api/direct/{role}`) already shows every thread between the owner and the role that has no piece of work as one stream. It stays that: the standing topic and any topic split from it appear there together. Its composer changes in one way: it always replies in the standing topic, where it replied in the newest open thread or started a note before.
 - A matter that needs more than a few exchanges gets its own topic: the role opens it (issue #66), with the ticket when there is one, and names it in the standing thread. The console's triage places it like any other topic.
 - After each compaction of this thread, `restore` ends with a line asking the session to open a topic for each matter still open in it and to name those topics in the thread.
 
@@ -1091,7 +1092,7 @@ Done when:
 - [ ] `yardd` opens one topic of kind `dm` per configured role; it cannot be closed, and a second is refused.
 - [ ] A post from `owner` to a role with no ticket and no `reply_to` lands in that topic as a reply and starts or resumes its thread's activation; one with a ticket goes to the ticket's thread.
 - [ ] After a compaction of a `dm` thread, `restore` ends with the line of section 10 asking for open matters to be split into topics.
-- [ ] The console shows the standing thread on the role's sheet, and a topic the role opened from it in triage like any other.
+- [ ] The console's Direct view of a role shows the standing topic's posts in its stream, and its composer always replies in the standing topic; console-api.md's text for the composer is changed to match. A topic the role opened from it is placed by triage like any other.
 - [ ] Tests: two owner notes an hour apart are two activations of one thread and one session; a note with a ticket is not in the standing thread.
 
 Depends on: R15, R16.
