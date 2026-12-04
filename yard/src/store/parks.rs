@@ -136,8 +136,19 @@ fn stop_reason(name: &str, payload: &Value) -> Option<String> {
 impl Store {
     /// The store with `routing` as who takes each park. A store opened
     /// without it uses the default roles.
+    ///
+    /// A role that has a budget under `routing` has no posts that started
+    /// nothing: those it had are forgotten, so removing the budget later
+    /// does not bring them back (console-api.md, ticket 21).
     pub fn with_routing(mut self, routing: ParkRouting) -> Store {
         self.routing = routing;
+        // Best effort: `unstarted` reads only roles with no budget, so a
+        // failed delete costs only the case of a budget removed again.
+        let _ = self.conn.execute(
+            "DELETE FROM unstarted_posts
+             WHERE role NOT IN (SELECT value FROM json_each(?1))",
+            [serde_json::to_string(&self.routing.unbudgeted).unwrap_or_default()],
+        );
         self
     }
 

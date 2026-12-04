@@ -276,19 +276,16 @@ pub(super) const CLOSES: &str = "(c.kind = 'closed' OR (c.kind = 'answer' AND NO
 /// Who owes in an open topic, by the two rules, in join order with names
 /// that are not members (`all`) last. An `event` makes no one owe and
 /// answers nothing. A post to `all` makes `all` owe only while the topic has
-/// at most two members, until anyone writes after it.
+/// at most two members, until anyone writes after it. A quiet reply asks
+/// nothing and answers nothing: it is left out, so it neither makes anyone
+/// owe nor clears anyone's owing (console-api.md ticket 21).
 fn owing(root: &Post, replies: &[Post], members: &[String]) -> Option<String> {
     let posts: Vec<&Post> = std::iter::once(root)
         .chain(replies)
-        .filter(|post| post.kind != PostKind::Event)
+        .filter(|post| post.kind != PostKind::Event && !post.quiet)
         .collect();
     let mut owes: Vec<&str> = Vec::new();
     for (i, post) in posts.iter().enumerate() {
-        // A quiet reply asks nothing: it counts as its writer's post, and
-        // makes no one owe.
-        if post.quiet {
-            continue;
-        }
         let later = &posts[i + 1..];
         let answered = |question: &Post| {
             replies.iter().any(|answer| {
@@ -703,6 +700,11 @@ impl Store {
             }
             (PostKind::Action, _) => return Err(StoreError::ActionByPost),
             (PostKind::Answer, None) => return Err(StoreError::AnswerWithoutQuestion),
+            (PostKind::Reply, None) if quiet => {
+                return Err(StoreError::Board(
+                    "--quiet is a reply to a post: name it with --reply-to".into(),
+                ));
+            }
             (PostKind::Reply, None) => return Err(StoreError::ReplyWithoutPost),
             (PostKind::Answer, Some(id)) => {
                 let (addressee, root) = self.answer_rules(new, id)?;
@@ -774,12 +776,14 @@ impl Store {
             {
                 self.add_member(root.id, &post.sender, &post.sender)?;
             }
-            // A question inside a thread brings a new addressee in, as a
-            // tag; one who is a member already is only asked.
+            // A question inside a thread brings a new addressee in; one who
+            // is a member already is only asked. It is not a tag, so a role
+            // with no budget may be asked: the post is stored and starts
+            // nothing.
             if post.kind == PostKind::Question {
                 match self.is_member(root.id, &post.addressee)? {
                     true => self.check_known(&post.addressee)?,
-                    false => self.bring_in(&root, &post, &post.addressee, true)?,
+                    false => self.bring_in(&root, &post, &post.addressee, false)?,
                 }
             }
         }
@@ -1563,6 +1567,17 @@ impl Store {
             ],
             |row| row.get(0),
         )?;
+        // The suppression is decided now, under today's routing, and kept:
+        // a later change of budget does not rewrite what happened to it.
+        let post = Post { id, ..post };
+        for withheld in activations(&post, &self.routing) {
+            if let Activation::Unbudgeted(role) = withheld {
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO unstarted_posts (post, role) VALUES (?1, ?2)",
+                    params![id, role],
+                )?;
+            }
+        }
         // A root's first members are its author and addressee; an alert
         // to the owner is a root.
         let root = post.topic.is_none()
@@ -1579,7 +1594,7 @@ impl Store {
                 }
             }
         }
-        Ok(Post { id, ..post })
+        Ok(post)
     }
 
     /// One post by id, unfiltered.
@@ -1642,33 +1657,29 @@ impl Store {
     }
 
     /// For each role with `activations` on and no `max_tokens_per_day`, the
-    /// posts to it that started nothing ([`Activation::Unbudgeted`]) and
+    /// posts to it that started nothing for want of a budget when they were
+    /// written ([`Activation::Unbudgeted`], kept in `unstarted_posts`) and
     /// that it has not written after in the same topic: `trouble[]` on
     /// `GET /api/system`. A role with none is left out.
     pub fn unstarted(&self) -> Result<Vec<Unstarted>, StoreError> {
-        let mut statement = self.conn.prepare(&format!(
-            "SELECT {COLUMNS} FROM posts p
-             WHERE p.sender != 'owner' AND p.quiet = 0
-               AND (p.addressee = ?1 OR EXISTS (SELECT 1 FROM json_each(p.tags) WHERE value = ?1))
+        let mut statement = self.conn.prepare(
+            "SELECT p.at FROM unstarted_posts u JOIN posts p ON p.id = u.post
+             WHERE u.role = ?1
                AND NOT EXISTS (SELECT 1 FROM posts l
                                WHERE l.sender = ?1 AND l.id > p.id
                                  AND coalesce(l.topic, l.id) = coalesce(p.topic, p.id))
-             ORDER BY p.id"
-        ))?;
+             ORDER BY p.id",
+        )?;
         let mut unstarted = Vec::new();
         for role in &self.routing.unbudgeted {
-            let posts: Vec<Post> = statement
-                .query_map([role], row_post)?
+            let times: Vec<i64> = statement
+                .query_map([role], |row| row.get(0))?
                 .collect::<Result<_, _>>()?;
-            let withheld = Activation::Unbudgeted(role.clone());
-            let mut counted = posts
-                .iter()
-                .filter(|post| self.activations(post).contains(&withheld));
-            if let Some(first) = counted.next() {
+            if let Some(first) = times.first() {
                 unstarted.push(Unstarted {
                     role: role.clone(),
-                    count: 1 + counted.count(),
-                    since: first.at,
+                    count: times.len(),
+                    since: Timestamp(*first),
                 });
             }
         }
@@ -3262,7 +3273,7 @@ mod thread_tests {
     }
 
     #[test]
-    fn a_question_to_a_member_is_not_run_through_tag_admission() {
+    fn a_question_is_not_run_through_tag_admission() {
         let (store, clock) = store();
         // A lane in a topic for `all` asks a role that is a member.
         let all = store.new_post(&note("surveyor", "all")).unwrap().id;
@@ -3290,10 +3301,15 @@ mod thread_tests {
         store
             .new_post(&question("surveyor", "flywheel", Some(root)))
             .unwrap();
-        // The same role who is no member is refused.
+        // The same role who is no member is stored too: a question is no
+        // tag, and the post starts no activation (ticket 21).
         let other = store.new_post(&note("owner", "surveyor")).unwrap().id;
+        store
+            .new_post(&question("surveyor", "flywheel", Some(other)))
+            .unwrap();
+        // A tag of it stays refused.
         board(
-            store.new_post(&question("surveyor", "flywheel", Some(other))),
+            store.new_post_tagged(&reply("surveyor", other), &names(&["flywheel"]), &[]),
             "max_tokens_per_day",
         );
     }
@@ -3603,10 +3619,16 @@ mod quiet_tests {
             ..reply("surveyor", two)
         };
         assert!(quiet(&store, &to_other).is_err());
-        // The one owed acknowledges: having written, it owes nothing, and
-        // its quiet line makes no one else owe.
+        // The one owed writes a quiet line: it clears nothing, so it still
+        // owes, and the line makes no one else owe.
         quiet(&store, &reply("switchyard", two)).unwrap();
-        assert_eq!(store.topic(two).unwrap().owes, None);
+        assert_eq!(
+            store.topic(two).unwrap().owes.as_deref(),
+            Some("switchyard")
+        );
+        // A line that is not quiet clears it.
+        store.new_post(&reply("switchyard", two)).unwrap();
+        assert_eq!(store.topic(two).unwrap().owes.as_deref(), Some("surveyor"));
 
         // Three members: the owner's note to surveyor, who tags switchyard.
         let three = store.new_post(&note("owner", "surveyor")).unwrap().id;
@@ -3691,6 +3713,83 @@ mod quiet_tests {
             })
             .unwrap();
         quiet(&store, &reply("surveyor", root)).unwrap();
+    }
+
+    #[test]
+    fn quiet_without_a_post_to_reply_to_is_refused_naming_the_flag() {
+        let (store, _) = store();
+        let store = store.with_routing(routing());
+        let bare = NewPost {
+            reply_to: None,
+            ..reply("surveyor", 1)
+        };
+        refused(quiet(&store, &bare), "--reply-to");
+    }
+
+    #[test]
+    fn a_question_in_a_topic_to_a_new_member_with_no_budget_is_stored_and_starts_nothing() {
+        let (store, _) = store();
+        let store = store.with_routing(routing());
+        let root = store.new_post(&note("surveyor", "switchyard")).unwrap().id;
+        assert!(
+            !store
+                .members(root)
+                .unwrap()
+                .contains(&"flywheel".to_string())
+        );
+        let asked = store
+            .new_post(&question("surveyor", "flywheel", Some(root)))
+            .unwrap();
+        assert_eq!(
+            store.activations(&asked),
+            [Activation::Unbudgeted("flywheel".into())]
+        );
+        assert!(
+            store
+                .members(root)
+                .unwrap()
+                .contains(&"flywheel".to_string())
+        );
+        // The same question once flywheel is a member behaves the same.
+        let again = store
+            .new_post(&question("switchyard", "flywheel", Some(root)))
+            .unwrap();
+        assert_eq!(
+            store.activations(&again),
+            [Activation::Unbudgeted("flywheel".into())]
+        );
+        assert_eq!(store.unstarted().unwrap()[0].count, 2);
+    }
+
+    #[test]
+    fn trouble_keeps_the_decision_made_when_the_post_was_written() {
+        let (store, _) = store();
+        // Written while flywheel had a budget: it started, so it never counts.
+        let budgeted = ParkRouting {
+            unbudgeted: Vec::new(),
+            ..routing()
+        };
+        let store = store.with_routing(budgeted);
+        store.new_post(&note("surveyor", "flywheel")).unwrap();
+        let store = store.with_routing(routing());
+        assert!(store.unstarted().unwrap().is_empty());
+        // Written without one: it counts; a budget forgets it, and taking
+        // the budget away again does not bring it back.
+        store.new_post(&note("surveyor", "flywheel")).unwrap();
+        assert_eq!(store.unstarted().unwrap().len(), 1);
+        let budgeted = ParkRouting {
+            unbudgeted: Vec::new(),
+            ..routing()
+        };
+        let store = store.with_routing(budgeted);
+        assert!(store.unstarted().unwrap().is_empty());
+        assert!(
+            store
+                .with_routing(routing())
+                .unstarted()
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
