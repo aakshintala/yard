@@ -529,6 +529,18 @@ impl Conductor<'_> {
         ) {
             return Ok(());
         }
+        // A pass that goes on, or waits on anything but main, no longer waits
+        // on it. A held merge is a wait on a rate limit, which returned above.
+        if !matches!(
+            outcome,
+            Outcome::Wait {
+                on: Wait::MainRed(_) | Wait::Held(_),
+                ..
+            }
+        ) {
+            self.store
+                .condition_release(&format!("main:{repo}"), ticket.id)?;
+        }
         let on_checks = matches!(
             outcome,
             Outcome::Wait {
@@ -1205,8 +1217,15 @@ impl Conductor<'_> {
                 // The repair ended blocked on a red main: wait for main, then
                 // merge it in, which the check runs on.
                 if facts.check_main_red.as_ref() == Some(commit) {
-                    if let Some(red) = self.red_main(ticket)? {
-                        return Err(Halt::Wait(step, Wait::MainRed(red.what())));
+                    // Only a green main ends the wait: one still running its
+                    // checks has not shown the failure gone.
+                    let github = self.github.for_ticket(ticket.id);
+                    if github.base_ci(&ticket.repo)? != BaseCi::Green {
+                        let what = self.red_main(ticket)?.map_or_else(
+                            || "the checks still running on main".to_string(),
+                            |red| red.what(),
+                        );
+                        return Err(Halt::Wait(step, Wait::MainRed(what)));
                     }
                     match self.git.merge_main(worktree)? {
                         MergeMain::Merged(merged) => {
@@ -2102,6 +2121,25 @@ impl Conductor<'_> {
             }
             _ => None,
         };
+        // Every failed test fails on the base too, and a check of main's
+        // `main_checks` is red: the failure is main's. No fix round or park: the ticket waits for
+        // main, then merges it in and the check runs again (order.md,
+        // section 4). The ticket marked to fix main is not held by its red.
+        if tests.is_none()
+            && !ticket.fixes_main
+            && matches!(
+                &result.output,
+                JobOutput::Check { failed, .. } if !failed.is_empty()
+            )
+            && let Some(red) = self.red_main(ticket)?.filter(|red| !red.failed.is_empty())
+        {
+            let event = Event::CheckMainRed {
+                job,
+                commit,
+                what: red.what(),
+            };
+            return Ok(self.append(ticket.id, &event)?);
+        }
         match tests {
             Some(tests) if facts.head_job.is_some() && !facts.repaired => {
                 let log = result.log;
@@ -2204,23 +2242,30 @@ impl Conductor<'_> {
                 (done.id, done.log.unwrap_or_default(), (tokens, done.usage))
             }
             None => {
-                let (job, state, result, retried) =
-                    self.run_job(Step::Check, run, &spec, None, true)?;
-                // Blocked on main: no round is spent, and the check runs
-                // again once main is green and merged in.
-                if let (false, JobState::Failed, Some(_), JobOutput::MainRed { what }) =
-                    (retried, state, &red, &result.output)
-                {
-                    let event = Event::CheckMainRed {
-                        job,
-                        commit: failure.commit.clone(),
-                        what: what.clone(),
-                    };
-                    return Ok(self.append(ticket.id, &event)?);
-                }
-                let (job, result) = match (retried, state) {
-                    (false, JobState::Succeeded) => (job, result),
-                    _ => self.job(Step::Check, run, &spec, None)?,
+                // A retry (the first job never reached a model) is judged as
+                // the first job is.
+                let (job, result) = loop {
+                    let (job, state, result, retried) =
+                        self.run_job(Step::Check, run, &spec, None, true)?;
+                    if retried {
+                        continue;
+                    }
+                    // Blocked on main: no round is spent, and the check runs
+                    // again once main is green and merged in.
+                    if let (JobState::Failed, Some(_), JobOutput::MainRed { what }) =
+                        (state, &red, &result.output)
+                    {
+                        let event = Event::CheckMainRed {
+                            job,
+                            commit: failure.commit.clone(),
+                            what: what.clone(),
+                        };
+                        return Ok(self.append(ticket.id, &event)?);
+                    }
+                    match state {
+                        JobState::Succeeded => break (job, result),
+                        _ => return Err(self.job_failed(Step::Check, &spec, result)?),
+                    }
                 };
                 (job, result.log, (result.tokens, result.usage))
             }
@@ -2436,10 +2481,13 @@ impl Conductor<'_> {
     /// its failed checks among the repo's `main_checks`, which default to
     /// its `required_checks` (all checks when both are empty;
     /// `docs/design/repos.md`, section 4), each once. `None` while main is
-    /// green or pending.
+    /// green. While GitHub reports it pending, a counted check that has
+    /// failed already makes it red here, as it does for the dispatcher,
+    /// which keeps its red through a pending read; with none, `None`.
     fn red_main(&self, ticket: &Ticket) -> Result<Option<RedMain>, PortError> {
         let github = self.github.for_ticket(ticket.id);
-        if github.base_ci(&ticket.repo)? != BaseCi::Red {
+        let ci = github.base_ci(&ticket.repo)?;
+        if ci == BaseCi::Green {
             return Ok(None);
         }
         let named = match self.config.main_checks.is_empty() {
@@ -2452,6 +2500,9 @@ impl Conductor<'_> {
             if counted && !failed.contains(&check.name) {
                 failed.push(check.name);
             }
+        }
+        if ci == BaseCi::Pending && failed.is_empty() {
+            return Ok(None);
         }
         let commit = github.base_head(&ticket.repo)?;
         Ok(Some(RedMain { commit, failed }))
@@ -2790,7 +2841,6 @@ impl Conductor<'_> {
         spec: &JobSpec,
         on: Option<&CommitSha>,
     ) -> Result<(JobId, JobResult), Halt> {
-        let kind = spec.kind;
         loop {
             let (job, state, result, retried) = self.run_job(step, run, spec, on, true)?;
             if state == JobState::Succeeded {
@@ -2799,60 +2849,67 @@ impl Conductor<'_> {
             if retried {
                 continue;
             }
-            let facts = Facts::fold(&self.events(spec.ticket)?);
-            let mut logs = vec![result.log];
-            let retried = facts
-                .retried
-                .into_iter()
-                .filter(|(k, c, _)| *k == kind && *c == facts.head)
-                .map(|(_, _, rule)| rule)
-                .collect::<Vec<_>>();
-            let no_block = match retried.iter().any(|rule| rule == NO_BLOCK) {
-                true => self.no_block_retried(spec)?,
-                false => None,
-            };
-            let first_tail = no_block.map(|first| {
-                let text = std::fs::read_to_string(&first.log).unwrap_or_default();
-                let tail = tail(&text, NO_BLOCK_SEEN).to_string();
-                // The first job's own parse error, when its result still reads.
-                let error = first
-                    .handle
-                    .and_then(|handle| self.jobs.result(&JobHandle(handle)).ok())
-                    .and_then(|first| match first.output {
-                        JobOutput::NoBlock { error } => Some(error),
-                        _ => None,
-                    });
-                logs.push(first.log);
-                (error, tail)
-            });
-            let seen = match (&result.output, first_tail, retried.first()) {
-                (JobOutput::NoBlock { error }, Some((_, tail)), _) => format!(
-                    "the {kind} job failed its parse twice, retried once ({NO_BLOCK}): \
-                     {error}. The first job's last message, its last {NO_BLOCK_SEEN} \
-                     bytes:\n\n{tail}"
-                ),
-                (_, Some((error, tail)), _) => {
-                    let error = error.unwrap_or_else(|| "no parse error recorded".to_string());
-                    format!(
-                        "the {kind} job failed, retried once after its first run's output \
-                         failed its parse ({NO_BLOCK}: {error}), and the retry failed for \
-                         another reason (its log is attached). The first job's last message, \
-                         its last {NO_BLOCK_SEEN} bytes:\n\n{tail}"
-                    )
-                }
-                (_, None, Some(rule)) => format!(
-                    "the {kind} job failed, retried once after its first run never reached a \
-                     model ({rule})"
-                ),
-                (_, None, None) => format!("the {kind} job failed"),
-            };
-            return Err(Halt::Park(ParkReport {
-                step,
-                reason: ParkReason::JobFailed,
-                seen,
-                logs,
-            }));
+            return Err(self.job_failed(step, spec, result)?);
         }
+    }
+
+    /// The park for a `kind` job that failed with `result` and is not
+    /// retried. `Ok` is the park to return; `Err` is a read that failed.
+    fn job_failed(&self, step: Step, spec: &JobSpec, result: JobResult) -> Result<Halt, Halt> {
+        let kind = spec.kind;
+        let facts = Facts::fold(&self.events(spec.ticket)?);
+        let mut logs = vec![result.log];
+        let retried = facts
+            .retried
+            .into_iter()
+            .filter(|(k, c, _)| *k == kind && *c == facts.head)
+            .map(|(_, _, rule)| rule)
+            .collect::<Vec<_>>();
+        let no_block = match retried.iter().any(|rule| rule == NO_BLOCK) {
+            true => self.no_block_retried(spec)?,
+            false => None,
+        };
+        let first_tail = no_block.map(|first| {
+            let text = std::fs::read_to_string(&first.log).unwrap_or_default();
+            let tail = tail(&text, NO_BLOCK_SEEN).to_string();
+            // The first job's own parse error, when its result still reads.
+            let error = first
+                .handle
+                .and_then(|handle| self.jobs.result(&JobHandle(handle)).ok())
+                .and_then(|first| match first.output {
+                    JobOutput::NoBlock { error } => Some(error),
+                    _ => None,
+                });
+            logs.push(first.log);
+            (error, tail)
+        });
+        let seen = match (&result.output, first_tail, retried.first()) {
+            (JobOutput::NoBlock { error }, Some((_, tail)), _) => format!(
+                "the {kind} job failed its parse twice, retried once ({NO_BLOCK}): \
+                 {error}. The first job's last message, its last {NO_BLOCK_SEEN} \
+                 bytes:\n\n{tail}"
+            ),
+            (_, Some((error, tail)), _) => {
+                let error = error.unwrap_or_else(|| "no parse error recorded".to_string());
+                format!(
+                    "the {kind} job failed, retried once after its first run's output \
+                     failed its parse ({NO_BLOCK}: {error}), and the retry failed for \
+                     another reason (its log is attached). The first job's last message, \
+                     its last {NO_BLOCK_SEEN} bytes:\n\n{tail}"
+                )
+            }
+            (_, None, Some(rule)) => format!(
+                "the {kind} job failed, retried once after its first run never reached a \
+                 model ({rule})"
+            ),
+            (_, None, None) => format!("the {kind} job failed"),
+        };
+        Ok(Halt::Park(ParkReport {
+            step,
+            reason: ParkReason::JobFailed,
+            seen,
+            logs,
+        }))
     }
 
     /// [`Conductor::job`] without the park: how the job ended, for a step that

@@ -1017,11 +1017,14 @@ fn a_red_main_holds_merges_and_new_work_starts_builds_and_waits_at_its_merge() {
     assert_eq!(world.tick(), [a]);
 
     world.lanes.green.store(false, Ordering::SeqCst);
-    let b = world.ticket("b", TicketKind::Task);
     world.clock.advance(WAIT);
     pr_green(&world, a);
-    // The ticket in flight waits at the merge; b starts and builds.
-    assert_eq!(world.tick(), [a, b]);
+    // The ticket in flight waits at the merge. The passes share one fake
+    // git head, so b starts in a tick of its own, after a's pass is over, and
+    // does not depend on which thread runs first.
+    assert_eq!(world.tick(), [a]);
+    let b = world.ticket("b", TicketKind::Task);
+    assert_eq!(world.tick(), [b]);
     assert_eq!(
         world.ask(&["status"]).value["red"],
         json!(["example/widgets"])
@@ -1186,6 +1189,51 @@ fn a_marked_ticket_starts_over_a_full_cap_under_the_hosts_capacity_and_merges_wh
     world.tick();
     assert_eq!(world.last_event(fix), "after_merge.done");
     assert_eq!(hold_passed(&world, fix), ["merge"]);
+}
+
+#[test]
+fn a_marked_ticket_goes_to_the_host_it_may_start_on_over_the_cap_not_the_first_full_one() {
+    // Both hosts are at the cap a role set. `lane-host`, first in the
+    // config, is at its capacity too; `far-host`'s worker allows three.
+    let mut world = two_hosts("fixes-placement", |text| text);
+    let _far = fake_worker_with_lanes(&world.shared, "far-host", &["example/widgets"], Some(3));
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    assert_eq!(world.tick(), [a, b]);
+    assert_eq!(placed_on(&world, a).as_deref(), Some("lane-host"));
+    assert_eq!(placed_on(&world, b).as_deref(), Some("far-host"));
+
+    world.lanes.green.store(false, Ordering::SeqCst);
+    let fix = world.ticket("fix", TicketKind::Task);
+    mark_fixes_main(&world, fix, "test x fails on main");
+    world.clock.advance(WAIT);
+    let launched = world.tick();
+    assert!(launched.contains(&fix), "{launched:?}");
+    assert_eq!(placed_on(&world, fix).as_deref(), Some("far-host"));
+}
+
+#[test]
+fn a_fix_marked_after_another_keeps_holding_main_while_its_merge_waits_behind_it() {
+    let mut world = World::with("fixes-held", |text| {
+        text.replace("lanes = 2", "lanes = 3")
+            .replace("builds = 1", "builds = 3")
+    });
+    world.pending_ci();
+    world.lanes.green.store(false, Ordering::SeqCst);
+    let first = world.ticket("first fix", TicketKind::Task);
+    mark_fixes_main(&world, first, "test x fails on main");
+    assert_eq!(world.tick(), [first]);
+    world.clock.advance(Duration::from_secs(1));
+    let second = world.ticket("second fix", TicketKind::Task);
+    mark_fixes_main(&world, second, "test y fails on main");
+    assert_eq!(world.tick(), [second]);
+    // Its checks pass; the earlier mark is open, so its merge is held.
+    pr_green(&world, second);
+    world.clock.advance(WAIT);
+    world.tick();
+    assert_eq!(main_holders(&world), Some(vec![second]));
+    // A tick that runs no pass over it does not let it go.
+    world.tick();
+    assert_eq!(main_holders(&world), Some(vec![second]));
 }
 
 #[test]
@@ -3629,6 +3677,16 @@ fn a_busy_database_does_not_stop_an_existing_command_with_a_valid_token() {
 /// listing `repos`, as a worker that registered would. The peer end is
 /// returned: dropping it ends nothing, as no reader runs.
 pub fn fake_worker(shared: &Shared, host: &str, repos: &[&str]) -> std::net::TcpStream {
+    fake_worker_with_lanes(shared, host, repos, None)
+}
+
+/// [`fake_worker`] whose `capacity` allows `lanes` lanes.
+pub fn fake_worker_with_lanes(
+    shared: &Shared,
+    host: &str,
+    repos: &[&str],
+    lanes: Option<u32>,
+) -> std::net::TcpStream {
     use yard::ports::job_runner::remote::Connection;
     use yard::worker::protocol::Message;
     let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3636,7 +3694,7 @@ pub fn fake_worker(shared: &Shared, host: &str, repos: &[&str]) -> std::net::Tcp
     let (stream, _) = tcp.accept().unwrap();
     let connection = Arc::new(Connection::new(host, stream));
     connection.receive(Message::Capacity {
-        lanes: None,
+        lanes,
         builds: None,
         repos: repos.iter().map(ToString::to_string).collect(),
     });

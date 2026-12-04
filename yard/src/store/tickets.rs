@@ -730,6 +730,27 @@ impl Store {
         Ok(repos)
     }
 
+    /// Whether another open ticket of `ticket`'s repo was marked as the fix
+    /// for its red main before it was: that one merges first (order.md,
+    /// section 4).
+    pub fn marked_earlier(&self, ticket: &Ticket) -> Result<bool, StoreError> {
+        let Some(marked_at) = ticket.fixes_main_at.filter(|_| ticket.fixes_main) else {
+            return Ok(false);
+        };
+        let earlier: i64 = self.conn.query_row(
+            "SELECT count(*) FROM tickets
+             WHERE repo = ?1 AND state = ?2 AND id <> ?3 AND fixes_main_at < ?4",
+            params![
+                ticket.repo,
+                text(&TicketState::Open)?,
+                ticket.id.0,
+                marked_at.0
+            ],
+            |row| row.get(0),
+        )?;
+        Ok(earlier > 0)
+    }
+
     /// Record that `id`, marked as the fix for its repo's red main, merges
     /// in spite of the red main: append `main.hold_passed` {`ticket`,
     /// `step`}, and at the first such pass under the mark send the owner a
@@ -751,19 +772,11 @@ impl Store {
     ) -> Result<Option<EventRow>, StoreError> {
         let tx = self.join()?;
         let ticket = self.ticket(id)?;
-        let Some(marked_at) = ticket.fixes_main_at.filter(|_| ticket.fixes_main) else {
+        if !ticket.fixes_main || ticket.fixes_main_at.is_none() {
             return Ok(None);
-        };
-        if step == "merge" {
-            let earlier: i64 = self.conn.query_row(
-                "SELECT count(*) FROM tickets
-                 WHERE repo = ?1 AND state = ?2 AND id <> ?3 AND fixes_main_at < ?4",
-                params![ticket.repo, text(&TicketState::Open)?, id.0, marked_at.0],
-                |row| row.get(0),
-            )?;
-            if earlier > 0 {
-                return Ok(None);
-            }
+        }
+        if step == "merge" && self.marked_earlier(&ticket)? {
+            return Ok(None);
         }
         let events = self.events(id)?;
         // The records since the mark was last set.

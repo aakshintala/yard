@@ -80,11 +80,14 @@ A red main holds merges and nothing else. Tickets start, build, are reviewed and
 Two things keep a broken main from costing those tickets fix rounds that are not theirs:
 
 - A pushed head whose failed checks all fail, by name, on main's newest red commit is not sent to a fix round. The comparison is with what fails on main now, not with the run that first turned it red: a second break joins the set. The ticket waits with `main_red` in `waiting`, and when main is green the conductor merges main into the branch as it does before a merge, and the checks run again. A failed check that passes on main goes to a fix round as today.
+- Main counts as red for this wait while GitHub reports it pending if a check of `main_checks` has already failed on it, as the dispatcher's hold does through a pending read; a ticket that waits with `main_red` goes on only when main reads green, not when it reads pending. It holds `main:<repo>` while it waits and lets go the pass it stops waiting on main, even while main stays red.
 - A local check that fails while main is red goes to a fix job as today, and that job's brief names main's red commit and its failing checks. A job that finds the failure is main's ends `STATUS: BLOCKED main_red: <what fails>`; the ticket then waits with `main_red`, the round is not counted, and the check runs again after main is green and merged in.
+
+A local check whose failed tests all fail on the base too, while main is red, is main's failure by the same reasoning: the ticket waits with `main_red` with no fix job and no park, and the check runs again after main is green and merged in. A job's retry (its first run never reached a model) is judged as the first run is: a retry that ends `BLOCKED main_red` waits too.
 
 A ticket started while main is red is cut from main's head, as on any day. Cutting it from the last green commit was considered: it spares the local check, and costs a merge with the fix later, in the shared files a fix most often touches.
 
-The fix does not wait for a lane behind the cap. A `fixes_main` ticket may start on a host whose lanes are full by the cap a role set, one such ticket per repo at a time, as long as the host stays at or under the worker's `capacity` (worker.md section 6). On a host already at `capacity` it takes the next lane that frees.
+The fix does not wait for a lane behind the cap. A `fixes_main` ticket may start on a host whose lanes are full by the cap a role set, one such ticket per repo at a time, as long as the host stays at or under the worker's `capacity` (worker.md section 6). On a host already at `capacity` it takes the next lane that frees. Placement counts this: of the hosts that serve the repo, one with a free lane comes first, then one the fix may start on over its cap, then the rest.
 
 Two kinds of ticket should not start on a red main, and yard cannot tell either: one whose files overlap the fix's, and a release. A role puts a hold on such a ticket (move.md section 3) while main is red. The report a red main sends names the fix ticket when one is marked, so a role has what it needs to compare.
 

@@ -214,9 +214,21 @@ impl Dispatcher {
                     0
                 }
                 false => {
+                    // Held merges and heads that waited on what fails on
+                    // main both hold `main:<repo>`, closed below.
+                    let waiting = match self.store.open_conditions() {
+                        Ok(open) => open
+                            .iter()
+                            .find(|open| open.name == format!("main:{repo}"))
+                            .map_or(0, |open| open.tickets.len()),
+                        Err(error) => {
+                            eprintln!("yardd: reading the main:{repo} condition: {error}");
+                            0
+                        }
+                    };
                     let mut state = self.shared.lock();
                     state.red.remove(repo);
-                    state.held.get(repo).map_or(0, |held| held.len())
+                    waiting.max(state.held.get(repo).map_or(0, |held| held.len()))
                 }
             };
             if let Err(error) = self.store.record_main(repo, red) {
@@ -293,7 +305,8 @@ impl Dispatcher {
     }
 
     /// A ticket that is closed or stopped waits on nothing, and the one
-    /// marked as main's fix is not held by its red, nor one that admission
+    /// marked as main's fix is not held by its red (unless an earlier-marked
+    /// fix still holds its merge, which is a wait on main), nor one that admission
     /// now refuses for another reason (an open blocker, a manual hold; a
     /// requested close runs past both): release each such holder of every
     /// open condition, so a stop or a close by hand, which no pass follows,
@@ -307,7 +320,7 @@ impl Dispatcher {
                 let main = open.name.starts_with("main:");
                 let idle = ticket.state == TicketState::Closed
                     || stopped(&self.store.events(id)?).is_some()
-                    || (main && ticket.fixes_main)
+                    || (main && ticket.fixes_main && !self.store.marked_earlier(&ticket)?)
                     || (main
                         && !closing.contains(&id)
                         && (self.store.is_held(id)? || !self.store.open_blockers(id)?.is_empty()));
@@ -486,7 +499,7 @@ impl Dispatcher {
                 // placed; one no connected host lists is unplaced all the
                 // same.
                 _ if is_ready => {
-                    match place_ready(&self.store, &self.config, &self.shared, &ticket.repo)? {
+                    match place_ready(&self.store, &self.config, &self.shared, &ticket)? {
                         Ok(chosen) if pinned.is_none() => host = Some(chosen),
                         Ok(_) => {}
                         Err(why) => {
@@ -765,16 +778,19 @@ pub fn in_flight(
     Ok(in_flight)
 }
 
-/// The host a ready ticket in `repo` goes to: of the connected hosts that
-/// serve the repo, the one with the most free lanes, ties in config order.
-/// `Err` says why none does.
+/// The host a ready `ticket` goes to: of the connected hosts that serve its
+/// repo, the one with the most free lanes, ties in config order. A host with
+/// none free where the ticket, the fix for a red main, may start over the cap
+/// ([`may_pass_cap`]) ranks above one where it may not. `Err` says why none
+/// does.
 pub fn place_ready(
     store: &Store,
     config: &Config,
     shared: &Shared,
-    repo: &str,
+    ticket: &Ticket,
 ) -> Result<Result<String, String>, StoreError> {
-    let in_flight = in_flight(store, config, shared, None)?;
+    let repo = ticket.repo.as_str();
+    let in_flight = in_flight(store, config, shared, Some(ticket.id))?;
     let awaiting = shared.lock().awaiting.clone();
     let mut best: Option<(i64, String)> = None;
     for host in config.host_order() {
@@ -784,10 +800,19 @@ pub fn place_ready(
         {
             continue;
         }
-        let used = in_flight.iter().filter(|(on, _)| on == host).count() as i64;
-        let free = i64::from(caps(store, config, shared, host)?.lanes) - used;
-        if best.as_ref().is_none_or(|(most, _)| free > *most) {
-            best = Some((free, host.clone()));
+        let used = in_flight.iter().filter(|(on, _)| on == host).count();
+        let lanes = caps(store, config, shared, host)?.lanes;
+        let free = i64::from(lanes) - used as i64;
+        // A host the marked fix may start on over its cap beats one at its
+        // cap that it may not, but not one with a lane free.
+        let score = match free <= 0
+            && may_pass_cap(config, shared, ticket, &in_flight, host, used, lanes)
+        {
+            true => 1,
+            false => free * 2,
+        };
+        if best.as_ref().is_none_or(|(most, _)| score > *most) {
+            best = Some((score, host.clone()));
         }
     }
     Ok(best
@@ -901,12 +926,7 @@ pub fn admit(
         // The fix for a red main does not wait behind the cap a role set:
         // one per repo may start over it, while the host is under its
         // worker's `capacity` (`docs/design/order.md`, section 4).
-        let over_cap = ticket.fixes_main
-            && shared.lock().red.contains(&ticket.repo)
-            && !in_flight
-                .iter()
-                .any(|(_, other)| other.repo == ticket.repo && other.fixes_main)
-            && used < capacity(config, shared, &host).unwrap_or(lanes) as usize;
+        let over_cap = may_pass_cap(config, shared, &ticket, &in_flight, &host, used, lanes);
         if used >= lanes as usize && !closing && !over_cap {
             return Ok(Err(format!("all {lanes} lanes on {host} are taken")));
         }
@@ -934,6 +954,27 @@ pub fn admit(
     state.running.insert(id);
     state.on_host.insert(id, host.clone());
     Ok(Ok(host))
+}
+
+/// Whether `ticket`, the fix for its repo's red main, may take a lane on
+/// `host` over the cap a role set: its repo's main is red, no other marked
+/// ticket of the repo is in flight, and the host's `used` lanes are under its
+/// worker's `capacity` (`docs/design/order.md`, section 4).
+fn may_pass_cap(
+    config: &Config,
+    shared: &Shared,
+    ticket: &Ticket,
+    in_flight: &[(String, Ticket)],
+    host: &str,
+    used: usize,
+    lanes: u32,
+) -> bool {
+    ticket.fixes_main
+        && shared.lock().red.contains(&ticket.repo)
+        && !in_flight.iter().any(|(_, other)| {
+            other.id != ticket.id && other.repo == ticket.repo && other.fixes_main
+        })
+        && used < capacity(config, shared, host).unwrap_or(lanes) as usize
 }
 
 /// The most lanes `host` can run, whatever cap a role set: its worker's
@@ -2827,6 +2868,52 @@ mod tests {
             "Main is green again; 2 merges were held"
         );
         assert!(shared.lock().held.is_empty());
+    }
+
+    #[test]
+    fn the_green_report_counts_each_ticket_that_waited_on_main_not_only_held_merges() {
+        let config = config("red-main-waiters");
+        let repo = config.repos.keys().next().unwrap().clone();
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let root = store
+            .new_post(&crate::store::NewPost {
+                sender: "yardd".to_string(),
+                addressee: Some("owner".to_string()),
+                kind: crate::store::PostKind::Alert,
+                ticket: None,
+                reply_to: None,
+                body: crate::store::red_main_title(&repo),
+            })
+            .unwrap()
+            .id;
+        let main = Arc::new(Main {
+            ci: Mutex::new(BaseCi::Red),
+            down: Mutex::new(false),
+        });
+        let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+        shared.lock().paused = true;
+        // One head waits on what fails on main (no merge was held), and the
+        // conductor holds `main:<repo>` for it.
+        let mut new = crate::store::testing::new_ticket("waits", &[]);
+        new.repo = repo.clone();
+        let waiting = store.new_ticket(&new).unwrap().id;
+        store
+            .condition_hold(&format!("main:{repo}"), waiting)
+            .unwrap();
+        dispatcher.tick().unwrap();
+        assert!(shared.lock().held.is_empty());
+
+        *main.ci.lock().unwrap() = BaseCi::Green;
+        fake.advance(Duration::from_secs(1));
+        dispatcher.tick().unwrap();
+        let topic = store.topic(root).unwrap();
+        assert!(!topic.open);
+        assert_eq!(
+            topic.replies[0].body,
+            "Main is green again; 1 merges were held"
+        );
     }
 
     /// Every pass panics; main is green.
