@@ -32,8 +32,8 @@ use std::time::Duration;
 use serde_json::json;
 
 use crate::conductor::{
-    ConductorError, Event, Facts, Outcome, ParkReason, ParkReport, Position, Report, Step, Wait,
-    place,
+    ConductorError, Event, Facts, Outcome, ParkReason, ParkReport, Position, Report, Shape, Step,
+    Wait, place,
 };
 use crate::config::Config;
 use crate::ports::clock::Clock;
@@ -705,6 +705,12 @@ pub fn admit(
             "{id} is stopped by {stop}: yard unpark it first"
         )));
     }
+    // A hold keeps ordinary work off the ticket; closing it on request goes on.
+    if store.is_held(id)? && !store.close_requested()?.contains(&id) {
+        return Ok(Err(format!(
+            "{id} is held: yard ticket hold {id} --clear lifts it"
+        )));
+    }
     // A blocked ticket waits behind its blocker whether this host holds it
     // or not; only a close runs past its blockers (#268).
     if !events.iter().any(|event| event.name == "close.requested") {
@@ -1194,7 +1200,7 @@ pub fn park_here(
         .iter()
         .filter_map(|row| Event::from_row(row).ok())
         .collect();
-    let step = match place(ticket.kind, &Facts::fold(&events), None).position {
+    let step = match place(Shape::from(&ticket), &Facts::fold(&events), None).position {
         Position::Run(step) | Position::Wait { step, .. } => step,
         Position::Park(report) => report.step,
         Position::Finished => Step::AfterMerge,
@@ -2365,6 +2371,40 @@ mod tests {
         go.send(()).unwrap();
         assert!(free.is_ok(), "the state lock was held while admit waited");
         assert_eq!(admitting.join().unwrap(), Ok("lane-host".to_string()));
+        assert!(shared.lock().running.contains(&id));
+    }
+
+    #[test]
+    fn a_held_ticket_is_not_admitted_unless_it_is_being_closed() {
+        let config = config("admit-held");
+        let clock: Arc<dyn Clock> = Arc::new(Watching {
+            shared: Arc::new(Shared::new(1)),
+            ticket: TicketId(1),
+            running: Mutex::new(Vec::new()),
+        });
+        let store = Store::open(&config.database, clock).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        store.hold(id, &crate::store::Hold::Sighting).unwrap();
+        let shared = Shared::new(1);
+        let admit = || {
+            admit(
+                &store,
+                &config,
+                &Failing,
+                &shared,
+                id,
+                None,
+                &mut Default::default(),
+            )
+        };
+
+        let refused = admit().unwrap().unwrap_err();
+        assert!(refused.contains("is held"), "{refused}");
+        assert!(!shared.lock().running.contains(&id));
+
+        let close = json!({"reason": "duplicate", "by": "flywheel"});
+        store.append_event(id, "close.requested", &close).unwrap();
+        assert!(admit().unwrap().is_ok());
         assert!(shared.lock().running.contains(&id));
     }
 

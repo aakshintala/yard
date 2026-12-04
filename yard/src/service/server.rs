@@ -871,7 +871,10 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
                 .filter(|path| path.as_os_str() != "-")
                 .map(|_| "body_file"),
             TicketCommand::Show { .. }
-            | TicketCommand::List
+            | TicketCommand::List { .. }
+            | TicketCommand::Label { .. }
+            | TicketCommand::Milestone { .. }
+            | TicketCommand::Hold { .. }
             | TicketCommand::Ready
             | TicketCommand::Close { .. }
             | TicketCommand::Tier { .. }

@@ -48,6 +48,15 @@ pub struct FakeGit {
     /// Merges of main whose tree a role changed by hand: git's own merge of
     /// the parents gives another tree.
     by_hand: RefCell<Vec<CommitSha>>,
+    /// Remote branches `worktree_on` does not find.
+    missing: RefCell<Vec<String>>,
+    /// Remote branches that `worktree_on` finds once, then not.
+    vanishing: RefCell<Vec<String>>,
+    /// The remote branch each `worktree_on` started from, oldest first.
+    started_on: RefCell<Vec<String>>,
+    /// Each worktree branch `worktree_on` made, with the remote branch it
+    /// pushes to.
+    tracking: RefCell<HashMap<String, String>>,
     /// Each merge a job finished from a conflict, with the files that
     /// conflicted.
     conflicted: RefCell<HashMap<CommitSha, Vec<String>>>,
@@ -115,6 +124,10 @@ impl FakeGit {
             merges: RefCell::new(HashMap::new()),
             markers: RefCell::new(Vec::new()),
             by_hand: RefCell::new(Vec::new()),
+            missing: RefCell::new(Vec::new()),
+            vanishing: RefCell::new(Vec::new()),
+            started_on: RefCell::new(Vec::new()),
+            tracking: RefCell::new(HashMap::new()),
             conflicted: RefCell::new(HashMap::new()),
             uncommitted: RefCell::new(Vec::new()),
             closed: RefCell::new(HashMap::new()),
@@ -156,6 +169,23 @@ impl FakeGit {
     /// Whether the ticket has a worktree now.
     pub fn has_worktree(&self, ticket: TicketId) -> bool {
         self.existing.borrow().contains(&ticket)
+    }
+
+    /// Make `worktree_on` find no remote branch `branch`.
+    pub fn remove_remote_branch(&self, branch: &str) {
+        self.missing.borrow_mut().push(branch.to_string());
+    }
+
+    /// Delete the remote branch `branch` as `worktree_on` first finds it: the
+    /// worktree is made, and the next `worktree_on` finds no branch and a
+    /// push to it fails with [`PortError::BranchMissing`].
+    pub fn remove_remote_branch_after_claim(&self, branch: &str) {
+        self.vanishing.borrow_mut().push(branch.to_string());
+    }
+
+    /// The remote branch each `worktree_on` started a worktree from.
+    pub fn started_on(&self) -> Vec<String> {
+        self.started_on.borrow().clone()
     }
 
     /// Every remote branch deleted so far, oldest first.
@@ -356,6 +386,28 @@ impl Git for FakeGit {
         Ok(located(ticket))
     }
 
+    fn worktree_on(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+        branch: &str,
+    ) -> Result<Option<Worktree>, PortError> {
+        if self.missing.borrow().iter().any(|gone| gone == branch) {
+            return Ok(None);
+        }
+        self.started_on.borrow_mut().push(branch.to_string());
+        let worktree = located(ticket);
+        self.tracking
+            .borrow_mut()
+            .insert(worktree.branch.clone(), branch.to_string());
+        let mut vanishing = self.vanishing.borrow_mut();
+        if let Some(at) = vanishing.iter().position(|name| name == branch) {
+            vanishing.remove(at);
+            self.missing.borrow_mut().push(branch.to_string());
+        }
+        Ok(Some(worktree))
+    }
+
     /// Clean, with no tree: a fake has none.
     fn merge_tree(
         &self,
@@ -461,7 +513,15 @@ impl Git for FakeGit {
         })
     }
 
-    fn push(&self, _worktree: &Worktree) -> Result<CommitSha, PortError> {
+    fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
+        if let Some(branch) = self.tracking.borrow().get(&worktree.branch)
+            && self.missing.borrow().contains(branch)
+        {
+            return Err(PortError::BranchMissing {
+                port: "git",
+                message: format!("the branch `{branch}` is not on the remote"),
+            });
+        }
         let head = self.head.borrow().clone().ok_or(PortError::Failed {
             port: "git",
             message: "nothing to push: the branch has no commit".to_string(),
@@ -601,8 +661,13 @@ impl Git for FakeGit {
         Ok(worktree)
     }
 
-    fn delete_branch(&self, _repo: &str, ticket: TicketId) -> Result<String, PortError> {
-        let branch = located(ticket).branch;
+    fn delete_branch(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+        imported: Option<&str>,
+    ) -> Result<String, PortError> {
+        let branch = imported.map_or_else(|| located(ticket).branch, str::to_string);
         let mut deleted = self.deleted.borrow_mut();
         // Deleting a branch already gone adds nothing.
         if !deleted.contains(&branch) {

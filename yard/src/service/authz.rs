@@ -129,7 +129,9 @@ pub fn authorize(
     let role = matches!(who, Who::Role(_));
     match command {
         Command::Ticket { command } => match command {
-            TicketCommand::Show { .. } | TicketCommand::List | TicketCommand::Ready => Ok(()),
+            TicketCommand::Show { .. } | TicketCommand::List { .. } | TicketCommand::Ready => {
+                Ok(())
+            }
             // The table gives a worker flake and host tickets. Those are
             // filed by the conductor's pass inside yardd
             // (`Store::file_once`), once per test, under the claim; this
@@ -179,6 +181,19 @@ pub fn authorize(
                 Admin => Ok(()),
                 _ if role => Ok(()),
                 _ => refuse("block or unblock a ticket"),
+            },
+            // Labels and milestone are ticket attributes, set as a tier is.
+            TicketCommand::Label { .. } | TicketCommand::Milestone { .. } => match who {
+                Admin => Ok(()),
+                _ if role => Ok(()),
+                _ => refuse("set a ticket's labels or milestone"),
+            },
+            // move.md section 3: a role can set a hold on any ticket that is
+            // not running; switchyard is a role.
+            TicketCommand::Hold { .. } => match who {
+                Admin => Ok(()),
+                _ if role => Ok(()),
+                _ => refuse("set a ticket's holds"),
             },
         },
         Command::Events { .. } | Command::Status { .. } => Ok(()),
@@ -620,6 +635,18 @@ mod tests {
         );
         row(
             &["ticket", "unblock", "t-1", "--by", "t-2"],
+            &facts,
+            "-yyyy----",
+        );
+        // A role may set a hold, labels and a milestone, switchyard included.
+        row(
+            &["ticket", "hold", "t-1", "--until", "2026-12-25"],
+            &facts,
+            "-yyyy----",
+        );
+        row(&["ticket", "hold", "t-1", "--clear"], &facts, "-yyyy----");
+        row(
+            &["ticket", "milestone", "t-1", "--clear"],
             &facts,
             "-yyyy----",
         );

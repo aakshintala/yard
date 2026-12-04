@@ -78,6 +78,17 @@ impl Git for RemoteGit {
         self.call(ticket, GitCall::Worktree { repo })
     }
 
+    fn worktree_on(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        branch: &str,
+    ) -> Result<Option<Worktree>, PortError> {
+        let repo = repo.to_string();
+        let branch = branch.to_string();
+        self.call(ticket, GitCall::WorktreeOn { repo, branch })
+    }
+
     fn changed(&self, worktree: &Worktree) -> Result<bool, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::Changed { worktree })
     }
@@ -208,9 +219,15 @@ impl Git for RemoteGit {
         self.call(ticket, GitCall::RemoveWorktree { repo })
     }
 
-    fn delete_branch(&self, repo: &str, ticket: TicketId) -> Result<String, PortError> {
+    fn delete_branch(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        imported: Option<&str>,
+    ) -> Result<String, PortError> {
         let repo = repo.to_string();
-        self.call(ticket, GitCall::DeleteBranch { repo })
+        let imported = imported.map(str::to_string);
+        self.call(ticket, GitCall::DeleteBranch { repo, imported })
     }
 
     fn state(&self, repo: &str, ticket: TicketId) -> Result<Option<WorktreeState>, PortError> {
