@@ -12,6 +12,8 @@ mod experiment;
 mod filings;
 mod github_calls;
 mod lessons;
+#[cfg(test)]
+mod migration_checks;
 mod owner;
 mod owner_said;
 mod parks;
