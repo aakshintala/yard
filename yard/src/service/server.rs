@@ -458,6 +458,7 @@ impl Server {
                     text,
                     code: 0,
                     raw: false,
+                    notes: Vec::new(),
                 })
             }
             Command::Status { role: None, .. } => self.status(),
@@ -509,6 +510,7 @@ impl Server {
                     text,
                     code: 0,
                     raw: false,
+                    notes: Vec::new(),
                 })
             }
             Command::Lane {
@@ -596,6 +598,7 @@ impl Server {
             text,
             code: 0,
             raw: false,
+            notes: Vec::new(),
         })
     }
 
