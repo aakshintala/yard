@@ -79,16 +79,40 @@ pub struct Tickets {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Role {
+    /// The charter file, relative to the config file. Needed to build a
+    /// brief; a role table from before briefs has none.
+    #[serde(default)]
+    pub charter: Option<PathBuf>,
+    /// Config load fails when the charter is larger.
+    #[serde(default = "default_charter_max_bytes")]
+    pub charter_max_bytes: usize,
+    #[serde(default)]
+    pub effort: Option<String>,
     /// Open commitments the role may have at most.
     #[serde(default = "default_commitments_cap")]
     pub commitments_cap: u32,
     /// Budget for the rendered `always` lessons: adding one past it is
     /// refused.
-    #[serde(default = "default_lessons_max_bytes")]
+    #[serde(default = "default_part_max_bytes")]
     pub lessons_always_max_bytes: usize,
     /// Budget for the rendered matched lessons: the rest are left out.
-    #[serde(default = "default_lessons_max_bytes")]
+    #[serde(default = "default_part_max_bytes")]
     pub lessons_matched_max_bytes: usize,
+    /// Budget for the rendered commitments, brief part 4.
+    #[serde(default = "default_part_max_bytes")]
+    pub commitments_max_bytes: usize,
+    /// Budget for the subject, brief part 6.
+    #[serde(default = "default_subject_max_bytes")]
+    pub subject_max_bytes: usize,
+    /// Budget for the decisions, brief part 7.
+    #[serde(default = "default_decisions_max_bytes")]
+    pub decisions_max_bytes: usize,
+    /// Budget for the factory's state, brief part 8.
+    #[serde(default = "default_factory_max_bytes")]
+    pub factory_max_bytes: usize,
+    /// Hard cap on a brief: the part budgets must sum within it.
+    #[serde(default = "default_brief_max_bytes")]
+    pub brief_max_bytes: usize,
     /// Park reasons this role takes in place of the default taker
     /// (`docs/design/parks.md`, section 2). A reason may be on one role's
     /// list only.
@@ -126,9 +150,17 @@ fn default_activations() -> bool {
 impl Default for Role {
     fn default() -> Role {
         Role {
+            charter: None,
+            charter_max_bytes: default_charter_max_bytes(),
+            effort: None,
             commitments_cap: default_commitments_cap(),
-            lessons_always_max_bytes: default_lessons_max_bytes(),
-            lessons_matched_max_bytes: default_lessons_max_bytes(),
+            lessons_always_max_bytes: default_part_max_bytes(),
+            lessons_matched_max_bytes: default_part_max_bytes(),
+            commitments_max_bytes: default_part_max_bytes(),
+            subject_max_bytes: default_subject_max_bytes(),
+            decisions_max_bytes: default_decisions_max_bytes(),
+            factory_max_bytes: default_factory_max_bytes(),
+            brief_max_bytes: default_brief_max_bytes(),
             parks: Vec::new(),
             may: Vec::new(),
             may_not: Vec::new(),
@@ -184,8 +216,112 @@ impl Grant {
     }
 }
 
-fn default_lessons_max_bytes() -> usize {
+/// The fixed budgets of brief parts 1 (`briefs/activation.md`) and 9 (the
+/// ask), section 6.
+pub const PREAMBLE_MAX_BYTES: usize = 6000;
+pub const ASK_MAX_BYTES: usize = 1000;
+/// The heading and the blank lines a fixed text part wraps its text in
+/// (`## Charter`, a blank line, the text, a blank line). A charter's budget
+/// holds them, so config load counts them against `charter_max_bytes`.
+pub const CHARTER_WRAP_BYTES: usize = "## Charter\n\n".len() + "\n\n".len();
+/// The least budget a variable part may have: its heading, its empty text
+/// and its "left out" lines fit in it, so rendering can hold any budget
+/// config load accepts.
+pub const MIN_PART_BYTES: usize = 512;
+/// The longest a role name or a repo's `owner/name` may be. A left-out line
+/// names its role, or its repo, and must fit `MIN_PART_BYTES` with its
+/// heading and the other lines of its part, so a longer name is refused at
+/// load rather than cut out of a brief.
+pub const MAX_NAME_BYTES: usize = 64;
+pub const MAX_REPO_BYTES: usize = 140;
+
+impl Role {
+    /// Each part budget of a brief, by name, in brief order.
+    pub fn part_budgets(&self) -> [(&'static str, usize); 9] {
+        [
+            ("briefs/activation.md", PREAMBLE_MAX_BYTES),
+            ("charter_max_bytes", self.charter_max_bytes),
+            ("lessons_always_max_bytes", self.lessons_always_max_bytes),
+            ("commitments_max_bytes", self.commitments_max_bytes),
+            ("lessons_matched_max_bytes", self.lessons_matched_max_bytes),
+            ("subject_max_bytes", self.subject_max_bytes),
+            ("decisions_max_bytes", self.decisions_max_bytes),
+            ("factory_max_bytes", self.factory_max_bytes),
+            ("the ask", ASK_MAX_BYTES),
+        ]
+    }
+
+    /// Why the role's budgets or charter do not hold, if they do not.
+    fn check(&self, name: &str) -> Result<(), String> {
+        let variable = [
+            ("lessons_always_max_bytes", self.lessons_always_max_bytes),
+            ("commitments_max_bytes", self.commitments_max_bytes),
+            ("lessons_matched_max_bytes", self.lessons_matched_max_bytes),
+            ("subject_max_bytes", self.subject_max_bytes),
+            ("decisions_max_bytes", self.decisions_max_bytes),
+            ("factory_max_bytes", self.factory_max_bytes),
+        ];
+        if let Some((key, bytes)) = variable.iter().find(|(_, bytes)| *bytes < MIN_PART_BYTES) {
+            return Err(format!(
+                "[roles.{name}] {key} is {bytes}, less than the {MIN_PART_BYTES} bytes \
+                 a part needs for its heading and its left-out lines"
+            ));
+        }
+        let budgets = self.part_budgets();
+        // Summed wide: two budgets near `usize::MAX` must refuse, not wrap.
+        let sum: u128 = budgets.iter().map(|(_, bytes)| *bytes as u128).sum();
+        if sum > self.brief_max_bytes as u128 {
+            let listed = budgets
+                .iter()
+                .map(|(budget, bytes)| format!("{budget} {bytes}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "[roles.{name}]: the brief's part budgets ({listed}) sum to {sum}, \
+                 more than brief_max_bytes {}",
+                self.brief_max_bytes
+            ));
+        }
+        if let Some(path) = &self.charter {
+            let size = std::fs::metadata(path)
+                .map_err(|error| format!("[roles.{name}] charter {}: {error}", path.display()))?
+                .len();
+            if size + CHARTER_WRAP_BYTES as u64 > self.charter_max_bytes as u64 {
+                return Err(format!(
+                    "[roles.{name}] charter {} is {size} bytes, and with the \
+                     {CHARTER_WRAP_BYTES} bytes of its heading more than \
+                     charter_max_bytes {}",
+                    path.display(),
+                    self.charter_max_bytes
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn default_part_max_bytes() -> usize {
     8000
+}
+
+fn default_charter_max_bytes() -> usize {
+    12000
+}
+
+fn default_subject_max_bytes() -> usize {
+    28000
+}
+
+fn default_decisions_max_bytes() -> usize {
+    6000
+}
+
+fn default_factory_max_bytes() -> usize {
+    4000
+}
+
+fn default_brief_max_bytes() -> usize {
+    81920
 }
 
 fn default_commitments_cap() -> u32 {
@@ -1032,6 +1168,7 @@ impl Config {
             .map(|(name, _)| name)
             .find(|name| {
                 name.is_empty()
+                    || name.len() > MAX_NAME_BYTES
                     || RESERVED_NAMES.contains(&name.as_str())
                     || !name.bytes().all(|b| {
                         b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'
@@ -1040,8 +1177,19 @@ impl Config {
         {
             return Err(serde::de::Error::custom(format!(
                 "[roles.{name:?}]: a role name is lowercase letters, digits, - and _, \
-                 and not owner, admin, all or yardd"
+                 at most {MAX_NAME_BYTES} bytes, and not owner, admin, all or yardd"
             )));
+        }
+        if let Some(repo) = config.repos.keys().find(|repo| repo.len() > MAX_REPO_BYTES) {
+            return Err(serde::de::Error::custom(format!(
+                "[repos.{repo:?}]: a repo name is at most {MAX_REPO_BYTES} bytes"
+            )));
+        }
+        for (name, role) in config.roles.iter_mut().flatten() {
+            if let Some(path) = &mut role.charter {
+                resolve(path);
+            }
+            role.check(name).map_err(serde::de::Error::custom)?;
         }
         config
             .models
@@ -1573,7 +1721,7 @@ mod tests {
         assert_eq!(Role::default().lessons_always_max_bytes, 8000);
         assert_eq!(Role::default().lessons_matched_max_bytes, 8000);
         let table = "\n[roles.flywheel]\ncommitments_cap = 5\n\
-                     lessons_always_max_bytes = 100\nlessons_matched_max_bytes = 200\n";
+                     lessons_always_max_bytes = 600\nlessons_matched_max_bytes = 700\n";
         let config = Config::parse(&(full.clone() + table), Path::new("")).unwrap();
         let role = config.role("flywheel");
         assert_eq!(
@@ -1582,12 +1730,86 @@ mod tests {
                 role.lessons_always_max_bytes,
                 role.lessons_matched_max_bytes
             ),
-            (5, 100, 200)
+            (5, 600, 700)
         );
         assert_eq!(config.role("surveyor"), Role::default());
         let unknown = full + "\n[roles.flywheel]\nlessons_max_bytes = 1\n";
         let error = Config::parse(&unknown, Path::new("")).unwrap_err();
         assert!(error.to_string().contains("unknown field"), "{error}");
+    }
+
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    #[test]
+    fn a_charter_over_its_cap_or_budgets_past_the_brief_cap_fail_config_load() {
+        let full = testing::text("yard.db");
+        let dir = std::env::temp_dir().join(format!("yard-charter-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = Dir(dir);
+        std::fs::write(dir.path().join("charter.md"), "x".repeat(101)).unwrap();
+        let table =
+            |more: &str| format!("{full}\n[roles.coordinator]\ncharter = \"charter.md\"\n{more}");
+        let config = Config::parse(&table("charter_max_bytes = 115\n"), dir.path()).unwrap();
+        let role = config.role("coordinator");
+        assert_eq!(role.charter, Some(dir.path().join("charter.md")));
+        assert_eq!(
+            (role.decisions_max_bytes, role.brief_max_bytes),
+            (6000, 81920)
+        );
+        // The cap holds the rendered part: the file and its 14-byte heading.
+        let error = Config::parse(&table("charter_max_bytes = 114\n"), dir.path()).unwrap_err();
+        assert!(
+            error.to_string().contains("101 bytes")
+                && error
+                    .to_string()
+                    .contains("more than charter_max_bytes 114"),
+            "{error}"
+        );
+        for key in [
+            "subject_max_bytes",
+            "commitments_max_bytes",
+            "decisions_max_bytes",
+            "factory_max_bytes",
+            "lessons_matched_max_bytes",
+            "lessons_always_max_bytes",
+        ] {
+            for small in [0, 1, 511] {
+                let error = Config::parse(&table(&format!("{key} = {small}\n")), dir.path());
+                let error = error.unwrap_err().to_string();
+                assert!(error.contains(&format!("{key} is {small}")), "{error}");
+            }
+        }
+        let error = Config::parse(&table("subject_max_bytes = 29000\n"), dir.path()).unwrap_err();
+        let error = error.to_string();
+        assert!(error.contains("subject_max_bytes 29000"), "{error}");
+        assert!(error.contains("decisions_max_bytes 6000"), "{error}");
+        assert!(
+            error.contains("sum to 82000, more than brief_max_bytes 81920"),
+            "{error}"
+        );
+        let raised = table("subject_max_bytes = 29000\nbrief_max_bytes = 82000\n");
+        assert!(Config::parse(&raised, dir.path()).is_ok());
+        // Two budgets at the largest integer a config holds refuse, naming
+        // the budgets and the sum, rather than overflow the sum.
+        let huge = i64::MAX;
+        let wrapped = format!("subject_max_bytes = {huge}\ndecisions_max_bytes = {huge}\n");
+        let error = Config::parse(&table(&wrapped), dir.path()).unwrap_err();
+        let error = error.to_string();
+        assert!(
+            error.contains(&format!("subject_max_bytes {huge}")),
+            "{error}"
+        );
+        assert!(
+            error.contains(&format!("decisions_max_bytes {huge}")),
+            "{error}"
+        );
+        assert!(error.contains("more than brief_max_bytes"), "{error}");
     }
 
     #[test]
@@ -1777,6 +1999,24 @@ mod tests {
             let text = format!("{full}\n[roles.{name}]\n");
             assert!(Config::parse(&text, Path::new("")).is_ok(), "{name}");
         }
+    }
+
+    #[test]
+    fn a_role_or_repo_name_too_long_for_a_left_out_line_is_refused() {
+        let full = testing::text("yard.db");
+        let role = "r".repeat(MAX_NAME_BYTES + 1);
+        let error = Config::parse(&format!("{full}\n[roles.{role}]\n"), Path::new("")).unwrap_err();
+        assert!(error.to_string().contains("at most 64 bytes"), "{error}");
+        let role = "r".repeat(MAX_NAME_BYTES);
+        assert!(Config::parse(&format!("{full}\n[roles.{role}]\n"), Path::new("")).is_ok());
+        let repo = format!("example/{}", "w".repeat(MAX_REPO_BYTES));
+        let text =
+            format!("{full}\n[repos.\"{repo}\"]\nbase_branch = \"main\"\ncheck = \"true\"\n");
+        let error = Config::parse(&text, Path::new("")).unwrap_err();
+        assert!(
+            error.to_string().contains("a repo name is at most"),
+            "{error}"
+        );
     }
 
     #[test]

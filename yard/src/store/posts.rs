@@ -87,6 +87,10 @@ pub struct Post {
     /// The names the post copied in: each may want to read it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cc: Vec<String>,
+    /// A decision's reach, document and what it replaces; none on posts of
+    /// other kinds. In JSON its fields sit beside the post's.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<super::reach::Reach>,
     /// One line of at most 140 bytes saying what the post changes for its
     /// reader. None for the owner's posts and posts from before the column.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -489,10 +493,13 @@ pub fn closed_headline(by: &str, text: Option<&str>) -> String {
 /// The owner's name on the board.
 pub const OWNER: &str = "owner";
 
-pub(super) const COLUMNS: &str =
-    "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc, headline, quiet";
+pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc, headline, reach, repo, doc, doc_ticket, replaces, quiet";
+
+/// How many columns [`COLUMNS`] names, so a query may select more after.
+pub(super) const COLUMN_COUNT: usize = 18;
 
 pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
+    let kind: PostKind = parsed(row, 4)?;
     let names = |index: usize| -> rusqlite::Result<Vec<String>> {
         let text: String = row.get(index)?;
         serde_json::from_str(&text).map_err(|error| {
@@ -508,7 +515,7 @@ pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
         at: Timestamp(row.get(1)?),
         sender: row.get(2)?,
         addressee: row.get(3)?,
-        kind: parsed(row, 4)?,
+        kind,
         ticket: row.get::<_, Option<i64>>(5)?.map(TicketId),
         reply_to: row.get(6)?,
         body: row.get(7)?,
@@ -516,26 +523,20 @@ pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
         tags: names(9)?,
         cc: names(10)?,
         headline: row.get(11)?,
-        quiet: row.get(12)?,
+        decision: super::reach::row_reach(row, 12, kind == PostKind::Decision)?,
+        quiet: row.get(17)?,
     })
 }
 
 impl Store {
-    /// Write a post and return it with its id: [`Store::new_post_tagged`]
-    /// with no tags and no copies.
+    /// Write a post and return it with its id: [`Store::new_post_with`]
+    /// with no tags, no copies and no reach.
     pub fn new_post(&self, new: &NewPost) -> Result<Post, StoreError> {
-        self.new_post_tagged(new, &[], &[])
+        self.new_post_with(new, &[], &[], None, None)
     }
 
-    /// Write a post that tags the names in `tags` and copies in those in
-    /// `cc`, and return it with its id. Fails, writing nothing, on a bad
-    /// name, a blank body, an unknown ticket or post, a reply, answer or
-    /// question inside a topic that the topic rules refuse (one that names
-    /// no post in a topic, one on a closed topic, one by a name that may not
-    /// write there, one with an addressee other than the derived one), and a
-    /// tag or copy the rules refuse (contracts.md, Board). A `closed` post
-    /// is written by [`Store::close_topic`] only, and an `event` by `yardd`
-    /// only.
+    /// [`Store::new_post`], with tags and copies: [`Store::new_post_with`]
+    /// with no reach.
     pub fn new_post_tagged(
         &self,
         new: &NewPost,
@@ -546,7 +547,8 @@ impl Store {
     }
 
     /// [`Store::new_post_tagged`] with the headline the writer gave, held to
-    /// the rules of [`post_headline`].
+    /// the rules of [`post_headline`]: [`Store::new_post_with`] with no
+    /// reach.
     pub fn new_post_headed(
         &self,
         new: &NewPost,
@@ -554,12 +556,47 @@ impl Store {
         cc: &[String],
         headline: Option<&str>,
     ) -> Result<Post, StoreError> {
-        self.write_post(new, tags, cc, headline, false)
+        self.new_post_with(new, tags, cc, headline, None)
     }
 
-    /// [`Store::new_post_headed`], and with `quiet` a reply that asks
-    /// nothing (`yard post --quiet`, console-api.md ticket 21): addressed to
-    /// `all` whatever the member count, it makes no one owe and starts no
+    /// [`Store::new_post`], with a decision's reach (section 2b of
+    /// `docs/design/roles.md`) checked and, for a `repo` decision with no
+    /// document ticket, the ticket filed, all in the post's transaction.
+    /// A decision given none has reach `ticket`.
+    pub fn new_post_reaching(
+        &self,
+        new: &NewPost,
+        asked: Option<&super::reach::NewReach>,
+    ) -> Result<Post, StoreError> {
+        self.new_post_with(new, &[], &[], None, asked)
+    }
+
+    /// Write a post that tags the names in `tags`, copies in those in `cc`,
+    /// has the headline the writer gave, held to the rules of
+    /// [`post_headline`], and, on a decision, has the reach `asked`, and
+    /// return it with its id. Fails, writing nothing, on a bad
+    /// name, a blank body, an unknown ticket or post, a reply, answer or
+    /// question inside a topic that the topic rules refuse (one that names
+    /// no post in a topic, one on a closed topic, one by a name that may not
+    /// write there, one with an addressee other than the derived one), a
+    /// tag or copy the rules refuse (contracts.md, Board), a headline the
+    /// rules refuse, and a reach the rules refuse. A `closed` post
+    /// is written by [`Store::close_topic`] only, and an `event` by `yardd`
+    /// only.
+    pub fn new_post_with(
+        &self,
+        new: &NewPost,
+        tags: &[String],
+        cc: &[String],
+        headline: Option<&str>,
+        asked: Option<&super::reach::NewReach>,
+    ) -> Result<Post, StoreError> {
+        self.write_post(new, tags, cc, headline, asked, false)
+    }
+
+    /// [`Store::new_post_with`], and with `quiet` a reply that asks nothing
+    /// (`yard post --quiet`, console-api.md ticket 21): addressed to `all`
+    /// whatever the member count, it makes no one owe and starts no
     /// activation. Only a configured role may write one, only as a `reply`,
     /// with no tag, not to a question, and not while the topic holds an
     /// unanswered question addressed to the writer.
@@ -569,6 +606,7 @@ impl Store {
         tags: &[String],
         cc: &[String],
         headline: Option<&str>,
+        asked: Option<&super::reach::NewReach>,
         quiet: bool,
     ) -> Result<Post, StoreError> {
         check_sender(&new.sender)?;
@@ -642,6 +680,12 @@ impl Store {
                 (addressee, None)
             }
         };
+        let reach = match new.kind {
+            PostKind::Decision => Some(self.check_reach(new, asked)?),
+            _ if asked.is_some() => return Err(StoreError::ReachNotDecision),
+            _ => None,
+        };
+
         let post = self.insert_post(Post {
             id: 0,
             at: self.now(),
@@ -654,9 +698,11 @@ impl Store {
             topic,
             tags: tags.to_vec(),
             cc: cc.to_vec(),
+            decision: reach,
             headline,
             quiet,
         })?;
+        let post = self.file_doc_ticket(post)?;
         if let Some(root) = topic {
             let root = self.post(root)?;
             // The owner joins any open topic, and anyone a topic for `all`,
@@ -872,6 +918,7 @@ impl Store {
             topic: Some(root.id),
             tags: Vec::new(),
             cc: Vec::new(),
+            decision: None,
             headline: Some(fit_headline(&format!("{name} added by {by}"))),
             quiet: false,
         })?;
@@ -978,6 +1025,7 @@ impl Store {
             topic: Some(root.id),
             tags: Vec::new(),
             cc: Vec::new(),
+            decision: None,
             headline: Some(closed_headline(by, text)),
             quiet: false,
         })?;
@@ -1311,6 +1359,7 @@ impl Store {
             topic: None,
             tags: Vec::new(),
             cc: Vec::new(),
+            decision: None,
             headline: Some(line.to_string()),
             quiet: false,
         })?;
@@ -1333,10 +1382,11 @@ impl Store {
 
     /// Insert `post`, ignoring its id, and return it with the id given.
     pub(super) fn insert_post(&self, post: Post) -> Result<Post, StoreError> {
+        let decision = post.decision.as_ref();
         let id: i64 = self.conn.query_row(
             "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc,
-                                headline, quiet)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) RETURNING id",
+                                headline, reach, repo, doc, doc_ticket, replaces, quiet)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) RETURNING id",
             params![
                 post.at.0,
                 post.sender,
@@ -1349,6 +1399,11 @@ impl Store {
                 serde_json::to_string(&post.tags)?,
                 serde_json::to_string(&post.cc)?,
                 post.headline,
+                decision.map(|reach| reach.reach.word()),
+                decision.and_then(|reach| reach.repo.as_deref()),
+                decision.and_then(|reach| reach.doc.as_deref()),
+                decision.and_then(|reach| reach.doc_ticket.map(|ticket| ticket.0)),
+                decision.and_then(|reach| reach.replaces),
                 post.quiet
             ],
             |row| row.get(0),
@@ -1401,7 +1456,8 @@ impl Store {
         };
         let mut statement = self.conn.prepare(&format!(
             "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic,
-                    p.tags, p.cc, p.headline, p.quiet
+                    p.tags, p.cc, p.headline, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
+                    p.quiet
              FROM posts p
              WHERE (p.addressee = ?1 OR p.addressee = 'all') AND p.id > ?2
                AND (?3 IS NULL OR p.kind = ?3)
@@ -3133,7 +3189,7 @@ mod quiet_tests {
     }
 
     fn quiet(store: &Store, new: &NewPost) -> Result<Post, StoreError> {
-        store.write_post(new, &[], &[], None, true)
+        store.write_post(new, &[], &[], None, None, true)
     }
 
     fn names(names: &[&str]) -> Vec<String> {
@@ -3220,6 +3276,7 @@ mod quiet_tests {
                 &reply("surveyor", root),
                 &names(&["switchyard"]),
                 &[],
+                None,
                 None,
                 true,
             ),

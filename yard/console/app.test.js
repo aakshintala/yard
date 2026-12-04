@@ -1284,3 +1284,13 @@ test("Escape with the sign-in dialog open leaves the open thread alone", async (
   if (failed) process.exit(1);
   console.log(`app.test.js: ${cases.length} cases pass`);
 })();
+
+test("the role sheet lists the role's live repo decisions and marks a lapsed one", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const role = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/roles/flywheel.json"), "utf8"));
+  const html = page.run(`roleView(${JSON.stringify(role)}, { topics: [] })`);
+  assert.match(html, /Repo rules not yet in a document/);
+  assert.match(html, /<span class="id">P-1<\/span><span class="tag red">lapsed<\/span>/);
+  assert.match(html, /<span class="tag amber">pending<\/span>/);
+  assert.match(html, /docs\/design\/worker\.md · t-59/);
+});

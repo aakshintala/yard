@@ -453,6 +453,28 @@ impl Store {
             .ok_or(StoreError::NoCommitment(id))
     }
 
+    /// The ticket a commitment is about: the one in its row, else the
+    /// ticket of the topic root for a `topic:<id>:closed` trigger (even when
+    /// the closing answer names another), else the ticket of the post that
+    /// fired it.
+    pub fn commitment_ticket(
+        &self,
+        commitment: &Commitment,
+    ) -> Result<Option<TicketId>, StoreError> {
+        if commitment.ticket.is_some() {
+            return Ok(commitment.ticket);
+        }
+        if let Ok(Trigger::TopicClosed(root)) = Trigger::parse(&commitment.trigger)
+            && let Some(ticket) = self.topic(root)?.root.ticket
+        {
+            return Ok(Some(ticket));
+        }
+        match commitment.fired_post {
+            Some(post) => Ok(self.post(post)?.ticket),
+            None => Ok(None),
+        }
+    }
+
     /// Commitments, oldest first: of `role` when given, in `states`.
     pub fn commitments(
         &self,
@@ -519,7 +541,7 @@ impl Store {
                 continue;
             };
             if trigger.matches(event) {
-                self.fire(&commitment, &format!("event: {}", event.name))?;
+                self.fire(&commitment, &format!("event: {}", event.name), None)?;
             }
         }
         Ok(())
@@ -554,7 +576,7 @@ impl Store {
                 continue;
             }
             if trigger.matches_post(&commitment.role, post) {
-                self.fire(&commitment, &format!("post: {}", post.id))?;
+                self.fire(&commitment, &format!("post: {}", post.id), post.ticket)?;
             }
         }
         Ok(())
@@ -577,7 +599,7 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()?;
         let mut posts = Vec::new();
         for commitment in &due {
-            posts.extend(self.fire(commitment, &format!("time: {}", format_at(now)))?);
+            posts.extend(self.fire(commitment, &format!("time: {}", format_at(now)), None)?);
         }
         drop(statement);
         tx.commit()?;
@@ -596,7 +618,7 @@ impl Store {
             let closed = matches!(Trigger::parse(&commitment.trigger), Ok(Trigger::Closed(_)));
             if !(keep_closed && closed) {
                 let line = format!("ticket closed before {}", commitment.trigger);
-                self.fire(&commitment, &line)?;
+                self.fire(&commitment, &line, None)?;
             }
         }
         Ok(())
@@ -618,7 +640,12 @@ impl Store {
     /// `C-<id>: <text>`, then the trigger, then `matched`. None, writing
     /// nothing, when the commitment is no longer open: a firing it set off
     /// fired it first.
-    fn fire(&self, commitment: &Commitment, matched: &str) -> Result<Option<Post>, StoreError> {
+    fn fire(
+        &self,
+        commitment: &Commitment,
+        matched: &str,
+        about: Option<TicketId>,
+    ) -> Result<Option<Post>, StoreError> {
         if self.commitment(commitment.id)?.state != CommitmentState::Open {
             return Ok(None);
         }
@@ -629,7 +656,9 @@ impl Store {
             sender: YARDD.to_string(),
             addressee: commitment.role.clone(),
             kind: PostKind::Due,
-            ticket: commitment.ticket,
+            // A commitment on a topic or a kind of post names no ticket: the
+            // due post is about the one the matching post is about.
+            ticket: commitment.ticket.or(about),
             reply_to: None,
             body: format!(
                 "{}: {}\ntrigger: {}\n{matched}",
@@ -640,6 +669,7 @@ impl Store {
             topic: None,
             tags: Vec::new(),
             cc: Vec::new(),
+            decision: None,
             headline: Some(super::posts::fit_headline(&format!(
                 "{} has owed a reply here for {}",
                 commitment.role,
@@ -1128,7 +1158,8 @@ mod tests {
             .unwrap();
         assert!(due(&store, "surveyor").is_empty());
 
-        // To all on another ticket: only the one with no ticket.
+        // To all on another ticket: only the one with no ticket, and its due
+        // post is about the ticket of the post that fired it.
         let first = note(&store, "owner", "all", Some(other));
         let posts = due(&store, "surveyor");
         assert_eq!(posts.len(), 1);
@@ -1136,7 +1167,7 @@ mod tests {
             posts[0].body,
             format!("C-{}: a\ntrigger: post:note\npost: {}", any.id, first.id)
         );
-        assert_eq!(posts[0].ticket, None);
+        assert_eq!(posts[0].ticket, Some(other));
         assert_eq!(posts[0].at, first.at);
         let fired = store.commitment(any.id).unwrap();
         assert_eq!(fired.state, CommitmentState::Fired);

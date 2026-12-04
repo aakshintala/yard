@@ -464,8 +464,10 @@ impl Store {
             .query_map([addressee], |row| {
                 Ok(OwnerAnswer {
                     post: super::posts::row_post(row)?,
-                    passkey: row.get(13)?,
-                    signed: row.get::<_, Option<bool>>(14)?.unwrap_or(false),
+                    passkey: row.get(super::posts::COLUMN_COUNT)?,
+                    signed: row
+                        .get::<_, Option<bool>>(super::posts::COLUMN_COUNT + 1)?
+                        .unwrap_or(false),
                     approves: false,
                     holds: true,
                 })
