@@ -44,7 +44,8 @@ pub fn report(store: &Store, days: i64) -> Result<Value, StoreError> {
         .zip(rounds.per_ticket)
         .map(|(rounds, tickets)| json!({ "rounds": rounds, "tickets": tickets }))
         .collect();
-    let total: f64 = rounds.by_cause.iter().map(|(_, n)| n).sum();
+    // Every fix round, a CI fix with no findings included.
+    let total = f64::from(rounds.fix_rounds);
     let mut causes = rounds.by_cause;
     causes.sort_by(|a, b| {
         b.1.total_cmp(&a.1)

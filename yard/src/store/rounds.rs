@@ -15,6 +15,9 @@ pub struct RoundsReport {
     pub tickets: u32,
     /// Tickets by fix-round count: 0, 1, 2, 3, 4 or more.
     pub per_ticket: [u32; 5],
+    /// Every fix round of those tickets, one that was sent no findings (a CI
+    /// fix) included: the denominator of a cause's share.
+    pub fix_rounds: u32,
     /// Rounds by cause: a round sent `n` findings gives 1/`n` to each one's
     /// cause. A round sent none (a CI fix) gives nothing.
     pub by_cause: Vec<(Cause, f64)>,
@@ -41,6 +44,7 @@ impl Store {
                 .collect::<Result<_, _>>()?;
             report.tickets += 1;
             report.per_ticket[payloads.len().min(4)] += 1;
+            report.fix_rounds += payloads.len() as u32;
             for payload in payloads {
                 let payload: serde_json::Value = serde_json::from_str(&payload)?;
                 let ids: Vec<i64> = payload["findings"]
@@ -136,6 +140,7 @@ mod tests {
         let report = store.rounds_report(Timestamp(0)).unwrap();
         assert_eq!(report.tickets, 3);
         assert_eq!(report.per_ticket, [1, 1, 0, 0, 1]);
+        assert_eq!(report.fix_rounds, 7);
         assert!((rounds_of(&report, Cause::Implementation) - 2.0 / 3.0).abs() < 1e-9);
         assert!((rounds_of(&report, Cause::TestGap) - 1.0 / 3.0).abs() < 1e-9);
     }

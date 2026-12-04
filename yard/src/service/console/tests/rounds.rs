@@ -54,17 +54,19 @@ fn the_rounds_report_counts_missing_part_notes_per_filer_over_its_window() {
         passed(&world, id, description);
     }
     let merged = filed(&world, "flywheel", "Merged");
-    // One fix round, sent two findings the store has no cause for: each
-    // reads as `implementation`.
+    // One fix round sent two findings the store has no cause for (each reads
+    // as `implementation`), and one CI fix sent none: `implementation` is
+    // one round of two, 50%, not 100%.
     for (name, payload) in [
         ("fix.done", json!({"findings": [901, 902]})),
+        ("fix.done", json!({})),
         ("merge.done", json!({})),
     ] {
         world.store.append_event(merged, name, &payload).unwrap();
     }
     let one = json!([
-        {"rounds": "0", "tickets": 0}, {"rounds": "1", "tickets": 1},
-        {"rounds": "2", "tickets": 0}, {"rounds": "3", "tickets": 0},
+        {"rounds": "0", "tickets": 0}, {"rounds": "1", "tickets": 0},
+        {"rounds": "2", "tickets": 1}, {"rounds": "3", "tickets": 0},
         {"rounds": "4+", "tickets": 0},
     ]);
     assert_eq!(
@@ -72,7 +74,7 @@ fn the_rounds_report_counts_missing_part_notes_per_filer_over_its_window() {
         json!({
             "tickets": 1,
             "per_ticket": one,
-            "by_cause": [{"cause": "implementation", "rounds": 1.0, "share": 100}],
+            "by_cause": [{"cause": "implementation", "rounds": 1.0, "share": 50}],
             "description_notes": [
                 {"filer": "surveyor", "notes": 2},
                 {"filer": "owner", "notes": 1},
@@ -85,7 +87,7 @@ fn the_rounds_report_counts_missing_part_notes_per_filer_over_its_window() {
         json!({
             "tickets": 1,
             "per_ticket": one,
-            "by_cause": [{"cause": "implementation", "rounds": 1.0, "share": 100}],
+            "by_cause": [{"cause": "implementation", "rounds": 1.0, "share": 50}],
             "description_notes": [
                 {"filer": "surveyor", "notes": 2},
                 {"filer": "flywheel", "notes": 1},
