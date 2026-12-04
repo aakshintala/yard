@@ -1835,6 +1835,9 @@ impl Conductor<'_> {
         }
         brief.push_str("\n\n## Amendments\n\n");
         brief.push_str(&amendments(self.store, ticket.id)?);
+        if let Some(found) = crate::store::pending_override(&self.store.events(ticket.id)?) {
+            brief.push_str(&override_section(found));
+        }
         Ok(brief)
     }
 
@@ -3836,6 +3839,27 @@ fn ci_missing_report(
         seen: format!("no check started on {short} in {minutes} minutes"),
         logs: Vec::new(),
     })
+}
+
+/// What the job after an override's unpark is told: the refused command,
+/// the decision and its ratification, and to run the command once, word for
+/// word (identities.md ticket 18).
+fn override_section(found: &serde_json::Value) -> String {
+    let part = |key: &str| found[key].as_str().unwrap_or("not recorded").to_string();
+    format!(
+        "\n## A refused command, overridden\n\n\
+         A guard refused this command in an earlier job on this ticket:\n\n    {command}\n\n\
+         {decision}, made by {decided_by} and ratified by {ratified_by}, rules that refusal \
+         false: {text}\n\n\
+         Run that command once, word for word, as part of this job. Do not reword, split or \
+         wrap it. If it is refused again, do not try another way: end with the \
+         `STATUS: BLOCKED denied:` line.\n",
+        command = part("command"),
+        decision = part("decision"),
+        decided_by = part("decided_by"),
+        ratified_by = part("ratified_by"),
+        text = part("text"),
+    )
 }
 
 /// The ticket's settled decisions and its live `ticket` decision posts,

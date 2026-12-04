@@ -125,6 +125,29 @@ pub enum Command {
         /// A file holding the note, or `-` for stdin.
         #[arg(long)]
         note_file: Option<PathBuf>,
+        /// Override a `denied` park: a guard refused the command and a
+        /// ratified team decision, `--decision`, rules the refusal false.
+        /// The next job runs the recorded command once, word for word.
+        #[arg(
+            long = "override",
+            id = "override",
+            requires = "decision",
+            conflicts_with_all = ["note", "note_file"]
+        )]
+        #[serde(default)]
+        overrides: bool,
+        /// The decision, `D-<ticket>-<n>`: a team decision on this ticket,
+        /// ratified by a role other than the one that made it, whose text
+        /// holds the refused command byte for byte.
+        #[arg(long, requires = "override")]
+        #[serde(default)]
+        decision: Option<String>,
+        /// The role ran the command itself, from outside the lane's
+        /// worktree: recorded as `override.ran`, and the job goes on
+        /// without running it.
+        #[arg(long, requires = "override")]
+        #[serde(default)]
+        ran: bool,
     },
     /// Leave guidance for a ticket's next job: a `ticket` decision, which
     /// every later brief on the ticket carries. It goes to the park's taker
@@ -1871,8 +1894,30 @@ pub fn execute_store_guarded(
         Command::Unpark {
             ticket,
             by,
+            overrides: true,
+            decision,
+            ran,
+            ..
+        } => {
+            // yardd reads the pushed commits before it calls here; a store
+            // run alone cannot, and so refuses a push recorded as run.
+            let pushed = Err("only yardd reads a worktree's commits".to_string());
+            unpark_override(
+                store,
+                config,
+                (*ticket, named(by)?),
+                decision,
+                *ran,
+                &pushed,
+                guard,
+            )
+        }
+        Command::Unpark {
+            ticket,
+            by,
             note,
             note_file,
+            ..
         } => {
             let by = named(by)?;
             let note = match (note, note_file.as_deref()) {
@@ -2138,6 +2183,38 @@ fn owner_said_at(
         )));
     }
     Ok(at)
+}
+
+/// `yard unpark --override --decision <D> [--ran]`: see
+/// [`Store::unpark_override`]. `pushed` is the paths the commits a `--ran`
+/// push would push change, or why they could not be read.
+pub fn unpark_override(
+    store: &Store,
+    config: &Config,
+    (ticket, by): (TicketId, &str),
+    decision: &Option<String>,
+    ran: bool,
+    pushed: &Result<Vec<String>, String>,
+    guard: Guard<'_>,
+) -> Result<Output, CliError> {
+    let decision = decision
+        .as_deref()
+        .ok_or_else(|| CliError::Usage("give --decision".to_string()))?;
+    let roles = config.role_names();
+    let request = crate::store::OverrideRequest {
+        by,
+        decision,
+        ran,
+        roles: &roles,
+    };
+    let row = store.unpark_override(ticket, &request, pushed, guard)?;
+    let text = match ran {
+        true => format!("{by} ran the refused command under {decision}; {ticket} may go on"),
+        false => format!(
+            "{ticket} may run again: its next job runs the refused command once, under {decision}"
+        ),
+    };
+    Output::new(row, text)
 }
 
 /// The longest note `yard unpark --note` takes, in characters.
@@ -4008,6 +4085,100 @@ mod tests {
     }
 
     const NOTE: &str = "Keep that commit and go on.";
+
+    /// Identities 18 end to end: a build refused a push parks `denied`; an
+    /// override under a ratified decision sends the next build the command
+    /// to run once; refused again, the park says so and only `--ran` is
+    /// taken, which a store run alone refuses, since it cannot read the
+    /// commits a push would push.
+    #[test]
+    fn an_override_reaches_the_next_brief_and_a_second_refusal_takes_only_ran() {
+        use crate::ports::job_runner::{Blocked, BlockedKind};
+        use crate::store::DecisionKind;
+
+        const PUSH: &str = "git push origin HEAD:yard/t-1";
+        let world = World::new("override");
+        world.new_ticket("Work", &[]);
+        let denied = || {
+            JobOutput::Blocked(Blocked {
+                kind: BlockedKind::Denied,
+                text: format!("{PUSH} | cwd: /lane | refused by: no pushes"),
+                command: Some(PUSH.to_string()),
+                cwd: Some("/lane".to_string()),
+                refused: Some("no pushes".to_string()),
+                reading: None,
+            })
+        };
+        world
+            .jobs
+            .script(JobKind::Build, JobState::Failed, denied());
+        world
+            .jobs
+            .script(JobKind::Build, JobState::Failed, denied());
+        let park = drive(&world);
+        assert_eq!(park.value["report"]["reason"], "denied", "{}", park.text);
+        let text = format!("The guard is wrong: `{PUSH}` pushes the ticket's own branch.");
+        let decision = world
+            .store
+            .record_decision(
+                TicketId(1),
+                DecisionKind::Team,
+                &text,
+                None,
+                Some("surveyor"),
+                Some("flywheel"),
+            )
+            .unwrap()
+            .name();
+        let base = ["unpark", "t-1", "--by", "flywheel", "--override"];
+        let missing = Cli::try_parse_from(["yard", "--config", "x"].iter().chain(&base));
+        assert!(missing.is_err(), "--override needs --decision");
+        let override_ = [&base[..], &["--decision", &decision]].concat();
+        let noted = [&override_[..], &["--note", "go"]].concat();
+        let both = Cli::try_parse_from(["yard", "--config", "x"].iter().chain(&noted));
+        assert!(both.is_err(), "--override takes no note");
+        world.yard(&override_).unwrap();
+
+        let again = drive(&world);
+        assert_eq!(again.value["report"]["reason"], "denied", "{}", again.text);
+        let builds: Vec<_> = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Build)
+            .collect();
+        assert_eq!(builds.len(), 2);
+        assert!(!builds[0].brief.contains("A refused command, overridden"));
+        let brief = &builds[1].brief;
+        assert!(
+            brief.contains("## A refused command, overridden"),
+            "{brief}"
+        );
+        assert!(brief.contains(&format!("    {PUSH}\n")), "{brief}");
+        assert!(
+            brief.contains(&format!(
+                "{decision}, made by surveyor and ratified by flywheel, rules that refusal false"
+            )),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("Run that command once, word for word"),
+            "{brief}"
+        );
+
+        let record = world.store.events(TicketId(1)).unwrap();
+        let last = record
+            .iter()
+            .rev()
+            .find(|row| row.name == "parked")
+            .unwrap();
+        assert_eq!(last.payload["refused_twice"], json!(true));
+        let retry = world.yard(&override_).unwrap_err().to_string();
+        assert!(retry.contains("the one retry is spent"), "{retry}");
+        let ran = [&override_[..], &["--ran"]].concat();
+        let ran = world.yard(&ran).unwrap_err().to_string();
+        assert!(ran.contains("could not read the commits"), "{ran}");
+    }
 
     /// `unpark --note` records one `role` decision and one `unparked`; the
     /// next build brief and the PR it opens carry the note.

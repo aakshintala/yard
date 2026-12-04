@@ -575,7 +575,35 @@ impl Server {
                     false => Ok(()),
                 };
                 let stdin = &mut request.stdin.as_bytes();
-                execute_store_guarded(command, &store, &self.config, stdin, &guard)
+                match command {
+                    // A push a role records as run is checked against the
+                    // commits it pushes, read on the ticket's host before
+                    // the write's transaction.
+                    Command::Unpark {
+                        ticket,
+                        by,
+                        overrides: true,
+                        decision,
+                        ran: true,
+                        ..
+                    } => {
+                        let pushed = self
+                            .lanes
+                            .pushed_paths(*ticket)
+                            .map_err(|error| error.to_string());
+                        let who = (*ticket, named(by)?);
+                        crate::cli::unpark_override(
+                            &store,
+                            &self.config,
+                            who,
+                            decision,
+                            true,
+                            &pushed,
+                            &guard,
+                        )
+                    }
+                    _ => execute_store_guarded(command, &store, &self.config, stdin, &guard),
+                }
             }
         }
     }

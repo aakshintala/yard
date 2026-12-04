@@ -1,0 +1,783 @@
+//! An override of a `denied` park under a ratified team decision
+//! (`docs/design/identities.md` ticket 18, `docs/design/parks.md`).
+//!
+//! yardd checks only what it can check exactly, and refuses when it cannot
+//! (D-142-1). The rest is policy in parks.md's `denied` row.
+
+use serde_json::{Value, json};
+
+use super::{EventRow, Store, StoreError};
+use crate::types::TicketId;
+
+/// The remote every worktree pushes to.
+const REMOTE: &str = "origin";
+
+/// The event a role appends when it ran a refused command for the job.
+pub const OVERRIDE_RAN: &str = "override.ran";
+
+/// The refused command a `denied` park's `seen` records, when the job gave
+/// one.
+pub fn denied_command(seen: &str) -> Option<&str> {
+    seen.lines()
+        .find_map(|line| line.strip_prefix("command: "))
+        .filter(|command| !command.is_empty() && *command != "not given")
+}
+
+/// Whether a `denied` park about to be appended to `rows` with `seen` is
+/// the second refusal in a row of one job's command: the last release is
+/// an override's `unparked` for the same command, no park came after it,
+/// and the one job started since is the job the override's brief went to.
+pub fn refused_twice(rows: &[EventRow], seen: &str) -> bool {
+    let Some(command) = denied_command(seen) else {
+        return false;
+    };
+    let Some(at) = rows
+        .iter()
+        .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))
+    else {
+        return false;
+    };
+    let release = &rows[at];
+    let after = &rows[at + 1..];
+    release.payload["override"]["command"].as_str() == Some(command)
+        && !after.iter().any(|row| row.name == "parked")
+        && after.iter().filter(|row| row.name == "job.started").count() == 1
+}
+
+/// The override the next job's brief carries: the `unparked` payload's
+/// `override`, while no job has started since that release.
+pub fn pending_override(rows: &[EventRow]) -> Option<&Value> {
+    let at = rows
+        .iter()
+        .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))?;
+    let release = &rows[at];
+    let started = rows[at + 1..].iter().any(|row| row.name == "job.started");
+    let found = release.payload.get("override")?;
+    (!started && found.is_object()).then_some(found)
+}
+
+/// What yardd knows of a ticket for a `--ran` check.
+pub struct RanScope<'a> {
+    /// The ticket's repo, `owner/name`.
+    pub repo: String,
+    /// The branches the ticket's work is on: yard's own and an imported one.
+    pub branches: Vec<String>,
+    /// The ticket's pull request, once opened.
+    pub pr: Option<i64>,
+    /// The paths the commits to be pushed change, or why they could not be
+    /// read.
+    pub pushed: &'a Result<Vec<String>, String>,
+}
+
+/// An `--override` request: who, under which decision, and whether the
+/// role ran the command itself.
+pub struct OverrideRequest<'a> {
+    pub by: &'a str,
+    pub decision: &'a str,
+    pub ran: bool,
+    /// The configured roles: a ratifier must be one.
+    pub roles: &'a [&'a str],
+}
+
+impl Store {
+    /// `yard unpark --override --decision <D>`: release a `denied` park
+    /// under a ratified team decision whose text holds the park's recorded
+    /// command. Without `ran`, `unparked` carries the override, and the next
+    /// job's brief tells the job to run the command once. With `ran`,
+    /// `override.ran` records that the role ran it, and the job goes on.
+    /// `check` runs inside the transaction; any refusal writes nothing.
+    pub fn unpark_override(
+        &self,
+        ticket: TicketId,
+        request: &OverrideRequest<'_>,
+        pushed: &Result<Vec<String>, String>,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<EventRow, StoreError> {
+        let refuse = |reason: String| StoreError::Refused { ticket, reason };
+        self.atomically(|| {
+            check().map_err(refuse)?;
+            let rows = self.events(ticket)?;
+            let open = rows
+                .iter()
+                .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))
+                .map_or(rows.as_slice(), |at| &rows[at + 1..]);
+            let Some(park) = open.iter().rev().find(|row| row.name == "parked") else {
+                return Err(refuse(format!("{ticket} is not parked")));
+            };
+            let reason = park.payload["reason"].as_str().unwrap_or_default();
+            if reason != "denied" {
+                return Err(refuse(format!(
+                    "{ticket} is parked `{reason}`, not `denied`: an override is for a command \
+                     a guard refused"
+                )));
+            }
+            let seen = park.payload["seen"].as_str().unwrap_or_default();
+            let Some(command) = denied_command(seen) else {
+                return Err(refuse(format!(
+                    "{ticket}'s park records no refused command, so no decision can name it"
+                )));
+            };
+            if park.payload["refused_twice"] == json!(true) && !request.ran {
+                return Err(refuse(format!(
+                    "`{command}` was refused twice in a row: the one retry is spent. A role \
+                     that made or ratified the decision may run it and record \
+                     `--override --ran`, or the park goes to the owner"
+                )));
+            }
+            let decision = self.override_decision(ticket, request, command)?;
+            let name = decision.name();
+            let mut payload = json!({ "by": request.by, "ruling": name });
+            if request.ran {
+                let ran_by = [
+                    decision.decided_by.as_deref(),
+                    decision.ratified_by.as_deref(),
+                ];
+                if !ran_by.contains(&Some(request.by)) {
+                    return Err(refuse(format!(
+                        "{} neither made nor ratified {name}: only the role that made it or the \
+                         one that ratified it runs the command",
+                        request.by
+                    )));
+                }
+                ran_allowed(command, &self.ran_scope(ticket, pushed)?).map_err(refuse)?;
+                let ran = json!({ "command": command, "by": request.by, "decision": name });
+                self.append_event(ticket, OVERRIDE_RAN, &ran)?;
+            } else {
+                payload["override"] = json!({
+                    "decision": name,
+                    "command": command,
+                    "text": decision.text,
+                    "decided_by": decision.decided_by,
+                    "ratified_by": decision.ratified_by,
+                });
+            }
+            self.append_event(ticket, crate::dispatcher::UNPARKED, &payload)
+        })
+    }
+
+    /// The ticket's repo, branches and pull request, for [`ran_allowed`].
+    fn ran_scope<'a>(
+        &self,
+        ticket: TicketId,
+        pushed: &'a Result<Vec<String>, String>,
+    ) -> Result<RanScope<'a>, StoreError> {
+        let found = self.ticket(ticket)?;
+        let mut branches = vec![format!("yard/{ticket}")];
+        branches.extend(found.branch.clone());
+        let pr = self
+            .events(ticket)?
+            .iter()
+            .rev()
+            .find(|row| row.name == "open_pr.done")
+            .and_then(|row| row.payload["pr"].as_i64());
+        Ok(RanScope {
+            repo: found.repo,
+            branches,
+            pr,
+            pushed,
+        })
+    }
+
+    /// The decision an override names, checked: on this ticket, a team
+    /// decision ratified by a role other than the one that made it, not
+    /// retracted, and its text holding `command` byte for byte.
+    fn override_decision(
+        &self,
+        ticket: TicketId,
+        request: &OverrideRequest<'_>,
+        command: &str,
+    ) -> Result<super::Decision, StoreError> {
+        let refuse = |reason: String| StoreError::Refused { ticket, reason };
+        let name = request.decision;
+        let own = format!("D-{}-", ticket.0);
+        let Some(n) = name.strip_prefix(&own).and_then(|n| n.parse::<i64>().ok()) else {
+            return Err(refuse(format!(
+                "{name} is not a decision on {ticket}: a decision covers a refusal on its own \
+                 ticket, named D-{}-<n>",
+                ticket.0
+            )));
+        };
+        let Some(decision) = self.decisions(ticket)?.into_iter().find(|d| d.n == n) else {
+            return Err(refuse(format!("{ticket} has no decision {name}")));
+        };
+        if decision.kind != super::DecisionKind::Team {
+            return Err(refuse(format!(
+                "{name} is not a team decision: an override needs one a second role ratified"
+            )));
+        }
+        if decision.retracted_at.is_some() {
+            return Err(refuse(format!("{name} was retracted")));
+        }
+        let Some(decided_by) = decision.decided_by.as_deref() else {
+            return Err(refuse(format!("{name} records no role that made it")));
+        };
+        let Some(ratified_by) = decision.ratified_by.as_deref() else {
+            return Err(refuse(format!(
+                "{name} is not ratified: a role other than {decided_by} ratifies it first"
+            )));
+        };
+        if ratified_by == decided_by {
+            return Err(refuse(format!(
+                "{name} was ratified by {decided_by}, the role that made it: a second role \
+                 ratifies it"
+            )));
+        }
+        for (what, role) in [("made", decided_by), ("ratified", ratified_by)] {
+            if !request.roles.contains(&role) {
+                return Err(refuse(format!(
+                    "{name} was {what} by {role}, which is not a role: a lane never decides or \
+                     ratifies"
+                )));
+            }
+        }
+        if !decision.text.contains(command) {
+            return Err(refuse(format!(
+                "{name}'s text does not hold the refused command byte for byte: `{command}`"
+            )));
+        }
+        Ok(decision)
+    }
+}
+
+/// Whether a role may have run `command` for the job, as far as yardd can
+/// check (D-142-1, part 4): one simple command, then a `git push` of the
+/// ticket's branch or wip ref that is not forced and changes no workflow
+/// file, or `gh pr create|ready|comment` on the ticket's own branch or pull
+/// request in its repo. Everything else is refused.
+pub fn ran_allowed(command: &str, scope: &RanScope<'_>) -> Result<(), String> {
+    const COMPOUND: [&str; 11] = ["&&", "||", ";", "|", "&", "`", "$", ">", "<", "\n", "\r"];
+    if let Some(found) = COMPOUND.iter().find(|mark| command.contains(*mark)) {
+        return Err(format!(
+            "`{command}` is not one simple command (it holds `{}`): yardd checks only a \
+             simple command",
+            found.escape_debug()
+        ));
+    }
+    let words = split_words(command)
+        .ok_or_else(|| format!("`{command}` has an unclosed quote or a trailing backslash"))?;
+    if words.iter().any(|word| word == "cd") {
+        return Err(format!(
+            "`{command}` changes directory: yardd checks only a simple command"
+        ));
+    }
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["git", "push", rest @ ..] => push_allowed(rest, scope),
+        [
+            "gh",
+            "pr",
+            kind @ ("create" | "ready" | "comment"),
+            rest @ ..,
+        ] => gh_allowed(kind, rest, scope),
+        _ => Err(format!(
+            "`{command}` is not a command yardd lets a role record as run: only a `git push` of \
+             the ticket's branch and `gh pr create`, `ready` or `comment` on its pull request. \
+             Move the park to the owner"
+        )),
+    }
+}
+
+/// A `git push`'s arguments: `origin` and one refspec to the ticket's branch
+/// or wip ref, `-u` at most, and no workflow file in what it pushes.
+fn push_allowed(args: &[&str], scope: &RanScope<'_>) -> Result<(), String> {
+    let mut positional = Vec::new();
+    for arg in args {
+        match *arg {
+            "-u" | "--set-upstream" => {}
+            flag if flag.starts_with('-') => {
+                return Err(format!(
+                    "`git push {flag}` is refused: yardd records a push with no option but `-u`, \
+                     never a forced or a deleting one"
+                ));
+            }
+            word => positional.push(word),
+        }
+    }
+    let [remote, refspec] = positional.as_slice() else {
+        return Err(
+            "a push records only with a remote and exactly one refspec, `git push origin <src>:<branch>`"
+                .to_string(),
+        );
+    };
+    if *remote != REMOTE {
+        return Err(format!(
+            "the push is to `{remote}`, not the ticket's repo's remote `{}`",
+            REMOTE
+        ));
+    }
+    if refspec.starts_with('+') {
+        return Err(format!("`{refspec}` is a forced refspec"));
+    }
+    let (source, target) = refspec.split_once(':').unwrap_or((refspec, refspec));
+    if source.is_empty() {
+        return Err(format!("`{refspec}` deletes the remote ref"));
+    }
+    let target = target.strip_prefix("refs/heads/").unwrap_or(target);
+    let allowed = scope
+        .branches
+        .iter()
+        .any(|branch| target == branch || target == crate::ports::git::wip_ref(branch));
+    if !allowed {
+        return Err(format!(
+            "the push is to `{target}`, not the ticket's branch ({}) or its wip ref",
+            scope.branches.join(", ")
+        ));
+    }
+    match scope.pushed {
+        Err(error) => Err(format!(
+            "yardd could not read the commits to be pushed, so cannot check them for a \
+             workflow file: {error}"
+        )),
+        Ok(paths) => match paths
+            .iter()
+            .find(|path| path.starts_with(".github/workflows/"))
+        {
+            Some(path) => Err(format!(
+                "the commits to be pushed change `{path}`: a workflow edit is not a role's to push"
+            )),
+            None => Ok(()),
+        },
+    }
+}
+
+/// The `gh pr` flags that take a value, whose value is no pull request.
+const GH_VALUE_FLAGS: [&str; 25] = [
+    "-b",
+    "--body",
+    "-F",
+    "--body-file",
+    "-R",
+    "--repo",
+    "-t",
+    "--title",
+    "-B",
+    "--base",
+    "-H",
+    "--head",
+    "-a",
+    "--assignee",
+    "-l",
+    "--label",
+    "-m",
+    "--milestone",
+    "-p",
+    "--project",
+    "-r",
+    "--reviewer",
+    "-T",
+    "--template",
+    "--recover",
+];
+
+/// A `gh pr create|ready|comment`'s arguments: the ticket's repo when one is
+/// named, and the ticket's branch (`create --head`) or pull request.
+fn gh_allowed(kind: &str, args: &[&str], scope: &RanScope<'_>) -> Result<(), String> {
+    let mut flags: Vec<(&str, &str)> = Vec::new();
+    let mut positional = Vec::new();
+    let mut at = 0;
+    while at < args.len() {
+        let arg = args[at];
+        if let Some((flag, value)) = arg.split_once('=').filter(|_| arg.starts_with("--")) {
+            flags.push((flag, value));
+        } else if GH_VALUE_FLAGS.contains(&arg) {
+            let value = args
+                .get(at + 1)
+                .ok_or_else(|| format!("`{arg}` is given no value"))?;
+            flags.push((arg, value));
+            at += 1;
+        } else if let Some(value) = arg.strip_prefix("-R").filter(|v| !v.is_empty()) {
+            flags.push(("-R", value));
+        } else if !arg.starts_with('-') {
+            positional.push(arg);
+        }
+        at += 1;
+    }
+    let named = |names: [&'static str; 2]| -> Vec<&str> {
+        flags
+            .iter()
+            .filter(|(flag, _)| names.contains(flag))
+            .map(|(_, value)| *value)
+            .collect()
+    };
+    for repo in named(["-R", "--repo"]) {
+        if repo != scope.repo {
+            return Err(format!(
+                "`--repo {repo}` is not the ticket's repo `{}`",
+                scope.repo
+            ));
+        }
+    }
+    let own_branch = |branch: &str| scope.branches.iter().any(|own| own == branch);
+    if kind == "create" {
+        let heads = named(["-H", "--head"]);
+        return match heads.as_slice() {
+            [head] if own_branch(head) => Ok(()),
+            [head] => Err(format!("`--head {head}` is not the ticket's branch")),
+            _ => Err(
+                "`gh pr create` records only with `--head <the ticket's branch>`: run from \
+                 outside the worktree, it would otherwise take another branch"
+                    .to_string(),
+            ),
+        };
+    }
+    let [target] = positional.as_slice() else {
+        return Err(format!(
+            "`gh pr {kind}` records only with the ticket's pull request named once: run from \
+             outside the worktree, it would otherwise take another"
+        ));
+    };
+    let number = target.trim_start_matches('#').parse::<i64>().ok();
+    let ours = own_branch(target) || (number.is_some() && number == scope.pr);
+    match ours {
+        true => Ok(()),
+        false => Err(format!(
+            "`{target}` is not the ticket's pull request or branch"
+        )),
+    }
+}
+
+/// A command's words as a POSIX shell splits them, quotes removed: `None`
+/// for an unclosed quote or a trailing backslash.
+fn split_words(command: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut started = false;
+    let mut chars = command.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                started = true;
+                loop {
+                    match chars.next()? {
+                        '\'' => break,
+                        c => word.push(c),
+                    }
+                }
+            }
+            '"' => {
+                started = true;
+                loop {
+                    match chars.next()? {
+                        '"' => break,
+                        '\\' => word.push(chars.next()?),
+                        c => word.push(c),
+                    }
+                }
+            }
+            '\\' => {
+                started = true;
+                word.push(chars.next()?);
+            }
+            c if c.is_whitespace() => {
+                if started {
+                    words.push(std::mem::take(&mut word));
+                    started = false;
+                }
+            }
+            c => {
+                started = true;
+                word.push(c);
+            }
+        }
+    }
+    if started {
+        words.push(word);
+    }
+    Some(words)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::store::DecisionKind;
+    use crate::store::testing::{store, ticket};
+
+    const PUSH: &str = "git push origin HEAD:yard/t-1";
+    const ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
+
+    fn seen(command: &str) -> String {
+        format!(
+            "the build job says a guard refused a command it needs: x\ncommand: {command}\n\
+             cwd: /lanes/t-1\nrefused: Bash(git push:*) is not allowed\nhost: mac\njob: 3"
+        )
+    }
+
+    fn park(store: &Store, id: TicketId, command: &str) -> EventRow {
+        let payload = json!({"step": "build", "reason": "denied", "seen": seen(command)});
+        store.append_event(id, "parked", &payload).unwrap()
+    }
+
+    fn decide(store: &Store, id: TicketId, text: &str, by: &str, ratified: Option<&str>) -> String {
+        store
+            .record_decision(id, DecisionKind::Team, text, None, Some(by), ratified)
+            .unwrap()
+            .name()
+    }
+
+    fn request<'a>(by: &'a str, decision: &'a str, ran: bool) -> OverrideRequest<'a> {
+        OverrideRequest {
+            by,
+            decision,
+            ran,
+            roles: &ROLES,
+        }
+    }
+
+    fn clean() -> Result<Vec<String>, String> {
+        Ok(vec!["src/lib.rs".to_string()])
+    }
+
+    fn refusal(result: Result<EventRow, StoreError>) -> String {
+        match result {
+            Err(StoreError::Refused { reason, .. }) => reason,
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+
+    fn ruled(text: &str) -> String {
+        format!("The guard is wrong to refuse a push of the ticket's own branch: {text}")
+    }
+
+    #[test]
+    fn an_override_is_refused_naming_what_is_missing() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let other = ticket(&store, "two", &[]).id;
+        park(&store, id, PUSH);
+        let ok = || Ok(());
+        let unratified = decide(&store, id, &ruled(PUSH), "surveyor", None);
+        let own = decide(&store, id, &ruled(PUSH), "surveyor", Some("surveyor"));
+        let lane = decide(&store, id, &ruled(PUSH), "surveyor", Some("lane:t-1"));
+        // One byte off: a second space.
+        let off = decide(
+            &store,
+            id,
+            &ruled("git push  origin HEAD:yard/t-1"),
+            "surveyor",
+            Some("flywheel"),
+        );
+        let elsewhere = decide(&store, other, &ruled(PUSH), "surveyor", Some("flywheel"));
+        let cases = [
+            ("D-1-9", "has no decision D-1-9"),
+            (unratified.as_str(), "is not ratified"),
+            (own.as_str(), "ratified by surveyor, the role that made it"),
+            (lane.as_str(), "which is not a role"),
+            (
+                off.as_str(),
+                "does not hold the refused command byte for byte",
+            ),
+            (elsewhere.as_str(), "is not a decision on t-1"),
+        ];
+        for (decision, why) in cases {
+            let reason = refusal(store.unpark_override(
+                id,
+                &request("flywheel", decision, false),
+                &clean(),
+                ok,
+            ));
+            assert!(reason.contains(why), "{decision}: {reason}");
+        }
+        assert!(
+            store
+                .events(id)
+                .unwrap()
+                .iter()
+                .all(|row| row.name != "unparked")
+        );
+    }
+
+    #[test]
+    fn an_override_of_a_park_that_is_not_denied_is_refused() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let payload = json!({"step": "build", "reason": "job_failed", "seen": seen(PUSH)});
+        store.append_event(id, "parked", &payload).unwrap();
+        let name = decide(&store, id, &ruled(PUSH), "surveyor", Some("flywheel"));
+        let reason = refusal(store.unpark_override(
+            id,
+            &request("flywheel", &name, false),
+            &clean(),
+            || Ok(()),
+        ));
+        assert!(reason.contains("not `denied`"), "{reason}");
+    }
+
+    /// The accepted override, the retry's brief, the second refusal, a
+    /// plain override then refused, and `--ran` by the decider.
+    #[test]
+    fn an_override_retries_once_then_takes_only_a_ran() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        park(&store, id, PUSH);
+        let name = decide(&store, id, &ruled(PUSH), "surveyor", Some("flywheel"));
+        let row = store
+            .unpark_override(id, &request("flywheel", &name, false), &clean(), || Ok(()))
+            .unwrap();
+        assert_eq!(row.name, "unparked");
+        assert_eq!(row.payload["ruling"], json!(name));
+        assert_eq!(row.payload["override"]["command"], json!(PUSH));
+        assert_eq!(row.payload["override"]["ratified_by"], json!("flywheel"));
+        let rows = store.events(id).unwrap();
+        assert_eq!(pending_override(&rows).unwrap()["decision"], json!(name));
+        store
+            .append_event(id, "job.started", &json!({"job": 4, "revision": 1}))
+            .unwrap();
+        assert_eq!(pending_override(&store.events(id).unwrap()), None);
+        // The retry is refused too.
+        let again = park(&store, id, PUSH);
+        assert_eq!(again.payload["refused_twice"], json!(true));
+        let reason = refusal(store.unpark_override(
+            id,
+            &request("flywheel", &name, false),
+            &clean(),
+            || Ok(()),
+        ));
+        assert!(reason.contains("the one retry is spent"), "{reason}");
+        // A third role may not record it as run; the decider may.
+        let reason = refusal(store.unpark_override(
+            id,
+            &request("switchyard", &name, true),
+            &clean(),
+            || Ok(()),
+        ));
+        assert!(reason.contains("neither made nor ratified"), "{reason}");
+        let row = store
+            .unpark_override(id, &request("surveyor", &name, true), &clean(), || Ok(()))
+            .unwrap();
+        assert_eq!(row.payload, json!({"by": "surveyor", "ruling": name}));
+        let rows = store.events(id).unwrap();
+        let ran = &rows[rows.len() - 2];
+        assert_eq!(ran.name, OVERRIDE_RAN);
+        assert_eq!(
+            ran.payload,
+            json!({"command": PUSH, "by": "surveyor", "decision": name})
+        );
+        assert_eq!(pending_override(&rows), None);
+    }
+
+    /// A later job refused the same command is a first refusal again, and
+    /// the same decision covers it on this ticket.
+    #[test]
+    fn a_decision_is_reused_on_its_ticket_for_a_later_job() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        park(&store, id, PUSH);
+        let name = decide(&store, id, &ruled(PUSH), "surveyor", Some("flywheel"));
+        let retry = request("flywheel", &name, false);
+        store
+            .unpark_override(id, &retry, &clean(), || Ok(()))
+            .unwrap();
+        for job in [4, 5] {
+            store
+                .append_event(id, "job.started", &json!({"job": job, "revision": 1}))
+                .unwrap();
+        }
+        let later = park(&store, id, PUSH);
+        assert_eq!(later.payload.get("refused_twice"), None);
+        store
+            .unpark_override(id, &retry, &clean(), || Ok(()))
+            .unwrap();
+    }
+
+    #[test]
+    fn ran_is_refused_for_a_command_outside_the_listed_kinds() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let merge = "gh pr merge 7 --squash";
+        park(&store, id, merge);
+        let name = decide(&store, id, &ruled(merge), "surveyor", Some("flywheel"));
+        let reason =
+            refusal(
+                store.unpark_override(id, &request("surveyor", &name, true), &clean(), || Ok(())),
+            );
+        assert!(reason.contains("Move the park to the owner"), "{reason}");
+    }
+
+    fn scope(pushed: &Result<Vec<String>, String>) -> RanScope<'_> {
+        RanScope {
+            repo: "example/widgets".to_string(),
+            branches: vec!["yard/t-1".to_string()],
+            pr: Some(7),
+            pushed,
+        }
+    }
+
+    #[test]
+    fn ran_allows_only_what_yardd_can_check() {
+        let clean = clean();
+        let workflow = Ok(vec![".github/workflows/ci.yml".to_string()]);
+        let unread = Err("no worktree".to_string());
+        let allowed = [
+            PUSH,
+            "git push origin yard/t-1",
+            "git push -u origin abc123:refs/heads/yard/t-1",
+            "git push origin abc123:refs/yard/wip/yard/t-1",
+            "gh pr ready 7",
+            "gh pr comment 7 --body 'done, see the log'",
+            "gh pr comment yard/t-1 -R example/widgets --body-file /tmp/body.md",
+            "gh pr create --head yard/t-1 --title 'T' --body-file /tmp/b.md",
+        ];
+        for command in allowed {
+            let result = ran_allowed(command, &scope(&clean));
+            assert_eq!(result, Ok(()), "{command}");
+        }
+        let refused = [
+            (
+                "git push origin HEAD:yard/t-1 && echo ok",
+                "not one simple command",
+            ),
+            ("gh pr comment 7 --body 'a; b'", "not one simple command"),
+            ("cd /lanes/t-1 && git push", "not one simple command"),
+            (
+                "git push origin $(git rev-parse HEAD):yard/t-1",
+                "not one simple command",
+            ),
+            (
+                "git push origin HEAD:yard/t-1 > /dev/null",
+                "not one simple command",
+            ),
+            (
+                "git push -f origin HEAD:yard/t-1",
+                "`git push -f` is refused",
+            ),
+            (
+                "git push --force-with-lease origin HEAD:yard/t-1",
+                "is refused",
+            ),
+            ("git push origin +HEAD:yard/t-1", "forced refspec"),
+            ("git push origin :yard/t-1", "deletes the remote ref"),
+            ("git push origin HEAD:main", "not the ticket's branch"),
+            (
+                "git push upstream HEAD:yard/t-1",
+                "not the ticket's repo's remote",
+            ),
+            (
+                "git push origin HEAD:yard/t-1 HEAD:yard/t-2",
+                "exactly one refspec",
+            ),
+            (
+                "git -C /lanes/t-1 push origin HEAD:yard/t-1",
+                "not a command yardd lets",
+            ),
+            ("gh pr merge 7", "not a command yardd lets"),
+            ("gh pr ready 8", "not the ticket's pull request"),
+            ("gh pr ready", "named once"),
+            (
+                "gh pr comment 7 --repo other/repo --body x",
+                "not the ticket's repo",
+            ),
+            ("gh pr create --title T", "--head <the ticket's branch>"),
+            ("cargo test", "not a command yardd lets"),
+        ];
+        for (command, why) in refused {
+            let reason = ran_allowed(command, &scope(&clean)).unwrap_err();
+            assert!(reason.contains(why), "{command}: {reason}");
+        }
+        let reason = ran_allowed(PUSH, &scope(&workflow)).unwrap_err();
+        assert!(reason.contains(".github/workflows/ci.yml"), "{reason}");
+        let reason = ran_allowed(PUSH, &scope(&unread)).unwrap_err();
+        assert!(reason.contains("could not read the commits"), "{reason}");
+    }
+}
