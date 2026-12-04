@@ -412,7 +412,7 @@ An `unsettled`, `timeout` or `failed` activation is started once more, fresh, wi
 
 An activation starts with no file read, and a ruling can need the PR's diff, two copies of a document and a test run at the base. It hands that work to jobs of its own: readers and workers started with `delegate run`, or subagents of its own harness.
 
-- A job an activation starts does not delegate further. Its brief says so, as a sub-orchestrator's lane brief does today.
+- A job an activation starts does not delegate further. Its brief says so, as a sub-orchestrator's lane brief does today. How deep delegation may go is the roles' to decide as a team: it is a line of `briefs/activation.md`, changed by a pull request, and `yardd` enforces no depth. Whatever the depth, every job in the tree carries the activation's id, counts against the role's day and is stopped when the activation ends.
 - It reads and computes, and the activation makes every write to the store itself. The job runs with the activation's `YARD_ACTIVATION` and with `YARD_DELEGATED=1`, and without `YARD_TOKEN`. With `YARD_DELEGATED` set, the `yard` CLI refuses every write before it looks for a token, so it does not fall back to the role user's token file (identities.md section 2); reads still work.
 - This stops a mistaken write, not a hostile job. A delegated job runs as the role's user and could unset the variable; it is trusted as far as the activation that wrote its brief, and a write it made would be recorded under the role's name.
 - When the activation ends, `yardd` stops any of its jobs still running. Their time is inside `activation_max_minutes`.
@@ -686,7 +686,7 @@ Each choice this design left open, what was chosen and what was rejected.
 7. Who may change lessons. Chosen: the role only; the owner asks by note, and the note is the evidence the role records. Rejected: a console button to retire a lesson. It is one more signed write, and the role does not learn why.
 8. Experiment length. Chosen: 1 day of baseline and 3 days of activations (section 9). Rejected: 7 or 14 days each side, which is a month before the other roles can move. Rejected: 1 day each side, which measures cost and nothing the daily run or a 24-hour miss can show.
 9. Who may change a charter. Chosen: the owner for `## May decide` and for the authority file every brief carries; for every other part a team decision, proposed by one role and ratified and applied by another, never the charter's own role (section 1). Rejected: the owner for every edit; the role itself.
-10. Delegation. Chosen: an activation delegates reading and computing to jobs that cannot delegate further and cannot write to the store; their tokens count against the role's day (section 3). Rejected: no delegation; delegated jobs that write.
+10. Delegation. Chosen: an activation delegates reading and computing to jobs that cannot write to the store and, until the roles decide otherwise, cannot delegate further; their tokens count against the role's day (section 3). Rejected: no delegation; delegated jobs that write.
 11. The role's own recent decisions. Chosen: a line for each of the last 48 hours in every brief (section 6, part 7a). Rejected: leaving them to `yard read`, which an activation runs only when it thinks to.
 12. A scope for lessons about ruling. Chosen: `park:<reason>` (section 2c). Rejected: matching a lesson on the commands the role ran in its last activations, which needs a command log and shows the lesson after the mistake, not before.
 
@@ -837,7 +837,7 @@ Done when:
 Depends on: R5, R6.
 
 Done when:
-- [ ] `briefs/activation.md` drops "Do not delegate further" and says: delegate wide reads and test runs; a delegated job does not delegate and does not write to the store; every write is the activation's own.
+- [ ] `briefs/activation.md` drops "Do not delegate further" and says: delegate wide reads and test runs; a delegated job does not delegate (the one line that sets the depth) and does not write to the store; every write is the activation's own.
 - [ ] A job an activation starts has `YARD_ACTIVATION` and `YARD_DELEGATED=1` and no `YARD_TOKEN`. With `YARD_DELEGATED` set the CLI refuses every write and allows reads; tests show a write refused with a valid token file present for the user, and a read allowed.
 - [ ] `activations` gains `delegated_jobs` and `delegated_tokens`, filled at the end from the job records carrying the activation's id; `max_tokens_per_day` counts them. If `delegate` does not record the id, that change lands first.
 - [ ] At an activation's end `yardd` stops its jobs still running; a test on the fake runner shows it.
