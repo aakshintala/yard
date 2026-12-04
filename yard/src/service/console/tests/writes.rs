@@ -1108,45 +1108,126 @@ fn restart_workers_sends_nothing_when_the_commit_fails() {
 }
 
 #[test]
-fn a_stop_whose_job_stop_fails_is_retried_and_one_on_another_host_is_refused() {
+fn a_stop_whose_job_stop_fails_is_retried_and_says_so() {
     let (world, phone) = enrolled_with("w-action-stop-fail", false);
-    let new = |title: &str| crate::store::NewTicket {
-        github_issue: None,
-        repo: "example/widgets".to_string(),
-        title: title.to_string(),
-        body: String::new(),
-        kind: crate::store::TicketKind::Task,
-        internal: false,
-        blocked_by: Vec::new(),
-        tier: crate::types::Tier::Normal,
-    };
-    let ours = world.store.new_ticket(&new("ours")).unwrap().id;
-    let theirs = world.store.new_ticket(&new("theirs")).unwrap().id;
-    let lease = Duration::from_secs(600);
-    let mine = crate::service::holder(&world.config.service.host);
-    world.store.claim(ours, &mine, lease).unwrap();
-    world.store.claim(theirs, "run@elsewhere", lease).unwrap();
-    let stop = |id: crate::types::TicketId| {
-        press(
-            &world,
-            &phone,
-            "/api/actions/stop-lane",
-            &json!({"ticket": id.to_string()}).to_string(),
-        )
-    };
-    let (code, value) = stop(theirs);
-    assert_eq!(code, "409", "{value}");
-    assert!(world.lanes.stopped().is_empty());
-    assert!(actions(&world).is_empty());
+    let ours = stoppable(&world, "ours", None);
+    let other = stoppable(&world, "other", None);
+    let (code, value) = stop(&world, &phone, ours);
+    assert_eq!(code, "200", "{value}");
+    assert!(!value["text"].as_str().unwrap().contains("tries again"));
 
+    // The whole stop fails before it lists a job.
     world
         .lanes
         .1
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    let (code, value) = stop(ours);
+    let (code, value) = stop(&world, &phone, other);
     assert_eq!(code, "200", "{value}");
-    assert!(world.shared.lock().unlisted.contains(&ours));
+    assert!(world.shared.lock().unlisted.contains(&other));
     assert!(value["text"].as_str().unwrap().contains("tries again"));
+}
+
+#[test]
+fn a_stop_whose_runner_cannot_cancel_one_job_says_so_though_the_stop_returns_ok() {
+    let (world, phone) = enrolled_with("w-action-stop-one", false);
+    let id = stoppable(&world, "t", None);
+    world
+        .lanes
+        .2
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (code, value) = stop(&world, &phone, id);
+    assert_eq!(code, "200", "{value}");
+    assert!(world.shared.lock().unstopped.values().any(|t| *t == id));
+    let text = value["text"].as_str().unwrap();
+    assert!(text.contains("did not stop yet"), "{text}");
+    assert!(text.contains("tries again"), "{text}");
+}
+
+#[test]
+fn a_stop_takes_any_live_claim_and_scans_for_jobs_under_its_fence() {
+    let (world, phone) = enrolled_with("w-action-stop-any", false);
+    // A lane on a worker host, and one a role holds.
+    let remote = stoppable(&world, "remote", Some("run@lane-b"));
+    let role = stoppable(&world, "role", Some("flywheel"));
+    for id in [remote, role] {
+        let (code, value) = stop(&world, &phone, id);
+        assert_eq!(code, "200", "{id}: {value}");
+        let events = world.store.events(id).unwrap();
+        assert_eq!(events.last().unwrap().payload["reason"], "stopped");
+    }
+    assert_eq!(world.lanes.stopped(), [remote, role]);
+    // The scan ran with the fence held, so no start slips in after an
+    // unpark and has its new job stopped.
+    assert_eq!(*world.lanes.3.lock().unwrap(), [remote, role]);
+    assert!(!world.shared.starts.is_stopping(remote));
+}
+
+/// A ticket holding a live claim under `holder`, by default this host's.
+fn stoppable(world: &World, title: &str, holder: Option<&str>) -> crate::types::TicketId {
+    let id = world
+        .store
+        .new_ticket(&crate::store::NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: title.to_string(),
+            body: String::new(),
+            kind: crate::store::TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: crate::types::Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let mine = crate::service::holder(&world.config.service.host);
+    let lease = Duration::from_secs(600);
+    world
+        .store
+        .claim(id, holder.unwrap_or(&mine), lease)
+        .unwrap();
+    id
+}
+
+fn stop(world: &World, phone: &Authenticator, id: crate::types::TicketId) -> (String, Value) {
+    press(
+        world,
+        phone,
+        "/api/actions/stop-lane",
+        &json!({"ticket": id.to_string()}).to_string(),
+    )
+}
+
+#[test]
+fn restart_workers_tells_a_worker_that_dropped_after_the_read_it_was_not_restarted() {
+    use crate::ports::job_runner::remote::Connection;
+    let more = "\n[hosts.lane-b]\nlanes = 1\nbuilds = 1\nworker_token = \"token\"\n";
+    let (world, phone) = enrolled_in(world_at(
+        "w-action-restart-miss",
+        Duration::from_secs(5),
+        None,
+        Some(false),
+        more,
+    ));
+    // The connection is registered, but its socket cannot be written to.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let near = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let _far = listener.accept().unwrap().0;
+    near.shutdown(std::net::Shutdown::Write).unwrap();
+    assert!(
+        world
+            .shared
+            .workers
+            .insert(Arc::new(Connection::new("lane-b", near)))
+    );
+    let (code, value) = press(&world, &phone, "/api/actions/restart-workers", "{}");
+    assert_eq!(code, "200", "{value}");
+    let text = value["text"].as_str().unwrap();
+    assert!(!text.contains("Restarted"), "{text}");
+    assert!(text.contains("not reached: lane-b"), "{text}");
+    let lines: Vec<String> = actions(&world).into_iter().map(|p| p.body).collect();
+    assert_eq!(
+        lines.last().unwrap(),
+        "Restart did not reach the workers on lane-b"
+    );
 }
 
 #[test]

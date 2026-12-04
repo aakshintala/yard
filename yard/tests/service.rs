@@ -2684,6 +2684,27 @@ fn under_off_and_warn_what_the_table_refuses_still_runs() {
 }
 
 #[test]
+fn under_on_a_pause_reports_its_caller_and_refuses_a_name_that_is_not() {
+    let world = enforcing("on-pause-by", "on");
+    for by in ["flywheel", "owner"] {
+        let error = refusal(ask_as(&world, &["pause", "--by", by], own(), None));
+        assert!(error.contains(by), "{error}");
+        assert!(!world.shared.lock().paused, "{by} paused launching");
+    }
+    assert!(matches!(
+        ask_as(&world, &["pause", "--by", "admin"], own(), None),
+        Response::Ok(_)
+    ));
+    assert_eq!(world.shared.lock().paused_by.as_deref(), Some("admin"));
+    ask_as(&world, &["resume"], own(), None);
+    assert!(matches!(
+        ask_as(&world, &["pause"], own(), None),
+        Response::Ok(_)
+    ));
+    assert_eq!(world.shared.lock().paused_by.as_deref(), Some("admin"));
+}
+
+#[test]
 fn under_on_by_must_be_the_caller_and_an_absent_one_is_the_caller() {
     let world = enforcing("on-by", "on");
     let a = world.ticket("a", TicketKind::Task);

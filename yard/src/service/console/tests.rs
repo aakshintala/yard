@@ -28,6 +28,11 @@ struct Stops(
     std::sync::Mutex<Vec<TicketId>>,
     /// Every stop fails, before it lists any job.
     std::sync::atomic::AtomicBool,
+    /// Every stop leaves the job it was sent for in `unstopped` and answers
+    /// `Ok`, as the service's stop does when the runner cannot cancel one.
+    std::sync::atomic::AtomicBool,
+    /// The tickets whose stop ran while a Stop held their fence.
+    std::sync::Mutex<Vec<TicketId>>,
 );
 
 impl Stops {
@@ -56,9 +61,16 @@ impl Lanes for Stops {
         &self,
         ticket: TicketId,
         _: Option<&[String]>,
-        _: &Shared,
+        shared: &Shared,
     ) -> Result<(), crate::service::ServiceError> {
         self.0.lock().unwrap().push(ticket);
+        if shared.starts.is_stopping(ticket) {
+            self.3.lock().unwrap().push(ticket);
+        }
+        if self.2.load(std::sync::atomic::Ordering::SeqCst) {
+            shared.lock().unstopped.insert("job-key".into(), ticket);
+            return Ok(());
+        }
         match self.1.load(std::sync::atomic::Ordering::SeqCst) {
             true => Err(crate::service::ServiceError::UnknownHost("down".into())),
             false => Ok(()),

@@ -699,8 +699,8 @@ fn command_word(command: &Command) -> String {
 }
 
 /// The actor a command names by argument, when it names one: `--by` on
-/// `ack`, `unpark`, `adopt`, `answer`, `settle`, `close`, `ticket close` and
-/// `ticket tier`, `--from` on `post`, `--role` on `status`,
+/// `ack`, `unpark`, `adopt`, `answer`, `settle`, `pause`, `close`,
+/// `ticket close` and `ticket tier`, `--from` on `post`, `--role` on `status`,
 /// `commitment add` and `lesson add`, and `--by` on `miss` and
 /// `session record`. A `--holder` is not the caller's name: the table
 /// decides who may give one.
@@ -714,6 +714,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Decision {
             command: DecisionCommand::Record { by, .. },
         }
+        | Command::Pause { by, .. }
         | Command::Job {
             command: JobCommand::Stop { by, .. },
         }

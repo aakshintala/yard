@@ -272,6 +272,13 @@ impl Starts {
         }
     }
 
+    /// Whether a Stop holds `ticket`'s fence. For tests that look from inside
+    /// the Stop's scan.
+    #[cfg(test)]
+    pub(crate) fn is_stopping(&self, ticket: TicketId) -> bool {
+        self.lock().get(&ticket).is_some_and(|fence| fence.stopping)
+    }
+
     /// Wake [`Starts::until_a_stop_waits`] to read its `or` again.
     #[cfg(test)]
     pub(crate) fn wake(&self) {

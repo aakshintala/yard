@@ -299,9 +299,10 @@ pub enum Command {
         /// the owner to confirm while one is held.
         #[arg(long)]
         reason: Option<String>,
-        /// Who paused. Until the socket resolves an actor from a token,
-        /// what is given here is what `launching.paused_by` reports;
-        /// with none, `admin`.
+        /// Who paused. Under `enforce = "on"` it must be the caller's own
+        /// name; until then what is given here is what
+        /// `launching.paused_by` reports; with none, the caller (`admin`
+        /// for the box's own user).
         #[arg(long)]
         by: Option<String>,
     },
