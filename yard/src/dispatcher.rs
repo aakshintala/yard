@@ -652,8 +652,9 @@ pub fn place_ready(
 /// `asked`, else `[service] host`, which must serve its repo. No pass
 /// starts while launching is paused, while one over the ticket runs, while
 /// a job of it has not stopped, while its host's worker is not connected or
-/// has not registered since yardd started (a close there waits), while a
-/// park or a spend stop has no release after it, or while it has an open
+/// has not registered since yardd started (a close there waits; a ticket
+/// `yard host forget` took from its host is local, and never waits on one),
+/// while a park or a spend stop has no release after it, or while it has an open
 /// blocker and no close request, held or not. A ticket its host does not
 /// hold needs a free lane on that host, a green main and no sweep sharing
 /// its repo; a held ticket that was unparked and has not run since needs a
@@ -692,14 +693,20 @@ pub fn admit(
             host
         }
     };
+    // A ticket `yard host forget` took from its host runs on the box's own
+    // clone, whatever its pin names: no worker's presence or repo list
+    // decides whether it runs, so a close completes with the worker gone.
+    let local = forgotten(&events).is_some();
     // A host that was asked for, pinned or not, must list the repo.
-    if (asked.is_some() || pinned(&events, config).is_none())
+    if !local
+        && (asked.is_some() || pinned(&events, config).is_none())
         && connected(config, shared, &host)
         && !serves(config, shared, &host, &ticket.repo)
     {
         return Ok(Err(format!("{host} does not list {}", ticket.repo)));
     }
-    if let Some(refused) = refused(&shared.lock(), config, shared, Some(&host), id) {
+    let judged = (!local).then_some(host.as_str());
+    if let Some(refused) = refused(&shared.lock(), config, shared, judged, id) {
         return Ok(Err(refused));
     }
     if let Some(stop) = stopped(&events) {
@@ -766,7 +773,7 @@ pub fn admit(
     }
     let mut state = shared.lock();
     // Paused, a worker gone, or main red, while the store was read.
-    if let Some(refused) = refused(&state, config, shared, Some(&host), id) {
+    if let Some(refused) = refused(&state, config, shared, judged, id) {
         return Ok(Err(refused));
     }
     if !held.contains(&id) && state.red.contains(&ticket.repo) {
@@ -2425,6 +2432,47 @@ mod tests {
             }
             Timestamp(1_000)
         }
+    }
+
+    /// A ticket `yard host forget` took from the worker-backed service host
+    /// is local: its close is admitted while that worker is gone and has not
+    /// registered since yardd started.
+    #[test]
+    fn a_forgotten_ticket_is_admitted_with_its_service_host_worker_gone() {
+        let mut config = config("forgotten-admit");
+        let host = config.service.host.clone();
+        config.hosts.get_mut(&host).unwrap().worker_token = Some(PathBuf::from("token"));
+        let clock: Arc<dyn Clock> =
+            Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&config.database, clock).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        store
+            .append_event(id, PLACED, &json!({ "host": host }))
+            .unwrap();
+        let shared = Shared::new(1);
+        shared.lock().awaiting.insert(host.clone());
+        let admit = || {
+            admit(
+                &store,
+                &config,
+                &Failing,
+                &shared,
+                id,
+                None,
+                &mut Default::default(),
+            )
+            .unwrap()
+        };
+        // Placed, it waits for its worker.
+        let waits = admit().unwrap_err();
+        assert!(waits.contains("has not registered"), "{waits}");
+
+        store
+            .append_event(id, "parked", &json!({"reason": HOST_LOST}))
+            .unwrap();
+        let close = json!({"reason": "its host is gone", "by": "switchyard"});
+        store.append_event(id, "close.requested", &close).unwrap();
+        assert_eq!(admit(), Ok(host));
     }
 
     #[test]

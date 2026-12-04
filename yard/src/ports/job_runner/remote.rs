@@ -234,6 +234,9 @@ pub struct Workers {
     acked: Mutex<HashMap<String, i64>>,
     /// When this run of yardd started, in ms since the epoch.
     started: i64,
+    /// Held by a registration from the check that no worker is connected to
+    /// its connection's insertion, and by `yard host forget` throughout.
+    registration: Mutex<()>,
 }
 
 impl Default for Workers {
@@ -244,6 +247,7 @@ impl Default for Workers {
             connected: Condvar::new(),
             acked: Mutex::default(),
             started: now_ms(),
+            registration: Mutex::new(()),
         }
     }
 }
@@ -271,6 +275,17 @@ impl Workers {
             Some(_) => None,
             None => self.lock_down().get(host).copied(),
         }
+    }
+
+    /// The lock that orders a worker's registration (its stop list, its
+    /// lease renewal, its connection's insertion) against `yard host forget`:
+    /// whichever takes it first finishes before the other starts, so a forget
+    /// never acts on a host whose worker is registering, and a registration
+    /// never reads a host's tickets half-forgotten.
+    pub fn registering(&self) -> MutexGuard<'_, ()> {
+        self.registration
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// When this run of yardd started, in ms since the epoch.

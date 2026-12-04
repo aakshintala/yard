@@ -67,6 +67,9 @@ pub const BROKEN: i32 = 2;
 pub const TIMED_OUT: &str = "timeout";
 /// How often a supervisor with `--lease` reads the lease.
 pub const LEASE_CHECK: Duration = Duration::from_secs(10);
+/// How long a supervisor holding a model job to its lease alone waits after
+/// a `delegate watch` that failed.
+const WATCH_RETRY: Duration = Duration::from_secs(1);
 /// How a job stopped at the end of its host's lease ended.
 pub const LOST: &str = "lost";
 
@@ -219,8 +222,8 @@ pub fn main(args: &[OsString]) -> i32 {
 /// `lease`: watch it until then, and when it still runs, cancel it. Past the
 /// limit it writes [`TIMED_OUT`] first; past the lease it rewrites `exit` as
 /// [`LOST`] after. The lock's time is read on every turn, so a test can move
-/// it. A watch that fails other than by timing out ends the hold: the job
-/// cannot be watched, and a supervisor must not spin.
+/// it. A watch that fails other than by timing out is tried again after a
+/// pause, so the limit and the lease still hold the job.
 fn hold_to(dir: &Path, delegate: &OsString, limit: Option<Duration>, lease: Option<&Path>) {
     let stdout = fs::read_to_string(dir.join("stdout")).unwrap_or_default();
     let Some(id) = stdout
@@ -266,10 +269,11 @@ fn hold_to(dir: &Path, delegate: &OsString, limit: Option<Duration>, lease: Opti
             Ok(Some(0)) => return,
             // Still running at the watch's timeout: look at the clock again.
             Ok(Some(1)) => {}
-            // The watch failed: with a limit, as before, try again; with only
-            // a lease, the job cannot be held.
+            // The watch failed: try again, so the job is still held to its
+            // limit and its lease. With only a lease, a pause long enough not
+            // to spin until it ends and the job is cancelled.
             _ if limit.is_some() => thread::sleep(Duration::from_millis(20)),
-            _ => return,
+            _ => thread::sleep(WATCH_RETRY),
         }
     };
     if lost {

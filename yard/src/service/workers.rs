@@ -214,6 +214,11 @@ impl Listener {
             let _ = connection.send(&Message::Refused { reason });
             connection.close();
         };
+        // From the check that no worker is connected to the connection's
+        // insertion, `yard host forget` waits: the stop list and the
+        // forgotten-worktree scan are read after any forget that ran first,
+        // and a forget that comes later sees this worker connected.
+        let registering = self.shared.workers.registering();
         if self.shared.workers.get(&host).is_some() {
             return refuse(format!("a worker for {host} is already connected"));
         }
@@ -249,6 +254,7 @@ impl Listener {
         if !self.shared.workers.insert(connection.clone()) {
             return refuse(format!("a worker for {host} is already connected"));
         }
+        drop(registering);
         for message in early {
             connection.receive(message);
         }
@@ -309,8 +315,9 @@ impl Listener {
     /// Send `remove_worktree` for each ticket `yard host forget` took from
     /// `host`, each answered before the next, ahead of any other call. A
     /// heartbeat is acked; any other line is returned, for the connection
-    /// once it is in place. A failed removal is logged, not retried: the
-    /// worker's `closed/<ticket>` tombstone is what fences the ticket.
+    /// once it is in place. A failed removal ends the registration, so the
+    /// worker connects again and the removal is retried: the connection is
+    /// not anyone's to call through while a forgotten worktree remains.
     fn clean_forgotten(
         &self,
         host: &str,
@@ -342,11 +349,10 @@ impl Listener {
                     }
                     Some(Message::Reply { id: got, .. }) if got == id => break,
                     Some(Message::Error { id: got, error }) if got == id => {
-                        eprintln!(
-                            "yardd: removing forgotten {ticket}'s worktree on {host}: {}",
+                        return Err(format!(
+                            "removing forgotten {ticket}'s worktree on {host}: {}",
                             error.message
-                        );
-                        break;
+                        ));
                     }
                     Some(other) => early.push(other),
                 }

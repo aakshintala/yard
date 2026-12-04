@@ -413,14 +413,15 @@ impl Worker {
             }
         };
         // Before any other call is served: stop each job yardd named, and
-        // tombstone each that has not started, so it never does.
+        // tombstone each that has not started, so it never does. One that
+        // cannot be stopped ends the connection: the next `register` lists
+        // it again, and no call is served meanwhile.
         for key in &stop {
-            let stopped = match key_kind(key) {
-                Some(kind) => self.cancel(key, kind).map(drop),
-                None => Err(failed(format!("key {key} names no job kind"))),
-            };
-            if let Err(error) = stopped {
+            if let Err(error) = self.stop_named(key) {
                 eprintln!("yard worker: stopping {key}, as yardd asked: {error}");
+                return Err(WorkerError::Protocol(format!(
+                    "could not stop {key}, as yardd asked: {error}"
+                )));
             }
         }
         self.lock_beats().clear();
@@ -483,6 +484,21 @@ impl Worker {
         // Once this returns, a `SIGHUP` is the next connection's to answer.
         let _ = reloads.join();
         Ok(())
+    }
+
+    /// Stop the job `key` that `registered.stop` names. A check's base run
+    /// (`<check key>-base`) is stopped with its check, which owns it. A key
+    /// that names no job kind was never launched by a worker: logged, and
+    /// nothing to stop.
+    fn stop_named(&self, key: &str) -> Result<(), PortError> {
+        let owner = key.strip_suffix("-base").unwrap_or(key);
+        match key_kind(owner) {
+            Some(kind) => self.cancel(owner, kind).map(drop),
+            None => {
+                eprintln!("yard worker: {key} names no job kind: not stopping it");
+                Ok(())
+            }
+        }
     }
 
     /// Whether yardd sent `restart`.

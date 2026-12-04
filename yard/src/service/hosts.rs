@@ -140,6 +140,9 @@ pub fn forget(
             "{host} is not a worker host in [hosts]: there is nothing to forget"
         ));
     }
+    // Held to the end: a worker that registers meanwhile waits, so none
+    // renews the lease or takes a job while the tickets are parked.
+    let _registering = shared.workers.registering();
     if shared.workers.get(host).is_some() {
         return Err(format!("{host}'s worker is connected"));
     }
