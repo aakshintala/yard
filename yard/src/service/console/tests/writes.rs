@@ -1229,11 +1229,47 @@ fn restart_workers_tells_a_worker_that_dropped_after_the_read_it_was_not_restart
     let text = value["text"].as_str().unwrap();
     assert!(!text.contains("Restarted"), "{text}");
     assert!(text.contains("not reached: lane-b"), "{text}");
+    // Nothing took effect, so there is no post to say otherwise.
+    assert!(actions(&world).is_empty());
+}
+
+#[test]
+fn restart_workers_posts_after_the_sends_naming_the_hosts_reached_and_not() {
+    use crate::ports::job_runner::remote::Connection;
+    use std::io::BufRead;
+    let more = "\n[hosts.lane-b]\nlanes = 1\nbuilds = 1\nworker_token = \"token\"\n\
+                [hosts.lane-c]\nlanes = 1\nbuilds = 1\nworker_token = \"token\"\n";
+    let (world, phone) = enrolled_in(world_at(
+        "w-action-restart-mixed",
+        Duration::from_secs(5),
+        None,
+        Some(false),
+        more,
+    ));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    // lane-b takes the message; lane-c's socket cannot be written to.
+    let b = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let mut b_far = std::io::BufReader::new(listener.accept().unwrap().0);
+    let c = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let _c_far = listener.accept().unwrap().0;
+    c.shutdown(std::net::Shutdown::Write).unwrap();
+    for (name, near) in [("lane-b", b), ("lane-c", c)] {
+        assert!(
+            world
+                .shared
+                .workers
+                .insert(Arc::new(Connection::new(name, near)))
+        );
+    }
+    let (code, value) = press(&world, &phone, "/api/actions/restart-workers", "{}");
+    assert_eq!(code, "200", "{value}");
+    let mut line = String::new();
+    b_far.read_line(&mut line).unwrap();
+    assert_eq!(line, "{\"type\":\"restart\"}\n");
+    let expected = "Restarted the workers on lane-b; not reached: lane-c";
+    assert_eq!(value["text"], expected);
     let lines: Vec<String> = actions(&world).into_iter().map(|p| p.body).collect();
-    assert_eq!(
-        lines.last().unwrap(),
-        "Restart did not reach the workers on lane-b"
-    );
+    assert_eq!(lines, [expected]);
 }
 
 #[test]

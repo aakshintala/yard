@@ -1,7 +1,8 @@
 //! The console's action buttons (`docs/design/console-api.md`, ticket 7):
 //! pause, resume, stop-lane, restart-role and restart-workers. Each is a
 //! one-use write, and each press that takes effect writes one `action` post
-//! from `owner` to `all` in the press's transaction.
+//! from `owner` to `all`: in the press's transaction, except restart-workers,
+//! whose post follows its sends.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -220,18 +221,14 @@ impl Console {
                             // Which workers are connected is read here; the
                             // message goes once the transaction commits, so a
                             // failed commit restarts nothing and the one-use
-                            // challenge cannot restart them again.
-                            let (restarted, down) = self.workers_up();
-                            let text = restart_text(&restarted, &down, &[]);
-                            // Only a press that restarted something is a post.
-                            let post = match restarted.is_empty() {
-                                true => None,
-                                false => Some(store.action_post(OWNER, None, &text)?.id),
-                            };
-                            if !restarted.is_empty() {
-                                effect = Some(Effect::Restart(restarted, down));
+                            // challenge cannot restart them again. The post
+                            // is written after the sends, from what they did.
+                            let (up, down) = self.workers_up();
+                            let text = restart_text(&up, &down, &[]);
+                            if !up.is_empty() {
+                                effect = Some(Effect::Restart(up, down));
                             }
-                            Ok((json!({ "ok": true, "text": text }), post))
+                            Ok((json!({ "ok": true, "text": text }), None))
                         }
                         _ => Err(Refusal::new(404, format!("no action is named {action}"))),
                     }
@@ -285,26 +282,31 @@ impl Console {
         }
         drop(fence);
         // The restart is committed; now send it. A send that fails, because
-        // the worker dropped since the press read who is connected, is told
-        // to the owner and written down after the post that said otherwise.
+        // the worker dropped since the press read who is connected, is told to
+        // the owner. The post is written after the sends and names the hosts
+        // that took the restart and, apart, those not reached; a press that
+        // restarted nothing writes none.
         if let Some((up, down)) = restart {
             let missed = self.restart_workers(&up);
-            if !missed.is_empty() {
-                let reached: Vec<String> = up
-                    .iter()
-                    .filter(|host| !missed.contains(host))
-                    .cloned()
-                    .collect();
-                let text = restart_text(&reached, &down, &missed);
-                if let Ok(value) = &mut done {
-                    value["text"] = json!(text);
-                }
-                let line = format!("Restart did not reach the workers on {}", missed.join(", "));
-                let noted = Store::open_configured(&self.config, self.clock.clone())
-                    .and_then(|store| store.action_post("yardd", None, &line));
-                if let Err(error) = noted {
-                    eprintln!("yardd: console restart-workers: recording the miss: {error}");
-                }
+            let reached: Vec<String> = up
+                .iter()
+                .filter(|host| !missed.contains(host))
+                .cloned()
+                .collect();
+            let text = restart_text(&reached, &down, &missed);
+            let noted = match reached.is_empty() {
+                true => Ok(()),
+                false => Store::open_configured(&self.config, self.clock.clone())
+                    .and_then(|store| store.action_post(OWNER, None, &text).map(|_| ())),
+            };
+            if let Ok(value) = &mut done {
+                value["text"] = json!(match &noted {
+                    Ok(()) => text,
+                    Err(error) => {
+                        eprintln!("yardd: console restart-workers: recording the press: {error}");
+                        format!("{text}. The press was not recorded as a post")
+                    }
+                });
             }
         }
         match (refused, done) {
