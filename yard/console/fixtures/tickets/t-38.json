@@ -35,6 +35,7 @@
   "question": null,
   "repo": "yard",
   "review": null,
+  "revision": 1,
   "spend": {
     "jobs": 0,
     "cost_usd": 0.0,

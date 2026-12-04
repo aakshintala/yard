@@ -132,7 +132,9 @@ pub fn authorize(
     let role = matches!(who, Who::Role(_));
     match command {
         Command::Ticket { command } => match command {
-            TicketCommand::Show { .. } | TicketCommand::List | TicketCommand::Ready => Ok(()),
+            TicketCommand::Show { .. } | TicketCommand::List { .. } | TicketCommand::Ready => {
+                Ok(())
+            }
             // The table gives a worker flake and host tickets. Those are
             // filed by the conductor's pass inside yardd
             // (`Store::file_once`), once per test, under the claim; this
@@ -164,6 +166,13 @@ pub fn authorize(
                 _ if granted(Grant::Tier) => Ok(()),
                 _ => refuse("set a ticket's tier"),
             },
+            // Any role edits any open ticket, whoever filed it: the event
+            // keeps the text it replaced (descriptions.md D3, D-88-1).
+            TicketCommand::Edit { .. } => match who {
+                Admin => Ok(()),
+                _ if role => Ok(()),
+                _ => refuse("edit a ticket: only a role or admin may"),
+            },
             // Any role sets any level; a level the owner set is the owner's
             // (`Store::set_priority`).
             TicketCommand::Priority { .. } => match who {
@@ -175,6 +184,19 @@ pub fn authorize(
                 Admin => Ok(()),
                 _ if granted(Grant::Block) => Ok(()),
                 _ => refuse("block or unblock a ticket"),
+            },
+            // Labels and milestone are ticket attributes, set as a tier is.
+            TicketCommand::Label { .. } | TicketCommand::Milestone { .. } => match who {
+                Admin => Ok(()),
+                _ if granted(Grant::Tier) => Ok(()),
+                _ => refuse("set a ticket's labels or milestone"),
+            },
+            // move.md section 3: a role can set a hold on any ticket that is
+            // not running; switchyard is a role.
+            TicketCommand::Hold { .. } => match who {
+                Admin => Ok(()),
+                _ if role => Ok(()),
+                _ => refuse("set a ticket's holds"),
             },
         },
         Command::Events { .. } | Command::Status { .. } => Ok(()),
@@ -411,6 +433,9 @@ pub fn always_applied(command: &Command) -> bool {
             }
             | Command::GhToken { .. }
             | Command::Credential { .. }
+            | Command::Ticket {
+                command: TicketCommand::Edit { .. }
+            }
             | Command::Topic { .. }
             | Command::Work {
                 command: WorkCommand::Open { .. }
@@ -534,6 +559,9 @@ mod tests {
         assert!(always_applied(&command(&answer)));
         assert!(always_applied(&command(&record)));
         assert!(!always_applied(&command(&["answer", "t-1", "--text", "x"])));
+        assert!(always_applied(&command(&[
+            "ticket", "edit", "t-1", "--at", "1", "--title", "x"
+        ])));
     }
 
     #[test]
@@ -598,6 +626,19 @@ mod tests {
         );
         row(
             &["ticket", "unblock", "t-1", "--by", "t-2"],
+            &facts,
+            "-yyy-----",
+        );
+        // A role may set a hold, switchyard included; labels and milestone
+        // stay with surveyor and flywheel.
+        row(
+            &["ticket", "hold", "t-1", "--until", "2026-12-25"],
+            &facts,
+            "-yyyy----",
+        );
+        row(&["ticket", "hold", "t-1", "--clear"], &facts, "-yyyy----");
+        row(
+            &["ticket", "milestone", "t-1", "--clear"],
             &facts,
             "-yyy-----",
         );
@@ -761,6 +802,23 @@ mod tests {
         let lane = Actor::Identity("lane:t-1".to_string());
         assert_eq!(authorize(&lane, &rotate, &holding(), &config()), Ok(()));
         assert!(authorize(&Actor::Uid(501), &rotate, &holding(), &config()).is_err());
+    }
+
+    /// Descriptions D3, D-88-1: every role and admin edits any open ticket,
+    /// whoever filed it; a lane, a worker and the console owner do not.
+    #[test]
+    fn a_role_or_admin_edits_a_ticket_and_a_lane_does_not() {
+        let facts = holding();
+        row(
+            &["ticket", "edit", "t-1", "--at", "1", "--title", "T"],
+            &facts,
+            "-yyyy----",
+        );
+        row(
+            &["ticket", "edit", "t-1", "--at", "1", "--body-file", "-"],
+            &facts,
+            "-yyyy----",
+        );
     }
 
     #[test]

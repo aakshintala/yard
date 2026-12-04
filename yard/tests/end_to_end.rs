@@ -26,7 +26,8 @@ use yard::ports::job_runner::{
     MergeConflict,
 };
 use yard::store::{
-    Cause, NewTicket, ParkRouting, PostFilter, PostKind, Store, StoreError, TicketKind, TicketState,
+    Cause, Moved, NewTicket, ParkRouting, PostFilter, PostKind, Store, StoreError, TicketKind,
+    TicketState,
 };
 use yard::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, TicketId, Tier, Timestamp};
 
@@ -118,6 +119,21 @@ impl World {
         self.store.new_ticket(&new).unwrap().id
     }
 
+    /// A task moved onto yard, carrying `moved`.
+    fn moved(&self, moved: Moved) -> TicketId {
+        let new = NewTicket {
+            github_issue: None,
+            repo: REPO.to_string(),
+            title: "Add the widget".to_string(),
+            body: "It should hold three items.".to_string(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        };
+        self.store.new_ticket_moved(&new, &moved).unwrap().id
+    }
+
     /// The names in the ticket's record, oldest first.
     /// The ticket's record, less its `placed`, which says where it runs, and
     /// the queue sightings, which time a wait: neither says how far it got.
@@ -125,8 +141,12 @@ impl World {
     fn record(&self, ticket: TicketId) -> Vec<String> {
         let events = self.store.events(ticket).unwrap();
         let names = events.into_iter().map(|event| event.name);
+        // The fake runner picks no model for most kinds, so each of their
+        // starts is a `job.started`; production appends one only for a check.
         names
-            .filter(|name| name != "placed" && !name.starts_with("ci.queued_"))
+            .filter(|name| {
+                name != "placed" && name != "job.started" && !name.starts_with("ci.queued_")
+            })
             .collect()
     }
 
@@ -998,6 +1018,7 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
         on_open: Cell::new(false),
         on_read: Cell::new(false),
         after_read: &settle,
+        before_open: &|| {},
         refusals: Cell::new(0),
     };
     let conductor = Conductor {
@@ -1078,6 +1099,7 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
         on_open: Cell::new(false),
         on_read: Cell::new(false),
         after_read: &settle,
+        before_open: &|| {},
         refusals: Cell::new(0),
     };
     let conductor = Conductor {
@@ -1370,6 +1392,9 @@ struct Limited<'a> {
     /// Called after each read of the PR: something that lands between the
     /// pass reading the record and placing the ticket.
     after_read: &'a dyn Fn(),
+    /// Called as the PR opens: something that lands after the caller built
+    /// the request and before GitHub opens the PR.
+    before_open: &'a dyn Fn(),
 }
 
 const LIMIT_WAIT: Duration = Duration::from_secs(300);
@@ -1388,6 +1413,7 @@ fn limited(on: &Cell<bool>) -> Result<(), PortError> {
 impl GitHub for Limited<'_> {
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
         limited(&self.on_open)?;
+        (self.before_open)();
         self.inner.open_pr(request)
     }
 
@@ -1413,6 +1439,10 @@ impl GitHub for Limited<'_> {
 
     fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
         self.inner.set_pr_body(repo, pr, body)
+    }
+
+    fn set_pr_title(&self, repo: &str, pr: PrNumber, title: &str) -> Result<(), PortError> {
+        self.inner.set_pr_title(repo, pr, title)
     }
 
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
@@ -1488,6 +1518,7 @@ fn a_refused_merge_ends_the_pass_as_a_wait_and_the_next_pass_merges() {
         on_read: Cell::new(false),
         refusals: Cell::new(1),
         after_read: &|| {},
+        before_open: &|| {},
     };
     let conductor = Conductor {
         github: &github,
@@ -1529,6 +1560,7 @@ fn a_rate_limited_call_ends_the_pass_as_a_wait_and_the_next_pass_goes_on() {
             on_read: Cell::new(!on_open),
             refusals: Cell::new(0),
             after_read: &|| {},
+            before_open: &|| {},
         };
         let conductor = Conductor {
             github: &github,
@@ -1571,6 +1603,7 @@ fn a_behind_read_after_a_refusal_neither_parks_on_a_stale_read_nor_on_the_confli
             on_read: Cell::new(false),
             refusals: Cell::new(1),
             after_read: &|| {},
+            before_open: &|| {},
         };
         let conductor = Conductor {
             github: &github,
@@ -1623,6 +1656,7 @@ fn a_behind_read_after_a_refusal_with_a_failed_check_reruns_and_does_not_merge()
         on_read: Cell::new(false),
         refusals: Cell::new(1),
         after_read: &|| {},
+        before_open: &|| {},
     };
     let conductor = Conductor {
         github: &github,
@@ -2201,6 +2235,7 @@ fn abandoned_mid_build(world: &World) -> (TicketId, String) {
         kind: JobKind::Build,
         worktree: world.worktree(ticket).path,
         brief: "Add the widget".to_string(),
+        revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
         builder: None,
@@ -2696,6 +2731,7 @@ fn an_unread_pass_keeps_the_queued_condition_open_so_it_alerts_and_clears_once()
         on_read: Cell::new(true),
         refusals: Cell::new(0),
         after_read: &|| {},
+        before_open: &|| {},
     };
     conductor_with(&world, &limited, &[]).run(ticket).unwrap();
     assert_eq!(owner_notes(&world), Vec::<String>::new());
@@ -2718,6 +2754,7 @@ fn an_outage_alerts_the_owner_after_the_window_not_before_and_a_note_clears_it()
         on_read: Cell::new(true),
         refusals: Cell::new(0),
         after_read: &|| {},
+        before_open: &|| {},
     };
     let down = || {
         conductor_with(&world, &limited, &[])
@@ -2759,6 +2796,7 @@ fn an_outage_that_clears_inside_the_window_never_reaches_the_owner() {
         on_read: Cell::new(true),
         refusals: Cell::new(0),
         after_read: &|| {},
+        before_open: &|| {},
     };
     conductor_with(&world, &limited, &[]).run(ticket).unwrap();
     world.clock.advance(Duration::from_secs(10 * 60));
@@ -3870,6 +3908,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
         kind: JobKind::Build,
         worktree: world.worktree(ticket).path,
         brief: String::new(),
+        revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
         builder: None,
@@ -4236,6 +4275,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         kind: JobKind::Verify,
         worktree: world.worktree(ticket).path,
         brief: "Add the widget".to_string(),
+        revision: 1,
         findings: world.store.open_findings(ticket).unwrap(),
         authors: Vec::new(),
         builder: None,
@@ -4715,7 +4755,8 @@ fn a_small_ticket_builds_on_the_small_list_and_a_deep_one_on_the_deep_list() {
     assert_eq!(
         picked[0].payload,
         serde_json::json!({
-            "job": build.id.0, "model": "a-large", "provider": "p-a", "skipped": []
+            "job": build.id.0, "model": "a-large", "provider": "p-a", "skipped": [],
+            "revision": 1
         })
     );
 }
@@ -5441,8 +5482,10 @@ fn a_conflict_at_the_merge_step_is_repaired_and_one_review_reads_the_resolution(
     let section = reviews[1].merge_review.as_deref().unwrap();
     assert!(section.contains("`src/widget.rs`"), "{section}");
     assert!(section.contains("c3"), "{section}");
+    // The title is in the brief, once, and not in the section.
     let title = world.store.ticket(ticket).unwrap().title;
-    assert!(section.contains(&title), "{section}");
+    assert!(!section.contains(&title), "{section}");
+    assert!(reviews[1].brief.contains(&title), "{}", reviews[1].brief);
     assert_eq!(world.git.pushed(), [sha("c1"), sha("c2"), sha("c3")]);
 }
 
@@ -5817,6 +5860,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
         kind: JobKind::Check,
         worktree: world.worktree(ticket).path,
         brief: String::new(),
+        revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
         builder: None,
@@ -6707,6 +6751,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
         kind: JobKind::Verify,
         worktree: world.worktree(ticket).path,
         brief: "Add the widget".to_string(),
+        revision: 1,
         findings: world.store.open_findings(ticket).unwrap(),
         authors: Vec::new(),
         builder: None,
@@ -6892,6 +6937,7 @@ fn a_rate_limited_pr_read_after_the_unpark_does_not_block_recording_the_new_head
         on_read: Cell::new(true),
         refusals: Cell::new(0),
         after_read: &|| {},
+        before_open: &|| {},
     };
     let conductor = Conductor {
         github: &github,
@@ -6991,6 +7037,182 @@ fn an_unpark_after_a_merge_git_reproduces_keeps_the_reviews() {
     let (reviews, first) = unparked_after_a_merge_by_hand(FakeGit::merge_main_by_hand, false);
     assert_eq!(first, "wait_ci.merged_main");
     assert_eq!(reviews, 0);
+}
+
+const EXISTING_WORK: &str = "Work on this ticket exists on this branch";
+
+#[test]
+fn a_ticket_on_a_branch_with_an_open_pr_is_built_checked_reviewed_and_merged_through_that_pr() {
+    let world = World::new();
+    let branch = "fix/widget-count";
+    // The PR the old tools opened for the branch, at its last pushed head.
+    let existing = world
+        .github
+        .open_pr(&OpenPr {
+            repo: REPO.to_string(),
+            branch: branch.to_string(),
+            head: sha("c0"),
+            title: "Add the widget".to_string(),
+            body: String::new(),
+        })
+        .unwrap();
+    let ticket = world.moved(Moved {
+        branch: Some(branch.to_string()),
+        ..Moved::default()
+    });
+
+    // The push moves the branch on; GitHub shows the new head on the next read.
+    let Outcome::Wait { step, .. } = world.run(ticket).outcome else {
+        panic!("expected a wait for GitHub to show the pushed head");
+    };
+    assert_eq!(step, Step::WaitCi);
+    let caught_up = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+    world.github.set_pr(existing, caught_up).unwrap();
+    assert_eq!(world.run(ticket), done());
+
+    // The worktree came from the branch, and the record holds the check,
+    // both reviews and the merge, on the one PR.
+    // Asked once, at the claim: the push itself guards the branch.
+    assert_eq!(world.git.started_on(), [branch]);
+    let record = world.record(ticket);
+    for step in ["build.done", "check.done", "review.done", "merge.done"] {
+        assert!(record.contains(&step.to_string()), "{step}: {record:?}");
+    }
+    assert_eq!(world.github.opened().len(), 1, "a second PR was opened");
+    let pr = world.github.fetch_pr(REPO, existing).unwrap();
+    assert_eq!(pr.state, PrState::Merged);
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+
+    // The build is told of the work and its PR; the reviews are not.
+    let started = world.jobs.started();
+    let build = started
+        .iter()
+        .find(|spec| spec.kind == JobKind::Build)
+        .unwrap();
+    let told = format!("{EXISTING_WORK} (PR #{}).", existing.0);
+    assert!(build.brief.contains(&told), "{}", build.brief);
+    assert!(
+        build.brief.find(&told) < build.brief.find("## Amendments"),
+        "{}",
+        build.brief
+    );
+    for spec in started.iter().filter(|spec| spec.kind != JobKind::Build) {
+        assert!(!spec.brief.contains(EXISTING_WORK), "{}", spec.kind);
+    }
+}
+
+#[test]
+fn a_ticket_on_a_branch_with_no_pr_is_told_of_the_work_with_no_pr_number() {
+    let world = World::new();
+    let ticket = world.moved(Moved {
+        branch: Some("fix/widget-count".to_string()),
+        ..Moved::default()
+    });
+
+    assert_eq!(world.run(ticket), done());
+
+    let started = world.jobs.started();
+    let build = started
+        .iter()
+        .find(|spec| spec.kind == JobKind::Build)
+        .unwrap();
+    let told = format!("{EXISTING_WORK}. Read the diff");
+    assert!(build.brief.contains(&told), "{}", build.brief);
+    // The PR it opened is from the ticket's branch.
+    assert_eq!(world.github.opened()[0].branch, "fix/widget-count");
+}
+
+#[test]
+fn a_ticket_whose_branch_is_gone_from_the_remote_parks_and_never_starts_afresh() {
+    let world = World::new();
+    world.git.remove_remote_branch("fix/widget-count");
+    let ticket = world.moved(Moved {
+        branch: Some("fix/widget-count".to_string()),
+        ..Moved::default()
+    });
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::Claim);
+    assert_eq!(report.reason, ParkReason::BranchMissing);
+    assert!(report.seen.contains("fix/widget-count"), "{}", report.seen);
+    assert_eq!(world.record(ticket), ["parked"]);
+    assert!(world.jobs.started().is_empty());
+}
+
+#[test]
+fn a_branch_deleted_after_the_claim_parks_at_the_push_and_is_not_recreated() {
+    let world = World::new();
+    world
+        .git
+        .remove_remote_branch_after_claim("fix/widget-count");
+    let ticket = world.moved(Moved {
+        branch: Some("fix/widget-count".to_string()),
+        ..Moved::default()
+    });
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::Push);
+    assert_eq!(report.reason, ParkReason::BranchMissing);
+    assert!(report.seen.contains("fix/widget-count"), "{}", report.seen);
+    assert!(world.git.pushed().is_empty());
+    assert!(world.github.opened().is_empty());
+}
+
+#[test]
+fn a_ticket_imported_at_round_5_parks_round_limit_before_its_first_fix_on_yard() {
+    let world = World::new();
+    let ticket = world.moved(Moved {
+        rounds_before: 5,
+        ..Moved::default()
+    });
+    let review = JobOutput::Review {
+        findings: vec![(
+            "The widget drops its fourth item.".to_string(),
+            Cause::Implementation,
+        )],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+
+    let report = world.run(ticket);
+    let Outcome::Park(park) = report.outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(park.step, Step::Fix);
+    assert_eq!(park.reason, ParkReason::RoundLimit);
+    assert!(
+        park.seen.starts_with("round 6 would start"),
+        "{}",
+        park.seen
+    );
+    assert_eq!(report.alerts, [6]);
+    assert!(!world.job_kinds().contains(&JobKind::Fix));
+}
+
+#[test]
+fn a_task_marked_diagnose_first_is_diagnosed_before_its_build() {
+    let world = World::new();
+    let ticket = world.moved(Moved {
+        diagnose_first: true,
+        ..Moved::default()
+    });
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(
+        world.record(ticket)[..4],
+        [
+            "claim.done",
+            "questions.done",
+            "diagnose.done",
+            "build.done"
+        ]
+    );
 }
 
 const NO_BLOCK_TEXT: &str = "I read the diff and the findings are below.\nSTATUS: DONE\n";
@@ -7356,6 +7578,88 @@ fn a_filer_that_is_not_a_role_has_its_note_sent_to_the_unknown_filer() {
             ("owner".to_string(), 1),
             ("unknown".to_string(), 1)
         ]
+    );
+}
+
+#[test]
+fn the_repairs_of_a_failed_check_and_of_a_conflicting_merge_are_told_of_the_existing_work() {
+    let branch = "fix/widget-count";
+    // A failed local check sends the build back with the paragraph.
+    let world = World::new();
+    let ticket = world.moved(Moved {
+        branch: Some(branch.to_string()),
+        ..Moved::default()
+    });
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    assert_eq!(world.run(ticket), done());
+    let builds = jobs_of(&world, JobKind::Build);
+    assert_eq!(builds.len(), 2);
+    assert!(builds[1].repair.is_some());
+    for build in &builds {
+        assert!(build.brief.contains(EXISTING_WORK), "{}", build.brief);
+    }
+
+    // A conflicting merge of main sends a fix job with it.
+    let world = World::new();
+    let ticket = world.moved(Moved {
+        branch: Some(branch.to_string()),
+        ..Moved::default()
+    });
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    conflict_on(&world, "c1");
+    conflict_in_widget(&world);
+    world.run(ticket);
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1);
+    assert!(fixes[0].conflict.is_some());
+    let told = format!("{EXISTING_WORK} (PR #1).");
+    assert!(fixes[0].brief.contains(&told), "{}", fixes[0].brief);
+}
+
+#[test]
+fn a_moved_ticket_closed_before_its_first_claim_closes_the_pr_its_branch_already_has() {
+    let world = World::new();
+    let branch = "fix/widget-count";
+    let existing = world
+        .github
+        .open_pr(&OpenPr {
+            repo: REPO.to_string(),
+            branch: branch.to_string(),
+            head: sha("c0"),
+            title: "Add the widget".to_string(),
+            body: String::new(),
+        })
+        .unwrap();
+    let ticket = world.moved(Moved {
+        branch: Some(branch.to_string()),
+        ..Moved::default()
+    });
+    world.append(
+        ticket,
+        &Event::CloseRequested {
+            reason: "won't do.".to_string(),
+            by: "surveyor".to_string(),
+        },
+    );
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(
+        world.github.fetch_pr(REPO, existing).unwrap().state,
+        PrState::Closed
+    );
+    // The imported branch is the one cleaned up, not yard/t-<n>.
+    assert_eq!(world.git.deleted_branches(), [branch]);
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"after_merge.pr_closed".to_string())
+    );
+    assert_eq!(
+        world.store.ticket(ticket).unwrap().state,
+        TicketState::Closed
     );
 }
 
@@ -8013,4 +8317,476 @@ fn a_conflict_against_the_same_main_after_an_unpark_gets_a_new_repair_job() {
     assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
     assert_eq!(jobs_of(&world, JobKind::Fix).len(), 2);
     assert_eq!(times(&world, ticket, "merge.repaired"), 1);
+}
+
+/// The fake job runner, with `pick` running `before` first: it runs after
+/// the pass built the job's brief and before the job's start is recorded.
+struct EditAtPick<'a> {
+    inner: &'a FakeJobRunner,
+    before: &'a dyn Fn(JobKind),
+    /// Fail the next start of this kind, as a pass that died after recording
+    /// the start and before the job's supervisor took it.
+    die_at_start: &'a Cell<Option<JobKind>>,
+}
+
+impl JobRunner for EditAtPick<'_> {
+    fn pick(&self, spec: &JobSpec) -> Option<yard::ports::job_runner::Pick> {
+        (self.before)(spec.kind);
+        self.inner.pick(spec)
+    }
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        if self.die_at_start.get() == Some(spec.kind) {
+            self.die_at_start.set(None);
+            return Err(PortError::Failed {
+                port: "job_runner",
+                message: "the pass died".to_string(),
+            });
+        }
+        self.inner.start(key, spec)
+    }
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        self.inner.can_resume(job)
+    }
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        self.inner.resume(key, from, spec, prompt)
+    }
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.inner.find(key)
+    }
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.inner.stop(key)
+    }
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        self.inner.wait(job)
+    }
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        self.inner.result(job)
+    }
+}
+
+/// Descriptions D3: an edit that lands after the pass built the build's
+/// brief and before the build's start is recorded reaches the build. The
+/// brief begins with the new text and keeps what followed the old, and the
+/// start event names the revision it was built from.
+#[test]
+fn an_edit_between_the_brief_and_the_start_reaches_the_job() {
+    let world = World::new();
+    world.jobs.use_model(JobKind::Questions, "q-1", "a");
+    world.jobs.use_model(JobKind::Build, "b-1", "a");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let edited = Cell::new(false);
+    let before = |kind: JobKind| {
+        if kind == JobKind::Build && !edited.replace(true) {
+            // The build's job row is reserved: a job of the ticket has not
+            // ended, so the edit needs `running`.
+            let edit = |running| yard::store::TicketEdit {
+                at: Some(1),
+                title: Some("The widget holds four items"),
+                body: Some("It should hold four items."),
+                by: "surveyor",
+                running,
+            };
+            let refused = world.store.edit_ticket(ticket, &edit(false)).unwrap_err();
+            assert!(refused.to_string().contains("--running"), "{refused}");
+            world.store.edit_ticket(ticket, &edit(true)).unwrap();
+        }
+    };
+    let jobs = EditAtPick {
+        inner: &world.jobs,
+        before: &before,
+        die_at_start: &Cell::new(None),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    assert_eq!(conductor.run(ticket).unwrap(), done());
+    assert!(edited.get());
+
+    let started = world.jobs.started();
+    let questions = started
+        .iter()
+        .find(|s| s.kind == JobKind::Questions)
+        .unwrap();
+    assert!(
+        questions
+            .brief
+            .starts_with("Add the widget\n\nIt should hold three items.\n\n## Amendments"),
+        "{}",
+        questions.brief
+    );
+    assert_eq!(questions.revision, 1);
+    let build = started.iter().find(|s| s.kind == JobKind::Build).unwrap();
+    assert!(
+        build.brief.starts_with(
+            "The widget holds four items\n\nIt should hold four items.\n\n## Amendments"
+        ),
+        "{}",
+        build.brief
+    );
+    assert!(!build.brief.contains("three items"), "{}", build.brief);
+    assert_eq!(build.revision, 2);
+    // Every job after the build was built from the new text.
+    for spec in &started {
+        if spec.kind != JobKind::Questions && spec.kind != JobKind::Check {
+            assert_eq!(spec.revision, 2, "{:?}", spec.kind);
+        }
+    }
+
+    let revisions: Vec<_> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "job.model_picked")
+        .map(|event| event.payload["revision"].clone())
+        .collect();
+    assert_eq!(
+        revisions[..2],
+        [serde_json::json!(1), serde_json::json!(2)],
+        "{revisions:?}"
+    );
+    // The checks have no model to pick: each records its start with the
+    // revision its brief was built from, all after the edit.
+    let checks: Vec<_> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "job.started")
+        .map(|event| event.payload["revision"].clone())
+        .collect();
+    assert!(!checks.is_empty());
+    assert!(
+        checks.iter().all(|r| *r == serde_json::json!(2)),
+        "{checks:?}"
+    );
+    // The PR opened later in the same pass carries the new title and body.
+    let opened = world.github.opened();
+    assert_eq!(opened[0].title, "The widget holds four items");
+    assert!(
+        opened[0].body.starts_with("It should hold four items."),
+        "{}",
+        opened[0].body
+    );
+    // The edit is in the record, with the text it replaced.
+    let edit = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.name == "ticket.edited")
+        .unwrap();
+    assert_eq!(edit.payload["title"], "Add the widget");
+    assert_eq!(edit.payload["body"], "It should hold three items.");
+    assert_eq!(edit.payload["revision"], 2);
+}
+
+/// An edit made at `kind`'s `n`th pick (from 1), with `--running`.
+fn edit_at<'a>(
+    world: &'a World,
+    ticket: TicketId,
+    kind: JobKind,
+    n: usize,
+) -> impl Fn(JobKind) + 'a {
+    let seen = Cell::new(0);
+    move |picked| {
+        if picked == kind {
+            seen.set(seen.get() + 1);
+            if seen.get() == n {
+                let edit = yard::store::TicketEdit {
+                    at: Some(1),
+                    title: Some("The widget holds four items"),
+                    body: Some("It should hold four items."),
+                    by: "surveyor",
+                    running: true,
+                };
+                world.store.edit_ticket(ticket, &edit).unwrap();
+            }
+        }
+    }
+}
+
+/// An edit that lands after a merge review's brief and section were built and
+/// before its start leaves the reviewer one title: the section carries none,
+/// and the brief holds the new one.
+#[test]
+fn an_edit_before_a_merge_review_starts_leaves_the_reviewer_one_title() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    one_finding(&world);
+    world.run(ticket);
+    let green = FakeGitHub::snapshot(&sha("c2"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green.clone()).unwrap();
+    world.git.set_merge_main(MergeMain::Conflict {
+        main: sha("main1"),
+        paths: vec!["src/widget.rs".to_string()],
+    });
+    let edit = edit_at(&world, ticket, JobKind::Review, 1);
+    let before = |kind: JobKind| {
+        if kind == JobKind::Verify {
+            let conflicting = PrSnapshot {
+                conflicting: true,
+                ..green.clone()
+            };
+            world.github.set_pr(PrNumber(1), conflicting).unwrap();
+        }
+        edit(kind);
+    };
+    let jobs = EditAtPick {
+        inner: &world.jobs,
+        before: &before,
+        die_at_start: &Cell::new(None),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    conductor.run(ticket).unwrap();
+    let green = FakeGitHub::snapshot(&sha("c3"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+    conductor.run(ticket).unwrap();
+
+    let reviews = jobs_of(&world, JobKind::Review);
+    let merge = &reviews[1];
+    let section = merge.merge_review.as_deref().unwrap();
+    assert_eq!(merge.revision, 2);
+    assert!(merge.brief.starts_with("The widget holds four items"));
+    assert!(!section.contains("Add the widget"), "{section}");
+    assert!(
+        !section.contains("The widget holds four items"),
+        "{section}"
+    );
+}
+
+/// A title edit that lands after the PR step read the ticket and before
+/// GitHub opened the PR reaches the PR's title, not only its body.
+#[test]
+fn an_edit_while_the_pr_opens_reaches_its_title() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let edit = || {
+        let edit = yard::store::TicketEdit {
+            at: Some(1),
+            title: Some("The widget holds four items"),
+            body: None,
+            by: "surveyor",
+            running: true,
+        };
+        world.store.edit_ticket(ticket, &edit).unwrap();
+    };
+    let github = Limited {
+        inner: &world.github,
+        on_open: Cell::new(false),
+        on_read: Cell::new(false),
+        refusals: Cell::new(0),
+        after_read: &|| {},
+        before_open: &edit,
+    };
+    let conductor = Conductor {
+        github: &github,
+        ..world.conductor("lane-a")
+    };
+    conductor.run(ticket).unwrap();
+    assert_eq!(world.github.opened()[0].title, "Add the widget");
+    assert_eq!(
+        world.github.titles(),
+        [(PrNumber(1), "The widget holds four items".to_string())]
+    );
+}
+
+/// A title edit made while an earlier pass opened the PR, which died before
+/// `open_pr.done`: the edit is the ticket's revision when the retry starts, and
+/// `open_pr` sets only the body on the PR it finds. The title is set anyway.
+#[test]
+fn a_retry_of_the_pr_step_sets_the_edited_title_on_the_pr_it_finds() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    let pr = world.github.open_pr(&open_pr(&worktree, "c1")).unwrap();
+    let edit = yard::store::TicketEdit {
+        at: Some(1),
+        title: Some("The widget holds four items"),
+        body: None,
+        by: "surveyor",
+        running: true,
+    };
+    world.store.edit_ticket(ticket, &edit).unwrap();
+
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(
+        world.github.titles(),
+        [(pr, "The widget holds four items".to_string())]
+    );
+}
+
+/// A check has no model to pick, so its start is `job.started`: the check's
+/// brief is built again from an edit that landed before it.
+#[test]
+fn an_edit_before_a_check_starts_reaches_the_check_and_its_start_names_the_revision() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let before = edit_at(&world, ticket, JobKind::Check, 1);
+    let jobs = EditAtPick {
+        inner: &world.jobs,
+        before: &before,
+        die_at_start: &Cell::new(None),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    assert_eq!(conductor.run(ticket).unwrap(), done());
+    let check = world
+        .jobs
+        .started()
+        .into_iter()
+        .find(|spec| spec.kind == JobKind::Check)
+        .unwrap();
+    assert_eq!(check.revision, 2);
+    assert!(
+        check
+            .brief
+            .starts_with("The widget holds four items\n\nIt should hold four items."),
+        "{}",
+        check.brief
+    );
+    let job = world
+        .store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|job| job.kind == JobKind::Check)
+        .unwrap();
+    let started: Vec<_> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "job.started" && event.payload["job"] == job.id.0)
+        .map(|event| event.payload["revision"].clone())
+        .collect();
+    assert_eq!(started, [serde_json::json!(2)]);
+}
+
+/// A `no_block` retry resumes the first job's session with only the short
+/// ask. When the ticket was edited since that session began, the retry starts
+/// fresh with the whole new brief instead.
+#[test]
+fn a_no_block_retry_after_an_edit_starts_fresh_on_the_new_text() {
+    let world = World::new();
+    world.jobs.use_model(JobKind::Review, "r-1", "a");
+    world.jobs.resumable();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    no_block(&world, JobKind::Review);
+    let before = edit_at(&world, ticket, JobKind::Review, 2);
+    let jobs = EditAtPick {
+        inner: &world.jobs,
+        before: &before,
+        die_at_start: &Cell::new(None),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    let outcome = conductor.run(ticket).unwrap().outcome;
+    assert!(!matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+    assert!(
+        world.jobs.resumed().is_empty(),
+        "{:?}",
+        world.jobs.resumed()
+    );
+    let reviews: Vec<_> = world
+        .jobs
+        .started()
+        .into_iter()
+        .filter(|spec| spec.kind == JobKind::Review)
+        .collect();
+    assert_eq!(reviews[0].revision, 1);
+    assert_eq!(reviews[1].revision, 2);
+    assert!(reviews[1].brief.starts_with("The widget holds four items"));
+}
+
+/// The start of a build is recorded for revision 1 and the pass dies before
+/// the job's supervisor takes it, leaving inputs for revision 1. An edit then
+/// lands. The job is discarded and a new one starts on the new text, so no
+/// start event names a revision the job's inputs do not hold.
+#[test]
+fn a_job_whose_inputs_were_written_for_an_older_revision_is_discarded_not_started() {
+    let world = World::new();
+    world.jobs.use_model(JobKind::Questions, "q-1", "a");
+    world.jobs.use_model(JobKind::Build, "b-1", "a");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let die = Cell::new(Some(JobKind::Build));
+    let nothing = |_: JobKind| {};
+    let jobs = EditAtPick {
+        inner: &world.jobs,
+        before: &nothing,
+        die_at_start: &die,
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    let died = conductor.run(ticket);
+    assert!(
+        died.is_err() || matches!(died.as_ref().unwrap().outcome, Outcome::Park(_)),
+        "{died:?}"
+    );
+    let first = world
+        .store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|job| job.kind == JobKind::Build)
+        .unwrap();
+    assert!(first.handle.is_none());
+    let edit = yard::store::TicketEdit {
+        at: Some(1),
+        title: Some("The widget holds four items"),
+        body: Some("It should hold four items."),
+        by: "surveyor",
+        running: true,
+    };
+    world.store.edit_ticket(ticket, &edit).unwrap();
+    world
+        .store
+        .append_event(ticket, "unparked", &serde_json::json!({ "by": "surveyor" }))
+        .ok();
+    let outcome = conductor.run(ticket).unwrap().outcome;
+    assert!(!matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+
+    let builds: Vec<_> = world
+        .store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|job| job.kind == JobKind::Build)
+        .collect();
+    assert!(builds.len() >= 2, "{builds:?}");
+    assert_eq!(builds[0].id, first.id);
+    assert_eq!(builds[0].state, Some(JobState::Failed));
+    assert!(world.jobs.stopped().contains(&first.key));
+    let build = world
+        .jobs
+        .started()
+        .into_iter()
+        .find(|spec| spec.kind == JobKind::Build)
+        .unwrap();
+    assert_eq!(build.revision, 2);
+    // No job's start is recorded for two revisions.
+    let mut seen = std::collections::HashMap::new();
+    for event in world.store.events(ticket).unwrap() {
+        if event.name == "job.model_picked" {
+            let revision = event.payload["revision"].as_i64().unwrap();
+            let job = event.payload["job"].as_i64().unwrap();
+            assert_eq!(*seen.entry(job).or_insert(revision), revision);
+        }
+    }
 }
