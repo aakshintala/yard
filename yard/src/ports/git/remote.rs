@@ -181,6 +181,10 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::ChangedPaths { worktree })
     }
 
+    fn diff_stat(&self, worktree: &Worktree) -> Result<String, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::DiffStat { worktree })
+    }
+
     fn ahead_of_main(&self, worktree: &Worktree) -> Result<bool, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::AheadOfMain { worktree })
     }

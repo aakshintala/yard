@@ -53,14 +53,6 @@
       "ticket": "t-38"
     },
     {
-      "at": 1796219340000,
-      "kind": "ci",
-      "post": null,
-      "source": "yardd",
-      "text": "t-41 pushed; CI starts (fiber)",
-      "ticket": "t-41"
-    },
-    {
       "at": 1796216700000,
       "kind": "button",
       "post": null,
@@ -86,7 +78,7 @@
     },
     {
       "at": 1796208180000,
-      "kind": "ci",
+      "kind": "main",
       "post": null,
       "source": "yardd",
       "text": "Main on yard green again",
@@ -94,7 +86,7 @@
     },
     {
       "at": 1796207460000,
-      "kind": "ci",
+      "kind": "main",
       "post": null,
       "source": "yardd",
       "text": "Main on yard red; launches and merges held",

@@ -129,7 +129,16 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `pr_url` | string or null | PR link | built from tickets.repo and `pr` |
 | `issue` | integer or null | GitHub issue number | tickets.github_issue |
 | `issue_url` | string or null | Issue link | built from tickets.repo and `issue` |
-| `review` | string or null | Review tier and reviewer family, once reviewed | tickets.tier, `tier.raised`, jobs.family of the review jobs |
+| `problem` | string or null | The text under the body's `## Problem` heading (descriptions.md); `null` when the heading is absent | tickets.body |
+| `after` | string or null | The text under the body's `## After this` heading; `null` when the heading is absent | tickets.body |
+| `intro` | string or null | The body's text before `## Done when` (all of it without that heading); `null` when blank. The page shows it when `problem` and `after` are both `null` | tickets.body |
+| `review` | object or null | The review, once one is recorded; `null` before | see below |
+| `review.tier` | `small`, `standard`, `deep` | The review's tier | tickets.tier, `tier.raised` |
+| `review.tier_words` | string | The tier as the page shows it: `quick`, `standard`, `thorough` | fixed map |
+| `review.reviewers` | string[] | Each review job's model, by the `display` of its own entry (models.md: the job's step, at the tier it ran under), else the model id; the family where no model is recorded | jobs.model, jobs.family, `[models]` |
+| `review.round` | integer | The newest round: 1 for the first review, one more for each fix round | events |
+| `review.findings_open` | integer | Findings still open, across rounds | findings |
+| `review.findings_closed` | integer | Findings no longer open, across rounds | findings |
 | `note` | string or null | Why a ready ticket waits, such as a hold | not stored yet (a hold is a flywheel post today); `null` until it is |
 | `done_when` | string[] | The ticket's done-when list | the `## Done when` list in tickets.body |
 | `steps[].at` | ms or null | When the step happened; `null` for a step still to come | events.at |
@@ -146,6 +155,8 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `decisions[].kind` | `owner`, `team`, `role` | Kind | decisions.kind |
 | `decisions[].decided_by` | string or null | Role that decided | decisions.decided_by; `null` for a decision recorded before the column |
 | `decisions[].ratified_by` | string or null | Role that ratified | decisions.ratified_by |
+| `decisions[].at` | ms | When it was recorded | decisions.at |
+| `decisions[].replaced_by` | string or null | `D-<n>-<k>` of the decision that replaced it | not stored yet: always `null` |
 | `spend` | object | What the ticket's jobs used: the sum of the values they recorded | jobs of the ticket's runs, every one but a check, ended or running; a running job has given nothing yet |
 | `spend.jobs` | integer | How many jobs the sums are over | as above |
 | `spend.cost_usd` | number | Cost in USD, estimated or not | jobs.cost_usd |
@@ -155,7 +166,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `spend.tokens[].total` | integer | Tokens of that kind | jobs.input_tokens, output_tokens, cache_read_tokens, cache_write_tokens |
 | `spend.tokens[].jobs` | integer | How many of `spend.jobs` gave that kind; fewer means the total is partial | that column not NULL |
 
-The ticket's page also lists its topics with the owner, open first, from `GET /api/topics?state=open&ticket=<id>` and then `GET /api/topics?state=closed&ticket=<id>`.
+The ticket's page reads, in order: title; position, and the park when parked; Problem; After this (or the intro when the body has neither); Done when; Review; Spend; Decisions, one a row, a replaced one behind "Show replaced"; Topics; then Steps, a `<details>` closed except while the ticket is parked. It lists its topics with the owner, open first, from `GET /api/topics?state=open&ticket=<id>` and then `GET /api/topics?state=closed&ticket=<id>`; with none, the Topics section and its heading are absent.
 
 ### GET /api/roles
 
@@ -213,20 +224,20 @@ Posts are today's posts sent by the role, of kinds `decision`, `alert` and `repo
 
 ### GET /api/activity
 
-Today's record: yardd's events and every role's posts, newest first. Fixture: `fixtures/activity.json`.
+Today's record: yardd's events and every role's posts, newest first, without pushes and CI results; `?all=1` returns those too, for debugging. Fixture: `fixtures/activity.json`.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
 | `items[].at` | ms | When | events.at or posts.at |
 | `items[].source` | string | `yardd` for its own record, else the posting role | posts.sender |
-| `items[].kind` | `merge`, `park`, `ci`, `button`, `decision`, `alert`, `report` | Row label and filter | see below |
+| `items[].kind` | `merge`, `park`, `main`, `button`, `decision`, `alert`, `report`; `ci` only with `?all=1` | Row label and filter | see below |
 | `items[].ticket` | string or null | The row opens this ticket | events.ticket_id or posts.ticket |
 | `items[].text` | string or null | One line, for a yardd row | written by yardd from the event |
 | `items[].post` | object or null | For a role's post: the post, as in `roles/{name}`.posts | posts |
 
-yardd rows come from: `merge.done` (merge); `parked`, `unparked`, `spend.stopped` (park); `push.done`, `wait_ci.done`, `wait_ci.rerun`, main turning red or green (ci; from the `main_states` record, so it survives a restart); and the owner's own writes: replies, answers, closes, notes and button presses (button; the `action` posts).
+yardd rows come from: `merge.done` (merge); `parked`, `unparked`, `spend.stopped` (park); main turning red or green (main; from the `main_states` record, so it survives a restart); `push.done`, `wait_ci.done`, `wait_ci.rerun` (ci, with `?all=1` only); and the owner's own writes: replies, answers, closes, notes and button presses (button; the `action` posts).
 
-A role's row is one of its `decision`, `alert` or `report` posts; other posts by roles are not in the activity. A decision post's `decision` is the first `D-<ticket>-<n>` its body names that the store has, with every field `null` when it names none.
+A role's row is one of its `decision`, `alert` or `report` posts, and yardd's own alert posts to `owner` show the same way, with source `yardd`; other posts by roles are not in the activity. A decision post's `decision` is the first `D-<ticket>-<n>` its body names that the store has, with every field `null` when it names none.
 
 ### GET /api/status
 
@@ -468,12 +479,14 @@ What the first reader of the console could not use, and what changes. Whether th
 | Seen | Change |
 |---|---|
 | System has no list, yet sits in the three-pane layout with an empty pane | A tab with no list uses one pane across the list and detail panes. Its content is laid out as cards in a grid that wraps, not capped at the 72-character measure |
-| Activity is mostly pushes and CI results, which the reader can do nothing with | `GET /api/activity` leaves out `push.done`, `wait_ci.done` and `wait_ci.rerun`. What stays is what only the reader can act on or what stops everything: a main turning red or green (kind `main`: it holds launches); a PR that can merge only past a red check (kind `alert`: that merge is the owner's); and CI that cannot run, by an outage or a job queued over an hour (kind `alert`). The kind `ci` is gone. `?all=1` returns every row, for debugging |
+| Activity is mostly pushes and CI results, which the reader can do nothing with | `GET /api/activity` leaves out `push.done`, `wait_ci.done` and `wait_ci.rerun`. What stays is what only the reader can act on or what stops everything: a main turning red or green (kind `main`: it holds launches); a PR that can merge only past a red check (a required check red on its head with no rerun left; one alert per head sha) (kind `alert`: that merge is the owner's); and CI that cannot run, by an outage or a job queued over an hour (kind `alert`). CI queue and outage alerts arrive with parks P2; until then the owner sees a red check only. The kind `ci` is gone. `?all=1` returns every row, for debugging |
 | A ticket's page starts with its steps | The page's order: title; position, and the park when parked; Problem; After this; Done when; Review; Decisions; Topics; then Steps, closed by default (`<details>`), open by default only while the ticket is parked |
 | A ticket shows a title and Done when, and the reader cannot tell what it is for | `GET /api/tickets/{id}` gains `problem` and `after`, the text under the body's `## Problem` and `## After this` headings (descriptions.md), each `null` when the heading is absent. With both `null` the page shows the body's text before `## Done when`, and when that is empty the line "This ticket does not say what it is for" |
 | The review box reads "Deep review; gpt" | `review` becomes an object, and the app writes it as a sentence: "Reviewed by GPT-6.1 Terra (thorough): 3 findings, 2 fixed, 1 open. Round 2." A ticket not yet reviewed says "Not reviewed yet" |
 | Decisions run together | One decision a row: its text first, in full; under it one line, "<decided by>, ratified by <role>, <date>", and the id in small type. A decision replaced by a later one is behind "Show replaced" |
 | Topics on a ticket is always blank | Shown only when the ticket has a topic. The section and its heading are absent otherwise |
+
+The CI alerts to `owner` are `yardd`'s, one per condition, beside the roles' alerts of parks.md section 1: an outage after `[waits] alert_after_minutes`, a queued job at one hour (a required check GitHub lists as not started, counted from the first pass that saw it queued on that head, per ticket (`ci.queued_seen`, contracts.md): a ticket holds the repo's condition only once its own clock has run the hour, and a ticket whose job starts or whose head changes lets it go; one that is running does not count, and a new head starts again), each with a clearing note when it ends. A pass that could not read the checks leaves an open condition as it is.
 
 `review`, when not `null`:
 
@@ -481,7 +494,7 @@ What the first reader of the console could not use, and what changes. Whether th
 |---|---|---|---|
 | `review.tier` | `small`, `standard`, `deep` | The review's tier | tickets.tier, `tier.raised` |
 | `review.tier_words` | string | The tier as the page shows it: `quick`, `standard`, `thorough` | fixed map |
-| `review.reviewers[]` | string[] | Each review job's model, by its display name from the price list; the family where the model is not recorded | jobs.model, jobs.family |
+| `review.reviewers[]` | string[] | Each review job's model, by the `display` of its own entry (models.md: the job's step, at the tier it ran under), else the model id; the family where the model is not recorded | jobs.model, jobs.family |
 | `review.round` | integer | The newest round | events |
 | `review.findings_open`, `review.findings_closed` | integer | Counts across rounds | findings |
 

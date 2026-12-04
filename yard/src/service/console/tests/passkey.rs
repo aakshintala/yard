@@ -923,6 +923,7 @@ fn the_relying_party_needs_a_secure_origin_that_matches_its_id() {
         session_days: 7,
         idle_close_days: 14,
         signed_writes: false,
+        triage: "surveyor".to_string(),
     };
     assert!(relying_party(&console(None, None)).unwrap().is_none());
     let no_passkeys = console(None, Some("https://box.example.ts.net"));

@@ -2,7 +2,9 @@
 //! `docs/design/identities.md`, as one function.
 
 use super::actor::{Actor, role_of};
-use crate::cli::{Command, CommitmentCommand, LessonCommand, TicketCommand, TokenCommand};
+use crate::cli::{
+    Command, CommitmentCommand, LessonCommand, TicketCommand, TokenCommand, WorkCommand,
+};
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
 use crate::store::{PostKind, Store, StoreError};
@@ -263,6 +265,18 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("pause or resume launching or set a host's caps"),
         },
+        Command::Work {
+            command: WorkCommand::List,
+        } => Ok(()),
+        // Not in the table (console-api.md, "Pieces of work and streams"):
+        // a role or the owner opens a piece of work and places a thread; the
+        // store holds a stream and most placements to the triage role and
+        // the owner. A lane does neither.
+        Command::Work { .. } | Command::Topic { .. } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("open a piece of work or place a thread: only a role or the owner may"),
+        },
         // A decision post reaches every later brief, a lane's Amendments
         // included, and may replace another: only what may `answer` may
         // post one, as for a note on an unpark.
@@ -406,6 +420,10 @@ pub fn always_applied(command: &Command) -> bool {
             }
             | Command::GhToken { .. }
             | Command::Credential { .. }
+            | Command::Topic { .. }
+            | Command::Work {
+                command: WorkCommand::Open { .. }
+            }
     )
 }
 
@@ -635,6 +653,14 @@ mod tests {
         row(&["read", "--for", "x"], &facts, "yyyyyy---");
         row(&["wait", "--for", "x", "--after", "0"], &facts, "yyyyyy---");
         row(&["close", "1", "--by", "x"], &facts, "yyyyyy---");
+        // Pieces of work and streams: a role or the owner, never a lane.
+        row(&["work", "list"], &facts, "yyyyyyyy-");
+        let open = ["work", "open", "--name", "N", "--slug", "n", "--scope", "S"];
+        row(&open, &facts, "yyyyy----");
+        let stream = [&open[..], &["--stream", "--keeper", "flywheel"]].concat();
+        row(&stream, &facts, "yyyyy----");
+        row(&["topic", "place", "1", "--work", "n"], &facts, "yyyyy----");
+        row(&["topic", "place", "1", "--general"], &facts, "yyyyy----");
         row(
             &["token", "issue", "--identity", "surveyor"],
             &facts,

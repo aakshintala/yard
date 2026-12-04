@@ -62,7 +62,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `job_failed` | flywheel | A lane that cannot go on |
 | `finding_stuck` (review-rounds.md, #141) | flywheel | A finding two verifies left open: the lane cannot go on |
 | `ci_failed` | flywheel | The same |
-| `merge_conflict` | flywheel | Today: the ticket's one repair failed or was already spent, or the conflict was at the claim step or before a rerun, which get no repair (contracts.md, Conductor). After conductor-holes.md ticket H4: a repair was tried and failed, or the conflict was at the claim step, the one place that still gets none |
+| `merge_conflict` | flywheel | A merge repair failed: the job failed, left uncommitted changes, made no merge commit or left markers, or the repaired merge fails the local check; `seen` names the way. Or the conflict was at the claim step, the one place that gets no repair (contracts.md, Conductor). Every conflict elsewhere is repaired, with no cap; the taker also gets a `report` at a ticket's third repair and every third after |
 | `merge_refused` | flywheel | |
 | `head_moved` | flywheel | Someone pushed to the lane's branch |
 | `round_limit` | flywheel | A brake |
@@ -255,6 +255,7 @@ Depends on: #175.
 Done when:
 - [ ] `yardd` keeps a record per condition (`github`, `host:<name>`, `main:<repo>`, `ci:<repo>`), opened and closed as in section 1.
 - [ ] One `alert` to the condition's role after `[waits] alert_after_minutes`, with the count of tickets waiting; a condition that closes after its alert writes the clearing `note`, and one that closes before it writes nothing.
+- [ ] `ci_queued` (a required check queued over one hour) and `ci_outage` (the adapter reports an outage for `[waits] alert_after_minutes`) each alert `owner` from `yardd` once per condition and post a clearing note when it ends.
 - [ ] `yard status` and `GET /api/status` list open conditions.
 - [ ] Part 8 of an activation's brief (roles.md section 6) lists each open condition, and a red main's failed checks as the `main:<repo>` alert names them.
 - [ ] Tests on the fake clock and fake `GitHub`: twenty tickets waiting on an outage for an hour give one alert and no park, and its end one note; an outage of ten minutes gives no post; a ticket waiting 61 minutes on one head's checks opens `ci:<repo>` with its alert.

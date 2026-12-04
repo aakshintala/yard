@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::measure::Full;
 use super::step::ParkReport;
 use crate::ports::git::Worktree;
 use crate::ports::github::RunAttempt;
@@ -104,11 +105,19 @@ pub enum Event {
     /// merging main into the branch made `commit`, the new head.
     #[serde(rename = "wait_ci.merged_main")]
     MainMerged { commit: CommitSha },
-    /// Merging `main` into the branch conflicted in `files` at the CI wait
-    /// or the merge step. The merge is left in progress in the worktree and
-    /// a fix job is sent to finish it: once per ticket.
+    /// Merging `main` into the branch conflicted in `files` at the CI wait,
+    /// the merge step or before a rerun. The merge is left in progress in
+    /// the worktree and a fix job is sent to finish it, every time.
     #[serde(rename = "merge.repair_started")]
-    MergeRepairStarted { main: CommitSha, files: Vec<String> },
+    MergeRepairStarted {
+        main: CommitSha,
+        files: Vec<String>,
+        /// The ticket's newest job when the repair started: only a fix job
+        /// after it belongs to this repair, so an earlier attempt on the
+        /// same main, parked and unparked, is not adopted.
+        #[serde(default)]
+        after_job: Option<JobId>,
+    },
     /// The fix job `job` finished the merge of `main`: `commit`, a merge
     /// commit of the head before and `main` with no marker left in `files`,
     /// is the new head. The reviews before it still count: the review of
@@ -122,13 +131,23 @@ pub enum Event {
     },
     /// `commit`, a merge of main, is not the merge git makes of its two
     /// parents: the merge conflicted in `conflicted`, and the merge commit's
-    /// content differs from git's own merge in `differs`. One review of the
-    /// resolution runs before the merge step.
+    /// content differs from git's own merge in `differs`. `added` and
+    /// `dropped` count the lines its remerge diff adds and removes, conflict
+    /// markers and `merge_uncounted` files left out. With `full` unset, one
+    /// review of the resolution runs before the merge step; set, it names
+    /// the measure past which the code and behaviour reviews run again in
+    /// its place.
     #[serde(rename = "merge.resolved")]
     MergeResolved {
         commit: CommitSha,
         conflicted: Vec<String>,
         differs: Vec<String>,
+        #[serde(default)]
+        added: u32,
+        #[serde(default)]
+        dropped: u32,
+        #[serde(default)]
+        full: Option<Full>,
     },
     /// CI failed on the pushed head and main had commits the branch lacked,
     /// so main was merged before any rerun was asked: `commit` is the new

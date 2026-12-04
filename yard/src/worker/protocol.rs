@@ -139,6 +139,9 @@ pub enum GitCall {
     ChangedPaths {
         worktree: Worktree,
     },
+    DiffStat {
+        worktree: Worktree,
+    },
     AheadOfMain {
         worktree: Worktree,
     },
@@ -182,6 +185,7 @@ impl GitCall {
             | GitCall::MergeTree { worktree, .. }
             | GitCall::Resolution { worktree, .. }
             | GitCall::ChangedPaths { worktree }
+            | GitCall::DiffStat { worktree }
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }

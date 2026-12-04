@@ -189,6 +189,7 @@ fn check(name: &str, state: CheckState) -> Check {
         name: name.to_string(),
         state,
         run: None,
+        queued: false,
     }
 }
 
@@ -1255,7 +1256,9 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             deep_paths: Vec::new(),
             ci_start: Duration::from_secs(15 * 60),
             required_checks: Vec::new(),
+            waits: Default::default(),
             environment_hints: Vec::new(),
+            merge: Default::default(),
         },
     };
 

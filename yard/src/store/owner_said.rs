@@ -147,7 +147,7 @@ pub fn parse_said_at(text: &str) -> Result<Timestamp, String> {
 
 /// The columns [`Store::select_decisions`] reads, in order.
 const COLUMNS: &str = "ticket_id, topic, n, kind, text, doc, decided_by, ratified_by, ratified_at, \
-                       recorded_by, said_at, retracted_at";
+                       recorded_by, said_at, retracted_at, at";
 
 fn row_decision(row: &rusqlite::Row<'_>) -> rusqlite::Result<Decision> {
     let time = |i| row.get::<_, Option<i64>>(i).map(|at| at.map(Timestamp));
@@ -164,6 +164,7 @@ fn row_decision(row: &rusqlite::Row<'_>) -> rusqlite::Result<Decision> {
         recorded_by: row.get(9)?,
         said_at: time(10)?,
         retracted_at: time(11)?,
+        at: Timestamp(row.get(12)?),
     })
 }
 
@@ -315,6 +316,7 @@ impl Store {
             recorded_by: Some(said.recorded_by.to_string()),
             said_at: Some(said.said_at),
             retracted_at: None,
+            at: now,
         };
         self.new_post_headed(
             &NewPost {

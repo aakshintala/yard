@@ -2,6 +2,7 @@
 //! Pure: no clock, no store, no network.
 
 use super::event::Event;
+use super::measure::Full;
 use super::rounds::Rounds;
 use super::step::{ParkReason, ParkReport, Step, Wait};
 use crate::ports::git::Worktree;
@@ -75,11 +76,8 @@ pub struct Facts {
     /// `unparked` after a `finding_stuck` park starts the counts again.
     pub left_open: Vec<(FindingId, u32)>,
     pub fixes: u32,
-    /// How many times main was merged into the branch, at the CI wait or the
-    /// merge step.
-    pub main_merges: u32,
     /// The reason of the last park when it was one that ends a count (a
-    /// merge conflict or refusal), until an unpark releases it.
+    /// merge refusal or a stuck finding), until an unpark releases it.
     pub held_park: Option<ParkReason>,
     /// A `finding_stuck`, `round_limit` or `ci_failed` park released by an
     /// unpark with a ruling, and no fix since: one fix round runs before
@@ -94,9 +92,10 @@ pub struct Facts {
     /// A merge of main that conflicted and was sent to a fix job, not yet
     /// repaired or parked: the next pass waits on or judges that job.
     pub merge_repair: Option<MergeRepair>,
-    /// How many conflicting merges of main were sent to a fix job: at most
-    /// [`MERGE_REPAIRS`] per ticket.
-    pub merge_repairs: u32,
+    /// Every merge of main a fix job finished, oldest first, with the
+    /// measure of its resolution. There is no cap: every conflict is sent to
+    /// a repair.
+    pub repairs: Vec<Repaired>,
     /// The head is a merge of main a fix job finished: the repair named.
     pub repaired_merge: Option<MergeRepair>,
     /// The merges of main git does not reproduce whose resolution no review
@@ -170,6 +169,20 @@ pub struct MergeRepair {
     pub files: Vec<String>,
     /// The fix job, once it finished the merge.
     pub job: Option<JobId>,
+    /// The ticket's newest job when the repair started; see
+    /// [`Event::MergeRepairStarted`].
+    pub after_job: Option<JobId>,
+}
+
+/// A merge of main a fix job finished (`merge.repaired`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repaired {
+    pub main: CommitSha,
+    pub files: Vec<String>,
+    pub commit: CommitSha,
+    /// The measure that reset the reviews, from its `merge.resolved`; `None`
+    /// when one `merge` review reads the resolution.
+    pub full: Option<Full>,
 }
 
 /// A merge of main whose resolution is to be reviewed (`merge.resolved`).
@@ -179,10 +192,6 @@ pub struct MergeResolved {
     pub conflicted: Vec<String>,
     pub differs: Vec<String>,
 }
-
-/// How many conflicting merges of main per ticket go to a fix job before a
-/// conflict parks.
-pub const MERGE_REPAIRS: u32 = 1;
 
 /// How many verifies in a row that leave a finding open park the ticket with
 /// `finding_stuck`.
@@ -339,14 +348,17 @@ impl Facts {
                     facts.repaired_merge = None;
                     facts.head_job = None;
                     facts.check_failed = None;
-                    facts.main_merges += 1;
                 }
-                Event::MergeRepairStarted { main, files } => {
-                    facts.merge_repairs += 1;
+                Event::MergeRepairStarted {
+                    main,
+                    files,
+                    after_job,
+                } => {
                     facts.merge_repair = Some(MergeRepair {
                         main: main.clone(),
                         files: files.clone(),
                         job: None,
+                        after_job: *after_job,
                     });
                 }
                 // A model wrote this merge: its `merge.resolved` sends the
@@ -365,19 +377,42 @@ impl Facts {
                         main: main.clone(),
                         files: files.clone(),
                         job: Some(*job),
+                        after_job: None,
+                    });
+                    facts.repairs.push(Repaired {
+                        main: main.clone(),
+                        files: files.clone(),
+                        commit: commit.clone(),
+                        full: None,
                     });
                 }
-                // The reviews stand; the resolution's own review runs.
+                // Under every measure the reviews stand and the resolution's
+                // own review runs. Past one, the resolution is new code: the
+                // code and behaviour reviews run again on the head, as after
+                // a commit no review read, in place of the `merge` review.
                 Event::MergeResolved {
                     commit,
                     conflicted,
                     differs,
+                    full,
+                    ..
                 } => {
-                    facts.resolution.push(MergeResolved {
-                        commit: commit.clone(),
-                        conflicted: conflicted.clone(),
-                        differs: differs.clone(),
-                    });
+                    if let Some(repair) = facts.repairs.last_mut()
+                        && &repair.commit == commit
+                    {
+                        repair.full = *full;
+                    }
+                    match full {
+                        Some(_) => {
+                            facts.reviewed.clear();
+                            facts.resolution.clear();
+                        }
+                        None => facts.resolution.push(MergeResolved {
+                            commit: commit.clone(),
+                            conflicted: conflicted.clone(),
+                            differs: differs.clone(),
+                        }),
+                    }
                 }
                 // A CI failure's merge: the lane's last build or fix answers
                 // for the merged tree, with one repair of its own.
@@ -513,17 +548,13 @@ impl Facts {
                     facts.stopped.push((*job, by.clone()));
                     facts.stop_pending = Some(by.clone());
                 }
-                // A conflict, refusal or stuck finding park hands the
-                // branch to a role: what happens after its unpark is not
-                // what the cap counts, so the count starts again there.
-                // Until then the park holds. A repair that parked is over;
-                // the per-ticket count stays.
+                // A refusal or stuck finding park hands the branch to a role:
+                // what happens after its unpark is not what the cap counts,
+                // so the count starts again there. Until then the park
+                // holds. A repair that parked is over; the next conflict
+                // gets a repair of its own.
                 Event::Parked(report) => {
-                    let counted = [
-                        ParkReason::MergeConflict,
-                        ParkReason::MergeRefused,
-                        ParkReason::FindingStuck,
-                    ];
+                    let counted = [ParkReason::MergeRefused, ParkReason::FindingStuck];
                     facts.held_park = counted.contains(&report.reason).then_some(report.reason);
                     facts.repair_unchanged = report.step == Step::Check
                         && report.reason == ParkReason::JobFailed
@@ -557,7 +588,6 @@ impl Facts {
                         facts.fix_owed = Some(reason);
                     }
                     match facts.held_park.take() {
-                        Some(ParkReason::MergeConflict) => facts.main_merges = 0,
                         Some(ParkReason::MergeRefused) => facts.merge_refusals = 0,
                         Some(ParkReason::FindingStuck) => facts.left_open.clear(),
                         _ => {}
@@ -652,7 +682,8 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
             // Review may run on a read that says "wait" once CI passed on the
             // head. Merge may not: it acts on the PR, so it needs to see it.
             // A PR that began to conflict after CI passed merges main as at
-            // the CI wait: the reviews and verifies on the head still count.
+            // the CI wait, with no limit: the reviews and verifies on the
+            // head still count.
             // A refused merge is read again: a branch GitHub reports behind
             // its base merges main once per refused head, as a strict ruleset
             // wants; anything else is tried again, up to the cap.
@@ -666,7 +697,7 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 ),
             ),
             Step::Merge => match trusted(Step::Merge, pr) {
-                Ok(snapshot) if snapshot.conflicting => merge_main(Step::Merge, facts),
+                Ok(snapshot) if snapshot.conflicting => Position::Run(Step::MergeMain),
                 // Checks can go red, or be created, after `wait_ci.done`:
                 // the merge judges them again as the CI wait does, before a
                 // branch behind main merges it, since a stale `behind` goes
@@ -792,30 +823,8 @@ fn trusted(step: Step, pr: Option<&PrRead>) -> Result<&PrSnapshot, Position> {
 /// `merge_refused`. A pass that is refused waits; the next reads the PR again.
 pub const MERGE_REFUSALS: u32 = 5;
 
-/// How many times the CI wait and the merge step together merge main into a
-/// conflicting branch before a conflicting read parks the ticket.
-pub const MAIN_MERGES: u32 = 2;
-
-/// The PR conflicts with main at `step`: merge main. A clean merge counts
-/// toward [`MAIN_MERGES`] and a conflicting one toward [`MERGE_REPAIRS`], and
-/// neither cap blocks the other, so the merge runs while either has room; the
-/// step parks a merge whose cap is spent. With both spent, park.
-fn merge_main(step: Step, facts: &Facts) -> Position {
-    if facts.main_merges < MAIN_MERGES || facts.merge_repairs < MERGE_REPAIRS {
-        return Position::Run(Step::MergeMain);
-    }
-    park(
-        step,
-        ParkReason::MergeConflict,
-        format!(
-            "the pull request conflicts with main after {} merges of main; a repair of a \
-             conflicting merge was tried",
-            facts.main_merges
-        ),
-    )
-}
-
-/// Conflicting with main: merge main, up to [`MAIN_MERGES`] times, then park.
+/// Conflicting with main: merge main, every time; a conflict goes to a
+/// repair.
 /// Green: record it. Failed: the rerun step first merges main when it moved;
 /// only when it had not does it rerun the failed jobs, once per pushed
 /// commit, or park when they failed again. Otherwise wait.
@@ -826,7 +835,7 @@ fn merge_main(step: Step, facts: &Facts) -> Position {
 /// cannot be rerun: the rerun step parks on it once main is in the branch.
 fn judge_ci(facts: &Facts, pr: Option<&PrRead>) -> Position {
     match trusted(Step::WaitCi, pr) {
-        Ok(snapshot) if snapshot.conflicting => merge_main(Step::WaitCi, facts),
+        Ok(snapshot) if snapshot.conflicting => Position::Run(Step::MergeMain),
         Ok(snapshot) => judge_checks(Step::WaitCi, facts, snapshot),
         Err(wait) => wait,
     }
@@ -1071,6 +1080,7 @@ mod tests {
                 run: index as i64,
                 attempt,
             }),
+            queued: false,
         });
         PrRead::Ready(PrSnapshot {
             head: sha(head),
@@ -1710,7 +1720,6 @@ mod tests {
         assert_eq!(facts.head, Some(sha("m1")));
         assert_eq!(facts.head_job, Some(JobKind::Build));
         assert!(!facts.repaired);
-        assert_eq!(facts.main_merges, 0);
         // A merge for a conflicting read keeps the present rule: no job.
         events.push(Event::MainMerged { commit: sha("m2") });
         assert_eq!(Facts::fold(&events).head_job, None);
@@ -1829,85 +1838,30 @@ mod tests {
     }
 
     #[test]
-    fn a_conflict_at_the_ci_wait_merges_main_twice_then_parks() {
+    fn a_conflict_at_the_ci_wait_merges_main_every_time() {
         let mut events = waiting_for_ci();
         assert_eq!(
             at(&events, Some(&conflicting())),
             Position::Run(Step::MergeMain)
         );
-
-        // The merge is a new head: it is checked and pushed before CI again.
-        events.push(Event::MainMerged { commit: sha("m1") });
-        assert_eq!(at(&events, None), Position::Run(Step::Check));
-        events.extend(shipped("m1").into_iter().take(2));
-        assert_eq!(
-            at(&events, Some(&conflicting())),
-            Position::Run(Step::MergeMain)
-        );
-
-        // Past the cap on clean merges the merge still runs while the
-        // ticket's one repair is unspent: the step parks a clean merge.
-        events.push(Event::MainMerged { commit: sha("m2") });
-        events.extend(shipped("m2").into_iter().take(2));
-        assert_eq!(
-            at(&events, Some(&conflicting())),
-            Position::Run(Step::MergeMain)
-        );
-
-        // With the repair spent as well, a conflicting read parks.
-        events.extend(repaired_merge("r1"));
-        events.extend(shipped("r1").into_iter().take(2));
-        match at(&events, Some(&conflicting())) {
-            Position::Park(report) => {
-                assert_eq!(report.step, Step::WaitCi);
-                assert_eq!(report.reason, ParkReason::MergeConflict);
+        // Clean merges and repairs alike: no count parks the next conflict.
+        for (n, commit) in ["m1", "r1", "m2", "r2", "m3", "r3"].into_iter().enumerate() {
+            match n % 2 {
+                0 => events.push(Event::MainMerged {
+                    commit: sha(commit),
+                }),
+                _ => events.extend(repaired_merge(commit)),
             }
-            other => panic!("expected a park, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_conflict_park_holds_until_its_unpark_starts_the_cap_again() {
-        let mut events = waiting_for_ci();
-        // The ticket's one repair is spent and its park released.
-        events.extend([
-            Event::MergeRepairStarted {
-                main: sha("main1"),
-                files: vec!["src/lib.rs".to_string()],
-            },
-            Event::Parked(ParkReport {
-                step: Step::WaitCi,
-                reason: ParkReason::MergeConflict,
-                seen: "a repair was tried".to_string(),
-                logs: Vec::new(),
-            }),
-            Event::Unparked {
-                by: "flywheel".to_string(),
-                ruling: None,
-            },
-        ]);
-        for commit in ["m1", "m2"] {
-            events.push(Event::MainMerged {
-                commit: sha(commit),
-            });
+            // The merge is a new head: it is checked and pushed before CI
+            // again.
+            assert_eq!(at(&events, None), Position::Run(Step::Check));
             events.extend(shipped(commit).into_iter().take(2));
+            assert_eq!(
+                at(&events, Some(&conflicting())),
+                Position::Run(Step::MergeMain)
+            );
         }
-        let Position::Park(report) = at(&events, Some(&conflicting())) else {
-            panic!("the third conflict parks");
-        };
-        events.push(Event::Parked(report));
-        assert!(matches!(
-            at(&events, Some(&conflicting())),
-            Position::Park(_)
-        ));
-        events.push(Event::Unparked {
-            by: "flywheel".to_string(),
-            ruling: None,
-        });
-        assert_eq!(
-            at(&events, Some(&conflicting())),
-            Position::Run(Step::MergeMain)
-        );
+        assert_eq!(Facts::fold(&events).repairs.len(), 3);
     }
 
     /// A conflicting merge of main sent to a fix job that finished it as `commit`.
@@ -1917,6 +1871,7 @@ mod tests {
             Event::MergeRepairStarted {
                 main: sha("main1"),
                 files: files.clone(),
+                after_job: None,
             },
             Event::MergeRepaired {
                 job: JobId(8),
@@ -1935,7 +1890,34 @@ mod tests {
             commit: sha(commit),
             conflicted: list(conflicted),
             differs: list(differs),
+            added: 0,
+            dropped: 0,
+            full: None,
         }
+    }
+
+    #[test]
+    fn a_resolution_past_a_measure_runs_the_code_and_behaviour_reviews_again_and_no_merge_review() {
+        let mut events = up_to_review(&[]);
+        events.extend(repaired_merge("r1"));
+        events.push(Event::MergeResolved {
+            commit: sha("r1"),
+            conflicted: vec!["src/lib.rs".to_string()],
+            differs: vec!["src/lib.rs".to_string()],
+            added: 101,
+            dropped: 0,
+            full: Some(Full::Added),
+        });
+        let facts = Facts::fold(&events);
+        assert!(facts.resolution.is_empty());
+        assert!(facts.reviewed.is_empty());
+        assert_eq!(facts.repairs[0].full, Some(Full::Added));
+        events.extend(shipped("r1"));
+        let green = pr_read("r1", PrState::Open, &[CheckState::Passed]);
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Review));
+        events.push(review(ReviewKind::Code, &[]));
+        events.push(review(ReviewKind::Behaviour, &[]));
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
     }
 
     #[test]
@@ -1949,9 +1931,6 @@ mod tests {
         ] {
             assert_eq!(at(&events, pr.as_ref()), Position::Run(Step::MergeMain));
         }
-        let facts = Facts::fold(&events);
-        assert_eq!(facts.merge_repairs, 1);
-
         events.push(repaired);
         events.push(resolved("r1", &["src/lib.rs"], &["src/lib.rs"]));
         // The merge commit is the head before the next step starts.
@@ -1960,8 +1939,6 @@ mod tests {
         events.extend(shipped("r1"));
         let green = pr_read("r1", PrState::Open, &[CheckState::Passed]);
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Review));
-        // Not a clean merge: the cap on those is untouched.
-        assert_eq!(Facts::fold(&events).main_merges, 0);
         // The code and behaviour reviews stand (D-52-1): one review of the
         // resolution, and the merge step follows.
         events.push(review(ReviewKind::Merge, &[]));
@@ -2019,11 +1996,12 @@ mod tests {
     }
 
     #[test]
-    fn a_park_after_a_repair_ends_it_and_the_ticket_keeps_its_one() {
+    fn a_park_after_a_repair_ends_it_and_the_next_conflict_is_repaired_again() {
         let mut events = waiting_for_ci();
         events.push(Event::MergeRepairStarted {
             main: sha("main1"),
             files: vec!["src/lib.rs".to_string()],
+            after_job: None,
         });
         events.push(Event::Parked(ParkReport {
             step: Step::WaitCi,
@@ -2033,8 +2011,12 @@ mod tests {
         }));
         let facts = Facts::fold(&events);
         assert_eq!(facts.merge_repair, None);
-        assert_eq!(facts.merge_repairs, 1);
-        // A conflicting read merges main again: a clean merge has room.
+        // The park holds until its unpark; then a conflicting read merges
+        // main again, and a conflict gets a repair of its own.
+        events.push(Event::Unparked {
+            by: "flywheel".to_string(),
+            ruling: None,
+        });
         assert_eq!(
             at(&events, Some(&conflicting())),
             Position::Run(Step::MergeMain)
@@ -2091,8 +2073,8 @@ mod tests {
         let green = pr_read("m1", PrState::Open, &[CheckState::Passed]);
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
 
-        // The cap is shared with the CI wait: with the repair spent too, the
-        // third conflict parks.
+        // No cap: after more clean merges and a repair, the next conflict
+        // still merges main.
         events.push(Event::MainMerged { commit: sha("m2") });
         events.extend(shipped("m2"));
         events.extend(repaired_merge("r1"));
@@ -2101,13 +2083,10 @@ mod tests {
             review(ReviewKind::Code, &[]),
             review(ReviewKind::Behaviour, &[]),
         ]);
-        match at(&events, Some(&conflicting_green("r1"))) {
-            Position::Park(report) => {
-                assert_eq!(report.step, Step::Merge);
-                assert_eq!(report.reason, ParkReason::MergeConflict);
-            }
-            other => panic!("expected a park, got {other:?}"),
-        }
+        assert_eq!(
+            at(&events, Some(&conflicting_green("r1"))),
+            Position::Run(Step::MergeMain)
+        );
     }
 
     #[test]

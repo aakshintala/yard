@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use super::{Git, MergeMain, MergeTree, Resolution, Worktree, WorktreeState};
+use super::{Git, MergeMain, MergeTree, Remerged, Resolution, Undone, Worktree, WorktreeState};
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
 
@@ -25,6 +25,7 @@ pub struct FakeGit {
     /// The next `merge_main` fails, as a pass that dies after its worktree
     /// is made.
     fail_merge: Cell<bool>,
+    fail_diff_stat: Cell<bool>,
     /// How many times `worktree` was called.
     worktrees: Cell<u32>,
     /// The tickets with a worktree now, and how many were made in all: a
@@ -60,7 +61,17 @@ pub struct FakeGit {
     saves: Cell<u32>,
     /// The next `state` fails, as a worktree git cannot read.
     fail_state: Cell<bool>,
+    /// What the remerge diff of every merge a job finishes shows, when set:
+    /// its files, the binary conflicted files and the undone changes. Unset,
+    /// each conflicted file shows with no line added or removed.
+    remerge: RefCell<Option<Remerge>>,
+    /// The diff of the branch against main, as `diff_stat` gives it.
+    diff_stat: RefCell<String>,
 }
+
+/// A resolution's shape: its remerged files, its binary conflicted files and
+/// what it undid.
+type Remerge = (Vec<Remerged>, Vec<String>, Vec<Undone>);
 
 /// What the job sent a conflicted merge leaves in the worktree, seen at the
 /// first `changed` after the conflict.
@@ -74,6 +85,9 @@ pub enum FakeRepair {
     Markers,
     /// The merge still in progress, nothing committed.
     NoCommit,
+    /// The merge dropped and a plain commit made on the head: no merge
+    /// commit.
+    Plain,
 }
 
 impl FakeGit {
@@ -88,6 +102,7 @@ impl FakeGit {
             removed: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
             fail_merge: Cell::new(false),
+            fail_diff_stat: Cell::new(false),
             worktrees: Cell::new(0),
             existing: RefCell::new(Vec::new()),
             made: Cell::new(0),
@@ -106,6 +121,10 @@ impl FakeGit {
             fail_save: Cell::new(false),
             saves: Cell::new(0),
             fail_state: Cell::new(false),
+            remerge: RefCell::new(None),
+            diff_stat: RefCell::new(
+                "3 files changed, 40 insertions(+), 2 deletions(-)".to_string(),
+            ),
         }
     }
 
@@ -175,6 +194,19 @@ impl FakeGit {
         self.repair.set(repair);
     }
 
+    /// What the resolution of every merge a job finishes from now on shows:
+    /// the remerge diff's files, the binary conflicted files and the changes
+    /// the merge undid.
+    pub fn set_remerge(&self, remerged: Vec<Remerged>, binary: &[&str], undone: Vec<Undone>) {
+        let binary = binary.iter().map(|file| file.to_string()).collect();
+        *self.remerge.borrow_mut() = Some((remerged, binary, undone));
+    }
+
+    /// What `diff_stat` returns from now on.
+    pub fn set_diff_stat(&self, stat: &str) {
+        *self.diff_stat.borrow_mut() = stat.to_string();
+    }
+
     /// Whether a conflicted merge is in progress in the worktree.
     pub fn merging(&self) -> bool {
         self.merging.borrow().is_some()
@@ -225,6 +257,11 @@ impl FakeGit {
         self.fail_merge.set(true);
     }
 
+    /// The next `diff_stat` fails, as when the worker is gone.
+    pub fn fail_next_diff_stat(&self) {
+        self.fail_diff_stat.set(true);
+    }
+
     /// How many times `worktree` was called: each returns the ticket's one
     /// worktree, made or found.
     pub fn worktree_calls(&self) -> u32 {
@@ -244,6 +281,13 @@ impl FakeGit {
             let repair = self.repair.get();
             if repair == FakeRepair::NoCommit {
                 return true;
+            }
+            if repair == FakeRepair::Plain {
+                let commit = self.new_commit();
+                self.parents.borrow_mut().insert(commit.clone(), head);
+                *self.head.borrow_mut() = Some(commit);
+                *self.merging.borrow_mut() = None;
+                return false;
             }
             let merge = self.new_commit();
             self.parents
@@ -344,12 +388,45 @@ impl Git for FakeGit {
             .iter()
             .map(|file| (file.clone(), Vec::new()))
             .collect();
+        let (remerged, binary, undone) = match self.remerge.borrow().clone() {
+            Some(shape) if !conflicted.is_empty() => shape,
+            _ => {
+                let remerged = conflicted
+                    .iter()
+                    .map(|path| Remerged {
+                        path: path.clone(),
+                        conflicted: true,
+                        ..Remerged::default()
+                    })
+                    .chain(by_hand.then(|| Remerged {
+                        path: "by-hand".to_string(),
+                        conflicted: true,
+                        added: 1,
+                        removed: 1,
+                    }))
+                    .collect();
+                (remerged, Vec::new(), Vec::new())
+            }
+        };
         Ok(Some(Resolution {
             conflicted,
             differs,
             diff,
             subjects,
+            remerged,
+            binary,
+            undone,
         }))
+    }
+
+    fn diff_stat(&self, _worktree: &Worktree) -> Result<String, PortError> {
+        if self.fail_diff_stat.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "diff_stat failed".to_string(),
+            });
+        }
+        Ok(self.diff_stat.borrow().clone())
     }
 
     fn changed_paths(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {

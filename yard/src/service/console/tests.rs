@@ -127,9 +127,6 @@ fn world_at(
     passkeys: Option<bool>,
     more: &str,
 ) -> World {
-    let dir = std::env::temp_dir().join(format!("yard-console-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
     let mut text = crate::config::testing::text("yard.db") + more;
     // A host with a worker needs the address its worker connects to.
     if more.contains("worker_token") {
@@ -139,7 +136,21 @@ fn world_at(
             1,
         );
     }
-    let mut config = Config::parse(&text, &dir).unwrap();
+    world_from(name, timeout, origin, passkeys, &text)
+}
+
+/// A world whose config is `text`, which names `yard.db` as its database.
+fn world_from(
+    name: &str,
+    timeout: Duration,
+    origin: Option<&str>,
+    passkeys: Option<bool>,
+    text: &str,
+) -> World {
+    let dir = std::env::temp_dir().join(format!("yard-console-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut config = Config::parse(text, &dir).unwrap();
     config.console = origin.map(|origin| crate::config::Console {
         listen: "127.0.0.1:7878".parse().unwrap(),
         origin: Some(origin.to_string()),
@@ -147,6 +158,7 @@ fn world_at(
         session_days: 7,
         idle_close_days: 14,
         signed_writes: false,
+        triage: "surveyor".to_string(),
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -162,6 +174,7 @@ fn world_at(
             session_days: 7,
             idle_close_days: 14,
             signed_writes,
+            triage: "surveyor".to_string(),
         });
     }
     let lanes = Arc::new(Stops::default());

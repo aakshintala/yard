@@ -409,7 +409,14 @@ impl Console {
                 }
             },
             "/api/status" => self.status(request),
-            "/api/activity" => self.read("/api/activity", |store| activity::list(store).map(Some)),
+            "/api/activity" => {
+                let query = target.split('#').next().unwrap_or("");
+                let query = query.split_once('?').map_or("", |(_, query)| query);
+                let all = query.split('&').any(|pair| pair == "all=1");
+                self.read("/api/activity", |store| {
+                    activity::list(store, all).map(Some)
+                })
+            }
             "/api/tickets" => self.read("/api/tickets", |store| tickets::list(store).map(Some)),
             "/api/roles" => {
                 let names = self.config.role_names();
@@ -441,7 +448,10 @@ impl Console {
             _ => {
                 if let Some(id) = path.strip_prefix("/api/tickets/") {
                     match id.parse::<TicketId>() {
-                        Ok(id) => self.read("/api/tickets/{id}", |store| tickets::one(store, id)),
+                        Ok(id) => {
+                            let models = &self.config.models;
+                            self.read("/api/tickets/{id}", |store| tickets::one(store, models, id))
+                        }
                         Err(_) => Answer::error(404, true),
                     }
                 } else if let Some(name) = path.strip_prefix("/api/roles/") {
