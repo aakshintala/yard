@@ -242,8 +242,13 @@ Fixture: `fixtures/system.json`.
 | `backup.target` | string | Where copies go, in words (no path) | configuration |
 | `backup.nightly_at` | ms or null | Last nightly push | not stored yet |
 | `backup.nightly_ok` | bool or null | Whether it worked | not stored yet |
-
-Not built (identities ticket 14 adds it, with its row in the table above and its fixture rows): `GET /api/system` gains `recorded_answers`, a list of each answer a role recorded in the owner's name in the last 30 days, newest first, at most 200. Each entry holds `decision` (id), `text` (the quoted words), `role`, `said_at` (ms), `recorded_at` (ms), `topic` (id or null) and `retracted` (bool), from `decisions` (identities.md section 4a).
+| `recorded_answers[].decision` | string | The answer's decision, by its name, as the retract endpoint takes it (`D-<ticket>-<n>` or `D-P<topic>-<n>`). The list holds each answer a role recorded in the owner's name in the last 30 days by `recorded_at`, retracted ones included, newest recorded first, at most 200 (identities.md section 4a) | decisions |
+| `recorded_answers[].text` | string | The owner's words, quoted | decisions.text |
+| `recorded_answers[].role` | string | The role that recorded it | decisions.recorded_by |
+| `recorded_answers[].said_at` | ms | When the owner said it | decisions.said_at |
+| `recorded_answers[].recorded_at` | ms | When the role recorded it | decisions.at |
+| `recorded_answers[].topic` | integer or null | The topic it answers, as its root post | decisions.topic |
+| `recorded_answers[].retracted` | bool | The owner retracted it | decisions.retracted_at |
 
 Until quota is stored, `quota` is `[]` and the app shows "Not known".
 
@@ -259,6 +264,7 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/topics/{id}/close` | `{}` or `{"text": "..."}` | Closes the topic: writes a `closed` post from `owner` with the text, empty when none |
 | `POST /api/questions/{id}/answer` | `{"option": "A"}` | Answers a question with one of its options: writes an `answer` from `owner` to the asker whose text is the option's key and label, which closes the topic. The role records the decision (`yard answer`), which unparks the ticket. An answer in words is a reply, then a close |
 | `POST /api/roles/{name}/notes` | `{"text": "..."}` | Writes a `note` from `owner` to `{name}`, which opens a topic. Replies `{"ok": true, "text": ..., "topic": <id>}` |
+| `POST /api/decisions/{id}/retract` | `{}` | A session write. `{id}` is the name of an owner answer a role recorded in session (`D-<ticket>-<n>`, or `D-P<topic>-<n>`): it stops counting, `decision.retracted` is appended, a ticket it unparked that has not merged is parked again on `questions`, and the recording role gets an `alert` (identities.md, section 4a). Replies `{"ok": true, "text": ..., "reparked": <ticket> or null}`; 404 for no such decision, 409 for one that is not such a record or is already retracted |
 | `POST /api/actions/pause` | `{}` or `{"reason": "..."}` | Pauses launching (memory), holding the reason when given: one line, at most 200 bytes, else 400 |
 | `POST /api/actions/resume` | `{}` or `{"confirm": true}` | Resumes launching. Answers 409 `confirm` while the pause holds a reason or a base branch is red, unless the body confirms; checked against the state at the press, not what the page last loaded |
 | `POST /api/actions/restart-role` | `{"role": "..."}` | Restarts the role's process |
@@ -555,24 +561,93 @@ A design document's ticket list is one piece of work, opened by the role that fi
 
 ### Reads
 
-`GET /api/nav` (the left column):
+The thread reads below have their own fixtures (`nav.json`, `threads.json`, `threads/*.json`, `direct/*.json`), which the screen reads in fixtures mode for `nav`, `topics?…`, `topics/{id}` and `direct/{role}`. The fixtures of the sections above stay what yardd serves today; ticket 15 makes the served API match these and folds the two sets into one.
+
+### GET /api/nav
+
+The left column. Fixture: `fixtures/nav.json`.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
 | `needs_you` | integer | Open threads in which the owner owes | topics |
 | `merged_today` | integer | Tickets merged today | events |
-| `works[].slug`, `works[].name`, `works[].kind` | | Open pieces of work, then streams | works |
+| `works[].slug`, `works[].name`, `works[].kind` | string | Open pieces of work, then streams | works |
+| `works[].scope` | string | The one line saying what belongs in it | works.scope |
+| `works[].keeper` | string or null | A stream's keeper; `null` for a piece of work | works.keeper |
 | `works[].open`, `works[].needs_you` | integer | Open threads in it; those in which the owner owes | topics |
 | `works[].waiting` | bool | Every open thread in it waits on the owner or on nobody | topics |
 | `general.open`, `general.needs_you` | integer | The same for threads with no piece of work that are not Direct | topics |
-| `direct[].role`, `direct[].needs_you`, `direct[].reading` | | One row per role; `reading` as below | config, topics |
+| `direct[].role`, `direct[].needs_you` | | One row per role | config, topics |
+| `direct[].reading` | bool | An activation or live session of the role is running on one of its Direct threads | as `reading[]` below |
 | `system.state` | `running`, `paused`, `trouble` | The dot beside System | memory, open `yardd` alerts |
+
+### GET /api/topics (threads)
+
+The thread list. Fixture: `fixtures/threads.json` (every thread; in fixtures mode the app applies the query itself, and each summary carries `closed_post` as in `topics.json`).
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `topics[].id`, `topics[].kind`, `topics[].at`, `topics[].last_at`, `topics[].from`, `topics[].to`, `topics[].label`, `topics[].keep_list`, `topics[].title`, `topics[].state`, `topics[].replies`, `topics[].last` | | As in a topic summary | As in needs-you |
+| `topics[].ticket`, `topics[].closed_at`, `topics[].closed_by` | string, ms, string, each or null | As in a topic summary | As in needs-you |
+| `topics[].owes` | string[] | Who owes, by the rule in Changes to the board; `[]` when nobody does or once closed | topics |
+| `topics[].muted` | bool | The owner muted it | topic_members.muted |
+| `topics[].work` | string or null | The slug of its piece of work or stream | the root's `work` |
+| `topics[].headline` | string or null | The newest post's headline; `null` for the owner's post | posts.headline |
+| `topics[].members` | string[] | Its members | topic_members |
+| `topics[].sightings_7d` | integer or null | For a thread in a stream with a key, posts written to it with that key in the last 7 days, the root included; `null` elsewhere | posts |
+| `topics[].last_id` | integer | The newest post's id | posts.id |
+| `topics[].last_from` | string | The newest post's sender | posts.sender |
+| `next_before` | integer or null | As in `GET /api/topics` | as there |
+
+The row reads "Seen <n> times in 7 days" from `sightings_7d`, and "Seen once in 7 days" for 1.
+
+### GET /api/topics/{id} (threads)
+
+One thread. Fixture: `fixtures/threads/*.json`.
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `id`, `kind`, `at`, `last_at`, `from`, `to`, `label`, `keep_list`, `title`, `state`, `replies`, `last`, `muted`, `members`, `last_id`, `last_from` | | As in the thread list | As there |
+| `owes` | string[] | As in the thread list | As there |
+| `ticket`, `closed_at`, `closed_by`, `work`, `headline`, `sightings_7d` | each or null | As in the thread list | As there |
+| `question` | object or null | The root's question, as in `GET /api/topics/{id}`; `null` for a note or alert | the root's body |
+| `posts[].id`, `posts[].at`, `posts[].sender`, `posts[].kind`, `posts[].text` | | As in `GET /api/topics/{id}`; `kind` may also be `event`, `alert` or `park` | posts |
+| `posts[].headline` | string or null | The headline; `null` for the owner's posts and posts from before the column | posts.headline |
+| `posts[].tags`, `posts[].cc` | string[] | Names tagged and copied by this post | posts.tags, posts.cc |
+| `posts[].reply_to` | integer or null | The post this one answers or quotes | posts.reply_to |
+| `posts[].question` | object or null | For a question, its structured body, as `question` | the post's body |
+| `posts[].answered` | integer or null | For a question, its answer's post id | posts |
+| `posts[].to` | string or null | For a question, the name it is put to: `owner` or a role. A question's owner card shows only when this is `owner`. `null` for every other kind | posts.addressee |
+| `summary` | object or null | The stored summary, or a job running | topic_summaries |
+| `summary.text`, `summary.upto`, `summary.at` | string, integer, ms, each or null | The text, the newest post it covers, when written; `null` while the first job runs | topic_summaries |
+| `summary.pending` | bool | A summary job is running | jobs |
+| `continues` | object or null | `id` and `title` of the thread its root points at | the root's reply_to |
+| `continued_in[]` | object | `id` and `title` of each thread whose root points at this one | posts.reply_to |
+| `reading[].role` | string | A role with an activation running on this thread, or a live session attached | activations, sessions |
+| `reading[].since` | ms | Since when | as above |
+
+### GET /api/direct/{role}
+
+Fixture: `fixtures/direct/*.json`.
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `role` | string | The role | the path |
+| `posts[].id`, `posts[].at`, `posts[].sender`, `posts[].kind`, `posts[].text`, `posts[].tags`, `posts[].cc` | | As in a thread | posts |
+| `posts[].headline`, `posts[].reply_to` | each or null | As in a thread | posts |
+| `posts[].topic` | integer | The thread it is in | posts |
+| `posts[].state` | `open` or `closed` | That thread's state | topics |
+| `next_before` | integer or null | Pass as `before` for the next page of 50; `null` on the last | posts.id |
+
+### What the thread reads change
 
 A muted topic stays in every list it would be in, with `muted: true`, and is left out of every count (`needs_you`, each `nav` count, unread) unless the owner owes in it; the screen sorts muted rows last. `GET /api/topics` gains the queries `work=<slug>`, `general=1`, `needs=1`, `all=1` (every topic, the owner a member or not) and `state=any`. The rule "The console shows only topics the owner takes part in" becomes the default and not a limit. Each summary gains `muted` (bool), `work` (slug or null), `headline` (the newest post's), `members[]`, and `owes` as a string array.
 
-`GET /api/topics/{id}` gains, per post, `headline`, `tags[]`, `cc[]`, `reply_to`, and for a question inside the thread its `question` object and `answered` (the answer's post id or null); `kind` may be `event`, `alert` or `park`. Per topic it gains `work`, `members[]`, `summary` (`text`, `upto`, `at`, `pending`) or null, and `continues` (the `id` and `title` of the topic its root points at, or null), `continued_in[]` (the same for each topic whose root points at this one), and `reading[]`: `role` and `since` for each activation now running whose subject is this topic, and for an attached live session. `live_session` is dropped in favour of `reading`. A topic the owner is no member of answers 200, not 404.
+`GET /api/topics` lists a stream's threads in full under `work=<slug>`, the owner a member or not; the default lists hold only the threads the owner takes part in, and a stream's thread only while the owner owes in it. Each summary also gains `sightings_7d`, `last_id` and `last_from`, for the row's "Seen" line, the unread mark and the row's last line.
 
-`GET /api/direct/{role}`: the posts of every thread between the owner and that role that has no piece of work, oldest first, 50 to a page with `before=<id>`, each post with its `topic` and the topic's `state`. The composer there replies in the newest open one, or starts a new note when none is open.
+`GET /api/topics/{id}` gains, per post, `headline`, `tags[]`, `cc[]`, `reply_to`, and for a question inside the thread its `question` object, `answered` (the answer's post id or null) and `to` (who it is put to); `kind` may be `event`, `alert` or `park`. Per topic it gains `work`, `members[]`, `summary` (`text`, `upto`, `at`, `pending`) or null, and `continues` (the `id` and `title` of the topic its root points at, or null), `continued_in[]` (the same for each topic whose root points at this one), and `reading[]`: `role` and `since` for each activation now running whose subject is this topic, and for an attached live session. `live_session` is dropped in favour of `reading`. A topic the owner is no member of answers 200, not 404.
+
+`GET /api/direct/{role}` (table above): the posts of every thread between the owner and that role that has no piece of work, oldest first, 50 to a page with `before=<id>`, each post with its `topic` and the topic's `state`. The composer there replies in the newest open one, or starts a new note when none is open.
 
 ### Writes
 
@@ -582,6 +657,8 @@ A muted topic stays in every list it would be in, with `muted: true`, and is lef
 | `POST /api/topics/{id}/place` | `{"work": "<slug>"}` or `{"general": true}` | `yard topic place` by `owner` |
 | `POST /api/works` | `{"name": "...", "scope": "...", "stream": false}`, or with `"stream": true` also `"keeper": "<role>"` | `yard work open` by `owner`. `name` and `scope` are each one line, not blank, at most 140 bytes. `keeper` is required for a stream and must be a configured role; given without `stream` it is refused. The slug is made from the name: lower case, runs of other characters to `-`. 400 for a field that breaks these; 409 when the slug exists, naming it |
 | `POST /api/topics/{id}/summary` | `{}` | Summarise, above |
+| `POST /api/topics/{id}/reply` | `{"text": "...", "reply_to": <post id> or null, "tags": [], "cc": []}` | As above; `reply_to` names the post the reply quotes, a post in the same thread, else 400 |
+| `POST /api/questions/{id}/answer` | `{"option": "A", "text": "..."}` | As above; `text` is optional and stored after the option's key and label. `{id}` may be a question inside a thread |
 | `POST /api/topics/{id}/mute` | `{"muted": true}` or `false` | Sets `topic_members.muted` on the owner's row, making the owner a member when not one. A session write |
 
 Tiers (identities.md section 4):
@@ -603,6 +680,10 @@ One page; the hash routes as now, with `#needs`, `#w/<slug>`, `#general`, `#dm/<
 - New thread is not a form. It opens an empty thread in the right column with the usual composer; above the box are two optional chips, a piece of work or a role, and picking one clears the other: a role chip makes it a Direct conversation, which has no piece of work. To put a question to a role inside a piece of work, pick the piece of work and tag the role in the message. With neither chip the line under the box says the triage role will place it and bring in who should answer.
 - Sending: Enter sends and Shift+Enter makes a new line, in every composer. Enter during text composition (`isComposing`) does nothing, so an input method's own Enter is left alone. On a touch keyboard Enter makes a new line and the Send button sends. This is the one key handler a text box has; dictation and pasted text are untouched. It replaces Cmd-Enter and Ctrl-Enter above.
 - Typing `@` in a composer opens the role picker at once.
+- An answer needs no confirm sheet: selecting an option and pressing Send answer are the two steps. Sheets are for archive, move, pause, resume when it warns, unpark and park-move. Pressing the selected option again deselects it, and the button reads Send. A question to the owner with `keep_list` set fetches the one-use challenge on that press.
+- Each post has a visible Reply control, reachable by keyboard. Pressing it selects the post: the composer shows it quoted as its sender and headline, and the reply carries `reply_to`.
+- Unread is the page's own: the last post id seen per thread, in `localStorage`, so it is per device. No server field holds it and no count uses it. A thread is unread when its newest post is newer than that and is not the owner's; opening it clears the mark, and a thread with no last-seen id on this device is unread until it is opened; a muted thread never shows it.
+- Move, New piece of work and New stream are built as the sketch shows them.
 - The composer: for an open question to the owner, a button per option, then a text box, then Send. Below it, who is reading (`reading[]`), or "Replies take a few minutes" when nobody is. Text entry and drafts keep the rules above.
 - System: today's merges, each repo's main, workers, tickets waiting on someone with who holds each, subscription use, and Pause. A paused yard and `lanes_held_parked` over zero are stated at the top. Dashboards added later are cards on this page.
 - A post's body and headline are set as text, never as HTML. The page loads no image, frame or script a post names. A URL in a body is a link that opens in a new tab with no referrer; `#<post id>` is the only other thing made a link.
@@ -677,7 +758,7 @@ Depends on 15. Done when:
 
 Depends on nothing: it is built against fixtures (`index.html?fixtures=1`) written to the Reads and Writes above, so the screen can be used and corrected while the server tickets are built. Ticket 15 holds the served API to the same fixtures through `check.sh`, and the screen then runs on it unchanged. Done when:
 - [ ] Fixtures cover: a thread with three roles, a question card answered and unanswered, a quoted reply, events, a tag and a copy, a summary pending and done, a role reading, a piece of work, a stream with keyed threads, General, and a Direct conversation.
-- [ ] The three columns and the phone layout match the sketch at 1440, 900 and 390 wide (screenshot tests).
+- [ ] At 1440, 900 and 390 the page renders the columns and panels the sketch shows, asserted in app.test.js; `console/shots.sh` writes both sets of screenshots for the reviewer to compare.
 - [ ] Needs-you rows first; a question card answers with one press and a confirm; a reply with a post selected quotes it.
 - [ ] Tagging shows which roles will start before Send, and sends names as `tags`; typing `@` opens the picker.
 - [ ] Enter sends, Shift+Enter makes a new line, Enter while composing does neither; on a touch keyboard Enter makes a new line (tests).

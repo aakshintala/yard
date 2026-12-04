@@ -3,7 +3,9 @@
 //! `owner` made through the same store calls as `yard post` and
 //! `yard close`, so the board's rules are checked in one place. The ticket
 //! writes, unpark and park-move, are `yard unpark` and `yard park move` by
-//! `owner`, through the same store calls.
+//! `owner`, through the same store calls. Retract takes back an owner answer
+//! a role recorded from its session (`docs/design/identities.md`, section
+//! 4a).
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -22,6 +24,8 @@ pub enum Target {
     Note(String),
     Unpark(String),
     ParkMove(String),
+    /// `POST /api/decisions/{id}/retract`: `id` is the decision's name.
+    Retract(String),
 }
 
 impl Target {
@@ -40,6 +44,7 @@ impl Target {
             ("roles", "notes") => Some(Target::Note(id)),
             ("tickets", "unpark") => Some(Target::Unpark(id)),
             ("tickets", "park-move") => Some(Target::ParkMove(id)),
+            ("decisions", "retract") => Some(Target::Retract(id)),
             _ => None,
         }
     }
@@ -136,6 +141,10 @@ struct Close {
     #[serde(default)]
     text: String,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Nothing {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -367,6 +376,24 @@ pub fn run(
                 .map_err(not_parked)?;
             let text = format!("{ticket}'s park moved to {to}");
             Ok((json!({ "ok": true, "text": text }), None))
+        }
+        Target::Retract(name) => {
+            let Nothing {} = parse(body)?;
+            let retraction = store
+                .retract_decision(name, OWNER)
+                .map_err(|error| match error {
+                    StoreError::OwnerSaid(reason) if reason.starts_with("no decision") => {
+                        Refusal::new(404, reason)
+                    }
+                    StoreError::OwnerSaid(reason) => Refusal::new(409, reason),
+                    error => error.into(),
+                })?;
+            let reply = json!({
+                "ok": true,
+                "text": format!("{name} retracted"),
+                "reparked": retraction.reparked,
+            });
+            Ok((reply, None))
         }
     }
 }

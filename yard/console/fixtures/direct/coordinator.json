@@ -1,0 +1,36 @@
+{
+  "role": "coordinator",
+  "posts": [
+    {
+      "id": 90,
+      "at": 1796214000000,
+      "sender": "owner",
+      "kind": "note",
+      "text": "How long until the Touch ID prompt is gone?",
+      "headline": null,
+      "tags": [],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null,
+      "topic": 90,
+      "state": "open"
+    },
+    {
+      "id": 91,
+      "at": 1796214180000,
+      "sender": "coordinator",
+      "kind": "reply",
+      "text": "About two hours.",
+      "headline": "About two hours. The ticket is ready and ninth in line.",
+      "tags": [],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null,
+      "topic": 90,
+      "state": "open"
+    }
+  ],
+  "next_before": null
+}
