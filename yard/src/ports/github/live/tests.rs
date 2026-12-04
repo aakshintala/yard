@@ -1909,3 +1909,32 @@ fn text_holding_an_installation_token_the_adapter_holds_is_redacted_before_it_is
     let sent: Value = serde_json::from_str(&stub.sent()[3].body).unwrap();
     assert_eq!(sent["body"], "the job saw [redacted].");
 }
+
+#[test]
+fn an_issue_state_reads_410_as_closed_and_404_as_an_error() {
+    let answer = |status, body: &str| {
+        let stub = Stub::start(vec![
+            installation(),
+            token(1),
+            reply("GET /repos/example/widgets/issues/50", status, body),
+        ]);
+        let h = harness(&stub, "issue-state");
+        h.github.issue_state(REPO, IssueNumber(50))
+    };
+    assert_eq!(
+        answer(200, r#"{"state": "open"}"#).unwrap(),
+        IssueState::Open
+    );
+    assert_eq!(
+        answer(200, r#"{"state": "closed"}"#).unwrap(),
+        IssueState::Closed
+    );
+    assert_eq!(
+        answer(410, r#"{"message": "This issue was deleted"}"#).unwrap(),
+        IssueState::Closed
+    );
+    let error = answer(404, r#"{"message": "Not Found"}"#)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("404") && error.contains("#50"), "{error}");
+}

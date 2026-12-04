@@ -223,8 +223,9 @@ pub struct IssueComment {
     pub url: String,
 }
 
-/// Whether an issue is open. A number with no issue reads as closed: there
-/// is nothing to wait on.
+/// Whether an issue is open. A deleted issue (410) reads as closed: there is
+/// nothing to wait on. A number GitHub answers 404 for is an error, since the
+/// App may only be unable to read it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IssueState {

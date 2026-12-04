@@ -1390,6 +1390,7 @@ pub fn live_ports(
         labels: Vec::new(),
         ci_labels: Vec::new(),
         only_label: None,
+        team_logins: Vec::new(),
         import: crate::config::Import::default(),
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
@@ -3018,6 +3019,9 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     if ticket.diagnose_first {
         text += "\ndiagnose first";
     }
+    if ticket.outside {
+        text += "\noutside: its text came from a login not on the repo's team_logins";
+    }
     let holds = store.holds(id)?;
     for hold in &holds {
         text += &format!("\nheld {}", hold_line(hold));
@@ -3032,7 +3036,15 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     if !ticket.body.is_empty() {
         text += &format!("\n\n{}", ticket.body);
     }
+    let note = store.ticket_note(id)?;
+    if let Some(note) = &note {
+        text += &format!(
+            "\n\nNote, from the plan comment by {} ({}); not a decision:\n{}",
+            note.author, note.url, note.text
+        );
+    }
     let mut value = serde_json::to_value(ticket)?;
+    value["note"] = serde_json::to_value(&note)?;
     value["saved_work"] = match saved {
         Some((reference, commit)) => json!({ "ref": reference, "commit": commit }),
         None => Value::Null,
@@ -4697,6 +4709,7 @@ mod tests {
                 "rounds_before": 0,
                 "diagnose_first": false,
                 "imported_label": null,
+                "outside": false,
             })
         );
         let body = world.dir.join("body.md");

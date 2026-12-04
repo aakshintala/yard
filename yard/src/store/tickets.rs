@@ -56,6 +56,11 @@ pub struct Ticket {
     /// The process label the issue carried at import, for an export. Written
     /// by an import only.
     pub imported_label: Option<String>,
+    /// The issue's author, or the author of a comment the import carried, is
+    /// not on the repo's `team_logins` (identities.md section 3): text from
+    /// outside the team, which a host that takes only marked tickets is
+    /// never offered. Written by an import only.
+    pub outside: bool,
     /// Who filed the ticket (`docs/design/descriptions.md`, section 3): the
     /// caller of `yard ticket new`, `yardd` for a ticket the conductor filed,
     /// `unknown` for one filed before the column or with no caller named.
@@ -91,6 +96,7 @@ pub struct Moved {
     pub rounds_before: u32,
     pub diagnose_first: bool,
     pub imported_label: Option<String>,
+    pub outside: bool,
 }
 
 /// A condition that ends by itself, before which a ticket is not ready.
@@ -167,7 +173,7 @@ pub struct NewTicket {
 const COLUMNS: &str = "id, github_issue, repo, title, body, state, kind, internal, created_at, \
      tier, filed_by, priority, priority_by, priority_why, priority_at, labels, milestone, branch, \
      rounds_before, diagnose_first, revision, imported_label, fixes_main_by, fixes_main_why, \
-     fixes_main_at";
+     fixes_main_at, outside";
 
 /// A held ticket, as SQL over `tickets.id` with the clock at `?now`: a hold
 /// row that is not a date already reached.
@@ -206,6 +212,7 @@ fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {
         fixes_main_by: row.get(22)?,
         fixes_main_why: row.get(23)?,
         fixes_main_at: row.get::<_, Option<i64>>(24)?.map(Timestamp),
+        outside: row.get(25)?,
     })
 }
 
@@ -277,7 +284,7 @@ impl Store {
             .id;
         self.conn.execute(
             "UPDATE tickets SET labels = ?2, milestone = ?3, branch = ?4, rounds_before = ?5,
-                 diagnose_first = ?6, imported_label = ?7
+                 diagnose_first = ?6, imported_label = ?7, outside = ?8
              WHERE id = ?1",
             params![
                 id.0,
@@ -287,6 +294,7 @@ impl Store {
                 moved.rounds_before,
                 moved.diagnose_first,
                 moved.imported_label,
+                moved.outside,
             ],
         )?;
         let ticket = self.ticket(id)?;
@@ -1792,6 +1800,7 @@ mod tests {
             rounds_before: 3,
             diagnose_first: true,
             imported_label: Some("status:ready".to_string()),
+            outside: true,
         };
         let a = store
             .new_ticket_moved(&new_ticket("a", &[]), &moved)
@@ -1802,6 +1811,7 @@ mod tests {
         assert_eq!(a.rounds_before, 3);
         assert!(a.diagnose_first);
         assert_eq!(a.imported_label.as_deref(), Some("status:ready"));
+        assert!(a.outside);
         assert_eq!(store.ticket(a.id).unwrap(), a);
         let b = ticket(&store, "b", &[]).id;
         assert_eq!(store.ticket(b).unwrap().labels, Vec::<String>::new());

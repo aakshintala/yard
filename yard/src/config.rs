@@ -659,6 +659,12 @@ pub struct Repo {
     /// section 3, the fence).
     #[serde(default)]
     pub only_label: Option<String>,
+    /// GitHub logins of the owner, the yard Apps and the roles. An imported
+    /// ticket whose issue, ruling or plan comment was written by any other
+    /// login is `outside` (identities.md section 3). Unset, every author is
+    /// outside.
+    #[serde(default)]
+    pub team_logins: Vec<String>,
     /// `[repos.<repo>.import]`: how `yard import github` maps an issue.
     #[serde(default)]
     pub import: Import,
@@ -1897,6 +1903,7 @@ mod tests {
             labels: Vec::new(),
             ci_labels: Vec::new(),
             only_label: None,
+            team_logins: Vec::new(),
             import: Import::default(),
         };
         let touches = |paths: &[&str]| {

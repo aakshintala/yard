@@ -475,6 +475,9 @@ pub fn always_applied(command: &Command) -> bool {
                 command: TicketCommand::Edit { .. }
             }
             | Command::Topic { .. }
+            // move.md section 3: the import files tickets and holds as its
+            // role; a lane or a stranger never runs it, whatever `enforce`.
+            | Command::Import { .. }
             | Command::Work {
                 command: WorkCommand::Open { .. }
             }
@@ -600,6 +603,16 @@ mod tests {
         assert!(always_applied(&command(&[
             "ticket", "edit", "t-1", "--at", "1", "--title", "x"
         ])));
+    }
+
+    /// The import is admin or a role, under every `enforce` value.
+    #[test]
+    fn the_import_is_for_a_role_or_admin_and_always_applied() {
+        let facts = holding();
+        let import = ["import", "github", "example/widgets", "--dry-run"];
+        //                          oasfslwru
+        row(&import, &facts, "-yyyy----");
+        assert!(always_applied(&command(&import)));
     }
 
     #[test]

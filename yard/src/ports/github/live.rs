@@ -1571,7 +1571,9 @@ impl GitHub for LiveGitHub {
             .collect())
     }
 
-    /// A 404 or 410 (deleted, transferred) reads as closed.
+    /// A 410 (deleted) reads as closed. A 404 is an error, not a close: GitHub
+    /// also answers 404 for an issue the App cannot read, and a hold or an
+    /// import must not read that as the issue having ended.
     fn issue_state(&self, repo: &str, issue: IssueNumber) -> Result<IssueState, PortError> {
         #[derive(Deserialize)]
         struct State {
@@ -1586,8 +1588,17 @@ impl GitHub for LiveGitHub {
             &format!("/repos/{repo}/issues/{issue}"),
             None,
         )?;
-        if matches!(answer.status, 404 | 410) {
+        if answer.status == 410 {
             return Ok(IssueState::Closed);
+        }
+        if answer.status == 404 {
+            return Err(PortError::Failed {
+                port: "github",
+                message: format!(
+                    "{what}: GitHub answered 404, so the issue does not exist or the App \
+                     cannot read it"
+                ),
+            });
         }
         let read: State = answer.expect_ok(&what)?.json(&what)?;
         Ok(match read.state.as_str() {

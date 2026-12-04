@@ -612,7 +612,11 @@ impl GitHub for FakeGitHub {
             .any(|known| known.number == issue)
         {
             true => Ok(IssueState::Open),
-            false => Ok(IssueState::Closed),
+            // As the live adapter answers a 404: not proof of a close.
+            false => Err(PortError::Failed {
+                port: "github",
+                message: format!("#{issue}: GitHub answered 404"),
+            }),
         }
     }
 }

@@ -55,7 +55,7 @@ pub use decisions::{Decision, DecisionKind, round_limit_acknowledgement};
 pub use events::EventRow;
 pub use experiment::{Miss, MissKind, SessionDay};
 pub use github_calls::GithubCall;
-pub use import::{GATE_BODY, ImportedText, ImportedTicket};
+pub use import::{GATE_BODY, ImportedText, ImportedTicket, TicketNote};
 pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
     SubjectKind, always_part_len, render_always,

@@ -1320,6 +1320,77 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A lane or a caller with no token is refused an import under `off` and
+    /// `warn`; a role and admin are admitted.
+    #[test]
+    fn the_import_refuses_a_lane_and_a_stranger_under_off_and_warn() {
+        use crate::conductor::ConductorError;
+        use crate::ports::github::BaseCi;
+        struct NoLanes;
+        impl Lanes for NoLanes {
+            fn pass(
+                &self,
+                _: crate::types::TicketId,
+                _: &Shared,
+            ) -> Result<crate::conductor::Report, ConductorError> {
+                unreachable!("no pass")
+            }
+            fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+                Ok(BaseCi::Green)
+            }
+            fn adopt(
+                &self,
+                _: crate::types::TicketId,
+                _: &str,
+                _: &str,
+            ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+                unreachable!("no adoption")
+            }
+        }
+        let command = crate::cli::Cli::try_parse_from([
+            "yard",
+            "--config",
+            "c",
+            "import",
+            "github",
+            "example/widgets",
+            "--dry-run",
+        ])
+        .unwrap()
+        .command;
+        for enforce in ["off", "warn"] {
+            let text = crate::config::testing::text("yard.db").replacen(
+                "enforce = \"off\"",
+                &format!("enforce = \"{enforce}\""),
+                1,
+            );
+            let config = Config::parse(&text, std::path::Path::new("")).unwrap();
+            let server = Server {
+                config,
+                clock: Arc::new(crate::ports::clock::fake::FakeClock::new(
+                    crate::types::Timestamp(0),
+                )),
+                lanes: Arc::new(NoLanes),
+                shared: Arc::new(Shared::new(1)),
+                request_timeout: Duration::from_secs(1),
+                response_timeout: Duration::from_secs(1),
+            };
+            let caller = |actor| actor::Caller {
+                actor,
+                token: actor::Presented::None,
+            };
+            let identity = |name: &str| caller(actor::Actor::Identity(name.to_string()));
+            assert!(server.admit(&command, &identity("lane:t-1")).is_err());
+            assert!(
+                server
+                    .admit(&command, &caller(actor::Actor::Uid(501)))
+                    .is_err()
+            );
+            assert!(server.admit(&command, &identity("role:surveyor")).is_ok());
+            assert!(server.admit(&command, &caller(actor::Actor::Admin)).is_ok());
+        }
+    }
+
     #[test]
     fn a_post_names_its_sender_so_warn_logs_a_mismatch() {
         let cli = crate::cli::Cli::try_parse_from([

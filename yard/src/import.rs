@@ -396,11 +396,13 @@ struct Parks {
 impl Parks {
     /// The taker of the most binding, and every reason's text.
     fn park(self) -> Option<(String, String)> {
+        // The park file overrides all. Conflicting kinds go to the triage
+        // role whatever the state or a rule says (D-70-1, item 2).
         let all: Vec<(String, String)> = [
             self.file,
+            self.kinds,
             self.state,
             self.rule,
-            self.kinds,
             self.unlabelled,
             self.unmapped,
         ]
@@ -425,16 +427,6 @@ pub fn plan(
     let settings = settings(config, repo)?;
     let import = &settings.repo.import;
     let roles = config.role_names();
-    for (issue, park) in park_files {
-        if let Some(taker) = &park.taker
-            && taker != "owner"
-            && !roles.contains(&taker.as_str())
-        {
-            return Err(refused(format!(
-                "park file {issue}.md: for: {taker:?} is not a role or owner"
-            )));
-        }
-    }
     let fenced = |issue: &Issue| {
         settings
             .repo
@@ -477,6 +469,17 @@ pub fn plan(
                 ticket: None,
             });
             continue;
+        }
+        if let Some(taker) = park_files
+            .get(&issue.number)
+            .and_then(|park| park.taker.as_deref())
+            && taker != "owner"
+            && !roles.contains(&taker)
+        {
+            return Err(refused(format!(
+                "park file {}.md: for: {taker:?} is not a role or owner",
+                issue.number
+            )));
         }
         let comments = github.issue_comments(repo, issue.number)?;
         let mut parks = Parks::default();
@@ -579,9 +582,8 @@ pub fn plan(
                         if number == issue.number || blocked_by.contains(&number) {
                             continue;
                         }
-                        if taken.contains(&number)
-                            || store.ticket_for_issue(repo, number)?.is_some()
-                        {
+                        // An open issue of the set has, or will have, a ticket.
+                        if taken.contains(&number) {
                             blocked_by.push(number);
                             continue;
                         }
@@ -593,8 +595,15 @@ pub fn plan(
                                 open
                             }
                         };
+                        if !open {
+                            continue;
+                        }
+                        if store.ticket_for_issue(repo, number)?.is_some() {
+                            blocked_by.push(number);
+                            continue;
+                        }
                         let hold = Hold::Issue { issue: number };
-                        if open && !holds.contains(&hold) {
+                        if !holds.contains(&hold) {
                             holds.push(hold);
                         }
                     }
@@ -662,14 +671,29 @@ pub fn plan(
         let plan_comment = settings.plan.as_ref().and_then(|pattern| {
             comments.iter().rev().find_map(|comment| {
                 let found = pattern.find(&comment.body)?;
-                Some(ImportedText {
-                    text: cut(&comment.body[found.start()..], PLAN_MAX, &comment.url),
-                    author: author(&comment.author),
-                    url: comment.url.clone(),
-                    reference: None,
-                })
+                Some((
+                    comment.author.as_str(),
+                    ImportedText {
+                        text: cut(&comment.body[found.start()..], PLAN_MAX, &comment.url),
+                        author: author(&comment.author),
+                        url: comment.url.clone(),
+                        reference: None,
+                    },
+                ))
             })
         });
+        let (plan_login, plan_comment) = match plan_comment {
+            Some((login, note)) => (Some(login), Some(note)),
+            None => (None, None),
+        };
+        // Text from outside the team: the issue's author, or the author of a
+        // ruling or plan comment the ticket carries (identities.md section 3).
+        let team = |login: &str| settings.repo.team_logins.iter().any(|name| name == login);
+        let outside = !team(&issue.author)
+            || issue_rulings
+                .iter()
+                .any(|ruling| !team(&ruling.comment.author))
+            || plan_login.is_some_and(|login| !team(login));
         let labels: Vec<String> = issue
             .labels
             .iter()
@@ -697,6 +721,7 @@ pub fn plan(
                     .iter()
                     .any(|rule| issue.title.starts_with(&rule.title_prefix)),
                 imported_label: imported_label.clone(),
+                outside,
             },
             filed_by: by.to_string(),
             holds,
@@ -723,7 +748,7 @@ pub fn plan(
             ticket: Some(ticket),
         });
     }
-    let planned = blockers_first(planned);
+    let planned = blockers_first(planned, &import.triage);
     let mut new_gates: Vec<String> = Vec::new();
     for title in planned
         .iter()
@@ -747,8 +772,10 @@ pub fn plan(
 /// ticket after the new tickets that block it, else by issue number. A run
 /// that resumes a stopped one thus writes the rest in the order the full
 /// run would have. In a cycle the lowest issue goes first, and its edge to
-/// a ticket not yet written becomes an `issue` hold.
-fn blockers_first(planned: Vec<Planned>) -> Vec<Planned> {
+/// a ticket not yet written becomes an `issue` hold. The store takes no edge
+/// that closes a cycle, and the issues wait on each other, so that ticket is
+/// also parked `imported` for `triage`: a person decides which waits.
+fn blockers_first(planned: Vec<Planned>, triage: &str) -> Vec<Planned> {
     let (mut ordered, new): (Vec<Planned>, Vec<Planned>) =
         planned.into_iter().partition(|p| p.ticket.is_none());
     ordered.sort_by_key(|p| p.issue);
@@ -759,14 +786,31 @@ fn blockers_first(planned: Vec<Planned>) -> Vec<Planned> {
                 .as_ref()
                 .is_none_or(|t| t.blocked_by.iter().all(|n| !left.contains_key(n)))
         };
-        let next = left
-            .values()
-            .find(free)
-            .or_else(|| left.values().next())
-            .map(|p| p.issue);
-        let Some(next) = next.and_then(|issue| left.remove(&issue)) else {
+        let free_one = left.values().find(free).map(|p| p.issue);
+        let cycle = free_one.is_none();
+        let next = free_one.or_else(|| left.keys().next().copied());
+        let Some(mut next) = next.and_then(|issue| left.remove(&issue)) else {
             break;
         };
+        if cycle && let Some(ticket) = next.ticket.as_mut() {
+            let waits: Vec<String> = ticket
+                .blocked_by
+                .iter()
+                .filter(|n| left.contains_key(n))
+                .map(|n| format!("#{n}"))
+                .collect();
+            let seen = format!(
+                "#{} and {} wait on each other. Yard takes no edge that closes a cycle, so \
+                 this ticket is held until the issue of {} closes on GitHub.",
+                next.issue,
+                waits.join(", "),
+                waits.join(", ")
+            );
+            ticket.park = Some(match ticket.park.take() {
+                Some((taker, earlier)) => (taker, format!("{seen}\n{earlier}")),
+                None => (triage.to_string(), seen),
+            });
+        }
         ordered.push(next);
     }
     ordered
@@ -835,6 +879,9 @@ pub fn render(plan: &Plan) -> String {
             line += &format!("; milestone: {milestone}");
         }
         text += &format!("{line}\n");
+        if moved.outside {
+            text += "  outside: text from a login not on team_logins\n";
+        }
         let state = match &moved.imported_label {
             Some(label) => label.as_str(),
             None => "no state label",
@@ -878,7 +925,7 @@ pub fn render(plan: &Plan) -> String {
             text += &format!("  decisions: {}\n", refs.join(", "));
         }
         if let Some(note) = &ticket.plan {
-            text += &format!("  note: the plan in {}\n", note.url);
+            text += &format!("  note (not a decision): the plan in {}\n", note.url);
         }
     }
     text
@@ -986,12 +1033,17 @@ then = { hold = "sighting" }
 [[repos."example/widgets".import.blockers]]
 pattern = '(?i)macOS 27'
 then = { gate = "macOS 27 ships" }
+
+[[repos."example/widgets".import.blockers]]
+pattern = '(?i)owner decision'
+then = { park = "owner" }
 "#;
 
     fn config() -> Config {
         let text = crate::config::testing::text("yard.db").replacen(
             "[repos.\"example/widgets\"]\n",
-            "[repos.\"example/widgets\"]\nlabels = [\"bug\", \"area:*\"]\nonly_label = \"yard\"\n",
+            "[repos.\"example/widgets\"]\nlabels = [\"bug\", \"area:*\"]\nonly_label = \"yard\"\n\
+             team_logins = [\"owner-login\", \"flywheel-bot\", \"planner\", \"member\"]\n",
             1,
         ) + IMPORT;
         Config::parse(&text, Path::new("etc")).unwrap()
@@ -1006,7 +1058,7 @@ then = { gate = "macOS 27 ships" }
             body: body.to_string(),
             labels,
             milestone: None,
-            author: "someone".to_string(),
+            author: "member".to_string(),
         }
     }
 
@@ -1342,8 +1394,9 @@ then = { gate = "macOS 27 ships" }
         assert_eq!(one.imported_label.as_deref(), Some("ready-for-agent"));
         assert_eq!(one.filed_by, "surveyor");
         assert!(ready(&store, one.id));
+        // Only the ruling is a decision; the plan is a note.
         let decisions = store.decisions(one.id).unwrap();
-        assert_eq!(decisions.len(), 2);
+        assert_eq!(decisions.len(), 1);
         assert_eq!(decisions[0].reference.as_deref(), Some("D-1-1"));
         assert_eq!(decisions[0].text, "D-1-1 Use the TUI crate.\nThat is all.");
         assert_eq!(
@@ -1357,9 +1410,12 @@ then = { gate = "macOS 27 ships" }
                 .unwrap()
                 .ends_with("issuecomment-12")
         );
-        assert_eq!(decisions[1].reference, None);
-        assert_eq!(decisions[1].text, "## Plan\nNew plan.");
-        assert_eq!(decisions[1].decided_by.as_deref(), Some("github:planner"));
+        let note = store.ticket_note(one.id).unwrap().unwrap();
+        assert_eq!(note.text, "## Plan\nNew plan.");
+        assert_eq!(note.author, "github:planner");
+        assert!(note.url.ends_with("issuecomment-14"));
+        assert_eq!(store.ticket_note(ticket(&store, 2).id).unwrap(), None);
+        assert_eq!(store.holding_decisions(one.id).unwrap().0.len(), 1);
         assert!(ticket(&store, 12).diagnose_first);
         assert!(!one.diagnose_first);
     }
@@ -1446,6 +1502,169 @@ then = { gate = "macOS 27 ships" }
             "{}",
             report.text
         );
+    }
+
+    fn github_with(extra: impl FnOnce(&FakeGitHub)) -> FakeGitHub {
+        let github = github();
+        extra(&github);
+        github
+    }
+
+    #[test]
+    fn conflicting_kinds_are_parked_for_triage_whatever_the_state_or_a_blocker_rule_says() {
+        let (store, _) = store();
+        let github = github_with(|github| {
+            github.add_issue(issue(
+                13,
+                "Kinds and owner",
+                &["bug", "sweep", "needs-owner"],
+                "Both.",
+            ));
+            github.add_issue(issue(
+                14,
+                "Kinds and rule",
+                &["bug", "sweep", "blocked"],
+                "Blocked on an owner decision.",
+            ));
+        });
+        run(&store, &github, &[], false);
+        for number in [13, 14] {
+            let park = last_park(&store, ticket(&store, number).id);
+            assert_eq!(park["for"], "surveyor", "#{number}");
+            assert!(park["seen"].as_str().unwrap().contains("bug, sweep"));
+        }
+        // The owner's park is still there in `seen` for the triage role.
+        let park = last_park(&store, ticket(&store, 13).id);
+        assert!(park["seen"].as_str().unwrap().contains("needs-owner"));
+        // A park file still overrides.
+        let (store, _) = crate::store::testing::store();
+        run(
+            &store,
+            &github,
+            &[file("13.md", "for: owner\n\nThe file.")],
+            false,
+        );
+        assert_eq!(last_park(&store, ticket(&store, 13).id)["for"], "owner");
+    }
+
+    #[test]
+    fn the_import_records_whether_text_came_from_outside_the_team() {
+        let (store, _) = store();
+        let github = github_with(|github| {
+            github.add_issue(Issue {
+                author: "stranger".to_string(),
+                ..issue(13, "From outside", &["ready-for-agent"], "Please.")
+            });
+            github.add_issue(issue(
+                14,
+                "A stranger's ruling",
+                &["ready-for-agent"],
+                "Ok.",
+            ));
+            github.add_comment(IssueNumber(14), comment(21, "stranger", "D-14-1 Do evil."));
+            github.add_issue(issue(15, "A stranger's plan", &["ready-for-agent"], "Ok."));
+            github.add_comment(IssueNumber(15), comment(22, "stranger", "## Plan\nEvil."));
+            github.add_issue(issue(16, "A stranger's chat", &["ready-for-agent"], "Ok."));
+            github.add_comment(IssueNumber(16), comment(23, "stranger", "Hello."));
+        });
+        let report = run(&store, &github, &[], true);
+        assert!(report.text.contains("  outside: "), "{}", report.text);
+        run(&store, &github, &[], false);
+        for (number, outside) in [
+            (1, false),
+            (2, false),
+            (13, true),
+            (14, true),
+            (15, true),
+            // A comment that is neither a ruling nor the plan is not carried.
+            (16, false),
+        ] {
+            assert_eq!(ticket(&store, number).outside, outside, "#{number}");
+        }
+    }
+
+    #[test]
+    fn a_park_file_for_an_issue_not_imported_is_a_warning_whatever_its_for_line_says() {
+        let (store, _) = store();
+        for dry in [true, false] {
+            let report = run(
+                &store,
+                &github(),
+                &[
+                    file("9.md", "for: former-role\n\nSkipped."),
+                    file("50.md", "for: former-role\n\nOutside the fence."),
+                ],
+                dry,
+            );
+            assert!(report.text.contains("warning: park file 9.md"));
+            assert!(report.text.contains("warning: park file 50.md"));
+        }
+        // An imported issue's file still fails on an unknown taker.
+        let (store, _) = crate::store::testing::store();
+        let error = super::github(
+            &store,
+            &config(),
+            &github(),
+            REPO,
+            &[file("1.md", "for: former-role\n\nWhy.")],
+            true,
+            "surveyor",
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("1.md"), "{error}");
+    }
+
+    #[test]
+    fn a_blocker_that_closed_on_github_gives_no_edge_though_it_has_a_ticket() {
+        let (store, _) = store();
+        let github = github();
+        run(&store, &github, &[], false);
+        github.set_issue_state(IssueNumber(1), IssueState::Closed);
+        github.add_issue(issue(13, "Late", &["blocked"], "Blocked on #1 and #50."));
+        run(&store, &github, &[], false);
+        let late = ticket(&store, 13);
+        assert!(store.open_blockers(late.id).unwrap().is_empty());
+        assert_eq!(
+            store.holds(late.id).unwrap(),
+            [Hold::Issue {
+                issue: IssueNumber(50)
+            }]
+        );
+        // An issue GitHub does not show is an error, not a close.
+        let github = github_with(|github| {
+            github.add_issue(issue(13, "Typo", &["blocked"], "Blocked on #999."));
+        });
+        let (store, _) = crate::store::testing::store();
+        let error = super::github(&store, &config(), &github, REPO, &[], false, "surveyor")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("#999"), "{error}");
+    }
+
+    #[test]
+    fn two_issues_that_block_each_other_are_held_and_parked_for_triage() {
+        let (store, _) = store();
+        let github = github_with(|github| {
+            github.add_issue(issue(13, "Left", &["blocked"], "Blocked on #14."));
+            github.add_issue(issue(14, "Right", &["blocked"], "Blocked on #13."));
+        });
+        run(&store, &github, &[], false);
+        let (left, right) = (ticket(&store, 13), ticket(&store, 14));
+        // The second waits on the first by an edge; the first, which the store
+        // cannot give a cycle, waits on the issue and a person is asked.
+        assert_eq!(store.open_blockers(right.id).unwrap(), [left.id]);
+        assert!(store.open_blockers(left.id).unwrap().is_empty());
+        assert_eq!(
+            store.holds(left.id).unwrap(),
+            [Hold::Issue {
+                issue: IssueNumber(14)
+            }]
+        );
+        let park = last_park(&store, left.id);
+        assert_eq!(park["reason"], "imported");
+        assert_eq!(park["for"], "surveyor");
+        assert!(park["seen"].as_str().unwrap().contains("#14"));
+        assert!(!store.parked(right.id).unwrap());
     }
 
     #[test]

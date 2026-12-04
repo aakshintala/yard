@@ -3,12 +3,13 @@
 //! one transaction; and the end of `issue` holds whose issue has closed.
 
 use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
 use serde_json::json;
 
 use super::decisions::DecisionKind;
 use super::tickets::{Hold, Moved, NewTicket, Ticket, TicketKind};
 use super::{Store, StoreError};
-use crate::types::{IssueNumber, TicketId, Tier};
+use crate::types::{IssueNumber, TicketId, Tier, Timestamp};
 
 /// The body of a gate ticket the import makes.
 pub const GATE_BODY: &str =
@@ -23,6 +24,17 @@ pub struct ImportedText {
     pub url: String,
     /// A ruling's old id; none for the plan.
     pub reference: Option<String>,
+}
+
+/// The plan comment of an imported ticket, kept as a note.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TicketNote {
+    pub text: String,
+    /// `github:<login>`.
+    pub author: String,
+    /// The comment it came from.
+    pub url: String,
+    pub at: Timestamp,
 }
 
 /// One issue's ticket as the import writes it.
@@ -41,6 +53,7 @@ pub struct ImportedTicket {
     /// The park's taker and `seen`, with reason `imported`.
     pub park: Option<(String, String)>,
     pub rulings: Vec<ImportedText>,
+    /// The newest plan comment, written as a note and not as a decision.
     pub plan: Option<ImportedText>,
 }
 
@@ -141,7 +154,7 @@ impl Store {
                 params![id.0, kind, issue, until, self.now().0],
             )?;
         }
-        for text in imported.rulings.iter().chain(&imported.plan) {
+        for text in &imported.rulings {
             let decision = self.insert_decision(
                 id,
                 DecisionKind::Role,
@@ -155,12 +168,39 @@ impl Store {
                 params![id.0, decision.n, text.reference, text.url],
             )?;
         }
+        if let Some(note) = &imported.plan {
+            self.conn.execute(
+                "INSERT INTO ticket_notes (ticket_id, text, author, url, at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id.0, note.text, note.author, note.url, self.now().0],
+            )?;
+        }
         if let Some((taker, seen)) = &imported.park {
             self.park_imported(id, taker, seen)?;
         }
         let ticket = self.ticket(id)?;
         tx.commit()?;
         Ok(Some(ticket))
+    }
+
+    /// The note the import made from the ticket's plan comment, if any. It
+    /// is not a decision: no reader of decisions lists it.
+    pub fn ticket_note(&self, ticket: TicketId) -> Result<Option<TicketNote>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT text, author, url, at FROM ticket_notes WHERE ticket_id = ?1",
+                params![ticket.0],
+                |row| {
+                    Ok(TicketNote {
+                        text: row.get(0)?,
+                        author: row.get(1)?,
+                        url: row.get(2)?,
+                        at: Timestamp(row.get(3)?),
+                    })
+                },
+            )
+            .optional()?)
     }
 
     /// Park `ticket` with reason `imported` for `taker`, inside the caller's
@@ -260,8 +300,56 @@ mod tests {
             .unwrap()
             .unwrap();
         let error = store.decision_named("D-7-1").unwrap_err().to_string();
-        assert!(error.contains("2 tickets"), "{error}");
+        assert!(
+            error.contains("more than one") && error.contains("D-1-1, D-2-1"),
+            "{error}"
+        );
         assert!(store.decision_named("D-9-9").is_err());
+    }
+
+    #[test]
+    fn a_ref_that_is_another_decisions_native_name_is_refused_not_guessed() {
+        let (store, _) = store();
+        // t-1's decision D-1-1 has the ref D-2-1; t-2 has its own D-2-1.
+        let one = store
+            .import_ticket(&imported(1, "D-2-1"), "surveyor")
+            .unwrap()
+            .unwrap();
+        let two = store
+            .import_ticket(&imported(2, "D-9-9"), "surveyor")
+            .unwrap()
+            .unwrap();
+        let (one, two) = (one.id, two.id);
+        let error = store.decision_named("D-2-1").unwrap_err().to_string();
+        assert!(
+            error.contains("D-1-1") && error.contains("D-2-1") && error.contains("more than one"),
+            "{error}"
+        );
+        // The native names are always unique.
+        assert_eq!(store.decision_named("D-1-1").unwrap().ticket, Some(one));
+        assert_eq!(
+            store.decisions(two).unwrap()[0].name(),
+            "D-2-1",
+            "t-2's own decision is still named D-2-1"
+        );
+    }
+
+    #[test]
+    fn an_imported_plan_is_a_note_and_no_decision() {
+        let (store, _) = store();
+        let mut ticket = imported(1, "D-7-1");
+        ticket.plan = Some(ImportedText {
+            text: "## Plan\nDo it.".to_string(),
+            author: "github:planner".to_string(),
+            url: "https://example/plan".to_string(),
+            reference: None,
+        });
+        let made = store.import_ticket(&ticket, "surveyor").unwrap().unwrap();
+        assert_eq!(store.decisions(made.id).unwrap().len(), 1);
+        let note = store.ticket_note(made.id).unwrap().unwrap();
+        assert_eq!(note.text, "## Plan\nDo it.");
+        assert_eq!(note.author, "github:planner");
+        assert_eq!(note.url, "https://example/plan");
     }
 
     #[test]
