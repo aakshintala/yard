@@ -3,7 +3,7 @@ use std::collections::{HashMap, VecDeque};
 
 use super::live;
 use super::{
-    JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick,
+    JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick, Usage,
 };
 use crate::ports::PortError;
 use crate::types::Tier;
@@ -21,10 +21,12 @@ pub struct FakeJobRunner {
     keys: RefCell<Vec<String>>,
     stopped: RefCell<Vec<String>>,
     fail_stop: std::cell::Cell<bool>,
+    fail_result: std::cell::Cell<bool>,
     models: RefCell<HashMap<JobKind, JobModel>>,
     lists: RefCell<HashMap<(JobKind, Tier), Vec<live::Model>>>,
     resumable: std::cell::Cell<bool>,
     resumed: RefCell<Vec<(JobHandle, String)>>,
+    usage: RefCell<Usage>,
 }
 
 impl FakeJobRunner {
@@ -35,11 +37,18 @@ impl FakeJobRunner {
             keys: RefCell::new(Vec::new()),
             stopped: RefCell::new(Vec::new()),
             fail_stop: std::cell::Cell::new(false),
+            fail_result: std::cell::Cell::new(false),
             models: RefCell::new(HashMap::new()),
             lists: RefCell::new(HashMap::new()),
             resumable: std::cell::Cell::new(false),
             resumed: RefCell::new(Vec::new()),
+            usage: RefCell::new(Usage::default()),
         }
+    }
+
+    /// Say what every job's record gives for its usage from now on.
+    pub fn use_usage(&self, usage: Usage) {
+        *self.usage.borrow_mut() = usage;
     }
 
     /// Say that jobs of `kind` run on `model` of `family` from now on.
@@ -112,6 +121,11 @@ impl FakeJobRunner {
         self.fail_stop.set(true);
     }
 
+    /// Make the next `result` fail, as a worker that dropped would.
+    pub fn fail_next_result(&self) {
+        self.fail_result.set(true);
+    }
+
     fn begin(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         self.keys.borrow_mut().push(key.to_string());
         let (state, output, text) = self
@@ -120,6 +134,10 @@ impl FakeJobRunner {
             .get_mut(&spec.kind)
             .and_then(VecDeque::pop_front)
             .unwrap_or_else(|| (JobState::Succeeded, default_output(spec.kind), None));
+        // A build or fix job's report is read for the PR body, so it is a file, empty
+        // unless scripted, as the live runner's always is.
+        let text =
+            text.or_else(|| matches!(spec.kind, JobKind::Build | JobKind::Fix).then(String::new));
         let log = match text {
             Some(text) => Some(write_text(&text)?),
             None => None,
@@ -242,10 +260,17 @@ impl JobRunner for FakeJobRunner {
     }
 
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        if self.fail_result.replace(false) {
+            return Err(PortError::Failed {
+                port: "job_runner",
+                message: "the worker dropped".to_string(),
+            });
+        }
         let (_, output, log) = self.job(job)?;
         Ok(JobResult {
             log: log.unwrap_or_else(|| format!("logs/{}.log", job.0)),
             tokens: Some(100),
+            usage: *self.usage.borrow(),
             output,
         })
     }

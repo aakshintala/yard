@@ -214,6 +214,9 @@ worker_token_days = 30
 # rp_id = "box.example.ts.net"
 # Days a passkey sign-in lasts.
 # session_days = 7
+# Days with no post after which yardd closes a topic the owner started, or
+# its own alert to the owner, that holds no unanswered question.
+# idle_close_days = 14
 
 # Optional: the roles, one [roles.<name>] table each. The table names are
 # the roles: the names `yard status --role` takes and the console lists.
@@ -222,6 +225,12 @@ worker_token_days = 30
 # [roles.coordinator]
 # Open commitments the role may have at most. Default 30.
 # commitments_cap = 30
+# Whether yardd starts the role's activations. Default true for a role with
+# a table; a role with none is a long session.
+# activations = true
+# Tokens its activations may spend in a day. An activating role without it
+# is warned about at load, and another role's tag of it is refused.
+# max_tokens_per_day = 2000000
 # Grants beyond the shared set (docs/design/identities.md, section 1):
 # close, tier, block, run, pause, settle, models, workflows, cancel, caps,
 # caps_lower, cache. Any other name fails the load. For surveyor, flywheel

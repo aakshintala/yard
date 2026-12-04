@@ -19,13 +19,14 @@ use crate::ports::git::live::LiveGit;
 use crate::ports::github::live::{
     self as live_github, AppConfig, LiveGitHub, TokenCache, TokenSource,
 };
+use crate::ports::github::redact::{Redacting, Redactor};
 use crate::ports::github::{GitHub, PrWait};
 use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
 use crate::ports::job_runner::{JobKind, JobRunner, JobState};
 use crate::service::server::{self, Request};
 use crate::store::{
     Commitment, CommitmentState, EventRow, NewPost, NewTicket, OwnerSaid, Post, PostFilter,
-    PostKind, QuestionBody, Store, StoreError, Ticket, TicketKind, Topic,
+    PostKind, QuestionBody, Spent, Store, StoreError, Ticket, TicketKind, Topic,
 };
 use crate::types::{BadTicketId, FindingId, IssueNumber, TicketId, Tier, Timestamp};
 
@@ -179,7 +180,8 @@ pub enum Command {
     },
     /// Settle open findings, held for surveyor or not: close them and
     /// record the ruling as a decision the briefs carry. Settling the last
-    /// open finding lifts a `round_limit`, `surveyor` or `finding_stuck` park.
+    /// open finding lifts a `round_limit` or `surveyor` park, and settling
+    /// the last stuck finding a `finding_stuck` park: `unparked` follows.
     Settle {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
@@ -224,6 +226,15 @@ pub enum Command {
         /// A file holding the body, or `-` for stdin.
         #[arg(long, conflicts_with = "text")]
         text_file: Option<PathBuf>,
+        /// Tag a configured role or `owner`: it must answer, and becomes a
+        /// member of the topic. Repeat for each. Only a role or the owner,
+        /// as a member, may tag; nothing in the body tags.
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        /// Copy in a configured role or `owner`: it becomes a member and owes
+        /// nothing. Repeat for each.
+        #[arg(long = "cc")]
+        cc: Vec<String>,
     },
     /// Print the posts for a name, or for `all`, oldest first: one tab-separated
     /// line each. With `--id`, print one post's body unescaped instead.
@@ -1128,6 +1139,8 @@ pub fn execute_store_guarded(
             reply_to,
             text,
             text_file,
+            tags,
+            cc,
         } => {
             let body = match (text, text_file.as_deref()) {
                 (Some(text), _) => text.clone(),
@@ -1143,14 +1156,18 @@ pub fn execute_store_guarded(
                     ))
                 })?;
             }
-            let post = store.new_post(&NewPost {
-                sender: from.clone(),
-                addressee: to.clone(),
-                kind: *kind,
-                ticket: *ticket,
-                reply_to: *reply_to,
-                body,
-            })?;
+            let post = store.new_post_tagged(
+                &NewPost {
+                    sender: from.clone(),
+                    addressee: to.clone(),
+                    kind: *kind,
+                    ticket: *ticket,
+                    reply_to: *reply_to,
+                    body,
+                },
+                tags,
+                cc,
+            )?;
             let text = post.id.to_string();
             Output::new(post, text)
         }
@@ -1194,7 +1211,9 @@ pub fn execute_store_guarded(
                 Output::new(value, text)
             }
             (None, None, Some(name)) if *open_topics => {
-                let topics = store.open_topics(name)?;
+                let mut topics = store.open_topics(name)?;
+                // The ones the name owes in first.
+                topics.sort_by_key(|topic| !topic.owed_by(name));
                 let text = topics
                     .iter()
                     .map(|topic| open_topic_line(topic, name))
@@ -1407,21 +1426,35 @@ pub fn execute_store_guarded(
             let settle = event;
             // A settle that leaves no open finding lifts a `round_limit` or
             // `surveyor` park, and one that leaves no stuck finding a
-            // `finding_stuck` park: the ticket goes on from where its events
-            // put it. Any other stop stays the last record.
+            // `finding_stuck` park (D-129-1): `unparked` by `by` follows the
+            // settle, so the dispatcher runs the ticket again from where its
+            // events put it. Any other stop stays the last record. `held`
+            // says what still holds a stop the settle does not lift.
+            let mut held: Option<String> = None;
+            let mut lifted = false;
             let stop = |rows: &[EventRow], left: bool| {
-                let Some(last) = crate::store::last_record(rows)
-                    .filter(|last| crate::dispatcher::STOPS.contains(&last.name.as_str()))
-                else {
+                // The latest stop with no release after it, as the dispatcher
+                // reads it: a `tier.set` or an ack after the park leaves it
+                // parked.
+                let Some(last) = crate::dispatcher::stopped(rows).and_then(|_| {
+                    rows.iter()
+                        .rev()
+                        .find(|row| crate::dispatcher::STOPS.contains(&row.name.as_str()))
+                }) else {
                     return Ok(None);
                 };
                 let event =
                     Event::from_row(last).map_err(|error| format!("{ticket}'s record: {error}"))?;
+                let kept = Some((last.name.clone(), last.payload.clone()));
                 let Event::Parked(report) = event else {
-                    return Ok(Some((last.name.clone(), last.payload.clone())));
+                    held = Some(format!("{ticket} stays stopped by {}", last.name));
+                    return Ok(kept);
                 };
-                let lifts = match report.reason {
-                    ParkReason::RoundLimit | ParkReason::Surveyor => !left,
+                let reason = last.payload["reason"].as_str().unwrap_or("?").to_string();
+                let still = match report.reason {
+                    ParkReason::RoundLimit | ParkReason::Surveyor => {
+                        left.then_some("an open finding is left")
+                    }
                     ParkReason::FindingStuck => {
                         let mut events: Vec<Event> = rows
                             .iter()
@@ -1433,11 +1466,22 @@ pub fn execute_store_guarded(
                             })
                             .collect();
                         events.push(settle.clone());
-                        conductor::Facts::fold(&events).stuck().is_empty()
+                        let stuck = conductor::Facts::fold(&events).stuck().is_empty();
+                        (!stuck).then_some("a stuck finding is left")
                     }
-                    _ => false,
+                    _ => Some("a settle does not release this park"),
                 };
-                Ok((!lifts).then(|| (last.name.clone(), last.payload.clone())))
+                match still {
+                    Some(why) => {
+                        held = Some(format!("{ticket} stays parked {reason}: {why}"));
+                        Ok(kept)
+                    }
+                    None => {
+                        lifted = true;
+                        let unparked = json!({ "by": by });
+                        Ok(Some((crate::dispatcher::UNPARKED.to_string(), unparked)))
+                    }
+                }
             };
             let decision = store.settle_findings_with_ruling(
                 *ticket,
@@ -1447,7 +1491,12 @@ pub fn execute_store_guarded(
                 by,
                 &settled,
             )?;
-            let text = format!("{} recorded; findings settled on {ticket}", decision.name());
+            let mut text = format!("{} recorded; findings settled on {ticket}", decision.name());
+            if lifted {
+                text.push_str(&format!("; {ticket} may run again"));
+            } else if let Some(held) = held {
+                text.push_str(&format!("; {held}"));
+            }
             Output::new(decision, text)
         }
     }
@@ -1747,9 +1796,10 @@ fn post_line(post: &Post) -> String {
 /// and who owes the next post, or `closed` and `-`; then each post in the
 /// `read` format.
 fn topic_lines(topic: &Topic) -> String {
-    let state = match &topic.owes {
-        Some(owes) => format!("open\t{owes}"),
-        None => "closed\t-".to_string(),
+    let state = match (topic.open, &topic.owes) {
+        (true, Some(owes)) => format!("open\t{owes}"),
+        (true, None) => "open\t-".to_string(),
+        (false, _) => "closed\t-".to_string(),
     };
     let mut lines = vec![format!("topic\t{}\t{state}", topic.root.id)];
     lines.extend(
@@ -1761,8 +1811,9 @@ fn topic_lines(topic: &Topic) -> String {
 }
 
 /// One open topic as `yard read --open-topics` prints it for `name`: root
-/// id, kind, ticket or `-`, the other party, who owes the next post and the
-/// root's first line escaped, tab-separated.
+/// id, kind, ticket or `-`, the other members comma-separated (`all` for a
+/// topic for `all` no one else has written in), who owes comma-separated or
+/// `-`, and the root's first line escaped, tab-separated.
 fn open_topic_line(topic: &Topic, name: &str) -> String {
     let root = &topic.root;
     let ticket = root
@@ -1773,7 +1824,7 @@ fn open_topic_line(topic: &Topic, name: &str) -> String {
         "{}\t{}\t{ticket}\t{}\t{}\t{}",
         root.id,
         root.kind.word(),
-        topic.other_party(name),
+        topic.others(name),
         topic.owes.as_deref().unwrap_or("-"),
         escape(first)
     )
@@ -1966,9 +2017,21 @@ fn run_pass(
                 crate::config::MergeMeasure::default(),
             ),
         };
+    let store = env.store;
+    let issued = move |word: &str| {
+        !matches!(
+            store.token_by_hash(&crate::service::actor::hash(word)),
+            Ok(None)
+        )
+    };
+    let redactor = Redactor::from_config(env.config, Box::new(issued));
+    let github = Redacting {
+        github: env.github,
+        redactor: &redactor,
+    };
     let conductor = Conductor {
         store: env.store,
-        github: env.github,
+        github: &github,
         jobs: env.jobs,
         git: env.git,
         config: conductor::Config {
@@ -2057,12 +2120,17 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     if !blockers.is_empty() {
         text += &format!("\nblocked by: {}", ids(&blockers));
     }
+    let spent = Spent::of(&store.jobs(id)?);
+    if spent.jobs > 0 {
+        text += &format!("\nspent: {}", spent.line());
+    }
     if !ticket.body.is_empty() {
         text += &format!("\n\n{}", ticket.body);
     }
     let mut value = serde_json::to_value(ticket)?;
     value["effective_tier"] = json!(effective);
     value["blocked_by"] = json!(blockers);
+    value["spent"] = json!(spent);
     Output::new(value, text)
 }
 
@@ -2371,8 +2439,9 @@ mod tests {
         assert_eq!(record.last().unwrap().payload["seen"], report["seen"]);
     }
 
-    /// Settling the one open finding of a ticket parked `round_limit` lifts
-    /// the park with no `unpark`, and the next pass merges.
+    /// Settling the one open finding of a ticket parked `round_limit` appends
+    /// `unparked` by the settler, so the dispatcher runs it again, and the
+    /// next pass merges.
     #[test]
     fn settling_the_last_open_finding_lifts_a_round_limit_park() {
         let (world, open) = parked_on_round_limit("settle-lifts", &["off by one"]);
@@ -2385,15 +2454,57 @@ mod tests {
             "--text",
             "Not a defect.",
         ];
-        world.yard(&settle).unwrap();
+        let output = world.yard(&settle).unwrap();
+        assert_eq!(
+            output.text,
+            "D-1-1 recorded; findings settled on t-1; t-1 may run again"
+        );
         let record = world.store.events(TicketId(1)).unwrap();
-        assert_eq!(record.last().unwrap().name, "findings.settled");
+        let tail: Vec<(&str, &Value)> = record[record.len() - 2..]
+            .iter()
+            .map(|event| (event.name.as_str(), &event.payload))
+            .collect();
+        assert_eq!(tail[0].0, "findings.settled");
+        assert_eq!(tail[1], ("unparked", &json!({ "by": "flywheel" })));
+        assert_eq!(crate::dispatcher::stopped(&record), None);
 
         let done = drive(&world);
         assert_eq!(done.code, EXIT_DONE, "{}", done.text);
         let record = world.store.events(TicketId(1)).unwrap();
         assert!(record.iter().any(|event| event.name == "merge.done"));
-        assert!(!record.iter().any(|event| event.name == "unparked"));
+    }
+
+    /// A settle on a ticket stopped by `spend.stopped` keeps the stop the
+    /// last record and says so.
+    #[test]
+    fn settling_on_a_spend_stop_leaves_the_spend_stop() {
+        let (world, open) = parked_on_round_limit("settle-spend", &["off by one"]);
+        world
+            .store
+            .append_event(TicketId(1), "spend.stopped", &json!({}))
+            .unwrap();
+        let settle = [
+            "settle",
+            "t-1",
+            &open[0].to_string(),
+            "--by",
+            "flywheel",
+            "--text",
+            "Not a defect.",
+        ];
+        let output = world.yard(&settle).unwrap();
+        assert_eq!(
+            output.text,
+            "D-1-1 recorded; findings settled on t-1; t-1 stays stopped by spend.stopped"
+        );
+        let record = world.store.events(TicketId(1)).unwrap();
+        let names: Vec<&str> = record.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(
+            names[names.len() - 2..],
+            ["findings.settled", "spend.stopped"]
+        );
+        assert!(!names.contains(&"unparked"));
+        assert_eq!(crate::dispatcher::stopped(&record), Some("spend.stopped"));
     }
 
     /// An unpark of a `round_limit` park acknowledges the round first, by the
@@ -2511,17 +2622,123 @@ mod tests {
             "--text",
             "Not a defect.",
         ];
-        world.yard(&settle).unwrap();
+        let output = world.yard(&settle).unwrap();
+        assert_eq!(
+            output.text,
+            "D-1-1 recorded; findings settled on t-1; \
+             t-1 stays parked round_limit: an open finding is left"
+        );
 
         let record = world.store.events(TicketId(1)).unwrap();
         let names: Vec<&str> = record.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names[names.len() - 2..], ["findings.settled", "parked"]);
         assert_eq!(record.last().unwrap().payload["reason"], "round_limit");
+        assert_eq!(crate::dispatcher::stopped(&record), Some("parked"));
         let left = world.store.open_findings(TicketId(1)).unwrap();
         assert_eq!(
             left.iter().map(|f| f.id).collect::<Vec<_>>(),
             [FindingId(open[1])]
         );
+    }
+
+    /// Settling one of two stuck findings leaves the `finding_stuck` park
+    /// the last record, and the output says a stuck finding holds it.
+    #[test]
+    fn settling_one_of_two_stuck_findings_leaves_a_finding_stuck_park() {
+        let world = World::new("settle-stuck-keeps");
+        world.new_ticket("Work", &[]);
+        let review = JobOutput::Review {
+            findings: vec![
+                ("off by one".to_string(), Cause::Implementation),
+                ("typo".to_string(), Cause::Implementation),
+            ],
+        };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        for _ in 0..2 {
+            let verify = JobOutput::Verify {
+                open: vec![FindingId(1), FindingId(2)],
+                new: Vec::new(),
+                surveyor: Vec::new(),
+                preexisting: Vec::new(),
+            };
+            world
+                .jobs
+                .script(JobKind::Verify, JobState::Succeeded, verify);
+        }
+        let park = drive(&world);
+        assert_eq!(park.value["report"]["reason"], "finding_stuck");
+        let settle = [
+            "settle",
+            "t-1",
+            "1",
+            "--by",
+            "flywheel",
+            "--text",
+            "Not a defect.",
+        ];
+        let output = world.yard(&settle).unwrap();
+        assert_eq!(
+            output.text,
+            "D-1-1 recorded; findings settled on t-1; \
+             t-1 stays parked finding_stuck: a stuck finding is left"
+        );
+        let record = world.store.events(TicketId(1)).unwrap();
+        let names: Vec<&str> = record.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names[names.len() - 2..], ["findings.settled", "parked"]);
+        assert_eq!(record.last().unwrap().payload["reason"], "finding_stuck");
+        assert!(!names.contains(&"unparked"));
+    }
+
+    /// A `tier.set` after the park leaves the ticket parked, so a settle of
+    /// its last stuck finding still lifts the park.
+    #[test]
+    fn settling_after_a_tier_change_lifts_a_finding_stuck_park() {
+        let world = World::new("settle-after-tier");
+        world.new_ticket("Work", &[]);
+        let review = JobOutput::Review {
+            findings: vec![("off by one".to_string(), Cause::Implementation)],
+        };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        for _ in 0..2 {
+            let verify = JobOutput::Verify {
+                open: vec![FindingId(1)],
+                new: Vec::new(),
+                surveyor: Vec::new(),
+                preexisting: Vec::new(),
+            };
+            world
+                .jobs
+                .script(JobKind::Verify, JobState::Succeeded, verify);
+        }
+        let park = drive(&world);
+        assert_eq!(park.value["report"]["reason"], "finding_stuck");
+        world
+            .yard(&["ticket", "tier", "t-1", "deep", "--by", "surveyor"])
+            .unwrap();
+        let record = world.store.events(TicketId(1)).unwrap();
+        assert_eq!(record.last().unwrap().name, "tier.set");
+        assert_eq!(crate::dispatcher::stopped(&record), Some("parked"));
+        let settle = [
+            "settle",
+            "t-1",
+            "1",
+            "--by",
+            "flywheel",
+            "--text",
+            "Not a defect.",
+        ];
+        let output = world.yard(&settle).unwrap();
+        assert_eq!(
+            output.text,
+            "D-1-1 recorded; findings settled on t-1; t-1 may run again"
+        );
+        let record = world.store.events(TicketId(1)).unwrap();
+        assert_eq!(record.last().unwrap().name, "unparked");
+        assert_eq!(crate::dispatcher::stopped(&record), None);
     }
 
     /// Settling the one stuck finding lifts a `finding_stuck` park though
@@ -2565,9 +2782,15 @@ mod tests {
             "--text",
             "Not a defect.",
         ];
-        world.yard(&settle).unwrap();
+        let output = world.yard(&settle).unwrap();
+        assert_eq!(
+            output.text,
+            "D-1-1 recorded; findings settled on t-1; t-1 may run again"
+        );
         let record = world.store.events(TicketId(1)).unwrap();
-        assert_eq!(record.last().unwrap().name, "findings.settled");
+        let names: Vec<&str> = record.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names[names.len() - 2..], ["findings.settled", "unparked"]);
+        assert_eq!(crate::dispatcher::stopped(&record), None);
 
         let done = drive(&world);
         assert_eq!(done.code, EXIT_DONE, "{}", done.text);
@@ -2581,8 +2804,6 @@ mod tests {
             last.findings.iter().map(|f| f.id).collect::<Vec<_>>(),
             [FindingId(2)]
         );
-        let record = world.store.events(TicketId(1)).unwrap();
-        assert!(!record.iter().any(|event| event.name == "unparked"));
     }
 
     /// An unpark of a `round_limit` park with a note runs one fix with the
@@ -3135,6 +3356,7 @@ mod tests {
         let shown = world.yard(&["ticket", "show", "t-2"]).unwrap();
         assert_eq!(shown.value["body"], "Sweep the lot.");
         assert_eq!(shown.value["blocked_by"], json!(["t-1"]));
+        assert_eq!(shown.value["spent"]["jobs"], 0);
         assert_eq!(
             shown.text,
             "t-2\topen\tsweep\texample/widgets\tSecond\ntier: normal\nissue: #12\ninternal\n\
@@ -4028,6 +4250,8 @@ esac
             reply_to: Some(3),
             body: body.to_string(),
             topic: Some(3),
+            tags: Vec::new(),
+            cc: Vec::new(),
         };
         let line = post_line(&post);
         let fields: Vec<&str> = line.split('\t').collect();
@@ -4058,6 +4282,66 @@ esac
     ) -> Result<Vec<Post>, CliError> {
         let pace = Pace { clock, sleep };
         wait_for_posts(store, &pace, "owner", 0, timeout, &mut || false)
+    }
+
+    #[test]
+    fn a_tag_adds_a_member_and_reads_print_members_and_owes_comma_separated() {
+        let world = World::new("tags");
+        let post = |args: &[&str]| world.yard(&[&["post"], args].concat()).map(|out| out.text);
+        let root = post(&[
+            "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "hi",
+        ])
+        .unwrap();
+        post(&[
+            "--from",
+            "surveyor",
+            "--kind",
+            "reply",
+            "--reply-to",
+            &root,
+            "--tag",
+            "switchyard",
+            "--text",
+            "@owner look",
+        ])
+        .unwrap();
+        let open = world
+            .yard(&["read", "--for", "flywheel", "--open-topics"])
+            .unwrap()
+            .text;
+        assert_eq!(
+            open,
+            format!("{root}\tnote\t-\tsurveyor,switchyard\tflywheel,switchyard\thi")
+        );
+        let topic = world.yard(&["read", "--topic", &root]).unwrap().text;
+        assert_eq!(
+            topic.lines().next().unwrap(),
+            format!("topic\t{root}\topen\tflywheel,switchyard")
+        );
+        // An unknown name is refused, and so is a lane's tag.
+        for (from, tag) in [("surveyor", "nobody"), ("lane-t-1", "flywheel")] {
+            let refused = post(&[
+                "--from",
+                from,
+                "--kind",
+                "reply",
+                "--reply-to",
+                &root,
+                "--tag",
+                tag,
+                "--text",
+                "x",
+            ]);
+            assert!(refused.is_err(), "{from} {tag}");
+        }
+        // `@owner` in a body tagged no one.
+        assert!(
+            !world
+                .store
+                .members(root.parse().unwrap())
+                .unwrap()
+                .contains(&"owner".to_string())
+        );
     }
 
     #[test]
@@ -4444,8 +4728,9 @@ esac
             )
             .unwrap()
         };
+        // A role's note: the owner did not start it, so the role may close it.
         let root = store
-            .new_post(&board_post("owner", "surveyor", "look"))
+            .new_post(&board_post("surveyor", "owner", "look"))
             .unwrap();
         assert!(wait(root.id).is_empty());
         let reply = store

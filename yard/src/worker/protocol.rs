@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::ports::PortError;
 use crate::ports::git::Worktree;
 use crate::ports::job_runner::live::Order;
-use crate::ports::job_runner::{JobKind, JobOutput, JobState};
+use crate::ports::job_runner::{JobKind, JobOutput, JobState, Usage};
 use crate::types::{CommitSha, TicketId};
 
 /// The version both sides must run: a skewed worker is refused.
@@ -218,6 +218,9 @@ pub struct Ended {
     /// `text` for a model job, `stderr` for a failed launch.
     pub log: String,
     pub tokens: Option<u64>,
+    /// Absent from a worker that predates it.
+    #[serde(default)]
+    pub usage: Usage,
     pub output: JobOutput,
     /// The [`FILES`] the job dir holds.
     pub files: Vec<JobFile>,
@@ -364,6 +367,7 @@ mod tests {
             exit: "exit 1".to_string(),
             log: "stdout".to_string(),
             tokens: None,
+            usage: Usage::default(),
             output: JobOutput::Check {
                 failed: vec!["a::b".to_string()],
                 failed_on_base: Vec::new(),

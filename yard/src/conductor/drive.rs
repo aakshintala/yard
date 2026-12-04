@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::claims;
+use super::describe;
 use super::event::{Event, Skipped};
 use super::measure::measure;
 use super::position::{
@@ -24,7 +25,7 @@ use crate::ports::github::{
 use crate::ports::job_runner::live::unusable as no_entry;
 use crate::ports::job_runner::{
     CheckEnd, CheckFailure, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
-    MergeConflict,
+    MergeConflict, Usage,
 };
 use crate::store::{
     DecisionKind, EventRow, Finding, Held, Job, NewPost, NewTicket, PostKind, ReviewKind, Store,
@@ -97,6 +98,11 @@ pub enum ConductorError {
     },
     #[error("the pass panicked: {0}")]
     Panicked(String),
+    #[error("the report at {path} cannot be read: {source}")]
+    Report {
+        path: String,
+        source: std::io::Error,
+    },
     #[error("ticket {ticket} is placed on {placed}, not {host}: a lapsed claim does not move it")]
     PlacedElsewhere {
         ticket: TicketId,
@@ -800,14 +806,13 @@ impl Conductor<'_> {
                 if self.worktree_moved(ticket.id, worktree, need(&facts.head, "a commit")?)? {
                     return Ok(());
                 }
-                // An open PR's body gains the role decisions recorded since
+                // An open PR's body is written again at every push: the
+                // latest fix's blocks and the role decisions recorded since
                 // it was last set. It is set before the push: a body that
                 // fails to set then leaves nothing pushed, so the PR read
                 // does not find a head the record lacks. Idempotent, so a
                 // pass that dies before the event sets it again.
-                if let Some(pr) = facts.pr
-                    && self.has_role_decisions(ticket.id)?
-                {
+                if let Some(pr) = facts.pr {
                     let note = (!facts.repairs.is_empty()).then(|| merge_note(&facts.repairs));
                     let body = self.pr_body(ticket, note.as_deref())?;
                     self.github
@@ -819,19 +824,17 @@ impl Conductor<'_> {
             }
             Step::OpenPr => {
                 let github = self.github.for_ticket(ticket.id);
-                let body = self.pr_body(ticket, None)?;
                 let pr = github.open_pr(&OpenPr {
                     repo: ticket.repo.clone(),
                     branch: need(&facts.worktree, "a worktree")?.branch.clone(),
                     head: need(&facts.pushed, "a pushed commit")?.clone(),
                     title: ticket.title.clone(),
-                    body,
+                    body: self.pr_body(ticket, None)?,
                 })?;
-                // `open_pr` returns a PR already open for the branch as it is:
-                // one opened before `pr.opened` was recorded, or by hand. Its
-                // body lacks the role decisions, so set it. The decisions are
-                // read again: a note recorded since `body` was built is in
-                // the body set. Idempotent.
+                // `open_pr` sets the body on a PR already open for the branch,
+                // opened before `pr.opened` was recorded or by hand. A role
+                // decision recorded while it ran is not in that body, so the
+                // body is built again and set. Idempotent.
                 if self.has_role_decisions(ticket.id)? {
                     let body = self.pr_body(ticket, None)?;
                     github.set_pr_body(&ticket.repo, pr, &body)?;
@@ -1308,34 +1311,42 @@ impl Conductor<'_> {
         Ok(brief)
     }
 
-    /// The PR body: the ticket's body, then `note`, then the ticket's role
-    /// and owner decisions under "Decisions", each with its id and who made
-    /// it.
-    fn pr_body(&self, ticket: &Ticket, note: Option<&str>) -> Result<String, StoreError> {
-        let mut body = ticket.body.clone();
-        if let Some(note) = note {
-            body.push_str(&format!("\n\n---\n\n{note}"));
-        }
+    /// The PR body (descriptions.md, section 4): the link line, the
+    /// ticket's problem and outcome, the latest `CHANGED:` and `CHECK:`
+    /// blocks a build or fix job gave, the ticket's Done when, its role and
+    /// owner decisions, each with its id and who made it, then `note`.
+    fn pr_body(&self, ticket: &Ticket, note: Option<&str>) -> Result<String, ConductorError> {
+        let jobs = self.store.jobs(ticket.id)?;
+        let reports = jobs
+            .iter()
+            .filter(|job| matches!(job.kind, JobKind::Build | JobKind::Fix))
+            .filter(|job| job.state == Some(JobState::Succeeded))
+            .filter_map(|job| job.log.as_deref());
+        let (changed, check) = latest_blocks(reports)?;
         let decisions = self.store.decisions(ticket.id)?;
-        let roles: Vec<_> = decisions
+        let decisions = decisions
             .iter()
             .filter(|decision| pr_lists(decision))
+            .map(|decision| {
+                let by = match decision.kind {
+                    DecisionKind::Owner => "owner",
+                    _ => decision.decided_by.as_deref().unwrap_or("a role"),
+                };
+                format!("- {} ({by}): {}", decision.name(), decision.text)
+            })
             .collect();
-        if !roles.is_empty() {
-            body.push_str("\n\n## Decisions\n");
-        }
-        for decision in roles {
-            let by = match decision.kind {
-                DecisionKind::Owner => "owner",
-                _ => decision.decided_by.as_deref().unwrap_or("a role"),
-            };
-            body.push_str(&format!(
-                "\n- {} ({by}): {}",
-                decision.name(),
-                decision.text
-            ));
-        }
-        Ok(body)
+        let link = ticket
+            .github_issue
+            .filter(|_| !ticket.internal)
+            .map(|issue| format!("Closes #{issue}"));
+        Ok(describe::render(&describe::Parts {
+            link,
+            ticket_body: &ticket.body,
+            changed,
+            check,
+            decisions,
+            note,
+        }))
     }
 
     /// Whether the ticket has a role or owner decision, which its PR body
@@ -1640,14 +1651,14 @@ impl Conductor<'_> {
             conflict: None,
             merge_review: None,
         };
-        let (job, log, tokens) = match recovered {
+        let (job, log, spent) = match recovered {
             Some(done) => {
                 let tokens = done.tokens.and_then(|tokens| u64::try_from(tokens).ok());
-                (done.id, done.log.unwrap_or_default(), tokens)
+                (done.id, done.log.unwrap_or_default(), (tokens, done.usage))
             }
             None => {
                 let (job, result) = self.job(Step::Check, run, &spec, None)?;
-                (job, result.log, result.tokens)
+                (job, result.log, (result.tokens, result.usage))
             }
         };
         let commit = match self.git.changed(worktree)? {
@@ -1663,7 +1674,7 @@ impl Conductor<'_> {
             // which is how the fold knows its unpark reruns the check with
             // no second repair.
             self.store
-                .end_job_with_next_write(ticket.id, job, JobState::Failed, &log, tokens);
+                .end_job_with_next_write(ticket.id, job, JobState::Failed, &log, spent);
             return Err(Halt::Park(ParkReport {
                 step: Step::Check,
                 reason: ParkReason::JobFailed,
@@ -2024,12 +2035,15 @@ impl Conductor<'_> {
                 Some(handle) => Some(JobHandle(handle)),
                 None => self.jobs.find(&job.key)?,
             };
-            let log = match handle {
-                Some(handle) => self.jobs.result(&handle)?.log,
-                None => String::new(),
+            let (log, tokens, usage) = match handle {
+                Some(handle) => {
+                    let result = self.jobs.result(&handle)?;
+                    (result.log, result.tokens, result.usage)
+                }
+                None => (String::new(), None, Usage::default()),
             };
             self.store
-                .finish_job(job.id, JobState::Failed, &log, None)?;
+                .finish_job_using(job.id, JobState::Failed, &log, tokens, &usage)?;
         }
         Ok(())
     }
@@ -2287,8 +2301,9 @@ impl Conductor<'_> {
         // also when it ended well before the stop reached it.
         let stopped = Facts::fold(&self.events(spec.ticket)?).stopped;
         if let Some((_, by)) = stopped.into_iter().find(|(stopped, _)| *stopped == job) {
+            let spent = (result.tokens, result.usage);
             self.store
-                .end_job_with_next_write(spec.ticket, job, state, &result.log, result.tokens);
+                .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
             return Err(Halt::Park(ParkReport {
                 step,
                 reason: ParkReason::JobFailed,
@@ -2296,7 +2311,7 @@ impl Conductor<'_> {
                 logs: vec![result.log],
             }));
         }
-        let ended = (state, result.log.as_str(), result.tokens);
+        let ended = (state, result.log.as_str(), result.tokens, &result.usage);
         let retried = match retry {
             true => self.retried(spec, job, state, &result)?,
             false => None,
@@ -2309,9 +2324,9 @@ impl Conductor<'_> {
                     .finish_job_held(held, job, ended, (&name, &payload))?;
             }
             None => {
-                let (state, log, tokens) = ended;
+                let (state, log, tokens, usage) = ended;
                 self.store
-                    .end_job_with_next_write(spec.ticket, job, state, log, tokens);
+                    .end_job_with_next_write(spec.ticket, job, state, log, (tokens, *usage));
             }
         }
         Ok((job, state, result, retried.is_some()))
@@ -2549,6 +2564,28 @@ fn claimed(findings: Vec<Finding>, report: &str, facts: &Facts) -> Vec<Finding> 
     first
 }
 
+/// The lines of one `CHANGED:` or `CHECK:` block, when a report has it.
+type Blocks = Option<Vec<String>>;
+
+/// The latest `CHANGED:` and `CHECK:` blocks in the reports, oldest first.
+/// A report that cannot be read is an error, not a job with no blocks: the
+/// body written would drop what an earlier report gave.
+fn latest_blocks<'a>(
+    reports: impl Iterator<Item = &'a str>,
+) -> Result<(Blocks, Blocks), ConductorError> {
+    let (mut changed, mut check) = (None, None);
+    for path in reports {
+        let bytes = std::fs::read(path).map_err(|source| ConductorError::Report {
+            path: path.to_string(),
+            source,
+        })?;
+        let report = String::from_utf8_lossy(&bytes);
+        changed = describe::block(&report, "CHANGED").or(changed);
+        check = describe::block(&report, "CHECK").or(check);
+    }
+    Ok((changed, check))
+}
+
 /// A job's report, for a brief. Decoded lossily: a copy cut to its last
 /// 64 MiB can start inside a UTF-8 character.
 fn read_report(path: &str) -> String {
@@ -2763,6 +2800,26 @@ mod tests {
         let brief = with_diagnosis("Fix it".to_string(), &facts);
         let _ = std::fs::remove_file(&path);
         assert!(brief.contains("the cause is the widget"), "{brief}");
+    }
+
+    #[test]
+    fn a_report_that_cannot_be_read_is_an_error_not_a_job_with_no_blocks() {
+        let dir = std::env::temp_dir().join(format!("yard-latest-blocks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let build = dir.join("build.txt");
+        std::fs::write(&build, "CHANGED:\n- The build's.\n\nSTATUS: DONE\n").unwrap();
+        let build = build.display().to_string();
+        let missing = dir.join("gone.txt").display().to_string();
+
+        let (changed, check) = latest_blocks([build.as_str()].into_iter()).unwrap();
+        assert_eq!(changed, Some(vec!["- The build's.".to_string()]));
+        assert_eq!(check, None);
+        let error = latest_blocks([build.as_str(), missing.as_str()].into_iter());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            matches!(error, Err(ConductorError::Report { ref path, .. }) if *path == missing),
+            "{error:?}"
+        );
     }
 
     #[test]

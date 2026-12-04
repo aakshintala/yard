@@ -51,6 +51,8 @@ const DEFAULT_WAIT: Duration = Duration::from_secs(60);
 const OUTAGE_WAIT: Duration = Duration::from_secs(60);
 /// An installation token lasts an hour; it is renewed after this long.
 const TOKEN_LIFE: Duration = Duration::from_secs(50 * 60);
+/// How long a scoped token is held: GitHub's hour, and some slack.
+const SCOPED_HELD: Duration = Duration::from_secs(70 * 60);
 
 /// One GitHub App: its id and where its private key file is. The key is read
 /// from the file each time a token is made, and never logged.
@@ -143,6 +145,10 @@ struct Caches {
     /// Installation ids by App and repo; they do not change.
     installations: HashMap<(App, String), Installation>,
     tokens: HashMap<(App, String), Token>,
+    /// Scoped tokens `yard gh-token` handed out. They are never used again,
+    /// but a job may put one in text yard sends, so they are held until they
+    /// have expired, for [`GitHub::held_tokens`].
+    scoped: Vec<Token>,
 }
 
 /// The installation ids and tokens, kept by App and repo. One cache is shared
@@ -707,7 +713,8 @@ impl LiveGitHub {
     }
 
     /// A new token of the agents App on `repo` alone with `permissions`,
-    /// never cached: what `yard gh-token` hands out. Needs the key.
+    /// never reused: what `yard gh-token` hands out. Needs the key. Its value
+    /// is kept in the cache, for [`GitHub::held_tokens`] only.
     /// A token whose issuing calls could not be logged is withheld: every
     /// token has an actor-attributed record.
     pub fn scoped_token(&self, repo: &str, permissions: &Value) -> Result<GhToken, PortError> {
@@ -718,6 +725,14 @@ impl LiveGitHub {
                 "a token was issued for {repo} but its calls cannot be logged, so it is withheld: {error}"
             )));
         }
+        let now = self.clock.now();
+        let mut caches = self.caches();
+        caches.scoped.retain(|held| now < held.renew_at);
+        caches.scoped.push(Token {
+            value: issued.token.clone(),
+            renew_at: now.plus(SCOPED_HELD),
+        });
+        drop(caches);
         Ok(issued)
     }
 
@@ -1093,6 +1108,7 @@ impl Status {
 impl GitHub for LiveGitHub {
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
         if let Some(pr) = self.find_open_pr(request)? {
+            self.set_pr_body(&request.repo, pr, &request.body)?;
             return Ok(pr);
         }
         let what = format!("open a PR from {}", request.branch);
@@ -1118,6 +1134,7 @@ impl GitHub for LiveGitHub {
                 .contains("pull request already exists")
             && let Some(pr) = self.find_open_pr(request)?
         {
+            self.set_pr_body(&request.repo, pr, &request.body)?;
             return Ok(pr);
         }
         let created: Pull = answer.expect_ok(&what)?.json(&what)?;
@@ -1420,5 +1437,17 @@ impl GitHub for LiveGitHub {
 
     fn set_ticket(&self, ticket: Option<TicketId>) {
         self.ticket.set(ticket);
+    }
+
+    fn held_tokens(&self) -> Vec<String> {
+        let now = self.clock.now();
+        let caches = self.caches();
+        let scoped = caches.scoped.iter().filter(|held| now < held.renew_at);
+        caches
+            .tokens
+            .values()
+            .chain(scoped)
+            .map(|token| token.value.clone())
+            .collect()
     }
 }
