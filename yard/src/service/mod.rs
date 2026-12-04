@@ -497,7 +497,8 @@ pub struct LiveLanes {
 
 impl Lanes for LiveLanes {
     fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
-        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?
+            .with_held_tokens(self.tokens.clone());
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
         let host = &shared.host_of(ticket, &self.config);
@@ -557,7 +558,8 @@ impl Lanes for LiveLanes {
         by: &str,
         note: &str,
     ) -> Result<Vec<EventRow>, ConductorError> {
-        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?
+            .with_held_tokens(self.tokens.clone());
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
         // The worktree is on the ticket's host: read it through that host's
@@ -568,7 +570,8 @@ impl Lanes for LiveLanes {
     }
 
     fn stop_job(&self, ticket: TicketId, key: &str) -> Result<(), ConductorError> {
-        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?
+            .with_held_tokens(self.tokens.clone());
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
         let host = &ticket_host(&store, &self.config, ticket)?;
