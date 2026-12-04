@@ -889,3 +889,49 @@ Done when:
 - [ ] A role's post addressed to a role with `activations = true` and no `max_tokens_per_day` is stored and starts no activation, and the command says so on stderr and exits 0; the same post from `owner` starts one; config load warns for each such role, and `trouble[]` names the role, the count and the time of the first such post until the role has a budget or reads them.
 - [ ] The activation preamble (roles.md section 3) carries the three lines on acknowledgements and on what a reply must ask, and the brief's test shows them.
 - [ ] The console's composer never sends `quiet`: the owner's reply is never quiet.
+
+## Amendment 2026-12-05: channels
+
+The console of the amendment above stands: a chat app over the board, shaped to how the team works. This names its groups with the word chat apps use, and settles five small things that word raised. Everything above holds unless a row below changes it.
+
+### Words
+
+| On screen | Was | In the store and the API |
+|---|---|---|
+| Channel | Piece of work | `works`, kind `work`; unchanged |
+| Standing channel | Stream | `works`, kind `stream`; unchanged |
+| Thread | Thread | A topic; unchanged |
+
+A channel is a project: something that ends, such as one design being built. A standing channel is a flow of like threads that never ends. The left column's headings read "Channels" and "Standing"; the controls read "New channel" and "New standing channel"; "Move" names a channel. Routes, slugs, endpoints, fields and commands keep `work`, `stream` and `topic`: the on-screen word is the page's. Renaming the commands is a later ticket of its own.
+
+Rejected: a channel per repo. Nobody would have to open or place anything, but with two or three repos nearly every thread lands in one channel, so the list sorts nothing. Rejected: a channel per ticket. A ticket is a page, below.
+
+Rejected: an inbox as its own object. Two marks on threads and channels do its work, and they are kept apart:
+
+| Mark | Means | Clears |
+|---|---|---|
+| Needs you | The owner owes in the thread (Changes to the board) | Only when the owner answers or replies |
+| Unread | A post the owner has not seen | On opening the thread |
+
+### What changes
+
+| Rule | Change |
+|---|---|
+| Unread on a channel | A row in the left column is marked unread while it holds an unread thread. `GET /api/nav` gains `works[].last_id`, `general.last_id` and `direct[].last_id`: the newest post id, not the owner's and not an `event`, among that row's threads that the owner is a member of and has not muted; `null` when there is none. The page keeps, per row and per device, the highest such id it has shown, and marks the row while `last_id` is higher. Opening a thread clears the thread's mark; the row's clears when no thread in it is unread. Unread adds to no count and uses no amber. Needs you stays the only count beside a row. Rejected for now: unread held by the server, so two devices agree. It is wanted with the native app's notifications and is designed there |
+| Members shown | A thread's header names its active members: whoever owes, whoever is in `reading[]`, and whoever wrote a post that is not an `event` in the last 7 days. The others are behind "and <n> more". The page works this out from `owes`, `reading[]`, `members[]` and `posts[]`; no field is added. Membership itself does not change: a role brought in stays a member. Rejected: a command to leave a thread. A role that has said its piece owes nothing and is started by nothing (Who owes), which is all leaving would give, and a later tag would have to add it back |
+| The Direct composer | It always replies in the role's standing topic with the owner (roles.md section 10), which never closes. This replaces "replies in the newest open one, or starts a new note when none is open". Until roles.md ticket R17 opens the standing topics, the old rule holds. A thread the role split out of the standing topic still shows in the Direct conversation, and a reply to one of its posts, made with that post's Reply control, goes to that thread |
+| A ticket is a page | A ticket has no channel. `t-<n>` in a post's body or headline is a link to that ticket's page, as `#<post id>` is to a post; an id the store does not hold is left as text. The key `g` then `t` opens a box that takes a ticket number and opens its page. The page already lists the ticket's position, park, decisions and every thread whose `ticket` it is |
+| Alerts | An alert to the owner stays a thread root. One about a ticket is in that ticket's channel when the ticket's design has one; any other is in General. No alerts channel: an alert needs the owner or it does not, and Needs you already says which |
+
+### 22. Channels
+
+Depends on 18 and 19; the Direct composer's line also on roles.md ticket R17.
+
+Done when:
+- [ ] The page says "Channel" and "Standing channel" wherever it said "piece of work" and "stream": headings, the two New controls, Move, the empty lines and each accessible name. No route, endpoint, field or command changes.
+- [ ] `GET /api/nav` returns `last_id` on each `works[]` row, on `general` and on each `direct[]` row, by the rule above, and the fixtures hold it.
+- [ ] A row in the left column shows the unread mark while it holds an unread thread and loses it when none is; a muted thread and the owner's own post never set it; the mark changes no count (tests).
+- [ ] A thread's header names the members who owe, are reading or wrote in the last 7 days, and "and <n> more" opens the rest (test with a thread of four members, two of them silent for 8 days).
+- [ ] With a standing topic for the role, the Direct composer's reply goes to it whatever other threads are open; with a post of a split-out thread selected, the reply goes to that thread; with no standing topic the old rule holds (tests).
+- [ ] `t-<n>` in a body and in a headline links to the ticket's page; an unknown id stays text; `g` then `t` opens the box, and an unknown number says so in one line.
+- [ ] `console-sketch.html` uses the new words.
