@@ -89,6 +89,14 @@ pub enum GitCall {
     Worktree {
         repo: String,
     },
+    /// [`crate::ports::git::Git::locate`]: whether the worktree the record
+    /// names is usable here, else one made from what the remote holds.
+    Locate {
+        repo: String,
+        recorded: Worktree,
+        #[serde(default)]
+        branch: Option<String>,
+    },
     WorktreeOn {
         repo: String,
         branch: String,
@@ -202,6 +210,7 @@ impl GitCall {
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }
+            | GitCall::Locate { .. }
             | GitCall::WorktreeOn { .. }
             | GitCall::RemoveWorktree { .. }
             | GitCall::DeleteBranch { .. }
@@ -369,6 +378,19 @@ pub enum Message {
     HeartbeatAck {
         seq: u64,
     },
+    /// Worker to its runner: every job dir under the state root and how it
+    /// stands, what `register.jobs` lists. The reply carries a
+    /// `[JobEntry]`.
+    Jobs {
+        id: u64,
+    },
+    /// Runner to the worker: a job ended. The worker sends yardd a
+    /// `finished` built from it. Sent once to each worker connected then.
+    Ended {
+        key: String,
+        #[serde(flatten)]
+        ended: Ended,
+    },
     /// yardd: re-exec yourself, with your own binary and argv, once every
     /// call in flight has written what it writes. Carries nothing the worker
     /// executes. Not answered: the connection drops and the new process
@@ -377,6 +399,41 @@ pub enum Message {
 }
 
 impl Message {
+    /// The id of a call or of the reply to one; `None` for any other line.
+    pub fn id(&self) -> Option<u64> {
+        match self {
+            Message::Launch { id, .. }
+            | Message::Started { id, .. }
+            | Message::Find { id, .. }
+            | Message::Result { id, .. }
+            | Message::Fetch { id, .. }
+            | Message::Cancel { id, .. }
+            | Message::Git { id, .. }
+            | Message::Reply { id, .. }
+            | Message::Error { id, .. }
+            | Message::Jobs { id } => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// The same call or reply under the id `to`; any other line unchanged.
+    pub fn with_id(mut self, to: u64) -> Message {
+        match &mut self {
+            Message::Launch { id, .. }
+            | Message::Started { id, .. }
+            | Message::Find { id, .. }
+            | Message::Result { id, .. }
+            | Message::Fetch { id, .. }
+            | Message::Cancel { id, .. }
+            | Message::Git { id, .. }
+            | Message::Reply { id, .. }
+            | Message::Error { id, .. }
+            | Message::Jobs { id } => *id = to,
+            _ => {}
+        }
+        self
+    }
+
     /// The message as one line, newline included.
     pub fn line(&self) -> String {
         let mut line = serde_json::to_string(self).unwrap_or_default();
@@ -540,6 +597,46 @@ mod tests {
         assert_eq!(value["files"][0]["bytes"], 12);
         assert_eq!(value["output"]["type"], "check");
         round_trip(message, "finished");
+    }
+
+    #[test]
+    fn jobs_and_ended_round_trip_and_a_reply_takes_a_new_id() {
+        round_trip(Message::Jobs { id: 3 }, "jobs");
+        let key = "t-1-check-1-1".to_string();
+        let message = Message::Ended {
+            key,
+            ended: ended(),
+        };
+        assert_eq!(serde_json::to_value(&message).unwrap()["log"], "stdout");
+        round_trip(message, "ended");
+        let reply = Message::Reply {
+            id: 4,
+            ok: serde_json::Value::Null,
+        };
+        assert_eq!(reply.id(), Some(4));
+        assert_eq!(reply.with_id(9).id(), Some(9));
+        assert_eq!(Message::Restart.with_id(9).id(), None);
+    }
+
+    #[test]
+    fn locate_round_trips() {
+        let recorded = Worktree {
+            path: PathBuf::from("/old/example/widgets/t-1"),
+            branch: "yard/t-1".to_string(),
+        };
+        let call = GitCall::Locate {
+            repo: "example/widgets".to_string(),
+            recorded,
+            branch: None,
+        };
+        let message = Message::Git {
+            id: 5,
+            ticket: TicketId(1),
+            base_branch: "main".to_string(),
+            call,
+        };
+        assert_eq!(serde_json::to_value(&message).unwrap()["op"], "locate");
+        round_trip(message, "git");
     }
 
     #[test]

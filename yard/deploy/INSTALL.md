@@ -114,9 +114,84 @@ sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor
 
 yardd will not start while a path it writes is not writable by `yard` or a brief is missing; `journalctl -u yardd` names each. `yard doctor` checks those and the rest: the key files, each clone (present, `origin` reachable, a git identity set), `delegate` and each program the check starts on `[jobs] path`. It prints one line per check and exits 1 if any failed. Run it as `yard`, after the start (the socket directory exists only while yardd runs). `yard status` alone does not show that a ticket can run.
 
+## 9. The worker and its runner
+
+The box runs its lanes through a worker (`docs/design/worker.md`, section 7). It is two processes, each with its own user, so the code a job runs cannot read the worker's token:
+
+- `yard-worker.service` runs `yard worker` as `yard-worker`. It holds this host's worker token, talks to yardd and starts nothing itself.
+- `yard-runner.service` runs `yard runner` as `yard-lane`, in `yard-lanes.slice`. It starts every job, check and git command the worker asks for, and listens on `/run/yard-runner/runner.sock` (mode 0660, owner `yard-lane`, group `yard-worker`).
+
+Users and directories. The runner's group is `yard-worker`, so it can reach what the worker shares with it and nothing that is the worker's alone. The worker keeps its lease in `/var/lib/yard-worker`, which the runner and its jobs can read and not write, so a lane cannot extend its own lease.
+
+```sh
+sudo useradd --system --create-home --home-dir /var/lib/yard-worker --shell /usr/sbin/nologin yard-worker
+sudo useradd --system --create-home --home-dir /var/lib/yard-lane --shell /usr/sbin/nologin yard-lane
+sudo chmod 750 /var/lib/yard-worker
+sudo chmod 700 /var/lib/yard-lane
+sudo install -d -o yard-lane -g yard-lane -m 0700 \
+  /var/lib/yard-lane/clones /var/lib/yard-lane/worktrees /var/lib/yard-lane/jobs /var/lib/yard-lane/tmp
+```
+
+Then, as `yard-lane` with its home in place of `/var/lib/yard`, set up the toolchain and harness logins (section 4) and each clone, its push credential and its git identity (section 6). One harness needs a user session, which a system unit does not have, so let `yard-lane` keep one with nobody logged in:
+
+```sh
+sudo loginctl enable-linger yard-lane
+```
+
+The token file is an owner step. Make a token (`openssl rand -hex 32`). The worker's copy must be readable by `yard-worker` alone, not by its group, which the runner shares:
+
+```sh
+sudo install -m 400 -o yard-worker -g yard-worker <token-file> /etc/yard/worker.token
+```
+
+yardd's copy goes in a file `yard` can read, named by `worker_token` in the host's `[hosts.<name>]` table in `/etc/yard/yard.toml`. Set `[service] worker_listen` there too, and restart yardd.
+
+The worker and the runner share one config. The runner ignores `token_file`:
+
+```sh
+sudo install -o root -g yard-worker -m 0640 worker.example.toml /etc/yard/worker.toml
+```
+
+Edit it. Set at least:
+
+| Key | Value |
+| --- | --- |
+| `yardd` | yardd's `worker_listen` address |
+| `host` | This host's name in `[hosts]` |
+| `token_file` | `/etc/yard/worker.token` |
+| `state` | `/var/lib/yard-lane/jobs` |
+| `check_tmp` | `/var/lib/yard-lane/tmp` |
+| `clones` | `/var/lib/yard-lane/clones` |
+| `worktrees` | `/var/lib/yard-lane/worktrees` |
+
+and add these two lines, which the example leaves commented out:
+
+```toml
+runner = "/run/yard-runner/runner.sock"
+lease = "/var/lib/yard-worker/lease"
+```
+
+Start both units. Starting the worker starts the runner first:
+
+```sh
+sudo install -m 644 deploy/systemd/yard-lanes.slice deploy/systemd/yard-runner.service \
+  deploy/systemd/yard-worker.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now yard-runner yard-worker
+```
+
+The runner refuses to start while it can read the token file or write the lease (`yard runner --confined`); `journalctl -u yard-runner` names what it found. Check:
+
+```sh
+systemctl status yard-runner yard-worker
+sudo -u yard-lane cat /etc/yard/worker.token    # Permission denied
+yard status                                     # the host's worker is connected
+```
+
 ## Logs
 
 - yardd: `journalctl -u yardd`.
+- The worker and the runner: `journalctl -u yard-worker` and `journalctl -u yard-runner`.
 - Each job: `<[jobs] state>/<job key>/`. Nothing rotates them; remove the dirs of closed tickets by hand.
 
 ## Upgrade
@@ -161,10 +236,15 @@ Use the `database` path from `yard.toml` in place of `/var/lib/yard/yard.db`. Re
 ## Uninstall
 
 ```sh
-sudo systemctl disable --now yardd
+sudo systemctl disable --now yard-worker yard-runner yardd
+sudo rm /etc/systemd/system/yard-worker.service /etc/systemd/system/yard-runner.service \
+  /etc/systemd/system/yard-lanes.slice
 sudo rm /etc/systemd/system/yardd.service /usr/local/bin/yard /usr/local/bin/yardd
 sudo rm -r /usr/local/share/yard /etc/yard
 sudo userdel --remove yard    # removes /var/lib/yard: the database, clones and job logs
+sudo loginctl disable-linger yard-lane
+sudo userdel --remove yard-lane     # the runner's clones, worktrees and job dirs
+sudo userdel --remove yard-worker   # the lease
 ```
 
 The backups on the second disk stay until you remove them.

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 
-use super::{Git, MergeMain, MergeTree, Resolution, Worktree, WorktreeState};
+use super::{Git, Located, MergeMain, MergeTree, Resolution, Worktree, WorktreeState};
 use crate::ports::PortError;
 use crate::ports::job_runner::remote::Workers;
 use crate::types::{CommitSha, TicketId};
@@ -73,6 +73,26 @@ impl RemoteGit {
 }
 
 impl Git for RemoteGit {
+    fn locate(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        recorded: &Worktree,
+        branch: Option<&str>,
+    ) -> Result<Located, PortError> {
+        let repo = repo.to_string();
+        let recorded = recorded.clone();
+        let branch = branch.map(str::to_string);
+        self.call(
+            ticket,
+            GitCall::Locate {
+                repo,
+                recorded,
+                branch,
+            },
+        )
+    }
+
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
         let repo = repo.to_string();
         self.call(ticket, GitCall::Worktree { repo })

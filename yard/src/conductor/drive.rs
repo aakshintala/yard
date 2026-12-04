@@ -18,7 +18,7 @@ use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::{Docs, EnvironmentHint, MergeMeasure, touches_deep};
 use crate::dispatcher::{PLACED, UNPARKED, placed};
 use crate::ports::PortError;
-use crate::ports::git::{Git, MergeMain, Resolution, Worktree};
+use crate::ports::git::{Git, Located, MergeMain, Resolution, Worktree};
 use crate::ports::github::{
     BaseCi, Check, CheckState, FailedLog, GitHub, IssueClose, OpenPr, PrRead, PrSnapshot, PrState,
     PrWait, Rerun, Reruns, ReviewStatus,
@@ -294,6 +294,8 @@ impl Conductor<'_> {
 
     fn drive(&self, ticket: &Ticket, run: RunId) -> Result<Report, ConductorError> {
         let mut alerts = Vec::new();
+        // Whether this pass has found the worktree where the record has it.
+        let mut located = false;
         loop {
             let facts = Facts::fold(&self.events(ticket.id)?);
             // The worktree is read before the PR: a failed or limited read
@@ -301,7 +303,7 @@ impl Conductor<'_> {
             // close reads no PR and holds its own claim below.
             if facts.unparked && !facts.finished && facts.close_reason.is_none() {
                 self.hold_claim(ticket.id, false)?;
-                if self.unparked_head(ticket.id, &facts)? {
+                if self.unparked_head(ticket, &facts)? {
                     continue;
                 }
             }
@@ -326,7 +328,7 @@ impl Conductor<'_> {
                 let closing = derived.position == Position::Run(Step::AfterMerge)
                     && facts.close_reason.is_some();
                 self.hold_claim(ticket.id, closing)?;
-                if facts.close_reason.is_some() && self.unparked_head(ticket.id, &facts)? {
+                if facts.close_reason.is_some() && self.unparked_head(ticket, &facts)? {
                     continue;
                 }
             }
@@ -358,7 +360,12 @@ impl Conductor<'_> {
                     })
                 }
                 Position::Park(report) => Outcome::Park(report),
-                Position::Run(step) => match self.step(step, ticket, run, &facts, pr.as_ref()) {
+                Position::Run(step) => match self
+                    .relocate(&mut located, step, ticket, &facts)
+                    .and_then(|moved| match moved {
+                        true => Ok(()),
+                        false => self.step(step, ticket, run, &facts, pr.as_ref()),
+                    }) {
                     Ok(()) => continue,
                     Err(Halt::Park(report)) => Outcome::Park(report),
                     Err(Halt::Parked(report)) => {
@@ -1851,6 +1858,59 @@ impl Conductor<'_> {
         Ok(true)
     }
 
+    /// Once a pass, before the first step that uses the worktree: when the
+    /// recorded one is not on its host under the roots, as after the ticket
+    /// moved hosts or the roots changed, the runner makes one from the
+    /// ticket's pushed branch or saved head and this appends
+    /// `worktree.rerooted`, and `worktree.moved` when its head is not the
+    /// recorded one. Whether it moved: the pass folds the record again. With
+    /// nothing pushed to start from, the ticket parks `job_failed`.
+    fn relocate(
+        &self,
+        located: &mut bool,
+        step: Step,
+        ticket: &Ticket,
+        facts: &Facts,
+    ) -> Result<bool, Halt> {
+        let Some(recorded) = &facts.worktree else {
+            return Ok(false);
+        };
+        if *located || facts.worktree_removed || matches!(step, Step::Claim | Step::AfterMerge) {
+            return Ok(false);
+        }
+        let branch = ticket.branch.as_deref();
+        match self.git.locate(&ticket.repo, ticket.id, recorded, branch)? {
+            Located::Here => {
+                *located = true;
+                Ok(false)
+            }
+            Located::Rerooted { worktree, commit } => {
+                let mut events = vec![Event::WorktreeRerooted {
+                    from: recorded.path.clone(),
+                    worktree,
+                    commit: commit.clone(),
+                }];
+                if facts.head.as_ref().is_some_and(|head| *head != commit) {
+                    events.push(Event::WorktreeMoved { commit });
+                }
+                for event in &events {
+                    self.append(ticket.id, event)?;
+                }
+                *located = true;
+                Ok(true)
+            }
+            Located::Missing => Err(Halt::Park(ParkReport {
+                step,
+                reason: ParkReason::JobFailed,
+                seen: format!(
+                    "no worktree at {} and no pushed branch",
+                    recorded.path.display()
+                ),
+                logs: Vec::new(),
+            })),
+        }
+    }
+
     /// The first step after an unpark: whether the worktree, clean, is at a
     /// head other than the one the record gives, as a role that committed a
     /// repair there leaves it. When it is, that head is recorded before any
@@ -1860,7 +1920,7 @@ impl Conductor<'_> {
     /// tree), and any other commit as `worktree.moved`, which both reviews
     /// read again. A dirty worktree is
     /// left to the step, which parks as before.
-    fn unparked_head(&self, ticket: TicketId, facts: &Facts) -> Result<bool, ConductorError> {
+    fn unparked_head(&self, ticket: &Ticket, facts: &Facts) -> Result<bool, ConductorError> {
         let (true, false, Some(worktree), Some(recorded)) = (
             facts.unparked,
             facts.worktree_removed,
@@ -1869,6 +1929,12 @@ impl Conductor<'_> {
         ) else {
             return Ok(false);
         };
+        // A worktree not where the record has it is re-rooted by the step.
+        let branch = ticket.branch.as_deref();
+        if self.git.locate(&ticket.repo, ticket.id, worktree, branch)? != Located::Here {
+            return Ok(false);
+        }
+        let ticket = ticket.id;
         let commit = self.git.current_head(worktree)?;
         if &commit == recorded || self.git.changed(worktree)? {
             return Ok(false);

@@ -74,6 +74,16 @@ pub enum Event {
     /// is the head from here on, not yet checked.
     #[serde(rename = "worktree.moved")]
     WorktreeMoved { commit: CommitSha },
+    /// The worktree recorded at `from` was not on this host under its
+    /// roots, so the runner made `worktree` from the ticket's pushed branch
+    /// or its saved head, at `commit` (worker.md section 7). Later steps use
+    /// `worktree`.
+    #[serde(rename = "worktree.rerooted")]
+    WorktreeRerooted {
+        from: std::path::PathBuf,
+        worktree: Worktree,
+        commit: CommitSha,
+    },
     #[serde(rename = "push.done")]
     Pushed { commit: CommitSha },
     /// `by` adopted `commit`, a head pushed by hand after a `head_moved`

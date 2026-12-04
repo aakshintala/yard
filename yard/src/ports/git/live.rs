@@ -14,7 +14,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
-    Git, MergeMain, MergeTree, Remerged, Resolution, Undone, Worktree, WorktreeState, closed_ref,
+    Git, Located, MergeMain, MergeTree, Remerged, Resolution, Undone, Worktree, WorktreeState,
+    closed_ref, wip_ref,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
@@ -455,6 +456,17 @@ impl LiveGit {
                 .unwrap_or(merge)
                 .to_string(),
         ))
+    }
+
+    /// Where a re-rooted worktree starts, of the branch's head and the head
+    /// saved under its wip ref: the saved head when it descends from the
+    /// branch's, else the branch's. Ancestry decides, not dates (parks.md
+    /// section 3).
+    fn saved_or_branch(&self, dir: &Path, branch: &str, saved: &str) -> Result<String, PortError> {
+        Ok(match self.contains(dir, branch, saved)? {
+            true => saved.to_string(),
+            false => branch.to_string(),
+        })
     }
 
     /// Whether `reference` names a commit in the repo at `dir`.
@@ -1091,6 +1103,94 @@ impl Git for LiveGit {
         self.worktree(repo, ticket).map(Some)
     }
 
+    fn locate(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        recorded: &Worktree,
+        branch: Option<&str>,
+    ) -> Result<Located, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let usable = |path: &Path| -> Result<bool, PortError> {
+            Ok(path.is_dir()
+                && self.inside_root(path).unwrap_or(false)
+                && self.registered(&clone, path)?)
+        };
+        if usable(&recorded.path)? {
+            return Ok(Located::Here);
+        }
+        let located = self.located(&relative, ticket);
+        if usable(&located.path)? {
+            // An earlier call made it, and its pass ended before recording it.
+            self.set_credentials(&relative, &clone, &located.path)?;
+            let commit = self.head(&located.path)?;
+            return Ok(Located::Rerooted {
+                worktree: located,
+                commit,
+            });
+        }
+        let remote = branch.unwrap_or(&located.branch).to_string();
+        let heads = format!("refs/heads/{remote}");
+        let wip = wip_ref(&located.branch);
+        let _clone = self.lock_clone(&relative)?;
+        let listed = self.git(&clone, &["ls-remote", REMOTE, &heads, &wip])?;
+        // A pattern matches a ref's tail: keep the two refs themselves.
+        let found: Vec<&str> = listed
+            .lines()
+            .filter_map(|line| line.split_once('\t').map(|(_, name)| name))
+            .filter(|name| *name == heads || *name == wip)
+            .collect();
+        // A clone does not bring the wip ref: fetch each by name.
+        let fetch = |name: &str, local: String| -> Result<Option<String>, PortError> {
+            if !found.contains(&name) {
+                return Ok(None);
+            }
+            let refspec = format!("+{name}:{local}");
+            self.git(&clone, &["fetch", "--quiet", REMOTE, &refspec])?;
+            Ok(Some(local))
+        };
+        let pushed = fetch(&heads, format!("refs/remotes/{REMOTE}/{remote}"))?;
+        let saved = fetch(&wip, wip.clone())?;
+        let start = match (pushed, saved) {
+            (None, None) => return Ok(Located::Missing),
+            (Some(start), None) | (None, Some(start)) => start,
+            (Some(pushed), Some(saved)) => self.saved_or_branch(&clone, &pushed, &saved)?,
+        };
+        let start = self.git(&clone, &["rev-parse", &format!("{start}^{{commit}}")])?;
+        self.git(&clone, &["worktree", "prune"])?;
+        let local = format!("refs/heads/{}", located.branch);
+        // A local branch that already holds the start keeps what it has.
+        if !self.exists(&clone, &local)? || !self.contains(&clone, &start, &local)? {
+            self.git(&clone, &["branch", "--force", &located.branch, &start])?;
+        }
+        if remote != located.branch {
+            let key = |name: &str| format!("branch.{}.{name}", located.branch);
+            self.git(&clone, &["config", &key("remote"), REMOTE])?;
+            self.git(&clone, &["config", &key("merge"), &heads])?;
+        }
+        if let Some(parent) = located.path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| failed(format!("{}: {error}", parent.display())))?;
+        }
+        let add = [
+            "worktree".as_ref(),
+            "add".as_ref(),
+            "--quiet".as_ref(),
+            located.path.as_os_str(),
+            located.branch.as_ref(),
+        ];
+        self.git::<&OsStr>(&clone, &add)?;
+        // The lock is held: set the clone's extension here, the rest in the worktree.
+        self.git(&clone, &["config", "extensions.worktreeConfig", "true"])?;
+        self.set_worktree_credentials(&located.path)?;
+        let commit = self.head(&located.path)?;
+        Ok(Located::Rerooted {
+            worktree: located,
+            commit,
+        })
+    }
+
     fn changed(&self, worktree: &Worktree) -> Result<bool, PortError> {
         let status = self.git(&worktree.path, &["status", "--porcelain"])?;
         Ok(!status.trim().is_empty())
@@ -1609,7 +1709,7 @@ mod tests {
     use super::header_path;
     use super::{LiveGit, NOTHING_TO_COMMIT};
     use crate::ports::PortError;
-    use crate::ports::git::{Git, MergeMain, Resolution, Undone, Worktree};
+    use crate::ports::git::{Git, Located, MergeMain, Resolution, Undone, Worktree};
     use crate::types::{CommitSha, TicketId};
 
     const REPO: &str = "example/widgets";
@@ -2147,6 +2247,133 @@ mod tests {
         sandbox.run(&worktree.path, &["add", "staged"]);
         sandbox.write(&worktree.path, "target/build", "ignored\n");
         (worktree, commit)
+    }
+
+    /// A worktree recorded on another host, outside this one's roots.
+    fn elsewhere() -> Worktree {
+        Worktree {
+            path: PathBuf::from("/nowhere/yard/worktrees/example/widgets/t-7"),
+            branch: "yard/t-7".to_string(),
+        }
+    }
+
+    /// The ticket's worktree with one commit pushed to its branch, then lost
+    /// with its local branch, as on a host that never had it. Returns the
+    /// pushed commit.
+    fn pushed_and_lost(sandbox: &Sandbox) -> String {
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "work", "one\n");
+        let commit = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        sandbox.git.push(&worktree).unwrap();
+        let clone = sandbox.git.clones.join(REPO);
+        let path = worktree.path.to_str().unwrap();
+        sandbox.run(&clone, &["worktree", "remove", "--force", path]);
+        sandbox.run(&clone, &["branch", "-D", "yard/t-7"]);
+        commit.0
+    }
+
+    #[test]
+    fn a_worktree_where_it_was_recorded_is_located_here() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let located = sandbox.git.locate(REPO, TICKET, &worktree, None).unwrap();
+        assert_eq!(located, Located::Here);
+    }
+
+    #[test]
+    fn a_worktree_recorded_outside_the_roots_is_rerooted_from_its_pushed_branch() {
+        let sandbox = Sandbox::new();
+        let commit = pushed_and_lost(&sandbox);
+        let located = sandbox
+            .git
+            .locate(REPO, TICKET, &elsewhere(), None)
+            .unwrap();
+        let Located::Rerooted {
+            worktree,
+            commit: head,
+        } = located
+        else {
+            panic!("{located:?}")
+        };
+        assert_eq!(
+            worktree.path,
+            sandbox.git.worktrees.join("example/widgets/t-7")
+        );
+        assert_eq!(head.0, commit);
+        assert!(worktree.path.join("work").exists());
+        assert_eq!(
+            sandbox.run(&worktree.path, &["symbolic-ref", "--short", "HEAD"]),
+            "yard/t-7"
+        );
+        // A second call finds the worktree the first one made.
+        let again = sandbox
+            .git
+            .locate(REPO, TICKET, &elsewhere(), None)
+            .unwrap();
+        assert!(matches!(again, Located::Rerooted { .. }), "{again:?}");
+        assert_eq!(
+            sandbox.git.locate(REPO, TICKET, &worktree, None).unwrap(),
+            Located::Here
+        );
+    }
+
+    #[test]
+    fn a_rerooted_worktree_starts_from_the_saved_head_only_when_it_descends_from_the_branch() {
+        let sandbox = Sandbox::new();
+        // Saved work on top of the pushed branch: the saved head wins.
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.git.push(&worktree).unwrap();
+        sandbox.write(&worktree.path, "saved", "two\n");
+        let saved = sandbox.git.commit(&worktree, "t-7: saved").unwrap();
+        let wip = "HEAD:refs/yard/wip/yard/t-7";
+        sandbox.run(&worktree.path, &["push", "--quiet", "origin", wip]);
+        let clone = sandbox.git.clones.join(REPO);
+        let path = worktree.path.to_str().unwrap().to_string();
+        sandbox.run(&clone, &["worktree", "remove", "--force", &path]);
+        sandbox.run(&clone, &["branch", "-D", "yard/t-7"]);
+        let located = sandbox
+            .git
+            .locate(REPO, TICKET, &elsewhere(), None)
+            .unwrap();
+        let Located::Rerooted { commit, .. } = located else {
+            panic!("{located:?}")
+        };
+        assert_eq!(commit, saved);
+
+        // The branch moved past the saved head on another path: the branch
+        // wins, however recent the saved commit.
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "saved", "two\n");
+        sandbox.git.commit(&worktree, "t-7: saved").unwrap();
+        sandbox.run(&worktree.path, &["push", "--quiet", "origin", wip]);
+        sandbox.run(&worktree.path, &["reset", "--quiet", "--hard", "HEAD^"]);
+        sandbox.write(&worktree.path, "pushed", "three\n");
+        let pushed = sandbox.git.commit(&worktree, "t-7: pushed").unwrap();
+        sandbox.git.push(&worktree).unwrap();
+        let clone = sandbox.git.clones.join(REPO);
+        let path = worktree.path.to_str().unwrap().to_string();
+        sandbox.run(&clone, &["worktree", "remove", "--force", &path]);
+        sandbox.run(&clone, &["branch", "-D", "yard/t-7"]);
+        let located = sandbox
+            .git
+            .locate(REPO, TICKET, &elsewhere(), None)
+            .unwrap();
+        let Located::Rerooted { commit, .. } = located else {
+            panic!("{located:?}")
+        };
+        assert_eq!(commit, pushed);
+    }
+
+    #[test]
+    fn a_worktree_recorded_elsewhere_with_nothing_pushed_is_missing() {
+        let sandbox = Sandbox::new();
+        let located = sandbox
+            .git
+            .locate(REPO, TICKET, &elsewhere(), None)
+            .unwrap();
+        assert_eq!(located, Located::Missing);
+        assert!(!sandbox.git.worktrees.join("example/widgets/t-7").exists());
     }
 
     #[test]

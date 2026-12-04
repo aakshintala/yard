@@ -14,7 +14,7 @@ use yard::ports::PortError;
 use yard::ports::clock::Clock;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::{FakeGit, FakeRepair};
-use yard::ports::git::{Git, MergeMain, Remerged, Undone, Worktree};
+use yard::ports::git::{Git, Located, MergeMain, Remerged, Undone, Worktree};
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::github::{
     BaseCi, Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, PrWait, Rerun,
@@ -781,6 +781,77 @@ fn a_failed_job_parks_with_a_report_and_the_next_pass_tries_the_step_again() {
         ]
     );
     assert_eq!(record.last().unwrap(), "after_merge.done");
+}
+
+/// A ticket parked at its check, whose next pass runs where its recorded
+/// worktree is not: another host, or roots that changed.
+fn parked_at_check(world: &World) -> TicketId {
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Failed, JobOutput::None);
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::Check);
+    ticket
+}
+
+#[test]
+fn a_worktree_not_where_the_record_has_it_is_rerooted_from_the_pushed_branch() {
+    let world = World::new();
+    let ticket = parked_at_check(&world);
+    let recorded = world.git.worktree(REPO, ticket).unwrap();
+    let new = Worktree {
+        path: "/elsewhere/worktrees/example/widgets/t-1".into(),
+        branch: recorded.branch.clone(),
+    };
+    world.git.locate_next(Located::Rerooted {
+        worktree: new.clone(),
+        commit: sha("c1"),
+    });
+
+    assert_eq!(world.run(ticket), done());
+    let record = world.record(ticket);
+    assert_eq!(record[3..6], ["parked", "worktree.rerooted", "check.done"]);
+    // The head is the recorded one: nothing moved.
+    assert!(
+        !record.contains(&"worktree.moved".to_string()),
+        "{record:?}"
+    );
+    let events = world.store.events(ticket).unwrap();
+    let rerooted = events
+        .iter()
+        .find(|event| event.name == "worktree.rerooted")
+        .unwrap();
+    assert_eq!(rerooted.payload["from"], recorded.path.to_str().unwrap());
+    assert_eq!(
+        rerooted.payload["worktree"]["path"],
+        new.path.to_str().unwrap()
+    );
+    assert_eq!(rerooted.payload["commit"], "c1");
+}
+
+#[test]
+fn a_worktree_not_where_the_record_has_it_with_no_pushed_branch_parks() {
+    let world = World::new();
+    let ticket = parked_at_check(&world);
+    world.git.locate_next(Located::Missing);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::Check);
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    let recorded = world.git.worktree(REPO, ticket).unwrap();
+    let seen = format!(
+        "no worktree at {} and no pushed branch",
+        recorded.path.display()
+    );
+    assert_eq!(report.seen, seen);
+    let record = world.record(ticket);
+    assert!(!record.contains(&"worktree.rerooted".to_string()));
+    assert!(!record.contains(&"check.done".to_string()), "{record:?}");
 }
 
 fn hinted_conductor<'a>(world: &'a World, hints: &[(&str, &str)]) -> Conductor<'a> {
