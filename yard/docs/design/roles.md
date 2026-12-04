@@ -78,9 +78,9 @@ A rule the role must follow every time, such as a guard it must not trip or a ki
 
 A lesson is a fact, not a rule. When the self-improvement run (section 4) sees one refusal or mistake recur across activations, it proposes the charter edit as a topic with the exact text change. A role never edits its own charter.
 
-Who may change a charter is split. The section `## May decide`, which says what the role decides alone, with another role, or never, is changed only by the owner. Every other part changes by a team decision: one role proposes the exact diff, a different role ratifies it, and the role whose charter it is does neither the ratifying nor the applying. What is kept for the owner and how the roles decide as a team are the same for every role, so they are not in a charter at all: they are in the shared brief every activation reads (`briefs/activation.md`), which changes by a pull request like any brief.
+Who may change a charter is split. The section `## May decide`, which says what the role decides alone, with another role, or never, is changed only by the owner. Every other part changes by a team decision: one role proposes the exact diff, which may be the role whose charter it is, and a different role ratifies it and applies it. The ratifier is never the proposer and never the role whose charter it is. What is kept for the owner and how the roles decide as a team are the same for every role, so they are not in a charter at all: they are in the shared brief every activation reads (`briefs/activation.md`), which changes by a pull request like any brief.
 
-`yard role charter apply <role> --decision <id>` applies a ratified diff. `yardd` writes the file; it refuses when the decision is not ratified, when the ratifier is the proposer, when the caller is the charter's own role or a lane, when the diff does not apply cleanly, when the result is over `charter_max_bytes`, and when the diff touches `## May decide` (that part the owner changes, by editing the file or from the console). Each apply appends `charter.changed` {`role`, `by`, `decision`, `bytes`} and the old text is kept in the event.
+`yard role charter apply <role> --decision <id>` applies a ratified diff. `yardd` writes the file; it refuses when the decision is not ratified, when the ratifier is the proposer or the charter's own role, when the caller is not the ratifier, when the diff does not apply cleanly, when the result is over `charter_max_bytes`, and when the diff touches `## May decide` (that part the owner changes, by editing the file or from the console). Each apply appends `charter.changed` {`role`, `by`, `decision`, `bytes`} and the old text is kept in the event.
 
 A rule about a repo's code, not about the role's own conduct, is a `repo` decision (section 2b). It belongs in the repo's documents, which lanes and reviewers read too, not in one role's charter.
 
@@ -497,7 +497,7 @@ It may write:
 
 A role never edits its own charter: the file is not writable by the role's user (section 1), the run only proposes, and `yard role charter apply` refuses the charter's own role.
 
-It may not answer topics, decide, unpark, settle or close tickets. Once identities enforcement is on, an `improve` activation's token carries scope `improve`, which permits only the commands above and a topic opened only to `owner`. Before that, the preamble says so and the report lists every write.
+It may not answer topics, decide, unpark, settle or close tickets. The one decision post it may make is a proposed charter edit, which changes nothing until another role ratifies it. Once identities enforcement is on, an `improve` activation's token carries scope `improve`, which permits only the commands above, a topic opened only to `owner`, and a decision post to the other roles whose body is a charter diff. Before that, the preamble says so and the report lists every write.
 
 ## 5. Two activations of one role at once
 
@@ -768,7 +768,7 @@ Done when:
 - [ ] The inputs include the role's live `repo` decisions, same-document pairs of `repo` decisions and the recurring `ticket` decisions of section 4, input "Reach".
 - [ ] Test: two owner notes with the same text in the 7-day window both appear; overlapping no-ticket decisions of the role are listed; two `repo` decisions naming the same document are listed as a pair; two `ticket` decisions on different tickets sharing 8 words are listed and two sharing 7 are not.
 - [ ] A ticket filed by an `improve` activation records the activation and shows the label `improve` in `yard ticket list` and on the console.
-- [ ] Under identities enforcement, the `improve` token permits only the writes of section 4; a test shows `unpark` refused, a topic to `owner` allowed and a topic to another role refused.
+- [ ] Under identities enforcement, the `improve` token permits only the writes of section 4; a test shows `unpark` refused, a topic to `owner` allowed and a topic to another role refused (R10 adds the one exception, a proposed charter edit).
 - [ ] Its report post is the next run's input.
 
 Depends on: R5, R2, R9, issue #66 (topics).
@@ -787,12 +787,13 @@ Depends on: R3, R5.
 
 ### R10. A charter changes by a ratified team decision
 
-Depends on: R5.
+Depends on: R5, R8.
 
 Done when:
 - [ ] `yard role charter apply <role> --decision <id>` applies the decision's unified diff to the role's charter file and appends `charter.changed` {`role`, `by`, `decision`, `bytes`} with the old text.
-- [ ] It is refused, writing nothing and naming the reason, when: the decision is not ratified; the ratifier is the proposer; the caller is the charter's own role or a lane; the diff does not apply cleanly; the result is over `charter_max_bytes`; the diff adds, removes or changes a line in the section `## May decide` or its heading.
+- [ ] It is refused, writing nothing and naming the reason, when: the decision is not ratified; the ratifier is the proposer; the ratifier is the charter's own role; the caller is not the ratifier (the proposer, the charter's own role and a lane are each tested); the diff does not apply cleanly; the result is over `charter_max_bytes`; the diff adds, removes or changes a line in the section `## May decide` or its heading.
 - [ ] A charter with no `## May decide` section fails config load, naming the role.
-- [ ] `briefs/improve.md` says a proposed charter edit is a decision post to the other roles, and to `owner` only when it touches `## May decide`.
+- [ ] `briefs/improve.md` says a proposed charter edit is a decision post to the other roles, and to `owner` only when it touches `## May decide`. The `improve` scope allows that post and still refuses any other post to another role; a test shows both.
+- [ ] `briefs/activation.md` states what is kept for the owner and how the roles decide as a team (one decides, another ratifies, neither is an owner answer), and no longer tells a role to propose a standing rule to the owner.
 - [ ] Tests: one per refusal; an applied edit is in the next `yard role brief`; an edit by the owner to the file is picked up without a restart, as config reload does today.
 
