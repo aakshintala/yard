@@ -53,6 +53,9 @@ pub struct Config {
     /// How long a wait lasts before the owner hears of it.
     #[serde(default)]
     pub waits: Waits,
+    /// When a park nobody acts on reaches the owner.
+    #[serde(default)]
+    pub parks: Parks,
     /// Required, but read as absent here so the error names the key: an
     /// empty `unknown_filer` fails the load below.
     #[serde(default)]
@@ -102,6 +105,30 @@ fn default_alert_after_minutes() -> u32 {
 
 fn default_ci_minutes() -> u32 {
     60
+}
+
+/// `[parks]` (`docs/design/parks.md`, section 4): when a park nobody acts
+/// on reaches the owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Parks {
+    /// Minutes a park waits before the owner hears of it while its taker is
+    /// not there: no running activation, and no `yard wait --for` open or
+    /// returned in the last 60 seconds. At least 1.
+    #[serde(default = "default_absent_minutes")]
+    pub absent_minutes: u32,
+}
+
+impl Default for Parks {
+    fn default() -> Parks {
+        Parks {
+            absent_minutes: default_absent_minutes(),
+        }
+    }
+}
+
+fn default_absent_minutes() -> u32 {
+    30
 }
 
 /// `[tickets]`: who hears of a ticket whose filer is not a role.
@@ -1492,6 +1519,11 @@ impl Config {
             .models
             .check_families()
             .map_err(serde::de::Error::custom)?;
+        if config.parks.absent_minutes == 0 {
+            return Err(serde::de::Error::custom(
+                "[parks] absent_minutes is 0: it is at least 1",
+            ));
+        }
         let mut listed: BTreeMap<&str, &str> = BTreeMap::new();
         for (name, role) in config.roles.iter().flatten() {
             for reason in &role.parks {
@@ -2369,6 +2401,19 @@ mod tests {
             names("\n[roles.coordinator]\nmay = [\"workflows\"]\n\n[roles.switchyard]\n"),
             "coordinator switchyard surveyor flywheel"
         );
+    }
+
+    #[test]
+    fn parks_absent_minutes_defaults_to_30_and_0_fails_the_load() {
+        let full = testing::text("yard.db");
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert_eq!(config.parks.absent_minutes, 30);
+        let set = full.replace("absent_minutes = 30", "absent_minutes = 10");
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(config.parks.absent_minutes, 10);
+        let zero = full.replace("absent_minutes = 30", "absent_minutes = 0");
+        let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("absent_minutes"), "{error}");
     }
 
     #[test]

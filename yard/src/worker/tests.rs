@@ -1176,10 +1176,13 @@ fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
         "placed",
         "claim.done",
         "job.model_picked",
+        "wip.saved",
         "questions.done",
         "job.model_picked",
+        "wip.saved",
         "build.done",
         "job.started",
+        "wip.saved",
         "check.done",
         "push.done",
     ];

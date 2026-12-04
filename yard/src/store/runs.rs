@@ -151,6 +151,14 @@ pub(super) struct JobEnd {
     usage: Usage,
 }
 
+/// What waits for the next write fenced by a ticket's claim: a job end, and
+/// events that go in the same transaction ahead of that write.
+#[derive(Debug, Default)]
+pub(super) struct Pending {
+    pub(super) end: Option<JobEnd>,
+    events: Vec<(TicketId, String, Value)>,
+}
+
 const JOB_COLUMNS: &str = "jobs.id, run_id, kind, key, handle, state, log, tokens,
                            jobs.started_at, jobs.ended_at, model, family, commit_sha,
                            provider, input_tokens, output_tokens, cache_read_tokens,
@@ -518,20 +526,57 @@ impl Store {
             tokens,
             usage,
         };
-        self.ending.replace(Some(end));
+        self.ending.borrow_mut().end = Some(end);
     }
 
-    /// Drop a job end not yet written. The job stays unfinished, for the next
-    /// pass to adopt. A pass calls this as it ends.
+    /// Hold an event for the next write fenced by `ticket`'s claim: it is
+    /// appended in that transaction, ahead of that write's own events and
+    /// with the job end [`Store::end_job_with_next_write`] left. A job's
+    /// outcome and its end then land together whatever else the pass records
+    /// about the job.
+    pub fn append_with_next_write(&self, ticket: TicketId, name: &str, payload: &Value) {
+        let event = (ticket, name.to_string(), payload.clone());
+        self.ending.borrow_mut().events.push(event);
+    }
+
+    /// Drop a job end, and events held with it, not yet written. The job
+    /// stays unfinished, for the next pass to adopt. A pass calls this as it
+    /// ends.
     pub fn forget_job_end(&self) {
         self.ending.take();
+    }
+
+    /// Append the events held for `ticket` by [`Store::append_with_next_write`],
+    /// inside the caller's transaction. They stay held until
+    /// [`Store::drop_held_events`] says the transaction committed.
+    pub(super) fn write_held_events(&self, ticket: TicketId) -> Result<(), StoreError> {
+        let events: Vec<_> = self
+            .ending
+            .borrow()
+            .events
+            .iter()
+            .filter(|(held, _, _)| *held == ticket)
+            .cloned()
+            .collect();
+        for (_, name, payload) in events {
+            self.append_event(ticket, &name, &payload)?;
+        }
+        Ok(())
+    }
+
+    /// Forget the events held for `ticket`: they were written.
+    pub(super) fn drop_held_events(&self, ticket: TicketId) {
+        self.ending
+            .borrow_mut()
+            .events
+            .retain(|(held, _, _)| *held != ticket);
     }
 
     /// Write the job end waiting for `ticket`, if any, inside the caller's
     /// transaction. `true` when one was written.
     pub(super) fn write_job_end(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        let ending = self.ending.borrow();
-        let Some(end) = ending.as_ref().filter(|end| end.ticket == ticket) else {
+        let pending = self.ending.borrow();
+        let Some(end) = pending.end.as_ref().filter(|end| end.ticket == ticket) else {
             return Ok(false);
         };
         self.finish_job_using(end.job, end.state, &end.log, end.tokens, &end.usage)?;
