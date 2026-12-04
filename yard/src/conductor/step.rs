@@ -77,6 +77,11 @@ pub enum Wait {
     FailedRunNotDone,
     /// No entry of the step's model list may run, for the reasons given.
     NoModel(String),
+    /// Main of the ticket's repo is red and what failed is main's: the
+    /// head's failed checks all fail on main, or a check repair ended
+    /// `BLOCKED main_red`. Holds the checks that fail on main. The ticket
+    /// goes on once main is green (`docs/design/order.md`, section 4).
+    MainRed(String),
 }
 
 /// Why the conductor left the common path.

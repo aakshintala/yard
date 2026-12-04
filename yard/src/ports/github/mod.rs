@@ -313,6 +313,12 @@ pub trait GitHub {
         Ok(Vec::new())
     }
 
+    /// The commit at the head of the base branch, for a brief to name main's
+    /// red commit. An adapter that cannot say gives `None`.
+    fn base_head(&self, _repo: &str) -> Result<Option<CommitSha>, PortError> {
+        Ok(None)
+    }
+
     /// The checks on `reference` still to finish, each Actions check with
     /// its run and platform, for the alert a CI wait sends. It costs one call
     /// for each, so it is asked for only when an alert is due. An adapter that
@@ -439,6 +445,10 @@ impl GitHub for ForTicket<'_> {
 
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
         self.scoped(|github| github.base_failed(repo))
+    }
+
+    fn base_head(&self, repo: &str) -> Result<Option<CommitSha>, PortError> {
+        self.scoped(|github| github.base_head(repo))
     }
 
     fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {

@@ -142,6 +142,10 @@ impl GitHub for HoldMerges<'_> {
         self.github.base_failed(repo)
     }
 
+    fn base_head(&self, repo: &str) -> Result<Option<CommitSha>, PortError> {
+        self.github.base_head(repo)
+    }
+
     fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
         self.github.pending_runs(repo, reference)
     }

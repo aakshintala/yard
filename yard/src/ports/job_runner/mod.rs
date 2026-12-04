@@ -266,6 +266,12 @@ pub enum JobOutput {
     NoBlock {
         error: String,
     },
+    /// A build or fix job sent back to repair a failed local check that
+    /// ended `STATUS: BLOCKED main_red: <what>`: the failure is main's, which
+    /// is red. `what` is the job's text after the colon. The job failed.
+    MainRed {
+        what: String,
+    },
 }
 
 /// How a local check ended, read from its `exit`.

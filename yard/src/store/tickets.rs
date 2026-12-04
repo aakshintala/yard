@@ -730,11 +730,12 @@ impl Store {
         Ok(repos)
     }
 
-    /// Record that `id`, marked as the fix for its repo's red main, starts
-    /// or merges in spite of the red main: append `main.hold_passed`
-    /// {`ticket`, `step`}, and at the first such pass under the mark send
-    /// the owner a `report` naming the step (`docs/design/order.md`,
-    /// section 4). `step` is `start` or `merge`.
+    /// Record that `id`, marked as the fix for its repo's red main, merges
+    /// in spite of the red main: append `main.hold_passed` {`ticket`,
+    /// `step`}, and at the first such pass under the mark send the owner a
+    /// `report` naming the step (`docs/design/order.md`, section 4). `step`
+    /// is `merge`; a red main holds no start since t-147, and a `start`
+    /// record from before still counts as the mark's report.
     ///
     /// The mark is read and the record written in one transaction, so a
     /// ticket whose mark was cleared a moment ago is not passed. Returns

@@ -1648,6 +1648,17 @@ fn no_block(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> Option
     }
 }
 
+/// A build or fix that ends `STATUS: BLOCKED main_red: <what>` as its last
+/// line: what fails on main and stops its check repair
+/// (`docs/design/order.md`, section 4).
+fn main_red(text: &str) -> Option<JobOutput> {
+    let last = text.lines().rev().find(|line| !line.trim().is_empty())?;
+    let what = last.trim().strip_prefix("STATUS: BLOCKED main_red:")?;
+    Some(JobOutput::MainRed {
+        what: what.trim().to_string(),
+    })
+}
+
 /// Whether the record says `DONE` or `DONE_WITH_CONCERNS`.
 fn done(record: &Value) -> bool {
     matches!(
@@ -1957,9 +1968,10 @@ impl JobRunner for LiveJobRunner {
             JobState::Succeeded if timed_out.is_none() => record
                 .and_then(text)
                 .and_then(|t| parse_output(kind, t, &sent)),
-            JobState::Failed if timed_out.is_none() => {
-                no_block(kind, record, &sent).map(|error| JobOutput::NoBlock { error })
-            }
+            JobState::Failed if timed_out.is_none() => match kind {
+                JobKind::Build | JobKind::Fix => record.and_then(text).and_then(main_red),
+                _ => no_block(kind, record, &sent).map(|error| JobOutput::NoBlock { error }),
+            },
             _ => None,
         };
         Ok(JobResult {

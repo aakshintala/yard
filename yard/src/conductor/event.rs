@@ -69,6 +69,17 @@ pub enum Event {
     /// checked.
     #[serde(rename = "check.repaired")]
     CheckRepaired { job: JobId, commit: CommitSha },
+    /// The job sent back to repair the failed local check on `commit` ended
+    /// `STATUS: BLOCKED main_red: <what>` while main was red: the failure is
+    /// main's. The repair is not spent and no round counts; once main is
+    /// green it is merged into the branch and the check runs again
+    /// (`docs/design/order.md`, section 4).
+    #[serde(rename = "check.main_red")]
+    CheckMainRed {
+        job: JobId,
+        commit: CommitSha,
+        what: String,
+    },
     /// Before the check or the push, the worktree's head was `commit`, not
     /// the head the record gives: someone committed there by hand. `commit`
     /// is the head from here on, not yet checked.
@@ -151,8 +162,9 @@ pub enum Event {
         full: Option<Full>,
     },
     /// CI failed on the pushed head and main had commits the branch lacked,
-    /// so main was merged before any rerun was asked: `commit` is the new
-    /// head. Unlike [`Event::MainMerged`] it keeps the lane's last build or
+    /// so main was merged before any rerun was asked, or a repair blocked by
+    /// a red main (`check.main_red`) waited for main to be green and main
+    /// was merged: `commit` is the new head. Unlike [`Event::MainMerged`] it keeps the lane's last build or
     /// fix as the head's job, with a check repair of its own.
     #[serde(rename = "wait_ci.merged_main_before_rerun")]
     MainMergedBeforeRerun { commit: CommitSha },

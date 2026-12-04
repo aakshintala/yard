@@ -270,7 +270,7 @@ Fixture: `fixtures/system.json`.
 | `waiting[].since` | ms | Since when it has waited | not built (t-131) |
 | `mains[].repo` | string | Configured repo | configuration |
 | `mains[].state` | `green`, `red`, `running` | Main's CI | memory (red-main state) |
-| `mains[].note` | string or null | The last red spell today | not stored yet |
+| `mains[].note` | string or null | "main is red, so merges are held" while main is red; `null` while it is green | memory (red-main state) |
 | `conditions[].name` | string | An open wait condition (parks.md section 1): `github`, `github:<repo>`, `host:<name>`, `main:<repo>`, `ci:<repo>` or `ci-queued:<repo>` | conditions |
 | `conditions[].role` | string | The role its alert goes to | conditions.role |
 | `conditions[].since` | ms | When it opened | conditions.opened_at |
@@ -608,7 +608,7 @@ A headline a role or a lane passes that is blank, over 140 bytes or holds a newl
 | A reply in a park topic: what the conductor saw changed | There is news on why this stopped |
 | `due` | {role} has owed a reply here for {age}, `{age}` as the console prints ages ("2 hours", "3 days") |
 | `alert` | The alert's own first line when it is one line of at most 140 bytes; otherwise "Alert from {role}". An alert `yardd` raises itself uses a fixed sentence per cause, written where it is raised |
-| `alert`, main red | Main is red, so new work is held |
+| `alert`, main red | Main is red, so merges are held |
 | A post that main is green again | Main is green again |
 | `alert` to a role: the owner retracted an answer it recorded | The owner took back an answer you recorded |
 | `report` to the owner: a role recorded the owner's answer in session | Recorded as your answer: "{the owner's words}" |

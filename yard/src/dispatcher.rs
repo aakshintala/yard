@@ -6,8 +6,10 @@
 //!
 //! - A ticket this host holds the claim on (in flight, last pass ended in a
 //!   wait) runs again once its wait is over. It already holds a lane.
-//! - A ticket on the ready list starts while the host has a free lane, its
-//!   repo's main is green, and no sweep shares its repo.
+//! - A ticket on the ready list starts while the host has a free lane and
+//!   no sweep shares its repo, whatever its repo's main: a red main holds
+//!   merges only. The ticket marked as the fix for a red main may take a
+//!   lane over the cap a role set, under its worker's `capacity`.
 //! - A ticket whose close was requested starts as a ready ticket does, even
 //!   with open blockers: the close runs whatever blocks the ticket.
 //!
@@ -241,8 +243,9 @@ impl Dispatcher {
     }
 
     /// Keep `main:<repo>` (`docs/design/parks.md`, section 1). It opens when
-    /// a pass waits on the red main: [`admit`] refusing a start, or a held
-    /// merge (`HoldMerges`), each holding it for its ticket. This closes it
+    /// a pass waits on the red main: a held merge (`HoldMerges`), or a head
+    /// that waits on what fails on main (`main_red`), each holding it for
+    /// its ticket. This closes it
     /// when main is green. While main is red it keeps main's failed checks,
     /// read once when main turns red and on every tick while the condition
     /// is open: the condition's alert names them, and so does a brief when
@@ -805,8 +808,9 @@ pub fn place_ready(
 /// `yard host forget` took from its host is local, and never waits on one),
 /// while a park or a spend stop has no release after it, or while it has an open
 /// blocker and no close request, held or not. A ticket its host does not
-/// hold needs a free lane on that host, a green main and no sweep sharing
-/// its repo; a held ticket that was unparked and has not run since needs a
+/// hold needs a free lane on that host and no sweep sharing its repo (a
+/// red main holds no start; its marked fix may take a lane over the cap,
+/// under the worker's `capacity`); a held ticket that was unparked and has not run since needs a
 /// free lane and no sweep sharing its repo too. A held ticket stopped by a
 /// park or a spend stop, or unparked and waiting, takes no lane and keeps no
 /// repo to itself until its pass starts. The spend brake may stop it here.
@@ -894,22 +898,20 @@ pub fn admit(
         let used = in_flight.iter().filter(|(on, _)| *on == host).count();
         // A close ends the ticket's work and starts none, so a ceiling at
         // or below the lanes in use never keeps it from stopping its job.
-        if used >= lanes as usize && !closing {
+        // The fix for a red main does not wait behind the cap a role set:
+        // one per repo may start over it, while the host is under its
+        // worker's `capacity` (`docs/design/order.md`, section 4).
+        let over_cap = ticket.fixes_main
+            && shared.lock().red.contains(&ticket.repo)
+            && !in_flight
+                .iter()
+                .any(|(_, other)| other.repo == ticket.repo && other.fixes_main)
+            && used < capacity(config, shared, &host).unwrap_or(lanes) as usize;
+        if used >= lanes as usize && !closing && !over_cap {
             return Ok(Err(format!("all {lanes} lanes on {host} are taken")));
         }
         if sweep_conflict(&ticket, in_flight.iter().map(|(_, other)| other)) {
             return Ok(Err(format!("a sweep keeps {} to itself", ticket.repo)));
-        }
-    }
-    // A ticket marked as the fix for its repo's red main starts in spite of
-    // it (`docs/design/order.md`, section 4).
-    let held_by_red = !held.contains(&id) && !ticket.fixes_main;
-    if held_by_red {
-        // Checked again under the final lock; here, so the brake below does
-        // not stop a ticket that could not start anyway.
-        if shared.lock().red.contains(&ticket.repo) {
-            hold_red(store, &ticket.repo, id);
-            return Ok(Err(format!("main of {} is red", ticket.repo)));
         }
     }
     if brake(store, id, medians)? {
@@ -925,24 +927,26 @@ pub fn admit(
         return Ok(Err(format!("the spend brake stopped {id}")));
     }
     let mut state = shared.lock();
-    // Paused, a worker gone, or main red, while the store was read.
+    // Paused or a worker gone while the store was read.
     if let Some(refused) = refused(&state, config, shared, judged, id) {
         return Ok(Err(refused));
-    }
-    if held_by_red && state.red.contains(&ticket.repo) {
-        drop(state);
-        hold_red(store, &ticket.repo, id);
-        return Ok(Err(format!("main of {} is red", ticket.repo)));
     }
     state.running.insert(id);
     state.on_host.insert(id, host.clone());
     Ok(Ok(host))
 }
 
-/// `ticket` waits on its repo's red main: it holds `main:<repo>`.
-fn hold_red(store: &Store, repo: &str, ticket: TicketId) {
-    if let Err(error) = store.condition_hold(&format!("main:{repo}"), ticket) {
-        eprintln!("yardd: {ticket} waits on main of {repo}: {error}");
+/// The most lanes `host` can run, whatever cap a role set: its worker's
+/// `capacity` when it is remote, its `[hosts.<name>]` lanes when it runs in
+/// `yardd`; `None` when not known.
+fn capacity(config: &Config, shared: &Shared, host: &str) -> Option<u32> {
+    match config.remote(host) {
+        true => shared
+            .workers
+            .get(host)
+            .and_then(|connection| connection.capacity())
+            .and_then(|capacity| capacity.lanes),
+        false => config.hosts.get(host).map(|host| host.lanes),
     }
 }
 
@@ -2449,10 +2453,11 @@ mod tests {
             down: Mutex::new(false),
         });
         let (mut dispatcher, shared) = on_main(&config, &clock, &main);
-        // Main is red, so admission holds the ticket, which opens the
-        // condition; the next tick names the failed checks.
+        // Main is red and the ticket waits on it, as a held merge does,
+        // which opens the condition; the next tick names the failed checks.
+        shared.lock().paused = true;
         dispatcher.tick().unwrap();
-        assert_eq!(shared.lock().running.len(), 0);
+        store.condition_hold(&format!("main:{repo}"), id).unwrap();
         dispatcher.tick().unwrap();
         let open = store.open_conditions().unwrap();
         assert_eq!(open.len(), 1, "{open:?}");
@@ -2595,12 +2600,14 @@ mod tests {
         let store = Store::open(&config.database, clock.clone()).unwrap();
         let mut new = crate::store::testing::new_ticket("t", &[]);
         new.repo = repo.clone();
-        store.new_ticket(&new).unwrap();
+        let id = store.new_ticket(&new).unwrap().id;
         let main = Arc::new(Main {
             ci: Mutex::new(BaseCi::Red),
             down: Mutex::new(true),
         });
-        let (mut dispatcher, _shared) = on_main(&config, &clock, &main);
+        let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+        shared.lock().paused = true;
+        store.condition_hold(&format!("main:{repo}"), id).unwrap();
         let alerts = || {
             store
                 .read_posts(&PostFilter {
@@ -3034,47 +3041,30 @@ mod tests {
         assert!(shared.lock().running.contains(&id));
     }
 
+    /// Order O6: a red main holds merges only; admission starts the ticket.
     #[test]
-    fn main_turning_red_while_admit_reads_the_store_refuses_the_ticket() {
+    fn a_red_main_refuses_no_start() {
         let config = config("admit-red");
-        let (entered, stalled) = std::sync::mpsc::channel();
-        let (go, wait) = std::sync::mpsc::channel();
-        let stalling = Arc::new(Stalling {
-            armed: false.into(),
-            entered: Mutex::new(entered),
-            go: Mutex::new(wait),
-        });
-        let clock: Arc<dyn Clock> = stalling.clone();
-        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let clock: Arc<dyn Clock> =
+            Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&config.database, clock).unwrap();
         let ticket = ticket(&store, "a", &[]);
         let shared = Arc::new(Shared::new(1));
-
-        stalling
-            .armed
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        let admitting = {
-            let (config, shared) = (config.clone(), shared.clone());
-            std::thread::spawn(move || {
-                let store = Store::open(&config.database, clock).unwrap();
-                admit(
-                    &store,
-                    &config,
-                    &Failing,
-                    &shared,
-                    ticket.id,
-                    None,
-                    &mut Default::default(),
-                )
-                .unwrap()
-            })
-        };
-        stalled.recv_timeout(Duration::from_secs(10)).unwrap();
         shared.lock().red.insert(ticket.repo.clone());
-        go.send(()).unwrap();
 
-        let refused = admitting.join().unwrap().unwrap_err();
-        assert!(refused.contains("is red"), "{refused}");
-        assert!(!shared.lock().running.contains(&ticket.id));
+        let admitted = admit(
+            &store,
+            &config,
+            &Failing,
+            &shared,
+            ticket.id,
+            None,
+            &mut Default::default(),
+        )
+        .unwrap();
+        assert!(admitted.is_ok(), "{admitted:?}");
+        assert!(shared.lock().running.contains(&ticket.id));
+        assert!(store.open_conditions().unwrap().is_empty());
     }
 
     /// Main's first read panics, the second is green; later reads block, so
