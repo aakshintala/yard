@@ -655,6 +655,7 @@ Each choice this design left open, what was chosen and what was rejected.
 6. Self-improvement run. Chosen: every 24 hours. Rejected: every 12 hours, at twice the cost on thinner evidence; weekly, which lets a wrong lesson live a week.
 7. Who may change lessons. Chosen: the role only; the owner asks by note, and the note is the evidence the role records. Rejected: a console button to retire a lesson. It is one more signed write, and the role does not learn why.
 8. Experiment length. Chosen: 1 day of baseline and 3 days of activations (section 9). Rejected: 7 or 14 days each side, which is a month before the other roles can move. Rejected: 1 day each side, which measures cost and nothing the daily run or a 24-hour miss can show.
+9. Who may change a charter. Chosen: the owner for `## May decide`; for every other part a team decision, proposed by one role and ratified and applied by another, never the charter's own role (section 1). Rejected: the owner for every edit; the role itself.
 
 ## Tickets
 
