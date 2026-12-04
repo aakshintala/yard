@@ -792,6 +792,24 @@ pub enum TicketCommand {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Mark a ticket as the fix for its repo's red main, or clear the mark.
+    /// While main is red a marked ticket is urgent, starts, and merges in
+    /// spite of the hold; while main is green the mark adds nothing. The
+    /// mark is cleared when the ticket closes.
+    FixesMain {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// Clear the mark instead of setting it.
+        #[arg(long)]
+        clear: bool,
+        /// Why, one line of at most 200 bytes. Required when setting.
+        #[arg(long)]
+        why: Option<String>,
+        /// The role setting it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
     /// Make a ticket wait on another. Refuses a cycle.
     Block {
         #[arg(value_parser = parse_ticket)]
@@ -810,6 +828,7 @@ pub enum TicketCommand {
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
+#[command(group(clap::ArgGroup::new("why_for").args(["priority", "fixes_main"]).multiple(true)))]
 pub struct NewArgs {
     /// The repository the ticket's change lands in, as owner/name.
     #[arg(long)]
@@ -828,9 +847,14 @@ pub struct NewArgs {
     /// urgent, normal or low. Default normal, set by nobody.
     #[arg(long, value_parser = parse_priority)]
     pub priority: Option<Priority>,
-    /// Why the priority, one line of at most 200 bytes. Required for urgent.
-    #[arg(long, requires = "priority")]
+    /// Why the priority or the mark, one line of at most 200 bytes.
+    /// Required for urgent and for --fixes-main.
+    #[arg(long, requires = "why_for")]
     pub why: Option<String>,
+    /// Mark the ticket as the fix for its repo's red main.
+    #[arg(long)]
+    #[serde(default)]
+    pub fixes_main: bool,
     /// Never publish this ticket to GitHub.
     #[arg(long)]
     pub internal: bool,
@@ -1913,6 +1937,7 @@ pub fn execute_store_guarded(
             let event = Event::FindingsSettled {
                 findings: findings.clone(),
                 by: by.to_string(),
+                cause: Some(crate::store::Cause::Disputed),
             };
             let settled = event.to_row()?;
             let settle = event;
@@ -2070,7 +2095,8 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
                 TicketCommand::Close { by, .. }
                 | TicketCommand::Tier { by, .. }
                 | TicketCommand::Edit { by, .. }
-                | TicketCommand::Priority { by, .. },
+                | TicketCommand::Priority { by, .. }
+                | TicketCommand::FixesMain { by, .. },
         }
         | Command::Park {
             command: ParkCommand::Move { by, .. },
@@ -2548,11 +2574,13 @@ fn ticket_command(
             };
             let ticket = store.atomically(|| {
                 let ticket = store.new_ticket_moved_by(new.by.as_deref(), &fields, &moved)?;
-                let Some(level) = new.priority else {
-                    return Ok::<_, StoreError>(ticket);
-                };
                 let by = new.by.as_deref().unwrap_or(UNKNOWN_FILER);
-                store.set_priority(ticket.id, level, by, new.why.as_deref())?;
+                if let Some(level) = new.priority {
+                    store.set_priority(ticket.id, level, by, new.why.as_deref())?;
+                }
+                if new.fixes_main {
+                    store.set_fixes_main(ticket.id, true, by, new.why.as_deref())?;
+                }
                 store.ticket(ticket.id)
             })?;
             let text = ticket_line(&ticket);
@@ -2641,6 +2669,20 @@ fn ticket_command(
             let by = named(by)?;
             let row = store.set_priority(*ticket, *level, by, why.as_deref())?;
             let text = format!("{ticket} priority set to {level} by {by}");
+            Output::new(row, text)
+        }
+        TicketCommand::FixesMain {
+            ticket,
+            clear,
+            why,
+            by,
+        } => {
+            let by = named(by)?;
+            let row = store.set_fixes_main(*ticket, !*clear, by, why.as_deref())?;
+            let text = match clear {
+                true => format!("{ticket} is no longer marked as fixing main, by {by}"),
+                false => format!("{ticket} marked as fixing main by {by}"),
+            };
             Output::new(row, text)
         }
         TicketCommand::Block { ticket, by } => {
@@ -4338,6 +4380,86 @@ mod tests {
         assert!(parse_priority("high").is_err());
     }
 
+    /// Order O3 (`docs/design/order.md`, section 4).
+    #[test]
+    fn a_role_or_the_owner_marks_a_ticket_as_fixing_main_and_a_lane_may_not() {
+        let world = World::new("fixes-main");
+        let refused = |args: &[&str]| world.yard(args).unwrap_err().to_string();
+        let new = |more: &[&str]| {
+            let mut args = vec![
+                "ticket",
+                "new",
+                "--repo",
+                "example/widgets",
+                "--title",
+                "fix",
+            ];
+            args.extend(more);
+            world.yard(&args)
+        };
+        let error = new(&["--by", "surveyor", "--fixes-main"]).unwrap_err();
+        assert!(error.to_string().contains("needs --why"), "{error}");
+        assert_eq!(world.store.list_tickets().unwrap(), Vec::new());
+        let error = new(&["--by", "lane:t-1", "--fixes-main", "--why", "w"]).unwrap_err();
+        assert!(error.to_string().contains("lane:t-1 may not"), "{error}");
+        // --why with neither --priority nor --fixes-main says nothing.
+        let args = [
+            "yard", "ticket", "new", "--repo", "o/r", "--title", "t", "--why", "w",
+        ];
+        assert!(Cli::try_parse_from(args).is_err());
+
+        let fix = new(&["--by", "surveyor", "--fixes-main", "--why", "test x fails"])
+            .unwrap()
+            .value;
+        assert_eq!(fix["fixes_main"], true);
+        assert_eq!(fix["fixes_main_by"], "surveyor");
+        assert_eq!(fix["fixes_main_why"], "test x fails");
+        assert_eq!(fix["priority"], "normal");
+        let events = world.store.events(TicketId(1)).unwrap();
+        assert_eq!(events[0].name, "ticket.fixes_main");
+        assert_eq!(
+            events[0].payload,
+            json!({"by": "surveyor", "set": true, "why": "test x fails"})
+        );
+
+        new(&["--by", "flywheel"]).unwrap();
+        let mark = ["ticket", "fixes-main", "t-2", "--by", "flywheel"];
+        assert!(refused(&mark).contains("needs --why"));
+        let error = refused(&[
+            "ticket",
+            "fixes-main",
+            "t-2",
+            "--by",
+            "lane:t-2",
+            "--why",
+            "w",
+        ]);
+        assert!(error.contains("lane:t-2 may not"), "{error}");
+        let error = refused(&["ticket", "fixes-main", "t-2", "--by", "lane:t-2", "--clear"]);
+        assert!(error.contains("lane:t-2 may not"), "{error}");
+        assert!(world.store.events(TicketId(2)).unwrap().is_empty());
+
+        let row = world.value(&[&mark[..], &["--why", "the base is broken"]].concat());
+        assert_eq!(row["name"], "ticket.fixes_main");
+        assert!(world.store.ticket(TicketId(2)).unwrap().fixes_main);
+        let row = world.value(&["ticket", "fixes-main", "t-2", "--by", "owner", "--clear"]);
+        assert_eq!(
+            row["payload"],
+            json!({"by": "owner", "set": false, "why": null})
+        );
+        let cleared = world.store.ticket(TicketId(2)).unwrap();
+        assert!(!cleared.fixes_main);
+        assert_eq!(cleared.fixes_main_by, None);
+
+        // The mark is gone once the ticket closes.
+        world.store.close_ticket(TicketId(1)).unwrap();
+        let closed = world.store.ticket(TicketId(1)).unwrap();
+        assert!(!closed.fixes_main);
+        assert_eq!(closed.fixes_main_at, None);
+        let error = refused(&["ticket", "fixes-main", "t-1", "--by", "owner", "--why", "w"]);
+        assert!(error.contains("closed"), "{error}");
+    }
+
     #[test]
     fn show_prints_the_ref_a_close_saved_until_it_is_deleted() {
         use crate::types::CommitSha;
@@ -4500,6 +4622,10 @@ mod tests {
                 "priority_by": null,
                 "priority_why": null,
                 "priority_at": null,
+                "fixes_main": false,
+                "fixes_main_by": null,
+                "fixes_main_why": null,
+                "fixes_main_at": null,
                 "labels": [],
                 "milestone": null,
                 "branch": null,

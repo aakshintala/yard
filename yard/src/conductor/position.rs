@@ -1044,6 +1044,7 @@ mod tests {
 
     use super::*;
     use crate::ports::github::{Check, PrWait};
+    use crate::store::Cause;
     use crate::types::{JobId, ReviewId, TicketId};
 
     fn sha(text: &str) -> CommitSha {
@@ -1298,6 +1299,7 @@ mod tests {
         events.push(Event::FindingsSettled {
             findings: vec![FindingId(1)],
             by: "flywheel".to_string(),
+            cause: Some(Cause::Disputed),
         });
         assert_eq!(at(&events, None), Position::Run(Step::Verify));
     }
@@ -1468,6 +1470,7 @@ mod tests {
         events.push(Event::FindingsSettled {
             findings: vec![FindingId(1)],
             by: "flywheel".to_string(),
+            cause: Some(Cause::Disputed),
         });
         assert_eq!(
             next_step(TicketKind::Task.into(), &Facts::fold(&events)),
@@ -2310,6 +2313,7 @@ mod tests {
         events.push(Event::FindingsSettled {
             findings: vec![FindingId(2)],
             by: "surveyor".to_string(),
+            cause: Some(Cause::Disputed),
         });
         let green = pr_read("c2", PrState::Open, &[CheckState::Passed]);
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
@@ -2346,6 +2350,7 @@ mod tests {
         events.push(Event::FindingsSettled {
             findings: vec![FindingId(1)],
             by: "surveyor".to_string(),
+            cause: Some(Cause::Disputed),
         });
         events.push(Event::Verified {
             job: JobId(5),

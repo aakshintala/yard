@@ -245,6 +245,10 @@ pub enum Event {
     FindingsSettled {
         findings: Vec<FindingId>,
         by: String,
+        /// `disputed`: a settle closes a finding with no fix. Absent on
+        /// records from before finding causes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<Cause>,
     },
     #[serde(rename = "merge.done")]
     Merged { pr: PrNumber, commit: CommitSha },

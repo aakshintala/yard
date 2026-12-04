@@ -1020,6 +1020,242 @@ fn red_main_stops_new_launches_and_holds_merges() {
     assert_eq!(world.last_event(a), "after_merge.done");
 }
 
+/// Order O3 (`docs/design/order.md`, section 4): mark `ticket` as the fix
+/// for its repo's red main.
+fn mark_fixes_main(world: &World, ticket: TicketId, why: &str) {
+    let ticket = ticket.to_string();
+    let args = [
+        "ticket",
+        "fixes-main",
+        &ticket,
+        "--by",
+        "surveyor",
+        "--why",
+        why,
+    ];
+    world.ask(&args);
+}
+
+/// The `main.hold_passed` steps recorded on `ticket`, oldest first.
+fn hold_passed(world: &World, ticket: TicketId) -> Vec<String> {
+    let events = world.store.events(ticket).unwrap();
+    events
+        .iter()
+        .filter(|event| event.name == "main.hold_passed")
+        .map(|event| event.payload["step"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The bodies of `yardd`'s reports to the owner.
+fn reports(world: &World) -> Vec<String> {
+    let mut posts = world.store.posts_since(Timestamp(0)).unwrap();
+    posts.retain(|post| post.kind == yard::store::PostKind::Report && post.sender == "yardd");
+    posts.into_iter().map(|post| post.body).collect()
+}
+
+#[test]
+fn on_a_red_main_a_marked_ticket_starts_and_merges_and_an_unmarked_urgent_one_does_neither() {
+    let mut world = World::new("fixes-main");
+    world.pending_ci();
+    // In flight before main turns red: it waits at its merge.
+    let flying = world.ticket("in flight", TicketKind::Task);
+    set_priority(&world, flying, "urgent", Some("checks fail on it"));
+    assert_eq!(world.tick(), [flying]);
+
+    world.lanes.green.store(false, Ordering::SeqCst);
+    let urgent = world.ticket("urgent", TicketKind::Task);
+    set_priority(&world, urgent, "urgent", Some("a reviewer is broken"));
+    let fix = world.ticket("fix", TicketKind::Task);
+    mark_fixes_main(&world, fix, "test x fails on main");
+    world.pr_green_at_pushed_head();
+    world.clock.advance(WAIT);
+    // The marked ticket starts; the unmarked urgent one does not.
+    assert_eq!(world.tick(), [flying, fix]);
+    assert_eq!(world.last_event(flying), "review.done");
+    assert!(world.store.events(urgent).unwrap().len() == 1);
+    assert_eq!(hold_passed(&world, fix), ["start"]);
+    assert_eq!(
+        reports(&world),
+        [format!(
+            "{fix} started while main is red, as its fix (marked by surveyor: test x fails on main)"
+        )]
+    );
+
+    // The fix's checks pass: it merges through the hold; the other waits.
+    {
+        let head = world.lanes.git.lock().unwrap().pushed().last().cloned();
+        let passed = FakeGitHub::snapshot(&head.unwrap(), CheckState::Passed);
+        let github = world.lanes.github.lock().unwrap();
+        github.set_pr(yard::types::PrNumber(2), passed).unwrap();
+    }
+    world.clock.advance(WAIT);
+    let launched = world.tick();
+    assert!(
+        launched.contains(&fix) && !launched.contains(&urgent),
+        "{launched:?}"
+    );
+    assert_eq!(world.last_event(fix), "after_merge.done");
+    assert_eq!(world.last_event(flying), "review.done");
+    assert_eq!(hold_passed(&world, fix), ["start", "merge"]);
+    assert_eq!(reports(&world).len(), 1, "one report per mark");
+    // The mark is gone once the ticket closes.
+    let closed = world.store.ticket(fix).unwrap();
+    assert_eq!(closed.state, yard::store::TicketState::Closed);
+    assert!(!closed.fixes_main);
+
+    world.lanes.green.store(true, Ordering::SeqCst);
+    world.clock.advance(WAIT);
+    let launched = world.tick();
+    assert!(
+        launched.contains(&flying) && launched.contains(&urgent),
+        "{launched:?}"
+    );
+    assert_eq!(world.last_event(flying), "after_merge.done");
+}
+
+#[test]
+fn a_merge_first_under_the_mark_is_reported_as_merged() {
+    let mut world = World::new("fixes-merge");
+    world.pending_ci();
+    let fix = world.ticket("fix", TicketKind::Task);
+    assert_eq!(world.tick(), [fix]);
+    world.lanes.green.store(false, Ordering::SeqCst);
+    mark_fixes_main(&world, fix, "the base is broken");
+    world.pr_green_at_pushed_head();
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [fix]);
+    assert_eq!(world.last_event(fix), "after_merge.done");
+    assert_eq!(hold_passed(&world, fix), ["merge"]);
+    assert_eq!(
+        reports(&world),
+        [format!(
+            "{fix} merged while main is red, as its fix (marked by surveyor: the base is broken)"
+        )]
+    );
+}
+
+/// Make every write of a `main.hold_passed` record fail, as a busy database
+/// does, or let them through again.
+fn fail_hold_records(world: &World, fail: bool) {
+    let db = rusqlite::Connection::open(&world.config().database).unwrap();
+    let sql = match fail {
+        true => {
+            "CREATE TRIGGER no_hold_passed BEFORE INSERT ON events
+             WHEN NEW.name = 'main.hold_passed'
+             BEGIN SELECT RAISE(ABORT, 'database is busy'); END;"
+        }
+        false => "DROP TRIGGER no_hold_passed;",
+    };
+    db.execute_batch(sql).unwrap();
+}
+
+#[test]
+fn a_merge_whose_record_cannot_be_written_is_held_not_made_unrecorded() {
+    let mut world = World::new("fixes-merge-record");
+    world.pending_ci();
+    let fix = world.ticket("fix", TicketKind::Task);
+    assert_eq!(world.tick(), [fix]);
+    world.lanes.green.store(false, Ordering::SeqCst);
+    mark_fixes_main(&world, fix, "the base is broken");
+    world.pr_green_at_pushed_head();
+    fail_hold_records(&world, true);
+    world.clock.advance(WAIT);
+    world.tick();
+    // GitHub was not asked to merge, and the owner was told nothing.
+    assert_ne!(world.last_event(fix), "after_merge.done");
+    assert!(hold_passed(&world, fix).is_empty());
+    assert!(reports(&world).is_empty());
+
+    fail_hold_records(&world, false);
+    world.clock.advance(WAIT);
+    world.tick();
+    assert_eq!(world.last_event(fix), "after_merge.done");
+    assert_eq!(hold_passed(&world, fix), ["merge"]);
+    assert_eq!(reports(&world).len(), 1);
+}
+
+#[test]
+fn a_start_whose_record_cannot_be_written_is_tried_again_and_told_once_it_is() {
+    let mut world = World::new("fixes-start-record");
+    world.pending_ci();
+    world.lanes.green.store(false, Ordering::SeqCst);
+    let fix = world.ticket("fix", TicketKind::Task);
+    mark_fixes_main(&world, fix, "the base is broken");
+    let before = world.store.events(fix).unwrap().len();
+    fail_hold_records(&world, true);
+    world.tick();
+    // The pass failed before it did anything: no claim, no report.
+    assert!(hold_passed(&world, fix).is_empty());
+    assert!(reports(&world).is_empty());
+    assert_eq!(world.store.events(fix).unwrap().len(), before);
+
+    fail_hold_records(&world, false);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [fix]);
+    assert_eq!(hold_passed(&world, fix), ["start"]);
+    assert_eq!(reports(&world).len(), 1);
+}
+
+#[test]
+fn a_marked_ticket_is_urgent_first_only_while_main_is_red() {
+    let mut world = World::new("fixes-order");
+    world.pending_ci();
+    let ready = |world: &World| -> Vec<(TicketId, String)> {
+        let ordered = world.store.ready_ordered().unwrap();
+        ordered
+            .into_iter()
+            .map(|(ticket, effective)| (ticket.id, effective.level.to_string()))
+            .collect()
+    };
+    let [old, urgent, fix, later] =
+        ["old", "urgent", "fix", "later"].map(|title| world.ticket(title, TicketKind::Task));
+    let blocker = world.ticket("blocker", TicketKind::Task);
+    world.store.block(old, blocker).unwrap();
+    set_priority(&world, urgent, "urgent", Some("set first"));
+    world.clock.advance(Duration::from_secs(1));
+    mark_fixes_main(&world, later, "marked first");
+    world.clock.advance(Duration::from_secs(1));
+    mark_fixes_main(&world, fix, "marked second");
+    world.store.block(fix, blocker).unwrap();
+    world.store.unblock(old, blocker).unwrap();
+
+    // Green: the mark adds nothing.
+    let normal = |id| (id, "normal".to_string());
+    assert_eq!(
+        ready(&world),
+        [
+            (urgent, "urgent".to_string()),
+            normal(old),
+            normal(later),
+            normal(blocker)
+        ]
+    );
+
+    // Red: the marked tickets lead, by the time each was marked, ahead of
+    // the older urgent one; the blocker of a marked ticket inherits urgent.
+    world.store.record_main("example/widgets", true).unwrap();
+    let first = |id| (id, "urgent".to_string());
+    assert_eq!(
+        ready(&world),
+        [first(later), first(urgent), first(blocker), normal(old)]
+    );
+    let effective = world.store.effective_priority(blocker).unwrap();
+    assert_eq!(effective.from, Some(fix));
+
+    // Green again: back to its own level.
+    world.store.record_main("example/widgets", false).unwrap();
+    assert_eq!(ready(&world)[0], first(urgent));
+
+    // Paused, a marked ticket does not start on a red main.
+    world.lanes.green.store(false, Ordering::SeqCst);
+    world.ask(&["pause"]);
+    assert_eq!(world.tick(), []);
+    world.ask(&["resume"]);
+    // The blocker of the marked ticket is held as any other ticket.
+    let launched = world.tick();
+    assert_eq!(launched, [later]);
+}
+
 /// Order O1 (`docs/design/order.md`, section 3).
 fn set_priority(world: &World, ticket: TicketId, level: &str, why: Option<&str>) {
     let ticket = ticket.to_string();

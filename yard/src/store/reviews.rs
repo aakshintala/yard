@@ -325,7 +325,8 @@ impl Store {
     }
 
     /// A role settles open findings, held for surveyor or not: close them
-    /// and append the event, in one transaction. The role does not hold the
+    /// with cause [`Cause::Disputed`] and append the event with `cause:
+    /// "disputed"` added, in one transaction. The role does not hold the
     /// ticket's claim, so this is not fenced by it. This releases no park:
     /// `yard settle` goes through [`Store::settle_findings_with_ruling`],
     /// whose `stop` appends `unparked` when the settle leaves no open finding
@@ -397,14 +398,22 @@ impl Store {
                 finding: *stray,
             });
         }
+        // A settle closes a finding with no fix: a ruling that the
+        // reviewer was wrong. Its cause is `disputed` from then on, and the
+        // event says so, in the same transaction.
         let closed = text(&FindingState::Closed)?;
+        let disputed = text(&Cause::Disputed)?;
         for finding in findings {
             self.conn.execute(
-                "UPDATE findings SET state = ?2 WHERE id = ?1",
-                params![finding.0, closed],
+                "UPDATE findings SET state = ?2, cause = ?3 WHERE id = ?1",
+                params![finding.0, closed, disputed],
             )?;
         }
-        self.append_event(ticket, name, payload)?;
+        let mut payload = payload.clone();
+        if let Value::Object(fields) = &mut payload {
+            fields.insert("cause".to_string(), Value::String(disputed));
+        }
+        self.append_event(ticket, name, &payload)?;
         Ok(())
     }
 }
@@ -706,7 +715,7 @@ mod tests {
                 word("test_gap"),
                 word("implementation"),
                 word("older"),
-                word("implementation"),
+                word("disputed"),
                 word("implementation"),
                 word("regression"),
             ]
@@ -880,6 +889,94 @@ mod tests {
         assert_eq!(last, &json!({"open": [], "surveyor": []}));
         assert!(!events.iter().any(|e| e.name == "finding.filed"));
         assert_eq!(store.list_tickets().unwrap().len(), 1);
+    }
+
+    /// A settle, with or without a ruling, closes each finding as
+    /// `disputed` and says so on `findings.settled`; a later verify naming
+    /// the finding changes neither its state nor its cause.
+    #[test]
+    fn a_settled_finding_reads_disputed_and_a_later_verify_changes_nothing() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Review).unwrap().id;
+        let commit = CommitSha("c1".to_string());
+        let bodies = [
+            ("a.rs:1: wrong".to_string(), Cause::Implementation),
+            ("which flag?".to_string(), Cause::SpecGap),
+            ("missing test".to_string(), Cause::TestGap),
+        ];
+        store.claim(id, "lane-a", LEASE).unwrap();
+        let (_, findings) = store
+            .record_review(held(id), ReviewKind::Code, &commit, job, &bodies, reviewed)
+            .unwrap();
+        let settled = json!({"findings": [findings[0]], "by": "surveyor"});
+        store
+            .settle_findings(id, &[findings[0]], "findings.settled", &settled)
+            .unwrap();
+        let ruled = (
+            "findings.settled".to_string(),
+            json!({"findings": [findings[1]], "by": "surveyor"}),
+        );
+        store
+            .settle_findings_with_ruling(
+                id,
+                &[findings[1]],
+                |_, _| Ok(None),
+                "not a gap",
+                "surveyor",
+                &ruled,
+            )
+            .unwrap();
+
+        let events = store.events(id).unwrap();
+        let settles: Vec<&Value> = events
+            .iter()
+            .filter(|e| e.name == "findings.settled")
+            .map(|e| &e.payload["cause"])
+            .collect();
+        assert_eq!(settles, [&json!("disputed"), &json!("disputed")]);
+
+        // A verify sent all three names the settled two open and
+        // pre-existing; the third closes as usual.
+        let filed = [
+            (findings[0], new_ticket("Pre-existing: a.rs", &[])),
+            (findings[1], new_ticket("Pre-existing: flag", &[])),
+        ];
+        let verdict = Verdict {
+            commit: &commit,
+            job,
+            sent: &findings,
+            open: &findings[..2],
+            surveyor: &findings[1..2],
+            new: &[],
+            preexisting: &filed,
+            causes: &[],
+            elsewhere: &[],
+        };
+        store.record_verify(held(id), verdict, verified).unwrap();
+
+        let read: Vec<(FindingState, Cause)> = store
+            .findings_named(id, &findings)
+            .unwrap()
+            .iter()
+            .map(|finding| (finding.state, finding.cause))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (FindingState::Closed, Cause::Disputed),
+                (FindingState::Closed, Cause::Disputed),
+                (FindingState::Closed, Cause::TestGap),
+            ]
+        );
+        assert!(
+            !store
+                .events(id)
+                .unwrap()
+                .iter()
+                .any(|e| e.name == "finding.filed")
+        );
     }
 
     /// A verify that names a finding both open and pre-existing keeps it
