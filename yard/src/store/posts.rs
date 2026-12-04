@@ -327,7 +327,7 @@ fn other_party(root: &Post, sender: &str) -> Result<String, StoreError> {
 }
 
 /// A name is lowercase letters, digits and hyphens, starting with a letter.
-fn check_name(name: &str) -> Result<(), StoreError> {
+pub(super) fn check_name(name: &str) -> Result<(), StoreError> {
     let mut chars = name.chars();
     let starts = chars.next().is_some_and(|c| c.is_ascii_lowercase());
     let rest = chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
@@ -400,6 +400,23 @@ impl Store {
         tags: &[String],
         cc: &[String],
     ) -> Result<Post, StoreError> {
+        self.new_post_placed(new, tags, cc, None, None)
+    }
+
+    /// [`Store::new_post_tagged`], opening the topic already placed in the
+    /// piece of work or stream `work` names, with `key` when it is a
+    /// stream's (console-api.md, "Pieces of work and streams"). Fails,
+    /// writing nothing, when `work` names no row or the post is no topic
+    /// root, on a `key` without a stream, and on a `key` the stream holds
+    /// an open thread with already.
+    pub fn new_post_placed(
+        &self,
+        new: &NewPost,
+        tags: &[String],
+        cc: &[String],
+        work: Option<&str>,
+        key: Option<&str>,
+    ) -> Result<Post, StoreError> {
         check_sender(&new.sender)?;
         if let Some(addressee) = &new.addressee
             && addressee != "all"
@@ -415,6 +432,10 @@ impl Store {
         let tx = self.join()?;
         if let Some(ticket) = new.ticket {
             self.ticket(ticket)?;
+        }
+        let work = work.map(|slug| self.work(slug)).transpose()?;
+        if let Some(key) = key {
+            self.check_key(work.as_ref(), key, None)?;
         }
         let (addressee, topic) = match (new.kind, new.reply_to) {
             (PostKind::Closed, _) => return Err(StoreError::CloseByPost),
@@ -506,6 +527,14 @@ impl Store {
             for name in cc {
                 self.bring_in(&root, &post, name, false)?;
             }
+        }
+        if let Some(work) = &work {
+            if !self.is_root(&post)? {
+                return Err(StoreError::Board(
+                    "--work is valid only on a topic root".into(),
+                ));
+            }
+            self.start_in(post.id, work, key)?;
         }
         self.fire_on_post(&post)?;
         if let Some(tx) = tx {
@@ -666,7 +695,7 @@ impl Store {
     }
 
     /// `name` must be a configured role or the owner.
-    fn check_known(&self, name: &str) -> Result<(), StoreError> {
+    pub(super) fn check_known(&self, name: &str) -> Result<(), StoreError> {
         match name == OWNER || self.routing.roles.iter().any(|role| role == name) {
             true => Ok(()),
             false => Err(StoreError::Board(format!(
@@ -703,7 +732,7 @@ impl Store {
 
     /// Whether `post`, in no topic, is a root: a question, a note or a
     /// park, or an alert to the owner written since topics had members.
-    fn is_root(&self, post: &Post) -> Result<bool, StoreError> {
+    pub(super) fn is_root(&self, post: &Post) -> Result<bool, StoreError> {
         Ok(post.topic.is_none()
             && match post.kind {
                 kind if kind.opens_topic() => true,
@@ -809,7 +838,7 @@ impl Store {
 
     /// The root of the topic `id` is in: the post itself when it is a root,
     /// else the one its `topic` names.
-    fn topic_root(&self, id: i64) -> Result<Post, StoreError> {
+    pub(super) fn topic_root(&self, id: i64) -> Result<Post, StoreError> {
         let post = self.post(id)?;
         match post.topic {
             Some(root) => self.post(root),
@@ -818,7 +847,7 @@ impl Store {
         }
     }
 
-    fn topic_replies(&self, root: i64) -> Result<Vec<Post>, StoreError> {
+    pub(super) fn topic_replies(&self, root: i64) -> Result<Vec<Post>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM posts WHERE topic = ?1 ORDER BY id"
         ))?;
@@ -826,7 +855,7 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    fn refuse_closed(&self, root: i64) -> Result<(), StoreError> {
+    pub(super) fn refuse_closed(&self, root: i64) -> Result<(), StoreError> {
         let closed: bool = self.conn.query_row(
             &format!("SELECT EXISTS (SELECT 1 FROM posts c WHERE c.topic = ?1 AND {CLOSES})"),
             [root],

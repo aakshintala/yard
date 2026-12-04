@@ -59,6 +59,9 @@ pub struct ParkRouting {
     /// Roles with `activations` on and no `max_tokens_per_day`: a role's
     /// tag of one is refused (console-api.md, "Changes to the board").
     pub unbudgeted: Vec<String>,
+    /// `[console] triage`: the role that places threads and opens streams
+    /// beside the owner (console-api.md, "Pieces of work and streams").
+    pub triage: String,
 }
 
 impl Default for ParkRouting {
@@ -69,6 +72,7 @@ impl Default for ParkRouting {
             parks: BTreeMap::new(),
             workflows: vec!["switchyard".to_string()],
             unbudgeted: Vec::new(),
+            triage: crate::config::DEFAULT_TRIAGE.to_string(),
         }
     }
 }
@@ -611,7 +615,7 @@ mod tests {
                 .map(|(reason, role)| (reason.to_string(), role.to_string()))
                 .collect(),
             workflows: workflows.iter().map(|role| role.to_string()).collect(),
-            unbudgeted: Vec::new(),
+            ..Default::default()
         }
     }
 

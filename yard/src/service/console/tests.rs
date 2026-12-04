@@ -71,6 +71,7 @@ fn world_at(
         session_days: 7,
         idle_close_days: 14,
         signed_writes: false,
+        triage: "surveyor".to_string(),
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -86,6 +87,7 @@ fn world_at(
             session_days: 7,
             idle_close_days: 14,
             signed_writes,
+            triage: "surveyor".to_string(),
         });
     }
     let console = Console {

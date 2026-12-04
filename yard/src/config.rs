@@ -261,6 +261,17 @@ pub struct Console {
     /// run on the session and a one-use challenge.
     #[serde(default)]
     pub signed_writes: bool,
+    /// The role that places the owner's new threads, and that opens
+    /// streams and places threads beside the owner. Default `surveyor`.
+    #[serde(default = "triage")]
+    pub triage: String,
+}
+
+/// `[console] triage` when none is given.
+pub const DEFAULT_TRIAGE: &str = "surveyor";
+
+fn triage() -> String {
+    DEFAULT_TRIAGE.to_string()
 }
 
 fn idle_close_days() -> u32 {
@@ -888,6 +899,7 @@ impl Config {
         }
         crate::store::ParkRouting {
             unbudgeted: self.unbudgeted_roles(),
+            triage: self.triage().to_string(),
             roles,
             parks,
             workflows,
@@ -916,6 +928,13 @@ impl Config {
                 )
             })
             .collect()
+    }
+
+    /// `[console] triage`, or `surveyor` with no console.
+    pub fn triage(&self) -> &str {
+        self.console
+            .as_ref()
+            .map_or(DEFAULT_TRIAGE, |console| console.triage.as_str())
     }
 
     /// `[console] idle_close_days`, or its default with no console.
@@ -1077,6 +1096,12 @@ impl Config {
         // A bare `delegate` is looked up on `PATH`, not beside the file.
         if jobs.delegate.components().count() > 1 {
             resolve(&mut jobs.delegate);
+        }
+        if !config.role_names().contains(&config.triage()) {
+            return Err(serde::de::Error::custom(format!(
+                "[console] triage {:?} is not a configured role",
+                config.triage()
+            )));
         }
         Ok(config)
     }
@@ -1784,6 +1809,26 @@ mod tests {
             let want = Some((origin.to_string(), host.to_string()));
             assert_eq!(canonical_origin(text), want, "{text}");
         }
+    }
+
+    #[test]
+    fn the_triage_role_is_surveyor_unless_console_names_a_configured_role() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(config.triage(), "surveyor");
+        assert_eq!(config.park_routing().triage, "surveyor");
+        let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
+        let named = format!("{on}triage = \"flywheel\"\n");
+        let config = Config::parse(&named, Path::new("")).unwrap();
+        assert_eq!(config.park_routing().triage, "flywheel");
+        let unknown = format!("{on}triage = \"nobody\"\n");
+        let error = Config::parse(&unknown, Path::new("")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("triage \"nobody\" is not a configured role"),
+            "{error}"
+        );
     }
 
     #[test]

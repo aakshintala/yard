@@ -24,8 +24,9 @@ use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
 use crate::ports::job_runner::{JobKind, JobRunner, JobState};
 use crate::service::server::{self, Request};
 use crate::store::{
-    Commitment, CommitmentState, EventRow, NewPost, NewTicket, OwnerSaid, Post, PostFilter,
-    PostKind, QuestionBody, Spent, Store, StoreError, Ticket, TicketKind, Topic,
+    Commitment, CommitmentState, EventRow, NewPost, NewTicket, NewWork, OwnerSaid, Post,
+    PostFilter, PostKind, QuestionBody, Spent, Store, StoreError, Ticket, TicketKind, Topic,
+    WorkKind,
 };
 use crate::types::{BadTicketId, FindingId, IssueNumber, TicketId, Tier, Timestamp};
 
@@ -234,12 +235,21 @@ pub enum Command {
         /// nothing. Repeat for each.
         #[arg(long = "cc")]
         cc: Vec<String>,
+        /// On a topic root: the piece of work or stream, by slug, the topic
+        /// opens in, current or finished.
+        #[arg(long)]
+        work: Option<String>,
+        /// With `--work` naming a stream: what the thread is about, such as
+        /// a test id or a PR number. Refused while the stream holds an open
+        /// thread with the same key, which the refusal names.
+        #[arg(long, requires = "work")]
+        key: Option<String>,
     },
     /// Print the posts for a name, or for `all`, oldest first: one tab-separated
     /// line each. With `--id`, print one post's body unescaped instead.
     Read {
         /// The name reading.
-        #[arg(long = "for", required_unless_present_any = ["id", "topic"])]
+        #[arg(long = "for", required_unless_present_any = ["id", "topic", "work"])]
         for_name: Option<String>,
         /// Only posts with an id above this.
         #[arg(long)]
@@ -255,6 +265,11 @@ pub enum Command {
         /// root's first line.
         #[arg(long, conflicts_with_all = ["after", "kind", "open_questions"])]
         open_topics: bool,
+        /// With `--open-topics`: every open topic in this piece of work or
+        /// stream, whoever its members are. `--for` is then optional, and
+        /// sorts the ones it owes in first.
+        #[arg(long, requires = "open_topics")]
+        work: Option<String>,
         /// The owner's answers to the name's questions, oldest first: each in
         /// the `read` format, then `signed`, `session` or `unsigned` and the
         /// label of the passkey behind it, or `-`, then `holds` or
@@ -287,6 +302,16 @@ pub enum Command {
         /// Why it closes.
         #[arg(long)]
         text: Option<String>,
+    },
+    /// Open and list pieces of work and streams.
+    Work {
+        #[command(subcommand)]
+        command: WorkCommand,
+    },
+    /// Place a topic in a piece of work or stream.
+    Topic {
+        #[command(subcommand)]
+        command: TopicCommand,
     },
     /// Block until a post for a name, or for `all`, has an id above `--after`,
     /// then print every such post in the `read` format. Prints nothing at the
@@ -612,6 +637,60 @@ pub struct NewArgs {
     /// caller's token: it must be the caller's own name. Default: the caller.
     #[arg(long)]
     pub by: Option<String>,
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkCommand {
+    /// Open a piece of work, or with `--stream` a stream. Any role opens a
+    /// piece of work; the triage role opens a stream.
+    Open {
+        /// Its name, in one line of at most 140 bytes.
+        #[arg(long)]
+        name: String,
+        /// `[a-z][a-z0-9-]*`, unique.
+        #[arg(long)]
+        slug: String,
+        /// What belongs in it, in one line of at most 140 bytes.
+        #[arg(long)]
+        scope: String,
+        /// Open a stream: a standing flow of like threads that never ends.
+        #[arg(long, requires = "keeper")]
+        stream: bool,
+        /// A stream's keeper: the role that moves a thread out of it when it
+        /// stops being routine.
+        #[arg(long, requires = "stream")]
+        keeper: Option<String>,
+        /// The role opening it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// List every piece of work, then every stream: slug, kind, `current` or
+    /// `finished`, open threads, keeper or `-`, and name.
+    List,
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TopicCommand {
+    /// Set the piece of work or stream of the topic a post is in, and write
+    /// an event in it naming who placed it. The triage role places any
+    /// thread; any role places one out of a stream.
+    Place {
+        /// The topic's root, or any post in it.
+        topic: i64,
+        /// The piece of work or stream, by slug.
+        #[arg(long, required_unless_present = "general", conflicts_with = "general")]
+        work: Option<String>,
+        /// Take it out of any piece of work, into General.
+        #[arg(long)]
+        general: bool,
+        /// The role placing it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -1137,6 +1216,8 @@ pub fn execute_store_guarded(
             text_file,
             tags,
             cc,
+            work,
+            key,
         } => {
             let body = match (text, text_file.as_deref()) {
                 (Some(text), _) => text.clone(),
@@ -1152,7 +1233,7 @@ pub fn execute_store_guarded(
                     ))
                 })?;
             }
-            let post = store.new_post_tagged(
+            let post = store.new_post_placed(
                 &NewPost {
                     sender: from.clone(),
                     addressee: to.clone(),
@@ -1163,6 +1244,8 @@ pub fn execute_store_guarded(
                 },
                 tags,
                 cc,
+                work.as_deref(),
+                key.as_deref(),
             )?;
             let text = post.id.to_string();
             Output::new(post, text)
@@ -1173,10 +1256,22 @@ pub fn execute_store_guarded(
             kind,
             open_questions,
             open_topics,
+            work,
             decisions,
             id,
             topic,
         } => match (id, topic, for_name) {
+            (None, None, name) if let Some(slug) = work => {
+                let mut topics = store.open_topics_in(slug)?;
+                let name = name.as_deref().unwrap_or_default();
+                topics.sort_by_key(|topic| !topic.owed_by(name));
+                let text = topics
+                    .iter()
+                    .map(|topic| open_topic_line(topic, name))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Output::new(topics, text)
+            }
             (Some(id), _, _) => {
                 let post = store.post(*id)?;
                 let text = post.body.clone();
@@ -1232,6 +1327,60 @@ pub fn execute_store_guarded(
             let post = store.close_topic(*id, by, text.as_deref())?;
             let text = post.id.to_string();
             Output::new(post, text)
+        }
+        Command::Work {
+            command:
+                WorkCommand::Open {
+                    name,
+                    slug,
+                    scope,
+                    stream: _,
+                    keeper,
+                    by,
+                },
+        } => {
+            let work = store.open_work(&NewWork {
+                slug: slug.clone(),
+                name: name.clone(),
+                scope: scope.clone(),
+                keeper: keeper.clone(),
+                by: named(by)?.to_string(),
+            })?;
+            let text = work.slug.clone();
+            Output::new(work, text)
+        }
+        Command::Work {
+            command: WorkCommand::List,
+        } => {
+            let works = store.works()?;
+            let text = works
+                .iter()
+                .map(|work| {
+                    format!(
+                        "{}\t{}\t{}\t{}\t{}\t{}",
+                        work.slug,
+                        match work.kind {
+                            WorkKind::Work => "work",
+                            WorkKind::Stream => "stream",
+                        },
+                        if work.current { "current" } else { "finished" },
+                        work.open,
+                        work.keeper.as_deref().unwrap_or("-"),
+                        escape(&work.name)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Output::new(works, text)
+        }
+        Command::Topic {
+            command: TopicCommand::Place {
+                topic, work, by, ..
+            },
+        } => {
+            let event = store.place_topic(*topic, work.as_deref(), named(by)?)?;
+            let text = event.body.clone();
+            Output::new(event, text)
         }
         Command::Wait {
             for_name,
@@ -1570,6 +1719,12 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         }
         | Command::Park {
             command: ParkCommand::Move { by, .. },
+        }
+        | Command::Work {
+            command: WorkCommand::Open { by, .. },
+        }
+        | Command::Topic {
+            command: TopicCommand::Place { by, .. },
         } => Some(by),
         Command::Ticket {
             command: TicketCommand::New(new),
@@ -4242,6 +4397,95 @@ esac
         );
         assert!(!fields[7].contains(['\n', '\t', '\r']));
         assert_eq!(unescape(fields[7]), body);
+    }
+
+    #[test]
+    fn works_open_place_and_list_their_open_topics_through_the_cli() {
+        let world = World::new("works");
+        let yard = |args: &[&str]| world.yard(args).map(|out| out.text);
+        let open = [
+            "work", "open", "--name", "Console", "--slug", "console", "--scope", "S",
+        ];
+        assert_eq!(
+            yard(&[&open[..], &["--by", "flywheel"]].concat()).unwrap(),
+            "console"
+        );
+        let stream = [
+            "work",
+            "open",
+            "--name",
+            "Flaky tests",
+            "--slug",
+            "flakes",
+            "--scope",
+            "S",
+            "--stream",
+            "--keeper",
+            "flywheel",
+            "--by",
+        ];
+        assert!(yard(&[&stream[..], &["switchyard"]].concat()).is_err());
+        yard(&[&stream[..], &["surveyor"]].concat()).unwrap();
+        // A stream needs its keeper, and a keeper its stream.
+        let args = [
+            "yard", "--config", "c", "work", "open", "--name", "N", "--slug", "n",
+        ];
+        assert!(Cli::try_parse_from([&args[..], &["--scope", "S", "--stream"]].concat()).is_err());
+        assert!(
+            Cli::try_parse_from([&args[..], &["--scope", "S", "--keeper", "x"]].concat()).is_err()
+        );
+
+        let post = |from: &str, more: &[&str]| {
+            let base = [
+                "post", "--from", from, "--to", "owner", "--kind", "note", "--text", "hi",
+            ];
+            yard(&[&base[..], more].concat())
+        };
+        let keyed = post("flywheel", &["--work", "flakes", "--key", "t::a"]).unwrap();
+        let again = post("switchyard", &["--work", "flakes", "--key", "t::a"]).unwrap_err();
+        assert!(
+            again.to_string().contains(&format!("open thread {keyed}")),
+            "{again}"
+        );
+        let general = post("switchyard", &[]).unwrap();
+        assert_eq!(
+            yard(&[
+                "topic", "place", &general, "--work", "console", "--by", "surveyor"
+            ])
+            .unwrap(),
+            "Placed in Console by surveyor"
+        );
+        // Switchyard is not the keeper, and may move a thread out of a stream.
+        assert_eq!(
+            yard(&[
+                "topic",
+                "place",
+                &keyed,
+                "--work",
+                "console",
+                "--by",
+                "switchyard"
+            ])
+            .unwrap(),
+            "Moved from Flaky tests to Console by switchyard"
+        );
+        // Every open topic in it, whoever its members: the reader names
+        // nobody.
+        let open = yard(&["read", "--open-topics", "--work", "console"]).unwrap();
+        assert_eq!(
+            open,
+            format!(
+                "{keyed}\tnote\t-\tflywheel,owner\towner\thi\n{general}\tnote\t-\towner,switchyard\towner\thi"
+            )
+        );
+        assert!(yard(&["read", "--open-topics", "--work", "nope"]).is_err());
+        // `--work` reads only with `--open-topics`.
+        let read = ["yard", "--config", "c", "read", "--work", "console"];
+        assert!(Cli::try_parse_from(read).is_err());
+        assert_eq!(
+            yard(&["work", "list"]).unwrap(),
+            "console\twork\tcurrent\t2\t-\tConsole\nflakes\tstream\tcurrent\t0\tflywheel\tFlaky tests"
+        );
     }
 
     fn board_post(sender: &str, addressee: &str, body: &str) -> NewPost {
