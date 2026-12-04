@@ -387,6 +387,7 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::Stopped => "its job was stopped by hand",
         ParkReason::Environment => "the machine or a tool failed",
         ParkReason::Denied => "a guard refused a command",
+        ParkReason::HostLost => "its host was forgotten",
     }
 }
 

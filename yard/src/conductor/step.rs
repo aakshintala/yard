@@ -129,6 +129,9 @@ pub enum ParkReason {
     Environment,
     /// The job said a permission guard refused a command it needs.
     Denied,
+    /// `yard host forget` gave up the host the ticket was placed on: its
+    /// worktree went with the host, not with the change.
+    HostLost,
 }
 
 /// The short report the conductor writes when it stops a ticket: the step,

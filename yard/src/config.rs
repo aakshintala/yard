@@ -609,6 +609,38 @@ pub struct Service {
     /// Absent, no listener runs and every host runs its jobs in `yardd`.
     #[serde(default)]
     pub worker_listen: Option<std::net::SocketAddr>,
+    /// How long a worker's jobs may outlive its last heartbeat ack, in
+    /// seconds: the lease `registered` gives it. At least 120, so a live
+    /// connection, dropped after 45 s of silence, never outlasts it.
+    #[serde(
+        default = "default_worker_lease_secs",
+        deserialize_with = "at_least_two_minutes"
+    )]
+    pub worker_lease_secs: u64,
+    /// How long a host's worker may be gone before `yard status` shows the
+    /// host as down and yardd logs an alert, in seconds.
+    #[serde(default = "default_host_alert_secs")]
+    pub host_alert_secs: u64,
+}
+
+fn default_worker_lease_secs() -> u64 {
+    7200
+}
+
+fn default_host_alert_secs() -> u64 {
+    3600
+}
+
+fn at_least_two_minutes<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u64, D::Error> {
+    use serde::de::Error;
+    match u64::deserialize(deserializer)? {
+        secs if secs < 120 => Err(D::Error::custom(format!(
+            "worker_lease_secs must be at least 120; it is {secs}"
+        ))),
+        secs => Ok(secs),
+    }
 }
 
 fn default_tick_secs() -> u64 {
@@ -1600,6 +1632,10 @@ mod tests {
         assert_eq!((service.tick_secs, service.wait_secs), (30, 60));
         assert_eq!(service.backup_dir, PathBuf::from("etc/backups"));
         assert_eq!((service.backup_secs, service.backup_keep), (3_600, 24));
+        assert_eq!(
+            (service.worker_lease_secs, service.host_alert_secs),
+            (7_200, 3_600)
+        );
 
         let absolute = Config::parse(&testing::text("/var/yard.db"), Path::new("etc")).unwrap();
         assert_eq!(absolute.database, PathBuf::from("/var/yard.db"));
@@ -2461,6 +2497,20 @@ mod tests {
             );
         let config = Config::parse(&worker, Path::new("etc")).unwrap();
         assert_eq!(config.identity.enforce, Enforce::On);
+    }
+
+    #[test]
+    fn a_worker_lease_under_two_minutes_is_refused() {
+        let text = testing::text("yard.db").replacen(
+            "worker_lease_secs = 7200\n",
+            "worker_lease_secs = 119\n",
+            1,
+        );
+        let error = Config::parse(&text, Path::new("etc")).unwrap_err();
+        assert!(error.to_string().contains("at least 120"), "{error}");
+        let text = text.replacen("= 119", "= 120", 1);
+        let config = Config::parse(&text, Path::new("etc")).unwrap();
+        assert_eq!(config.service.worker_lease_secs, 120);
     }
 
     #[test]

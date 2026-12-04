@@ -137,7 +137,7 @@ impl ParkRouting {
                 .filter(|filer| self.roles.iter().any(|role| role == filer))
                 .unwrap_or("surveyor"),
             "surveyor" | "no_ci_job" | "pr_closed" | "nothing_built" => "surveyor",
-            "ci_missing" | "environment" | "denied" | "pass_failed" => "switchyard",
+            "ci_missing" | "environment" | "denied" | "pass_failed" | "host_lost" => "switchyard",
             "workflow_edit" => self.workflows.first().map_or("owner", String::as_str),
             // job_failed, finding_stuck, ci_failed, merge_conflict,
             // merge_refused, head_moved, round_limit, no_progress,
@@ -760,6 +760,7 @@ pub fn park_headline(reason: &str) -> &'static str {
         "environment" => "The machine or a tool failed, not the change",
         "denied" => "A permission guard refused a command the job needed",
         "pass_failed" => "Yard itself failed three times on this",
+        "host_lost" => "A host failed, not the change",
         "workflow_edit" => "The change edits a workflow file",
         _ => "Work stopped and needs a decision",
     }
@@ -810,6 +811,7 @@ mod tests {
             ("environment", "switchyard"),
             ("denied", "switchyard"),
             ("pass_failed", "switchyard"),
+            ("host_lost", "switchyard"),
             ("workflow_edit", "switchyard"),
         ];
         for (reason, expected) in table {
