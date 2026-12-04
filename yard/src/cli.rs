@@ -25,9 +25,9 @@ use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
 use crate::ports::job_runner::{JobKind, JobRunner, JobState};
 use crate::service::server::{self, Request};
 use crate::store::{
-    Commitment, CommitmentState, Effective, EventRow, NewPost, NewTicket, OwnerSaid, Post,
-    PostFilter, PostKind, QuestionBody, Spent, Store, StoreError, Ticket, TicketEdit, TicketKind,
-    Topic, UNKNOWN_FILER,
+    Commitment, CommitmentState, Effective, EventRow, NewPost, NewReach, NewTicket, OwnerSaid,
+    Post, PostFilter, PostKind, QuestionBody, ReachKind, Spent, Store, StoreError, Ticket,
+    TicketEdit, TicketKind, Topic, UNKNOWN_FILER,
 };
 use crate::types::{BadTicketId, FindingId, IssueNumber, Priority, TicketId, Tier, Timestamp};
 
@@ -227,6 +227,24 @@ pub enum Command {
         /// A file holding the body, or `-` for stdin.
         #[arg(long, conflicts_with = "text")]
         text_file: Option<PathBuf>,
+        /// A decision's reach: ticket (default), which settles its ticket,
+        /// or repo, a rule every ticket in the repo must follow.
+        #[arg(long, value_parser = parse_reach)]
+        reach: Option<ReachKind>,
+        /// A repo decision's repo, `owner/name`. Default: the ticket's.
+        #[arg(long)]
+        repo: Option<String>,
+        /// The document a repo decision's rule belongs in, from the repo
+        /// root. Required with --reach repo.
+        #[arg(long)]
+        doc: Option<String>,
+        /// The open ticket whose PR writes the rule into --doc. Without it,
+        /// yardd files one.
+        #[arg(long, value_parser = parse_ticket)]
+        doc_ticket: Option<TicketId>,
+        /// The decision this one supersedes, `P-<n>`.
+        #[arg(long, value_parser = lessons::parse_post)]
+        replaces: Option<i64>,
         /// Tag a configured role or `owner`: it must answer, and becomes a
         /// member of the topic. Repeat for each. Only a role or the owner,
         /// as a member, may tag; nothing in the body tags.
@@ -247,7 +265,7 @@ pub enum Command {
     /// line each. With `--id`, print one post's body unescaped instead.
     Read {
         /// The name reading.
-        #[arg(long = "for", required_unless_present_any = ["id", "topic"])]
+        #[arg(long = "for", required_unless_present_any = ["id", "topic", "ticket", "repo"])]
         for_name: Option<String>,
         /// Only posts with an id above this.
         #[arg(long)]
@@ -276,6 +294,14 @@ pub enum Command {
         /// topic and words, then `in_session` and `holds` or `replaced`.
         #[arg(long, conflicts_with_all = ["after", "kind", "open_questions", "open_topics"])]
         decisions: bool,
+        /// With `--decisions`: every live decision on this ticket, newest
+        /// first, one line each. Takes no `--for`.
+        #[arg(long, requires = "decisions", conflicts_with = "for_name", value_parser = parse_ticket)]
+        ticket: Option<TicketId>,
+        /// With `--decisions`: every live `repo` decision of this repo,
+        /// newest first, one line each. Takes no `--for`.
+        #[arg(long, requires = "decisions", conflicts_with = "for_name")]
+        repo: Option<String>,
         /// One post by id, unfiltered.
         #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "decisions"])]
         id: Option<i64>,
@@ -380,6 +406,11 @@ pub enum Command {
     Session {
         #[command(subcommand)]
         command: SessionCommand,
+    },
+    /// A role's activations. `brief` prints the brief one would get.
+    Activation {
+        #[command(subcommand)]
+        command: ActivationCommand,
     },
     /// Stop a ticket's running jobs. yardd only.
     Job {
@@ -713,6 +744,66 @@ fn parse_kind(text: &str) -> Result<TicketKind, serde_json::Error> {
 
 fn parse_post_kind(text: &str) -> Result<PostKind, serde_json::Error> {
     serde_json::from_value(Value::String(text.to_string()))
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivationCommand {
+    /// Print the brief an activation of the role would get for the subject,
+    /// starting nothing and recording nothing.
+    Brief {
+        #[arg(long)]
+        role: String,
+        /// topic:<root>, post:<id>, park:<event seq> or due:<commitment>.
+        #[arg(long)]
+        subject: String,
+    },
+}
+
+fn activation_command(
+    command: &ActivationCommand,
+    store: &Store,
+    config: &Config,
+) -> Result<Output, CliError> {
+    let ActivationCommand::Brief { role, subject } = command;
+    if !config.role_names().contains(&role.as_str()) {
+        return Err(CliError::Usage(format!(
+            "{role} is not a role in the config"
+        )));
+    }
+    let settings = config.role(role);
+    let charter_path = settings.charter.as_ref().ok_or_else(|| {
+        CliError::Usage(format!(
+            "[roles.{role}] names no charter, so it has no brief"
+        ))
+    })?;
+    let read = |path: &Path| {
+        std::fs::read_to_string(path)
+            .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))
+    };
+    let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
+    let charter = read(charter_path)?;
+    let subject = crate::store::Subject::parse(subject)?;
+    let brief = crate::brief::build(store, role, &settings, subject, &preamble, &charter).map_err(
+        |error| match error {
+            crate::brief::BriefError::Store(error) => CliError::from(error),
+            other => CliError::Usage(other.to_string()),
+        },
+    )?;
+    let text = brief.text();
+    let value = json!({
+        "brief": text,
+        "brief_bytes": text.len(),
+        "stable_bytes": brief.stable_bytes,
+        "lessons_applied": brief.lessons_applied,
+        "lessons_left_out": brief.lessons_left_out,
+    });
+    Output::raw(value, text)
+}
+
+fn parse_reach(text: &str) -> Result<ReachKind, String> {
+    serde_json::from_value(Value::String(text.to_string()))
+        .map_err(|_| format!("`{text}` is not a reach: ticket or repo"))
 }
 
 fn parse_tier(text: &str) -> Result<Tier, serde_json::Error> {
@@ -1156,6 +1247,7 @@ pub fn execute_store_guarded(
             by,
         } => lessons::miss(store, *post, kind, named(by)?, why),
         Command::Session { command } => lessons::session_command(command, store),
+        Command::Activation { command } => activation_command(command, store, config),
         Command::Job { .. } => Err(CliError::NeedsService("job stop")),
         Command::Claim {
             ticket,
@@ -1205,6 +1297,11 @@ pub fn execute_store_guarded(
             reply_to,
             text,
             text_file,
+            reach,
+            repo,
+            doc,
+            doc_ticket,
+            replaces,
             tags,
             cc,
             headline,
@@ -1223,19 +1320,28 @@ pub fn execute_store_guarded(
                     ))
                 })?;
             }
-            let post = store.new_post_headed(
-                &NewPost {
-                    sender: from.clone(),
-                    addressee: to.clone(),
-                    kind: *kind,
-                    ticket: *ticket,
-                    reply_to: *reply_to,
-                    body,
-                },
-                tags,
-                cc,
-                headline.as_deref(),
-            )?;
+            let asked = (reach.is_some()
+                || repo.is_some()
+                || doc.is_some()
+                || doc_ticket.is_some()
+                || replaces.is_some())
+            .then(|| NewReach {
+                reach: *reach,
+                repo: repo.clone(),
+                doc: doc.clone(),
+                doc_ticket: *doc_ticket,
+                replaces: *replaces,
+                repos: config.repos.keys().cloned().collect(),
+            });
+            let new = NewPost {
+                sender: from.clone(),
+                addressee: to.clone(),
+                kind: *kind,
+                ticket: *ticket,
+                reply_to: *reply_to,
+                body,
+            };
+            let post = store.new_post_with(&new, tags, cc, headline.as_deref(), asked.as_ref())?;
             let text = post.id.to_string();
             Output::new(post, text)
         }
@@ -1246,6 +1352,8 @@ pub fn execute_store_guarded(
             open_questions,
             open_topics,
             decisions,
+            ticket,
+            repo,
             id,
             topic,
         } => match (id, topic, for_name) {
@@ -1258,6 +1366,17 @@ pub fn execute_store_guarded(
                 let topic = store.topic(*id)?;
                 let text = topic_lines(&topic);
                 Output::new(topic, text)
+            }
+            (None, None, None) if *decisions && (ticket.is_some() || repo.is_some()) => {
+                let mut lines = Vec::new();
+                if let Some(ticket) = ticket {
+                    lines.extend(crate::brief::ticket_decision_lines(store, *ticket)?);
+                }
+                if let Some(repo) = repo {
+                    lines.extend(crate::brief::repo_decision_lines(store, repo)?);
+                }
+                let text = lines.join("\n");
+                Output::new(lines, text)
             }
             (None, None, Some(name)) if *decisions => {
                 let answers = store.owner_answers(name)?;
@@ -2340,7 +2459,7 @@ fn ids(tickets: &[TicketId]) -> String {
 }
 
 /// The word a snake_case enum serializes to.
-fn word<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
+pub(crate) fn word<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
     match serde_json::to_value(value)? {
         Value::String(word) => Ok(word),
         other => Ok(other.to_string()),
@@ -4605,6 +4724,132 @@ esac
     }
 
     #[test]
+    fn activation_brief_prints_the_brief_and_records_nothing() {
+        let mut world = World::new("activation-brief");
+        let charter = world.dir.join("charter.md");
+        std::fs::write(&charter, "## Standing rules\n\n- Rule one.\n").unwrap();
+        world.config.jobs.briefs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let role = crate::config::Role {
+            charter: Some(charter),
+            ..crate::config::Role::default()
+        };
+        world.config.roles = Some(
+            [
+                ("coordinator".to_string(), role),
+                ("other".to_string(), crate::config::Role::default()),
+            ]
+            .into(),
+        );
+        let note = world.value(&[
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "coordinator",
+            "--kind",
+            "alert",
+            "--text",
+            "A host is down.",
+        ]);
+        let evidence = format!("P-{}", note["id"]);
+        world
+            .yard(&[
+                "lesson",
+                "add",
+                "--role",
+                "coordinator",
+                "--kind",
+                "fact",
+                "--scope",
+                "kind:post",
+                "--evidence",
+                &evidence,
+                "--text",
+                "hosts come back on their own",
+            ])
+            .unwrap();
+        let before = world.store.posts_since(Timestamp(0)).unwrap();
+        let subject = format!("post:{}", note["id"]);
+        let printed = world
+            .yard(&[
+                "activation",
+                "brief",
+                "--role",
+                "coordinator",
+                "--subject",
+                &subject,
+            ])
+            .unwrap();
+        assert!(
+            printed
+                .text
+                .starts_with("## How an activation works\n\nYou are one activation")
+        );
+        assert!(printed.text.contains("- Rule one."));
+        assert!(printed.text.contains("hosts come back on their own"));
+        assert!(printed.text.contains("A host is down."));
+        assert_eq!(printed.value["brief_bytes"], printed.text.len());
+        let lessons = world.store.live_lessons("coordinator").unwrap();
+        assert_eq!(lessons[0].last_applied_at, None);
+        assert_eq!(world.store.posts_since(Timestamp(0)).unwrap(), before);
+        for (role, error) in [("nobody", "not a role"), ("other", "names no charter")] {
+            let refused = world
+                .yard(&["activation", "brief", "--role", role, "--subject", &subject])
+                .unwrap_err();
+            assert!(refused.to_string().contains(error), "{refused}");
+        }
+    }
+
+    #[test]
+    fn post_takes_a_decisions_reach_and_a_refused_one_files_nothing() {
+        let world = World::new("post-reach");
+        let repo = world.config.repos.keys().next().unwrap().clone();
+        let tickets = |world: &World| world.store.list_tickets().unwrap().len();
+        let before = tickets(&world);
+        let decision = |more: &[&str]| {
+            let mut args = vec![
+                "post",
+                "--from",
+                "surveyor",
+                "--to",
+                "flywheel",
+                "--kind",
+                "decision",
+                "--text",
+                "No cycles.",
+            ];
+            args.extend(more);
+            world.yard(&args)
+        };
+        assert!(decision(&["--reach", "repo", "--repo", &repo]).is_err());
+        assert!(decision(&["--reach", "repo", "--repo", "no/such", "--doc", "d.md"]).is_err());
+        assert!(decision(&["--doc", "d.md"]).is_err());
+        assert_eq!(tickets(&world), before);
+        let posted = decision(&["--reach", "repo", "--repo", &repo, "--doc", "docs/a.md"]).unwrap();
+        assert_eq!(posted.value["reach"], "repo");
+        assert_eq!(posted.value["doc"], "docs/a.md");
+        assert_eq!(tickets(&world), before + 1);
+        let id = posted.value["id"].to_string();
+        let replacing = decision(&[
+            "--reach",
+            "repo",
+            "--repo",
+            &repo,
+            "--doc",
+            "docs/a.md",
+            "--replaces",
+            &id,
+        ])
+        .unwrap();
+        assert_eq!(replacing.value["replaces"], posted.value["id"]);
+        let note = world.yard(&[
+            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "n",
+            "--reach", "ticket",
+        ]);
+        assert!(note.is_err());
+    }
+
+    #[test]
     fn a_post_line_has_eight_fields_and_its_body_reverses() {
         let body = "a\\b\nc\td\re\\n  ";
         let post = Post {
@@ -4617,6 +4862,7 @@ esac
             reply_to: Some(3),
             body: body.to_string(),
             topic: Some(3),
+            decision: None,
             tags: Vec::new(),
             cc: Vec::new(),
             headline: None,
@@ -4808,7 +5054,7 @@ esac
             "flywheel".to_string(),
             crate::config::Role {
                 lessons_always_max_bytes: 40,
-                lessons_matched_max_bytes: 60,
+                lessons_matched_max_bytes: 150,
                 ..crate::config::Role::default()
             },
         );
@@ -4842,7 +5088,8 @@ esac
             added.text,
             "L-1\tflywheel\tquirk\ttool:gh\tP-1\t-\tlive\tgh pages at 30"
         );
-        add("fact", &["ticket:1"], "t-1 is slow to build, wait it out").unwrap();
+        let slow = format!("t-1 is slow to build, wait it out {}", "w".repeat(100));
+        add("fact", &["ticket:1"], &slow).unwrap();
         add("fact", &["kind:park"], "parks are not this subject").unwrap();
         for (kind, scopes, text, refusal) in [
             ("fact", &["file:x"][..], "x", "not a scope"),
@@ -4905,8 +5152,8 @@ esac
         }
 
         // The subject is the note: tool and ticket match, kind:park does not.
-        // Both were added at one time, so they go by id, and the budget of 60
-        // bytes keeps the first.
+        // Both were added at one time, so they go by id, and the budget of
+        // 150 bytes for the part, as the brief cuts it, keeps the first.
         let subject = format!("post:{}", note.value["id"]);
         let matched = world
             .yard(&[
@@ -4922,7 +5169,8 @@ esac
         assert_eq!(lines.len(), 3, "{}", matched.text);
         assert!(lines[0].starts_with("L-1\t"), "{}", matched.text);
         assert!(
-            lines[1].starts_with("cut at 22 of 60 bytes: 1 matched lessons left out"),
+            lines[1].starts_with("cut at ")
+                && lines[1].contains(" of 150 bytes: 1 matched lessons left out"),
             "{}",
             matched.text
         );
@@ -5245,6 +5493,90 @@ esac
         let body = world.yard(&["read", "--id", "1"]).unwrap();
         assert!(body.raw);
         assert_eq!(body.text, "hello\n");
+    }
+
+    #[test]
+    fn read_decisions_takes_the_ticket_and_repo_a_brief_names_when_it_leaves_decisions_out() {
+        let mut world = World::new("read-decisions-scope");
+        let charter = world.dir.join("charter.md");
+        std::fs::write(&charter, "## Standing rules\n\n- Rule one.\n").unwrap();
+        world.config.jobs.briefs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let role = crate::config::Role {
+            charter: Some(charter),
+            decisions_max_bytes: 1_000,
+            ..crate::config::Role::default()
+        };
+        world.config.roles = Some([("flywheel".to_string(), role)].into());
+        let repo = "example/widgets";
+        let ticket = world.new_ticket("T", &[])["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let post = |text: &str, more: &[&str]| {
+            let mut args = vec![
+                "post", "--from", "surveyor", "--to", "flywheel", "--kind", "decision", "--text",
+                text,
+            ];
+            args.extend(more);
+            world.yard(&args).unwrap()
+        };
+        // Twelve on the ticket pass the cap of ten; eight repo rules pass
+        // the budget.
+        let rulings: Vec<String> = (1..=12).map(|n| format!("Ruling {n}.")).collect();
+        for text in &rulings {
+            post(text, &["--ticket", &ticket]);
+        }
+        let rules: Vec<String> = (1..=8).map(|n| format!("Repo rule {n}.")).collect();
+        for text in &rules {
+            post(text, &["--reach", "repo", "--repo", repo, "--doc", "d.md"]);
+        }
+        let alert = world.value(&[
+            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "alert", "--ticket",
+            &ticket, "--text", "Look.",
+        ]);
+        let subject = format!("post:{}", alert["id"]);
+        let brief = world
+            .yard(&[
+                "activation",
+                "brief",
+                "--role",
+                "flywheel",
+                "--subject",
+                &subject,
+            ])
+            .unwrap()
+            .text;
+        let pointers: Vec<&str> = brief
+            .lines()
+            .filter(|line| line.contains("left out; `yard read"))
+            .filter_map(|line| line.split('`').nth(1))
+            .collect();
+        assert_eq!(pointers.len(), 2, "{brief}");
+        let mut read = String::new();
+        for pointer in pointers {
+            let args: Vec<&str> = pointer.split_whitespace().skip(1).collect();
+            read += &world.yard(&args).unwrap().text;
+        }
+        let omitted: Vec<&String> = rulings
+            .iter()
+            .chain(&rules)
+            .filter(|text| !brief.contains(text.as_str()))
+            .collect();
+        assert!(
+            omitted.iter().any(|text| text.starts_with("Ruling")),
+            "{brief}"
+        );
+        assert!(
+            omitted.iter().any(|text| text.starts_with("Repo")),
+            "{brief}"
+        );
+        for text in omitted {
+            assert!(read.contains(text.as_str()), "{text} missing from {read}");
+        }
+        let other = world
+            .yard(&["read", "--decisions", "--repo", "no/such"])
+            .unwrap();
+        assert_eq!(other.text, "");
     }
 
     #[test]
