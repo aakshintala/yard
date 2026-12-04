@@ -762,6 +762,7 @@ pub fn park_headline(reason: &str) -> &'static str {
         "pass_failed" => "Yard itself failed three times on this",
         "host_lost" => "A host failed, not the change",
         "workflow_edit" => "The change edits a workflow file",
+        "imported" => "Imported: say what this ticket waits on, or unpark it",
         _ => "Work stopped and needs a decision",
     }
 }

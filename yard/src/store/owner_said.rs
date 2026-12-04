@@ -147,7 +147,7 @@ pub fn parse_said_at(text: &str) -> Result<Timestamp, String> {
 
 /// The columns [`Store::select_decisions`] reads, in order.
 const COLUMNS: &str = "ticket_id, topic, n, kind, text, doc, decided_by, ratified_by, ratified_at, \
-                       recorded_by, said_at, retracted_at, at";
+                       recorded_by, said_at, retracted_at, at, ref, url";
 
 fn row_decision(row: &rusqlite::Row<'_>) -> rusqlite::Result<Decision> {
     let time = |i| row.get::<_, Option<i64>>(i).map(|at| at.map(Timestamp));
@@ -165,6 +165,8 @@ fn row_decision(row: &rusqlite::Row<'_>) -> rusqlite::Result<Decision> {
         said_at: time(10)?,
         retracted_at: time(11)?,
         at: Timestamp(row.get(12)?),
+        reference: row.get(13)?,
+        url: row.get(14)?,
     })
 }
 
@@ -192,8 +194,44 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The decision named `D-<ticket>-<n>` or `D-P<topic>-<n>`.
+    /// The decision named `D-<ticket>-<n>` or `D-P<topic>-<n>`, or the one
+    /// imported with `name` as its `ref` (move.md section 3). A name that
+    /// would name two decisions is refused, listing each one's own name: a
+    /// ref that is also another decision's native name, or the ref of
+    /// decisions on more than one ticket, in one repo or in two. The caller
+    /// then names one as `D-<ticket>-<n>`, which is always unique, so a
+    /// command never acts on the wrong decision.
     pub fn decision_named(&self, name: &str) -> Result<Decision, StoreError> {
+        let native = match self.decision_by_name(name) {
+            Ok(decision) => Some(decision),
+            Err(StoreError::OwnerSaid(_)) => None,
+            Err(other) => return Err(other),
+        };
+        let mut found =
+            self.select_decisions("WHERE ref = ?1 ORDER BY ticket_id, n", params![name])?;
+        // A decision whose ref is its own native name is not a second one.
+        found.retain(|decision| Some(decision) != native.as_ref());
+        match (native, found.len()) {
+            (Some(native), 0) => Ok(native),
+            (None, 0) => Err(StoreError::OwnerSaid(format!(
+                "no decision is named {name}"
+            ))),
+            (None, 1) => Ok(found.remove(0)),
+            (native, _) => {
+                let names: Vec<String> = native
+                    .iter()
+                    .chain(&found)
+                    .map(|decision| decision.name())
+                    .collect();
+                Err(StoreError::OwnerSaid(format!(
+                    "{name} names more than one decision ({}): name one as D-<ticket>-<n>",
+                    names.join(", ")
+                )))
+            }
+        }
+    }
+
+    fn decision_by_name(&self, name: &str) -> Result<Decision, StoreError> {
         let missing = || StoreError::OwnerSaid(format!("no decision is named {name}"));
         let rest = name.strip_prefix("D-").ok_or_else(missing)?;
         let (subject, n) = rest.rsplit_once('-').ok_or_else(missing)?;
@@ -317,6 +355,8 @@ impl Store {
             said_at: Some(said.said_at),
             retracted_at: None,
             at: now,
+            reference: None,
+            url: None,
         };
         self.new_post_headed(
             &NewPost {
