@@ -2646,6 +2646,37 @@ fn a_new_head_starts_the_queue_clock_again() {
     assert_eq!(owner_alerts(&world).len(), 1);
 }
 
+/// The hold is the head's: a ticket that pushed a new head lets it go even
+/// while GitHub still reports the old one and the pass reads no checks.
+#[test]
+fn a_push_releases_the_queued_hold_while_github_still_reports_the_old_head() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    world.clock.advance(Duration::from_secs(61 * 60));
+    world.run(ticket);
+    assert_eq!(owner_alerts(&world).len(), 1);
+    assert_eq!(owner_notes(&world), Vec::<String>::new());
+
+    // The lane pushes head B; GitHub still reports A (StaleHead).
+    world.git.set_head(sha("c2"));
+    world.append(ticket, &Event::WorktreeMoved { commit: sha("c2") });
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            on: Wait::Pr(PrWait::StaleHead { .. }),
+            ..
+        }
+    ));
+    let notes = owner_notes(&world);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("queued CI job"), "{notes:?}");
+    // A second stale pass writes no second note.
+    world.run(ticket);
+    assert_eq!(owner_notes(&world).len(), 1);
+}
+
 #[test]
 fn an_unread_pass_keeps_the_queued_condition_open_so_it_alerts_and_clears_once() {
     let world = World::new();

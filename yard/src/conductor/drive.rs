@@ -440,6 +440,16 @@ impl Conductor<'_> {
                     .condition_release(&outage, ticket.id, cleared("The GitHub outage"))?;
             }
         }
+        // A hold opened on an earlier head is not the new head's: the ticket's
+        // record shows the push, so a pass that cannot read the PR (GitHub
+        // still shows the old head) lets it go too.
+        if let Some(seen) = self.queue_stretch_head(ticket.id)? {
+            let pushed = Facts::fold(&self.events(ticket.id)?).pushed;
+            if pushed.is_none_or(|pushed| pushed.0 != seen) {
+                self.store
+                    .condition_release(&queued, ticket.id, cleared("The queued CI job"))?;
+            }
+        }
         // A pass that could not read the checks does not show they cleared.
         if matches!(
             outcome,
@@ -505,6 +515,19 @@ impl Conductor<'_> {
             })),
             _ => None,
         })
+    }
+
+    /// The head of the ticket's open queue stretch: the head of its last
+    /// `ci.queued_seen`, when no `ci.queued_gone` for that head followed it.
+    fn queue_stretch_head(&self, ticket: TicketId) -> Result<Option<String>, ConductorError> {
+        Ok(self
+            .store
+            .events(ticket)?
+            .into_iter()
+            .rev()
+            .find(|row| matches!(row.name.as_str(), QUEUED_SEEN | QUEUED_GONE))
+            .filter(|row| row.name == QUEUED_SEEN)
+            .and_then(|row| row.payload["head"].as_str().map(str::to_string)))
     }
 
     /// When the pass first saw a required check queued on the ticket's pushed
