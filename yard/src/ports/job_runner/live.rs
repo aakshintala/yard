@@ -66,6 +66,9 @@ const CACHE_READ_TOKENS: &str = "/result/usage/cacheReadTokens";
 const CACHE_WRITE_TOKENS: &str = "/result/usage/cacheWriteTokens";
 const COST_USD: &str = "/result/costUsd";
 const COST_ESTIMATED: &str = "/result/costEstimated";
+/// The total a job still running has used so far: `delegate watch` prints
+/// the record with this field on its timeout exit.
+const PROGRESS_TOKENS: &str = "/progress/tokensSoFar";
 
 /// `delegate watch` exits 0 when every job has ended and 1 when `--timeout`
 /// ran out with a job still `RUNNING`. Any other code is an error.
@@ -89,7 +92,7 @@ const STOP_WAIT: Duration = Duration::from_secs(2);
 /// first, which says whether a job that did not end is still running.
 /// Of these, the cache counts and the cost are optional: a record without
 /// them, or with one that is malformed, leaves that field unknown.
-pub const RECORD_FIELDS: [&str; 8] = [
+pub const RECORD_FIELDS: [&str; 9] = [
     STATUS,
     TEXT,
     INPUT_TOKENS,
@@ -98,6 +101,7 @@ pub const RECORD_FIELDS: [&str; 8] = [
     CACHE_WRITE_TOKENS,
     COST_USD,
     COST_ESTIMATED,
+    PROGRESS_TOKENS,
 ];
 
 /// The fenced block a review job ends with:
@@ -1943,6 +1947,31 @@ impl JobRunner for LiveJobRunner {
         }
         let sent = self.sent_for(kind, key)?;
         Ok(Some(record_state(kind, watched.record.as_ref(), &sent)))
+    }
+
+    /// A model job's total so far, from the record `delegate watch` prints
+    /// on its timeout exit while the job runs, or the final one when it has
+    /// ended. `None` for a check, a job with no `delegate` id yet and a
+    /// record that gives none.
+    fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        if self.kind(key)? == JobKind::Check {
+            return Ok(None);
+        }
+        let Some(id) = self.delegate_id(key)? else {
+            return Ok(None);
+        };
+        let out = self.watch_once(&id, "1")?;
+        let record = watched(&out.stdout).record;
+        match (out.status.code(), record) {
+            (Some(0), Some(record)) => Ok(tokens(&record).ok().flatten()),
+            (Some(WATCH_TIMED_OUT), Some(record)) => {
+                Ok(record.pointer(PROGRESS_TOKENS).and_then(Value::as_u64))
+            }
+            (Some(0 | WATCH_TIMED_OUT), None) => Ok(None),
+            _ => Err(watch_error(&id, &out)),
+        }
     }
 
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {

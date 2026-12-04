@@ -470,6 +470,40 @@ fn returning(earlier: &[EarlierActivation]) -> String {
     text
 }
 
+/// The replies in a park topic, newest kept: as many of the newest as fit
+/// in `max` bytes, each cut to a quarter of it, and a line counting the
+/// older ones left out. Empty when the topic has no reply.
+fn thread_text(topic: &crate::store::Topic, new_since: Option<Timestamp>, max: usize) -> String {
+    let left_out = |n: usize| match n {
+        0 => String::new(),
+        n => format!(
+            "{n} older posts left out; `yard read --topic {}`\n\n",
+            topic.root.id
+        ),
+    };
+    let head = format!("Thread P-{}:\n", topic.root.id);
+    let entries: Vec<String> = topic
+        .replies
+        .iter()
+        .map(|post| cut_entry(&post_entry(post, new_since), max / 4))
+        .collect();
+    let mut kept: Vec<&String> = Vec::new();
+    let mut used = head.len() + left_out(entries.len()).len();
+    for entry in entries.iter().rev() {
+        if entry.is_empty() || used + entry.len() > max {
+            break;
+        }
+        used += entry.len();
+        kept.push(entry);
+    }
+    if kept.is_empty() {
+        return String::new();
+    }
+    let rest = entries.len() - kept.len();
+    let body: String = kept.into_iter().rev().map(String::as_str).collect();
+    format!("{head}{}{body}", left_out(rest))
+}
+
 fn subject_part(
     store: &Store,
     name: &str,
@@ -525,9 +559,15 @@ fn subject_part(
                 when(event.at),
                 cut(&event.payload.to_string(), entry_max)
             );
+            // The replies in the park's topic, the owner's instruction among
+            // them, marked new since the newest earlier activation ended.
+            let thread = match store.park_topic(&event)? {
+                Some(root) => thread_text(&store.topic(root)?, since, budget / 4),
+                None => String::new(),
+            };
             let lead_with = |done_when: &str| {
                 format!(
-                    "Ticket {} ({}): {}\n\nDone when:\n{done_when}\n\n{report}",
+                    "Ticket {} ({}): {}\n\nDone when:\n{done_when}\n\n{report}{thread}",
                     ticket.id,
                     ticket.repo,
                     cut(&ticket.title, TITLE_MAX.min(budget / 8))

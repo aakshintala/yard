@@ -22,6 +22,8 @@ pub struct FakeJobRunner {
     stopped: RefCell<Vec<String>>,
     fail_stop: std::cell::Cell<bool>,
     fail_result: std::cell::Cell<bool>,
+    /// Whether the next `start` fails, and whether its job launched first.
+    fail_start: std::cell::Cell<Option<bool>>,
     models: RefCell<HashMap<JobKind, JobModel>>,
     lists: RefCell<HashMap<(JobKind, Tier), Vec<live::Model>>>,
     resumable: std::cell::Cell<bool>,
@@ -40,6 +42,7 @@ impl FakeJobRunner {
             stopped: RefCell::new(Vec::new()),
             fail_stop: std::cell::Cell::new(false),
             fail_result: std::cell::Cell::new(false),
+            fail_start: std::cell::Cell::new(None),
             models: RefCell::new(HashMap::new()),
             lists: RefCell::new(HashMap::new()),
             resumable: std::cell::Cell::new(false),
@@ -133,6 +136,12 @@ impl FakeJobRunner {
         self.fail_result.set(true);
     }
 
+    /// Make the next `start` fail. With `launched` the job runs anyway, as
+    /// one does whose worker dropped before its reply came.
+    pub fn fail_next_start(&self, launched: bool) {
+        self.fail_start.set(Some(launched));
+    }
+
     fn begin(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         self.keys.borrow_mut().push(key.to_string());
         let (state, output, text) = self
@@ -222,7 +231,18 @@ impl JobRunner for FakeJobRunner {
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
-        self.begin(key, spec)
+        match self.fail_start.take() {
+            None => self.begin(key, spec),
+            Some(launched) => {
+                if launched {
+                    self.begin(key, spec)?;
+                }
+                Err(PortError::Failed {
+                    port: "job_runner",
+                    message: "the worker dropped".to_string(),
+                })
+            }
+        }
     }
 
     fn can_resume(&self, job: &JobHandle) -> bool {

@@ -53,7 +53,10 @@ cancel)
     ;;
 watch)
     echo "$@" > "$dir/watch.args"
-    if [ -f "$dir/$2.running" ]; then echo '{"status":"RUNNING"}'; exit 1; fi
+    if [ -f "$dir/$2.running" ]; then
+        echo "{\"status\":\"RUNNING\",\"progress\":{\"tokensSoFar\":$(cat "$dir/$2.tokens" 2>/dev/null || echo null)}}"
+        exit 1
+    fi
     if [ -f "$dir/$2.exit2" ]; then echo "delegate: unknown job" >&2; exit 2; fi
     if [ -f "$dir/$2.exit1" ]; then cat "$dir/record.json"; exit 1; fi
     if [ -f "$dir/$2.flaky" ]; then rm "$dir/$2.flaky"; cat "$dir/record.json"; exit 1; fi
@@ -668,6 +671,29 @@ fn a_job_still_running_when_the_wait_times_out_is_none() {
     );
 }
 
+/// An activation's cap counts the tokens a running job has used so far
+/// (roles.md section 3): the live runner reads them from `delegate watch`.
+#[test]
+fn a_running_job_reports_its_tokens_so_far_and_an_ended_one_its_total() {
+    let setup = Setup::new("running-tokens");
+    let runner = setup.runner();
+    setup.record("DONE", "Done.");
+    let job = runner
+        .start("t-3-build-1-1", &setup.spec(JobKind::Build))
+        .unwrap();
+    fs::write(setup.bin("job-1.running"), "").unwrap();
+    wait_for_file(&setup.root.join("state/t-3-build-1-1/exit"));
+
+    // No figure yet: none, not zero.
+    assert_eq!(runner.reported_tokens(&job).unwrap(), None);
+    fs::write(setup.bin("job-1.tokens"), "30584").unwrap();
+    assert_eq!(runner.reported_tokens(&job).unwrap(), Some(30_584));
+
+    // Ended: the record's input plus output.
+    fs::remove_file(setup.bin("job-1.running")).unwrap();
+    assert_eq!(runner.reported_tokens(&job).unwrap(), Some(1_200));
+}
+
 #[test]
 fn a_job_started_before_a_crash_is_found_by_its_key_and_not_started_twice() {
     let setup = Setup::new("crash");
@@ -804,13 +830,22 @@ fn the_record_fields_read_are_these_and_the_documented_record_has_them() {
             "/result/usage/cacheReadTokens",
             "/result/usage/cacheWriteTokens",
             "/result/costUsd",
-            "/result/costEstimated"
+            "/result/costEstimated",
+            "/progress/tokensSoFar"
         ]
     );
     let documented = r#"{"status":"DONE","result":{"status":"DONE","text":"Renamed the helper in 4 files.\n\nSTATUS: DONE","sessionId":"7c1e0a52-3b9f-4e0c-9a55-0d6f1b2c8e41","backend":"cursor","model":"model-id","usage":{"inputTokens":18234,"outputTokens":1207,"cacheReadTokens":9100,"cacheWriteTokens":0},"costUsd":0.0148,"costEstimated":true,"durationMs":84213,"jobId":"d2f4a8e6-51c7-4b3a-8f90-6e1a7c3b5d02"},"supervisorPid":48213}"#;
+    // A job still running has the `progress` part, an ended one the `result`.
+    let running = r#"{"status":"RUNNING","progress":{"lastTool":"bash","tokensSoFar":30584,"elapsedMs":60185,"phase":"running_tool"}}"#;
     let record: Value = serde_json::from_str(documented).unwrap();
+    let progress: Value = serde_json::from_str(running).unwrap();
     for field in RECORD_FIELDS {
-        assert!(record.pointer(field).is_some(), "{field} is missing");
+        let part = if field == PROGRESS_TOKENS {
+            &progress
+        } else {
+            &record
+        };
+        assert!(part.pointer(field).is_some(), "{field} is missing");
     }
 
     // Those fields alone are enough for a whole result.

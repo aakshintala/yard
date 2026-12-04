@@ -12,12 +12,15 @@ use std::time::Duration;
 use crate::config::Config;
 use crate::ports::job_runner::{ActivationJob, JobHandle, JobKind, JobRunner, JobSpec, JobState};
 use crate::service::actor::Kind;
-use crate::store::{Activation, Ended, Exit, Started, Store, StoreError, Subject, TicketKind};
+use crate::store::{
+    Activation, ActivationState, Ended, Exit, Started, Store, StoreError, Subject, TicketKind,
+};
 use crate::types::{TicketId, Tier};
 
 /// One pass: end what ended, then start what may start. Returns the ids
 /// started. A row that cannot be ended or started is logged and left for
-/// the next tick; a start that fails ends the row `failed`.
+/// the next tick; a start that fails before its job could launch ends the
+/// row `failed`, and one that fails after leaves it to be recovered by key.
 pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<i64>, StoreError> {
     for row in store.running_activations()? {
         if let Err(error) = end_if_over(store, config, jobs, &row) {
@@ -30,7 +33,14 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
             Ok(()) => started.push(row.id),
             Err(error) => {
                 eprintln!("yardd: starting activation A-{}: {error}", row.id);
-                store.end_activation(row.id, Exit::Job { succeeded: false }, &Ended::default())?;
+                // Marked running, the job may have launched though the reply
+                // was lost: the row stays running, and a later tick finds the
+                // job by its key, or stops the key before it ends the row
+                // (contracts.md, rule 11). Before that nothing launched.
+                if store.activation(row.id)?.state == ActivationState::Queued {
+                    let failed = Exit::Job { succeeded: false };
+                    store.end_activation(row.id, failed, &Ended::default())?;
+                }
             }
         }
     }
@@ -63,8 +73,20 @@ fn end_if_over(
             .map_err(|error| error.to_string())?,
         _ => None,
     };
+    let mut ended = None;
     let exit = match (stop, state, &handle) {
         (true, _, _) => Exit::Stopped,
+        // A job the supervisor cancelled at its limit while yardd was down
+        // ended `failed`, but the limit is what ended it.
+        (false, Some(JobState::Failed), Some(handle)) => {
+            let read = read(jobs, handle)?;
+            let timed_out = read.log.as_deref().is_some_and(log_timed_out);
+            ended = Some(read);
+            match timed_out {
+                true => Exit::Timeout,
+                false => Exit::Job { succeeded: false },
+            }
+        }
         (false, Some(state), _) => Exit::Job {
             succeeded: state == JobState::Succeeded,
         },
@@ -82,17 +104,27 @@ fn end_if_over(
             return Ok(());
         }
     };
-    if matches!(exit, Exit::Stopped | Exit::Timeout) {
+    // A start that crashed has no job to find: stop its key, so a launch
+    // still on its way starts nothing, before the row ends.
+    if matches!(exit, Exit::Stopped | Exit::Timeout) || handle.is_none() {
         jobs.stop(&key).map_err(|error| error.to_string())?;
     }
-    let ended = match &handle {
-        Some(handle) => read(jobs, handle)?,
-        None => Ended::default(),
+    let ended = match (ended, &handle) {
+        (Some(ended), _) => ended,
+        (None, Some(handle)) => read(jobs, handle)?,
+        (None, None) => Ended::default(),
     };
     store
         .end_activation(row.id, exit, &ended)
         .map_err(|error| error.to_string())?;
     Ok(())
+}
+
+/// Whether the job log at `path` ends with the note of a job cancelled at
+/// its timeout.
+fn log_timed_out(path: &str) -> bool {
+    std::fs::read_to_string(path)
+        .is_ok_and(|log| crate::ports::job_runner::supervise::ends_timed_out(&log))
 }
 
 fn handle(jobs: &dyn JobRunner, row: &Activation) -> Result<Option<JobHandle>, String> {
@@ -563,6 +595,9 @@ mod tests {
             (row.tokens, row.usage.as_deref()),
             (Some(0), Some("unknown"))
         );
+        // What `yard activation show` prints says so, and a job that did
+        // report usage has no such field.
+        assert_eq!(serde_json::to_value(&row).unwrap()["usage"], "unknown");
         h.jobs.use_tokens(Some(100));
         h.post("switchyard", ROLE, PostKind::Note, None);
         let [second] = h.tick().try_into().unwrap();
@@ -1012,5 +1047,225 @@ mod tests {
         assert_eq!(h.row(id).end_reason, Some(EndReason::Waiting));
         assert!(h.alerts().is_empty());
         assert_eq!(h.rows().len(), 1, "waiting is not retried");
+    }
+
+    #[test]
+    fn a_start_whose_reply_was_lost_is_found_by_its_key_and_not_started_twice() {
+        let h = harness("");
+        h.jobs.hold(true);
+        h.jobs.fail_next_start(true);
+        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        assert!(h.tick().is_empty(), "the start reported an error");
+        let [row] = h.rows().try_into().unwrap();
+        assert_eq!(h.row(row.id).state, ActivationState::Running);
+        assert_eq!(h.jobs.started().len(), 1, "the job launched");
+        h.tick();
+        assert_eq!(h.row(row.id).state, ActivationState::Running);
+        assert_eq!((h.rows().len(), h.jobs.started().len()), (1, 1));
+        assert!(h.jobs.stopped().is_empty());
+        h.jobs.hold(false);
+        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.store.close_topic(root, ROLE, Some("done")).unwrap();
+        h.tick();
+        assert_eq!(h.row(row.id).end_reason, Some(EndReason::Settled));
+        assert_eq!((h.rows().len(), h.jobs.started().len()), (1, 1));
+    }
+
+    #[test]
+    fn a_start_that_launched_nothing_stops_its_key_before_it_ends_failed_and_restarts() {
+        let h = harness("");
+        h.jobs.fail_next_start(false);
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        assert!(h.tick().is_empty());
+        let [row] = h.rows().try_into().unwrap();
+        assert_eq!(h.row(row.id).state, ActivationState::Running);
+        assert!(h.jobs.stopped().is_empty());
+        let [retry] = h.tick().try_into().unwrap();
+        assert_eq!(h.jobs.stopped(), vec![row.job_key()]);
+        assert_eq!(h.row(row.id).end_reason, Some(EndReason::Failed));
+        assert_eq!(h.row(retry).retry_of, Some(row.id));
+    }
+
+    #[test]
+    fn a_job_the_supervisor_cancelled_while_yardd_was_down_ends_as_a_timeout() {
+        let h = harness("activation_max_minutes = 10");
+        let note = "worked\nyard: the job ran past its timeout of 660 s and was cancelled\n";
+        h.jobs
+            .script_text(JobKind::Activation, JobState::Failed, JobOutput::None, note);
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        let [id] = h.tick().try_into().unwrap();
+        h.clock.advance(Duration::from_secs(11 * 60));
+        let [restart] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Timeout));
+        assert_eq!(h.row(restart).retry_of, Some(id));
+    }
+
+    #[test]
+    fn an_event_after_a_stop_was_requested_starts_a_fresh_activation() {
+        let h = harness("");
+        h.jobs.hold(true);
+        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let [id] = h.tick().try_into().unwrap();
+        // Before the stop: dropped with the activation. After it: kept.
+        h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.store.stop_activation(id).unwrap();
+        assert!(!h.row(id).again);
+        h.post("surveyor", "", PostKind::Reply, Some(root));
+        let [fresh] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Stopped));
+        let fresh = h.row(fresh);
+        assert_eq!(
+            (fresh.subject, fresh.retry_of),
+            (format!("topic:{root}"), None)
+        );
+        assert!(h.alerts().is_empty());
+        // One event before the stop alone starts nothing.
+        h.store.stop_activation(fresh.id).unwrap();
+        h.tick();
+        assert_eq!(h.rows().len(), 2);
+    }
+
+    #[test]
+    fn attaching_drops_the_queued_activations_of_the_threads_posts_and_park() {
+        let h = harness("");
+        let note = h.post("owner", ROLE, PostKind::Note, None);
+        assert_eq!(h.rows()[0].subject, format!("post:{note}"));
+        h.store.attach_topic(note, ROLE).unwrap();
+        assert!(h.rows().is_empty() && h.tick().is_empty());
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.park(t1);
+        assert_eq!(h.rows().len(), 1);
+        let topic = h.store.parks().unwrap()[0].topic;
+        h.store.attach_topic(topic, ROLE).unwrap();
+        assert!(h.rows().is_empty() && h.tick().is_empty());
+    }
+
+    #[test]
+    fn an_activation_that_ends_after_an_attach_starts_no_restart_or_follow_up() {
+        let h = harness("");
+        h.jobs.hold(true);
+        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let [id] = h.tick().try_into().unwrap();
+        h.post("surveyor", "", PostKind::Reply, Some(root));
+        assert!(h.row(id).again);
+        h.store.attach_topic(root, ROLE).unwrap();
+        h.jobs.hold(false);
+        assert!(h.tick().is_empty());
+        // Unsettled, with an event while it ran, and nothing starts.
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Unsettled));
+        assert_eq!(h.rows().len(), 1);
+        assert!(h.alerts().is_empty());
+    }
+
+    #[test]
+    fn a_note_tagging_another_role_starts_it_too_and_the_addressee_only_once() {
+        let other = std::env::temp_dir().join(format!(
+            "yard-activation-charter-{}-{:?}.md",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let h = build(&format!(
+            "max_tokens_per_day = 100\n[roles.switchyard]\ncharter = {:?}\n\
+             model = {{ model = \"model-b\", family = \"family-b\" }}\n",
+            other.display().to_string()
+        ));
+        let new = NewPost {
+            sender: "owner".to_string(),
+            addressee: Some(ROLE.to_string()),
+            kind: PostKind::Note,
+            ticket: None,
+            reply_to: None,
+            body: "both of you".to_string(),
+        };
+        let note = h
+            .store
+            .new_post_tagged(&new, &["switchyard".to_string()], &[])
+            .unwrap()
+            .id;
+        let rows: Vec<(String, String)> = h
+            .rows()
+            .into_iter()
+            .map(|row| (row.role, row.subject))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (ROLE.to_string(), format!("post:{note}")),
+                ("switchyard".to_string(), format!("topic:{note}")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_start_the_cap_holds_keeps_no_place_on_its_ticket_for_an_owners_note() {
+        let h = harness("max_tokens_per_day = 100");
+        h.jobs.use_tokens(Some(100));
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.post_on("surveyor", ROLE, t1);
+        let [first] = h.tick().try_into().unwrap();
+        // It ends unsettled with the cap used up: its restart is held.
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Unsettled));
+        let held = h.rows()[1].clone();
+        assert_eq!(held.state, ActivationState::Queued);
+        let note = h.post_on("owner", ROLE, t1);
+        let started = h.tick();
+        let owners = h.rows()[2].clone();
+        assert_eq!(owners.subject, format!("post:{note}"));
+        assert_eq!(started, vec![owners.id]);
+        assert_eq!(h.row(held.id).state, ActivationState::Queued);
+    }
+
+    #[test]
+    fn an_event_during_a_restart_that_ends_unsettled_still_starts_a_follow_up() {
+        let h = harness("");
+        h.jobs.hold(true);
+        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let [first] = h.tick().try_into().unwrap();
+        h.jobs.hold(false);
+        let [retry] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(retry).retry_of, Some(first));
+        h.jobs.hold(true);
+        h.post("surveyor", "", PostKind::Reply, Some(root));
+        assert!(h.row(retry).again);
+        h.jobs.hold(false);
+        let [follow_up] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(retry).end_reason, Some(EndReason::Unsettled));
+        assert_eq!(h.alerts().len(), 1);
+        let follow_up = h.row(follow_up);
+        assert_eq!(
+            (follow_up.subject, follow_up.retry_of),
+            (format!("topic:{root}"), None)
+        );
+    }
+
+    #[test]
+    fn a_park_activation_after_an_earlier_one_carries_the_new_posts_in_its_topic() {
+        let h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.park(t1);
+        let [first] = h.tick().try_into().unwrap();
+        h.store.stop_activation(first).unwrap();
+        h.tick();
+        h.clock.advance(Duration::from_secs(60));
+        let topic = h.store.parks().unwrap()[0].topic;
+        let new = NewPost {
+            sender: "owner".to_string(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: Some(t1),
+            reply_to: Some(topic),
+            body: "Resume it with the narrow fix.".to_string(),
+        };
+        h.store.new_post(&new).unwrap();
+        let [second] = h.tick().try_into().unwrap();
+        let brief = &h.jobs.started()[1].brief;
+        assert!(brief.contains(&format!("Thread P-{topic}")), "{brief}");
+        let line = brief
+            .lines()
+            .position(|line| line.contains("from owner") && line.ends_with("(new)"))
+            .unwrap_or_else(|| panic!("{brief}"));
+        assert!(brief.lines().nth(line + 1).unwrap().contains("narrow fix"));
+        assert_eq!(h.row(second).subject, h.row(first).subject);
     }
 }

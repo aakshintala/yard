@@ -3,7 +3,8 @@
 
 use super::actor::{Actor, role_of};
 use crate::cli::{
-    Command, CommitmentCommand, LessonCommand, TicketCommand, TokenCommand, WorkCommand,
+    ActivationCommand, Command, CommitmentCommand, LessonCommand, TicketCommand, TokenCommand,
+    WorkCommand,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -480,6 +481,9 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Work {
                 command: WorkCommand::Open { .. }
             }
+            | Command::Activation {
+                command: ActivationCommand::Start { .. } | ActivationCommand::Stop { .. }
+            }
     )
 }
 
@@ -602,6 +606,27 @@ mod tests {
         assert!(always_applied(&command(&[
             "ticket", "edit", "t-1", "--at", "1", "--title", "x"
         ])));
+    }
+
+    /// A lane or worker may not queue or stop a role's activation, and the
+    /// row holds under every `enforce` value: it has no warn period.
+    #[test]
+    fn activation_start_and_stop_are_refused_to_a_lane_and_hold_under_every_enforce() {
+        let facts = holding();
+        let start = [
+            "activation",
+            "start",
+            "--role",
+            "flywheel",
+            "--subject",
+            "post:1",
+        ];
+        let stop = ["activation", "stop", "A-1"];
+        row(&start, &facts, "yyyyy----");
+        row(&stop, &facts, "yyyyy----");
+        assert!(always_applied(&command(&start)));
+        assert!(always_applied(&command(&stop)));
+        assert!(!always_applied(&command(&["activation", "list"])));
     }
 
     #[test]

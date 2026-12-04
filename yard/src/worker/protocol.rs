@@ -319,6 +319,12 @@ pub enum Message {
         id: u64,
         key: String,
     },
+    /// yardd: the token total the job under `key` has reported so far.
+    /// The reply is a number, or null when it has reported none.
+    Tokens {
+        id: u64,
+        key: String,
+    },
     /// yardd: up to `max` bytes of the job file `file`, one of [`FILES`],
     /// from `offset`. The reply carries a [`Fetched`].
     Fetch {
@@ -345,7 +351,7 @@ pub enum Message {
     },
     /// Worker: the reply to any call but `launch` that went well. `find`
     /// gets a handle or null, `result` an [`Ended`] or null while the job
-    /// runs, `fetch` a [`Fetched`], `cancel` null.
+    /// runs, `tokens` a number or null, `fetch` a [`Fetched`], `cancel` null.
     Reply {
         id: u64,
         #[serde(default)]
@@ -496,6 +502,12 @@ mod tests {
         round_trip(Message::Result { id: 4, key }, "result");
         let ok = serde_json::to_value(ended()).unwrap();
         round_trip(Message::Reply { id: 4, ok }, "reply");
+    }
+
+    #[test]
+    fn tokens_round_trips() {
+        let key = "t-0-activation-1-1".to_string();
+        round_trip(Message::Tokens { id: 8, key }, "tokens");
     }
 
     #[test]

@@ -388,6 +388,15 @@ fn a_cancel_before_launch_tombstones_the_key_and_one_after_stops_the_job() {
         Message::Reply { ok, .. } => assert!(ok.is_null(), "{ok}"),
         other => panic!("{other:?}"),
     }
+    // A check reports no tokens: null, not an error.
+    let tokens = Message::Tokens {
+        id: 7,
+        key: key.clone(),
+    };
+    match yardd.call(tokens, 7) {
+        Message::Reply { ok, .. } => assert!(ok.is_null(), "{ok}"),
+        other => panic!("{other:?}"),
+    }
     let cancel = Message::Cancel {
         id: 4,
         key: key.clone(),
@@ -1161,6 +1170,59 @@ fn runner_whose_result_is(answer: fn(u64) -> Message) -> RemoteJobRunner {
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
     }
+}
+
+/// An activation's cap counts a running job's tokens so far: the remote
+/// runner asks the job's worker, and reads null as none reported.
+#[test]
+fn a_remote_runner_asks_the_worker_for_a_running_jobs_tokens() {
+    use crate::ports::job_runner::remote::Connection;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new("lane-host", client.try_clone().unwrap()));
+    let receiving = connection.clone();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(client);
+        while let Ok(Some(message)) = read(&mut reader) {
+            receiving.receive(message);
+        }
+    });
+    let mut replies = server.try_clone().unwrap();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(server);
+        while let Ok(Some(Message::Tokens { id, key })) = read(&mut reader) {
+            let ok = match key.ends_with("-1") {
+                true => serde_json::json!(4321),
+                false => serde_json::Value::Null,
+            };
+            replies
+                .write_all(Message::Reply { id, ok }.line().as_bytes())
+                .unwrap();
+        }
+    });
+    let workers = Arc::new(Workers::default());
+    assert!(workers.insert(connection));
+    let dir = temp_dir("remote-tokens");
+    let runner = RemoteJobRunner {
+        workers,
+        host: "lane-host".to_string(),
+        policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
+    };
+    let job = |key: &str| JobHandle(key.to_string());
+    assert_eq!(
+        runner
+            .reported_tokens(&job("t-0-activation-1000-1"))
+            .unwrap(),
+        Some(4321)
+    );
+    assert_eq!(
+        runner
+            .reported_tokens(&job("t-0-activation-1000-2"))
+            .unwrap(),
+        None
+    );
 }
 
 #[test]

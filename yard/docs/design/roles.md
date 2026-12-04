@@ -402,7 +402,7 @@ An `unsettled`, `timeout` or `failed` activation is started once more, fresh, wi
 
 ### Rules for starts and stops
 
-- The daily cap. `max_tokens_per_day` counts a UTC day. It sums the tokens each ended activation's job reported, the last figure each running one reported, and the tokens of the jobs they delegated (below). A job that reports no usage counts 0 and its end event carries `usage: "unknown"`.
+- The daily cap. `max_tokens_per_day` counts a UTC day. It sums the tokens each ended activation's job reported, the last figure each running one reported, and the tokens of the jobs they delegated (below). A job that reports no usage counts 0 and the activation's end record, the `activations` row that `yard activation show` prints, carries `usage: "unknown"`; the end writes no ticket event, since an activation may have no ticket.
 - A start the cap blocks stays `queued` and starts when the day turns, in the order queued. `owner` gets one alert per role per day, at the first blocked start, with the tokens used and the cap. A start from a `note` the owner wrote is never blocked by the cap.
 - `yard activation stop` ends an activation with reason `stopped`. It starts no restart and posts no alert; the next event on the subject starts an activation as usual. `timeout` means only that `activation_max_minutes` passed.
 - A park starts one activation, kind `park`. The park topic that parks.md opens in the same transaction starts nothing: it is that activation's thread, and a later post in it while the ticket is parked is an event on the park subject, never a `topic` activation.
