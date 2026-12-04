@@ -1121,7 +1121,7 @@ mod tests {
             body: body.to_string(),
         };
         store
-            .new_post_with(&new, &[], &[], Some(HEADLINE), Some(&asked))
+            .new_post_with(&new, &[], &[], Some(HEADLINE), (None, None), Some(&asked))
             .unwrap()
     }
 

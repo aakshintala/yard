@@ -24,8 +24,8 @@ use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
     CliError, Command, CommitmentCommand, DecisionCommand, JobCommand, LessonCommand, Output, Pace,
-    ParkCommand, SessionCommand, TicketCommand, adopted, execute_store_guarded, named, outcome,
-    set_by, stop_jobs, wait_output,
+    ParkCommand, SessionCommand, TicketCommand, TopicCommand, WorkCommand, adopted,
+    execute_store_guarded, named, outcome, set_by, stop_jobs, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -644,7 +644,10 @@ fn age(minutes: i64) -> String {
 /// on the board under. Elsewhere admin may still name itself. Runs on the
 /// request as sent, before yardd fills an absent `--by` with the actor.
 fn refuse_reserved(command: &Command) -> Result<(), CliError> {
-    let board = matches!(command, Command::Post { .. } | Command::Close { .. });
+    let board = matches!(
+        command,
+        Command::Post { .. } | Command::Close { .. } | Command::Work { .. } | Command::Topic { .. }
+    );
     // A park's topic is closed by the store when the park ends, never by a
     // caller who names yardd: that would leave the ticket stopped and
     // unlisted.
@@ -717,6 +720,8 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Read { .. }
         | Command::Close { .. }
         | Command::Wait { .. }
+        | Command::Work { .. }
+        | Command::Topic { .. }
         | Command::Token { .. }
         | Command::Owner { .. }
         | Command::Commitment { .. }
@@ -767,6 +772,12 @@ fn claimed_name(command: &Command) -> Option<&str> {
         }
         | Command::Park {
             command: ParkCommand::Move { by, .. },
+        }
+        | Command::Work {
+            command: WorkCommand::Open { by, .. },
+        }
+        | Command::Topic {
+            command: TopicCommand::Place { by, .. },
         } => by.as_deref(),
         Command::Ticket {
             command: TicketCommand::New(new),
