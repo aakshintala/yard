@@ -28,11 +28,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{Shared, holder};
+use super::Shared;
 use crate::config::Config;
 use crate::dispatcher::{held_and_running, lanes_in_use};
 use crate::ports::clock::Clock;
-use crate::store::{Caps, Store};
+use crate::store::Store;
 use crate::types::{TicketId, Timestamp};
 
 /// Connections served at once.
@@ -624,23 +624,11 @@ impl Console {
     pub fn system(&self) -> Result<Value, crate::store::StoreError> {
         let store = Store::open_configured(&self.config, self.clock.clone())?;
         let state = self.shared.lock().clone();
-        let service_host = &self.config.service.host;
         let mut hosts = Vec::new();
-        for (name, host) in &self.config.hosts {
-            let caps = store.caps(name)?.unwrap_or(Caps {
-                lanes: host.lanes,
-                builds: host.builds,
-            });
-            let builds_busy = match name == service_host {
-                true => self.shared.slots.in_use(),
-                false => 0,
-            };
-            // Only the service host runs passes here; another host's lanes
-            // are its claims as the cap counts them.
-            let (held, running) = match name == service_host {
-                true => held_and_running(&store, &self.shared, name)?,
-                false => (store.held_by(&holder(name))?, Default::default()),
-            };
+        for name in self.config.hosts.keys() {
+            let caps = crate::dispatcher::caps(&store, &self.config, &self.shared, name)?;
+            let builds_busy = self.shared.slots(name).in_use();
+            let (held, running) = held_and_running(&store, &self.config, &self.shared, name)?;
             let lanes = lanes_in_use(&store, &held, &running, None)?;
             hosts.push(json!({
                 "name": name,
