@@ -8,7 +8,7 @@
 use crate::config::{ASK_MAX_BYTES, PREAMBLE_MAX_BYTES, Role};
 use crate::store::{
     ALWAYS_HEADING, Commitment, CommitmentState, Decision, DecisionKind, EarlierActivation, Lesson,
-    Matched, Post, RepoDecision, Store, StoreError, Subject, SubjectKind, always_part_len,
+    Matched, Post, RepoDecision, Store, StoreError, Subject, SubjectKind, Trigger, always_part_len,
     render_always,
 };
 use crate::types::{TicketId, Timestamp};
@@ -168,7 +168,12 @@ fn about(store: &Store, subject: Subject) -> Result<About, BriefError> {
                 .map(|post| store.post(post).map(|post| post.ticket))
                 .transpose()?
                 .flatten();
-            (commitment.ticket.or(fired), None, None)
+            // A topic's answer may name no ticket: the topic's own is used.
+            let topic = match Trigger::parse(&commitment.trigger) {
+                Ok(Trigger::TopicClosed(root)) => store.topic(root)?.root.ticket,
+                _ => None,
+            };
+            (commitment.ticket.or(fired).or(topic), None, None)
         }
         SubjectKind::Improve => return Err(BriefError::Improve),
     };
@@ -2642,6 +2647,35 @@ mod tests {
             );
             assert!(!decisions.contains("RULE ON OTHER"), "{decisions}");
         }
+    }
+
+    #[test]
+    fn a_due_subject_on_a_topic_closed_by_a_ticketless_answer_takes_the_topics_ticket() {
+        let (store, _clock) = store();
+        let t1 = ticket(&store, "subject", &[]).id;
+        let other = ticket(&store, "other", &[]).id;
+        decide(&store, Some(t1), "RULE ON T1", NewReach::default());
+        decide(&store, Some(other), "RULE ON OTHER", NewReach::default());
+        let root = write(&store, PostKind::Question, Some(t1), "A topic?");
+        let on_topic = store
+            .add_commitment(ROLE, &format!("topic:{}:closed", root.id), "follow up", 30)
+            .unwrap();
+        // The answer names no ticket, though its topic is on `t1`.
+        let answer = NewPost {
+            sender: ROLE.to_string(),
+            addressee: Some("surveyor".to_string()),
+            kind: PostKind::Answer,
+            ticket: None,
+            reply_to: Some(root.id),
+            body: "Done.".to_string(),
+        };
+        store.new_post(&answer).unwrap();
+        let fired = store.commitment(on_topic.id).unwrap();
+        assert!(fired.fired_post.is_some());
+        let built = brief(&store, &format!("due:{}", on_topic.id));
+        let decisions = part(&built, "Decisions");
+        assert!(decisions.contains("RULE ON T1"), "{decisions}");
+        assert!(!decisions.contains("RULE ON OTHER"), "{decisions}");
     }
 
     #[test]
