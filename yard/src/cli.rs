@@ -1171,6 +1171,16 @@ pub struct LivePorts {
     pub jobs: LiveJobRunner,
 }
 
+/// The `yard` CLI that git's credential helper runs. yardd wires the
+/// adapters with its own path, for `yardd supervise`, but `credential` is a
+/// `yard` command, so the helper runs the `yard` beside it.
+fn cli_binary(exe: &Path) -> PathBuf {
+    match exe.file_name().is_some_and(|name| name == "yardd") {
+        true => exe.with_file_name("yard"),
+        false => exe.to_path_buf(),
+    }
+}
+
 /// Wire the live adapters from the config for a ticket in `repo`, with
 /// `yard` as the binary the job runner starts supervisors with. GitHub calls
 /// are logged through a connection of their own, and use the tokens in
@@ -1199,7 +1209,7 @@ pub fn live_ports(
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
     git.credential_config = config.source.clone().or(git.credential_config.take());
-    git.yard = Some(yard.to_path_buf());
+    git.yard = Some(cli_binary(yard));
     let github = live_github(config, &repo.base_branch, tokens)?;
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
         yard: yard.to_path_buf(),
@@ -4563,6 +4573,29 @@ esac
             "POST /repos/example/widgets/pulls" => reply("", 201, pull),
             other => reply("", 404, &format!("unexpected `{other}`")),
         }
+    }
+
+    /// yardd wires the adapters with its own path. Its lanes' credential
+    /// helper still runs `yard credential`, since yardd has no such command.
+    #[test]
+    fn a_lane_wired_by_yardd_asks_the_yard_beside_it_for_credentials() {
+        let dir = temp_dir("helper-binary");
+        let key = key_file("cli-helper-binary");
+        let text = testing::text("yard.db")
+            .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1)
+            .replacen("\"keys/reviewer.pem\"", &format!("{key:?}"), 1);
+        let path = dir.join("yard.toml");
+        std::fs::write(&path, text).unwrap();
+        let config = Config::load(&path).unwrap();
+        let tokens = TokenCache::default();
+        let bin = dir.join("bin");
+        let wired = |exe: &str| {
+            let live = live_ports(&config, &bin.join(exe), None, &tokens).unwrap();
+            live.git.yard
+        };
+        assert_eq!(wired("yardd"), Some(bin.join("yard")));
+        assert_eq!(wired("yard"), Some(bin.join("yard")));
+        let _ = std::fs::remove_file(&key);
     }
 
     /// Adapters wired twice from one cache make one token between them.
