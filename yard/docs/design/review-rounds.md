@@ -164,6 +164,7 @@ New `GET /api/rounds?days=<n>` (default 7, at most 90): over the tickets whose `
 | `tickets` | integer | Tickets counted |
 | `per_ticket[]` | `{rounds, tickets}` | Tickets by fix-round count, buckets `0`, `1`, `2`, `3`, `4+`, as the Evidence table |
 | `by_cause[]` | `{cause, rounds, share}` | Fix rounds by cause, `rounds` a number with one decimal place, and each cause's share of all fix rounds in the window, `share` in whole percent |
+| `description_notes[]` | `{filer, notes}` | Missing-part notes sent in the window (`descriptions.md`, section 3), per filer as the ticket stores it, most first. Over the window by note time, not by merge |
 
 A fix round's causes: a round whose fix job was sent `n` findings gives 1/`n` of a round to the cause, at the time the store is read, of each. A round sent two `implementation` findings and one `test_gap` finding counts as two thirds of a round of `implementation` and one third of `test_gap`. There is no `mixed` row: the Evidence used one for its ten hand-read tickets, and at a few hundred rounds a week a catch-all row would hide what to fix. The System or Activity tab shows `by_cause` as one table; layout follows console-api.md's rules.
 

@@ -170,7 +170,17 @@ impl Server {
             }
             // The record names the actor, never a name the caller typed.
             let mut request = request.clone();
-            set_by(&mut request.command, &caller.actor.name(), false);
+            // A ticket's filer is who filed it: another actor's typed name
+            // would send the missing-part note and the count to the wrong
+            // role, so only admin, which may name a role, keeps its own.
+            let files = matches!(
+                request.command,
+                Command::Ticket {
+                    command: TicketCommand::New(_)
+                }
+            );
+            let typed = files && matches!(caller.actor, super::actor::Actor::Admin);
+            set_by(&mut request.command, &caller.actor.name(), files && !typed);
             if let Command::Claim { holder, .. } = &mut request.command
                 && holder.is_none()
             {
@@ -634,6 +644,15 @@ fn refuse_reserved(command: &Command) -> Result<(), CliError> {
     if matches!(command, Command::Close { by, .. } if by == "yardd") {
         return Err(CliError::Service(
             "yardd takes no close from yardd on the socket; yardd closes its own topics".into(),
+        ));
+    }
+    // A ticket yardd filed is its own failure report and gets no note: like
+    // `owner`, `yardd` is reserved, and no caller files one as yardd under
+    // any `enforce` value. yardd files its own in the store, not here.
+    if matches!(command, Command::Ticket { command: TicketCommand::New(new) } if new.by.as_deref() == Some("yardd"))
+    {
+        return Err(CliError::Service(
+            "yardd takes no ticket filed by yardd on the socket; yardd is reserved and files its own".into(),
         ));
     }
     match claimed_name(command) {

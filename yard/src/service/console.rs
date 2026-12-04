@@ -415,6 +415,16 @@ impl Console {
                 let names = self.config.role_names();
                 self.read("/api/roles", |store| roles::list(store, &names).map(Some))
             }
+            "/api/rounds" => {
+                let query = target.split('#').next().unwrap_or("");
+                let query = query.split_once('?').map_or("", |(_, query)| query);
+                match rounds::days(query) {
+                    Some(days) => {
+                        self.read("/api/rounds", |store| rounds::report(store, days).map(Some))
+                    }
+                    None => Answer::error(400, true),
+                }
+            }
             "/api/needs-you" => {
                 self.read("/api/needs-you", |store| topics::needs_you(store).map(Some))
             }
@@ -828,6 +838,7 @@ mod actions;
 mod activity;
 mod passkey;
 mod roles;
+mod rounds;
 #[cfg(test)]
 use passkey::CHALLENGE_LIFE;
 pub use passkey::relying_party;

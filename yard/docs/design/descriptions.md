@@ -47,6 +47,8 @@ The check, word for word:
 
 > Does the ticket say, in words a reader who has not seen the code follows, what goes wrong today and what is different after? Read meaning, not headings: a problem under "What happens" or "Why" counts. If either is missing, or only restates the title or Done when, name which in your answer's `DESCRIPTION:` line.
 
+`DESCRIPTION:` is one of `ok`, `problem`, `after`, `problem,after`, on the line before the `yard-questions` block. A missing or malformed line counts as `ok`, sends no note, and is recorded as a warning on the job (D-86-1).
+
 Why it does not park. A product repo that yard serves may rule that no check refuses or blocks on what a body says, and the first one does: its earlier tools once gated on body wording, and lanes spent rounds fixing prose, not code. A park here would also come at the worst moment, after a lane has a slot. The question pass still asks its questions when a ticket is too unclear to build; that is a different test, of whether a lane can do the work.
 
 Rejected: a refusal in `yard ticket create` of a body without the two headings. A heading with nothing useful under it passes such a check, an issue with the meaning under other headings fails it, and an imported issue (move.md) cannot be refused.
@@ -60,7 +62,7 @@ Who the filer is. A ticket records `filed_by`, which it does not today:
 | `yard import` | The role `[import] triage` names |
 | A row from before the column | `unknown` |
 
-A note for a ticket whose filer is `unknown` goes to the role `[tickets] unknown_filer` names, and such a ticket is never exempt. The key has no default: a role's name is config, not a constant.
+A filer that is not a configured role, `admin` and `owner` included, has its note sent to `[tickets] unknown_filer`. Counts are kept under the filer stored on the ticket. A ticket whose filer is `unknown` is never exempt. The key has no default: a role's name is config, not a constant (D-86-1).
 
 For an imported issue the filer is the triage role (`[import] triage`, move.md), which writes the two parts when it triages. In practice the problem is usually there under some heading and the outcome is the part missing.
 

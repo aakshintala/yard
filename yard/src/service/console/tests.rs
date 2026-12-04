@@ -878,6 +878,7 @@ mod activity;
 mod parks;
 mod passkey;
 mod roles;
+mod rounds;
 mod tickets;
 mod topics;
 mod writes;

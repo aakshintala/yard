@@ -656,6 +656,8 @@ fn an_answer_unparks_a_ticket_parked_on_questions() {
         let jobs = world.lanes.jobs.lock().unwrap();
         let questions = JobOutput::Questions {
             questions: vec!["Fade or cut?".to_string()],
+            description: Default::default(),
+            warning: None,
         };
         jobs.script(JobKind::Questions, JobState::Succeeded, questions);
     }
@@ -4151,6 +4153,102 @@ fn under_on_a_worker_creates_no_ticket_through_the_command() {
     let filed = ask_as(&world, &new, role_uid(), Some(&flywheel));
     assert!(matches!(filed, Response::Ok(_)), "{filed:?}");
     assert_eq!(world.store.list_tickets().unwrap().len(), 1);
+}
+
+/// A ticket's filer is the caller, not a name it types: under `warn` a role
+/// that types another role's name is filed under its own, nobody files as
+/// yardd, and admin, which may name a role, keeps what it types.
+#[test]
+fn a_ticket_is_filed_by_its_caller_and_never_by_yardd() {
+    let world = enforcing("warn-filer", "warn");
+    let flywheel = role_token(&world, "flywheel");
+    let new = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
+    let with = |by: &str| -> Vec<String> {
+        new.iter()
+            .map(|word| word.to_string())
+            .chain(["--by".to_string(), by.to_string()])
+            .collect()
+    };
+    let ask = |by: &str, uid: u32, token: Option<&str>| {
+        let args = with(by);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ask_as(&world, &args, uid, token)
+    };
+    for (uid, token) in [(role_uid(), Some(flywheel.as_str())), (own(), None)] {
+        let error = refusal(ask("yardd", uid, token));
+        assert!(error.contains("ticket filed by yardd"), "{error}");
+    }
+    assert!(world.store.list_tickets().unwrap().is_empty());
+    let filed = ask("surveyor", role_uid(), Some(&flywheel));
+    assert!(matches!(filed, Response::Ok(_)), "{filed:?}");
+    let filed = ask("surveyor", own(), None);
+    assert!(matches!(filed, Response::Ok(_)), "{filed:?}");
+    let filers: Vec<String> = world
+        .store
+        .list_tickets()
+        .unwrap()
+        .into_iter()
+        .map(|ticket| ticket.filed_by)
+        .collect();
+    assert_eq!(filers, ["flywheel", "surveyor"]);
+}
+
+/// `yardd` is reserved like `owner`: under every `enforce` value, from
+/// admin, another uid and a role, `ticket new --by yardd` is refused and
+/// files nothing. yardd's own filing, in the store, still records `yardd`.
+#[test]
+fn the_socket_refuses_a_ticket_filed_by_yardd_and_yardd_still_files_its_own() {
+    let new = [
+        "ticket",
+        "new",
+        "--repo",
+        "example/widgets",
+        "--title",
+        "T",
+        "--by",
+        "yardd",
+    ];
+    for enforce in ["off", "warn", "on"] {
+        let world = enforcing(&format!("new-by-yardd-{enforce}"), enforce);
+        let flywheel = role_token(&world, "flywheel");
+        let peers = [
+            (own(), None),
+            (own() + 1, None),
+            (role_uid(), Some(flywheel.as_str())),
+        ];
+        for (peer, token) in peers {
+            let error = refusal(ask_as(&world, &new, peer, token));
+            assert!(
+                error.contains("yardd is reserved"),
+                "as {peer} under {enforce}: {error}"
+            );
+        }
+        assert!(world.store.list_tickets().unwrap().is_empty(), "{enforce}");
+    }
+    let world = World::new("new-by-yardd-internal");
+    let on = world.ticket("a", TicketKind::Task);
+    let lease = Duration::from_secs(60);
+    world.store.claim(on, "lane-a", lease).unwrap();
+    let held = yard::store::Held {
+        ticket: on,
+        holder: "lane-a",
+        lease,
+    };
+    let flake = NewTicket {
+        github_issue: None,
+        repo: "example/widgets".to_string(),
+        title: "Flake".to_string(),
+        body: String::new(),
+        kind: TicketKind::Bug,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let filed = world
+        .store
+        .file_once(held, "flake.filed", &[("t1".to_string(), flake)], &[])
+        .unwrap();
+    assert_eq!(world.store.ticket(filed[0]).unwrap().filed_by, "yardd");
 }
 
 /// A world with two hosts: `lane-host`, in yardd, with one lane, and

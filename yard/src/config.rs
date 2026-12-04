@@ -45,6 +45,10 @@ pub struct Config {
     /// Optional: the console over HTTP. Absent, `yardd` opens no TCP port.
     #[serde(default)]
     pub console: Option<Console>,
+    /// Required, but read as absent here so the error names the key: an
+    /// empty `unknown_filer` fails the load below.
+    #[serde(default)]
+    pub tickets: Tickets,
     /// Per-role settings, by role name. A role with no table takes the
     /// defaults. The roles are its keys and [`DEFAULT_ROLES`].
     #[serde(default)]
@@ -58,6 +62,17 @@ pub struct Config {
     /// config from a check's clean environment.
     #[serde(skip)]
     pub source: Option<PathBuf>,
+}
+
+/// `[tickets]`: who hears of a ticket whose filer is not a role.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tickets {
+    /// The role sent the missing-part note of a ticket whose filer is not
+    /// a configured role (`docs/design/descriptions.md`, section 3). No
+    /// default: a role's name is config, and an empty one fails the load.
+    #[serde(default)]
+    pub unknown_filer: String,
 }
 
 /// One role's settings (`docs/design/roles.md`, section 1).
@@ -803,7 +818,7 @@ pub enum ConfigError {
 /// Names that are not roles: the owner, yardd's own uid and every
 /// addressee. A role name also lands in URL paths and identity names, so
 /// it is held to a plain charset.
-const RESERVED_NAMES: [&str; 3] = ["owner", "admin", "all"];
+const RESERVED_NAMES: [&str; 4] = ["owner", "admin", "all", "yardd"];
 
 /// The role names of a config with no `[roles]` table.
 pub const DEFAULT_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
@@ -875,6 +890,7 @@ impl Config {
             roles,
             parks,
             workflows,
+            unknown_filer: self.tickets.unknown_filer.clone(),
         }
     }
 
@@ -1014,7 +1030,7 @@ impl Config {
         {
             return Err(serde::de::Error::custom(format!(
                 "[roles.{name:?}]: a role name is lowercase letters, digits, - and _, \
-                 and not owner, admin or all"
+                 and not owner, admin, all or yardd"
             )));
         }
         config
@@ -1061,6 +1077,26 @@ impl Config {
         // A bare `delegate` is looked up on `PATH`, not beside the file.
         if jobs.delegate.components().count() > 1 {
             resolve(&mut jobs.delegate);
+        }
+        let filer = &config.tickets.unknown_filer;
+        if filer.is_empty() {
+            return Err(serde::de::Error::custom(
+                "[tickets] unknown_filer is required: name the role that hears of tickets \
+                 whose filer is not a role",
+            ));
+        }
+        if !config.role_names().contains(&filer.as_str()) {
+            return Err(serde::de::Error::custom(format!(
+                "[tickets] unknown_filer = {filer:?} names no configured role"
+            )));
+        }
+        // The note is a post to this name, and a post's addressee starts
+        // with a letter.
+        if !filer.starts_with(|c: char| c.is_ascii_lowercase()) {
+            return Err(serde::de::Error::custom(format!(
+                "[tickets] unknown_filer = {filer:?} cannot be written to: a role that \
+                 hears of tickets starts with a lowercase letter"
+            )));
         }
         Ok(config)
     }
@@ -1332,7 +1368,7 @@ mod tests {
     fn with_models(body: &str) -> String {
         let text = testing::text("yard.db");
         let start = text.find("[models]").unwrap();
-        let end = text.find("# yardd: the service").unwrap();
+        let end = text.find("# The role sent the note").unwrap();
         format!("{}{body}\n{}", &text[..start], &text[end..])
     }
 
@@ -1710,6 +1746,7 @@ mod tests {
             "owner",
             "admin",
             "all",
+            "yardd",
         ] {
             let text = format!("{full}\n[roles.{name}]\n");
             let error = Config::parse(&text, Path::new("")).unwrap_err();
@@ -1718,8 +1755,10 @@ mod tests {
                 "{name}: {error}"
             );
         }
-        let text = format!("{full}\n[roles.code-review_2]\n");
-        assert!(Config::parse(&text, Path::new("")).is_ok());
+        for name in ["code-review_2", "1st", "_triage"] {
+            let text = format!("{full}\n[roles.{name}]\n");
+            assert!(Config::parse(&text, Path::new("")).is_ok(), "{name}");
+        }
     }
 
     #[test]
@@ -1909,6 +1948,42 @@ mod tests {
                 .as_deref(),
             Some("127.0.0.1:7879")
         );
+    }
+
+    #[test]
+    fn tickets_unknown_filer_is_required_and_must_name_a_role() {
+        let full = testing::text("yard.db");
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert_eq!(config.tickets.unknown_filer, "surveyor");
+        assert_eq!(config.park_routing().unknown_filer, "surveyor");
+        let line = "[tickets]\nunknown_filer = \"surveyor\"\n";
+        assert!(full.contains(line));
+        let absent = full.replacen(line, "", 1);
+        let error = Config::parse(&absent, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("[tickets] unknown_filer"), "{error}");
+        let empty = full.replacen(line, "[tickets]\n", 1);
+        let error = Config::parse(&empty, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("[tickets] unknown_filer"), "{error}");
+        for name in ["nobody", "owner", "admin"] {
+            let text = full.replacen(
+                "unknown_filer = \"surveyor\"",
+                &format!("unknown_filer = \"{name}\""),
+                1,
+            );
+            let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+            assert!(error.contains("[tickets] unknown_filer"), "{error}");
+        }
+        let added = full.replacen(
+            "unknown_filer = \"surveyor\"",
+            "unknown_filer = \"triage\"",
+            1,
+        ) + "\n[roles.triage]\n";
+        let config = Config::parse(&added, Path::new("")).unwrap();
+        assert_eq!(config.park_routing().unknown_filer, "triage");
     }
 
     #[test]
