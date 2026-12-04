@@ -869,7 +869,12 @@ impl World {
                 };
                 // The conductor appends questions and their park together.
                 let job = self.job();
-                self.push(Event::QuestionsAsked { job, questions });
+                self.push(Event::QuestionsAsked {
+                    job,
+                    questions,
+                    description: Default::default(),
+                    warning: None,
+                });
                 if let Position::Park(report) = position(self.kind, &self.events, None).position {
                     self.push(Event::Parked(report));
                 }
@@ -1159,6 +1164,8 @@ fn any_event(rng: &mut Rng) -> Event {
         1 => Event::QuestionsAsked {
             job,
             questions: (0..rng.below(2)).map(|n| format!("q{n}")).collect(),
+            description: Default::default(),
+            warning: None,
         },
         2 => Event::QuestionsAnswered { by },
         3 => Event::Diagnosed {
@@ -1372,6 +1379,8 @@ fn reviewed(findings: &[i64]) -> Vec<Event> {
         Event::QuestionsAsked {
             job: JobId(1),
             questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
         },
         Event::Built {
             job: JobId(2),
@@ -1516,6 +1525,8 @@ fn the_park_check_fails_on_a_fold_that_runs_past_its_own_park() {
         Event::QuestionsAsked {
             job: JobId(1),
             questions: vec!["Which flag name?".to_string()],
+            description: Default::default(),
+            warning: None,
         },
     ];
     let Position::Park(report) = position(TicketKind::Task, &events, None).position else {

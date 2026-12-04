@@ -45,7 +45,7 @@ use crate::ports::job_runner::{JobHandle, JobRunner, Usage};
 use crate::store::{EventRow, Store, StoreError, UnfinishedJob};
 use crate::types::TicketId;
 
-use gate::{BuildSlots, Gated};
+use gate::{BuildSlots, Gated, Starts};
 use hold::HoldMerges;
 
 /// The name passes on `host` hold their claims under. `yard run` uses the
@@ -61,6 +61,8 @@ pub struct Shared {
     /// Held across one admission's store reads, so admissions do not race
     /// each other while `state` stays free for everyone else.
     admission: Mutex<()>,
+    /// The fence between each ticket's job starts and the owner's Stop.
+    pub starts: Starts,
     /// One `BuildSlots` per host, made on first use with the cap
     /// [`Shared::new`] was given; the dispatcher sets each host's cap.
     slots: Mutex<HashMap<String, Arc<BuildSlots>>>,
@@ -78,6 +80,15 @@ pub struct Shared {
 
 /// The longest reason a pause may carry, in bytes.
 pub const PAUSE_REASON_MAX: usize = 200;
+
+/// The one plain line a pause is recorded under on the board and in the
+/// activity: "Paused launching: <reason>".
+pub fn pause_line(reason: Option<&str>) -> String {
+    match reason {
+        Some(reason) => format!("Paused launching: {reason}"),
+        None => "Paused launching".to_string(),
+    }
+}
 
 /// A pause's reason as it is held: `None` for none or a blank one; refused
 /// when it is more than one line or over [`PAUSE_REASON_MAX`] bytes.
@@ -106,6 +117,10 @@ pub struct State {
     /// Why, when the pause was given a reason: one line, at most
     /// [`PAUSE_REASON_MAX`] bytes. Cleared by a resume.
     pub pause_reason: Option<String>,
+    /// Who paused, while paused: `owner` for the console's button, else
+    /// the actor the socket resolved (`admin` with none given). Cleared by a
+    /// resume.
+    pub paused_by: Option<String>,
     /// Repos whose main is red: nothing new launches there and merges wait.
     pub red: BTreeSet<String>,
     /// The PRs whose merge waited on each red main, counted when it turns
@@ -165,6 +180,7 @@ impl Shared {
         Shared {
             state: Mutex::new(State::default()),
             admission: Mutex::new(()),
+            starts: Starts::default(),
             slots: Mutex::new(HashMap::new()),
             first_cap: build_cap,
             caps: Mutex::new(()),
@@ -290,6 +306,7 @@ pub fn run_pass(
     let jobs = Gated {
         jobs: ports.jobs,
         slots: &slots,
+        starts: &shared.starts,
         apply_caps: &apply_caps,
         store: ports.store,
         holder: &held_by,
@@ -851,6 +868,7 @@ pub fn main() -> Result<(), ServiceError> {
             config: config.clone(),
             clock: clock.clone(),
             shared: shared.clone(),
+            lanes: lanes.clone(),
             timeout: Duration::from_secs(5),
         };
         std::thread::spawn(move || console.serve(tcp));

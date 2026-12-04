@@ -44,6 +44,7 @@ jobs:
         with:
           workspaces: yard
       - run: bash console/check.sh
+      - run: python3 -m unittest discover -s eval
       - if: steps.scope.outputs.docs_only != 'true'
         run: cargo fmt --check
       - if: steps.scope.outputs.docs_only != 'true'

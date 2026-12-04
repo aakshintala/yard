@@ -17,6 +17,74 @@ struct World {
     store: Store,
     shared: Arc<Shared>,
     clock: Arc<FakeClock>,
+    /// The lanes the console stops a ticket's jobs through.
+    lanes: Arc<Stops>,
+}
+
+/// Lanes that run no pass and record each ticket whose jobs they are asked
+/// to stop.
+#[derive(Default)]
+struct Stops(
+    std::sync::Mutex<Vec<TicketId>>,
+    /// Every stop fails, before it lists any job.
+    std::sync::atomic::AtomicBool,
+    /// Every stop leaves the job it was sent for in `unstopped` and answers
+    /// `Ok`, as the service's stop does when the runner cannot cancel one.
+    std::sync::atomic::AtomicBool,
+    /// The tickets whose stop ran while a Stop held their fence.
+    std::sync::Mutex<Vec<TicketId>>,
+);
+
+impl Stops {
+    fn stopped(&self) -> Vec<TicketId> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl Lanes for Stops {
+    fn pass(
+        &self,
+        _: TicketId,
+        _: &Shared,
+    ) -> Result<crate::conductor::Report, crate::conductor::ConductorError> {
+        unreachable!("the console runs no pass")
+    }
+
+    fn main_ci(
+        &self,
+        _: &str,
+    ) -> Result<crate::ports::github::BaseCi, crate::conductor::ConductorError> {
+        unreachable!("the console reads no main")
+    }
+
+    fn stop_jobs(
+        &self,
+        ticket: TicketId,
+        _: Option<&[String]>,
+        shared: &Shared,
+    ) -> Result<(), crate::service::ServiceError> {
+        self.0.lock().unwrap().push(ticket);
+        if shared.starts.is_stopping(ticket) {
+            self.3.lock().unwrap().push(ticket);
+        }
+        if self.2.load(std::sync::atomic::Ordering::SeqCst) {
+            shared.lock().unstopped.insert("job-key".into(), ticket);
+            return Ok(());
+        }
+        match self.1.load(std::sync::atomic::Ordering::SeqCst) {
+            true => Err(crate::service::ServiceError::UnknownHost("down".into())),
+            false => Ok(()),
+        }
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+    ) -> Result<Vec<crate::store::EventRow>, crate::conductor::ConductorError> {
+        unreachable!("the console adopts nothing")
+    }
 }
 
 impl Drop for World {
@@ -62,7 +130,15 @@ fn world_at(
     let dir = std::env::temp_dir().join(format!("yard-console-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let text = crate::config::testing::text("yard.db") + more;
+    let mut text = crate::config::testing::text("yard.db") + more;
+    // A host with a worker needs the address its worker connects to.
+    if more.contains("worker_token") {
+        text = text.replacen(
+            "\n[service]\n",
+            "\n[service]\nworker_listen = \"127.0.0.1:0\"\n",
+            1,
+        );
+    }
     let mut config = Config::parse(&text, &dir).unwrap();
     config.console = origin.map(|origin| crate::config::Console {
         listen: "127.0.0.1:7878".parse().unwrap(),
@@ -88,10 +164,12 @@ fn world_at(
             signed_writes,
         });
     }
+    let lanes = Arc::new(Stops::default());
     let console = Console {
         config: config.clone(),
         clock,
         shared: shared.clone(),
+        lanes: lanes.clone(),
         timeout,
     };
     std::thread::spawn(move || console.serve(listener));
@@ -102,6 +180,7 @@ fn world_at(
         store,
         shared,
         clock: fake,
+        lanes,
     }
 }
 
@@ -284,6 +363,7 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
     {
         let mut state = world.shared.lock();
         state.paused = true;
+        state.paused_by = Some("owner".to_string());
         state.red.insert("example/widgets".to_string());
     }
     let backups = world.dir.join("backups");
@@ -798,6 +878,7 @@ mod activity;
 mod parks;
 mod passkey;
 mod roles;
+mod rounds;
 mod tickets;
 mod topics;
 mod writes;

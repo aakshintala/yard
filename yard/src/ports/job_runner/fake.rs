@@ -53,18 +53,9 @@ impl FakeJobRunner {
 
     /// Say that jobs of `kind` run on `model` of `family` from now on.
     pub fn use_model(&self, kind: JobKind, model: &str, family: &str) {
-        self.use_entry(kind, model, family, 1);
-    }
-
-    /// [`FakeJobRunner::use_model`] with the entry's spend weight.
-    pub fn use_entry(&self, kind: JobKind, model: &str, family: &str, weight: u32) {
-        let model = JobModel {
-            model: model.to_string(),
-            family: family.to_string(),
-            provider: format!("model:{model}"),
-            weight,
-        };
-        self.models.borrow_mut().insert(kind, model);
+        self.models
+            .borrow_mut()
+            .insert(kind, JobModel::of(model, family));
     }
 
     /// Say that jobs of `kind` at `tier` pick from `list` by the live
@@ -193,6 +184,8 @@ fn default_output(kind: JobKind) -> JobOutput {
         },
         JobKind::Questions => JobOutput::Questions {
             questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
         },
         _ => JobOutput::None,
     }

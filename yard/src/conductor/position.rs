@@ -1013,6 +1013,8 @@ mod tests {
         Event::QuestionsAsked {
             job: JobId(9),
             questions: questions.iter().map(|q| q.to_string()).collect(),
+            description: Default::default(),
+            warning: None,
         }
     }
 

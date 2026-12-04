@@ -90,6 +90,8 @@ fn to_ci(world: &World, id: TicketId, pr: i64) {
             Event::QuestionsAsked {
                 job: JobId(1),
                 questions: Vec::new(),
+                description: Default::default(),
+                warning: None,
             },
             Event::Built {
                 job: JobId(2),
@@ -192,6 +194,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
         .set_job_model(
             job.id,
             &crate::ports::job_runner::JobModel::of("a-model", "codex"),
+            crate::types::Tier::Normal,
         )
         .unwrap();
     at(&world, 1_796_205_300_000);
@@ -236,6 +239,8 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
             Event::QuestionsAsked {
                 job: JobId(4),
                 questions: vec!["what a renamed tab shows".to_string()],
+                description: Default::default(),
+                warning: None,
             },
             Event::Parked(ParkReport {
                 step: Step::Questions,

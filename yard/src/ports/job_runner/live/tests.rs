@@ -91,7 +91,6 @@ impl Setup {
             effort: effort.map(str::to_string),
             family: name.to_string(),
             provider: format!("model:{name}"),
-            weight: 1,
         };
         let models = HashMap::from([
             (
@@ -815,15 +814,16 @@ fn each_model_job_kind_has_a_brief_and_the_examples_in_them_parse() {
 }
 
 /// The question pass runs after every claim and usually finds nothing, so its
-/// brief, as `prepare` assembles it, stays short around the ticket: under 200
-/// words for a `task`, which gets the two more checks, and under 120 for a
-/// `bug` or `sweep`.
+/// brief, as `prepare` assembles it, stays short around the ticket: under 360
+/// words for a `task`, which gets the two more checks and the description
+/// check again, and under 220 for a `bug` or `sweep`. The description check
+/// (`docs/design/descriptions.md`, section 3) is about 90 of them.
 #[test]
 fn the_question_brief_is_short() {
     for (kind, limit) in [
-        (TicketKind::Task, 200),
-        (TicketKind::Bug, 120),
-        (TicketKind::Sweep, 120),
+        (TicketKind::Task, 360),
+        (TicketKind::Bug, 220),
+        (TicketKind::Sweep, 220),
     ] {
         let prompt = question_prompt(kind);
         let ticket = "Add the widget\n\nIt should hold three items.";
@@ -900,8 +900,12 @@ fn every_block_kind_reads_a_status_line_with_no_trailing_newline() {
         ),
         (
             JobKind::Questions,
-            "```yard-questions\n{\"questions\": []}\n```",
-            JobOutput::Questions { questions: vec![] },
+            "DESCRIPTION: ok\n```yard-questions\n{\"questions\": []}\n```",
+            JobOutput::Questions {
+                questions: vec![],
+                description: Description::Ok,
+                warning: None,
+            },
         ),
         (
             JobKind::Verify,
@@ -917,6 +921,74 @@ fn every_block_kind_reads_a_status_line_with_no_trailing_newline() {
         let text = format!("Read it.\n\n{block}\nSTATUS: DONE");
         assert_eq!(parse_output(kind, &text, &sent), Some(output), "{kind}");
     }
+}
+
+/// A question pass's `DESCRIPTION:` line, on the line before its block,
+/// reads as one of four tokens. The whitespace around each part is trimmed,
+/// so `problem, after` reads as `problem,after`. A missing line or any other
+/// token reads as `ok` with a warning, and the job still parses.
+#[test]
+fn the_description_line_reads_four_tokens_and_anything_else_is_ok_with_a_warning() {
+    let block = "```yard-questions\n{\"questions\": []}\n```\nSTATUS: DONE";
+    let read = |line: &str| {
+        let text = format!("Read the ticket.\n\n{line}{block}");
+        match parse_output(JobKind::Questions, &text, &[]) {
+            Some(JobOutput::Questions {
+                description,
+                warning,
+                ..
+            }) => (description, warning),
+            other => panic!("{line:?}: {other:?}"),
+        }
+    };
+    for (line, expected) in [
+        ("DESCRIPTION: ok\n", Description::Ok),
+        ("DESCRIPTION: problem\n", Description::Problem),
+        ("DESCRIPTION: after\n", Description::After),
+        ("DESCRIPTION: problem,after\n", Description::Both),
+        // Trimmed around each token.
+        ("DESCRIPTION:  problem, after \n", Description::Both),
+    ] {
+        assert_eq!(read(line), (expected, None), "{line:?}");
+    }
+    for line in [
+        "",
+        "DESCRIPTION: fine\n",
+        "DESCRIPTION: after,problem\n",
+        "DESCRIPTION: problem\nSomething else.\n",
+        // Not on the line just before the block.
+        "DESCRIPTION: problem\n\n",
+        "DESCRIPTION: problem\n\n\n",
+    ] {
+        let (description, warning) = read(line);
+        assert_eq!(description, Description::Ok, "{line:?}");
+        let warning = warning.unwrap_or_else(|| panic!("{line:?}: no warning"));
+        assert!(warning.contains("DESCRIPTION:"), "{warning}");
+    }
+}
+
+/// Both question briefs carry the description check of
+/// `docs/design/descriptions.md` section 3 word for word, and the brief
+/// asks for the `DESCRIPTION:` line before the block.
+#[test]
+fn the_question_briefs_carry_the_description_check_word_for_word() {
+    let doc = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/design/descriptions.md");
+    let doc = fs::read_to_string(doc).unwrap();
+    let check = doc
+        .lines()
+        .find_map(|line| line.strip_prefix("> Does the ticket say"))
+        .map(|rest| format!("Does the ticket say{rest}"))
+        .unwrap();
+    for name in ["questions.md", TASK_QUESTIONS_BRIEF] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("briefs")
+            .join(name);
+        let brief = fs::read_to_string(path).unwrap();
+        assert!(brief.contains(&check), "{name}");
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/questions.md");
+    let brief = fs::read_to_string(path).unwrap();
+    assert!(brief.contains("DESCRIPTION: ok\n```yard-questions\n"));
 }
 
 /// A verify job may only report the findings it was sent. An id it was not
@@ -1647,11 +1719,13 @@ fn a_verify_adds_findings_and_holds_undecided_ones_for_surveyor() {
         verify("```yard-verify\n{\"open\": [7], \"surveyor\": [8]}\n```"),
         None
     );
-    let questions = "```yard-questions\n{\"questions\": [\"Which flag?\"]}\n```\nSTATUS: DONE";
+    let questions = "DESCRIPTION: problem\n```yard-questions\n{\"questions\": [\"Which flag?\"]}\n```\nSTATUS: DONE";
     assert_eq!(
         parse_output(JobKind::Questions, questions, &[]),
         Some(JobOutput::Questions {
             questions: vec!["Which flag?".to_string()],
+            description: Description::Problem,
+            warning: None,
         })
     );
     let behaviour = "```yard-review\n{\"findings\": []}\n```";
@@ -1704,14 +1778,13 @@ fn the_family_rules_are_against_the_recorded_authors() {
     assert_eq!(pick.chosen, None);
 }
 
-/// An entry of `family` named `model`, weight 1.
+/// An entry of `family` named `model`.
 fn entry(model: &str, family: &str) -> Model {
     Model {
         model: model.to_string(),
         effort: None,
         family: family.to_string(),
         provider: format!("p-{family}"),
-        weight: 1,
     }
 }
 
@@ -1946,12 +2019,10 @@ fn a_questions_job_that_ends_needing_context_with_its_questions_succeeded() {
         runner.wait_for(&job, MINUTE).unwrap(),
         Some(JobState::Succeeded)
     );
-    assert_eq!(
-        runner.result(&job).unwrap().output,
-        JobOutput::Questions {
-            questions: vec!["Refuse or drop?".to_string()]
-        }
-    );
+    let JobOutput::Questions { questions, .. } = runner.result(&job).unwrap().output else {
+        panic!("expected questions");
+    };
+    assert_eq!(questions, ["Refuse or drop?"]);
 
     let record = |status: &str, text: &str| serde_json::json!({ "status": status, "result": { "text": format!("{text}\nSTATUS: {status}") } });
     let empty = "```yard-questions\n{\"questions\": []}\n```\n";

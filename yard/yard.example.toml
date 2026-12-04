@@ -113,8 +113,7 @@ check_env = []
 # tiers are required.
 # Optional on an entry: provider, the subscription it draws on (default
 # model:<model>); quota_key, a limit inside the provider for this model
-# alone; weight, what a token on it costs against the cheapest, for the
-# spend brake (default 1).
+# alone.
 # Each review, behaviour and verify list needs an entry of a family outside
 # every build and fix list. A fix prefers the build's family.
 [models]
@@ -163,6 +162,13 @@ family = "family-b"
 model = "model-b"
 effort = "high"
 family = "family-b"
+
+# The role sent the note about a ticket that does not say what goes wrong
+# today or what changes after it, when the ticket's filer is not a configured
+# role: `admin`, `owner`, `unknown` (filed before filers were recorded) or a
+# role since removed. Required; it must name a role.
+[tickets]
+unknown_filer = "surveyor"
 
 # yardd: the service that owns the database and runs passes.
 [service]
@@ -220,7 +226,7 @@ worker_token_days = 30
 
 # Optional: the roles, one [roles.<name>] table each. The table names are
 # the roles: the names `yard status --role` takes and the console lists.
-# A name is lowercase letters, digits, - and _, and not owner, admin or all.
+# A name is lowercase letters, digits, - and _, and not owner, admin, all or yardd.
 # Absent, the roles are surveyor, flywheel and switchyard, with defaults.
 # [roles.coordinator]
 # Open commitments the role may have at most. Default 30.
