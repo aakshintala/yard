@@ -184,11 +184,19 @@ pub(super) fn lesson_command(
 }
 
 /// `yard lesson list --role <r> --subject <s>`: the kept lessons, then,
-/// when the budget cuts, the cut line and the lessons left out.
+/// when the budget cuts, the cut line and the lessons left out. The set and
+/// the cut are those of the role's brief for the subject: the bytes are
+/// those of part 5, heading and left-out line included.
 fn matched(store: &Store, config: &Config, role: &str, subject: &str) -> Result<Output, CliError> {
     let subject = Subject::parse(subject)?;
-    let budget = config.role(role).lessons_matched_max_bytes;
-    let matched = store.matched_lessons(role, subject, budget)?;
+    let settings = config.role(role);
+    let budget = settings.lessons_matched_max_bytes;
+    let matched = crate::brief::matched_lessons(store, role, &settings, subject).map_err(
+        |error| match error {
+            crate::brief::BriefError::Store(error) => CliError::from(error),
+            other => CliError::Usage(other.to_string()),
+        },
+    )?;
     let mut text = lines(&matched.kept);
     if !matched.left_out.is_empty() {
         let cut = format!(

@@ -252,6 +252,15 @@ pub fn render_always(lessons: &[Lesson]) -> String {
     rendered
 }
 
+/// Part 3's heading, as the brief renders it.
+pub const ALWAYS_HEADING: &str = "## Lessons, always\n\n";
+
+/// The bytes part 3 takes in a brief for `lessons`: its heading, the
+/// lessons and the closing newline. `lessons_always_max_bytes` bounds this.
+pub fn always_part_len(lessons: &[Lesson]) -> usize {
+    ALWAYS_HEADING.len() + render_always(lessons).len() + 1
+}
+
 /// A new lesson, or the replacement of one with `replaces`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewLesson {
@@ -439,7 +448,7 @@ impl Store {
                 .into_iter()
                 .filter(|lesson| lesson.always())
                 .collect();
-            Ok(render_always(&set).len())
+            Ok(always_part_len(&set))
         };
         let size = always(self)?;
         let id: i64 = self.conn.query_row(
@@ -578,6 +587,29 @@ impl Store {
         budget: usize,
     ) -> Result<Matched, StoreError> {
         let facts = self.subject_facts(subject)?;
+        self.matched_in(role, &facts, budget)
+    }
+
+    /// [`Store::matched_lessons`] with a `tool:` scope matched against
+    /// `rendered`, the subject as the brief shows it (section 2c), and every
+    /// matched lesson kept.
+    pub fn matched_lessons_in(
+        &self,
+        role: &str,
+        subject: Subject,
+        rendered: &str,
+    ) -> Result<Matched, StoreError> {
+        let mut facts = self.subject_facts(subject)?;
+        facts.text = rendered.to_string();
+        self.matched_in(role, &facts, usize::MAX)
+    }
+
+    fn matched_in(
+        &self,
+        role: &str,
+        facts: &SubjectFacts,
+        budget: usize,
+    ) -> Result<Matched, StoreError> {
         let mut matched: Vec<Lesson> = Vec::new();
         for lesson in self.live_lessons(role)? {
             if lesson.always() {
@@ -588,7 +620,7 @@ impl Store {
                 .iter()
                 .map(|scope| Scope::parse(scope))
                 .collect::<Result<Vec<_>, _>>()?;
-            if scopes.iter().any(|scope| scope.matches(&facts)) {
+            if scopes.iter().any(|scope| scope.matches(facts)) {
                 matched.push(lesson);
             }
         }
@@ -650,6 +682,9 @@ impl Store {
     /// a parked ticket's title and body and the park's payload, a
     /// commitment's trigger and text.
     fn subject_facts(&self, subject: Subject) -> Result<SubjectFacts, StoreError> {
+        // The repo of a `post` subject with no ticket that is a `repo`
+        // decision: the post's own.
+        let mut post_repo = None;
         let (ticket, text) = match (subject.kind, subject.id) {
             (SubjectKind::Topic, Some(id)) => {
                 let topic = self.topic(id)?;
@@ -662,6 +697,7 @@ impl Store {
             }
             (SubjectKind::Post, Some(id)) => {
                 let post = self.post(id)?;
+                post_repo = post.decision.and_then(|reach| reach.repo);
                 (post.ticket, post.body)
             }
             (SubjectKind::Park, Some(seq)) => {
@@ -686,14 +722,14 @@ impl Store {
             (SubjectKind::Due, Some(id)) => {
                 let commitment = self.commitment(id)?;
                 let text = format!("{}\n{}", commitment.trigger, commitment.text);
-                (commitment.ticket, text)
+                (self.commitment_ticket(&commitment)?, text)
             }
             (SubjectKind::Improve, _) => (None, String::new()),
             (_, None) => return Err(StoreError::BadSubject(subject.to_string())),
         };
         let repo = match ticket {
             Some(ticket) => Some(self.ticket(ticket)?.repo),
-            None => None,
+            None => post_repo,
         };
         Ok(SubjectFacts {
             kind: subject.kind,
@@ -874,7 +910,7 @@ mod tests {
         let (store, _) = store();
         note(&store, None, "x");
         let first = store.add_lesson(&fact(&["always"], "first"), 60).unwrap();
-        let size = render_always(std::slice::from_ref(&first)).len();
+        let size = always_part_len(std::slice::from_ref(&first));
         let before = snapshot(&store);
         let error = store
             .add_lesson(
@@ -913,8 +949,13 @@ mod tests {
     fn the_always_budget_counts_the_new_lesson_with_its_real_id() {
         let (store, _) = store();
         note(&store, None, "x");
-        // Exactly the rendered size of the set with this lesson as L-1.
-        let budget = "### fact\n- L-1: fits exactly\n".len();
+        // Exactly the size of part 3 with this lesson as L-1, its heading and
+        // closing newline included.
+        let budget = ALWAYS_HEADING.len() + "### fact\n- L-1: fits exactly\n".len() + 1;
+        let error = store
+            .add_lesson(&fact(&["always"], "fits exactly"), budget - 1)
+            .unwrap_err();
+        assert!(matches!(error, StoreError::AlwaysBudget { .. }), "{error}");
         store
             .add_lesson(&fact(&["always"], "fits exactly"), budget)
             .unwrap();
@@ -1132,6 +1173,30 @@ mod tests {
             ),
             Err(StoreError::NoParkEvent(1))
         ));
+    }
+
+    #[test]
+    fn the_always_budget_counts_the_heading_and_newline_the_brief_wraps_it_in() {
+        let (store, _) = store();
+        note(&store, None, "x");
+        let first = fact(&["always"], &"a".repeat(400));
+        let second = fact(&["always"], &"b".repeat(80));
+        // The lines alone are 505 bytes; the part with its wrapper is 526.
+        store.add_lesson(&first, 512).unwrap();
+        let before = snapshot(&store);
+        let error = store.add_lesson(&second, 512).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                StoreError::AlwaysBudget {
+                    max: 512,
+                    with: 526,
+                    ..
+                }
+            ),
+            "{error}"
+        );
+        assert_eq!(snapshot(&store), before);
     }
 
     #[test]
