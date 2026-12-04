@@ -2237,6 +2237,7 @@ mod thread_tests {
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             routing: Default::default(),
+            hints: Default::default(),
         };
         let all = super::super::MIGRATIONS;
         let upto = all
