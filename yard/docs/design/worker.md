@@ -248,7 +248,7 @@ Depends on: W1.
 Done when:
 - The `git` message and `RemoteGit` (in `src/ports/git/remote.rs`) cover all ten `Git` methods; `PortError` kinds survive the trip.
 - `yardd` uses `RemoteGit` for a worker host. The W1 rule that `clones` and `worktrees` match is removed.
-- `git` calls take the ticket's lock and do nothing if their connection has dropped; `remove_worktree` writes the `closed/<ticket>` tombstone and later calls for that ticket, but the two cleanup calls, fail, as does a `launch` for it at the moment of start. A test sends `push` after `remove_worktree` and `delete_branch` and the branch stays gone.
+- `git` calls take the ticket's lock and do nothing if their connection has dropped; `remove_worktree` writes the `closed/<ticket>` tombstone and later calls for that ticket, but the cleanup calls (`remove_worktree`, `delete_branch`, `save_closed`, `delete_closed`), fail, as does a `launch` for it at the moment of start. A test sends `push` after `remove_worktree` and `delete_branch` and the branch stays gone. `save_closed` after the tombstone saves nothing and succeeds, so a close that died between the removal and its event finishes; a test sends it.
 - The W1 end-to-end test runs a ticket from claim through `push.done`, with the worker's roots in a temp dir that `yardd`'s config does not name.
 
 ### W4. Caps and placement per host

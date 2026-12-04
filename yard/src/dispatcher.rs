@@ -705,15 +705,18 @@ pub fn admit(
             "{id} is stopped by {stop}: yard unpark it first"
         )));
     }
+    // The close in force: a request no park has followed. A close that
+    // parked and was unparked is over, so the ticket is ordinary work again.
+    let closing = store.close_requested()?.contains(&id);
     // A hold keeps ordinary work off the ticket; closing it on request goes on.
-    if store.is_held(id)? && !store.close_requested()?.contains(&id) {
+    if store.is_held(id)? && !closing {
         return Ok(Err(format!(
             "{id} is held: yard ticket hold {id} --clear lifts it"
         )));
     }
     // A blocked ticket waits behind its blocker whether this host holds it
     // or not; only a close runs past its blockers (#268).
-    if !events.iter().any(|event| event.name == "close.requested") {
+    if !closing {
         let blockers = store.open_blockers(id)?;
         if !blockers.is_empty() {
             let blockers: Vec<String> = blockers.iter().map(ToString::to_string).collect();
@@ -733,7 +736,6 @@ pub fn admit(
         let used = in_flight.iter().filter(|(on, _)| *on == host).count();
         // A close ends the ticket's work and starts none, so a ceiling at
         // or below the lanes in use never keeps it from stopping its job.
-        let closing = events.iter().any(|event| event.name == "close.requested");
         if used >= lanes as usize && !closing {
             return Ok(Err(format!("all {lanes} lanes on {host} are taken")));
         }
@@ -1813,6 +1815,85 @@ mod tests {
         store.close_ticket(blocker).unwrap();
         assert_eq!(dispatcher.tick().unwrap(), [held]);
         dispatcher.settle();
+    }
+
+    /// A close whose save parked and was unparked is over: admission treats
+    /// the ticket as ordinary work again, so it waits behind its open
+    /// blocker and for a free lane. While the close was in force it did
+    /// neither.
+    #[test]
+    fn an_unparked_failed_close_is_ordinary_work_to_admission() {
+        let config = config("failed-close-unparked");
+        let clock: Arc<dyn Clock> =
+            Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&config.database, clock).unwrap();
+        let blocker = ticket(&store, "blocker", &[]).id;
+        let blocked = ticket(&store, "blocked", &[blocker]).id;
+        let full = ticket(&store, "full", &[]).id;
+        let shared = Arc::new(Shared::new(1));
+        // Every lane of the host is held by tickets other than these.
+        let lanes = caps(&store, &config, &shared, &config.service.host)
+            .unwrap()
+            .lanes;
+        for n in 0..lanes {
+            let filler = ticket(&store, &format!("filler {n}"), &[]).id;
+            store
+                .claim(
+                    filler,
+                    &holder(&config.service.host),
+                    Duration::from_secs(3600),
+                )
+                .unwrap();
+        }
+        let admit = |id| {
+            admit(
+                &store,
+                &config,
+                &Failing,
+                &shared,
+                id,
+                None,
+                &mut Default::default(),
+            )
+            .unwrap()
+        };
+        let close = json!({"reason": "duplicate", "by": "flywheel"});
+        for id in [blocked, full] {
+            store.append_event(id, "close.requested", &close).unwrap();
+            // The close is in force: it runs past a blocker and a full host.
+            assert!(admit(id).is_ok(), "{id}");
+            // An admitted ticket counts as running; its pass is not run here.
+            shared.lock().running.remove(&id);
+            shared.lock().on_host.remove(&id);
+        }
+        for id in [blocked, full] {
+            let park = json!({"reason": "job_failed", "step": "after_merge"});
+            store.append_event(id, "parked", &park).unwrap();
+            store
+                .append_event(id, UNPARKED, &json!({ "by": "yard unpark" }))
+                .unwrap();
+        }
+        assert_eq!(
+            admit(blocked),
+            Err(format!(
+                "{blocked} is blocked by {blocker}: it runs once they close"
+            ))
+        );
+        assert_eq!(
+            admit(full),
+            Err(format!(
+                "all {lanes} lanes on {} are taken",
+                config.service.host
+            ))
+        );
+        // A later request is a close in force again.
+        for id in [blocked, full] {
+            store.append_event(id, "close.requested", &close).unwrap();
+            assert!(admit(id).is_ok(), "{id}");
+            // An admitted ticket counts as running; its pass is not run here.
+            shared.lock().running.remove(&id);
+            shared.lock().on_host.remove(&id);
+        }
     }
 
     /// Each pass ends with the next scripted error and records its run with

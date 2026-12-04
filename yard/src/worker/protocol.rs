@@ -207,12 +207,16 @@ impl GitCall {
     }
 
     /// Whether the call is one of those a closed ticket still takes: the
-    /// removals, and deleting its saved ref 30 days on.
+    /// removals, deleting its saved ref 30 days on, and the save a close
+    /// retries. A close that died after the worktree went but before it
+    /// recorded that retries the save, which finds no worktree and does
+    /// nothing; it never makes one.
     pub fn cleanup(&self) -> bool {
         matches!(
             self,
             GitCall::RemoveWorktree { .. }
                 | GitCall::DeleteBranch { .. }
+                | GitCall::SaveClosed { .. }
                 | GitCall::DeleteClosed { .. }
         )
     }

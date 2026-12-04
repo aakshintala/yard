@@ -10,8 +10,8 @@
 //! longer the live one it does nothing when its turn at the lock comes.
 //!
 //! `remove_worktree` writes the tombstone `<state>/closed/<ticket>` before it
-//! removes anything. After that every `git` call for the ticket but the two
-//! cleanup calls fails, as does a `launch`, so a late call from a dead pass
+//! removes anything. After that every `git` call for the ticket but the
+//! cleanup calls (the removals, `save_closed` and `delete_closed`) fails, as does a `launch`, so a late call from a dead pass
 //! cannot bring the worktree or branch back.
 
 pub mod protocol;
@@ -731,7 +731,7 @@ impl Worker {
 
     /// Run one `Git` port call under the ticket's lock, unless connection
     /// `number` has dropped by then, or the ticket is closed and the call is
-    /// not one of the two cleanup calls.
+    /// not one of the cleanup calls ([`GitCall::cleanup`]).
     fn git(
         &self,
         number: u64,
