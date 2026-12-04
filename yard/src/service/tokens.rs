@@ -77,6 +77,7 @@ pub fn token_command(
                 text: token,
                 code: 0,
                 raw: false,
+                notes: Vec::new(),
             })
         }
         TokenCommand::List => {
@@ -87,6 +88,7 @@ pub fn token_command(
                 text,
                 code: 0,
                 raw: false,
+                notes: Vec::new(),
             })
         }
         TokenCommand::Revoke { id, identity, all } => {
@@ -112,6 +114,7 @@ pub fn token_command(
                 text,
                 code: 0,
                 raw: false,
+                notes: Vec::new(),
             })
         }
         TokenCommand::Rotate => {
@@ -139,6 +142,7 @@ pub fn token_command(
                 text: token,
                 code: 0,
                 raw: false,
+                notes: Vec::new(),
             })
         }
     }

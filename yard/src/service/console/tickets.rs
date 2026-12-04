@@ -386,6 +386,7 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::FindingStuck => "a finding two verifies left open",
         ParkReason::Stopped => "its job was stopped by hand",
         ParkReason::Imported => "imported: a role says what it waits on",
+        ParkReason::HostLost => "its host was forgotten",
     }
 }
 

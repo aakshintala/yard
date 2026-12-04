@@ -127,6 +127,9 @@ pub enum ParkReason {
     /// Written by `yard import github` (move.md section 3): a role says what
     /// the ticket waits on, or that it is ready, before it starts.
     Imported,
+    /// `yard host forget` gave up the host the ticket was placed on: its
+    /// worktree went with the host, not with the change.
+    HostLost,
 }
 
 /// The short report the conductor writes when it stops a ticket: the step,

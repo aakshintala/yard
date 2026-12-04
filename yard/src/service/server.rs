@@ -23,10 +23,10 @@ use super::owner::owner_command;
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    CliError, Command, CommitmentCommand, DecisionCommand, ImportCommand, JobCommand, LaneCommand,
-    LessonCommand, Output, Pace, ParkCommand, RestartCommand, SessionCommand, TicketCommand,
-    TopicCommand, WorkCommand, adopted, execute_store_guarded, named, outcome, record_lane_stop,
-    set_by, stop_jobs, stop_why, wait_output,
+    CliError, Command, CommitmentCommand, DecisionCommand, HostCommand, ImportCommand, JobCommand,
+    LaneCommand, LessonCommand, Output, Pace, ParkCommand, RestartCommand, SessionCommand,
+    TicketCommand, TopicCommand, WorkCommand, adopted, execute_store_guarded, named, outcome,
+    record_lane_stop, set_by, stop_jobs, stop_why, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -475,6 +475,7 @@ impl Server {
                     text,
                     code: 0,
                     raw: false,
+                    notes: Vec::new(),
                 })
             }
             Command::Status { role: None, .. } => self.status(),
@@ -493,6 +494,33 @@ impl Server {
                 })?;
                 stop_jobs(&store, *ticket, by, why, state, &|key| {
                     self.lanes.stop_job(*ticket, key)
+                })
+            }
+            Command::Host {
+                command: HostCommand::Forget { host, by },
+            } => {
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let by = by.as_deref().unwrap_or("admin");
+                let now = crate::ports::job_runner::remote::now_ms();
+                let parked =
+                    super::hosts::forget(&store, &self.config, &self.shared, host, by, now)
+                        .map_err(|reason| {
+                            CliError::Service(format!("host forget {host}: {reason}"))
+                        })?;
+                let text = match parked.is_empty() {
+                    true => format!("{host} forgotten; no open ticket was placed on it"),
+                    false => parked
+                        .iter()
+                        .map(|id| format!("{id} parked: host_lost"))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                };
+                Ok(Output {
+                    value: serde_json::json!({"host": host, "parked": parked}),
+                    text,
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
                 })
             }
             Command::Restart {
@@ -526,6 +554,7 @@ impl Server {
                     text,
                     code: 0,
                     raw: false,
+                    notes: Vec::new(),
                 })
             }
             Command::Lane {
@@ -613,6 +642,7 @@ impl Server {
             text,
             code: 0,
             raw: false,
+            notes: Vec::new(),
         })
     }
 
@@ -623,6 +653,7 @@ impl Server {
             text,
             code: 0,
             raw: false,
+            notes: Vec::new(),
         })
     }
 }
@@ -651,6 +682,7 @@ pub fn gh_token(
         text: issued.token,
         code: 0,
         raw: false,
+        notes: Vec::new(),
     })
 }
 
@@ -733,17 +765,24 @@ pub fn status(
             .len();
         let in_process = !config.remote(name);
         let connected = dispatcher::connected(config, shared, name);
-        let down_since = shared.workers.down_since(name);
+        let down_since = super::hosts::down_since(&store, config, shared, name)?;
+        let now = crate::ports::job_runner::remote::now_ms();
+        let alert = super::hosts::alerting(config, down_since, now);
         hosts.push(json!({
             "name": name,
             "connected": connected,
             "in_process": in_process,
             "down_since": down_since,
+            "alert": alert,
             "lanes": {"in_use": in_use, "cap": caps.lanes},
             "builds": {"in_use": host_slots.in_use(), "cap": caps.builds},
         }));
         let standing = match (connected, down_since) {
             (true, _) => "connected".to_string(),
+            (false, Some(at)) if alert => format!(
+                "DOWN since {at} (ms since the epoch), over host_alert_secs; if it will not \
+                 return, yard host forget {name}"
+            ),
             (false, Some(at)) => format!("down since {at} (ms since the epoch)"),
             (false, None) => "never connected".to_string(),
         };
@@ -939,6 +978,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Session { .. }
         | Command::Activation { .. }
         | Command::Job { .. }
+        | Command::Host { .. }
         | Command::Restart { .. }
         | Command::Lane { .. }
         | Command::GhToken { .. }
@@ -999,6 +1039,9 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Pause { by, .. }
         | Command::Job {
             command: JobCommand::Stop { by, .. },
+        }
+        | Command::Host {
+            command: HostCommand::Forget { by, .. },
         }
         | Command::Lane {
             command: LaneCommand::Stop { by, .. },
