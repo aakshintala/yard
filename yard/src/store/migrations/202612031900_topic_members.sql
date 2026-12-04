@@ -12,6 +12,8 @@ CREATE TEMP TABLE aside_misses AS SELECT * FROM misses;
 DELETE FROM misses;
 CREATE TEMP TABLE aside_writes AS SELECT * FROM owner_writes;
 DELETE FROM owner_writes;
+CREATE TEMP TABLE aside_decisions AS SELECT * FROM decisions WHERE topic IS NOT NULL;
+DELETE FROM decisions WHERE topic IS NOT NULL;
 
 CREATE TABLE posts_new (
     id        INTEGER PRIMARY KEY,
@@ -42,9 +44,11 @@ UPDATE commitments SET fired_post = (SELECT fired_post FROM aside_fired WHERE as
 WHERE id IN (SELECT id FROM aside_fired);
 INSERT INTO misses SELECT * FROM aside_misses;
 INSERT INTO owner_writes SELECT * FROM aside_writes;
+INSERT INTO decisions SELECT * FROM aside_decisions;
 DROP TABLE aside_fired;
 DROP TABLE aside_misses;
 DROP TABLE aside_writes;
+DROP TABLE aside_decisions;
 
 -- `since` orders the members: join order, ties broken by name. `muted` is
 -- the owner's, set by the console (ticket 15).

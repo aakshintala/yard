@@ -2384,6 +2384,49 @@ mod thread_tests {
     }
 
     #[test]
+    fn the_topic_members_migration_keeps_a_decision_that_names_a_topic() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        let store = Store {
+            conn,
+            clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
+            ending: Default::default(),
+            routing: Default::default(),
+            hints: Default::default(),
+        };
+        let all = super::super::MIGRATIONS;
+        let upto = all
+            .iter()
+            .position(|(name, _)| *name == "202612031900_topic_members")
+            .unwrap();
+        store.migrate_with(&all[..upto]).unwrap();
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO posts (at, sender, addressee, kind, body) VALUES
+                   (1, 'surveyor', 'owner', 'question', 'which?');
+                 INSERT INTO decisions (ticket_id, topic, n, kind, text, at, recorded_by, said_at)
+                   VALUES (NULL, 1, 1, 'owner_session', 'this one', 2, 'surveyor', 2);",
+            )
+            .unwrap();
+        store.migrate().unwrap();
+        let kept: (i64, i64, String) = store
+            .conn
+            .query_row("SELECT topic, n, text FROM decisions", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(kept, (1, 1, "this one".to_string()));
+        let violations: i64 = store
+            .conn
+            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(violations, 0);
+    }
+
+    #[test]
     fn a_root_answer_closes_only_for_one_who_may_close() {
         let (store, _) = store();
         // A role may not answer, and so close, a question the owner started.
