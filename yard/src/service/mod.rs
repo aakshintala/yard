@@ -38,10 +38,10 @@ use crate::ports::git::live::LiveGit;
 use crate::ports::git::remote::RemoteGit;
 use crate::ports::github::live::TokenCache;
 use crate::ports::github::{BaseCi, GitHub};
-use crate::ports::job_runner::JobRunner;
 use crate::ports::job_runner::live::LiveJobRunner;
 use crate::ports::job_runner::remote::{RemoteJobRunner, Workers};
-use crate::store::{EventRow, Store, StoreError};
+use crate::ports::job_runner::{JobHandle, JobRunner, Usage};
+use crate::store::{EventRow, Store, StoreError, UnfinishedJob};
 use crate::types::TicketId;
 
 use gate::{BuildSlots, Gated};
@@ -356,9 +356,12 @@ pub fn reserve_unfinished(
         } else {
             "not started: yardd restarted before the job began"
         };
-        match slots.stop(jobs, &job.key) {
-            Ok(()) => {
-                store.end_job_unfenced(&job.key, ended)?;
+        match slots
+            .stop(jobs, &job.key)
+            .and_then(|()| spent_by(jobs, &job))
+        {
+            Ok(spent) => {
+                store.end_job_unfenced(&job.key, ended, spent)?;
                 shared.lock().unstopped.remove(&job.key);
             }
             Err(error) => {
@@ -371,6 +374,25 @@ pub fn reserve_unfinished(
         }
     }
     Ok(())
+}
+
+/// What a job's record gave once yardd stopped it: nothing known when the
+/// runner has no job under its key. An error reading the record (a worker
+/// that dropped, say) is returned, not taken for "nothing known": the caller
+/// leaves the job unfinished and tries again, since an ended job is never
+/// read again and its usage would be lost.
+fn spent_by(jobs: &dyn JobRunner, job: &UnfinishedJob) -> Result<(Option<u64>, Usage), PortError> {
+    let handle = match &job.handle {
+        Some(handle) => Some(JobHandle(handle.clone())),
+        None => jobs.find(&job.key)?,
+    };
+    match handle {
+        Some(handle) => {
+            let result = jobs.result(&handle)?;
+            Ok((result.tokens, result.usage))
+        }
+        None => Ok((None, Usage::default())),
+    }
 }
 
 /// The log of a job yardd stopped because its ticket was stopped.
@@ -404,9 +426,12 @@ pub fn stop_jobs(
             continue;
         }
         seen.push(job.key.clone());
-        match slots.stop(jobs, &job.key) {
-            Ok(()) => {
-                store.end_job_unfenced(&job.key, STOPPED)?;
+        match slots
+            .stop(jobs, &job.key)
+            .and_then(|()| spent_by(jobs, &job))
+        {
+            Ok(spent) => {
+                store.end_job_unfenced(&job.key, STOPPED, spent)?;
                 shared.lock().unstopped.remove(&job.key);
             }
             Err(error) => {

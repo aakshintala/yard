@@ -743,8 +743,16 @@ function decisionRow(d) {
   return `<div class="row decision${d.replaced_by ? " replaced" : ""}"><div class="dtext">${esc(d.text)}</div>
     <div class="meta">${esc(line)}${d.replaced_by ? ` · replaced by ${esc(d.replaced_by)}` : ""}</div><div class="id small">${esc(d.id)}</div></div>`;
 }
+/* A ticket's cost and tokens by kind: sums of what its jobs recorded, each marked partial with the jobs behind it. */
+function spendCard(s) {
+  const of = n => n === s.jobs ? "" : ` (${n} of ${s.jobs} jobs)`;
+  const kinds = { input: "Input", output: "Output", cache_read: "Cache read", cache_write: "Cache write" };
+  const est = s.estimated_usd > 0 ? `, $${s.estimated_usd.toFixed(2)} estimated` : "";
+  return `<div class="card" data-part="spend"><h3>Spend</h3><dl class="kv"><dt>Cost</dt><dd>$${s.cost_usd.toFixed(2)}${of(s.cost_jobs)}${est}</dd>
+    ${s.tokens.map(k => `<dt>${esc(kinds[k.kind] || k.kind)} tokens</dt><dd>${Number(k.total).toLocaleString("en")}${of(k.jobs)}</dd>`).join("")}</dl></div>`;
+}
 /* The ticket page, in the order the owner reads it: what it is and where it is, what it is for, what done means,
-   how review went, what was decided, the threads, then the steps (closed unless parked), then the links. */
+   how review went, what its jobs spent, what was decided, the threads, then the steps (closed unless parked), then the links. */
 function ticketView(t, [openTs, closedTs]) {
   let h = `<div class="l1"><span class="id">${esc(t.id)}</span> <span class="tag plain">${esc(t.repo)}</span>${t.host ? ` <span class="meta">on the ${esc(t.host)}</span>` : ""}</div>
     <div class="qtitle">${esc(t.title)}</div><div class="pos ${TONE[t.tone] || ""}">${esc(t.position)}</div>`;
@@ -757,6 +765,7 @@ function ticketView(t, [openTs, closedTs]) {
   if (t.problem == null && t.after == null) h += `<div class="card" data-part="intro"><h3>What it is for</h3>${t.intro ? para(t.intro) : `<p class="meta">This ticket does not say what it is for.</p>`}</div>`;
   if (t.done_when.length) h += `<div class="card" data-part="done-when"><h3>Done when</h3><ul>${t.done_when.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>`;
   h += `<div class="card" data-part="review"><h3>Review</h3><p>${esc(reviewSentence(t.review))}</p></div>`;
+  if (t.spend && t.spend.jobs) h += spendCard(t.spend);
   const live = t.decisions.filter(d => !d.replaced_by), replaced = t.decisions.filter(d => d.replaced_by);
   h += `<div class="card" data-part="decisions"><h3>Decisions</h3>${live.length ? `<div class="list">${live.map(decisionRow).join("")}</div>` : `<p class="meta">None recorded.</p>`}
     ${replaced.length ? `<details class="replaced"><summary>Show replaced (${replaced.length})</summary><div class="list">${replaced.map(decisionRow).join("")}</div></details>` : ""}</div>`;

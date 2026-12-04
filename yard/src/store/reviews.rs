@@ -281,9 +281,12 @@ impl Store {
 
     /// A role settles open findings, held for surveyor or not: close them
     /// and append the event, in one transaction. The role does not hold the
-    /// ticket's claim, so this is not fenced by it; the parked conductor
-    /// picks the event up on its next pass. Fails, writing nothing, when a
-    /// finding is not an open finding of the ticket.
+    /// ticket's claim, so this is not fenced by it. This releases no park:
+    /// `yard settle` goes through [`Store::settle_findings_with_ruling`],
+    /// whose `stop` appends `unparked` when the settle leaves no open finding
+    /// on a `round_limit` or `surveyor` park, or no stuck finding on a
+    /// `finding_stuck` park. Fails, writing nothing, when a finding is not an
+    /// open finding of the ticket.
     pub fn settle_findings(
         &self,
         ticket: TicketId,
@@ -302,7 +305,8 @@ impl Store {
     /// finding of the ticket may be settled. `stop` reads the ticket's record
     /// inside the transaction, before the settle, and whether an open finding
     /// is left after it; the row it returns, if any, is appended after
-    /// `name`, so a stop the settle does not lift stays the last record. When
+    /// `name`: the stop again, so a stop the settle does not lift stays the
+    /// last record, or `unparked`, which releases one it does. When
     /// a finding is not an open finding of the ticket, this fails with
     /// [`StoreError::NotOpen`] and writes nothing.
     pub fn settle_findings_with_ruling(

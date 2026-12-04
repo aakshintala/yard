@@ -27,6 +27,34 @@
     "findings_open": 0,
     "findings_closed": 2
   },
+  "spend": {
+    "jobs": 0,
+    "cost_usd": 0.0,
+    "cost_jobs": 0,
+    "estimated_usd": 0.0,
+    "tokens": [
+      {
+        "kind": "input",
+        "total": 0,
+        "jobs": 0
+      },
+      {
+        "kind": "output",
+        "total": 0,
+        "jobs": 0
+      },
+      {
+        "kind": "cache_read",
+        "total": 0,
+        "jobs": 0
+      },
+      {
+        "kind": "cache_write",
+        "total": 0,
+        "jobs": 0
+      }
+    ]
+  },
   "steps": [
     {
       "at": 1796219280000,

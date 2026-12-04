@@ -22,6 +22,34 @@
   "question": 2,
   "repo": "fiber",
   "review": null,
+  "spend": {
+    "cost_jobs": 0,
+    "cost_usd": 0.0,
+    "estimated_usd": 0.0,
+    "jobs": 0,
+    "tokens": [
+      {
+        "jobs": 0,
+        "kind": "input",
+        "total": 0
+      },
+      {
+        "jobs": 0,
+        "kind": "output",
+        "total": 0
+      },
+      {
+        "jobs": 0,
+        "kind": "cache_read",
+        "total": 0
+      },
+      {
+        "jobs": 0,
+        "kind": "cache_write",
+        "total": 0
+      }
+    ]
+  },
   "steps": [
     {
       "at": 1796208000000,

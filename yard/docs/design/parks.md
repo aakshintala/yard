@@ -110,7 +110,7 @@ When `parked` is appended, in the same transaction, `yardd` opens a topic to the
 | Kind | `park`, a new post kind, from `yardd` to the taker |
 | Body | The ticket and its title, the reason, the step, `seen`, the log paths, how many times this ticket has parked with this reason, and the commands that end it (`yard unpark`, `yard answer`, `yard settle`, `yard close`) |
 | Owes | The taker, until the ticket is unparked or closed, whoever replies in the topic |
-| Closed | By `yardd`, in the transaction that appends `unparked` or `close.requested`, with a `closed` post naming who did it; or when the park moves or parks again with another reason, or when the ticket closes (a settled `round_limit` park merges with no `unparked`). No other close is accepted, `yard close` included, and the socket refuses `yard close --by yardd` |
+| Closed | By `yardd`, in the transaction that appends `unparked` or `close.requested`, with a `closed` post naming who did it; or when the park moves or parks again with another reason, or when the ticket closes. `yard settle` appends `unparked` when it leaves no open finding on a `round_limit` or `surveyor` park, or no stuck finding on a `finding_stuck` park (D-129-1); it releases no other park and no `spend.stopped`. No other close is accepted, `yard close` included, and the socket refuses `yard close --by yardd` |
 
 So the board's "who owes" answers "what is stuck and on whom" with no new view, and a role's activation on a park (roles.md R5) has a topic as its subject from the start. Before R5 is built, the topic reaches a long role session through `yard wait`, like any post.
 
@@ -136,7 +136,7 @@ What a role does with a park, all of it existing commands:
 | Move | Command |
 |---|---|
 | Send the lane back with guidance | `yard unpark <ticket> --note <text>` (#109): the note reaches the next job's brief and the PR body |
-| Settle a question or a finding | `yard answer`, `yard settle`, `yard unpark --ruling` |
+| Settle a question or a finding | `yard answer` (releases a `questions` park), `yard settle` (releases a `round_limit` or `surveyor` park when no open finding is left, a `finding_stuck` park when no stuck finding is left), `yard unpark --ruling` |
 | Lift a brake | `yard ack` then `yard unpark` for `round_limit` (the acknowledgement alone leaves the ticket stopped); `yard unpark` for `spend.stopped` and `no_progress` |
 | Give up | `yard close` |
 | Change what the ticket says | `yard unpark --ruling <text> --body <file>` (review-rounds.md section 1g) |
