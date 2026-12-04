@@ -3,6 +3,7 @@
 //! Each table group has its own file with its row types and its `impl Store`
 //! block. The schema lives in `migrations/`, applied in name order at open.
 
+mod brief_facts;
 mod claims;
 mod commitments;
 mod decisions;
@@ -12,10 +13,13 @@ mod experiment;
 mod filings;
 mod github_calls;
 mod lessons;
+#[cfg(test)]
+mod migration_checks;
 mod owner;
 mod owner_said;
 mod parks;
 mod posts;
+mod reach;
 mod reviews;
 mod roles;
 mod rounds;
@@ -39,14 +43,18 @@ use serde_json::Value;
 use crate::ports::clock::Clock;
 use crate::types::{TicketId, Timestamp};
 
+pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
-pub use commitments::{Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD};
+pub use commitments::{
+    Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, format_at,
+};
 pub use decisions::{Decision, DecisionKind, round_limit_acknowledgement};
 pub use events::EventRow;
 pub use experiment::{Miss, MissKind, SessionDay};
 pub use github_calls::GithubCall;
 pub use lessons::{
-    Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject, SubjectKind, render_always,
+    ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
+    SubjectKind, always_part_len, render_always,
 };
 pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerAnswer, OwnerCredential, Session};
 pub use owner_said::{
@@ -58,6 +66,7 @@ pub use posts::{
     PostKind, QuestionBody, QuestionOption, Topic, check_headline, closed_headline, fit_headline,
     post_headline, red_main_title,
 };
+pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use reviews::{Cause, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
 pub use rounds::RoundsReport;
@@ -131,6 +140,10 @@ pub enum StoreError {
     ReservedSender,
     #[error("the body is blank")]
     BlankPost,
+    #[error("--reach, --repo, --doc, --doc-ticket and --replaces are for a decision only")]
+    ReachNotDecision,
+    #[error("{0}")]
+    ReachRefused(String),
     #[error("post {0} does not exist")]
     NoPost(i64),
     #[error("an answer must name the question it replies to, with --reply-to")]
@@ -221,8 +234,8 @@ pub enum StoreError {
         owner: String,
     },
     #[error(
-        "lessons_always_max_bytes is {max}: the always lessons are {size} bytes now and would be \
-         {with} bytes with this one; retire or narrow one first"
+        "lessons_always_max_bytes is {max}: the always part of a brief is {size} bytes now and \
+         would be {with} bytes with this one; retire or narrow one first"
     )]
     AlwaysBudget {
         max: usize,
@@ -638,6 +651,18 @@ pub(crate) mod testing {
 
     pub(crate) fn ticket(store: &Store, title: &str, blocked_by: &[TicketId]) -> Ticket {
         store.new_ticket(&new_ticket(title, blocked_by)).unwrap()
+    }
+
+    /// Mark lesson `id` as last loaded into a brief at `at`, as an
+    /// activation's start will.
+    pub(crate) fn set_applied(store: &Store, id: i64, at: i64) {
+        store
+            .conn
+            .execute(
+                "UPDATE lessons SET last_applied_at = ?2 WHERE id = ?1",
+                rusqlite::params![id, at],
+            )
+            .unwrap();
     }
 }
 

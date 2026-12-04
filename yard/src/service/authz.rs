@@ -7,7 +7,7 @@ use crate::cli::{
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::{Config, Grant};
-use crate::store::{Store, StoreError};
+use crate::store::{PostKind, Store, StoreError};
 use crate::types::TicketId;
 
 /// Why a request is refused.
@@ -272,6 +272,17 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("open a piece of work or place a thread: only a role or the owner may"),
         },
+        // A decision post reaches every later brief, a lane's Amendments
+        // included, and may replace another: only what may `answer` may
+        // post one, as for a note on an unpark.
+        Command::Post {
+            kind: PostKind::Decision,
+            ..
+        } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("post a decision: only a role, the owner or admin may"),
+        },
         Command::Post { .. }
         | Command::Read { .. }
         | Command::Wait { .. }
@@ -300,6 +311,12 @@ pub fn authorize(
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("mark a miss"),
+        },
+        // A read of what a role's activation would be told.
+        Command::Activation { .. } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("print an activation brief"),
         },
         Command::Session { .. } => match who {
             Admin => Ok(()),
@@ -600,6 +617,13 @@ mod tests {
             ],
             &facts,
             "yyyyyy---",
+        );
+        row(
+            &[
+                "post", "--from", "x", "--to", "all", "--kind", "decision", "--text", "T",
+            ],
+            &facts,
+            "yyyyy----",
         );
         row(&["read", "--for", "x"], &facts, "yyyyyy---");
         row(&["wait", "--for", "x", "--after", "0"], &facts, "yyyyyy---");
