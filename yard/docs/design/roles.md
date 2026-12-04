@@ -111,6 +111,7 @@ One table per moved role. A role with no `[roles.<name>]` table, or with `activa
 | `max_tokens_per_day` | none | Past it, `yardd` starts no activation for the role and posts an alert to `owner`. Required before the role may hold a repeating commitment |
 | `compact_window_tokens` | `150000` | The context size at which the harness compacts a session of this role (section 10) |
 | `compaction_hooks` | `true` | Whether the role's harness runs the two compaction hooks of section 10. `false` applies the rule there for a harness that cannot |
+| `restore_thread_max_bytes` | `12000` | Budget for the thread's newest posts put back after a compaction (section 10) |
 | `headlines_max_bytes` | `3000` | Budget for headlines of what the role's other sessions wrote (section 10) |
 | `journal_max_bytes` | `4000` | Budget for the role's newest journal lines in a brief (section 10) |
 | `journal_thread_max_bytes` | `2000` | Budget for the journal lines written on the brief's own thread (section 10) |
@@ -790,16 +791,15 @@ Rejected: an entry written for the session at its end or at a compaction, by the
 
 ### After a compaction
 
-The harness compacts a session when its context passes `compact_window_tokens` (default 150,000). An automatic compaction keeps the newest part of the session word for word and summarises the rest.
+The harness compacts a session when its context nears `compact_window_tokens` (default 150,000; Claude Code accepts no less than 100,000, so config load refuses a smaller value, and it compacts some way short of the window: at about 70,000 with a window of 100,000). What a compaction keeps word for word cannot be relied on.
 
-Evidence: twelve compactions of one long session on Claude Code. Each of the eleven automatic ones kept the newest 23 to 106 messages, 63 to 83 KB of text, and left 24,000 to 35,000 tokens of context. The one manual compaction kept 2 messages.
+Evidence: twelve compactions of one long session on Claude Code. Each of the eleven automatic ones kept the newest 23 to 106 messages, 63 to 83 KB of text, and left 24,000 to 35,000 tokens of context. In a test of four automatic compactions in one headless session (Claude Code 2.1.336), two kept the newest 4 or 5 messages and two kept none. So `restore` supplies the newest part of the thread itself.
 
 - Before a compaction, `yard activation compact-note` gives the harness its instruction for the summary: leave out what is between the fixed-state lines, keep the id of every record named, and keep every item the session said it is holding.
-- After it, `yard activation restore` prints the brief as it would be built now, with a subject header in place of part 6, and the harness adds that to the session. The header is what the summary loses first, being the oldest: the ticket's id, title, state and done-when list, or a topic's root post, within 4,000 bytes, with the command for the rest. The newest part of the thread is already there word for word, and the rest of it is in the store.
+- After it, `yard activation restore` prints the brief as it would be built now, with a subject header in place of part 6, and the harness adds that to the session. The header is what the summary loses first, being the oldest: the ticket's id, title, state and done-when list, or a topic's root post, within 4,000 bytes, with the command for the rest. After it come the thread's newest posts, whole, within `restore_thread_max_bytes` (default 12,000), so that the words a session was answering are never only a summary's paraphrase. What the session read or ran in the activation itself is not put back: the journal is where a session keeps what it must not lose, and the rest is in its log.
 - `restore` adds a row to `compactions` (`thread_id`, `activation`, `at`) and adds one to `threads.compactions`.
-- A session is never compacted by command. Only the automatic kind keeps the newest part.
 
-Rejected: putting the thread's newest posts back as well. The harness already keeps them. Rejected: the fixed part only, leaving the rest to be looked up. It is pure pull at the moment the session has lost the most.
+Rejected: relying on the harness to keep the newest part of the session. Rejected: the fixed part only, leaving the rest to be looked up. It is pure pull at the moment the session has lost the most.
 
 ### The standing thread with the owner
 
@@ -840,9 +840,15 @@ Rejected, for now: an archive that copies session logs into a database of its ow
 
 `yardd` writes the hook settings into the directory an activation runs in, a directory it owns for the role. It changes no setting of the role's account.
 
-No session of a role runs on after a compaction without its state put back. On a harness that cannot do the middle two, a session is therefore never compacted on purpose: a thread whose last turn read more than half of `compact_window_tokens` is not resumed, and its next activation starts fresh from a full brief. An activation whose log shows a compaction that `restore` did not record is stopped with end reason `compacted`, its thread is reset, and the subject is started again fresh. If the test below fails on Claude Code, this is the rule there until it passes. What it leaves open: a session that grows from under half the window to past it within one activation can act between the compaction and the stop. The stop is the remedy, and such an activation's writes are listed in the alert that the stop posts to the role.
+No session of a role runs on after a compaction without its state put back. On a harness that cannot do the middle two, a session is therefore never compacted on purpose: a thread whose last turn read more than half of `compact_window_tokens` is not resumed, and its next activation starts fresh from a full brief. `delegate`'s job record does not show a compaction, so there `yardd` reads the session's transcript for one. An activation whose transcript shows a compaction that `restore` did not record is stopped with end reason `compacted`, its thread is reset, and the subject is started again fresh. If the test below fails on Claude Code, this is the rule there until it passes. What it leaves open: a session that grows from under half the window to past it within one activation can act between the compaction and the stop. The stop is the remedy, and such an activation's writes are listed in the alert that the stop posts to the role.
 
-UNVERIFIED, to be tested before R16 is built: that both hooks run in the mode `delegate` starts a session in; that settings in the working directory are honoured there without a prompt; that an automatic compaction on resume behaves as one mid-session does; the name of the window variable; and that the `PreCompact` output reaches the summary. The last does not block R16: `restore` puts the fixed part back whether or not the summary left it out.
+Tested on Claude Code 2.1.336, in sessions `delegate` started and resumed: an automatic compaction fires mid-session and, before the first reply, on the resume of a session already past the window; the window is read from the environment of each run; both hooks run from the working directory's settings alone, with no prompt; the `SessionStart` output reaches the session; and the `PreCompact` output is added to the summary's instruction.
+
+What the test also showed:
+- A resume after the cache lifetime of one hour writes the session's whole context to the cache again: about 25,000 tokens for a session just compacted, and up to the window for one that is not.
+- The job record's usage leaves out the compaction's own call. `restore` records the context size before and after from the hook's input, and the cost table reports compactions beside usage.
+- A resumed job's reported cost looks cumulative over the session. Every sum in this design is of token usage, never of a reported cost.
+- The harness deletes a session's log after a number of days set in the role's account, 30 unless raised at install. A session idle for longer cannot be resumed and starts fresh, as any failed resume does.
 
 ## Decided
 
@@ -1070,10 +1076,9 @@ Depends on: R7, R14.
 
 Done when:
 - [ ] `[roles.<name>]` gains `compact_window_tokens` (default 150000); `yardd` passes it to the harness on every activation job.
-- [ ] `yard activation compact-note` prints the summary instruction of section 10; `yard activation restore` prints the brief as built now with the subject header of section 10 in place of part 6, with the fixed part between its two lines, and records the compaction.
+- [ ] `yard activation compact-note` prints the summary instruction of section 10; `yard activation restore` prints the brief as built now with the subject header of section 10 in place of part 6, then the thread's newest posts within `restore_thread_max_bytes` (default 12000), with the fixed part between its two lines, and records the compaction with the context size before and after from the hook's input. `compact_window_tokens` under 100000 fails config load.
 - [ ] `yardd` writes the harness's hook settings into the role's activation directory so that both commands run at a compaction; it changes no account setting.
-- [ ] An activation whose log shows a compaction that `restore` did not record is stopped with end reason `compacted`, its thread is reset and the subject starts again fresh. With `compaction_hooks = false`, a thread whose last turn read more than half the window is not resumed.
-- [ ] No `yard` command or brief text asks a session to compact itself.
+- [ ] An activation whose transcript shows a compaction that `restore` did not record is stopped with end reason `compacted`, its thread is reset and the subject starts again fresh. With `compaction_hooks = false`, a thread whose last turn read more than half the window is not resumed.
 - [ ] `yard activation cost` reports, per day, compactions per thread, wakes after the cache lifetime with the cache-write tokens of each, price-weighted tokens by kind of thread, and the median time from a park to the role's answer.
 - [ ] Tests, with a stub harness: `restore` output equals a fresh brief of the same store with the subject header in place of part 6; a commitment added after the session started is in it; the fixed part is byte-identical to the one in the first brief; a compaction is counted once.
 - [ ] A recorded run on the real harness, attached to the ticket, shows both hooks firing in an activation and the restored text in the session after an automatic compaction.
