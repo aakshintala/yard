@@ -21,6 +21,7 @@
   "intro": "## Problem\n\nThe notice stays up.\n\n## After this\n\nThe notice fades.",
   "issue": 5277,
   "issue_url": "https://github.com/example/fiber/issues/5277",
+  "revision": 1,
   "note": null,
   "park": null,
   "position": "waiting on CI",

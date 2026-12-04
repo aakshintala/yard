@@ -1141,10 +1141,28 @@ impl Status {
     }
 }
 
+impl LiveGitHub {
+    /// A PR already open for the branch takes the request's title and body in
+    /// one call: an earlier pass may have died with an edit unsaid.
+    fn update_pr(&self, request: &OpenPr, pr: PrNumber) -> Result<(), PortError> {
+        let repo = &request.repo;
+        self.call(
+            App::Agents,
+            repo,
+            "PATCH",
+            "/repos/{owner}/{repo}/pulls/{pull_number}",
+            &format!("/repos/{repo}/pulls/{pr}"),
+            Some(&json!({ "title": request.title, "body": request.body })),
+        )?
+        .expect_ok(&format!("set the title and body of #{pr}"))?;
+        Ok(())
+    }
+}
+
 impl GitHub for LiveGitHub {
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
         if let Some(pr) = self.find_open_pr(request)? {
-            self.set_pr_body(&request.repo, pr, &request.body)?;
+            self.update_pr(request, pr)?;
             return Ok(pr);
         }
         let what = format!("open a PR from {}", request.branch);
@@ -1170,7 +1188,7 @@ impl GitHub for LiveGitHub {
                 .contains("pull request already exists")
             && let Some(pr) = self.find_open_pr(request)?
         {
-            self.set_pr_body(&request.repo, pr, &request.body)?;
+            self.update_pr(request, pr)?;
             return Ok(pr);
         }
         let created: Pull = answer.expect_ok(&what)?.json(&what)?;
@@ -1187,6 +1205,19 @@ impl GitHub for LiveGitHub {
             Some(&json!({ "body": body })),
         )?
         .expect_ok(&format!("set the body of #{pr}"))?;
+        Ok(())
+    }
+
+    fn set_pr_title(&self, repo: &str, pr: PrNumber, title: &str) -> Result<(), PortError> {
+        self.call(
+            App::Agents,
+            repo,
+            "PATCH",
+            "/repos/{owner}/{repo}/pulls/{pull_number}",
+            &format!("/repos/{repo}/pulls/{pr}"),
+            Some(&json!({ "title": title })),
+        )?
+        .expect_ok(&format!("set the title of #{pr}"))?;
         Ok(())
     }
 

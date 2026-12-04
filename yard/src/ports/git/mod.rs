@@ -123,6 +123,17 @@ pub trait Git {
     /// Create the ticket's worktree and branch, or return the ones that exist.
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
 
+    /// As [`Git::worktree`], for a ticket whose work is on the remote branch
+    /// `branch`: the ticket's branch starts from it and tracks it, and a push
+    /// or fetch of the worktree goes to it. `None` when neither the ticket's
+    /// branch nor `branch` on the remote exists; it never starts from main.
+    fn worktree_on(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        branch: &str,
+    ) -> Result<Option<Worktree>, PortError>;
+
     /// Whether the worktree has any change to commit: a changed, new or
     /// deleted file.
     fn changed(&self, worktree: &Worktree) -> Result<bool, PortError>;
@@ -137,6 +148,9 @@ pub trait Git {
     fn current_head(&self, worktree: &Worktree) -> Result<CommitSha, PortError>;
 
     /// Push the branch and return the commit that was pushed. Never forces.
+    /// A branch made by [`Git::worktree_on`] is pushed only while its remote
+    /// branch is there: one deleted since fails with
+    /// [`PortError::BranchMissing`], and is not made again.
     fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError>;
 
     /// Save the worktree's work to [`wip_ref`] of its branch on the remote,
@@ -243,7 +257,15 @@ pub trait Git {
     fn remove_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
 
     /// Delete the ticket's branch on the remote and return its name. Found by
-    /// repo and ticket, like [`Git::remove_worktree`]. A branch already gone
-    /// from the remote is removed with success. The local branch is kept.
-    fn delete_branch(&self, repo: &str, ticket: TicketId) -> Result<String, PortError>;
+    /// repo and ticket, like [`Git::remove_worktree`]. A moved ticket's work
+    /// is on `imported`, its own remote branch: that one is deleted, even
+    /// when no worktree was ever made and so nothing maps the ticket's
+    /// branch to it. A branch already gone from the remote is removed with
+    /// success. The local branch is kept.
+    fn delete_branch(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        imported: Option<&str>,
+    ) -> Result<String, PortError>;
 }

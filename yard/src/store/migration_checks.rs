@@ -410,14 +410,22 @@ fn seed(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 /// Rows the generic seed cannot write, by table: SQL run instead of it.
-const SEEDS: &[(&str, &str)] = &[(
-    // `ticket_id <> blocked_by` needs a second ticket.
-    "deps",
-    "INSERT INTO tickets (repo, title, body, state, kind, internal, created_at)
-         VALUES ('x', 'x', 'x', 'x', 'x', 0, 1);
-     INSERT INTO deps (ticket_id, blocked_by)
-         VALUES ((SELECT MIN(id) FROM tickets), last_insert_rowid());",
-)];
+const SEEDS: &[(&str, &str)] = &[
+    (
+        // `ticket_id <> blocked_by` needs a second ticket.
+        "deps",
+        "INSERT INTO tickets (repo, title, body, state, kind, internal, created_at)
+             VALUES ('x', 'x', 'x', 'x', 'x', 0, 1);
+         INSERT INTO deps (ticket_id, blocked_by)
+             VALUES ((SELECT MIN(id) FROM tickets), last_insert_rowid());",
+    ),
+    (
+        // Only a stream has a `keeper`.
+        "works",
+        "INSERT INTO works (slug, name, kind, scope, opened_by, at, last_at)
+             VALUES ('x', 'x', 'work', 'x', 'x', 1, 1);",
+    ),
+];
 
 fn seed_table(conn: &Connection, table: &str, done: &mut BTreeSet<String>) -> rusqlite::Result<()> {
     if !done.insert(table.to_string()) {

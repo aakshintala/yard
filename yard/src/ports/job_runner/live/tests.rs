@@ -227,6 +227,7 @@ impl Setup {
             kind,
             worktree: self.root.join("worktree"),
             brief: "Add the widget\n\nIt should hold three items.".to_string(),
+            revision: 1,
             findings: vec![finding],
             authors: vec!["example/builder".to_string()],
             builder: None,

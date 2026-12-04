@@ -55,14 +55,22 @@ fn open_stop(events: &[EventRow]) -> Option<usize> {
 
 /// Whether a record only annotates what the ticket last did: a move changes
 /// who takes a park, a retraction (`decision.retracted`) withdraws an owner
-/// answer, and a wip save records where a job's work is kept; none is the
-/// ticket doing anything.
+/// answer, an edit (`ticket.edited`) changes the ticket's text, and a wip
+/// save records where a job's work is kept; none is the ticket doing
+/// anything.
 pub fn is_annotation(name: &str) -> bool {
-    [PARK_MOVED, super::DECISION_RETRACTED, WIP_SAVED, WIP_FAILED].contains(&name)
+    [
+        PARK_MOVED,
+        super::DECISION_RETRACTED,
+        super::TICKET_EDITED,
+        WIP_SAVED,
+        WIP_FAILED,
+    ]
+    .contains(&name)
 }
 
-/// The last record of a ticket that is not `park.moved` or
-/// `decision.retracted`, so a check that the last record is a given park
+/// The last record of a ticket that is not `park.moved`,
+/// `decision.retracted` or `ticket.edited`, so a check that the last record is a given park
 /// looks past them.
 pub fn last_record(rows: &[EventRow]) -> Option<&EventRow> {
     rows.iter().rev().find(|row| !is_annotation(&row.name))

@@ -326,11 +326,53 @@ impl LiveGit {
     }
 
     /// Push exactly `commit` to the branch, so a moving `HEAD` cannot change what is sent.
+    ///
+    /// A branch that tracks a remote one (see [`Git::worktree_on`]) is pushed
+    /// only over the commit the clone last saw there, `origin/<branch>`, and
+    /// only as a fast-forward of it. Git checks that lease on the remote as
+    /// it updates the ref, so a branch deleted there since is never made
+    /// again: the push fails with [`PortError::BranchMissing`].
     fn push_commit(&self, worktree: &Worktree, commit: &CommitSha) -> Result<(), PortError> {
         let _clone = self.lock_clone_of(worktree)?;
-        let refspec = format!("{}:refs/heads/{}", commit.0, worktree.branch);
-        self.git(&worktree.path, &["push", "--quiet", REMOTE, &refspec])?;
-        Ok(())
+        let path = &worktree.path;
+        let Some(target) = self.tracked(path, &worktree.branch)? else {
+            let refspec = format!("{}:refs/heads/{}", commit.0, worktree.branch);
+            self.git(path, &["push", "--quiet", REMOTE, &refspec])?;
+            return Ok(());
+        };
+        let gone = || PortError::BranchMissing {
+            port: "git",
+            message: format!("the branch `{target}` is not on the remote"),
+        };
+        let seen = format!("refs/remotes/{REMOTE}/{target}");
+        if !self.exists(path, &seen)? {
+            return Err(gone());
+        }
+        let seen = self.git(path, &["rev-parse", &seen])?;
+        // The lease would let a push that is not a fast-forward through.
+        if !self.contains(path, &seen, &commit.0)? {
+            return Err(failed(format!(
+                "pushing {} to {target} is not a fast-forward of {seen}",
+                commit.0
+            )));
+        }
+        let heads = format!("refs/heads/{target}");
+        let lease = format!("--force-with-lease={heads}:{seen}");
+        let refspec = format!("{}:{heads}", commit.0);
+        let args = ["push", "--quiet", &lease, REMOTE, &refspec];
+        let push = self.run(path, &args)?;
+        if push.success {
+            return Ok(());
+        }
+        // The lease failed or the push did: say which, for a branch gone
+        // from the remote parks the ticket.
+        if self
+            .git(path, &["ls-remote", "--heads", REMOTE, &heads])?
+            .is_empty()
+        {
+            return Err(gone());
+        }
+        Err(push.failure(&args))
     }
 
     fn head(&self, dir: &Path) -> Result<CommitSha, PortError> {
@@ -379,6 +421,30 @@ impl LiveGit {
             true => (format!("{commit}^"), Some(commit)),
             false => (commit, None),
         }))
+    }
+
+    /// The remote branch the local branch `local` pushes to: the one it
+    /// tracks (see [`Git::worktree_on`]), else its own name.
+    fn upstream(&self, dir: &Path, local: &str) -> Result<String, PortError> {
+        Ok(self
+            .tracked(dir, local)?
+            .unwrap_or_else(|| local.to_string()))
+    }
+
+    /// The remote branch the local branch `local` tracks, if any.
+    fn tracked(&self, dir: &Path, local: &str) -> Result<Option<String>, PortError> {
+        let key = format!("branch.{local}.merge");
+        let read = self.run(dir, &["config", "--get", &key])?;
+        if !read.success {
+            return Ok(None);
+        }
+        let merge = read.stdout.trim();
+        Ok(Some(
+            merge
+                .strip_prefix("refs/heads/")
+                .unwrap_or(merge)
+                .to_string(),
+        ))
     }
 
     /// Whether `reference` names a commit in the repo at `dir`.
@@ -980,6 +1046,55 @@ impl Git for LiveGit {
         Ok(Worktree { path, branch })
     }
 
+    fn worktree_on(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        branch: &str,
+    ) -> Result<Option<Worktree>, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let located = self.located(&relative, ticket);
+        let local = format!("refs/heads/{}", located.branch);
+        {
+            let _clone = self.lock_clone(&relative)?;
+            // Ask the remote itself: a fetch without pruning keeps the
+            // tracking ref of a branch deleted there, and a local branch or
+            // worktree says nothing about whether origin still has it.
+            let heads = format!("refs/heads/{branch}");
+            if self
+                .git(&clone, &["ls-remote", "--heads", REMOTE, &heads])?
+                .is_empty()
+            {
+                return Ok(None);
+            }
+            self.git(&clone, &["fetch", "--quiet", REMOTE])?;
+            let start = format!("{REMOTE}/{branch}");
+            if !self.exists(&clone, &local)? {
+                // The branch is made here, tracking the remote one, so the
+                // add below checks it out as it is.
+                self.git(&clone, &["branch", "--track", &located.branch, &start])?;
+            } else if !self.contains(&clone, &start, &local)?
+                && self.contains(&clone, &local, &start)?
+            {
+                // The ticket's branch holds nothing the remote branch lacks,
+                // and the remote has moved on: a conflict was repaired there,
+                // or someone pushed. Take what is there, so a claim that
+                // parked on a conflict meets the repair, not the same
+                // conflict again.
+                if located.path.exists() {
+                    self.git(&located.path, &["merge", "--ff-only", "--quiet", &start])?;
+                } else {
+                    // A worktree lost in a crash leaves an entry that holds
+                    // the branch.
+                    self.git(&clone, &["worktree", "prune"])?;
+                    self.git(&clone, &["branch", "--force", &located.branch, &start])?;
+                }
+            }
+        }
+        self.worktree(repo, ticket).map(Some)
+    }
+
     fn changed(&self, worktree: &Worktree) -> Result<bool, PortError> {
         let status = self.git(&worktree.path, &["status", "--porcelain"])?;
         Ok(!status.trim().is_empty())
@@ -1406,7 +1521,8 @@ impl Git for LiveGit {
         {
             // The fetch writes the shared `origin/<branch>` ref: queue behind other lanes.
             let _clone = self.lock_clone_of(worktree)?;
-            self.git(path, &["fetch", "--quiet", REMOTE, &worktree.branch])?;
+            let target = self.upstream(path, &worktree.branch)?;
+            self.git(path, &["fetch", "--quiet", REMOTE, &target])?;
         }
         self.contains(path, &ancestor.0, &descendant.0)
     }
@@ -1443,10 +1559,19 @@ impl Git for LiveGit {
         Ok(worktree)
     }
 
-    fn delete_branch(&self, repo: &str, ticket: TicketId) -> Result<String, PortError> {
+    fn delete_branch(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        imported: Option<&str>,
+    ) -> Result<String, PortError> {
         let relative = repo_path(repo)?;
         let clone = self.clones.join(&relative);
-        let branch = self.located(&relative, ticket).branch;
+        let local = self.located(&relative, ticket).branch;
+        let branch = match imported {
+            Some(branch) => branch.to_string(),
+            None => self.upstream(&clone, &local)?,
+        };
         // `--delete` fails on a ref the remote does not have, so look first.
         let reference = format!("refs/heads/{branch}");
         let listed = self.git(&clone, &["ls-remote", "--heads", REMOTE, &reference])?;
@@ -1608,6 +1733,67 @@ mod tests {
     }
 
     #[test]
+    fn a_worktree_on_a_remote_branch_starts_from_it_pushes_to_it_and_deletes_it() {
+        let sandbox = Sandbox::new();
+        assert_eq!(
+            sandbox.git.worktree_on(REPO, TICKET, "fix/thing").unwrap(),
+            None
+        );
+        let other = sandbox.checkout("other");
+        sandbox.run(&other, &["checkout", "--quiet", "-b", "fix/thing"]);
+        sandbox.write(&other, "old", "work\n");
+        sandbox.run(&other, &["add", "old"]);
+        sandbox.run(&other, &["commit", "--quiet", "-m", "old work"]);
+        sandbox.run(&other, &["push", "--quiet", "origin", "fix/thing"]);
+
+        let worktree = sandbox
+            .git
+            .worktree_on(REPO, TICKET, "fix/thing")
+            .unwrap()
+            .unwrap();
+        assert_eq!(worktree.branch, "yard/t-7");
+        let path = &worktree.path;
+        assert_eq!(
+            sandbox.run(path, &["rev-parse", "HEAD"]),
+            sandbox.remote_head("fix/thing")
+        );
+        assert!(path.join("old").exists());
+
+        sandbox.write(path, "new", "more\n");
+        let commit = sandbox.git.commit(&worktree, "t-7: more").unwrap();
+        assert_eq!(sandbox.git.push(&worktree).unwrap(), commit);
+        assert_eq!(sandbox.remote_head("fix/thing"), commit.0);
+        assert!(
+            !sandbox
+                .git
+                .exists(&sandbox.root.join("remote.git"), "yard/t-7")
+                .unwrap()
+        );
+        assert!(
+            sandbox
+                .git
+                .is_ancestor(&worktree, &commit, &commit)
+                .unwrap()
+        );
+        // Asked again, the worktree is the same one.
+        assert_eq!(
+            sandbox.git.worktree_on(REPO, TICKET, "fix/thing").unwrap(),
+            Some(worktree.clone())
+        );
+
+        assert_eq!(
+            sandbox.git.delete_branch(REPO, TICKET, None).unwrap(),
+            "fix/thing"
+        );
+        assert!(
+            !sandbox
+                .git
+                .exists(&sandbox.root.join("remote.git"), "fix/thing")
+                .unwrap()
+        );
+    }
+
+    #[test]
     fn a_fresh_worktree_asks_yard_for_github_credentials_and_its_clone_does_not() {
         let mut sandbox = Sandbox::new();
         sandbox.git.credential_config = None;
@@ -1688,6 +1874,140 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&args).unwrap(),
             format!("--config\n{}\ncredential\nget\n", config.display())
+        );
+    }
+
+    #[test]
+    fn a_remote_branch_deleted_after_the_claim_fails_the_push_and_is_not_recreated() {
+        let sandbox = Sandbox::new();
+        let other = sandbox.checkout("other");
+        sandbox.run(&other, &["checkout", "--quiet", "-b", "fix/thing"]);
+        sandbox.write(&other, "old", "work\n");
+        sandbox.run(&other, &["add", "old"]);
+        sandbox.run(&other, &["commit", "--quiet", "-m", "old work"]);
+        sandbox.run(&other, &["push", "--quiet", "origin", "fix/thing"]);
+        let worktree = sandbox
+            .git
+            .worktree_on(REPO, TICKET, "fix/thing")
+            .unwrap()
+            .unwrap();
+
+        // Someone deletes the branch between the claim and the first push.
+        sandbox.run(
+            &other,
+            &["push", "--quiet", "origin", "--delete", "fix/thing"],
+        );
+        sandbox.write(&worktree.path, "new", "more\n");
+        sandbox.git.commit(&worktree, "t-7: more").unwrap();
+
+        let error = sandbox.git.push(&worktree).unwrap_err();
+        assert!(
+            matches!(&error, PortError::BranchMissing { message, .. } if message.contains("fix/thing")),
+            "{error:?}"
+        );
+        let remote = sandbox.root.join("remote.git");
+        for branch in ["fix/thing", "yard/t-7"] {
+            assert!(!sandbox.git.exists(&remote, branch).unwrap(), "{branch}");
+        }
+    }
+
+    #[test]
+    fn a_worktree_on_a_remote_branch_takes_commits_pushed_to_it_since() {
+        let sandbox = Sandbox::new();
+        let other = sandbox.checkout("other");
+        sandbox.run(&other, &["checkout", "--quiet", "-b", "fix/thing"]);
+        sandbox.write(&other, "old", "work\n");
+        sandbox.run(&other, &["add", "old"]);
+        sandbox.run(&other, &["commit", "--quiet", "-m", "old work"]);
+        sandbox.run(&other, &["push", "--quiet", "origin", "fix/thing"]);
+        let worktree = sandbox
+            .git
+            .worktree_on(REPO, TICKET, "fix/thing")
+            .unwrap()
+            .unwrap();
+
+        // Someone repairs the branch on the remote; the ticket has no commit
+        // of its own, as after a claim that parked on a conflict.
+        sandbox.write(&other, "repair", "fixed\n");
+        sandbox.run(&other, &["add", "repair"]);
+        sandbox.run(&other, &["commit", "--quiet", "-m", "repair"]);
+        sandbox.run(&other, &["push", "--quiet", "origin", "fix/thing"]);
+        assert_eq!(
+            sandbox.git.worktree_on(REPO, TICKET, "fix/thing").unwrap(),
+            Some(worktree.clone())
+        );
+        assert_eq!(
+            sandbox.run(&worktree.path, &["rev-parse", "HEAD"]),
+            sandbox.remote_head("fix/thing")
+        );
+
+        // The same with the worktree gone.
+        sandbox.write(&other, "again", "more\n");
+        sandbox.run(&other, &["add", "again"]);
+        sandbox.run(&other, &["commit", "--quiet", "-m", "again"]);
+        sandbox.run(&other, &["push", "--quiet", "origin", "fix/thing"]);
+        fs::remove_dir_all(&worktree.path).unwrap();
+        let back = sandbox
+            .git
+            .worktree_on(REPO, TICKET, "fix/thing")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            sandbox.run(&back.path, &["rev-parse", "HEAD"]),
+            sandbox.remote_head("fix/thing")
+        );
+
+        // Commits of the ticket's own are kept, not overwritten.
+        sandbox.write(&back.path, "mine", "x\n");
+        let mine = sandbox.git.commit(&back, "t-7: mine").unwrap();
+        sandbox.write(&other, "theirs", "y\n");
+        sandbox.run(&other, &["add", "theirs"]);
+        sandbox.run(&other, &["commit", "--quiet", "-m", "theirs"]);
+        sandbox.run(&other, &["push", "--quiet", "origin", "fix/thing"]);
+        sandbox.git.worktree_on(REPO, TICKET, "fix/thing").unwrap();
+        assert_eq!(sandbox.git.head(&back.path).unwrap(), mine);
+    }
+
+    #[test]
+    fn a_remote_branch_deleted_after_a_fetch_is_gone_even_with_a_local_worktree() {
+        let sandbox = Sandbox::new();
+        let other = sandbox.checkout("other");
+        sandbox.run(&other, &["checkout", "--quiet", "-b", "fix/thing"]);
+        sandbox.write(&other, "old", "work\n");
+        sandbox.run(&other, &["add", "old"]);
+        sandbox.run(&other, &["commit", "--quiet", "-m", "old work"]);
+        sandbox.run(&other, &["push", "--quiet", "origin", "fix/thing"]);
+        // The first call fetches the branch and leaves a worktree behind.
+        assert!(
+            sandbox
+                .git
+                .worktree_on(REPO, TICKET, "fix/thing")
+                .unwrap()
+                .is_some()
+        );
+        sandbox.run(
+            &other,
+            &["push", "--quiet", "origin", "--delete", "fix/thing"],
+        );
+        // The stale tracking ref and the local worktree must not hide it.
+        assert_eq!(
+            sandbox.git.worktree_on(REPO, TICKET, "fix/thing").unwrap(),
+            None
+        );
+        // Nor a stale tracking ref with no local branch yet.
+        let second = TicketId(8);
+        sandbox.run(&other, &["push", "--quiet", "origin", "fix/thing"]);
+        sandbox.run(
+            &sandbox.git.clones.join(REPO),
+            &["fetch", "--quiet", "origin"],
+        );
+        sandbox.run(
+            &other,
+            &["push", "--quiet", "origin", "--delete", "fix/thing"],
+        );
+        assert_eq!(
+            sandbox.git.worktree_on(REPO, second, "fix/thing").unwrap(),
+            None
         );
     }
 
@@ -2809,14 +3129,41 @@ mod tests {
             "yard/t-7"
         );
 
-        assert_eq!(sandbox.git.delete_branch(REPO, TICKET).unwrap(), "yard/t-7");
+        assert_eq!(
+            sandbox.git.delete_branch(REPO, TICKET, None).unwrap(),
+            "yard/t-7"
+        );
         assert_eq!(sandbox.run(&remote, &["branch", "--list", "yard/t-7"]), "");
         // Deleted already: the second call succeeds, as does one never pushed.
-        sandbox.git.delete_branch(REPO, TICKET).unwrap();
+        sandbox.git.delete_branch(REPO, TICKET, None).unwrap();
         assert_eq!(
-            sandbox.git.delete_branch(REPO, TicketId(8)).unwrap(),
+            sandbox.git.delete_branch(REPO, TicketId(8), None).unwrap(),
             "yard/t-8"
         );
+    }
+
+    #[test]
+    fn an_imported_branch_is_deleted_though_no_worktree_was_ever_made() {
+        let sandbox = Sandbox::new();
+        let other = sandbox.checkout("other");
+        sandbox.run(&other, &["checkout", "--quiet", "-b", "fix/thing"]);
+        sandbox.write(&other, "old", "work\n");
+        sandbox.run(&other, &["add", "old"]);
+        sandbox.run(&other, &["commit", "--quiet", "-m", "old work"]);
+        sandbox.run(&other, &["push", "--quiet", "origin", "fix/thing"]);
+        let remote = sandbox.root.join("remote.git");
+        assert_eq!(
+            sandbox.run(&remote, &["branch", "--list", "fix/thing"]),
+            "fix/thing"
+        );
+
+        let deleted = sandbox
+            .git
+            .delete_branch(REPO, TICKET, Some("fix/thing"))
+            .unwrap();
+
+        assert_eq!(deleted, "fix/thing");
+        assert_eq!(sandbox.run(&remote, &["branch", "--list", "fix/thing"]), "");
     }
 
     #[test]
@@ -2836,7 +3183,10 @@ mod tests {
         .unwrap();
         fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
 
-        assert_eq!(sandbox.git.delete_branch(REPO, TICKET).unwrap(), "yard/t-7");
+        assert_eq!(
+            sandbox.git.delete_branch(REPO, TICKET, None).unwrap(),
+            "yard/t-7"
+        );
         assert_eq!(sandbox.run(&remote, &["branch", "--list", "yard/t-7"]), "");
     }
 
@@ -3067,7 +3417,7 @@ mod tests {
         sandbox.git.commit(&worktree, "t-7: work").unwrap();
         sandbox.git.push(&worktree).unwrap();
         sandbox.git.save_wip(&worktree).unwrap();
-        sandbox.git.delete_branch(REPO, TICKET).unwrap();
+        sandbox.git.delete_branch(REPO, TICKET, None).unwrap();
         let remote = sandbox.root.join("remote.git");
         let refs = sandbox.run(&remote, &["for-each-ref", "--format=%(refname)"]);
         assert_eq!(refs, "refs/heads/main");

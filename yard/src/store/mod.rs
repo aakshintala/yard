@@ -48,6 +48,7 @@ pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
 pub use commitments::{
     Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, format_at,
+    parse_day,
 };
 pub use decisions::{Decision, DecisionKind, round_limit_acknowledgement};
 pub use events::EventRow;
@@ -78,7 +79,8 @@ pub use runs::{Job, Run, Spent, TokenSum};
 pub use service::{BrakeSpend, JobCostMedians, MainChange, RepoSpends, Spend, UnfinishedJob};
 pub use slots::Caps;
 pub use tickets::{
-    Effective, NewTicket, PRIORITY_WHY_MAX, Ticket, TicketKind, TicketState, UNKNOWN_FILER,
+    Effective, Hold, Moved, NewTicket, PRIORITY_WHY_MAX, TICKET_EDITED, Ticket, TicketEdit,
+    TicketKind, TicketState, UNKNOWN_FILER,
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use works::{NewWork, Work, WorkKind};
@@ -116,6 +118,8 @@ pub enum StoreError {
     Closed(TicketId),
     #[error("ticket {ticket} is blocked by {}", list(.by))]
     Blocked { ticket: TicketId, by: Vec<TicketId> },
+    #[error("ticket {0} is held: `yard ticket hold {0} --clear` lifts it")]
+    Held(TicketId),
     #[error("ticket {ticket} is claimed by {holder} until {}", .expires_at.0)]
     AlreadyClaimed {
         ticket: TicketId,
