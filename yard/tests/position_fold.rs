@@ -52,7 +52,7 @@ fn fold_caught(fold: fn(&[Event]) -> Facts, events: &[Event]) -> Folded {
 
 /// The fold under test: [`position`] for a record already folded.
 fn the_fold(kind: TicketKind, _: &[Event], facts: &Facts, pr: Option<&PrRead>) -> Derived {
-    place(kind, facts, pr)
+    place(kind.into(), facts, pr)
 }
 
 /// One record and PR read, with the position `derive` gives it and the model
@@ -880,7 +880,9 @@ impl World {
                     description: Default::default(),
                     warning: None,
                 });
-                if let Position::Park(report) = position(self.kind, &self.events, None).position {
+                if let Position::Park(report) =
+                    position(self.kind.into(), &self.events, None).position
+                {
                     self.push(Event::Parked(report));
                 }
                 return;
@@ -1538,7 +1540,7 @@ fn the_park_check_fails_on_a_fold_that_runs_past_its_own_park() {
             warning: None,
         },
     ];
-    let Position::Park(report) = position(TicketKind::Task, &events, None).position else {
+    let Position::Park(report) = position(TicketKind::Task.into(), &events, None).position else {
         panic!("questions park");
     };
     events.push(Event::Parked(report));
@@ -1613,7 +1615,7 @@ fn the_owned_park_check_fails_on_a_fold_that_resets_the_count_at_the_park() {
             count,
         });
     }
-    let Position::Park(report) = position(TicketKind::Task, &events, None).position else {
+    let Position::Park(report) = position(TicketKind::Task.into(), &events, None).position else {
         panic!("five refusals park");
     };
     assert_eq!(report.reason, ParkReason::MergeRefused);
@@ -1624,7 +1626,7 @@ fn the_owned_park_check_fails_on_a_fold_that_resets_the_count_at_the_park() {
         if events.iter().any(|event| matches!(event, Event::Parked(_))) {
             facts.merge_refusals = 0;
         }
-        place(kind, &facts, pr)
+        place(kind.into(), &facts, pr)
     };
     assert!(holds(&AN_OWNED_PARK_HOLDS, the_fold, &events, None));
     assert!(!holds(
@@ -1722,7 +1724,7 @@ fn a_conflict_park_holds_until_its_unpark() {
         ruling: None,
     });
     assert_eq!(
-        position(TicketKind::Task, &events, Some(&pr)).position,
+        position(TicketKind::Task.into(), &events, Some(&pr)).position,
         Position::Run(Step::MergeMain)
     );
 }

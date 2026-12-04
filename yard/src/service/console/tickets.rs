@@ -7,7 +7,7 @@ use std::cmp::Reverse;
 
 use serde_json::{Value, json};
 
-use crate::conductor::{Event, Facts, ParkReason, ParkReport, Position, Step, place};
+use crate::conductor::{Event, Facts, ParkReason, ParkReport, Position, Shape, Step, place};
 use crate::config::Models;
 use crate::dispatcher::{SPEND_STOPPED, STOPS};
 use crate::ports::job_runner::JobKind;
@@ -381,6 +381,7 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::PassFailed => "passes kept failing",
         ParkReason::NoProgress => "no progress",
         ParkReason::NothingBuilt => "the build job built nothing",
+        ParkReason::BranchMissing => "the ticket's branch is gone from the remote",
         ParkReason::MergeRefused => "GitHub kept refusing the merge",
         ParkReason::FindingStuck => "a finding two verifies left open",
         ParkReason::Stopped => "the owner stopped it",
@@ -427,7 +428,7 @@ fn merged_pr(events: &[Event]) -> Option<i64> {
 
 /// Where a ticket in flight is, from `position()` with no PR read.
 fn derived(read: &Read) -> Position {
-    place(read.ticket.kind, &read.facts, None).position
+    place(Shape::from(&read.ticket), &read.facts, None).position
 }
 
 /// The step a ticket in flight is at.

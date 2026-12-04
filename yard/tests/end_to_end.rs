@@ -26,7 +26,8 @@ use yard::ports::job_runner::{
     MergeConflict,
 };
 use yard::store::{
-    Cause, NewTicket, ParkRouting, PostFilter, PostKind, Store, StoreError, TicketKind, TicketState,
+    Cause, Moved, NewTicket, ParkRouting, PostFilter, PostKind, Store, StoreError, TicketKind,
+    TicketState,
 };
 use yard::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, TicketId, Tier, Timestamp};
 
@@ -116,6 +117,21 @@ impl World {
             tier: Tier::Normal,
         };
         self.store.new_ticket(&new).unwrap().id
+    }
+
+    /// A task moved onto yard, carrying `moved`.
+    fn moved(&self, moved: Moved) -> TicketId {
+        let new = NewTicket {
+            github_issue: None,
+            repo: REPO.to_string(),
+            title: "Add the widget".to_string(),
+            body: "It should hold three items.".to_string(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        };
+        self.store.new_ticket_moved(&new, &moved).unwrap().id
     }
 
     /// The names in the ticket's record, oldest first.
@@ -6928,6 +6944,182 @@ fn an_unpark_after_a_merge_git_reproduces_keeps_the_reviews() {
     assert_eq!(reviews, 0);
 }
 
+const EXISTING_WORK: &str = "Work on this ticket exists on this branch";
+
+#[test]
+fn a_ticket_on_a_branch_with_an_open_pr_is_built_checked_reviewed_and_merged_through_that_pr() {
+    let world = World::new();
+    let branch = "fix/widget-count";
+    // The PR the old tools opened for the branch, at its last pushed head.
+    let existing = world
+        .github
+        .open_pr(&OpenPr {
+            repo: REPO.to_string(),
+            branch: branch.to_string(),
+            head: sha("c0"),
+            title: "Add the widget".to_string(),
+            body: String::new(),
+        })
+        .unwrap();
+    let ticket = world.moved(Moved {
+        branch: Some(branch.to_string()),
+        ..Moved::default()
+    });
+
+    // The push moves the branch on; GitHub shows the new head on the next read.
+    let Outcome::Wait { step, .. } = world.run(ticket).outcome else {
+        panic!("expected a wait for GitHub to show the pushed head");
+    };
+    assert_eq!(step, Step::WaitCi);
+    let caught_up = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+    world.github.set_pr(existing, caught_up).unwrap();
+    assert_eq!(world.run(ticket), done());
+
+    // The worktree came from the branch, and the record holds the check,
+    // both reviews and the merge, on the one PR.
+    // Asked once, at the claim: the push itself guards the branch.
+    assert_eq!(world.git.started_on(), [branch]);
+    let record = world.record(ticket);
+    for step in ["build.done", "check.done", "review.done", "merge.done"] {
+        assert!(record.contains(&step.to_string()), "{step}: {record:?}");
+    }
+    assert_eq!(world.github.opened().len(), 1, "a second PR was opened");
+    let pr = world.github.fetch_pr(REPO, existing).unwrap();
+    assert_eq!(pr.state, PrState::Merged);
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+
+    // The build is told of the work and its PR; the reviews are not.
+    let started = world.jobs.started();
+    let build = started
+        .iter()
+        .find(|spec| spec.kind == JobKind::Build)
+        .unwrap();
+    let told = format!("{EXISTING_WORK} (PR #{}).", existing.0);
+    assert!(build.brief.contains(&told), "{}", build.brief);
+    assert!(
+        build.brief.find(&told) < build.brief.find("## Amendments"),
+        "{}",
+        build.brief
+    );
+    for spec in started.iter().filter(|spec| spec.kind != JobKind::Build) {
+        assert!(!spec.brief.contains(EXISTING_WORK), "{}", spec.kind);
+    }
+}
+
+#[test]
+fn a_ticket_on_a_branch_with_no_pr_is_told_of_the_work_with_no_pr_number() {
+    let world = World::new();
+    let ticket = world.moved(Moved {
+        branch: Some("fix/widget-count".to_string()),
+        ..Moved::default()
+    });
+
+    assert_eq!(world.run(ticket), done());
+
+    let started = world.jobs.started();
+    let build = started
+        .iter()
+        .find(|spec| spec.kind == JobKind::Build)
+        .unwrap();
+    let told = format!("{EXISTING_WORK}. Read the diff");
+    assert!(build.brief.contains(&told), "{}", build.brief);
+    // The PR it opened is from the ticket's branch.
+    assert_eq!(world.github.opened()[0].branch, "fix/widget-count");
+}
+
+#[test]
+fn a_ticket_whose_branch_is_gone_from_the_remote_parks_and_never_starts_afresh() {
+    let world = World::new();
+    world.git.remove_remote_branch("fix/widget-count");
+    let ticket = world.moved(Moved {
+        branch: Some("fix/widget-count".to_string()),
+        ..Moved::default()
+    });
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::Claim);
+    assert_eq!(report.reason, ParkReason::BranchMissing);
+    assert!(report.seen.contains("fix/widget-count"), "{}", report.seen);
+    assert_eq!(world.record(ticket), ["parked"]);
+    assert!(world.jobs.started().is_empty());
+}
+
+#[test]
+fn a_branch_deleted_after_the_claim_parks_at_the_push_and_is_not_recreated() {
+    let world = World::new();
+    world
+        .git
+        .remove_remote_branch_after_claim("fix/widget-count");
+    let ticket = world.moved(Moved {
+        branch: Some("fix/widget-count".to_string()),
+        ..Moved::default()
+    });
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::Push);
+    assert_eq!(report.reason, ParkReason::BranchMissing);
+    assert!(report.seen.contains("fix/widget-count"), "{}", report.seen);
+    assert!(world.git.pushed().is_empty());
+    assert!(world.github.opened().is_empty());
+}
+
+#[test]
+fn a_ticket_imported_at_round_5_parks_round_limit_before_its_first_fix_on_yard() {
+    let world = World::new();
+    let ticket = world.moved(Moved {
+        rounds_before: 5,
+        ..Moved::default()
+    });
+    let review = JobOutput::Review {
+        findings: vec![(
+            "The widget drops its fourth item.".to_string(),
+            Cause::Implementation,
+        )],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+
+    let report = world.run(ticket);
+    let Outcome::Park(park) = report.outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(park.step, Step::Fix);
+    assert_eq!(park.reason, ParkReason::RoundLimit);
+    assert!(
+        park.seen.starts_with("round 6 would start"),
+        "{}",
+        park.seen
+    );
+    assert_eq!(report.alerts, [6]);
+    assert!(!world.job_kinds().contains(&JobKind::Fix));
+}
+
+#[test]
+fn a_task_marked_diagnose_first_is_diagnosed_before_its_build() {
+    let world = World::new();
+    let ticket = world.moved(Moved {
+        diagnose_first: true,
+        ..Moved::default()
+    });
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(
+        world.record(ticket)[..4],
+        [
+            "claim.done",
+            "questions.done",
+            "diagnose.done",
+            "build.done"
+        ]
+    );
+}
+
 const NO_BLOCK_TEXT: &str = "I read the diff and the findings are below.\nSTATUS: DONE\n";
 
 /// The next `kind` job ends done with a last message that holds no block.
@@ -7291,6 +7483,88 @@ fn a_filer_that_is_not_a_role_has_its_note_sent_to_the_unknown_filer() {
             ("owner".to_string(), 1),
             ("unknown".to_string(), 1)
         ]
+    );
+}
+
+#[test]
+fn the_repairs_of_a_failed_check_and_of_a_conflicting_merge_are_told_of_the_existing_work() {
+    let branch = "fix/widget-count";
+    // A failed local check sends the build back with the paragraph.
+    let world = World::new();
+    let ticket = world.moved(Moved {
+        branch: Some(branch.to_string()),
+        ..Moved::default()
+    });
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    assert_eq!(world.run(ticket), done());
+    let builds = jobs_of(&world, JobKind::Build);
+    assert_eq!(builds.len(), 2);
+    assert!(builds[1].repair.is_some());
+    for build in &builds {
+        assert!(build.brief.contains(EXISTING_WORK), "{}", build.brief);
+    }
+
+    // A conflicting merge of main sends a fix job with it.
+    let world = World::new();
+    let ticket = world.moved(Moved {
+        branch: Some(branch.to_string()),
+        ..Moved::default()
+    });
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    conflict_on(&world, "c1");
+    conflict_in_widget(&world);
+    world.run(ticket);
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1);
+    assert!(fixes[0].conflict.is_some());
+    let told = format!("{EXISTING_WORK} (PR #1).");
+    assert!(fixes[0].brief.contains(&told), "{}", fixes[0].brief);
+}
+
+#[test]
+fn a_moved_ticket_closed_before_its_first_claim_closes_the_pr_its_branch_already_has() {
+    let world = World::new();
+    let branch = "fix/widget-count";
+    let existing = world
+        .github
+        .open_pr(&OpenPr {
+            repo: REPO.to_string(),
+            branch: branch.to_string(),
+            head: sha("c0"),
+            title: "Add the widget".to_string(),
+            body: String::new(),
+        })
+        .unwrap();
+    let ticket = world.moved(Moved {
+        branch: Some(branch.to_string()),
+        ..Moved::default()
+    });
+    world.append(
+        ticket,
+        &Event::CloseRequested {
+            reason: "won't do.".to_string(),
+            by: "surveyor".to_string(),
+        },
+    );
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(
+        world.github.fetch_pr(REPO, existing).unwrap().state,
+        PrState::Closed
+    );
+    // The imported branch is the one cleaned up, not yard/t-<n>.
+    assert_eq!(world.git.deleted_branches(), [branch]);
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"after_merge.pr_closed".to_string())
+    );
+    assert_eq!(
+        world.store.ticket(ticket).unwrap().state,
+        TicketState::Closed
     );
 }
 
