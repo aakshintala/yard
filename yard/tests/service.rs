@@ -966,15 +966,25 @@ fn a_blocker_of_an_urgent_ticket_takes_the_only_lane_before_an_older_ticket() {
 
 #[test]
 fn a_low_ticket_starts_only_when_no_other_ticket_of_its_repo_is_ready() {
-    let mut world = World::new("low");
+    // One lane: the normal ticket, which sorts first, takes it.
+    let mut world = World::with("low", |text| text.replacen("lanes = 2\n", "lanes = 1\n", 1));
     world.pending_ci();
     let low = world.ticket("low", TicketKind::Task);
     let normal = world.ticket("normal", TicketKind::Task);
     set_priority(&world, low, "low", None);
-    // Two lanes are free, but the normal ticket was ready: the low one waits.
     assert_eq!(world.tick(), [normal]);
-    // Now nothing else of its repo is ready, and it takes the free lane.
-    assert_eq!(world.tick(), [low]);
+    assert!(!world.store.held_by("run@lane-host").unwrap().contains(&low));
+}
+
+#[test]
+fn a_low_ticket_takes_a_lane_the_started_normal_ticket_left_free() {
+    let mut world = World::new("low-spare");
+    world.pending_ci();
+    let low = world.ticket("low", TicketKind::Task);
+    let normal = world.ticket("normal", TicketKind::Task);
+    set_priority(&world, low, "low", None);
+    // Two lanes: the normal ticket started and holds nothing back.
+    assert_eq!(world.tick(), [normal, low]);
 }
 
 #[test]
@@ -989,7 +999,7 @@ fn a_ready_ticket_no_host_can_take_does_not_keep_the_next_from_starting() {
     // Placed by an earlier pass on a host that has left `[hosts]`.
     let payload = json!({"host": "gone-host"});
     world.store.append_event(stuck, "placed", &payload).unwrap();
-    assert_eq!(world.tick(), [next]);
+    assert_eq!(world.tick(), [next, low]);
     // Nor a low one: it is held back only by a ticket that could start.
     let mut world = World::with("unplaceable-low", |text| {
         text.replacen("lanes = 2\n", "lanes = 3\n", 1)
