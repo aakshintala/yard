@@ -371,8 +371,9 @@ impl Dispatcher {
         // Held tickets run on the host that holds them; ready ones are
         // placed below; a requested close drops the claim and may have open
         // blockers, so it can be in neither list, and runs where it is
-        // placed. A ticket in two lists is let in once: `admit` counts it
-        // running.
+        // placed. A ticket in two lists is let in once: only its first
+        // entry is kept, because a quick pass can end before the second
+        // entry is judged, and `admit` would then let it in again.
         let mut candidates: Vec<(TicketId, Option<String>)> = Vec::new();
         for host in self.config.hosts.keys() {
             for id in self.store.held_by(&holder(host))? {
@@ -403,7 +404,11 @@ impl Dispatcher {
             }
         }
         let now = self.clock.monotonic();
+        let mut seen = BTreeSet::new();
         for (id, mut host) in candidates {
+            if !seen.insert(id) {
+                continue;
+            }
             let ticket = self.store.ticket(id)?;
             if ticket.state == TicketState::Closed || !self.config.repos.contains_key(&ticket.repo)
             {
@@ -839,7 +844,10 @@ pub fn admit(
             return Ok(Err(format!("a sweep keeps {} to itself", ticket.repo)));
         }
     }
-    if !held.contains(&id) {
+    // A ticket marked as the fix for its repo's red main starts in spite of
+    // it (`docs/design/order.md`, section 4).
+    let held_by_red = !held.contains(&id) && !ticket.fixes_main;
+    if held_by_red {
         // Checked again under the final lock; here, so the brake below does
         // not stop a ticket that could not start anyway.
         if shared.lock().red.contains(&ticket.repo) {
@@ -863,7 +871,7 @@ pub fn admit(
     if let Some(refused) = refused(&state, config, shared, Some(&host), id) {
         return Ok(Err(refused));
     }
-    if !held.contains(&id) && state.red.contains(&ticket.repo) {
+    if held_by_red && state.red.contains(&ticket.repo) {
         return Ok(Err(format!("main of {} is red", ticket.repo)));
     }
     state.running.insert(id);

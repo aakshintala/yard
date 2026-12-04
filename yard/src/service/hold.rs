@@ -7,16 +7,23 @@ use crate::ports::PortError;
 use crate::ports::github::{
     BaseCi, Check, FailedLog, GitHub, IssueClose, OpenPr, PrSnapshot, Rerun, Reruns, ReviewStatus,
 };
+use crate::store::Store;
 use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId};
 
 /// A GitHub port that refuses to merge into a repo whose main is red. The
 /// refusal is a [`PortError::RateLimited`] for `wait`, which the conductor
 /// turns into a wait at the merge step, so the ticket keeps its place and
 /// merges on a later pass once main is green.
+///
+/// The merge of `pass`'s ticket goes through when the ticket is marked as
+/// the fix for its repo's red main and no ticket marked before it is open,
+/// and is recorded, first, with [`Store::record_hold_passed`] (`docs/design/order.md`, section 4).
 pub struct HoldMerges<'a> {
     pub github: &'a dyn GitHub,
     pub shared: &'a Shared,
     pub wait: Duration,
+    /// The store and the ticket of the pass this port serves.
+    pub pass: Option<(&'a Store, TicketId)>,
 }
 
 impl GitHub for HoldMerges<'_> {
@@ -50,6 +57,23 @@ impl GitHub for HoldMerges<'_> {
     }
 
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
+        // The pass's ticket merges through a red main when it is marked as
+        // its fix and no earlier-marked ticket of the repo is still open.
+        // The mark is checked and the record written before the merge, in
+        // one store transaction, so a record that cannot be written holds
+        // the merge, which a later pass tries again, and a mark cleared a
+        // moment ago passes nothing.
+        if let Some((store, ticket)) = self.pass
+            && self.shared.lock().red.contains(repo)
+        {
+            match store.record_hold_passed(ticket, "merge") {
+                Ok(Some(_)) => return self.github.merge(repo, pr, head),
+                Ok(None) => {}
+                Err(error) => {
+                    eprintln!("yardd: recording {ticket}'s merge on a red main: {error}");
+                }
+            }
+        }
         let mut state = self.shared.lock();
         if state.red.contains(repo) {
             state.held.entry(repo.to_string()).or_default().insert(pr);
@@ -130,6 +154,7 @@ mod tests {
             github: &fake,
             shared: &shared,
             wait: Duration::from_secs(60),
+            pass: None,
         };
         let pr = hold
             .open_pr(&OpenPr {
@@ -153,5 +178,97 @@ mod tests {
 
         shared.lock().red.clear();
         assert!(hold.merge("example/widgets", pr, &head).is_ok());
+    }
+
+    #[test]
+    fn a_later_marked_fix_does_not_merge_before_the_earlier_one() {
+        let (store, clock) = crate::store::testing::store();
+        let fake = FakeGitHub::new();
+        let shared = Shared::new(1);
+        let repo = "example/widgets";
+        let mut prs = Vec::new();
+        for n in 1..=2 {
+            let ticket = crate::store::testing::ticket(&store, &format!("fix {n}"), &[]).id;
+            store
+                .set_fixes_main(ticket, true, "surveyor", Some("red"))
+                .unwrap();
+            clock.advance(Duration::from_secs(1));
+            let head = CommitSha(format!("c{n}"));
+            let pr = fake
+                .open_pr(&OpenPr {
+                    repo: repo.to_string(),
+                    branch: format!("yard/t-{n}"),
+                    head: head.clone(),
+                    title: "t".to_string(),
+                    body: String::new(),
+                })
+                .unwrap();
+            fake.post_status(repo, &head, ReviewStatus::Approved)
+                .unwrap();
+            prs.push((ticket, pr, head));
+        }
+        shared.lock().red.insert(repo.to_string());
+        let hold = |ticket| HoldMerges {
+            github: &fake,
+            shared: &shared,
+            wait: Duration::from_secs(60),
+            pass: Some((&store, ticket)),
+        };
+        let (first, second) = (&prs[0], &prs[1]);
+        // Both are green; the one marked second waits for the first.
+        let held = hold(second.0).merge(repo, second.1, &second.2).unwrap_err();
+        assert!(matches!(held, PortError::RateLimited { .. }), "{held}");
+        assert!(hold(first.0).merge(repo, first.1, &first.2).is_ok());
+        store.close_ticket(first.0).unwrap();
+        assert!(hold(second.0).merge(repo, second.1, &second.2).is_ok());
+    }
+
+    #[test]
+    fn the_report_names_the_mark_the_hold_check_read_though_it_is_cleared_after() {
+        let (store, _) = crate::store::testing::store();
+        let fake = FakeGitHub::new();
+        let shared = Shared::new(1);
+        let repo = "example/widgets";
+        let ticket = crate::store::testing::ticket(&store, "fix", &[]).id;
+        store
+            .set_fixes_main(ticket, true, "surveyor", Some("the base is broken"))
+            .unwrap();
+        let head = CommitSha("c1".to_string());
+        let pr = fake
+            .open_pr(&OpenPr {
+                repo: repo.to_string(),
+                branch: "yard/t-1".to_string(),
+                head: head.clone(),
+                title: "t".to_string(),
+                body: String::new(),
+            })
+            .unwrap();
+        fake.post_status(repo, &head, ReviewStatus::Approved)
+            .unwrap();
+        shared.lock().red.insert(repo.to_string());
+        let hold = HoldMerges {
+            github: &fake,
+            shared: &shared,
+            wait: Duration::from_secs(60),
+            pass: Some((&store, ticket)),
+        };
+        assert!(hold.merge(repo, pr, &head).is_ok());
+        // A role clears the mark once the merge is under way (D-135-2).
+        store
+            .set_fixes_main(ticket, false, "flywheel", None)
+            .unwrap();
+        let reports: Vec<String> = store
+            .posts_since(crate::types::Timestamp(0))
+            .unwrap()
+            .into_iter()
+            .filter(|post| post.kind == crate::store::PostKind::Report)
+            .map(|post| post.body)
+            .collect();
+        assert_eq!(
+            reports,
+            [format!(
+                "{ticket} merged while main is red, as its fix (marked by surveyor: the base is broken)"
+            )]
+        );
     }
 }

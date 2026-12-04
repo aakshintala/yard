@@ -820,7 +820,14 @@ impl World {
             4 if !facts.surveyor.is_empty() => {
                 let findings = facts.surveyor.clone();
                 let by = "surveyor".to_string();
-                release(self, Event::FindingsSettled { findings, by });
+                release(
+                    self,
+                    Event::FindingsSettled {
+                        findings,
+                        by,
+                        cause: Some(yard::store::Cause::Disputed),
+                    },
+                );
             }
             5 if facts.fixes >= 5 => release(
                 self,
@@ -1244,6 +1251,7 @@ fn any_event(rng: &mut Rng) -> Event {
         21 => Event::FindingsSettled {
             findings: vec![finding],
             by,
+            cause: Some(yard::store::Cause::Disputed),
         },
         22 => Event::Merged {
             pr: PrNumber(5),
@@ -1645,6 +1653,7 @@ fn the_owned_park_check_fails_on_a_fold_that_resets_the_count_at_the_park() {
     events.push(Event::FindingsSettled {
         findings: Vec::new(),
         by: "surveyor".to_string(),
+        cause: Some(yard::store::Cause::Disputed),
     });
     assert!(holds(&AN_OWNED_PARK_HOLDS, the_fold, &events, None));
     assert!(!holds(

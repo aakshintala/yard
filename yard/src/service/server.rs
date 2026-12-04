@@ -261,6 +261,12 @@ impl Server {
                 "{name} may not set a ticket's priority"
             )));
         }
+        // Nor marks a ticket as fixing main (order.md, section 4).
+        if name.starts_with("lane:") && authz::marks_fixes_main(command) {
+            return Err(CliError::Service(format!(
+                "{name} may not mark a ticket as fixing main"
+            )));
+        }
         let refusals = [
             authz::authorize(&caller.actor, command, &StoreFacts(self), &self.config).err(),
             claimed_name(command)
@@ -903,6 +909,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             | TicketCommand::Close { .. }
             | TicketCommand::Tier { .. }
             | TicketCommand::Priority { .. }
+            | TicketCommand::FixesMain { .. }
             | TicketCommand::Block { .. }
             | TicketCommand::Unblock { .. } => None,
         },
@@ -1005,7 +1012,8 @@ fn claimed_name(command: &Command) -> Option<&str> {
                 TicketCommand::Close { by, .. }
                 | TicketCommand::Tier { by, .. }
                 | TicketCommand::Edit { by, .. }
-                | TicketCommand::Priority { by, .. },
+                | TicketCommand::Priority { by, .. }
+                | TicketCommand::FixesMain { by, .. },
         }
         | Command::Park {
             command: ParkCommand::Move { by, .. },

@@ -69,6 +69,7 @@ Rejected: ordering build slots, model quota and merges by priority. None of them
 - While main is green the mark adds nothing: the ticket has its own level and whatever it inherits by section 3. The mark is cleared when the ticket closes.
 - The mark exempts that ticket's merge only: tickets blocking it gain the priority of section 3 and their merges stay held with the rest of the repo. A fix that needs another ticket merged first marks both.
 - Pause still holds it.
+- Two marked tickets of a repo merge in the order they were marked: while an earlier-marked ticket is open, the later one's merge is held with the rest.
 
 Each use appends `ticket.fixes_main` {`by`, `set`, `why`}. A merge made under the mark appends `main.hold_passed` {`ticket`, `step`} and sends the owner a `report`: "<ticket> merged while main is red, as its fix (marked by <role>: <why>)". The red-main thread is not written by anything yet (console-api.md); when it is, this line belongs in it.
 

@@ -328,6 +328,7 @@ pub fn run_pass(
         github: &redacted,
         shared,
         wait: Duration::from_secs(config.service.wait_secs),
+        pass: Some((ports.store, ticket)),
     };
     let jobs = Gated {
         jobs: ports.jobs,
@@ -358,6 +359,14 @@ pub fn run_pass(
                 crate::config::MergeMeasure::default(),
             ),
         };
+    // A start on a red main under the fix's mark is recorded, and told to
+    // the owner, before anything else the pass does; here rather than at
+    // admission, so a pass that never got a thread tells no one it started.
+    // A write that fails is an error of the pass, which runs again after
+    // the wait, so the record is not lost.
+    if !held_by_claims(ports.store, &held_by, ticket)? && shared.lock().red.contains(&repo) {
+        ports.store.record_hold_passed(ticket, "start")?;
+    }
     let conductor = Conductor {
         store: ports.store,
         github: &github,
@@ -377,6 +386,12 @@ pub fn run_pass(
         },
     };
     conductor.run(ticket)
+}
+
+/// Whether `holder` already holds a claim on `ticket`: the pass resumes
+/// rather than starts.
+fn held_by_claims(store: &Store, holder: &str, ticket: TicketId) -> Result<bool, StoreError> {
+    Ok(store.held_by(holder)?.contains(&ticket))
 }
 
 /// Hold a build slot for each build or check on `host` that the store shows
