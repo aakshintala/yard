@@ -1375,11 +1375,18 @@ pub fn execute_store_guarded(
                     name,
                     slug,
                     scope,
-                    stream: _,
+                    stream,
                     keeper,
                     by,
                 },
         } => {
+            // The socket skips clap's `requires`, so check the pair here.
+            if *stream != keeper.is_some() {
+                return Err(CliError::Usage(format!(
+                    "stream is {stream} but keeper is {}: a stream needs a keeper, and a keeper a stream",
+                    if keeper.is_some() { "set" } else { "unset" }
+                )));
+            }
             let work = store.open_work(&NewWork {
                 slug: slug.clone(),
                 name: name.clone(),
@@ -4783,6 +4790,40 @@ esac
             yard(&["work", "list"]).unwrap(),
             "console\twork\tcurrent\t2\t-\tConsole\nflakes\tstream\tcurrent\t0\tflywheel\tFlaky tests"
         );
+    }
+
+    #[test]
+    fn work_open_over_the_socket_refuses_a_stream_that_disagrees_with_its_keeper() {
+        let world = World::new("works-socket");
+        let env = Env {
+            store: &world.store,
+            config: &world.config,
+            github: &world.github,
+            jobs: &world.jobs,
+            git: &world.git,
+        };
+        for (slug, stream, keeper) in [
+            ("a", true, None),
+            ("b", false, Some("flywheel".to_string())),
+        ] {
+            let command = Command::Work {
+                command: WorkCommand::Open {
+                    name: "N".into(),
+                    slug: slug.into(),
+                    scope: "S".into(),
+                    stream,
+                    keeper,
+                    by: Some("surveyor".into()),
+                },
+            };
+            let error = execute(&command, &env, &mut "".as_bytes()).unwrap_err();
+            let error = error.to_string();
+            assert!(
+                error.contains("stream") && error.contains("keeper"),
+                "{error}"
+            );
+        }
+        assert!(world.store.works().unwrap().is_empty());
     }
 
     fn board_post(sender: &str, addressee: &str, body: &str) -> NewPost {
