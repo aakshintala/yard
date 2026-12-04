@@ -3256,6 +3256,56 @@ mod tests {
         assert!(brief.contains(&format!("- D-1-1: {NOTE}")), "{brief}");
     }
 
+    /// t-89's record: a ticket parked `round_limit` at round 6 with a
+    /// finding open, then a bare unpark and no `yard ack`. The unpark is the
+    /// acknowledgement, so rounds 6 to 9 run and the ticket finishes
+    /// without parking `round_limit` again.
+    #[test]
+    fn a_bare_unpark_of_a_round_limit_park_runs_every_later_round() {
+        let (world, _) = parked_on_round_limit("unpark-past-6", &["off by one"]);
+        world
+            .yard(&["unpark", "t-1", "--by", "coordinator"])
+            .unwrap();
+        for _ in 0..3 {
+            let verify = JobOutput::Verify {
+                open: Vec::new(),
+                new: vec!["off by one".to_string()],
+                surveyor: Vec::new(),
+                preexisting: Vec::new(),
+            };
+            world
+                .jobs
+                .script(JobKind::Verify, JobState::Succeeded, verify);
+        }
+        let clean = JobOutput::Verify {
+            open: Vec::new(),
+            new: Vec::new(),
+            surveyor: Vec::new(),
+            preexisting: Vec::new(),
+        };
+        world
+            .jobs
+            .script(JobKind::Verify, JobState::Succeeded, clean);
+
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        let fixes = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Fix)
+            .count();
+        assert_eq!(fixes, 9);
+        let record = world.store.events(TicketId(1)).unwrap();
+        let parks = record.iter().filter(|e| e.name == "parked").count();
+        assert_eq!(parks, 1);
+        let acks = record
+            .iter()
+            .filter(|e| e.name == "rounds.acknowledged")
+            .count();
+        assert_eq!(acks, 1);
+    }
+
     /// A bare unpark names a settled decision recorded after the park as
     /// its ruling, though the clock has not moved since the park; an
     /// unratified team decision, or one recorded before the park, it does not.
