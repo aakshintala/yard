@@ -762,6 +762,7 @@ Done when:
 - [ ] Moving an activation to `running` sets `last_applied_at` and `last_applied_activation` on every lesson in its brief and fills `lessons_applied` and `lessons_left_out`, in one transaction.
 - [ ] The rules of section 5 hold: one per subject, one per ticket, `max_parallel`; a test shows two parks on one ticket run in turn and two tickets run together.
 - [ ] End reasons are recorded from the store at job end; one restart after `unsettled`, `timeout` or `failed`, then an alert to `owner`.
+- [ ] The rules for starts and stops of section 3 hold, with a test each: `yard activation stop` ends `stopped` with no restart and no alert, and a later event on the subject starts an activation; the cap counts a UTC day, a blocked start runs when the day turns, three blocked starts give one alert, and an owner's note starts past the cap; a park starts one activation and a post in its topic starts no second; a `wake_on` match settles on a clean exit.
 - [ ] `activation_max_minutes` and `max_tokens_per_day` hold, with tests on the fake runner and clock.
 - [ ] `yard activation list|show|start|stop` exist.
 - [ ] `yard topic attach|detach` exist with the rules of section 8; a test shows a reply in an attached topic starts no activation, and one after the heartbeat goes stale does.
@@ -854,7 +855,7 @@ Done when:
 - [ ] `yard lesson add|rescope` take scope `park:<reason>`; an unknown reason is refused, naming the reasons; a lesson with it is rendered for a park of that reason and no other subject.
 - [ ] `yard read --decisions --for <role>`, the command the left-out line names, lists every decision the role recorded, newest first; a test shows the left-out ones in it.
 - [ ] The `improve` brief does not carry part 7a; a test shows it absent.
-- [ ] Tests: a decision the role recorded an hour ago on an unlinked ticket is in the next brief of any subject; one 49 hours old is not; 60 recent decisions stay within the budget.
+- [ ] Tests: a decision the role recorded an hour ago on an unlinked ticket is in the next brief of every subject kind but `improve`; one 49 hours old is not; 60 recent decisions stay within the budget.
 
 ### R13. Measures of ruling quality
 
