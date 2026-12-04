@@ -1102,6 +1102,16 @@ mod tests {
             .text
     }
 
+    /// The headline the tests' role posts carry: their bodies run past one
+    /// line.
+    const HEADLINE: &str = "Settle the subject";
+
+    /// Write a role's post with [`HEADLINE`]; a question's is its title.
+    fn headed(store: &Store, new: &NewPost) -> Post {
+        let headline = (new.kind != PostKind::Question).then_some(HEADLINE);
+        store.new_post_headed(new, &[], &[], headline).unwrap()
+    }
+
     fn write(store: &Store, kind: PostKind, ticket: Option<TicketId>, body: &str) -> Post {
         let new = NewPost {
             sender: "surveyor".to_string(),
@@ -1111,7 +1121,7 @@ mod tests {
             reply_to: None,
             body: body.to_string(),
         };
-        store.new_post(&new).unwrap()
+        headed(store, &new)
     }
 
     fn decide(store: &Store, ticket: Option<TicketId>, body: &str, asked: NewReach) -> Post {
@@ -1123,7 +1133,9 @@ mod tests {
             reply_to: None,
             body: body.to_string(),
         };
-        store.new_post_reaching(&new, Some(&asked)).unwrap()
+        store
+            .new_post_with(&new, &[], &[], Some(HEADLINE), Some(&asked))
+            .unwrap()
     }
 
     fn repo_rule(repo: &str) -> NewReach {
@@ -1537,7 +1549,7 @@ mod tests {
                 reply_to: Some(root.id),
                 body: format!("reply {n} {filler}"),
             };
-            store.new_post(&new).unwrap();
+            headed(&store, &new);
         }
         for n in 0..50 {
             clock.advance(Duration::from_secs(1));
@@ -1683,7 +1695,7 @@ mod tests {
             reply_to: Some(root.id),
             body: body.to_string(),
         };
-        store.new_post(&new).unwrap()
+        headed(store, &new)
     }
 
     fn fits(brief: &Brief) {

@@ -39,7 +39,8 @@ impl Check {
 }
 
 /// The brief files `prepare` reads: one per model job kind, the check
-/// repair section and the merge repair brief.
+/// repair section and the merge repair brief, and the activation preamble
+/// `yard activation brief` reads.
 pub fn brief_files() -> Vec<String> {
     let kinds = [
         JobKind::Diagnose,

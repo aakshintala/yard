@@ -167,6 +167,16 @@ fn row_decision(row: &rusqlite::Row<'_>) -> rusqlite::Result<Decision> {
     })
 }
 
+/// The headline of the post recording an answer the owner gave in a role's
+/// session: the owner's own words, so not the recording role's.
+pub fn recorded_answer_headline(text: &str) -> String {
+    super::posts::fit_headline(&format!("Recorded as your answer: \"{}\"", text.trim()))
+}
+
+/// The headline of the alert to a role that the owner retracted an answer
+/// it recorded.
+pub const RETRACTED_HEADLINE: &str = "The owner took back an answer you recorded";
+
 impl Store {
     /// The decisions a `WHERE` clause (with its order) picks.
     pub(super) fn select_decisions(
@@ -306,19 +316,24 @@ impl Store {
             said_at: Some(said.said_at),
             retracted_at: None,
         };
-        self.new_post(&NewPost {
-            sender: YARDD.to_string(),
-            addressee: Some("owner".to_string()),
-            kind: PostKind::Report,
-            ticket,
-            reply_to: None,
-            body: format!(
-                "{} recorded by {} as your answer in its session, said at {}: \"{text}\"",
-                decision.name(),
-                said.recorded_by,
-                super::commitments::format_at(said.said_at),
-            ),
-        })?;
+        self.new_post_headed(
+            &NewPost {
+                sender: YARDD.to_string(),
+                addressee: Some("owner".to_string()),
+                kind: PostKind::Report,
+                ticket,
+                reply_to: None,
+                body: format!(
+                    "{} recorded by {} as your answer in its session, said at {}: \"{text}\"",
+                    decision.name(),
+                    said.recorded_by,
+                    super::commitments::format_at(said.said_at),
+                ),
+            },
+            &[],
+            &[],
+            Some(&recorded_answer_headline(text)),
+        )?;
         Ok(decision)
     }
 
@@ -589,18 +604,23 @@ impl Store {
             Some(ticket) => format!(" {ticket} is parked again on questions."),
             None => String::new(),
         };
-        self.new_post(&NewPost {
-            sender: YARDD.to_string(),
-            addressee: Some(recorder),
-            kind: PostKind::Alert,
-            ticket: decision.ticket,
-            reply_to: None,
-            body: format!(
-                "The owner retracted {name}, recorded by you as their answer: \"{}\". It no \
+        self.new_post_headed(
+            &NewPost {
+                sender: YARDD.to_string(),
+                addressee: Some(recorder),
+                kind: PostKind::Alert,
+                ticket: decision.ticket,
+                reply_to: None,
+                body: format!(
+                    "The owner retracted {name}, recorded by you as their answer: \"{}\". It no \
                  longer counts. What was done under it is not undone.{parked}",
-                decision.text
-            ),
-        })?;
+                    decision.text
+                ),
+            },
+            &[],
+            &[],
+            Some(RETRACTED_HEADLINE),
+        )?;
         let decision = self.decision_named(name)?;
         if let Some(tx) = tx {
             tx.commit()?;
@@ -682,6 +702,10 @@ mod tests {
         assert!(report.body.contains(&decision.name()));
         assert!(report.body.contains("\"Yes, install it.\""));
         assert_eq!(report.topic, None);
+        assert_eq!(
+            report.headline.as_deref(),
+            Some("Recorded as your answer: \"Yes, install it.\"")
+        );
     }
 
     /// A question from surveyor to the owner, on `ticket`, and its id.

@@ -341,6 +341,21 @@ fn check_text(text: &str) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// An age in words, as the console prints one: "1 minute", "2 hours",
+/// "3 days", in the largest whole unit.
+pub fn age_words(ms: i64) -> String {
+    let minutes = (ms / 60_000).max(1);
+    let (n, unit) = match minutes {
+        m if m < 60 => (m, "minute"),
+        m if m < 24 * 60 => (m / 60, "hour"),
+        m => (m / (24 * 60), "day"),
+    };
+    match n {
+        1 => format!("1 {unit}"),
+        n => format!("{n} {unit}s"),
+    }
+}
+
 impl Store {
     /// Add an open commitment for `role`: when `trigger`, then `text`.
     /// `in:` is stored as `at:`, and `topic:<id>:closed` names the topic's
@@ -633,6 +648,11 @@ impl Store {
             tags: Vec::new(),
             cc: Vec::new(),
             decision: None,
+            headline: Some(super::posts::fit_headline(&format!(
+                "{} has owed a reply here for {}",
+                commitment.role,
+                age_words(at.0 - commitment.created_at.0)
+            ))),
         })?;
         self.conn.execute(
             "UPDATE commitments SET state = ?2, fired_at = ?3, fired_post = ?4 WHERE id = ?1",
@@ -813,6 +833,10 @@ mod tests {
             .unwrap();
         assert_eq!(due(&store, "surveyor").len(), 1);
         assert_eq!(due(&store, "flywheel").len(), 1);
+        assert_eq!(
+            due(&store, "surveyor")[0].headline.as_deref(),
+            Some("surveyor has owed a reply here for 1 minute")
+        );
         for c in [a, b] {
             assert_eq!(
                 store.commitment(c.id).unwrap().state,
@@ -986,6 +1010,15 @@ mod tests {
             store.close_commitment(99, CommitmentState::Done, None),
             Err(StoreError::NoCommitment(99))
         ));
+    }
+
+    #[test]
+    fn ages_read_as_the_console_prints_them() {
+        let minute = 60_000;
+        assert_eq!(age_words(0), "1 minute");
+        assert_eq!(age_words(59 * minute), "59 minutes");
+        assert_eq!(age_words(2 * 60 * minute), "2 hours");
+        assert_eq!(age_words(3 * 24 * 60 * minute), "3 days");
     }
 
     #[test]

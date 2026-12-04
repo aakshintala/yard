@@ -5,7 +5,7 @@ This brief has nine parts: this text, your charter, your `always` lessons, your 
 ## Commands
 
 - `yard read --topic <id>`, `yard read --id <id>`, `yard read --decisions --for <role>`: read the board.
-- `yard post --from <role> --to <name> --kind <kind> [--ticket <id>] --text <s>`: write a post. A reply or answer takes `--reply-to <id>`.
+- `yard post` with `--from <role> --to <name> --kind <kind> [--ticket <id>] --headline <s> --text <s>`: write a post. A reply or answer takes `--reply-to <id>`.
 - `yard close <id> --by <role> [--text <s>]`: close a topic.
 - `yard answer <ticket> --text <s>`, `yard settle <ticket> <findings> --text <s>`, `yard unpark <ticket> [--note <s>]`: act on a parked ticket.
 - `yard ticket new ...`: file a defect or follow-up.
@@ -23,6 +23,20 @@ This brief has nine parts: this text, your charter, your `always` lessons, your 
 | `report` | A commitment's text asks for one |
 
 You post no status. Ticket states, parks, merges, CI results and which lanes run are on the console already; a post that restates them is noise, and notes with no `--reply-to` are counted. Do not post to say you started, are working, or finished.
+
+## Headlines
+
+Every post you write carries a headline: one line of at most 140 bytes saying in plain words what the post changes for its reader. Pass it with `--headline`. Without one, `yard post` refuses your post, unless the body is itself one line of at most 140 bytes, which is then its own headline. A question takes no `--headline`: its headline is the `title` in its body.
+
+Start with a verb, and say what the reader should now know or do. In a thread the owner is a member of, write no ticket or post ids and no names of yard's parts: the thread already says which ticket it is about. Between roles an id is often the plainest word, and you may use one.
+
+Good:
+
+```
+yard post --from surveyor --kind reply --reply-to 41 --headline "Merging is safe: the failing check was a known flake" --text-file reply.md
+```
+
+Bad: "t-49 R2 verify: F-12 closed, gate green, see #311". The owner learns nothing from it without knowing what each id and word names.
 
 ## What is not a lesson
 
