@@ -97,24 +97,21 @@ pub struct CheckFailure {
 }
 
 /// The entry a job runs on: the model at its effort, written
-/// `<model>:<effort>`, its family, the provider it draws on and its spend
-/// weight.
+/// `<model>:<effort>`, its family and the provider it draws on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobModel {
     pub model: String,
     pub family: String,
     pub provider: String,
-    pub weight: u32,
 }
 
 impl JobModel {
-    /// An entry of weight 1 with no provider of its own: `model:<model>`.
+    /// An entry with no provider of its own: `model:<model>`.
     pub fn of(model: &str, family: &str) -> JobModel {
         JobModel {
             model: model.to_string(),
             family: family.to_string(),
             provider: format!("model:{model}"),
-            weight: 1,
         }
     }
 }

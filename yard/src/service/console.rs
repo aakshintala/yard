@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::Shared;
+use super::{Lanes, Shared};
 use crate::config::Config;
 use crate::dispatcher::{held_and_running, lanes_in_use};
 use crate::ports::clock::Clock;
@@ -72,6 +72,8 @@ pub struct Console {
     pub config: Config,
     pub clock: Arc<dyn Clock>,
     pub shared: Arc<Shared>,
+    /// What stop-lane cancels a ticket's jobs through.
+    pub lanes: Arc<dyn Lanes>,
     /// How long a client may take to send its whole request, and then to
     /// read the whole answer.
     pub timeout: Duration,
@@ -360,10 +362,10 @@ impl Console {
             };
         }
         if let Some(action) = path.strip_prefix("/api/actions/")
-            && matches!(action, "pause" | "resume")
+            && actions::ACTIONS.contains(&action)
         {
             return match (&by, method) {
-                (Some(by), "POST") => self.launching(action == "pause", by, content_type, body),
+                (Some(by), "POST") => self.action(action, by, content_type, body),
                 _ => {
                     let mut answer = Answer::error(405, true);
                     answer.allow = Some("POST");
@@ -477,109 +479,6 @@ impl Console {
         }
     }
 
-    /// `POST /api/actions/pause` with `{}` or `{"reason"}`, and
-    /// `POST /api/actions/resume` with `{}` or `{"confirm": true}`. A resume
-    /// answers 409 `confirm`, still consuming its challenge, while the pause
-    /// holds a reason or a base branch is red, unless it confirms: checked
-    /// against the state at the press, not what the page last loaded.
-    fn launching(
-        &self,
-        pause: bool,
-        by: &passkey::Admitted,
-        content_type: Option<&str>,
-        body: &[u8],
-    ) -> Answer {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Pause {
-            #[serde(default)]
-            reason: Option<String>,
-        }
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Resume {
-            #[serde(default)]
-            confirm: bool,
-        }
-        let json = content_type
-            .and_then(|value| value.split(';').next())
-            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"));
-        if !json {
-            return writes::Refusal::new(415, "send the body as Content-Type: application/json")
-                .answer();
-        }
-        let bad = |error: String| {
-            writes::Refusal::new(400, format!("the body is not the JSON asked for: {error}"))
-                .answer()
-        };
-        let value = match serde_json::from_slice::<Value>(body) {
-            Ok(value) if value.is_object() => value,
-            Ok(_) => return bad("it must be an object".into()),
-            Err(error) => return bad(error.to_string()),
-        };
-        // A 409 is the answer, but the challenge is spent all the same. The
-        // state changes only once the transaction has committed: a failed
-        // commit rolls the challenge back, and the press must not have run.
-        // The lock is held from the check to the change.
-        enum Effect {
-            Pause(Option<String>),
-            Resume,
-        }
-        let mut refused = None;
-        let mut effect = None;
-        let mut state = self.shared.lock();
-        let done = Store::open_configured(&self.config, self.clock.clone())
-            .map_err(writes::Refusal::from)
-            .and_then(|store| {
-                by.run(&store, || {
-                    if pause {
-                        let Pause { reason } = serde_json::from_value(value)
-                            .map_err(|error| writes::Refusal::new(400, error.to_string()))?;
-                        let reason = super::pause_reason(reason.as_deref())
-                            .map_err(|why| writes::Refusal::new(400, why))?;
-                        effect = Some(Effect::Pause(reason));
-                        return Ok((json!({ "ok": true, "text": "Launching paused" }), None));
-                    }
-                    let Resume { confirm } = serde_json::from_value(value)
-                        .map_err(|error| writes::Refusal::new(400, error.to_string()))?;
-                    let mut reasons = Vec::new();
-                    if state.paused
-                        && let Some(reason) = &state.pause_reason
-                    {
-                        reasons.push(format!("Launching was paused: {reason}"));
-                    }
-                    for repo in &state.red {
-                        reasons.push(format!("The base branch of {repo} is red"));
-                    }
-                    if !confirm && !reasons.is_empty() {
-                        refused = Some(writes::Refusal::confirm(reasons));
-                        return Ok((Value::Null, None));
-                    }
-                    effect = Some(Effect::Resume);
-                    Ok((json!({ "ok": true, "text": "Launching resumed" }), None))
-                })
-            });
-        if done.is_ok() {
-            match effect {
-                Some(Effect::Pause(reason)) => {
-                    state.paused = true;
-                    state.pause_reason = reason;
-                }
-                Some(Effect::Resume) => {
-                    state.paused = false;
-                    state.pause_reason = None;
-                }
-                None => {}
-            }
-        }
-        drop(state);
-        match (refused, done) {
-            (Some(refusal), Ok(_)) => refusal.answer(),
-            (_, Ok(value)) => Answer::json(200, &value),
-            (_, Err(refusal)) => refusal.answer(),
-        }
-    }
-
     /// Answer a read of the store: 200 with the value, 404 for `None`, 500
     /// when the store fails.
     fn read(
@@ -688,7 +587,7 @@ impl Console {
             "hosts": hosts,
             "launching": {
                 "on": !state.paused,
-                "paused_by": if state.paused { Some("owner") } else { None },
+                "paused_by": if state.paused { state.paused_by.clone() } else { None },
                 "reason": state.pause_reason,
             },
             "mains": mains,
@@ -925,6 +824,7 @@ fn write(
     stream.flush()
 }
 
+mod actions;
 mod activity;
 mod passkey;
 mod roles;

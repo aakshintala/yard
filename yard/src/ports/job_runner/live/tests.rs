@@ -91,7 +91,6 @@ impl Setup {
             effort: effort.map(str::to_string),
             family: name.to_string(),
             provider: format!("model:{name}"),
-            weight: 1,
         };
         let models = HashMap::from([
             (
@@ -1704,14 +1703,13 @@ fn the_family_rules_are_against_the_recorded_authors() {
     assert_eq!(pick.chosen, None);
 }
 
-/// An entry of `family` named `model`, weight 1.
+/// An entry of `family` named `model`.
 fn entry(model: &str, family: &str) -> Model {
     Model {
         model: model.to_string(),
         effort: None,
         family: family.to_string(),
         provider: format!("p-{family}"),
-        weight: 1,
     }
 }
 

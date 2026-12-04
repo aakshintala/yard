@@ -83,11 +83,11 @@ Role work is part of what is compared: the old tools spend a large share of thei
 | `yard` arm | Roles as roles.md activations, from the charter drafts of move.md section 9. The eval is where those drafts are first tested |
 | Rulings | One ruling role serves both arms and never sees a diff from either. It rules from the question's text, which reaches it through the eval's script with the arm, branch and session names removed (E3): the wording of a system's questions would otherwise tell it which arm is asking |
 | Replay | Every ruling goes into one log, keyed by its question. When an arm asks what is materially a question already in the log, it gets the logged answer word for word. A new question is answered fresh and marked so. The first of two like questions to be logged is the fresh one; the second is a replay even if it was asked before the answer was written |
-| Cost of a ruling | The measured cost of the fresh answer is charged to every arm that asked, replayed or not. The count of rulings asked is kept per arm |
+| Cost of a ruling | The ruling log records the measured cost of each fresh answer. A ticket's cost row adds that cost for every arm that asked, replayed or not, and the report also shows the ruling charge in its own column, so a reader can take it out. The count of rulings asked is kept per arm |
 | Frozen memory | No wiki page, ADR or lesson is written from the eval until both arms of every pair have ended, so one arm's finding cannot reach the other through shared memory |
 | The owner | A question only the owner can answer is logged and replayed the same way |
 
-Who judges "materially the same question": the ruling role, which records the match in the log. The report lists every match so a reader can disagree.
+Who judges "materially the same question": the ruling role, which records the match in the log. The eval's script always calls the role, with the question and the log, both with the arm, branch and session names removed; on a match it returns the logged answer word for word, and it does no matching of its own. `eval/config` names the ruling role and the command that reaches it. The report lists every match so a reader can disagree.
 
 ## 7. What is measured
 
@@ -99,27 +99,35 @@ Per ticket and arm. Layer A needs no judge.
 | CI green on the first push | The mirror's check runs |
 | Fix rounds before the merge | Each system's record |
 | Cost in dollars at list price | Section 7.1 |
-| Hands: instructions from a role or a person in mid-run | `yard`: notes, unparks and moves. `old`: the scheduler's action log and the ticket's state file |
+| Hands: instructions from a role or a person in mid-run | `yard`: notes, unparks and moves. `old`: the actions a person or a role took on the ticket in mid-run (a steer, an unpark, a manual move of its state or its lane), from the scheduler's action log and the ticket's state file. The scheduler's own launches, parks and cap-driven moves are not hands. An action recorded in more than one of those places, and in a role's transcript, counts once |
 | Rulings asked | The ruling log |
 | Role wakes | `yard`: activations. `old`: turns of a role session caused by the ticket. The count of lanes live at each scheduler tick is recorded with it |
-| Wall time from start to merge, waits for quota and for a ruling left out | Each system's record |
-| The new test fails at the base commit | Run by the eval's script, the same way for both |
+| Wall time from start to merge, waits for quota and for a ruling left out | Each system's record. Unfilled when the waits for quota are not given |
+| The new test fails at the base commit | Run by the eval's script, the same way for both. "The new test" is each test the diff adds that does not exist at the base commit; the script runs those at the base with the diff's test files applied (only those files: a test inside a source file cannot be applied without the code beside it), with the test command `eval/config` names, and records pass or fail per test, each test named by its file and name. A build that fails at the base is a failure. The field is unfilled when the diff adds none or the command cannot select every one |
 | Mutants on changed lines | The mirror's CI job |
-| Files changed outside the plan's list | The diff against the plan |
+| Files changed outside the plan's list | The diff against the plan. "Not applicable" for `old`, which has no plan; never guessed |
 
 Layer B is a blind score of each merged diff.
 
 | Part | Rule |
 |---|---|
 | What the judge sees | The frozen issue and the squashed diff, with branch names, commit trailers, PR bodies and any marker of a harness removed |
-| Rubric | Each item 0, 1 or 2, with a file and line cited: spec fit (every acceptance line holds, nothing added beyond it); docs (where behaviour changed, the doc and the code agree); tests (they assert behaviour, no wait loosened, no test deleted or ignored); code rules (the repo's own quality document); size (the smallest diff that meets the acceptance) |
+| Rubric | Each item 0, 1 or 2, with a file and line cited, by the anchors below. The judge is given `eval/rubric.md` word for word |
 | Judges | Two models of different families, neither used for a build or review step in the eval |
 | Disagreement | Where the judges differ by 2 on an item, the ruling role decides it, still blind |
 | A sample for a person | The report links both diffs of every ticket, unlabelled, with the key in a separate file |
 
+#### Rubric
+
+- Spec fit. 2: every acceptance line holds and the diff does nothing the ticket did not ask for. 1: every acceptance line holds and the diff adds behaviour beyond it, or one line holds only in part. 0: an acceptance line does not hold.
+- Docs. 2: every doc that describes the changed behaviour agrees with the code, or no behaviour changed. 1: a doc was updated but one statement in it no longer matches the code. 0: behaviour changed and no doc that describes it was touched, or a doc now says the opposite of the code.
+- Tests. 2: each changed behaviour has a test that fails without the change, and no test was deleted, ignored or loosened. 1: tests were added but one changed behaviour has none, or a test asserts only that code runs. 0: a test was deleted, ignored, or had a wait or an assertion loosened to pass; or no test covers the change.
+- Code rules. 2: no breach of the repo's quality document, named by `eval/config`. 1: one or two breaches, none of a rule the document marks as must. 0: a breach of a must rule, or three or more breaches.
+- Size. 2: no smaller diff a reviewer can name would meet the acceptance lines. 1: one removable piece is present (an unused helper, a second code path, a refactor the ticket did not need). 0: more than one such piece, or the diff is at least twice the size a named smaller approach would need.
+
 ### 7.1 Cost
 
-Both arms are priced with yard's price list, from token counts, so a subscription's flat fee does not enter.
+Both arms are priced with yard's price list, from token counts, so a subscription's flat fee does not enter. A cost that leaves out a source (no orchestrator transcript, no ruling log, an unpriced model) is reported as unfilled and the known part as a lower bound.
 
 | Arm | Source | Gap |
 |---|---|---|

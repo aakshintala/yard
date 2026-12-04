@@ -805,6 +805,40 @@ fn pause_holds_its_reason_until_resume() {
 }
 
 #[test]
+fn a_cli_pause_reports_its_by_or_admin_as_who_paused() {
+    let world = World::new("pause-by");
+    world.ask(&["pause", "--by", "flywheel"]);
+    assert_eq!(world.shared.lock().paused_by.as_deref(), Some("flywheel"));
+    world.ask(&["resume"]);
+    assert_eq!(world.shared.lock().paused_by, None);
+    world.ask(&["pause"]);
+    assert_eq!(world.shared.lock().paused_by.as_deref(), Some("admin"));
+}
+
+#[test]
+fn a_cli_pause_writes_an_action_post_from_its_actor_and_a_repeat_writes_none() {
+    let world = World::new("pause-post");
+    let store = &world.store;
+    let lines = || -> Vec<(String, String)> {
+        let mut posts = store.posts_since(yard::types::Timestamp(0)).unwrap();
+        posts.retain(|post| post.kind == yard::store::PostKind::Action);
+        posts.into_iter().map(|p| (p.sender, p.body)).collect()
+    };
+    world.ask(&["pause", "--by", "flywheel", "--reason", "maintenance"]);
+    world.ask(&["pause", "--by", "flywheel", "--reason", "maintenance"]);
+    assert_eq!(
+        lines(),
+        [(
+            "flywheel".to_string(),
+            "Paused launching: maintenance".to_string()
+        )]
+    );
+    world.ask(&["pause", "--reason", "maintenance"]);
+    assert_eq!(lines().len(), 2, "another actor is a change");
+    assert_eq!(lines()[1].0, "admin");
+}
+
+#[test]
 fn red_main_stops_new_launches_and_holds_merges() {
     let mut world = World::new("red");
     world.pending_ci();
@@ -882,18 +916,24 @@ fn a_sweep_does_not_start_beside_a_lane_in_its_repo() {
 #[test]
 fn the_spend_brake_stops_a_ticket_at_three_times_the_median() {
     let mut world = World::new("brake");
-    let spent = |id: TicketId, tokens: u64| {
+    let spent = |id: TicketId, tokens: u64, cost_usd: f64| {
         let run = world.store.start_run(id, "lane-host").unwrap();
         let job = world.store.new_job(run, id, JobKind::Build).unwrap();
         world
             .store
-            .finish_job(job.id, JobState::Succeeded, "log", Some(tokens))
+            .finish_job_using(
+                job.id,
+                JobState::Succeeded,
+                "log",
+                Some(tokens),
+                &paid(cost_usd),
+            )
             .unwrap();
         world.store.end_run(run, "done").unwrap();
     };
     for title in ["m1", "m2", "m3"] {
         let merged = world.ticket(title, TicketKind::Task);
-        spent(merged, 100);
+        spent(merged, 100, 1.0);
         let merge = json!({"pr": 1, "commit": "m"});
         world
             .store
@@ -902,53 +942,58 @@ fn the_spend_brake_stops_a_ticket_at_three_times_the_median() {
         world.store.close_ticket(merged).unwrap();
     }
     let costly = world.ticket("costly", TicketKind::Task);
-    spent(costly, 301);
+    spent(costly, 100, 3.5);
     // Exactly three times the median is not past it: this one launches.
     let boundary = world.ticket("boundary", TicketKind::Task);
-    spent(boundary, 300);
+    spent(boundary, 100, 3.0);
 
     assert_eq!(world.tick(), [boundary]);
     let events = world.store.events(costly).unwrap();
     let stop = events.last().unwrap();
     assert_eq!(stop.name, "spend.stopped");
-    assert_eq!(stop.payload["median_tokens"], 100);
-    // The merged tickets record no cost, so the brake counts tokens.
-    assert_eq!(stop.payload["measure"], "tokens");
-    assert!(stop.payload.get("cost_usd").is_none());
-    // With no weights, weighted tokens are the tokens.
-    assert_eq!(stop.payload["weighted_tokens"], 301);
-    assert_eq!(stop.payload["median_weighted_tokens"], 100);
-    assert_eq!(stop.payload["estimated_jobs"], 0);
+    assert_eq!(
+        stop.payload,
+        json!({
+            "measure": "cost", "tokens": 100, "median_tokens": 100, "cost_usd": 3.5,
+            "median_cost_usd": 1.0, "estimated_share": 0.0, "estimated_jobs": 0,
+            "jobs_at_zero": 0, "for": "flywheel"
+        })
+    );
 
     // Once unparked, the brake lets it run.
     world.ask(&["unpark", "t-4", "--by", "flywheel"]);
     assert_eq!(world.tick(), [costly]);
 }
 
-/// A started build job on `id` that reported `tokens`, on an entry of
-/// `weight`.
-fn spent_on(store: &Store, id: TicketId, tokens: Option<u64>, weight: Option<u32>) {
+/// A started job of `kind` on `id` that cost `cost_usd`, picked under
+/// `tier` when one is given.
+fn spent_on(store: &Store, id: TicketId, kind: JobKind, tier: Option<Tier>, cost_usd: Option<f64>) {
     let run = store.start_run(id, "lane-host").unwrap();
-    let job = store.new_job(run, id, JobKind::Build).unwrap();
-    if let Some(weight) = weight {
-        let model = JobModel {
-            weight,
-            ..JobModel::of("example/large", "example")
-        };
-        store.set_job_model(job.id, &model).unwrap();
+    let job = store.new_job(run, id, kind).unwrap();
+    if let Some(tier) = tier {
+        let model = JobModel::of("example/large", "example");
+        store.set_job_model(job.id, &model, tier).unwrap();
     }
     store.set_job_handle(job.id, "job").unwrap();
+    let usage = cost_usd.map(paid).unwrap_or_default();
     store
-        .finish_job(job.id, JobState::Succeeded, "log", tokens)
+        .finish_job_using(job.id, JobState::Succeeded, "log", Some(100), &usage)
         .unwrap();
     store.end_run(run, "done").unwrap();
 }
 
-/// Three merged tickets of 100 tokens each at weight 1: a median of 100.
-fn merged_at_100(world: &World) {
+/// Three merged tickets of one normal-tier build job at $1 each: a median
+/// of $1.
+fn merged_at_a_dollar(world: &World) {
     for title in ["m1", "m2", "m3"] {
         let merged = world.ticket(title, TicketKind::Task);
-        spent_on(&world.store, merged, Some(100), None);
+        spent_on(
+            &world.store,
+            merged,
+            JobKind::Build,
+            Some(Tier::Normal),
+            Some(1.0),
+        );
         let merge = json!({"pr": 1, "commit": "m"});
         world
             .store
@@ -968,76 +1013,85 @@ fn braked(world: &World, ticket: TicketId) -> Option<serde_json::Value> {
     stop.map(|stop| stop.payload)
 }
 
-/// A ticket whose jobs ran on an entry of weight 3 is stopped at a third of
-/// the raw tokens.
+/// A job with no cost counts at the median cost of the repo's jobs of its
+/// step and the tier recorded on its row.
 #[test]
-fn the_spend_brake_counts_tokens_times_the_entrys_weight() {
-    let world = World::new("brake-weight");
-    merged_at_100(&world);
-    let under = world.ticket("under", TicketKind::Task);
-    spent_on(&world.store, under, Some(100), Some(3));
-    assert_eq!(braked(&world, under), None);
-
-    let over = world.ticket("over", TicketKind::Task);
-    spent_on(&world.store, over, Some(101), Some(3));
-    let stop = braked(&world, over).unwrap();
-    assert_eq!(
-        stop,
-        json!({
-            "measure": "tokens", "tokens": 101, "median_tokens": 100, "weighted_tokens": 303,
-            "median_weighted_tokens": 100, "estimated_jobs": 0, "for": "flywheel"
-        })
+fn a_job_with_no_cost_counts_at_the_median_of_its_step_and_tier() {
+    let world = World::new("brake-tier");
+    merged_at_a_dollar(&world);
+    // A deep build cost $5 on a ticket not merged.
+    let deep = world.ticket("deep", TicketKind::Task);
+    spent_on(
+        &world.store,
+        deep,
+        JobKind::Build,
+        Some(Tier::Deep),
+        Some(5.0),
     );
+
+    // One deep job with no cost counts at the deep median, $5, though the
+    // ticket's own tier is normal.
+    let silent = world.ticket("silent", TicketKind::Task);
+    spent_on(&world.store, silent, JobKind::Build, Some(Tier::Deep), None);
+    let stop = braked(&world, silent).unwrap();
+    assert_eq!(stop["cost_usd"], 5.0);
+    assert_eq!(stop["estimated_jobs"], 1);
+    assert_eq!(stop["jobs_at_zero"], 0);
+    // The runner estimated none of it.
+    assert_eq!(stop["estimated_share"], 0.0);
+
+    // A normal job with no cost counts at the normal median, $1.
+    let normal = world.ticket("normal", TicketKind::Task);
+    spent_on(
+        &world.store,
+        normal,
+        JobKind::Build,
+        Some(Tier::Normal),
+        None,
+    );
+    assert_eq!(braked(&world, normal), None);
 }
 
-/// A step none of whose jobs reported counts as zero in the brake, so `yard
-/// status` shows how many jobs of each step reported none.
+/// A job with no tier recorded falls back to its step's median across
+/// tiers, and a step with no costed job counts as $0, which the payload
+/// counts.
 #[test]
-fn status_shows_the_jobs_without_tokens_per_step() {
-    let world = World::new("status-tokenless");
-    assert_eq!(
-        world.ask(&["status"]).value["jobs_without_tokens"],
-        json!({})
-    );
-    let ticket = world.ticket("silent", TicketKind::Task);
-    spent_on(&world.store, ticket, None, None);
-    spent_on(&world.store, ticket, None, None);
-    spent_on(&world.store, ticket, Some(50), None);
-    // A job never started is not one that reported no tokens.
-    let run = world.store.start_run(ticket, "lane-host").unwrap();
-    let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
-    world
-        .store
-        .finish_job(job.id, JobState::Failed, "not started", None)
-        .unwrap();
-    world.store.end_run(run, "done").unwrap();
-
-    let status = world.ask(&["status"]);
-    assert_eq!(status.value["jobs_without_tokens"], json!({"build": 2}));
-    assert!(
-        status.text.contains("jobs_without_tokens: build\t2"),
-        "{}",
-        status.text
-    );
-}
-
-/// A job that reported no tokens counts at the upper median of its kind's
-/// jobs that did, times its weight, so a ticket of such jobs is stopped.
-#[test]
-fn the_spend_brake_stops_a_ticket_whose_jobs_report_no_tokens_on_the_estimate() {
+fn a_job_with_no_cost_falls_back_to_its_step_then_to_zero() {
     let world = World::new("brake-estimate");
-    merged_at_100(&world);
+    merged_at_a_dollar(&world);
     let silent = world.ticket("silent", TicketKind::Task);
     for _ in 0..3 {
-        spent_on(&world.store, silent, None, None);
+        spent_on(&world.store, silent, JobKind::Build, None, None);
     }
-    // Three jobs at the estimate of 100 is not past three times 100.
+    // Three jobs at the step's median of $1 is not past three times $1.
     assert_eq!(braked(&world, silent), None);
-    spent_on(&world.store, silent, None, None);
+    spent_on(&world.store, silent, JobKind::Build, None, None);
     let stop = braked(&world, silent).unwrap();
-    assert_eq!(stop["tokens"], 0);
-    assert_eq!(stop["weighted_tokens"], 400);
+    assert_eq!(stop["measure"], "cost");
+    assert_eq!(stop["cost_usd"], 4.0);
     assert_eq!(stop["estimated_jobs"], 4);
+
+    // No diagnose job has a cost: those count as $0, and are counted.
+    let blind = world.ticket("blind", TicketKind::Task);
+    spent_on(
+        &world.store,
+        blind,
+        JobKind::Build,
+        Some(Tier::Normal),
+        Some(3.5),
+    );
+    spent_on(
+        &world.store,
+        blind,
+        JobKind::Diagnose,
+        Some(Tier::Normal),
+        None,
+    );
+    spent_on(&world.store, blind, JobKind::Diagnose, None, None);
+    let stop = braked(&world, blind).unwrap();
+    assert_eq!(stop["cost_usd"], 3.5);
+    assert_eq!(stop["estimated_jobs"], 0);
+    assert_eq!(stop["jobs_at_zero"], 2);
 
     // A job never started is not counted at the estimate.
     let unstarted = world.ticket("unstarted", TicketKind::Task);
@@ -1053,8 +1107,116 @@ fn the_spend_brake_stops_a_ticket_whose_jobs_report_no_tokens_on_the_estimate() 
     assert_eq!(braked(&world, unstarted), None);
 }
 
+/// A job with no cost is counted at a median, or as $0 when its step has
+/// none, so `yard status` shows how many jobs of each step recorded no cost,
+/// and how many of them the brake counts as $0.
 #[test]
-fn the_spend_brake_counts_cost_when_every_ticket_compared_has_one() {
+fn status_shows_the_jobs_without_cost_per_step() {
+    let world = World::new("status-costless");
+    let empty = world.ask(&["status"]);
+    assert_eq!(empty.value["jobs_without_cost"], json!({}));
+    assert_eq!(empty.value["jobs_at_zero"], json!({}));
+    let ticket = world.ticket("silent", TicketKind::Task);
+    spent_on(&world.store, ticket, JobKind::Build, None, None);
+    spent_on(&world.store, ticket, JobKind::Build, None, None);
+    spent_on(&world.store, ticket, JobKind::Build, None, Some(1.0));
+    // No diagnose job has a cost: this one is counted as $0.
+    spent_on(&world.store, ticket, JobKind::Diagnose, None, None);
+    // A started job that has not ended counts as $0 too, and the brake sees it.
+    let run = world.store.start_run(ticket, "lane-host").unwrap();
+    let running = world.store.new_job(run, ticket, JobKind::Diagnose).unwrap();
+    world.store.set_job_handle(running.id, "job").unwrap();
+    // A job never started is not one that recorded no cost.
+    let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    world
+        .store
+        .finish_job(job.id, JobState::Failed, "not started", None)
+        .unwrap();
+    world.store.end_run(run, "done").unwrap();
+
+    let status = world.ask(&["status"]);
+    assert_eq!(
+        status.value["jobs_without_cost"],
+        json!({"build": 2, "diagnose": 1})
+    );
+    // The two builds have a costed build to take a median from; both
+    // diagnoses have none.
+    assert_eq!(status.value["jobs_at_zero"], json!({"diagnose": 2}));
+    assert!(
+        status.text.contains("jobs_without_cost: build\t2"),
+        "{}",
+        status.text
+    );
+    assert!(
+        status.text.contains("jobs_at_zero: diagnose\t2"),
+        "{}",
+        status.text
+    );
+    assert!(
+        !status.text.contains("jobs_at_zero: build"),
+        "{}",
+        status.text
+    );
+}
+
+/// The merged tickets' side is counted the same way: their uncosted jobs
+/// take the median of their step, so a candidate at $2.50 is not past three
+/// times a $1 median.
+#[test]
+fn merged_tickets_estimate_their_jobs_with_no_cost() {
+    let world = World::new("brake-merged-estimate");
+    // The costed builds the median is taken over: five at $1 on a ticket not
+    // merged, enough that the candidates below do not move it.
+    let sample = world.ticket("sample", TicketKind::Task);
+    for _ in 0..5 {
+        spent_on(
+            &world.store,
+            sample,
+            JobKind::Build,
+            Some(Tier::Normal),
+            Some(1.0),
+        );
+    }
+    // Three merged tickets whose build recorded no cost: each is $1.
+    for title in ["m1", "m2", "m3"] {
+        let merged = world.ticket(title, TicketKind::Task);
+        spent_on(
+            &world.store,
+            merged,
+            JobKind::Build,
+            Some(Tier::Normal),
+            None,
+        );
+        let merge = json!({"pr": 1, "commit": "m"});
+        world
+            .store
+            .append_event(merged, "merge.done", &merge)
+            .unwrap();
+    }
+    let within = world.ticket("within", TicketKind::Task);
+    spent_on(
+        &world.store,
+        within,
+        JobKind::Build,
+        Some(Tier::Normal),
+        Some(2.5),
+    );
+    assert_eq!(braked(&world, within), None);
+
+    let past = world.ticket("past", TicketKind::Task);
+    spent_on(
+        &world.store,
+        past,
+        JobKind::Build,
+        Some(Tier::Normal),
+        Some(3.5),
+    );
+    let stop = braked(&world, past).unwrap();
+    assert_eq!(stop["median_cost_usd"], 1.0);
+}
+
+#[test]
+fn the_spend_brake_counts_cost_not_tokens() {
     let world = World::new("brake-cost");
     let spent = |id: TicketId, tokens: u64, cost_usd: f64, cost_estimated: bool| {
         let run = world.store.start_run(id, "lane-host").unwrap();
@@ -1110,6 +1272,7 @@ fn costed_merges(world: &World, median_cost: f64) -> impl Fn(TicketId, Option<u6
     let spent = move |id: TicketId, tokens: Option<u64>, usage: Usage| {
         let run = world.store.start_run(id, "lane-host").unwrap();
         let job = world.store.new_job(run, id, JobKind::Build).unwrap();
+        world.store.set_job_handle(job.id, "job").unwrap();
         world
             .store
             .finish_job_using(job.id, JobState::Succeeded, "log", tokens, &usage)
@@ -1188,63 +1351,55 @@ fn a_cost_with_no_estimated_flag_counts_toward_the_estimated_share() {
 }
 
 #[test]
-fn a_model_job_with_no_cost_makes_the_brake_count_tokens_whatever_it_recorded() {
+fn a_model_job_with_no_cost_counts_at_the_median_whatever_tokens_it_recorded() {
     let world = World::new("brake-uncosted");
     let spent = costed_merges(&world, 1.0);
-    let measure = |id| {
-        let mut medians = yard::dispatcher::Medians::new();
-        assert!(yard::dispatcher::brake(&world.store, id, &mut medians).unwrap());
-        let events = world.store.events(id).unwrap();
-        events.last().unwrap().payload["measure"].clone()
-    };
-    // One job costs $2 and 1,000 tokens; the other ended with no usage at all.
+    // One job costs $2.50; the other ended with no usage at all and counts
+    // at the build median, $1.
     let bare = world.ticket("bare", TicketKind::Task);
-    spent(bare, Some(1_000), paid(2.0));
+    spent(bare, Some(1_000), paid(2.5));
     spent(bare, None, Usage::default());
-    assert_eq!(measure(bare), "tokens");
+    let stop = braked(&world, bare).unwrap();
+    assert_eq!(stop["measure"], "cost");
+    assert_eq!(stop["cost_usd"], 3.5);
+    assert_eq!(stop["estimated_jobs"], 1);
 
-    // A record that gave input but not output has a count that is not
-    // input plus output, and no cost.
+    // A record that gave input but not output has no cost either.
     let half = world.ticket("half", TicketKind::Task);
-    spent(half, Some(1_000), paid(2.0));
+    spent(half, Some(1_000), paid(2.5));
     let only_input = Usage {
         input_tokens: Some(5),
         ..Usage::default()
     };
     spent(half, None, only_input);
-    assert_eq!(measure(half), "tokens");
+    assert_eq!(braked(&world, half).unwrap()["estimated_jobs"], 1);
 }
 
 #[test]
-fn the_brake_at_a_job_boundary_counts_cost_though_the_next_job_is_reserved() {
+fn the_brake_at_a_job_boundary_does_not_count_the_reserved_job() {
     let world = World::new("brake-boundary");
     let spent = costed_merges(&world, 1.0);
-    let measure_of = |id| {
-        let mut medians = yard::dispatcher::Medians::new();
-        (
-            yard::dispatcher::brake(&world.store, id, &mut medians).unwrap(),
-            world.store.events(id).unwrap(),
-        )
-    };
-    // $2 and 1,000 tokens against a median of $1 and 100 tokens: cheap by
-    // cost, dear by tokens.
+    // $2.50 against a median of $1: not past it.
     let t = world.ticket("t", TicketKind::Task);
-    spent(t, Some(1_000), paid(2.0));
+    spent(t, Some(1_000), paid(2.5));
     // The conductor reserves the next job before it asks the brake.
     let run = world.store.start_run(t, "lane-host").unwrap();
     world.store.new_job(run, t, JobKind::Build).unwrap();
-    let (stopped, _) = measure_of(t);
-    assert!(!stopped, "the brake counted the job that has not started");
+    assert_eq!(
+        braked(&world, t),
+        None,
+        "the brake counted the job that has not started"
+    );
 
-    // A job that started and gave no cost yet still makes the cost unknown.
+    // A job that started and gave no cost yet counts at the median.
     let u = world.ticket("u", TicketKind::Task);
-    spent(u, Some(1_000), paid(2.0));
+    spent(u, Some(1_000), paid(2.5));
     let run = world.store.start_run(u, "lane-host").unwrap();
     let running = world.store.new_job(run, u, JobKind::Build).unwrap();
     world.store.set_job_handle(running.id, "job-1").unwrap();
-    let (stopped, events) = measure_of(u);
-    assert!(stopped);
-    assert_eq!(events.last().unwrap().payload["measure"], "tokens");
+    let stop = braked(&world, u).unwrap();
+    assert_eq!(stop["cost_usd"], 3.5);
+    assert_eq!(stop["estimated_jobs"], 1);
 }
 
 #[test]
@@ -1881,18 +2036,24 @@ fn a_stop_that_fails_before_listing_the_jobs_is_tried_again_on_the_next_tick() {
 #[test]
 fn the_spend_brake_at_launch_stops_the_ticket_s_running_build_and_frees_its_slot() {
     let mut world = World::new("brake-frees");
-    let spent = |id: TicketId, tokens: u64| {
+    let spent = |id: TicketId, cost_usd: f64| {
         let run = world.store.start_run(id, "lane-host").unwrap();
         let job = world.store.new_job(run, id, JobKind::Build).unwrap();
         world
             .store
-            .finish_job(job.id, JobState::Succeeded, "log", Some(tokens))
+            .finish_job_using(
+                job.id,
+                JobState::Succeeded,
+                "log",
+                Some(100),
+                &paid(cost_usd),
+            )
             .unwrap();
         world.store.end_run(run, "done").unwrap();
     };
     for title in ["m1", "m2", "m3"] {
         let merged = world.ticket(title, TicketKind::Task);
-        spent(merged, 100);
+        spent(merged, 1.0);
         let merge = json!({"pr": 1, "commit": "m"});
         world
             .store
@@ -1901,7 +2062,7 @@ fn the_spend_brake_at_launch_stops_the_ticket_s_running_build_and_frees_its_slot
         world.store.close_ticket(merged).unwrap();
     }
     let costly = world.ticket("costly", TicketKind::Task);
-    spent(costly, 301);
+    spent(costly, 3.5);
     let key = world.running_build(costly);
 
     assert_eq!(world.tick(), []);
@@ -2040,18 +2201,24 @@ fn a_tick_stops_again_only_the_job_whose_stop_failed() {
 #[test]
 fn the_spend_brake_stops_a_ticket_between_its_jobs() {
     let mut world = World::new("brake-jobs");
-    let spent = |id: TicketId, tokens: u64| {
+    let spent = |id: TicketId, cost_usd: f64| {
         let run = world.store.start_run(id, "lane-host").unwrap();
         let job = world.store.new_job(run, id, JobKind::Build).unwrap();
         world
             .store
-            .finish_job(job.id, JobState::Succeeded, "log", Some(tokens))
+            .finish_job_using(
+                job.id,
+                JobState::Succeeded,
+                "log",
+                Some(100),
+                &paid(cost_usd),
+            )
             .unwrap();
         world.store.end_run(run, "done").unwrap();
     };
     for title in ["m1", "m2", "m3"] {
         let merged = world.ticket(title, TicketKind::Task);
-        spent(merged, 100);
+        spent(merged, 1.0);
         let merge = json!({"pr": 1, "commit": "m"});
         world
             .store
@@ -2059,16 +2226,17 @@ fn the_spend_brake_stops_a_ticket_between_its_jobs() {
             .unwrap();
         world.store.close_ticket(merged).unwrap();
     }
-    // Under the brake at launch; the question pass's 100 tokens, the first
-    // job, put it over.
+    // Under the brake at launch; the question pass's $1, the first job, puts
+    // it over.
     let costly = world.ticket("costly", TicketKind::Task);
-    spent(costly, 250);
+    spent(costly, 2.5);
+    world.lanes.jobs.lock().unwrap().use_usage(paid(1.0));
 
     assert_eq!(world.tick(), [costly]);
     let events = world.store.events(costly).unwrap();
     let stop = events.last().unwrap();
     assert_eq!(stop.name, "spend.stopped");
-    assert_eq!(stop.payload["tokens"], 350);
+    assert_eq!(stop.payload["cost_usd"], 3.5);
     assert!(events.iter().any(|event| event.name == "questions.done"));
     assert!(!events.iter().any(|event| event.name == "build.done"));
     // The build the conductor recorded is ended as not started, so nothing
@@ -2795,7 +2963,9 @@ fn a_busy_database_does_not_stop_an_existing_command_with_a_valid_token() {
     ));
     let lock = rusqlite::Connection::open(&world.config().database).unwrap();
     lock.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let response = ask_as(&world, &["pause"], own() + 1, Some(&token));
+    // `resume` writes nothing to the store; `pause` writes its action post,
+    // which a held write lock rightly delays.
+    let response = ask_as(&world, &["resume"], own() + 1, Some(&token));
     lock.execute_batch("ROLLBACK").unwrap();
     assert!(matches!(response, Response::Ok(_)), "{response:?}");
 }
@@ -2941,6 +3111,27 @@ fn under_off_and_warn_what_the_table_refuses_still_runs() {
         let by = format!("uid:{}", own() + 1);
         assert_eq!(last_by(&world, a), ("rounds.acknowledged".into(), by));
     }
+}
+
+#[test]
+fn under_on_a_pause_reports_its_caller_and_refuses_a_name_that_is_not() {
+    let world = enforcing("on-pause-by", "on");
+    for by in ["flywheel", "owner"] {
+        let error = refusal(ask_as(&world, &["pause", "--by", by], own(), None));
+        assert!(error.contains(by), "{error}");
+        assert!(!world.shared.lock().paused, "{by} paused launching");
+    }
+    assert!(matches!(
+        ask_as(&world, &["pause", "--by", "admin"], own(), None),
+        Response::Ok(_)
+    ));
+    assert_eq!(world.shared.lock().paused_by.as_deref(), Some("admin"));
+    ask_as(&world, &["resume"], own(), None);
+    assert!(matches!(
+        ask_as(&world, &["pause"], own(), None),
+        Response::Ok(_)
+    ));
+    assert_eq!(world.shared.lock().paused_by.as_deref(), Some("admin"));
 }
 
 #[test]

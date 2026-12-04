@@ -58,7 +58,7 @@ pub use posts::{
 pub use reviews::{Cause, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
 pub use runs::{Job, Run, Spent, TokenSum};
-pub use service::{MainChange, RepoSpends, Spend, UnfinishedJob, Weighted};
+pub use service::{BrakeSpend, JobCostMedians, MainChange, RepoSpends, Spend, UnfinishedJob};
 pub use slots::Caps;
 pub use tickets::{NewTicket, Ticket, TicketKind, TicketState};
 pub use tokens::{NewToken, Revoke, Token};
@@ -160,6 +160,8 @@ pub enum StoreError {
     DueByPost,
     #[error("only yardd writes a post of kind park, when a ticket parks")]
     ParkByPost,
+    #[error("only the console writes a post of kind action, when the owner presses a button")]
+    ActionByPost,
     /// A board rule of threads with several members refused the post.
     #[error("{0}")]
     Board(String),

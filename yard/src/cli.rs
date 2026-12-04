@@ -19,6 +19,7 @@ use crate::ports::git::live::LiveGit;
 use crate::ports::github::live::{
     self as live_github, AppConfig, LiveGitHub, TokenCache, TokenSource,
 };
+use crate::ports::github::redact::{Redacting, Redactor};
 use crate::ports::github::{GitHub, PrWait};
 use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
 use crate::ports::job_runner::{JobKind, JobRunner, JobState};
@@ -315,6 +316,12 @@ pub enum Command {
         /// the owner to confirm while one is held.
         #[arg(long)]
         reason: Option<String>,
+        /// Who paused. Under `enforce = "on"` it must be the caller's own
+        /// name; until then what is given here is what
+        /// `launching.paused_by` reports; with none, the caller (`admin`
+        /// for the box's own user).
+        #[arg(long)]
+        by: Option<String>,
     },
     /// Let yardd launch passes again.
     Resume,
@@ -1017,7 +1024,6 @@ fn models(models: &crate::config::Models) -> HashMap<(JobKind, Tier), Vec<live_j
         effort: model.effort.clone(),
         family: model.family.clone(),
         provider: model.provider(),
-        weight: model.weight,
     };
     let steps = [
         (JobKind::Diagnose, &models.diagnose),
@@ -1563,6 +1569,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
             command: SessionCommand::Record { by, .. },
         }
         | Command::Ack { by, .. }
+        | Command::Pause { by, .. }
         | Command::Unpark { by, .. }
         | Command::Adopt { by, .. }
         | Command::Answer { by, .. }
@@ -2019,9 +2026,21 @@ fn run_pass(
                 Vec::new(),
             ),
         };
+    let store = env.store;
+    let issued = move |word: &str| {
+        !matches!(
+            store.token_by_hash(&crate::service::actor::hash(word)),
+            Ok(None)
+        )
+    };
+    let redactor = Redactor::from_config(env.config, Box::new(issued));
+    let github = Redacting {
+        github: env.github,
+        redactor: &redactor,
+    };
     let conductor = Conductor {
         store: env.store,
-        github: env.github,
+        github: &github,
         jobs: env.jobs,
         git: env.git,
         config: conductor::Config {
