@@ -128,6 +128,9 @@ pub struct Effective {
 /// one the edit made) and the `title` and `body` it replaced.
 pub const TICKET_EDITED: &str = "ticket.edited";
 
+/// The event that sets or clears the `fixes_main` mark.
+pub const TICKET_FIXES_MAIN: &str = "ticket.fixes_main";
+
 /// What `yard ticket edit` changes, and the revision its caller read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TicketEdit<'a> {
@@ -684,8 +687,19 @@ impl Store {
         if self.ticket(id)?.state == TicketState::Closed {
             return Err(StoreError::Closed(id));
         }
+        // Marks are ordered by this time (section 4), so no two share one:
+        // a mark set in the same millisecond as another goes after it.
+        let latest: Option<i64> =
+            self.conn
+                .query_row("SELECT max(fixes_main_at) FROM tickets", [], |row| {
+                    row.get(0)
+                })?;
         let (mark_by, mark_why, at) = match set {
-            true => (Some(by), why, Some(self.now().0)),
+            true => (
+                Some(by),
+                why,
+                Some(latest.map_or(self.now().0, |latest| self.now().0.max(latest + 1))),
+            ),
             false => (None, None, None),
         };
         self.conn.execute(
@@ -695,7 +709,7 @@ impl Store {
         )?;
         let row = self.append_event(
             id,
-            "ticket.fixes_main",
+            TICKET_FIXES_MAIN,
             &serde_json::json!({ "by": by, "set": set, "why": why }),
         )?;
         if let Some(tx) = tx {
@@ -716,21 +730,59 @@ impl Store {
         Ok(repos)
     }
 
-    /// Record that `id`, marked as the fix for its repo's red main, started
-    /// or merged in spite of the red main: append `main.hold_passed`
+    /// Record that `id`, marked as the fix for its repo's red main, starts
+    /// or merges in spite of the red main: append `main.hold_passed`
     /// {`ticket`, `step`}, and at the first such pass under the mark send
     /// the owner a `report` naming the step (`docs/design/order.md`,
     /// section 4). `step` is `start` or `merge`.
-    pub fn record_hold_passed(&self, id: TicketId, step: &str) -> Result<EventRow, StoreError> {
+    ///
+    /// The mark is read and the record written in one transaction, so a
+    /// ticket whose mark was cleared a moment ago is not passed. Returns
+    /// `None`, and writes nothing, when the ticket is not marked or is
+    /// closed, or, for a merge, when another open ticket of its repo was
+    /// marked earlier: nothing else merges before that one (section 4).
+    /// A merge is recorded once per mark: asking again returns the record.
+    /// The caller records before it acts, so a failed write holds the act.
+    pub fn record_hold_passed(
+        &self,
+        id: TicketId,
+        step: &str,
+    ) -> Result<Option<EventRow>, StoreError> {
         let tx = self.join()?;
         let ticket = self.ticket(id)?;
+        let Some(marked_at) = ticket.fixes_main_at.filter(|_| ticket.fixes_main) else {
+            return Ok(None);
+        };
+        if step == "merge" {
+            let earlier: i64 = self.conn.query_row(
+                "SELECT count(*) FROM tickets
+                 WHERE repo = ?1 AND state = ?2 AND id <> ?3 AND fixes_main_at < ?4",
+                params![ticket.repo, text(&TicketState::Open)?, id.0, marked_at.0],
+                |row| row.get(0),
+            )?;
+            if earlier > 0 {
+                return Ok(None);
+            }
+        }
         let events = self.events(id)?;
-        // A pass since the mark was last set has had its report.
-        let reported = events
+        // The records since the mark was last set.
+        let since: Vec<&EventRow> = events
             .iter()
             .rev()
-            .take_while(|event| event.name != "ticket.fixes_main")
-            .any(|event| event.name == "main.hold_passed");
+            .take_while(|event| event.name != TICKET_FIXES_MAIN)
+            .collect();
+        let passes = |step: &str| {
+            since
+                .iter()
+                .find(|event| event.name == "main.hold_passed" && event.payload["step"] == step)
+        };
+        if step == "merge"
+            && let Some(done) = passes("merge")
+        {
+            return Ok(Some((*done).clone()));
+        }
+        // A pass since the mark was last set has had its report.
+        let reported = since.iter().any(|event| event.name == "main.hold_passed");
         let row = self.append_event(
             id,
             "main.hold_passed",
@@ -755,7 +807,7 @@ impl Store {
         if let Some(tx) = tx {
             tx.commit()?;
         }
-        Ok(row)
+        Ok(Some(row))
     }
 
     /// The [`Effective`] priority of every open ticket.
@@ -1733,5 +1785,72 @@ mod tests {
         store.set_milestone(a.id, None).unwrap();
         assert_eq!(ids(&[], Some("v0.0.1")), vec![b]);
         assert_eq!(store.ticket(a.id).unwrap().milestone, None);
+    }
+
+    #[test]
+    fn marks_set_in_one_millisecond_keep_the_order_they_were_set_in() {
+        let (store, _) = crate::store::testing::store();
+        let [a, b, c] = ["a", "b", "c"].map(|title| ticket(&store, title, &[]).id);
+        store
+            .record_main(&store.ticket(a).unwrap().repo, true)
+            .unwrap();
+        // The clock never moves: every mark has the same wall time.
+        for id in [c, a, b] {
+            store
+                .set_fixes_main(id, true, "surveyor", Some("x"))
+                .unwrap();
+        }
+        let order: Vec<TicketId> = store
+            .ready_ordered()
+            .unwrap()
+            .into_iter()
+            .map(|(ticket, _)| ticket.id)
+            .collect();
+        assert_eq!(order, [c, a, b]);
+    }
+
+    #[test]
+    fn a_merge_under_the_mark_waits_for_an_earlier_marked_ticket_of_the_repo() {
+        let (store, clock) = crate::store::testing::store();
+        let [first, second] = ["first", "second"].map(|title| ticket(&store, title, &[]).id);
+        store
+            .set_fixes_main(first, true, "surveyor", Some("one"))
+            .unwrap();
+        clock.advance(Duration::from_secs(1));
+        store
+            .set_fixes_main(second, true, "flywheel", Some("two"))
+            .unwrap();
+        // The later mark merges nothing while the earlier one is open; a
+        // start is not ordered this way.
+        assert!(store.record_hold_passed(second, "merge").unwrap().is_none());
+        assert!(store.record_hold_passed(second, "start").unwrap().is_some());
+        assert!(store.record_hold_passed(first, "merge").unwrap().is_some());
+        store.close_ticket(first).unwrap();
+        assert!(store.record_hold_passed(second, "merge").unwrap().is_some());
+    }
+
+    #[test]
+    fn a_merge_is_recorded_once_and_a_cleared_mark_passes_nothing() {
+        let (store, _) = crate::store::testing::store();
+        let id = ticket(&store, "fix", &[]).id;
+        let steps = |store: &Store| {
+            let events = store.events(id).unwrap();
+            events
+                .iter()
+                .filter(|e| e.name == "main.hold_passed")
+                .count()
+        };
+        store
+            .set_fixes_main(id, true, "surveyor", Some("x"))
+            .unwrap();
+        let first = store.record_hold_passed(id, "merge").unwrap().unwrap();
+        let again = store.record_hold_passed(id, "merge").unwrap().unwrap();
+        assert_eq!(first.seq, again.seq);
+        assert_eq!(steps(&store), 1);
+        // Cleared a moment before the merge: nothing passes, nothing is
+        // written, so the report never names a marker that is gone.
+        store.set_fixes_main(id, false, "surveyor", None).unwrap();
+        assert!(store.record_hold_passed(id, "merge").unwrap().is_none());
+        assert_eq!(steps(&store), 1);
     }
 }

@@ -725,20 +725,11 @@ pub fn admit(
     if let Some(refused) = refused(&state, config, shared, Some(&host), id) {
         return Ok(Err(refused));
     }
-    let red = state.red.contains(&ticket.repo);
-    if held_by_red && red {
+    if held_by_red && state.red.contains(&ticket.repo) {
         return Ok(Err(format!("main of {} is red", ticket.repo)));
     }
     state.running.insert(id);
     state.on_host.insert(id, host.clone());
-    drop(state);
-    if red && !held.contains(&id) {
-        // The record is the owner's notice; a failed write does not undo
-        // the start.
-        if let Err(error) = store.record_hold_passed(id, "start") {
-            eprintln!("yardd: recording {id}'s start on a red main: {error}");
-        }
-    }
     Ok(Ok(host))
 }
 

@@ -996,6 +996,68 @@ fn a_merge_first_under_the_mark_is_reported_as_merged() {
     );
 }
 
+/// Make every write of a `main.hold_passed` record fail, as a busy database
+/// does, or let them through again.
+fn fail_hold_records(world: &World, fail: bool) {
+    let db = rusqlite::Connection::open(&world.config().database).unwrap();
+    let sql = match fail {
+        true => {
+            "CREATE TRIGGER no_hold_passed BEFORE INSERT ON events
+             WHEN NEW.name = 'main.hold_passed'
+             BEGIN SELECT RAISE(ABORT, 'database is busy'); END;"
+        }
+        false => "DROP TRIGGER no_hold_passed;",
+    };
+    db.execute_batch(sql).unwrap();
+}
+
+#[test]
+fn a_merge_whose_record_cannot_be_written_is_held_not_made_unrecorded() {
+    let mut world = World::new("fixes-merge-record");
+    world.pending_ci();
+    let fix = world.ticket("fix", TicketKind::Task);
+    assert_eq!(world.tick(), [fix]);
+    world.lanes.green.store(false, Ordering::SeqCst);
+    mark_fixes_main(&world, fix, "the base is broken");
+    world.pr_green_at_pushed_head();
+    fail_hold_records(&world, true);
+    world.clock.advance(WAIT);
+    world.tick();
+    // GitHub was not asked to merge, and the owner was told nothing.
+    assert_ne!(world.last_event(fix), "after_merge.done");
+    assert!(hold_passed(&world, fix).is_empty());
+    assert!(reports(&world).is_empty());
+
+    fail_hold_records(&world, false);
+    world.clock.advance(WAIT);
+    world.tick();
+    assert_eq!(world.last_event(fix), "after_merge.done");
+    assert_eq!(hold_passed(&world, fix), ["merge"]);
+    assert_eq!(reports(&world).len(), 1);
+}
+
+#[test]
+fn a_start_whose_record_cannot_be_written_is_tried_again_and_told_once_it_is() {
+    let mut world = World::new("fixes-start-record");
+    world.pending_ci();
+    world.lanes.green.store(false, Ordering::SeqCst);
+    let fix = world.ticket("fix", TicketKind::Task);
+    mark_fixes_main(&world, fix, "the base is broken");
+    let before = world.store.events(fix).unwrap().len();
+    fail_hold_records(&world, true);
+    world.tick();
+    // The pass failed before it did anything: no claim, no report.
+    assert!(hold_passed(&world, fix).is_empty());
+    assert!(reports(&world).is_empty());
+    assert_eq!(world.store.events(fix).unwrap().len(), before);
+
+    fail_hold_records(&world, false);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [fix]);
+    assert_eq!(hold_passed(&world, fix), ["start"]);
+    assert_eq!(reports(&world).len(), 1);
+}
+
 #[test]
 fn a_marked_ticket_is_urgent_first_only_while_main_is_red() {
     let mut world = World::new("fixes-order");

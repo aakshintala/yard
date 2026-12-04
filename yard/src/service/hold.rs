@@ -16,30 +16,14 @@ use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId};
 /// merges on a later pass once main is green.
 ///
 /// The merge of `pass`'s ticket goes through when the ticket is marked as
-/// the fix for its repo's red main, and is recorded with
-/// [`Store::record_hold_passed`] (`docs/design/order.md`, section 4).
+/// the fix for its repo's red main and no ticket marked before it is open,
+/// and is recorded, first, with [`Store::record_hold_passed`] (`docs/design/order.md`, section 4).
 pub struct HoldMerges<'a> {
     pub github: &'a dyn GitHub,
     pub shared: &'a Shared,
     pub wait: Duration,
     /// The store and the ticket of the pass this port serves.
     pub pass: Option<(&'a Store, TicketId)>,
-}
-
-impl HoldMerges<'_> {
-    /// The pass's ticket, when it is marked as fixing main. A store that
-    /// cannot be read holds the merge.
-    fn fix(&self) -> Option<(&Store, TicketId)> {
-        let (store, ticket) = self.pass?;
-        match store.ticket(ticket) {
-            Ok(found) if found.fixes_main => Some((store, ticket)),
-            Ok(_) => None,
-            Err(error) => {
-                eprintln!("yardd: reading {ticket}'s fixes-main mark: {error}");
-                None
-            }
-        }
-    }
 }
 
 impl GitHub for HoldMerges<'_> {
@@ -73,13 +57,22 @@ impl GitHub for HoldMerges<'_> {
     }
 
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
-        let red = self.shared.lock().red.contains(repo);
-        if red && let Some((store, ticket)) = self.fix() {
-            let merged = self.github.merge(repo, pr, head)?;
-            if let Err(error) = store.record_hold_passed(ticket, "merge") {
-                eprintln!("yardd: recording {ticket}'s merge on a red main: {error}");
+        // The pass's ticket merges through a red main when it is marked as
+        // its fix and no earlier-marked ticket of the repo is still open.
+        // The mark is checked and the record written before the merge, in
+        // one store transaction, so a record that cannot be written holds
+        // the merge, which a later pass tries again, and a mark cleared a
+        // moment ago passes nothing.
+        if let Some((store, ticket)) = self.pass
+            && self.shared.lock().red.contains(repo)
+        {
+            match store.record_hold_passed(ticket, "merge") {
+                Ok(Some(_)) => return self.github.merge(repo, pr, head),
+                Ok(None) => {}
+                Err(error) => {
+                    eprintln!("yardd: recording {ticket}'s merge on a red main: {error}");
+                }
             }
-            return Ok(merged);
         }
         let mut state = self.shared.lock();
         if state.red.contains(repo) {
@@ -181,5 +174,48 @@ mod tests {
 
         shared.lock().red.clear();
         assert!(hold.merge("example/widgets", pr, &head).is_ok());
+    }
+
+    #[test]
+    fn a_later_marked_fix_does_not_merge_before_the_earlier_one() {
+        let (store, clock) = crate::store::testing::store();
+        let fake = FakeGitHub::new();
+        let shared = Shared::new(1);
+        let repo = "example/widgets";
+        let mut prs = Vec::new();
+        for n in 1..=2 {
+            let ticket = crate::store::testing::ticket(&store, &format!("fix {n}"), &[]).id;
+            store
+                .set_fixes_main(ticket, true, "surveyor", Some("red"))
+                .unwrap();
+            clock.advance(Duration::from_secs(1));
+            let head = CommitSha(format!("c{n}"));
+            let pr = fake
+                .open_pr(&OpenPr {
+                    repo: repo.to_string(),
+                    branch: format!("yard/t-{n}"),
+                    head: head.clone(),
+                    title: "t".to_string(),
+                    body: String::new(),
+                })
+                .unwrap();
+            fake.post_status(repo, &head, ReviewStatus::Approved)
+                .unwrap();
+            prs.push((ticket, pr, head));
+        }
+        shared.lock().red.insert(repo.to_string());
+        let hold = |ticket| HoldMerges {
+            github: &fake,
+            shared: &shared,
+            wait: Duration::from_secs(60),
+            pass: Some((&store, ticket)),
+        };
+        let (first, second) = (&prs[0], &prs[1]);
+        // Both are green; the one marked second waits for the first.
+        let held = hold(second.0).merge(repo, second.1, &second.2).unwrap_err();
+        assert!(matches!(held, PortError::RateLimited { .. }), "{held}");
+        assert!(hold(first.0).merge(repo, first.1, &first.2).is_ok());
+        store.close_ticket(first.0).unwrap();
+        assert!(hold(second.0).merge(repo, second.1, &second.2).is_ok());
     }
 }
