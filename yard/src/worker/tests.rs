@@ -2555,14 +2555,15 @@ fn a_worker_killed_mid_build_and_restarted_leaves_the_build_recorded_once() {
     );
     let (workers, config) = (lane.shared.workers.clone(), lane.worker.config.clone());
     let watcher = {
-        let state = lane.state.clone();
+        let store = Store::open(&lane.config.database, Arc::new(SystemClock)).unwrap();
+        let ticket = lane.ticket;
         std::thread::spawn(move || {
+            // Started means yardd holds the build's handle: the worker's
+            // lock file comes before its `started` reply, and a drop between
+            // the two fails the launch rather than its wait.
             wait_until("the build to start", || {
-                fs::read_dir(&state).is_ok_and(|entries| {
-                    entries.flatten().any(|entry| {
-                        let name = entry.file_name().to_string_lossy().into_owned();
-                        name.contains("-build-") && entry.path().join("lock").exists()
-                    })
+                store.jobs(ticket).unwrap().iter().any(|job| {
+                    job.kind == JobKind::Build && job.handle.is_some() && job.state.is_none()
                 })
             });
             // The worker dies: yardd sees its connection close.
