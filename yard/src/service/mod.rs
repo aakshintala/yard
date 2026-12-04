@@ -315,20 +315,23 @@ pub fn run_pass(
         retry: Duration::from_secs(config.service.wait_secs),
     };
     let repo = ports.store.ticket(ticket)?.repo;
-    let (deep_paths, ci_start, required_checks, environment_hints) = match config.repos.get(&repo) {
-        Some(repo) => (
-            repo.deep_paths.clone(),
-            repo.ci_start(),
-            repo.required_checks.clone(),
-            repo.environment_hints.clone(),
-        ),
-        None => (
-            Vec::new(),
-            crate::config::Repo::default_ci_start(),
-            Vec::new(),
-            Vec::new(),
-        ),
-    };
+    let (deep_paths, ci_start, required_checks, environment_hints, merge) =
+        match config.repos.get(&repo) {
+            Some(repo) => (
+                repo.deep_paths.clone(),
+                repo.ci_start(),
+                repo.required_checks.clone(),
+                repo.environment_hints.clone(),
+                repo.merge_measure(),
+            ),
+            None => (
+                Vec::new(),
+                crate::config::Repo::default_ci_start(),
+                Vec::new(),
+                Vec::new(),
+                crate::config::MergeMeasure::default(),
+            ),
+        };
     let conductor = Conductor {
         store: ports.store,
         github: &github,
@@ -343,6 +346,7 @@ pub fn run_pass(
             ci_start,
             required_checks,
             environment_hints,
+            merge,
         },
     };
     conductor.run(ticket)

@@ -4,7 +4,7 @@ use rusqlite::params;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{Held, Store, StoreError};
+use super::{Held, NewPost, Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -107,6 +107,23 @@ impl Store {
             for (name, payload) in events {
                 self.append_event(held.ticket, name, payload)?;
             }
+            Ok(())
+        })
+    }
+
+    /// [`Store::append_held_all`] with a post written in the same
+    /// transaction: both land or neither does.
+    pub fn append_held_all_posting(
+        &self,
+        held: Held<'_>,
+        events: &[(String, Value)],
+        post: &NewPost,
+    ) -> Result<(), StoreError> {
+        self.while_held(held, || {
+            for (name, payload) in events {
+                self.append_event(held.ticket, name, payload)?;
+            }
+            self.new_post(post)?;
             Ok(())
         })
     }
