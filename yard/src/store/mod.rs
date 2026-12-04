@@ -13,6 +13,7 @@ mod events;
 mod experiment;
 mod filings;
 mod github_calls;
+mod import;
 mod lessons;
 #[cfg(test)]
 mod migration_checks;
@@ -55,6 +56,7 @@ pub use decisions::{Decision, DecisionKind, round_limit_acknowledgement};
 pub use events::EventRow;
 pub use experiment::{Miss, MissKind, SessionDay};
 pub use github_calls::GithubCall;
+pub use import::{GATE_BODY, ImportedText, ImportedTicket, TicketNote};
 pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
     SubjectKind, always_part_len, render_always,
@@ -672,6 +674,45 @@ pub(crate) mod testing {
 
     pub(crate) fn ticket(store: &Store, title: &str, blocked_by: &[TicketId]) -> Ticket {
         store.new_ticket(&new_ticket(title, blocked_by)).unwrap()
+    }
+
+    /// Every row of every table but `migrations`, in rowid order, as text:
+    /// two stores with equal dumps hold the same data.
+    pub(crate) fn dump(store: &Store) -> String {
+        let tables: Vec<String> = store
+            .conn
+            .prepare(
+                "SELECT name FROM sqlite_schema WHERE type = 'table'
+                   AND name NOT LIKE 'sqlite_%' AND name <> 'migrations' ORDER BY name",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let mut out = String::new();
+        for table in tables {
+            let mut statement = store
+                .conn
+                .prepare(&format!("SELECT * FROM \"{table}\""))
+                .unwrap();
+            let columns = statement.column_count();
+            let mut rows: Vec<String> = statement
+                .query_map([], |row| {
+                    let mut line = String::new();
+                    for i in 0..columns {
+                        let value: rusqlite::types::Value = row.get(i)?;
+                        line += &format!("{value:?}|");
+                    }
+                    Ok(line)
+                })
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            rows.sort();
+            out += &format!("{table}:\n{}\n", rows.join("\n"));
+        }
+        out
     }
 
     /// Mark lesson `id` as last loaded into a brief at `at`, as an
