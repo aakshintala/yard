@@ -25,12 +25,12 @@ use crate::ports::github::{
 };
 use crate::ports::job_runner::live::unusable as no_entry;
 use crate::ports::job_runner::{
-    CheckEnd, CheckFailure, Description, JobHandle, JobKind, JobOutput, JobResult, JobRunner,
-    JobSpec, JobState, MergeConflict, Usage,
+    Blocked, BlockedKind, CheckEnd, CheckFailure, Description, JobHandle, JobKind, JobOutput,
+    JobResult, JobRunner, JobSpec, JobState, MergeConflict, Usage,
 };
 use crate::store::{
     Causes, DecisionKind, EventRow, Finding, Held, Job, NewPost, NewTicket, PostKind, ReviewKind,
-    Store, StoreError, Ticket, TicketKind, Verdict,
+    Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED, WIP_SAVED,
 };
 use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
 
@@ -337,7 +337,7 @@ impl Conductor<'_> {
                 Position::Wait {
                     step: Step::WaitCi,
                     on: Wait::Pr(PrWait::NoChecks),
-                } => match self.park_ci_missing(ticket.id, facts.pushed.as_ref())? {
+                } => match self.park_ci_missing(ticket.id, &facts)? {
                     Some(report) => {
                         return Ok(Report {
                             outcome: Outcome::Park(report),
@@ -800,21 +800,36 @@ impl Conductor<'_> {
     /// the window, and return the park. The clock is read first; the record is
     /// read and the park written in one transaction under the claim, so an
     /// unpark either is in that read or lands after the park.
+    /// `seen` starts with why no check exists, read from the workflows before
+    /// the transaction, once the window has run out.
     fn park_ci_missing(
         &self,
         ticket: TicketId,
-        pushed: Option<&CommitSha>,
+        facts: &Facts,
     ) -> Result<Option<ParkReport>, ConductorError> {
-        let Some(commit) = pushed else {
+        let Some(commit) = facts.pushed.as_ref() else {
             return Ok(None);
         };
         let now = self.store.now();
+        let window = self.config.ci_start;
+        if ci_missing_report(&self.store.events(ticket)?, now, commit, window).is_none() {
+            return Ok(None);
+        }
+        let workflows = match &facts.worktree {
+            Some(worktree) => self.git.workflows(worktree).map_err(|e| e.to_string()),
+            None => Err("the ticket has no worktree recorded".to_string()),
+        };
+        let changed = match &facts.worktree {
+            Some(worktree) => self.git.changed_paths(worktree).map_err(|e| e.to_string()),
+            None => Err("the ticket has no worktree recorded".to_string()),
+        };
+        let cause = ci_missing_cause(commit, workflows, changed);
         let mut parked = None;
         self.store.append_held_if(self.held(ticket), |rows| {
-            let Some(mut report) = ci_missing_report(rows, now, commit, self.config.ci_start)
-            else {
+            let Some(mut report) = ci_missing_report(rows, now, commit, window) else {
                 return Ok(None);
             };
+            report.seen = format!("{cause}; {}", report.seen);
             let (name, payload) = self.parked_row(&mut report)?;
             parked = Some(report);
             Ok(Some((name, payload)))
@@ -846,6 +861,79 @@ impl Conductor<'_> {
             })
         };
         rows.into_iter().map(read).collect()
+    }
+
+    /// Save the worktree to `refs/yard/wip/<branch>` after a job and record
+    /// `wip.saved` or `wip.failed` (parks.md section 3). A failed save fails
+    /// no job: only a lost claim ends the pass. The record goes in with the
+    /// write that records the job's outcome and its end, in one transaction
+    /// (contracts.md, Conductor rule 11): a pass that dies, or a write that
+    /// fails, between the job's end and its outcome leaves the job
+    /// unfinished for the next pass to adopt.
+    fn save_wip(&self, ticket: TicketId, job: JobId) -> Result<(), ConductorError> {
+        let (name, payload) = self.wip_event(ticket, job)?;
+        self.store.append_with_next_write(ticket, name, &payload);
+        Ok(())
+    }
+
+    /// [`Conductor::save_wip`] for a pass that is ending in an error: the job
+    /// stays unfinished, so the record is written at once and no job end goes
+    /// with it.
+    fn save_wip_now(&self, ticket: TicketId, job: JobId) -> Result<(), ConductorError> {
+        self.store.forget_job_end();
+        let (name, payload) = self.wip_event(ticket, job)?;
+        self.store.append_held(self.held(ticket), name, &payload)?;
+        Ok(())
+    }
+
+    /// Commit what a job that succeeded left in its worktree. A commit that
+    /// fails (a hook refuses it, the disk is full) still saves the dirty
+    /// worktree, so the work is on another host's reach, and then fails the
+    /// pass: the job stays unfinished and the next pass commits again.
+    fn commit_job_work(
+        &self,
+        ticket: TicketId,
+        job: JobId,
+        worktree: &Worktree,
+        message: &str,
+    ) -> Result<CommitSha, Halt> {
+        match self.git.commit(worktree, message) {
+            Ok(commit) => Ok(commit),
+            Err(error) => {
+                self.save_wip_now(ticket, job)?;
+                Err(error.into())
+            }
+        }
+    }
+
+    fn wip_event(
+        &self,
+        ticket: TicketId,
+        job: JobId,
+    ) -> Result<(&'static str, serde_json::Value), ConductorError> {
+        let worktree = Facts::fold(&self.events(ticket)?).worktree;
+        Ok(
+            match worktree.map(|worktree| self.git.save_wip(&worktree)) {
+                Some(Ok(commit)) => (
+                    WIP_SAVED,
+                    serde_json::json!({"commit": commit.0, "after_job": job.0}),
+                ),
+                Some(Err(error)) => {
+                    let error = error.to_string();
+                    (
+                        WIP_FAILED,
+                        serde_json::json!({"error": error, "after_job": job.0}),
+                    )
+                }
+                None => {
+                    let error = "the ticket has no worktree recorded";
+                    (
+                        WIP_FAILED,
+                        serde_json::json!({"error": error, "after_job": job.0}),
+                    )
+                }
+            },
+        )
     }
 
     fn held(&self, ticket: TicketId) -> Held<'_> {
@@ -1166,9 +1254,10 @@ impl Conductor<'_> {
                 let commit = match self.git.changed(worktree)? {
                     true => {
                         let message = format!("{}: {}", ticket.id, ticket.title);
-                        self.git.commit(worktree, &message)?
+                        self.commit_job_work(ticket.id, job, worktree, &message)?
                     }
                     false if !self.git.ahead_of_main(worktree)? => {
+                        self.save_wip(ticket.id, job)?;
                         return Err(Halt::Park(ParkReport {
                             step,
                             reason: ParkReason::NothingBuilt,
@@ -1178,6 +1267,7 @@ impl Conductor<'_> {
                     }
                     false => self.git.current_head(worktree)?,
                 };
+                self.save_wip(ticket.id, job)?;
                 Event::Built { job, commit }
             }
             Step::Check => {
@@ -1553,10 +1643,11 @@ impl Conductor<'_> {
                 let commit = match self.git.changed(worktree)? {
                     true => {
                         let message = format!("{}: fix review findings, round {round}", ticket.id);
-                        self.git.commit(worktree, &message)?
+                        self.commit_job_work(ticket.id, job, worktree, &message)?
                     }
                     false => self.git.current_head(worktree)?,
                 };
+                self.save_wip(ticket.id, job)?;
                 let report = read_report(&result.log);
                 let unclaimed = claims::unclaimed(&report, &sent);
                 // Each `EVIDENCE` block goes in with `fix.done`, commit or
@@ -2144,10 +2235,11 @@ impl Conductor<'_> {
         let commit = match self.git.changed(worktree)? {
             true => {
                 let message = format!("{}: repair the local check", ticket.id);
-                self.git.commit(worktree, &message)?
+                self.commit_job_work(ticket.id, job, worktree, &message)?
             }
             false => self.git.current_head(worktree)?,
         };
+        self.save_wip(ticket.id, job)?;
         if commit == failure.commit {
             // The job is spent: it ends with the park, so a pass that dies
             // first adopts it again. The park carries the failed check's log,
@@ -2231,8 +2323,24 @@ impl Conductor<'_> {
                     docs: String::new(),
                 };
                 let (job, state, result) = loop {
-                    let (job, state, result, retried) =
-                        self.run_job(Step::MergeMain, run, &spec, Some(main), true)?;
+                    let ran = self.run_job(Step::MergeMain, run, &spec, Some(main), true);
+                    let (job, state, result, retried) = match ran {
+                        // A job the host or a guard stopped judged nothing
+                        // about the merge: the worktree goes back to the head
+                        // before and the park ends this repair, so the unpark
+                        // merges main again and sends a new job (parks.md
+                        // section 2).
+                        Err(Halt::Park(report))
+                            if matches!(
+                                report.reason,
+                                ParkReason::Environment | ParkReason::Denied
+                            ) =>
+                        {
+                            self.reset_when_saved(worktree, head)?;
+                            return Err(Halt::Park(report));
+                        }
+                        ran => ran?,
+                    };
                     if !retried {
                         break (job, state, result);
                     }
@@ -2298,7 +2406,7 @@ impl Conductor<'_> {
             }
         };
         let why = failed.unwrap_or_default();
-        self.git.reset(worktree, head)?;
+        self.reset_when_saved(worktree, head)?;
         Err(Halt::Park(ParkReport {
             step: next_step(Shape::from(ticket), facts),
             reason: ParkReason::MergeConflict,
@@ -2308,6 +2416,19 @@ impl Conductor<'_> {
             ),
             logs: vec![log],
         }))
+    }
+
+    /// Put the worktree back at `head`, but only once what the job left in it
+    /// is on `refs/yard/wip/`: the job's own save may have failed (a push the
+    /// remote refused), and `reset --hard` would then discard the repair's
+    /// tracked work with no copy. The save is tried again here; when it fails
+    /// again the worktree stays as the job left it, and the `wip.failed` the
+    /// job's save recorded tells the taker so.
+    fn reset_when_saved(&self, worktree: &Worktree, head: &CommitSha) -> Result<(), PortError> {
+        match self.git.save_wip(worktree) {
+            Ok(_) => self.git.reset(worktree, head),
+            Err(_) => Ok(()),
+        }
     }
 
     /// A ticket's every [`REPAIRS_REPORTED`]th repaired merge: the `report` to
@@ -2975,7 +3096,21 @@ impl Conductor<'_> {
         // A job `yard job stop` stopped parks, with no retry or check repair,
         // also when it ended well before the stop reached it.
         let stopped = Facts::fold(&self.events(spec.ticket)?).stopped;
-        if let Some((_, by)) = stopped.into_iter().find(|(stopped, _)| *stopped == job) {
+        let stopped = stopped.into_iter().find(|(stopped, _)| *stopped == job);
+        // A build or fix that succeeded is saved once the conductor has
+        // committed what it left, so the saved head is the one `build.done`
+        // or `fix.done` records. A job that did not succeed, or was stopped
+        // or blocked, never reaches that commit: its dirty files are saved
+        // now.
+        let commits_after = state == JobState::Succeeded
+            && stopped.is_none()
+            && !matches!(result.output, JobOutput::Blocked(_))
+            && spec.conflict.is_none()
+            && matches!(kind, JobKind::Build | JobKind::Fix);
+        if !commits_after {
+            self.save_wip(spec.ticket, job)?;
+        }
+        if let Some((_, by)) = stopped {
             let spent = (result.tokens, result.usage);
             self.store
                 .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
@@ -2983,6 +3118,51 @@ impl Conductor<'_> {
                 step,
                 reason: ParkReason::Stopped,
                 seen: format!("the {kind} job was stopped by {by}"),
+                logs: vec![result.log],
+            }));
+        }
+        // A job that says the host, a tool or a guard stopped it parks for
+        // switchyard: no retry, no fix round and no check.
+        if let JobOutput::Blocked(blocked) = &result.output {
+            let spent = (result.tokens, result.usage);
+            self.store
+                .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
+            let reason = match blocked.kind {
+                BlockedKind::Environment => ParkReason::Environment,
+                BlockedKind::Denied => ParkReason::Denied,
+            };
+            // What yard recorded of the job, for the taker to find it by.
+            let row = self
+                .store
+                .jobs(spec.ticket)?
+                .into_iter()
+                .find(|row| row.id == job);
+            let model = row.map_or_else(
+                || "not recorded".to_string(),
+                |row| match row.model {
+                    Some(model) => format!(
+                        "{model} (family {}, provider {})",
+                        row.family.as_deref().unwrap_or("unknown"),
+                        row.provider.as_deref().unwrap_or("unknown")
+                    ),
+                    None => "none (no model ran)".to_string(),
+                },
+            );
+            let head = Facts::fold(&self.events(spec.ticket)?)
+                .worktree
+                .and_then(|worktree| self.git.current_head(&worktree).ok())
+                .map_or_else(|| "unknown".to_string(), |head| head.0);
+            let about = Evidence {
+                host: &self.config.host,
+                job,
+                model,
+                head,
+            };
+            let seen = blocked_seen(&about, kind, spec, blocked, &result.log);
+            return Err(Halt::Park(ParkReport {
+                step,
+                reason,
+                seen,
                 logs: vec![result.log],
             }));
         }
@@ -3143,6 +3323,60 @@ for; reply with that block and the `STATUS:` line only.";
 
 /// How many bytes of the first job's last message a `no_block` park shows.
 const NO_BLOCK_SEEN: usize = 2000;
+
+/// The `seen` of an `environment` or `denied` park: what the job said, and
+/// what yard knows of it. An `environment` park adds a reading of the host,
+/// taken now: a build killed for memory prints no error of its own.
+fn blocked_seen(
+    about: &Evidence,
+    kind: JobKind,
+    spec: &JobSpec,
+    blocked: &Blocked,
+    log: &str,
+) -> String {
+    let mut seen = match blocked.kind {
+        BlockedKind::Environment => format!(
+            "the {kind} job says the host or a tool stopped it: {}\n",
+            blocked.text
+        ),
+        BlockedKind::Denied => {
+            let part = |part: &Option<String>| part.clone().unwrap_or_else(|| "not given".into());
+            format!(
+                "the {kind} job says a guard refused a command it needs: {}\n\
+                 command: {}\ncwd: {}\nrefused: {}\n",
+                blocked.text,
+                part(&blocked.command),
+                part(&blocked.cwd),
+                part(&blocked.refused),
+            )
+        }
+    };
+    let worktree = spec.worktree.display();
+    seen.push_str(&format!(
+        "host: {}\njob: {}\nmodel: {}\nhead: {}\nworktree: {worktree}\nlog: {log}",
+        about.host, about.job.0, about.model, about.head
+    ));
+    if blocked.kind == BlockedKind::Environment {
+        // Taken by the host that ran the job: yardd's own is another machine
+        // when a worker ran it.
+        let reading = blocked
+            .reading
+            .as_deref()
+            .unwrap_or("not read: the host that ran the job gave none");
+        seen.push_str(&format!("\nhost reading: {reading}"));
+    }
+    seen
+}
+
+/// What yard knows of a job that parks blocked, beside what the job said.
+struct Evidence<'a> {
+    host: &'a str,
+    job: JobId,
+    /// The model the job's row records, with its family and provider.
+    model: String,
+    /// The worktree's head when the job ended.
+    head: String,
+}
 
 /// The last `bytes` bytes of `text` at most, starting on a char boundary.
 fn tail(text: &str, bytes: usize) -> &str {
@@ -3541,6 +3775,34 @@ fn unusable(step: Step, kind: JobKind, result: JobResult) -> Halt {
     })
 }
 
+/// Why no check started on `commit` (parks.md section 2): the workflows'
+/// path filters drop every path the branch changes (and no workflow lets one
+/// through), or GitHub should have created a run and did not. The first is
+/// said only when each workflow's filter is read and compared with the
+/// changed paths; a file that is not understood counts as one that may run.
+fn ci_missing_cause(
+    commit: &CommitSha,
+    workflows: Result<Vec<String>, String>,
+    changed: Result<Vec<String>, String>,
+) -> String {
+    use super::path_filter::{Verdict, verdict};
+    match (workflows, changed) {
+        (Ok(texts), Ok(changed)) => {
+            let verdicts: Vec<Verdict> = texts.iter().map(|text| verdict(text, &changed)).collect();
+            let ignored =
+                verdicts.contains(&Verdict::Ignored) && verdicts.iter().all(|v| *v != Verdict::May);
+            match ignored {
+                true => "every changed path is ignored by the workflows".to_string(),
+                false => format!("no workflow run was created for {}", commit.0),
+            }
+        }
+        (Err(error), _) | (_, Err(error)) => format!(
+            "no workflow run was created for {} (the workflows or the changed paths were not read: {error})",
+            commit.0
+        ),
+    }
+}
+
 /// The `ci_missing` park for a PR with no check at `commit`, when the window
 /// since its push, or since the latest unpark if that is later, has run out at
 /// `now`. The window is the store's clock against the record's stamps.
@@ -3830,5 +4092,33 @@ mod tests {
         let text = amendments(&store, id).unwrap();
         assert!(text.contains("Use the new crate."), "{text}");
         assert!(!text.contains("old crate"), "{text}");
+    }
+
+    /// parks.md section 3: `yard note` on a ticket that is not parked goes
+    /// to the caller, on a parked one to the park's taker; a note replaced
+    /// by a second is in the next brief once, as the second.
+    #[test]
+    fn a_note_replaced_by_a_second_appears_once_in_the_next_brief() {
+        use crate::store::testing::{store, ticket};
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let first = store
+            .note(id, "surveyor", "Use the old crate.", None)
+            .unwrap();
+        assert_eq!(first.addressee, "surveyor");
+        store
+            .append_event(
+                id,
+                "parked",
+                &serde_json::json!({"reason": "job_failed", "seen": "x"}),
+            )
+            .unwrap();
+        let second = store
+            .note(id, "surveyor", "Use the new crate.", Some(first.id))
+            .unwrap();
+        assert_eq!(second.addressee, "flywheel");
+        let text = amendments(&store, id).unwrap();
+        assert_eq!(text.matches("crate.").count(), 1, "{text}");
+        assert!(text.contains("Use the new crate."), "{text}");
     }
 }

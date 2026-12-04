@@ -65,7 +65,10 @@ pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerAnswer, OwnerCredentia
 pub use owner_said::{
     DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
 };
-pub use parks::{PARK_MOVED, Park, ParkRouting, is_annotation, last_record};
+pub use parks::{
+    PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_wip,
+    last_record,
+};
 pub use posts::{
     Activation, HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post,
     PostFilter, PostKind, QuestionBody, QuestionOption, Topic, Unstarted, activations,
@@ -279,8 +282,9 @@ fn list(tickets: &[TicketId]) -> String {
 pub struct Store {
     conn: Connection,
     clock: Arc<dyn Clock>,
-    /// A job end waiting for the next write fenced by its ticket's claim.
-    ending: std::cell::RefCell<Option<runs::JobEnd>>,
+    /// A job end, and events, waiting for the next write fenced by its
+    /// ticket's claim.
+    ending: std::cell::RefCell<runs::Pending>,
     /// Who takes each park: from config in `yardd` and the CLI.
     routing: ParkRouting,
     /// Each repo's `environment_hints`, added to the park of its tickets.

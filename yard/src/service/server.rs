@@ -985,6 +985,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Ack { .. }
         | Command::Adopt { .. }
         | Command::Park { .. }
+        | Command::Note { .. }
         | Command::Pause { .. }
         | Command::Resume { .. }
         | Command::Caps { .. }
@@ -1081,6 +1082,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Park {
             command: ParkCommand::Move { by, .. },
         }
+        | Command::Note { by, .. }
         | Command::Work {
             command: WorkCommand::Open { by, .. },
         }

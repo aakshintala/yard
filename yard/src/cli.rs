@@ -126,6 +126,24 @@ pub enum Command {
         #[arg(long)]
         note_file: Option<PathBuf>,
     },
+    /// Leave guidance for a ticket's next job: a `ticket` decision, which
+    /// every later brief on the ticket carries. It goes to the park's taker
+    /// when the ticket is parked, and otherwise to the caller, so nobody is
+    /// woken. Prints the post's id.
+    Note {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The guidance.
+        #[arg(long, value_parser = parse_text)]
+        text: String,
+        /// An earlier note this one withdraws, `P-<n>`: later briefs leave it out.
+        #[arg(long, value_parser = lessons::parse_post)]
+        replaces: Option<i64>,
+        /// The role leaving it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
     /// Hand a parked ticket to another taker.
     Park {
         #[command(subcommand)]
@@ -1004,6 +1022,14 @@ pub enum ParkCommand {
         #[arg(long)]
         by: Option<String>,
     },
+}
+
+/// A note's text: refused when blank.
+fn parse_text(text: &str) -> Result<String, String> {
+    match text.trim().is_empty() {
+        true => Err("the text is blank".to_string()),
+        false => Ok(text.to_string()),
+    }
 }
 
 /// A resolution note: refused when blank.
@@ -1899,6 +1925,16 @@ pub fn execute_store_guarded(
             *timeout,
             &mut || false,
         ),
+        Command::Note {
+            ticket,
+            text,
+            replaces,
+            by,
+        } => {
+            let post = store.note(*ticket, named(by)?, text, *replaces)?;
+            let text = post.id.to_string();
+            Output::new(post, text)
+        }
         Command::Park {
             command:
                 ParkCommand::Move {
@@ -2241,6 +2277,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         | Command::Park {
             command: ParkCommand::Move { by, .. },
         }
+        | Command::Note { by, .. }
         | Command::Work {
             command: WorkCommand::Open { by, .. },
         }
@@ -5616,10 +5653,13 @@ esac
                 "placed",
                 "claim.done",
                 "job.model_picked",
+                "wip.saved",
                 "questions.done",
                 "job.model_picked",
+                "wip.saved",
                 "build.done",
                 "job.started",
+                "wip.saved",
                 "check.done",
                 "push.done",
                 "open_pr.done"
@@ -5627,9 +5667,9 @@ esac
         );
         assert_eq!(events[2]["payload"]["model"], "model-a");
         assert_eq!(events[2]["payload"]["provider"], "model:model-a");
-        assert_eq!(events[4]["payload"]["model"], "model-a");
-        assert_eq!(events[9]["payload"]["pr"], 1);
-        let pushed = events[8]["payload"]["commit"].as_str().unwrap();
+        assert_eq!(events[5]["payload"]["model"], "model-a");
+        assert_eq!(events[12]["payload"]["pr"], 1);
+        let pushed = events[11]["payload"]["commit"].as_str().unwrap();
         let remote = std::process::Command::new("git")
             .args([
                 "-C",
@@ -5640,6 +5680,14 @@ esac
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&remote.stdout).trim(), pushed);
+        // The check job's save is on the remote at the wip ref.
+        let saved = events[9]["payload"]["commit"].as_str().unwrap();
+        let wip = std::process::Command::new("git")
+            .args(["-C", dir.join("remote.git").to_str().unwrap()])
+            .args(["rev-parse", "refs/yard/wip/yard/t-1"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&wip.stdout).trim(), saved);
         assert!(
             stub.lines()
                 .contains(&"POST /repos/example/widgets/pulls".to_string())
@@ -7089,10 +7137,56 @@ mod brief_posts {
                 checked += 1;
             }
         }
-        // The activation preamble's good example is one.
-        assert!(checked >= 1);
+        // The activation preamble's examples are among them.
+        assert!(checked >= 3);
         let activation = std::fs::read_to_string(dir.join("activation.md")).unwrap();
-        assert_eq!(post_lines(&activation).len(), 1);
+        let lines = post_lines(&activation);
+        assert_eq!(lines.len(), 4, "{lines:#?}");
+        // The headline example, a team decision, a ratification, and a
+        // question to the owner.
+        assert!(lines[0].contains("--kind reply --reply-to 41 --headline"));
+        assert!(lines[1].contains("--to flywheel --kind decision --headline"));
+        assert!(lines[2].contains("--kind reply --reply-to 88 --text \"RATIFIED P-88\""));
+        assert!(lines[3].contains("--to owner --kind question"));
+        // Every kind an example uses has a row in "What you post".
+        for line in lines {
+            let kind = words(line)
+                .windows(2)
+                .find(|pair| pair[0] == "--kind")
+                .map(|pair| pair[1].clone())
+                .unwrap();
+            assert!(activation.contains(&format!("| `{kind}` |")), "{kind}");
+        }
+    }
+
+    #[test]
+    fn the_activation_preamble_says_how_to_ratify_cite_a_commit_and_ask_the_owner() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/activation.md");
+        let activation = std::fs::read_to_string(path).unwrap();
+        let reply_row = activation
+            .lines()
+            .find(|line| line.starts_with("| `reply` |"))
+            .unwrap();
+        assert!(reply_row.contains("`--quiet`") && reply_row.contains("\"no objection\""));
+        assert!(reply_row.contains("Never on a ratification"), "{reply_row}");
+        assert!(activation.contains("You keep no state of your own."));
+        for said in [
+            "the authority file above",
+            "`RATIFIED <decision id>`",
+            "`OBJECTION <decision id>`",
+            "a role never ratifies its own decision, and a lane never ratifies",
+            "`Read at <sha>.`, the first 12 hex characters",
+            "`path@<sha>`",
+            "`Read at: none.`",
+            "## Questions to the owner",
+            "One question per post",
+        ] {
+            assert!(activation.contains(said), "{said}");
+        }
+        let json = activation.split("```json\n").nth(1).unwrap();
+        let json = &json[..json.find("```").unwrap()];
+        let question = crate::store::QuestionBody::parse(json).unwrap();
+        assert!(question.options.len() >= 2 && !question.recommendation.is_empty());
     }
 
     #[test]
