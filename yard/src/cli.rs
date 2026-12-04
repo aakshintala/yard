@@ -3752,7 +3752,10 @@ mod tests {
             .into_iter()
             .map(|e| e.name)
             .collect();
-        assert_eq!(events, ["placed", "claim.done", "close.requested"]);
+        assert_eq!(
+            events,
+            ["placed", "claim.done", "job.started", "close.requested"]
+        );
         assert!(world.git.pushed().is_empty());
         assert!(world.github.opened().is_empty());
     }
@@ -4226,6 +4229,7 @@ esac
                 "questions.done",
                 "job.model_picked",
                 "build.done",
+                "job.started",
                 "check.done",
                 "push.done",
                 "open_pr.done"
@@ -4234,8 +4238,8 @@ esac
         assert_eq!(events[2]["payload"]["model"], "model-a");
         assert_eq!(events[2]["payload"]["provider"], "model:model-a");
         assert_eq!(events[4]["payload"]["model"], "model-a");
-        assert_eq!(events[8]["payload"]["pr"], 1);
-        let pushed = events[7]["payload"]["commit"].as_str().unwrap();
+        assert_eq!(events[9]["payload"]["pr"], 1);
+        let pushed = events[8]["payload"]["commit"].as_str().unwrap();
         let remote = std::process::Command::new("git")
             .args([
                 "-C",

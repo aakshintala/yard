@@ -256,6 +256,11 @@ pub enum Event {
         #[serde(default)]
         commit: Option<CommitSha>,
     },
+    /// The start of a job that picks no model (a check): `revision` is the
+    /// ticket revision its brief was built from, read in the transaction that
+    /// appends this.
+    #[serde(rename = "job.started")]
+    JobStarted { job: JobId, revision: i64 },
     /// The entry the job `job` starts on, and each entry of its list passed
     /// over before it with why (`docs/design/models.md`, section 3): the
     /// job's start. `revision` is the ticket revision its brief was built

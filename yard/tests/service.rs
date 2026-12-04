@@ -2838,6 +2838,20 @@ fn two_concurrent_rotates_of_one_token_leave_one_unused_replacement() {
 }
 
 #[test]
+fn a_lane_token_cannot_edit_a_ticket_under_any_enforce_value() {
+    for enforce in ["off", "warn"] {
+        let world = enforcing(&format!("edit-lane-{enforce}"), enforce);
+        let a = world.ticket("a", TicketKind::Task);
+        let lane = lane_token(&world, a);
+        let args = ["ticket", "edit", "t-1", "--at", "1", "--title", "Changed"];
+        let error = refusal(ask_as(&world, &args, own() + 3, Some(&lane)));
+        assert!(error.contains("edit a ticket"), "{enforce}: {error}");
+        assert_eq!(world.store.ticket(a).unwrap().title, "a", "{enforce}");
+        assert_eq!(world.store.ticket(a).unwrap().revision, 1, "{enforce}");
+    }
+}
+
+#[test]
 fn token_management_is_admin_only_even_with_enforcement_off() {
     let world = World::new("token-admin");
     let lane = "yard_lane_secret";

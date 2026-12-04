@@ -121,7 +121,11 @@ impl World {
     fn record(&self, ticket: TicketId) -> Vec<String> {
         let events = self.store.events(ticket).unwrap();
         let names = events.into_iter().map(|event| event.name);
-        names.filter(|name| name != "placed").collect()
+        // The fake runner picks no model for most kinds, so each of their
+        // starts is a `job.started`; production appends one only for a check.
+        names
+            .filter(|name| name != "placed" && name != "job.started")
+            .collect()
     }
 
     fn job_kinds(&self) -> Vec<JobKind> {
@@ -6947,6 +6951,9 @@ fn a_later_console_answer_is_carried_in_the_brief_in_place_of_the_session_answer
 struct EditAtPick<'a> {
     inner: &'a FakeJobRunner,
     before: &'a dyn Fn(JobKind),
+    /// Fail the next start of this kind, as a pass that died after recording
+    /// the start and before the job's supervisor took it.
+    die_at_start: &'a Cell<Option<JobKind>>,
 }
 
 impl JobRunner for EditAtPick<'_> {
@@ -6955,7 +6962,26 @@ impl JobRunner for EditAtPick<'_> {
         self.inner.pick(spec)
     }
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        if self.die_at_start.get() == Some(spec.kind) {
+            self.die_at_start.set(None);
+            return Err(PortError::Failed {
+                port: "job_runner",
+                message: "the pass died".to_string(),
+            });
+        }
         self.inner.start(key, spec)
+    }
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        self.inner.can_resume(job)
+    }
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        self.inner.resume(key, from, spec, prompt)
     }
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
         self.inner.find(key)
@@ -7001,6 +7027,7 @@ fn an_edit_between_the_brief_and_the_start_reaches_the_job() {
     let jobs = EditAtPick {
         inner: &world.jobs,
         before: &before,
+        die_at_start: &Cell::new(None),
     };
     let conductor = Conductor {
         jobs: &jobs,
@@ -7052,6 +7079,29 @@ fn an_edit_between_the_brief_and_the_start_reaches_the_job() {
         [serde_json::json!(1), serde_json::json!(2)],
         "{revisions:?}"
     );
+    // The checks have no model to pick: each records its start with the
+    // revision its brief was built from, all after the edit.
+    let checks: Vec<_> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "job.started")
+        .map(|event| event.payload["revision"].clone())
+        .collect();
+    assert!(!checks.is_empty());
+    assert!(
+        checks.iter().all(|r| *r == serde_json::json!(2)),
+        "{checks:?}"
+    );
+    // The PR opened later in the same pass carries the new title and body.
+    let opened = world.github.opened();
+    assert_eq!(opened[0].title, "The widget holds four items");
+    assert!(
+        opened[0].body.starts_with("It should hold four items."),
+        "{}",
+        opened[0].body
+    );
     // The edit is in the record, with the text it replaced.
     let edit = world
         .store
@@ -7063,4 +7113,194 @@ fn an_edit_between_the_brief_and_the_start_reaches_the_job() {
     assert_eq!(edit.payload["title"], "Add the widget");
     assert_eq!(edit.payload["body"], "It should hold three items.");
     assert_eq!(edit.payload["revision"], 2);
+}
+
+/// An edit made at `kind`'s `n`th pick (from 1), with `--running`.
+fn edit_at<'a>(
+    world: &'a World,
+    ticket: TicketId,
+    kind: JobKind,
+    n: usize,
+) -> impl Fn(JobKind) + 'a {
+    let seen = Cell::new(0);
+    move |picked| {
+        if picked == kind {
+            seen.set(seen.get() + 1);
+            if seen.get() == n {
+                let edit = yard::store::TicketEdit {
+                    at: Some(1),
+                    title: Some("The widget holds four items"),
+                    body: Some("It should hold four items."),
+                    by: "surveyor",
+                    running: true,
+                };
+                world.store.edit_ticket(ticket, &edit).unwrap();
+            }
+        }
+    }
+}
+
+/// A check has no model to pick, so its start is `job.started`: the check's
+/// brief is built again from an edit that landed before it.
+#[test]
+fn an_edit_before_a_check_starts_reaches_the_check_and_its_start_names_the_revision() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let before = edit_at(&world, ticket, JobKind::Check, 1);
+    let jobs = EditAtPick {
+        inner: &world.jobs,
+        before: &before,
+        die_at_start: &Cell::new(None),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    assert_eq!(conductor.run(ticket).unwrap(), done());
+    let check = world
+        .jobs
+        .started()
+        .into_iter()
+        .find(|spec| spec.kind == JobKind::Check)
+        .unwrap();
+    assert_eq!(check.revision, 2);
+    assert!(
+        check
+            .brief
+            .starts_with("The widget holds four items\n\nIt should hold four items."),
+        "{}",
+        check.brief
+    );
+    let job = world
+        .store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|job| job.kind == JobKind::Check)
+        .unwrap();
+    let started: Vec<_> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "job.started" && event.payload["job"] == job.id.0)
+        .map(|event| event.payload["revision"].clone())
+        .collect();
+    assert_eq!(started, [serde_json::json!(2)]);
+}
+
+/// A `no_block` retry resumes the first job's session with only the short
+/// ask. When the ticket was edited since that session began, the retry starts
+/// fresh with the whole new brief instead.
+#[test]
+fn a_no_block_retry_after_an_edit_starts_fresh_on_the_new_text() {
+    let world = World::new();
+    world.jobs.use_model(JobKind::Review, "r-1", "a");
+    world.jobs.resumable();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    no_block(&world, JobKind::Review);
+    let before = edit_at(&world, ticket, JobKind::Review, 2);
+    let jobs = EditAtPick {
+        inner: &world.jobs,
+        before: &before,
+        die_at_start: &Cell::new(None),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    let outcome = conductor.run(ticket).unwrap().outcome;
+    assert!(!matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+    assert!(
+        world.jobs.resumed().is_empty(),
+        "{:?}",
+        world.jobs.resumed()
+    );
+    let reviews: Vec<_> = world
+        .jobs
+        .started()
+        .into_iter()
+        .filter(|spec| spec.kind == JobKind::Review)
+        .collect();
+    assert_eq!(reviews[0].revision, 1);
+    assert_eq!(reviews[1].revision, 2);
+    assert!(reviews[1].brief.starts_with("The widget holds four items"));
+}
+
+/// The start of a build is recorded for revision 1 and the pass dies before
+/// the job's supervisor takes it, leaving inputs for revision 1. An edit then
+/// lands. The job is discarded and a new one starts on the new text, so no
+/// start event names a revision the job's inputs do not hold.
+#[test]
+fn a_job_whose_inputs_were_written_for_an_older_revision_is_discarded_not_started() {
+    let world = World::new();
+    world.jobs.use_model(JobKind::Questions, "q-1", "a");
+    world.jobs.use_model(JobKind::Build, "b-1", "a");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let die = Cell::new(Some(JobKind::Build));
+    let nothing = |_: JobKind| {};
+    let jobs = EditAtPick {
+        inner: &world.jobs,
+        before: &nothing,
+        die_at_start: &die,
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    let died = conductor.run(ticket);
+    assert!(
+        died.is_err() || matches!(died.as_ref().unwrap().outcome, Outcome::Park(_)),
+        "{died:?}"
+    );
+    let first = world
+        .store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|job| job.kind == JobKind::Build)
+        .unwrap();
+    assert!(first.handle.is_none());
+    let edit = yard::store::TicketEdit {
+        at: Some(1),
+        title: Some("The widget holds four items"),
+        body: Some("It should hold four items."),
+        by: "surveyor",
+        running: true,
+    };
+    world.store.edit_ticket(ticket, &edit).unwrap();
+    world
+        .store
+        .append_event(ticket, "unparked", &serde_json::json!({ "by": "surveyor" }))
+        .ok();
+    let outcome = conductor.run(ticket).unwrap().outcome;
+    assert!(!matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+
+    let builds: Vec<_> = world
+        .store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|job| job.kind == JobKind::Build)
+        .collect();
+    assert!(builds.len() >= 2, "{builds:?}");
+    assert_eq!(builds[0].id, first.id);
+    assert_eq!(builds[0].state, Some(JobState::Failed));
+    assert!(world.jobs.stopped().contains(&first.key));
+    let build = world
+        .jobs
+        .started()
+        .into_iter()
+        .find(|spec| spec.kind == JobKind::Build)
+        .unwrap();
+    assert_eq!(build.revision, 2);
+    // No job's start is recorded for two revisions.
+    let mut seen = std::collections::HashMap::new();
+    for event in world.store.events(ticket).unwrap() {
+        if event.name == "job.model_picked" {
+            let revision = event.payload["revision"].as_i64().unwrap();
+            let job = event.payload["job"].as_i64().unwrap();
+            assert_eq!(*seen.entry(job).or_insert(revision), revision);
+        }
+    }
 }

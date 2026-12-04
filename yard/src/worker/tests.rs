@@ -941,6 +941,7 @@ fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
         "questions.done",
         "job.model_picked",
         "build.done",
+        "job.started",
         "check.done",
         "push.done",
     ];

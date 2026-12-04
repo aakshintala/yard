@@ -785,18 +785,24 @@ impl Conductor<'_> {
             }
             Step::OpenPr => {
                 let github = self.github.for_ticket(ticket.id);
+                // The ticket as it is now: the pass's copy may be an edit
+                // behind.
+                let current = self.store.ticket(ticket.id)?;
                 let pr = github.open_pr(&OpenPr {
                     repo: ticket.repo.clone(),
                     branch: need(&facts.worktree, "a worktree")?.branch.clone(),
                     head: need(&facts.pushed, "a pushed commit")?.clone(),
-                    title: ticket.title.clone(),
-                    body: self.pr_body(ticket, None)?,
+                    title: current.title.clone(),
+                    body: self.pr_body(&current, None)?,
                 })?;
                 // `open_pr` sets the body on a PR already open for the branch,
                 // opened before `pr.opened` was recorded or by hand. A role
                 // decision recorded while it ran is not in that body, so the
                 // body is built again and set. Idempotent.
-                if self.has_role_decisions(ticket.id)? {
+                // An edit made while it ran is not in it either.
+                if self.has_role_decisions(ticket.id)?
+                    || self.store.ticket(ticket.id)?.revision != current.revision
+                {
                     let body = self.pr_body(ticket, None)?;
                     github.set_pr_body(&ticket.repo, pr, &body)?;
                 }
@@ -1298,6 +1304,8 @@ impl Conductor<'_> {
     /// blocks a build or fix job gave, the ticket's Done when, its role and
     /// owner decisions, each with its id and who made it, then `note`.
     fn pr_body(&self, ticket: &Ticket, note: Option<&str>) -> Result<String, ConductorError> {
+        // The ticket read at the pass's start may be an edit behind.
+        let ticket = &self.store.ticket(ticket.id)?;
         let jobs = self.store.jobs(ticket.id)?;
         let reports = jobs
             .iter()
@@ -2123,15 +2131,22 @@ impl Conductor<'_> {
     /// unfinished, and the next pass adopts it by key instead of starting
     /// another.
     /// Pick the entry `job` starts on, record it on the job's row and as
-    /// `job.model_picked`, the job's start. With no entry the rules allow,
-    /// the job ends as not started and the pass waits at `step`. Returns the
-    /// spec to start: when the ticket was edited since `spec`'s brief was
-    /// built, the brief begins with the new text. The revision is read in the
-    /// transaction that appends the start, so an edit lands wholly before
-    /// the brief or wholly after the start.
-    fn pick(&self, step: Step, job: &crate::store::Job, spec: &JobSpec) -> Result<JobSpec, Halt> {
-        let pick = self.jobs.pick(spec);
-        let model = match pick {
+    /// `job.model_picked`, the job's start; a job that picks no model records
+    /// `job.started`. With no entry the rules allow, the job ends as not
+    /// started and the pass waits at `step`. Returns the spec to start: when
+    /// the ticket was edited since `spec`'s brief was built, the brief begins
+    /// with the new text. The revision is read in the transaction that appends
+    /// the start, so an edit lands wholly before the brief or wholly after the
+    /// start. Returns `None`, with nothing appended, when the job's inputs
+    /// were written for another revision by a pass that died before the
+    /// supervisor took them: the caller discards the job and reserves another.
+    fn pick(
+        &self,
+        step: Step,
+        job: &crate::store::Job,
+        spec: &JobSpec,
+    ) -> Result<Option<JobSpec>, Halt> {
+        let model = match self.jobs.pick(spec) {
             Some(crate::ports::job_runner::Pick {
                 chosen: None,
                 skipped,
@@ -2151,27 +2166,31 @@ impl Conductor<'_> {
             }
             None => None,
         };
-        // A job with no pick records no start, so there is nothing to append
-        // in the read's transaction: a plain read takes the same text.
-        let Some((model, skipped)) = model else {
-            return Ok(self.rebrief(spec, &self.store.ticket(spec.ticket)?)?);
-        };
         let started = self
             .store
-            .append_held_at_start(self.held(spec.ticket), |ticket| {
+            .append_held_at_start(self.held(spec.ticket), |ticket, rows| {
                 let started = self.rebrief(spec, ticket)?;
-                let event = Event::JobModelPicked {
-                    job: job.id,
-                    model: model.model,
-                    provider: model.provider,
-                    skipped: skipped
-                        .into_iter()
-                        .map(|(model, why)| Skipped { model, why })
-                        .collect(),
-                    revision: Some(started.revision),
+                if started_at(rows, job.id).is_some_and(|had| had != started.revision) {
+                    return Ok((None, None));
+                }
+                let event = match model {
+                    Some((model, skipped)) => Event::JobModelPicked {
+                        job: job.id,
+                        model: model.model,
+                        provider: model.provider,
+                        skipped: skipped
+                            .into_iter()
+                            .map(|(model, why)| Skipped { model, why })
+                            .collect(),
+                        revision: Some(started.revision),
+                    },
+                    None => Event::JobStarted {
+                        job: job.id,
+                        revision: started.revision,
+                    },
                 };
                 let row = event.to_row().map_err(StoreError::Json)?;
-                Ok((started, row))
+                Ok((Some(started), Some(row)))
             })?;
         Ok(started)
     }
@@ -2224,40 +2243,52 @@ impl Conductor<'_> {
             }
             _ => spec,
         };
-        let (job, left_behind) = loop {
-            let (job, left_behind) = self.store.reserve_job(self.held(spec.ticket), run, kind)?;
-            match on {
-                Some(commit) if left_behind && job.commit.as_ref() != Some(commit) => {
-                    self.jobs.stop(&job.key)?;
-                    let started = job.commit.as_ref().map_or("an unrecorded commit", |c| &c.0);
-                    let log = format!("discarded: started on {started}, not {commit}");
-                    self.store
-                        .finish_job(job.id, JobState::Failed, &log, None)?;
-                }
-                Some(commit) if !left_behind => {
-                    self.store.set_job_commit(job.id, commit)?;
-                    break (job, left_behind);
-                }
-                _ => break (job, left_behind),
-            }
-        };
-        let handle = match job.handle {
-            Some(handle) => JobHandle(handle),
-            None => {
-                let started = match left_behind {
-                    true => self.jobs.find(&job.key)?,
-                    false => None,
-                };
-                let handle = match started {
-                    Some(handle) => handle,
-                    None => {
-                        let spec = self.pick(step, &job, spec)?;
-                        self.start_or_resume(&spec, &job)?
+        let (job, handle) = loop {
+            let (job, left_behind) = loop {
+                let (job, left_behind) =
+                    self.store.reserve_job(self.held(spec.ticket), run, kind)?;
+                match on {
+                    Some(commit) if left_behind && job.commit.as_ref() != Some(commit) => {
+                        self.jobs.stop(&job.key)?;
+                        let started = job.commit.as_ref().map_or("an unrecorded commit", |c| &c.0);
+                        let log = format!("discarded: started on {started}, not {commit}");
+                        self.store
+                            .finish_job(job.id, JobState::Failed, &log, None)?;
                     }
-                };
-                self.store.set_job_handle(job.id, &handle.0)?;
-                handle
+                    Some(commit) if !left_behind => {
+                        self.store.set_job_commit(job.id, commit)?;
+                        break (job, left_behind);
+                    }
+                    _ => break (job, left_behind),
+                }
+            };
+            if let Some(handle) = job.handle.clone() {
+                break (job, JobHandle(handle));
             }
+            let started = match left_behind {
+                true => self.jobs.find(&job.key)?,
+                false => None,
+            };
+            let handle = match started {
+                Some(handle) => handle,
+                None => {
+                    let Some(started) = self.pick(step, &job, spec)? else {
+                        // Its inputs, written before the pass died, hold
+                        // an older brief than the one the start would
+                        // record: no supervisor ever took them, so the
+                        // job is stopped and another is started in its
+                        // place.
+                        self.jobs.stop(&job.key)?;
+                        let log =
+                            "discarded: its inputs were written for another revision of the ticket";
+                        self.store.finish_job(job.id, JobState::Failed, log, None)?;
+                        continue;
+                    };
+                    self.start_or_resume(&started, &job)?
+                }
+            };
+            self.store.set_job_handle(job.id, &handle.0)?;
+            break (job, handle);
         };
         let job = job.id;
         // Wait in slices of half the lease, renewing the claim between them.
@@ -2360,8 +2391,15 @@ impl Conductor<'_> {
             .into_iter()
             .rev()
             .find(|earlier| earlier.kind == spec.kind && earlier.id < job.id);
+        // A resume carries only the short ask, so the session must already
+        // hold the brief this job would start with: an edit since it began
+        // starts a fresh job on the new text.
         let resumable = match from {
-            Some(from) if self.retried_for_no_block(spec.ticket, from.id)? => {
+            Some(from)
+                if self.retried_for_no_block(spec.ticket, from.id)?
+                    && started_at(&self.store.events(spec.ticket)?, from.id)
+                        .is_none_or(|had| had == spec.revision) =>
+            {
                 from.handle.map(JobHandle)
             }
             _ => None,
@@ -2467,6 +2505,21 @@ fn never_reached_model(state: JobState, text: &str) -> Option<&'static str> {
 const NOTHING_BUILT_LINES: usize = 20;
 
 /// The last `count` lines of `text`, in order.
+/// The ticket revision the latest start of `job` in `rows` records, `1` on
+/// a start from before it was recorded; `None` when no start is recorded.
+fn started_at(rows: &[crate::store::EventRow], job: JobId) -> Option<i64> {
+    rows.iter()
+        .rev()
+        .filter_map(|row| Event::from_row(row).ok())
+        .find_map(|event| match event {
+            Event::JobModelPicked {
+                job: id, revision, ..
+            } if id == job => Some(revision.unwrap_or(1)),
+            Event::JobStarted { job: id, revision } if id == job => Some(revision),
+            _ => None,
+        })
+}
+
 /// The ticket's text a brief begins with: its title, then its body.
 fn ticket_text(title: &str, body: &str) -> String {
     format!("{title}\n\n{body}")

@@ -364,6 +364,9 @@ pub fn always_applied(command: &Command) -> bool {
             }
             | Command::GhToken { .. }
             | Command::Credential { .. }
+            | Command::Ticket {
+                command: TicketCommand::Edit { .. }
+            }
     )
 }
 
@@ -483,6 +486,9 @@ mod tests {
         assert!(always_applied(&command(&answer)));
         assert!(always_applied(&command(&record)));
         assert!(!always_applied(&command(&["answer", "t-1", "--text", "x"])));
+        assert!(always_applied(&command(&[
+            "ticket", "edit", "t-1", "--at", "1", "--title", "x"
+        ])));
     }
 
     #[test]

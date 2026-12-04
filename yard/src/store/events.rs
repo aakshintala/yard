@@ -111,18 +111,25 @@ impl Store {
         })
     }
 
-    /// A job's start, under the claim: `start` reads the ticket inside the
-    /// write transaction and returns what the caller keeps and the event to
-    /// append. An edit of the ticket commits wholly before it, and `start`
-    /// reads the new text, or wholly after.
+    /// A job's start, under the claim: `start` reads the ticket and its
+    /// events inside the write transaction and returns what the caller keeps
+    /// and the event to append, or `None` to append nothing. An edit of the
+    /// ticket commits wholly before it, and `start` reads the new text, or
+    /// wholly after.
     pub fn append_held_at_start<T>(
         &self,
         held: Held<'_>,
-        start: impl FnOnce(&super::Ticket) -> Result<(T, (String, Value)), StoreError>,
+        start: impl FnOnce(
+            &super::Ticket,
+            &[EventRow],
+        ) -> Result<(T, Option<(String, Value)>), StoreError>,
     ) -> Result<T, StoreError> {
         self.while_held(held, || {
-            let (kept, (name, payload)) = start(&self.ticket(held.ticket)?)?;
-            self.append_event(held.ticket, &name, &payload)?;
+            let events = self.events(held.ticket)?;
+            let (kept, event) = start(&self.ticket(held.ticket)?, &events)?;
+            if let Some((name, payload)) = event {
+                self.append_event(held.ticket, &name, &payload)?;
+            }
             Ok(kept)
         })
     }
