@@ -64,6 +64,9 @@ pub const MIN_MERGED: usize = 3;
 /// an error.
 pub const MAX_ERRORS: u32 = 3;
 
+/// How long the ref a close saved unmerged work to is kept: 30 days.
+pub const SAVED_WORK_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
 pub struct Dispatcher {
     config: Config,
     store: Store,
@@ -138,12 +141,45 @@ impl Dispatcher {
             eprintln!("yardd: closing idle topics: {error}");
         }
         self.read_main();
-        let now = crate::ports::job_runner::remote::now_ms();
-        crate::service::hosts::alert_down(&self.store, &self.config, &self.shared, now);
+        let down_now = crate::ports::job_runner::remote::now_ms();
+        crate::service::hosts::alert_down(&self.store, &self.config, &self.shared, down_now);
+        self.delete_old_saves(now);
         self.stop_again();
         let launched = self.launch();
         backup?;
         Ok(launched?)
+    }
+
+    /// Delete the refs closes saved unmerged work to, 30 days after each
+    /// close, and record each deletion. One that fails is tried next tick.
+    fn delete_old_saves(&self, now: Timestamp) {
+        let before = Timestamp(now.0.saturating_sub(SAVED_WORK_KEPT.as_millis() as i64));
+        let tickets = match self.store.closed_saves_before(before) {
+            Ok(tickets) => tickets,
+            Err(error) => {
+                eprintln!("yardd: reading saved work to delete: {error}");
+                return;
+            }
+        };
+        for ticket in tickets {
+            let deleted = self
+                .lanes
+                .delete_closed(ticket)
+                .map_err(|e| e.to_string())
+                .and_then(|()| {
+                    let event = Event::CloseSavedDeleted {
+                        reference: crate::ports::git::closed_ref(ticket),
+                    };
+                    let (name, payload) = event.to_row().map_err(|e| e.to_string())?;
+                    self.store
+                        .append_event(ticket, &name, &payload)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                });
+            if let Err(error) = deleted {
+                eprintln!("yardd: deleting {ticket}'s saved work: {error}");
+            }
+        }
     }
 
     /// Mark each repo whose main is red, and record each change between red
@@ -439,7 +475,8 @@ impl Dispatcher {
 }
 
 /// The caps of `host`: the store's, else the config's, each lowered to
-/// the host's own ceiling from its worker's `capacity`. A connected worker
+/// the host's own ceiling: its worker's `capacity`, or for a host that runs
+/// inside yardd its configured `lanes` and `builds`. A connected worker
 /// that has not sent its first `capacity` has no caps: zero lanes and builds.
 pub fn caps(
     store: &Store,
@@ -455,6 +492,12 @@ pub fn caps(
         lanes: 0,
         builds: 0,
     });
+    // An in-process host's ceiling is its config: a raised cap never runs
+    // more lanes or builds inside yardd than `[hosts.<name>]` allows.
+    if let Some(configured) = configured.filter(|_| !config.remote(host)) {
+        caps.lanes = caps.lanes.min(configured.lanes);
+        caps.builds = caps.builds.min(configured.builds);
+    }
     if let Some(connection) = shared.workers.get(host) {
         match connection.capacity() {
             Some(capacity) => {
@@ -664,15 +707,18 @@ pub fn admit(
             "{id} is stopped by {stop}: yard unpark it first"
         )));
     }
+    // The close in force: a request no park has followed. A close that
+    // parked and was unparked is over, so the ticket is ordinary work again.
+    let closing = store.close_requested()?.contains(&id);
     // A hold keeps ordinary work off the ticket; closing it on request goes on.
-    if store.is_held(id)? && !store.close_requested()?.contains(&id) {
+    if store.is_held(id)? && !closing {
         return Ok(Err(format!(
             "{id} is held: yard ticket hold {id} --clear lifts it"
         )));
     }
     // A blocked ticket waits behind its blocker whether this host holds it
     // or not; only a close runs past its blockers (#268).
-    if !events.iter().any(|event| event.name == "close.requested") {
+    if !closing {
         let blockers = store.open_blockers(id)?;
         if !blockers.is_empty() {
             let blockers: Vec<String> = blockers.iter().map(ToString::to_string).collect();
@@ -692,7 +738,6 @@ pub fn admit(
         let used = in_flight.iter().filter(|(on, _)| *on == host).count();
         // A close ends the ticket's work and starts none, so a ceiling at
         // or below the lanes in use never keeps it from stopping its job.
-        let closing = events.iter().any(|event| event.name == "close.requested");
         if used >= lanes as usize && !closing {
             return Ok(Err(format!("all {lanes} lanes on {host} are taken")));
         }
@@ -1791,6 +1836,85 @@ mod tests {
         store.close_ticket(blocker).unwrap();
         assert_eq!(dispatcher.tick().unwrap(), [held]);
         dispatcher.settle();
+    }
+
+    /// A close whose save parked and was unparked is over: admission treats
+    /// the ticket as ordinary work again, so it waits behind its open
+    /// blocker and for a free lane. While the close was in force it did
+    /// neither.
+    #[test]
+    fn an_unparked_failed_close_is_ordinary_work_to_admission() {
+        let config = config("failed-close-unparked");
+        let clock: Arc<dyn Clock> =
+            Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&config.database, clock).unwrap();
+        let blocker = ticket(&store, "blocker", &[]).id;
+        let blocked = ticket(&store, "blocked", &[blocker]).id;
+        let full = ticket(&store, "full", &[]).id;
+        let shared = Arc::new(Shared::new(1));
+        // Every lane of the host is held by tickets other than these.
+        let lanes = caps(&store, &config, &shared, &config.service.host)
+            .unwrap()
+            .lanes;
+        for n in 0..lanes {
+            let filler = ticket(&store, &format!("filler {n}"), &[]).id;
+            store
+                .claim(
+                    filler,
+                    &holder(&config.service.host),
+                    Duration::from_secs(3600),
+                )
+                .unwrap();
+        }
+        let admit = |id| {
+            admit(
+                &store,
+                &config,
+                &Failing,
+                &shared,
+                id,
+                None,
+                &mut Default::default(),
+            )
+            .unwrap()
+        };
+        let close = json!({"reason": "duplicate", "by": "flywheel"});
+        for id in [blocked, full] {
+            store.append_event(id, "close.requested", &close).unwrap();
+            // The close is in force: it runs past a blocker and a full host.
+            assert!(admit(id).is_ok(), "{id}");
+            // An admitted ticket counts as running; its pass is not run here.
+            shared.lock().running.remove(&id);
+            shared.lock().on_host.remove(&id);
+        }
+        for id in [blocked, full] {
+            let park = json!({"reason": "job_failed", "step": "after_merge"});
+            store.append_event(id, "parked", &park).unwrap();
+            store
+                .append_event(id, UNPARKED, &json!({ "by": "yard unpark" }))
+                .unwrap();
+        }
+        assert_eq!(
+            admit(blocked),
+            Err(format!(
+                "{blocked} is blocked by {blocker}: it runs once they close"
+            ))
+        );
+        assert_eq!(
+            admit(full),
+            Err(format!(
+                "all {lanes} lanes on {} are taken",
+                config.service.host
+            ))
+        );
+        // A later request is a close in force again.
+        for id in [blocked, full] {
+            store.append_event(id, "close.requested", &close).unwrap();
+            assert!(admit(id).is_ok(), "{id}");
+            // An admitted ticket counts as running; its pass is not run here.
+            shared.lock().running.remove(&id);
+            shared.lock().on_host.remove(&id);
+        }
     }
 
     /// Each pass ends with the next scripted error and records its run with

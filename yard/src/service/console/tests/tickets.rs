@@ -206,6 +206,7 @@ fn a_review_counts_its_findings_across_fix_rounds_and_survives_a_new_head() {
         report: None,
         findings: ids[..2].to_vec(),
         unclaimed: Vec::new(),
+        evidence_notes: Vec::new(),
     };
     let (name, payload) = fixed.to_row().unwrap();
     world

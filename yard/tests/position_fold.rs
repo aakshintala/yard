@@ -1036,6 +1036,7 @@ impl World {
                     report: Some("logs/fix.log".to_string()),
                     findings: findings.collect(),
                     unclaimed: Vec::new(),
+                    evidence_notes: Vec::new(),
                 }
             }
             Step::Verify => {
@@ -1232,6 +1233,7 @@ fn any_event(rng: &mut Rng) -> Event {
             report: rng.chance(50).then(|| "logs/f.log".to_string()),
             findings: rng.chance(50).then_some(finding).into_iter().collect(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         },
         20 => Event::Verified {
             job,
@@ -1307,7 +1309,13 @@ fn any_event(rng: &mut Rng) -> Event {
             by: by.clone(),
             note: "adopted".to_string(),
         },
-        41 => Event::JobStopped { job, by },
+        41 => Event::JobStopped {
+            job,
+            by,
+            why: None,
+            head: None,
+            uncommitted: Vec::new(),
+        },
         44 => Event::MergeResolved {
             commit,
             conflicted: vec!["a".to_string()],
@@ -1495,6 +1503,7 @@ fn the_ci_check_fails_on_a_merge_before_ci_on_the_fixed_head() {
         report: None,
         findings: Vec::new(),
         unclaimed: Vec::new(),
+        evidence_notes: Vec::new(),
     });
     events.extend(shipped("f1").into_iter().take(2));
     let pr = green("f1");
@@ -1798,6 +1807,7 @@ fn the_round_trip_check_fails_on_a_store_that_drops_a_field() {
         report: Some("logs/fix.log".to_string()),
         findings: Vec::new(),
         unclaimed: Vec::new(),
+        evidence_notes: Vec::new(),
     });
     let mut read = events.clone();
     if let Some(Event::Fixed { report, .. }) = read.last_mut() {

@@ -1,5 +1,5 @@
 //! `yard job stop` (#181): a job stopped while its pass waits on it parks the
-//! ticket with `job_failed`, with no retry and no check repair.
+//! ticket `stopped` for flywheel, with no retry and no check repair.
 
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
@@ -111,7 +111,10 @@ impl World {
     ) -> Outcome {
         let during = |inner: &FakeJobRunner| {
             let by = Some("admin".to_string());
-            stop_jobs(&self.store, ticket, &by, &|key| Ok(inner.stop(key)?)).unwrap();
+            stop_jobs(&self.store, ticket, &by, "testing", None, &|key| {
+                Ok(inner.stop(key)?)
+            })
+            .unwrap();
         };
         let jobs = Stopped {
             inner: FakeJobRunner::new(),
@@ -178,7 +181,7 @@ fn a_stopped_build_parks_with_job_failed_naming_who_stopped_it() {
 
     assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
     let park = the_park(&world, ticket);
-    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert_eq!(park.reason, ParkReason::Stopped);
     assert_eq!(park.seen, "the build job was stopped by admin");
     let stopped = world
         .events(ticket)
@@ -205,7 +208,7 @@ fn a_stopped_check_parks_and_starts_no_repair() {
 
     assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
     let park = the_park(&world, ticket);
-    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert_eq!(park.reason, ParkReason::Stopped);
     assert_eq!(park.seen, "the check job was stopped by admin");
     let repaired = world
         .events(ticket)
@@ -225,7 +228,7 @@ fn a_stopped_job_that_ended_well_still_parks() {
 
     assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
     let park = the_park(&world, ticket);
-    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert_eq!(park.reason, ParkReason::Stopped);
     assert_eq!(park.seen, "the build job was stopped by admin");
     let built = world
         .events(ticket)
@@ -355,7 +358,7 @@ fn a_ticket_with_no_job_running_has_nothing_to_stop() {
     let ticket = world.ticket();
     let by = Some("admin".to_string());
 
-    let refused = stop_jobs(&world.store, ticket, &by, &|_| Ok(()));
+    let refused = stop_jobs(&world.store, ticket, &by, "testing", None, &|_| Ok(()));
 
     let Err(error) = refused else {
         panic!("a stop with no job running succeeded");
@@ -377,7 +380,7 @@ fn a_job_that_fails_to_stop_records_nothing_and_the_others_are_stopped() {
     let by = Some("admin".to_string());
     let stopped = RefCell::new(Vec::new());
 
-    let result = stop_jobs(&world.store, ticket, &by, &|key| {
+    let result = stop_jobs(&world.store, ticket, &by, "testing", None, &|key| {
         stopped.borrow_mut().push(key.to_string());
         if key == first.key {
             return Err(PortError::Failed {
@@ -415,7 +418,7 @@ fn a_stop_is_recorded_when_the_loop_reaches_the_job() {
     let by = Some("admin".to_string());
     let seen = RefCell::new(Vec::new());
 
-    stop_jobs(&world.store, ticket, &by, &|key| {
+    stop_jobs(&world.store, ticket, &by, "testing", None, &|key| {
         // The process ending here is the loop returning: what the record
         // holds now is what a restart finds.
         let recorded: Vec<_> = world
@@ -448,7 +451,7 @@ fn a_job_that_ended_by_itself_is_named_and_fails() {
     let second = world.store.new_job(run, ticket, JobKind::Review).unwrap();
     let by = Some("admin".to_string());
 
-    let error = stop_jobs(&world.store, ticket, &by, &|key| {
+    let error = stop_jobs(&world.store, ticket, &by, "testing", None, &|key| {
         if key == first.key {
             // The second job ends by itself while the first is stopped,
             // before the loop reaches it.
@@ -487,7 +490,7 @@ fn a_job_that_ends_because_of_its_stop_is_recorded_as_stopped() {
     let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
     let by = Some("admin".to_string());
 
-    let output = stop_jobs(&world.store, ticket, &by, &|_| {
+    let output = stop_jobs(&world.store, ticket, &by, "testing", None, &|_| {
         world.clock.advance(Duration::from_millis(5));
         world
             .store
@@ -517,7 +520,7 @@ fn an_ended_job_is_named_even_when_another_stop_fails() {
     let second = world.store.new_job(run, ticket, JobKind::Review).unwrap();
     let by = Some("admin".to_string());
 
-    let error = stop_jobs(&world.store, ticket, &by, &|key| {
+    let error = stop_jobs(&world.store, ticket, &by, "testing", None, &|key| {
         if key == first.key {
             world
                 .store
@@ -555,4 +558,185 @@ fn stopped_jobs(world: &World, ticket: TicketId) -> Vec<yard::types::JobId> {
             _ => None,
         })
         .collect()
+}
+
+/// Identities ticket 17: a stop says why, records what the worktree held,
+/// and reports to flywheel, which the ticket parks `stopped` for.
+#[test]
+fn a_stop_records_its_reason_and_the_worktree_and_reports_to_flywheel() {
+    use yard::ports::git::WorktreeState;
+    use yard::store::{PostFilter, PostKind};
+    use yard::types::CommitSha;
+
+    let world = World::new("why");
+    let ticket = world.ticket();
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let by = Some("coordinator".to_string());
+    let state = WorktreeState {
+        head: CommitSha("abc123".to_string()),
+        uncommitted: vec!["src/new.rs".to_string()],
+    };
+
+    stop_jobs(
+        &world.store,
+        ticket,
+        &by,
+        "wrong approach",
+        Some(state),
+        &|_| Ok(()),
+    )
+    .unwrap();
+
+    let recorded = world
+        .events(ticket)
+        .into_iter()
+        .find_map(|event| match event {
+            Event::JobStopped {
+                job,
+                by,
+                why,
+                head,
+                uncommitted,
+            } => Some((job, by, why, head, uncommitted)),
+            _ => None,
+        });
+    assert_eq!(
+        recorded,
+        Some((
+            job.id,
+            "coordinator".to_string(),
+            Some("wrong approach".to_string()),
+            Some(CommitSha("abc123".to_string())),
+            vec!["src/new.rs".to_string()],
+        ))
+    );
+    let reports = world
+        .store
+        .read_posts(&PostFilter {
+            addressee: "flywheel",
+            after: 0,
+            kind: Some(PostKind::Report),
+            open_questions: false,
+        })
+        .unwrap();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_eq!(reports[0].sender, "coordinator");
+    assert_eq!(reports[0].ticket, Some(ticket));
+    assert!(
+        reports[0].body.contains("wrong approach"),
+        "{}",
+        reports[0].body
+    );
+}
+
+#[test]
+fn flywheels_own_stop_sends_no_report_and_a_stop_needs_a_reason() {
+    use yard::store::{PostFilter, PostKind};
+
+    let world = World::new("own");
+    let ticket = world.ticket();
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let by = Some("flywheel".to_string());
+
+    let blank = stop_jobs(&world.store, ticket, &by, "  ", None, &|_| Ok(()));
+    assert!(blank.is_err(), "a stop with no reason went through");
+    assert!(world.events(ticket).is_empty());
+
+    stop_jobs(&world.store, ticket, &by, "done with it", None, &|_| Ok(())).unwrap();
+    let reports = world
+        .store
+        .read_posts(&PostFilter {
+            addressee: "flywheel",
+            after: 0,
+            kind: Some(PostKind::Report),
+            open_questions: false,
+        })
+        .unwrap();
+    assert!(reports.is_empty(), "{reports:?}");
+}
+
+/// The report goes to flywheel, as parks.md's stop row says, whatever
+/// `[roles.<name>] parks` does to who takes the `stopped` park; a stop by
+/// flywheel sends none.
+#[test]
+fn the_stop_report_goes_to_flywheel_though_the_park_is_routed_to_another_role() {
+    use std::collections::BTreeMap;
+    use yard::store::{ParkRouting, PostFilter, PostKind};
+
+    let routing = ParkRouting {
+        roles: vec!["flywheel".to_string(), "switchyard".to_string()],
+        parks: BTreeMap::from([("stopped".to_string(), "switchyard".to_string())]),
+        ..ParkRouting::default()
+    };
+    let mut world = World::new("routed");
+    let plain = std::mem::replace(
+        &mut world.store,
+        Store::in_memory(world.clock.clone()).unwrap(),
+    );
+    world.store = plain.with_routing(routing);
+    let reports = |to: &str| {
+        world
+            .store
+            .read_posts(&PostFilter {
+                addressee: to,
+                after: 0,
+                kind: Some(PostKind::Report),
+                open_questions: false,
+            })
+            .unwrap()
+            .len()
+    };
+
+    let ticket = world.ticket();
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let by = Some("coordinator".to_string());
+    stop_jobs(&world.store, ticket, &by, "wrong approach", None, &|_| {
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!((reports("flywheel"), reports("switchyard")), (1, 0));
+
+    // Flywheel's own stop sends nothing, though another role takes the park.
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let by = Some("flywheel".to_string());
+    stop_jobs(&world.store, ticket, &by, "done", None, &|_| Ok(())).unwrap();
+    assert_eq!((reports("flywheel"), reports("switchyard")), (1, 0));
+}
+
+/// The `stopped` park is flywheel's whatever `[roles.<name>] parks` lists, so
+/// the park and its report go to one role (D-139-1).
+#[test]
+fn a_stopped_park_is_flywheels_whatever_a_role_config_routes() {
+    use std::collections::BTreeMap;
+    use yard::conductor::ParkReason;
+    use yard::store::ParkRouting;
+
+    let routing = ParkRouting {
+        roles: vec!["flywheel".to_string(), "switchyard".to_string()],
+        parks: BTreeMap::from([
+            ("stopped".to_string(), "switchyard".to_string()),
+            ("job_failed".to_string(), "switchyard".to_string()),
+        ]),
+        ..ParkRouting::default()
+    };
+    assert_eq!(routing.taker("stopped", None), "flywheel");
+    // Another reason is still routed.
+    assert_eq!(routing.taker("job_failed", None), "switchyard");
+
+    let mut world = World::new("taker");
+    let plain = std::mem::replace(
+        &mut world.store,
+        Store::in_memory(world.clock.clone()).unwrap(),
+    );
+    world.store = plain.with_routing(routing);
+    let ticket = world.ticket();
+    yard::dispatcher::park_here(&world.store, ticket, ParkReason::Stopped, "by hand".into())
+        .unwrap();
+    let parks = world.store.parks().unwrap();
+    assert_eq!(parks.len(), 1, "{parks:?}");
+    assert_eq!(parks[0].taker, "flywheel");
 }

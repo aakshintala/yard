@@ -13,7 +13,6 @@ use super::{Answer, Console};
 use crate::conductor::ParkReason;
 use crate::store::{Store, StoreError, TicketState};
 use crate::types::TicketId;
-use crate::worker::protocol::Message;
 
 /// The paths under `/api/actions/` that are buttons.
 pub const ACTIONS: [&str; 5] = [
@@ -45,6 +44,7 @@ struct Resume {
 #[serde(deny_unknown_fields)]
 struct StopLane {
     ticket: String,
+    why: String,
 }
 
 #[derive(Deserialize)]
@@ -112,6 +112,32 @@ impl Console {
                 .map(|id| self.shared.starts.stop(id)),
             _ => None,
         };
+        // What the worktree held, read before anything is stopped, as for
+        // `yard job stop`: a worktree that cannot be read stops nothing. An
+        // unknown ticket is the 404 below, not a read error.
+        let stop_id = fence.as_ref().and_then(|_| {
+            value["ticket"]
+                .as_str()
+                .and_then(|ticket| ticket.parse::<TicketId>().ok())
+        });
+        let known = |id: TicketId| {
+            Store::open_configured(&self.config, self.clock.clone())
+                .ok()
+                .is_some_and(|store| store.ticket(id).is_ok())
+        };
+        let stop_state = match stop_id.filter(|id| known(*id)) {
+            Some(id) => match self.lanes.worktree_state(id) {
+                Ok(state) => state,
+                Err(error) => {
+                    drop(fence);
+                    let text = format!(
+                        "{id}'s worktree could not be read, so nothing was stopped: {error}"
+                    );
+                    return Refusal::new(409, text).answer();
+                }
+            },
+            None => None,
+        };
         // A 409 is the answer, but the challenge is spent all the same. The
         // lock is held from the check to the change.
         let mut refused = None;
@@ -171,7 +197,10 @@ impl Console {
                             Ok((json!({ "ok": true, "text": text }), post))
                         }
                         "stop-lane" => {
-                            let StopLane { ticket } = parse(value)?;
+                            let StopLane { ticket, why } = parse(value)?;
+                            let why = crate::cli::stop_why(&why)
+                                .map_err(|_| Refusal::new(400, "say why the lane is stopped"))?
+                                .to_string();
                             let unknown = || Refusal::new(404, format!("{ticket} does not exist"));
                             let id: TicketId = ticket.parse().map_err(|_| unknown())?;
                             let found = match store.ticket(id) {
@@ -195,11 +224,18 @@ impl Console {
                                     format!("{id} is already parked"),
                                 ));
                             }
+                            crate::cli::record_lane_stop(
+                                &store,
+                                id,
+                                OWNER,
+                                &why,
+                                stop_state.as_ref(),
+                            )?;
                             crate::dispatcher::park_here(
                                 &store,
                                 id,
                                 ParkReason::Stopped,
-                                "the owner pressed Stop on the console".to_string(),
+                                format!("the owner pressed Stop on the console: {why}"),
                             )?;
                             let post =
                                 store.action_post(OWNER, Some(id), &format!("Stopped {id}"))?;
@@ -225,7 +261,7 @@ impl Console {
                             // challenge cannot restart them again. The post
                             // is written after the sends, from what they did.
                             let (up, down) = self.workers_up();
-                            let text = restart_text(&up, &down, &[]);
+                            let text = super::super::restart_text(&up, &down, &[]);
                             if !up.is_empty() {
                                 effect = Some(Effect::Restart(up, down));
                             }
@@ -294,7 +330,7 @@ impl Console {
                 .filter(|host| !missed.contains(host))
                 .cloned()
                 .collect();
-            let text = restart_text(&reached, &down, &missed);
+            let text = super::super::restart_text(&reached, &down, &missed);
             let noted = match reached.is_empty() {
                 true => Ok(()),
                 false => Store::open_configured(&self.config, self.clock.clone())
@@ -321,58 +357,13 @@ impl Console {
     /// The hosts that run a worker, in config order: those with a worker
     /// connected, and those not connected.
     pub(super) fn workers_up(&self) -> (Vec<String>, Vec<String>) {
-        let (mut up, mut down) = (Vec::new(), Vec::new());
-        for (name, host) in &self.config.hosts {
-            if host.worker_token.is_none() {
-                continue;
-            }
-            match self.shared.workers.get(name).is_some() {
-                true => up.push(name.clone()),
-                false => down.push(name.clone()),
-            }
-        }
-        (up, down)
+        super::super::workers_up(&self.config, &self.shared)
     }
 
     /// Send `restart` to the worker of each of `hosts`, in order, and return
     /// the hosts it did not reach. The worker re-execs itself; its jobs
     /// outlive it (worker.md, section 5).
     pub(super) fn restart_workers(&self, hosts: &[String]) -> Vec<String> {
-        let mut missed = Vec::new();
-        for name in hosts {
-            let sent = self
-                .shared
-                .workers
-                .get(name)
-                .map(|c| c.send(&Message::Restart));
-            if !matches!(sent, Some(Ok(()))) {
-                eprintln!("yardd: console restart-workers: the worker on {name} was not reached");
-                missed.push(name.clone());
-            }
-        }
-        missed
+        super::super::restart_workers(&self.shared, hosts)
     }
-}
-
-/// What a restart-workers press says: the hosts whose workers were sent
-/// `restart` (`restarted`), those with no worker connected (`down`), and those
-/// whose worker dropped before the message went (`missed`).
-fn restart_text(restarted: &[String], down: &[String], missed: &[String]) -> String {
-    let mut text = match restarted.is_empty() && missed.is_empty() {
-        true => "No worker is connected".to_string(),
-        false if restarted.is_empty() => "No worker was restarted".to_string(),
-        false => format!("Restarted the workers on {}", restarted.join(", ")),
-    };
-    if !missed.is_empty() {
-        text += &format!("; not reached: {}", missed.join(", "));
-    }
-    if !down.is_empty() {
-        let sep = if restarted.is_empty() && missed.is_empty() {
-            ": "
-        } else {
-            "; not connected: "
-        };
-        text += &format!("{sep}{}", down.join(", "));
-    }
-    text
 }
