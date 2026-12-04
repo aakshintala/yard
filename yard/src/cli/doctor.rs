@@ -110,6 +110,11 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
     ] {
         checks.push(key_check(name, app, &loaded));
     }
+    let signed = config.console.as_ref().is_some_and(|c| c.signed_writes);
+    checks.push(Check::new(
+        format!("[console] signed_writes = {signed}"),
+        Ok(()),
+    ));
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.timeout = Duration::from_secs(30);
     let path = jobs_path(config);

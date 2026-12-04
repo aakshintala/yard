@@ -1220,6 +1220,7 @@ mod tests {
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             routing: Default::default(),
+            hints: Default::default(),
         };
         let upto = super::super::MIGRATIONS
             .iter()

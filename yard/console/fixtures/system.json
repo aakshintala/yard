@@ -4,6 +4,7 @@
       "name": "box",
       "lanes": 4,
       "lanes_busy": 3,
+      "lanes_held_parked": 2,
       "builds": 2,
       "builds_busy": 1
     },
@@ -11,13 +12,15 @@
       "name": "mac",
       "lanes": 2,
       "lanes_busy": 1,
+      "lanes_held_parked": 0,
       "builds": 1,
       "builds_busy": 0
     }
   ],
   "launching": {
     "on": true,
-    "paused_by": null
+    "paused_by": null,
+    "reason": null
   },
   "mains": [
     {
@@ -58,5 +61,25 @@
     "target": "second disk",
     "nightly_at": 1796180400000,
     "nightly_ok": true
-  }
+  },
+  "recorded_answers": [
+    {
+      "decision": "D-118-2",
+      "text": "Yes, ship it without the flag.",
+      "role": "surveyor",
+      "said_at": 1796210000000,
+      "recorded_at": 1796210300000,
+      "topic": null,
+      "retracted": false
+    },
+    {
+      "decision": "D-P412-1",
+      "text": "Use the second disk for backups.",
+      "role": "flywheel",
+      "said_at": 1795900000000,
+      "recorded_at": 1795900120000,
+      "topic": 412,
+      "retracted": true
+    }
+  ]
 }

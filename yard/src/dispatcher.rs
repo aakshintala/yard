@@ -22,7 +22,7 @@
 //! `pass_failed`.
 
 use std::any::Any;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -409,19 +409,11 @@ pub fn admit(
     }
     let held = store.held_by(&holder(&config.service.host))?;
     let running = shared.lock().running.clone();
-    // Only a ticket that takes a lane counts against the cap and shares its
-    // repo with a sweep: a parked ticket gave its lane up, and an unparked
-    // one has not taken one again.
-    let mut in_flight = Vec::new();
-    for other in held.iter().chain(&running) {
-        if *other == id || in_flight.iter().any(|known: &Ticket| known.id == *other) {
-            continue;
-        }
-        if !running.contains(other) && standing(store, *other)? != Standing::Taking {
-            continue;
-        }
-        in_flight.push(store.ticket(*other)?);
-    }
+    let in_flight = lanes_in_use(store, &held, &running, Some(id))?
+        .taking
+        .into_iter()
+        .map(|other| store.ticket(other))
+        .collect::<Result<Vec<Ticket>, _>>()?;
     // A ticket this host does not hold, or one unparked and waiting, takes a
     // lane and its repo's share with a sweep when its pass starts.
     let starting = !held.contains(&id) || standing(store, id)? == Standing::Waiting;
@@ -459,6 +451,65 @@ pub fn admit(
     }
     state.running.insert(id);
     Ok(Ok(()))
+}
+
+/// The service host's live claims and its running passes, read together
+/// under the state lock, for the console and `yard status`. A pass takes its
+/// running mark before its claim and gives up its claim before its mark, so
+/// with the lock held no ticket can finish and the next start between the two
+/// reads. Read apart, a snapshot could hold the finished one's claim and the
+/// next one's mark, and report two lanes where the cap was never passed. The
+/// read is one indexed query on a WAL database, which no writer holds up.
+/// `admit` does not use it: it keeps the lock off the store (see there), and
+/// a torn snapshot there at worst refuses a ticket until the next tick.
+pub fn held_and_running(
+    store: &Store,
+    shared: &Shared,
+    host: &str,
+) -> Result<(Vec<TicketId>, BTreeSet<TicketId>), StoreError> {
+    let state = shared.lock();
+    let held = store.held_by(&holder(host))?;
+    Ok((held, state.running.clone()))
+}
+
+/// A host's tickets as the lane cap counts them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LaneUse {
+    /// The tickets that take a lane: running ones, and held ones neither
+    /// parked nor unparked and waiting for a run.
+    pub taking: Vec<TicketId>,
+    /// The held tickets that take no lane: parked, or unparked with no run
+    /// started since.
+    pub held_parked: Vec<TicketId>,
+}
+
+/// How the lane cap counts `held` (the host's live claims) and `running`
+/// (its running passes; empty for a host this service does not run), less
+/// `exclude`, the ticket `admit` is judging. Only a ticket that takes a lane
+/// counts against the cap and shares its repo with a sweep: a parked ticket
+/// gave its lane up, and an unparked one has not taken one again. `admit`,
+/// the console and `yard status` all count lanes here.
+pub fn lanes_in_use(
+    store: &Store,
+    held: &[TicketId],
+    running: &BTreeSet<TicketId>,
+    exclude: Option<TicketId>,
+) -> Result<LaneUse, StoreError> {
+    let mut lanes = LaneUse::default();
+    for other in held.iter().chain(running) {
+        if Some(*other) == exclude
+            || lanes.taking.contains(other)
+            || lanes.held_parked.contains(other)
+        {
+            continue;
+        }
+        if running.contains(other) || standing(store, *other)? == Standing::Taking {
+            lanes.taking.push(*other);
+        } else {
+            lanes.held_parked.push(*other);
+        }
+    }
+    Ok(lanes)
 }
 
 /// How a held ticket stands with the lane cap.
@@ -775,7 +826,7 @@ fn park_failed(
         seen: format!("{MAX_ERRORS} passes in a row ended in an error; the last: {error}"),
         logs: Vec::new(),
     };
-    let (name, payload) = Event::Parked(report).to_row()?;
+    let (name, payload) = Event::Parked(store.hinted(&ticket.repo, report)).to_row()?;
     store.append_event(id, &name, &payload)?;
     Ok(())
 }
@@ -907,6 +958,48 @@ mod tests {
         Config::parse(&crate::config::testing::text("yard.db"), Path::new(&dir)).unwrap()
     }
 
+    /// With a cap of one, ticket A finishing and ticket B starting never
+    /// shows two lanes in use: the claims and the running set are read
+    /// together.
+    #[test]
+    fn lanes_in_use_never_counts_a_finished_ticket_and_the_one_that_replaced_it() {
+        let config = config("lanes-handover");
+        let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+            1_000_000,
+        )));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let tickets = [ticket(&store, "a", &[]).id, ticket(&store, "b", &[]).id];
+        let host = holder(&config.service.host);
+        let shared = Arc::new(Shared::new(1));
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let handover = {
+            let (shared, done, host) = (shared.clone(), done.clone(), host.clone());
+            let (database, clock) = (config.database.clone(), clock.clone());
+            std::thread::spawn(move || {
+                let store = Store::open(&database, clock).unwrap();
+                let lease = Duration::from_secs(60);
+                for round in 0..2000 {
+                    let this = tickets[round % 2];
+                    // A pass is marked running, then claims; it releases its
+                    // claim, then loses the mark.
+                    shared.lock().running.insert(this);
+                    store.claim(this, &host, lease).unwrap();
+                    store.release_claim(this, &host).unwrap();
+                    shared.lock().running.remove(&this);
+                }
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+            })
+        };
+        let mut most = 0;
+        while !done.load(std::sync::atomic::Ordering::SeqCst) {
+            let (held, running) = held_and_running(&store, &shared, &config.service.host).unwrap();
+            let lanes = lanes_in_use(&store, &held, &running, None).unwrap();
+            most = most.max(lanes.taking.len());
+        }
+        handover.join().unwrap();
+        assert!(most <= 1, "{most} lanes in use at once, with a cap of one");
+    }
+
     /// Run passes that error until the error count reaches [`MAX_ERRORS`].
     fn fail_out(config: &Config, shared: &Shared, clock: &Arc<dyn Clock>, id: TicketId) {
         for _ in 0..MAX_ERRORS {
@@ -941,6 +1034,42 @@ mod tests {
         assert_eq!(watching.running.lock().unwrap().last(), Some(&true));
         assert!(!shared.lock().running.contains(&id));
         assert!(!shared.lock().errors.contains_key(&id));
+    }
+
+    #[test]
+    fn a_pass_failed_park_gets_the_hints_its_text_matches() {
+        let mut config = config("pass-failed-hint");
+        config
+            .repos
+            .get_mut("example/widgets")
+            .unwrap()
+            .environment_hints = vec![
+            crate::config::EnvironmentHint {
+                pattern: "cannot lock ref".to_string(),
+                hint: "clear the stale lock file".to_string(),
+            },
+            crate::config::EnvironmentHint {
+                pattern: "no such text".to_string(),
+                hint: "not added".to_string(),
+            },
+        ];
+        let shared = Shared::new(1);
+        let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+            1_000_000,
+        )));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+
+        fail_out(&config, &shared, &clock, id);
+
+        let park = store.events(id).unwrap().pop().unwrap();
+        assert_eq!(park.name, "parked");
+        let seen = park.payload["seen"].as_str().unwrap();
+        assert!(
+            seen.ends_with("cannot lock ref\nclear the stale lock file"),
+            "{seen}"
+        );
+        assert!(!seen.contains("not added"), "{seen}");
     }
 
     #[test]

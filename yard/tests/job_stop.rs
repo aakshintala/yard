@@ -140,6 +140,7 @@ impl World {
                 deep_paths: Vec::new(),
                 ci_start: Duration::from_secs(15 * 60),
                 required_checks: Vec::new(),
+                environment_hints: Vec::new(),
             },
         };
         conductor.run(ticket).unwrap().outcome

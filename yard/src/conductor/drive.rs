@@ -13,7 +13,7 @@ use super::position::{
     Position, REVIEWS, failed_checks, next_step, place, stuck_seen,
 };
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
-use crate::config::touches_deep;
+use crate::config::{EnvironmentHint, touches_deep};
 use crate::dispatcher::UNPARKED;
 use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Resolution, Worktree};
@@ -49,6 +49,9 @@ pub struct Config {
     pub ci_start: Duration,
     /// The checks every head gets: one GitHub lists no check for is pending.
     pub required_checks: Vec<String>,
+    /// The repo's `environment_hints`, added to the `seen` of a park whose
+    /// text they match.
+    pub environment_hints: Vec<EnvironmentHint>,
 }
 
 pub struct Conductor<'a> {
@@ -302,8 +305,9 @@ impl Conductor<'_> {
                     Err(Halt::Error(error)) => return Err(error),
                 },
             };
+            let mut outcome = outcome;
             // When a settle landed since the record was read, place again.
-            if let Outcome::Park(report) = &outcome
+            if let Outcome::Park(report) = &mut outcome
                 && !self.append_park(ticket, report, &facts, pr.as_ref())?
             {
                 continue;
@@ -332,13 +336,11 @@ impl Conductor<'_> {
     fn append_park(
         &self,
         ticket: &Ticket,
-        report: &ParkReport,
+        report: &mut ParkReport,
         facts: &Facts,
         pr: Option<&PrRead>,
     ) -> Result<bool, ConductorError> {
-        let (name, payload) = Event::Parked(report.clone())
-            .to_row()
-            .map_err(StoreError::Json)?;
+        let (name, payload) = self.parked_row(report)?;
         let from_findings = matches!(
             report.reason,
             ParkReason::RoundLimit | ParkReason::Surveyor | ParkReason::FindingStuck
@@ -380,6 +382,17 @@ impl Conductor<'_> {
         failure.map_or(Ok(written), Err)
     }
 
+    /// The `parked` row for `report`, after the repo's `environment_hints`
+    /// that match its `seen` are added to it. Every park the conductor writes
+    /// is built here, so every park reason gets the hints.
+    fn parked_row(
+        &self,
+        report: &mut ParkReport,
+    ) -> Result<(String, serde_json::Value), StoreError> {
+        *report = report.clone().with_hints(&self.config.environment_hints);
+        row(&Event::Parked(report.clone()))
+    }
+
     /// Park the ticket as `ci_missing` when no check started on `pushed` within
     /// the window, and return the park. The clock is read first; the record is
     /// read and the park written in one transaction under the claim, so an
@@ -395,12 +408,11 @@ impl Conductor<'_> {
         let now = self.store.now();
         let mut parked = None;
         self.store.append_held_if(self.held(ticket), |rows| {
-            let Some(report) = ci_missing_report(rows, now, commit, self.config.ci_start) else {
+            let Some(mut report) = ci_missing_report(rows, now, commit, self.config.ci_start)
+            else {
                 return Ok(None);
             };
-            let (name, payload) = Event::Parked(report.clone())
-                .to_row()
-                .map_err(StoreError::Json)?;
+            let (name, payload) = self.parked_row(&mut report)?;
             parked = Some(report);
             Ok(Some((name, payload)))
         })?;
@@ -579,12 +591,10 @@ impl Conductor<'_> {
                 let mut events = self.events(ticket.id)?;
                 events.push(asked.clone());
                 match place(ticket.kind, &Facts::fold(&events), None).position {
-                    Position::Park(report) => {
+                    Position::Park(mut report) => {
                         let rows = [
                             asked.to_row().map_err(StoreError::Json)?,
-                            Event::Parked(report.clone())
-                                .to_row()
-                                .map_err(StoreError::Json)?,
+                            self.parked_row(&mut report)?,
                         ];
                         self.store.append_held_all(self.held(ticket.id), &rows)?;
                         return Err(Halt::Parked(report));
@@ -1197,13 +1207,22 @@ impl Conductor<'_> {
     /// decisions and amendments, which override the ticket text.
     fn brief(&self, ticket: &Ticket) -> Result<String, StoreError> {
         let mut brief = format!("{}\n\n{}", ticket.title, ticket.body);
-        let decisions = self.store.decisions(ticket.id)?;
-        let settled: Vec<_> = decisions.iter().filter(|d| d.settled()).collect();
+        // An owner answer recorded in session is carried only while it
+        // holds: a later owner answer on its subject replaces it, and a
+        // later console answer is carried in its place.
+        let (settled, console) = self.store.holding_decisions(ticket.id)?;
         brief.push_str("\n\n## Amendments\n\n");
-        if settled.is_empty() {
+        if settled.is_empty() && console.is_empty() {
             brief.push_str("None.\n");
         }
-        for decision in settled {
+        for post in &console {
+            brief.push_str(&format!(
+                "- The owner answered on the console (post {}), after an earlier answer in \
+                 session, and this holds: {}\n",
+                post.id, post.body
+            ));
+        }
+        for decision in &settled {
             let doc = decision.doc.as_deref().map(|doc| format!(" ({doc})"));
             let line = format!(
                 "- {}: {}{}\n",
@@ -1908,17 +1927,21 @@ impl Conductor<'_> {
             (_, _, Some(pr), None) => format!("Resolved by #{pr}."),
             (_, _, None, _) => "Resolved.".to_string(),
         };
-        let decisions = self.store.decisions(ticket.id)?;
-        let settled: Vec<_> = decisions
-            .iter()
-            .filter(|decision| decision.settled())
-            .collect();
-        if !settled.is_empty() {
+        let (settled, console) = self.store.holding_decisions(ticket.id)?;
+        if !settled.is_empty() || !console.is_empty() {
             note.push_str("\n\nDecisions:");
         }
-        for decision in settled {
+        for post in &console {
+            note.push_str(&format!(
+                "\n- {} (owner, on the console, post {}).",
+                post.body.trim_end_matches('.'),
+                post.id
+            ));
+        }
+        for decision in &settled {
             let who = match decision.kind {
                 DecisionKind::Owner => "owner",
+                DecisionKind::OwnerSession => "owner, in session",
                 DecisionKind::Team => "team",
                 DecisionKind::Role => "role",
             };
@@ -2552,6 +2575,55 @@ mod tests {
         let brief = with_diagnosis("Fix it".to_string(), &facts);
         let _ = std::fs::remove_file(&path);
         assert!(brief.contains("the cause is the widget"), "{brief}");
+    }
+
+    #[test]
+    fn a_park_gets_the_matching_hints_in_config_order_once() {
+        let hint = |pattern: &str, hint: &str| EnvironmentHint {
+            pattern: pattern.to_string(),
+            hint: hint.to_string(),
+        };
+        let hints = [
+            hint("from_session", "run it with FIBER_NO_SESSION=1"),
+            hint("FROM_SESSION", "not matched: the pattern is case-sensitive"),
+            hint("disk", "free space under /tmp"),
+            hint("disk", "free space under /tmp"),
+        ];
+        let park = |seen: &str| ParkReport {
+            step: Step::Build,
+            reason: ParkReason::JobFailed,
+            seen: seen.to_string(),
+            logs: Vec::new(),
+        };
+        let seen = "the test refuses from_session on a full disk";
+        assert_eq!(
+            park(seen).with_hints(&hints).seen,
+            format!("{seen}\nrun it with FIBER_NO_SESSION=1\nfree space under /tmp")
+        );
+        // A park whose text matches no pattern is left as it is.
+        let other = park("the check failed");
+        assert_eq!(other.clone().with_hints(&hints), other);
+        // Only the text as recorded is matched, not a hint's words: the
+        // second pattern is only in the first hint.
+        let chained = [
+            hint("from_session", "the disk is fine"),
+            hint("disk", "not matched: only in another hint"),
+        ];
+        assert_eq!(
+            park("from_session").with_hints(&chained).seen,
+            "from_session\nthe disk is fine"
+        );
+        // A last line of the original text that equals a hint stays: it is
+        // not taken for a hint already added, and the pattern in it matches.
+        let log = "build refused\nfrom_session";
+        let same = [hint("from_session", "from_session")];
+        assert_eq!(
+            park(log).with_hints(&same).seen,
+            "build refused\nfrom_session\nfrom_session"
+        );
+        let unmatched = [hint("no such text", "free disk space")];
+        let log = "the log ends\nfree disk space";
+        assert_eq!(park(log).with_hints(&unmatched).seen, log);
     }
 
     /// A process spawned while a pass holds its lock has a copy of the lock
