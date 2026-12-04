@@ -26,29 +26,28 @@
     "wrapper_command": "\\beval-lanecheck\\b",
     "real_wrapper_command": "\\blanecheck\\b",
     "live_line": "\\bLIVE\\b",
+    "pair_field": "^\\s*{pair}\\b",
+    "any_ticket": "(?<![\\w-])(?:eval-\\d+-|pair \\d+\\b|#\\d+\\b)|-\\d+\\.state\\b|-\\d+-[\\w.-]*\\.md\\b",
     "chars_per_token": 4
   },
   "old_hands": {
-    "_doc": "Hands for old: a steer, an unpark, a manual move of the ticket's state or lane, by a person or a role. The scheduler's own launches, parks and cap-driven moves are not hands.",
-    "calls": [
-      "\\blanecheck\\b[^\"]*\\bsteer\\b",
-      "\\bunpark\\b",
-      "\\btkt-state\\b[^\"]*\\bset\\b",
-      "\\blane-move\\b"
-    ],
-    "journal": [
-      "\\bsteer(ed)?\\b",
-      "\\bunpark(ed)?\\b",
-      "\\bmanual move\\b"
-    ]
+    "_doc": "Hands for old: a steer, an unpark, a manual move of the ticket's state or lane, by a person or a role. The scheduler's own launches, parks and cap-driven moves are not hands. Each kind is looked for in the journal, in the ticket's state file (a `key=value` line) and in transcripts' tool calls; one action recorded in several places counts once, the records matching when their times are within match_seconds (a record with no time matches any).",
+    "match_seconds": 300,
+    "kinds": {
+      "steer": {"journal": "\\bsteer(ed)?\\b", "state": "^steer\\.\\d+=", "calls": "\\blanecheck\\b[^\"]*\\bsteer\\b"},
+      "unpark": {"journal": "\\bunpark(ed)?\\b", "state": "^unpark\\.\\d+=", "calls": "\\bunpark\\b"},
+      "state move": {"journal": "\\bmanual move\\b", "state": "^manual_move\\.\\d+=", "calls": "\\btkt-state\\b[^\"]*\\bset\\b"},
+      "lane move": {"journal": "\\blane-move\\b", "calls": "\\blane-move\\b"}
+    }
   },
   "mutants_check": "mutants",
   "quality_doc": "docs/code-quality.md",
   "new_test": {
-    "command": "cargo test --workspace -- {test}",
-    "test_files": "\\.rs$",
+    "command": "cargo test --workspace --test {stem} -- {test} --exact",
+    "test_files": "(^|/)tests/[^/]+\\.rs$",
+    "_test_files": "Only these files are applied at the base. A test added in any other file (an inline `#[cfg(test)]` module) cannot be applied without the production code beside it, so the field is unfilled.",
     "test_name": "#\\[(?:tokio::)?test[^\\]]*\\]\\s*(?:#\\[[^\\]]*\\]\\s*)*(?:async\\s+)?fn\\s+(\\w+)",
-    "none_selected": "^(?![\\s\\S]*running [1-9])"
+    "ran": "running [1-9]\\d* tests?"
   },
   "ruling": {
     "role": "surveyor",
@@ -81,10 +80,11 @@
       "\\(#\\d+\\)",
       "/pull/\\d+",
       "\\bPR\\s*#?\\d+\\b",
-      "#\\d+\\b",
+      "\\bpull request\\s*#\\d+\\b",
       "\\b(?:old|yard) arm\\b",
-      "\\barm:?\\s*`?(?:old|yard)`?",
-      "`old`"
+      "\\barm[\"']?\\s*[:=]?\\s*[\"'`]?(?:old|yard)\\b",
+      "^\\W*(?:old|yard)\\s*[:|>\\]]",
+      "[\\[(`](?:old|yard)[\\])`]"
     ]
   }
 }

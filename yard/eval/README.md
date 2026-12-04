@@ -10,6 +10,6 @@ The paired eval's measures (`docs/design/eval.md`, ticket E3). One script, `meas
 | `python3 -I eval/measure.py judge-input --issue <frozen issue> --repo-dir <clone> --commit <squashed commit> --out <dir> [--name <session name>]` | Writes `issue.md`, `diff.patch` with identifying strings removed, and `rubric.md` word for word |
 | `python3 -I eval/measure.py ask --arm old --ticket 07 --log <ruling log> [--question <file>] [--name <session name>]` | Sends the question and the log, both stripped, to the ruling role `config` names; prints the answer and appends the ruling to the log |
 
-Both `row` commands take `--first-checks` and `--final-checks` (check runs as JSON, from the mirror) and `--repo-dir`, `--base`, `--head` to run the new tests at the base commit.
+`python3 -I eval/measure.py drop --ticket 07 --log <ruling log>` records a pair dropped for an eval setup fault: its rulings leave replay. Both `row` commands take `--quota-wait-seconds` (without it `wall_seconds` is unfilled), and take `--first-checks` and `--final-checks` (check runs as JSON, from the mirror) and `--repo-dir`, `--base`, `--head` to run the new tests at the base commit.
 
 Tests: `python3 -m unittest discover -s eval` from `yard/`.

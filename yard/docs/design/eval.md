@@ -99,11 +99,11 @@ Per ticket and arm. Layer A needs no judge.
 | CI green on the first push | The mirror's check runs |
 | Fix rounds before the merge | Each system's record |
 | Cost in dollars at list price | Section 7.1 |
-| Hands: instructions from a role or a person in mid-run | `yard`: notes, unparks and moves. `old`: the actions a person or a role took on the ticket in mid-run (a steer, an unpark, a manual move of its state or its lane), from the scheduler's action log and the ticket's state file. The scheduler's own launches, parks and cap-driven moves are not hands |
+| Hands: instructions from a role or a person in mid-run | `yard`: notes, unparks and moves. `old`: the actions a person or a role took on the ticket in mid-run (a steer, an unpark, a manual move of its state or its lane), from the scheduler's action log and the ticket's state file. The scheduler's own launches, parks and cap-driven moves are not hands. An action recorded in more than one of those places, and in a role's transcript, counts once |
 | Rulings asked | The ruling log |
 | Role wakes | `yard`: activations. `old`: turns of a role session caused by the ticket. The count of lanes live at each scheduler tick is recorded with it |
-| Wall time from start to merge, waits for quota and for a ruling left out | Each system's record |
-| The new test fails at the base commit | Run by the eval's script, the same way for both. "The new test" is each test the diff adds that does not exist at the base commit; the script runs those at the base with the diff's test files applied, with the test command `eval/config` names, and records pass or fail per test. The field is unfilled when the diff adds none or the command cannot select one |
+| Wall time from start to merge, waits for quota and for a ruling left out | Each system's record. Unfilled when the waits for quota are not given |
+| The new test fails at the base commit | Run by the eval's script, the same way for both. "The new test" is each test the diff adds that does not exist at the base commit; the script runs those at the base with the diff's test files applied (only those files: a test inside a source file cannot be applied without the code beside it), with the test command `eval/config` names, and records pass or fail per test, each test named by its file and name. A build that fails at the base is a failure. The field is unfilled when the diff adds none or the command cannot select every one |
 | Mutants on changed lines | The mirror's CI job |
 | Files changed outside the plan's list | The diff against the plan. "Not applicable" for `old`, which has no plan; never guessed |
 
@@ -127,7 +127,7 @@ Layer B is a blind score of each merged diff.
 
 ### 7.1 Cost
 
-Both arms are priced with yard's price list, from token counts, so a subscription's flat fee does not enter.
+Both arms are priced with yard's price list, from token counts, so a subscription's flat fee does not enter. A cost that leaves out a source (no orchestrator transcript, no ruling log, an unpriced model) is reported as unfilled and the known part as a lower bound.
 
 | Arm | Source | Gap |
 |---|---|---|
