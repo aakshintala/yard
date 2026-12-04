@@ -47,6 +47,10 @@ pub struct Job {
     pub family: Option<String>,
     /// The provider the model draws on, recorded with the model.
     pub provider: Option<String>,
+    /// The ticket tier whose model list the job's model was picked from,
+    /// recorded with the model. Empty for a check, and for a job recorded
+    /// before the tier was kept.
+    pub tier: Option<Tier>,
     /// The commit a check was started on, recorded before it starts. Empty
     /// for other jobs.
     pub commit: Option<CommitSha>,
@@ -150,7 +154,7 @@ pub(super) struct JobEnd {
 const JOB_COLUMNS: &str = "jobs.id, run_id, kind, key, handle, state, log, tokens,
                            jobs.started_at, jobs.ended_at, model, family, commit_sha,
                            provider, input_tokens, output_tokens, cache_read_tokens,
-                           cache_write_tokens, cost_usd, cost_estimated";
+                           cache_write_tokens, cost_usd, cost_estimated, jobs.tier";
 
 fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
     Ok(Job {
@@ -178,6 +182,10 @@ fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
             cache_write_tokens: count(row, 17)?,
             cost_usd: row.get(18)?,
             cost_estimated: row.get(19)?,
+        },
+        tier: match row.get::<_, Option<String>>(20)? {
+            Some(_) => Some(parsed(row, 20)?),
+            None => None,
         },
     })
 }
@@ -304,6 +312,7 @@ impl Store {
             model: None,
             family: None,
             provider: None,
+            tier: None,
             commit: None,
             started_at,
             ended_at: None,
@@ -815,6 +824,7 @@ mod tests {
                 usage: Usage::default(),
                 model: None,
                 provider: None,
+                tier: None,
                 family: None,
                 commit: None,
                 started_at: Timestamp(1_000),

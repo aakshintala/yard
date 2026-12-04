@@ -1,28 +1,31 @@
 {
-  "id": "t-33",
-  "repo": "fiber",
-  "title": "Doc: how tab titles are chosen for unnamed panes",
-  "group": "done",
-  "position": "merged, PR #5288",
-  "tone": "good",
-  "host": "box",
-  "pr": 5288,
-  "issue": null,
-  "review": "doc review, Sonnet",
-  "note": null,
-  "pr_url": "https://github.com/example/fiber/pull/5288",
-  "issue_url": null,
-  "done_when": [],
-  "steps": [
-    {
-      "at": 1796199240000,
-      "text": "Merged, PR #5288",
-      "state": "done"
-    }
-  ],
-  "park": null,
-  "question": null,
+  "after": null,
   "decisions": [],
+  "done_when": [],
+  "group": "done",
+  "host": "box",
+  "id": "t-33",
+  "intro": null,
+  "issue": null,
+  "issue_url": null,
+  "note": null,
+  "park": null,
+  "position": "merged, PR #5288",
+  "pr": 5288,
+  "pr_url": "https://github.com/example/fiber/pull/5288",
+  "problem": null,
+  "question": null,
+  "repo": "fiber",
+  "review": {
+    "tier": "small",
+    "tier_words": "quick",
+    "reviewers": [
+      "Claude Sonnet 5.5"
+    ],
+    "round": 1,
+    "findings_open": 0,
+    "findings_closed": 0
+  },
   "spend": {
     "jobs": 5,
     "cost_usd": 4.23,
@@ -50,5 +53,14 @@
         "jobs": 3
       }
     ]
-  }
+  },
+  "steps": [
+    {
+      "at": 1796199240000,
+      "text": "Merged, PR #5288",
+      "state": "done"
+    }
+  ],
+  "title": "Doc: how tab titles are chosen for unnamed panes",
+  "tone": "good"
 }

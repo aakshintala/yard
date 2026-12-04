@@ -1,22 +1,82 @@
 {
-  "id": "t-44",
-  "repo": "yard",
-  "title": "Replay a Mac lane's events after a network break",
-  "group": "flight",
-  "position": "review round 2",
-  "tone": "normal",
-  "host": "mac",
-  "pr": 49,
-  "issue": null,
-  "review": null,
-  "note": null,
-  "pr_url": "https://github.com/example/yard/pull/49",
-  "issue_url": null,
+  "after": "Every event reaches the store once, oldest first, after an outage.",
+  "decisions": [
+    {
+      "id": "D-44-2",
+      "text": "Replay sends events oldest first, one batch per 200 events.",
+      "kind": "team",
+      "decided_by": "flywheel",
+      "ratified_by": "switchyard",
+      "at": 1796200000000,
+      "replaced_by": "D-44-3"
+    },
+    {
+      "id": "D-44-3",
+      "text": "Replay sends events oldest first, one batch per 500 events.",
+      "kind": "team",
+      "decided_by": "flywheel",
+      "ratified_by": "switchyard",
+      "at": 1796203600000,
+      "replaced_by": null
+    }
+  ],
   "done_when": [
     "A Mac conductor buffers events while yardd is unreachable",
     "Buffered events replay oldest first when it returns",
     "No event is written twice"
   ],
+  "group": "flight",
+  "host": "mac",
+  "id": "t-44",
+  "intro": null,
+  "issue": null,
+  "issue_url": null,
+  "note": null,
+  "park": null,
+  "position": "review round 2",
+  "pr": 49,
+  "pr_url": "https://github.com/example/yard/pull/49",
+  "problem": "A Mac conductor loses its events while yardd is unreachable.",
+  "question": null,
+  "repo": "yard",
+  "review": {
+    "tier": "standard",
+    "tier_words": "standard",
+    "reviewers": [
+      "GPT-6.1 Terra"
+    ],
+    "round": 2,
+    "findings_open": 1,
+    "findings_closed": 2
+  },
+  "spend": {
+    "jobs": 0,
+    "cost_usd": 0.0,
+    "cost_jobs": 0,
+    "estimated_usd": 0.0,
+    "tokens": [
+      {
+        "kind": "input",
+        "total": 0,
+        "jobs": 0
+      },
+      {
+        "kind": "output",
+        "total": 0,
+        "jobs": 0
+      },
+      {
+        "kind": "cache_read",
+        "total": 0,
+        "jobs": 0
+      },
+      {
+        "kind": "cache_write",
+        "total": 0,
+        "jobs": 0
+      }
+    ]
+  },
   "steps": [
     {
       "at": 1796198520000,
@@ -74,43 +134,6 @@
       "state": "todo"
     }
   ],
-  "park": null,
-  "question": null,
-  "decisions": [
-    {
-      "id": "D-44-2",
-      "text": "Replay sends events oldest first, one batch per 200 events.",
-      "kind": "team",
-      "decided_by": "flywheel",
-      "ratified_by": "switchyard"
-    }
-  ],
-  "spend": {
-    "jobs": 0,
-    "cost_usd": 0.0,
-    "cost_jobs": 0,
-    "estimated_usd": 0.0,
-    "tokens": [
-      {
-        "kind": "input",
-        "total": 0,
-        "jobs": 0
-      },
-      {
-        "kind": "output",
-        "total": 0,
-        "jobs": 0
-      },
-      {
-        "kind": "cache_read",
-        "total": 0,
-        "jobs": 0
-      },
-      {
-        "kind": "cache_write",
-        "total": 0,
-        "jobs": 0
-      }
-    ]
-  }
+  "title": "Replay a Mac lane's events after a network break",
+  "tone": "normal"
 }

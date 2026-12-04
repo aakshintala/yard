@@ -88,6 +88,7 @@ impl FakeGitHub {
                 name: "ci".to_string(),
                 state,
                 run: Some(RunAttempt { run: 1, attempt }),
+                queued: state == CheckState::Pending,
             }],
             conflicting: false,
             merge_commit: None,

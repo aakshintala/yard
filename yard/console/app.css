@@ -214,6 +214,9 @@ h3.sec { font-size: 14px; color: var(--quiet); font-weight: 400; margin: 18px 0 
 .qtitle { font-size: 20px; font-weight: 700; margin: 4px 0 2px; }
 .tag { display: inline-block; font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--rule); color: var(--quiet); }
 .id { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--quiet); }
+.id.small { font-size: 11px; margin-top: 2px; }
+.row.decision .dtext { white-space: pre-wrap; }
+details.replaced > summary { color: var(--quiet); margin-top: 8px; min-height: 44px; display: flex; align-items: center; }
 .pos.red { color: var(--red); } .pos.amber { color: #7A4F00; } .pos.green { color: #17702F; }
 dl.kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 4px 0; }
 dl.kv dt { color: var(--quiet); }

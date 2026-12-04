@@ -1,4 +1,5 @@
 {
+  "after": null,
   "decisions": [],
   "done_when": [
     "The notice fades after 10 s",
@@ -7,6 +8,7 @@
   "group": "done",
   "host": "box",
   "id": "t-39",
+  "intro": "Why.",
   "issue": null,
   "issue_url": null,
   "note": null,
@@ -14,9 +16,19 @@
   "position": "merged, PR #48",
   "pr": 48,
   "pr_url": "https://github.com/example/yard/pull/48",
+  "problem": null,
   "question": null,
   "repo": "yard",
-  "review": "normal review, codex",
+  "review": {
+    "findings_closed": 0,
+    "findings_open": 0,
+    "reviewers": [
+      "a-model"
+    ],
+    "round": 1,
+    "tier": "standard",
+    "tier_words": "standard"
+  },
   "spend": {
     "cost_jobs": 0,
     "cost_usd": 0.0,

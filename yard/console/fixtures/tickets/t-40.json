@@ -1,28 +1,31 @@
 {
-  "id": "t-40",
-  "repo": "fiber",
-  "title": "Keep pane focus after closing a split",
-  "group": "done",
-  "position": "merged, PR #5296",
-  "tone": "good",
-  "host": "box",
-  "pr": 5296,
-  "issue": null,
-  "review": "full review, Codex",
-  "note": null,
-  "pr_url": "https://github.com/example/fiber/pull/5296",
-  "issue_url": null,
-  "done_when": [],
-  "steps": [
-    {
-      "at": 1796213700000,
-      "text": "Merged, PR #5296",
-      "state": "done"
-    }
-  ],
-  "park": null,
-  "question": null,
+  "after": null,
   "decisions": [],
+  "done_when": [],
+  "group": "done",
+  "host": "box",
+  "id": "t-40",
+  "intro": null,
+  "issue": null,
+  "issue_url": null,
+  "note": null,
+  "park": null,
+  "position": "merged, PR #5296",
+  "pr": 5296,
+  "pr_url": "https://github.com/example/fiber/pull/5296",
+  "problem": null,
+  "question": null,
+  "repo": "fiber",
+  "review": {
+    "tier": "deep",
+    "tier_words": "thorough",
+    "reviewers": [
+      "GPT-6.1 Terra"
+    ],
+    "round": 1,
+    "findings_open": 0,
+    "findings_closed": 0
+  },
   "spend": {
     "jobs": 0,
     "cost_usd": 0.0,
@@ -50,5 +53,14 @@
         "jobs": 0
       }
     ]
-  }
+  },
+  "steps": [
+    {
+      "at": 1796213700000,
+      "text": "Merged, PR #5296",
+      "state": "done"
+    }
+  ],
+  "title": "Keep pane focus after closing a split",
+  "tone": "good"
 }

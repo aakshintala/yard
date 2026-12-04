@@ -2122,6 +2122,7 @@ fn a_questions_job_ending_needing_context_parks_by_what_it_wrote() {
                 deep_paths: Vec::new(),
                 ci_start: Duration::from_secs(900),
                 required_checks: Vec::new(),
+                waits: Default::default(),
                 environment_hints: Vec::new(),
                 merge: Default::default(),
             },
