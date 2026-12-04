@@ -1398,9 +1398,14 @@ pub fn execute_store_guarded(
             let mut held: Option<String> = None;
             let mut lifted = false;
             let stop = |rows: &[EventRow], left: bool| {
-                let Some(last) = crate::store::last_record(rows)
-                    .filter(|last| crate::dispatcher::STOPS.contains(&last.name.as_str()))
-                else {
+                // The latest stop with no release after it, as the dispatcher
+                // reads it: a `tier.set` or an ack after the park leaves it
+                // parked.
+                let Some(last) = crate::dispatcher::stopped(rows).and_then(|_| {
+                    rows.iter()
+                        .rev()
+                        .find(|row| crate::dispatcher::STOPS.contains(&row.name.as_str()))
+                }) else {
                     return Ok(None);
                 };
                 let event =
@@ -2627,6 +2632,56 @@ mod tests {
         assert_eq!(names[names.len() - 2..], ["findings.settled", "parked"]);
         assert_eq!(record.last().unwrap().payload["reason"], "finding_stuck");
         assert!(!names.contains(&"unparked"));
+    }
+
+    /// A `tier.set` after the park leaves the ticket parked, so a settle of
+    /// its last stuck finding still lifts the park.
+    #[test]
+    fn settling_after_a_tier_change_lifts_a_finding_stuck_park() {
+        let world = World::new("settle-after-tier");
+        world.new_ticket("Work", &[]);
+        let review = JobOutput::Review {
+            findings: vec![("off by one".to_string(), Cause::Implementation)],
+        };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        for _ in 0..2 {
+            let verify = JobOutput::Verify {
+                open: vec![FindingId(1)],
+                new: Vec::new(),
+                surveyor: Vec::new(),
+                preexisting: Vec::new(),
+            };
+            world
+                .jobs
+                .script(JobKind::Verify, JobState::Succeeded, verify);
+        }
+        let park = drive(&world);
+        assert_eq!(park.value["report"]["reason"], "finding_stuck");
+        world
+            .yard(&["ticket", "tier", "t-1", "deep", "--by", "surveyor"])
+            .unwrap();
+        let record = world.store.events(TicketId(1)).unwrap();
+        assert_eq!(record.last().unwrap().name, "tier.set");
+        assert_eq!(crate::dispatcher::stopped(&record), Some("parked"));
+        let settle = [
+            "settle",
+            "t-1",
+            "1",
+            "--by",
+            "flywheel",
+            "--text",
+            "Not a defect.",
+        ];
+        let output = world.yard(&settle).unwrap();
+        assert_eq!(
+            output.text,
+            "D-1-1 recorded; findings settled on t-1; t-1 may run again"
+        );
+        let record = world.store.events(TicketId(1)).unwrap();
+        assert_eq!(record.last().unwrap().name, "unparked");
+        assert_eq!(crate::dispatcher::stopped(&record), None);
     }
 
     /// Settling the one stuck finding lifts a `finding_stuck` park though
