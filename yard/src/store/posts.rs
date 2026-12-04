@@ -87,6 +87,10 @@ pub struct Post {
     /// The names the post copied in: each may want to read it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cc: Vec<String>,
+    /// One line of at most 140 bytes saying what the post changes for its
+    /// reader. None for the owner's posts and posts from before the column.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub headline: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -353,11 +357,131 @@ pub(super) fn check_sender(name: &str) -> Result<(), StoreError> {
     }
 }
 
+/// The most bytes a headline holds.
+pub const HEADLINE_MAX: usize = 140;
+
+/// A headline `yardd` writes from a template: newlines become spaces, and
+/// one over 140 bytes is cut at a character boundary to at most 137 bytes
+/// with "…" appended. A template is never refused.
+pub fn fit_headline(text: &str) -> String {
+    let line = text.trim().replace(['\r', '\n'], " ");
+    if line.len() <= HEADLINE_MAX {
+        return line;
+    }
+    let mut end = HEADLINE_MAX - "…".len();
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", line[..end].trim_end())
+}
+
+/// Why a headline a writer gave is refused: blank, holding a newline, or
+/// over 140 bytes.
+pub fn check_headline(headline: &str) -> Result<(), String> {
+    if headline.trim().is_empty() {
+        return Err("the headline is blank".into());
+    }
+    if headline.contains(['\n', '\r']) {
+        return Err("a headline is one line: it holds a newline".into());
+    }
+    if headline.len() > HEADLINE_MAX {
+        return Err(format!(
+            "a headline is at most {HEADLINE_MAX} bytes; this one is {}",
+            headline.len()
+        ));
+    }
+    Ok(())
+}
+
+/// The text trimmed, when it is one line of at most 140 bytes.
+fn one_line(text: &str) -> Option<&str> {
+    let text = text.trim();
+    (!text.contains(['\n', '\r']) && text.len() <= HEADLINE_MAX).then_some(text)
+}
+
+/// The body itself, when the body as written is non-blank, holds no newline
+/// and is at most 140 bytes: such a body is its own headline. Nothing is
+/// trimmed first: "First line\n" is two lines' worth of body, not one.
+fn own_headline(body: &str) -> Option<&str> {
+    check_headline(body).ok().map(|()| body)
+}
+
+/// The headline a post by `sender` carries, or why it is refused
+/// (console-api.md, Headlines). The owner's posts carry none, and a
+/// question's is its title: neither takes one. `yardd`'s comes from its
+/// template, fitted. Every other writer's, a role's or a lane's, is the one
+/// given, held to [`check_headline`], or else a body of one line of at most
+/// 140 bytes.
+pub fn post_headline(
+    sender: &str,
+    kind: PostKind,
+    body: &str,
+    given: Option<&str>,
+) -> Result<Option<String>, String> {
+    if sender == OWNER {
+        return match given {
+            Some(_) => Err("the owner's posts carry no headline: leave --headline off".into()),
+            None => Ok(None),
+        };
+    }
+    if kind == PostKind::Question {
+        if given.is_some() {
+            return Err(
+                "a question's headline is its title: put it in the body's title and leave \
+                 --headline off"
+                    .into(),
+            );
+        }
+        let Ok(question) = QuestionBody::parse(body) else {
+            return Ok(None);
+        };
+        // A role's title is its headline, so it is held to the headline
+        // rules; `yardd`'s own question is fitted.
+        if sender != super::commitments::YARDD {
+            check_headline(&question.title)
+                .map_err(|why| format!("the question's title is its headline: {why}"))?;
+        }
+        return Ok(Some(fit_headline(&question.title)));
+    }
+    if sender == super::commitments::YARDD {
+        return Ok(Some(fit_headline(given.unwrap_or(body))));
+    }
+    match given {
+        Some(headline) => {
+            check_headline(headline)?;
+            Ok(Some(headline.to_string()))
+        }
+        None => own_headline(body)
+            .map(|line| Some(line.trim().to_string()))
+            .ok_or_else(|| {
+                format!(
+                    "{sender}'s post needs --headline: one line of at most {HEADLINE_MAX} bytes \
+                 saying what it changes for its reader (a body of one such line is its own)"
+                )
+            }),
+    }
+}
+
+/// The headline of a `closed` post by `by` with closing `text`: the text
+/// itself when it is one line of at most 140 bytes; else "You closed this"
+/// for the owner, "This thread is closed" for `yardd`, and "<by> closed
+/// this" for a role.
+pub fn closed_headline(by: &str, text: Option<&str>) -> String {
+    if let Some(line) = text.and_then(one_line).filter(|line| !line.is_empty()) {
+        return line.to_string();
+    }
+    match by {
+        OWNER => "You closed this".to_string(),
+        super::commitments::YARDD => "This thread is closed".to_string(),
+        role => fit_headline(&format!("{role} closed this")),
+    }
+}
+
 /// The owner's name on the board.
 pub const OWNER: &str = "owner";
 
 pub(super) const COLUMNS: &str =
-    "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc";
+    "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc, headline";
 
 pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
     let names = |index: usize| -> rusqlite::Result<Vec<String>> {
@@ -382,6 +506,7 @@ pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
         topic: row.get(8)?,
         tags: names(9)?,
         cc: names(10)?,
+        headline: row.get(11)?,
     })
 }
 
@@ -407,7 +532,21 @@ impl Store {
         tags: &[String],
         cc: &[String],
     ) -> Result<Post, StoreError> {
+        self.new_post_headed(new, tags, cc, None)
+    }
+
+    /// [`Store::new_post_tagged`] with the headline the writer gave, held to
+    /// the rules of [`post_headline`].
+    pub fn new_post_headed(
+        &self,
+        new: &NewPost,
+        tags: &[String],
+        cc: &[String],
+        headline: Option<&str>,
+    ) -> Result<Post, StoreError> {
         check_sender(&new.sender)?;
+        let headline =
+            post_headline(&new.sender, new.kind, &new.body, headline).map_err(StoreError::Board)?;
         if let Some(addressee) = &new.addressee
             && addressee != "all"
         {
@@ -479,6 +618,7 @@ impl Store {
             topic,
             tags: tags.to_vec(),
             cc: cc.to_vec(),
+            headline,
         })?;
         if let Some(root) = topic {
             let root = self.post(root)?;
@@ -651,6 +791,7 @@ impl Store {
             topic: Some(root.id),
             tags: Vec::new(),
             cc: Vec::new(),
+            headline: Some(fit_headline(&format!("{name} added by {by}"))),
         })?;
         Ok(())
     }
@@ -755,6 +896,7 @@ impl Store {
             topic: Some(root.id),
             tags: Vec::new(),
             cc: Vec::new(),
+            headline: Some(closed_headline(by, text)),
         })?;
         self.fire_on_post(&post)?;
         if let Some(tx) = tx {
@@ -867,6 +1009,12 @@ pub fn red_main_title(repo: &str) -> String {
     format!("Main of {repo} is red: merges into it are held")
 }
 
+/// The headline of `yardd`'s alert that a repo's main is red.
+pub const MAIN_RED_HEADLINE: &str = "Main is red, so new work is held";
+
+/// The headline of `yardd`'s post that a repo's main is green again.
+pub const MAIN_GREEN_HEADLINE: &str = "Main is green again";
+
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 impl Store {
@@ -947,14 +1095,19 @@ impl Store {
             return Ok(None);
         };
         let yardd = super::commitments::YARDD.to_string();
-        self.new_post(&NewPost {
-            sender: yardd.clone(),
-            addressee: None,
-            kind: PostKind::Reply,
-            ticket: None,
-            reply_to: Some(root),
-            body: format!("Main is green again; {held} merges were held"),
-        })?;
+        self.new_post_headed(
+            &NewPost {
+                sender: yardd.clone(),
+                addressee: None,
+                kind: PostKind::Reply,
+                ticket: None,
+                reply_to: Some(root),
+                body: format!("Main is green again; {held} merges were held"),
+            },
+            &[],
+            &[],
+            Some(MAIN_GREEN_HEADLINE),
+        )?;
         let closed = self.close_topic(root, &yardd, None)?;
         if let Some(tx) = tx {
             tx.commit()?;
@@ -1006,9 +1159,8 @@ impl Store {
             topic: None,
             tags: Vec::new(),
             cc: Vec::new(),
+            headline: Some(line.to_string()),
         })?;
-        self.conn
-            .execute("UPDATE posts SET headline = body WHERE id = ?1", [post.id])?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -1029,8 +1181,9 @@ impl Store {
     /// Insert `post`, ignoring its id, and return it with the id given.
     pub(super) fn insert_post(&self, post: Post) -> Result<Post, StoreError> {
         let id: i64 = self.conn.query_row(
-            "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) RETURNING id",
+            "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc,
+                                headline)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) RETURNING id",
             params![
                 post.at.0,
                 post.sender,
@@ -1041,7 +1194,8 @@ impl Store {
                 post.body,
                 post.topic,
                 serde_json::to_string(&post.tags)?,
-                serde_json::to_string(&post.cc)?
+                serde_json::to_string(&post.cc)?,
+                post.headline
             ],
             |row| row.get(0),
         )?;
@@ -1093,7 +1247,7 @@ impl Store {
         };
         let mut statement = self.conn.prepare(&format!(
             "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic,
-                    p.tags, p.cc
+                    p.tags, p.cc, p.headline
              FROM posts p
              WHERE (p.addressee = ?1 OR p.addressee = 'all') AND p.id > ?2
                AND (?3 IS NULL OR p.kind = ?3)
@@ -2384,6 +2538,49 @@ mod thread_tests {
     }
 
     #[test]
+    fn the_topic_members_migration_keeps_a_decision_that_names_a_topic() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        let store = Store {
+            conn,
+            clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
+            ending: Default::default(),
+            routing: Default::default(),
+            hints: Default::default(),
+        };
+        let all = super::super::MIGRATIONS;
+        let upto = all
+            .iter()
+            .position(|(name, _)| *name == "202612031900_topic_members")
+            .unwrap();
+        store.migrate_with(&all[..upto]).unwrap();
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO posts (at, sender, addressee, kind, body) VALUES
+                   (1, 'surveyor', 'owner', 'question', 'which?');
+                 INSERT INTO decisions (ticket_id, topic, n, kind, text, at, recorded_by, said_at)
+                   VALUES (NULL, 1, 1, 'owner_session', 'this one', 2, 'surveyor', 2);",
+            )
+            .unwrap();
+        store.migrate().unwrap();
+        let kept: (i64, i64, String) = store
+            .conn
+            .query_row("SELECT topic, n, text FROM decisions", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(kept, (1, 1, "this one".to_string()));
+        let violations: i64 = store
+            .conn
+            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(violations, 0);
+    }
+
+    #[test]
     fn a_root_answer_closes_only_for_one_who_may_close() {
         let (store, _) = store();
         // A role may not answer, and so close, a question the owner started.
@@ -2493,5 +2690,209 @@ mod thread_tests {
             store.new_post(&question("surveyor", "flywheel", Some(other))),
             "max_tokens_per_day",
         );
+    }
+}
+
+/// Headlines (console-api.md, Headlines).
+#[cfg(test)]
+mod headline_tests {
+    use super::*;
+    use crate::store::testing::store;
+
+    fn note(sender: &str, to: &str, body: &str) -> NewPost {
+        NewPost {
+            sender: sender.to_string(),
+            addressee: Some(to.to_string()),
+            kind: PostKind::Note,
+            ticket: None,
+            reply_to: None,
+            body: body.to_string(),
+        }
+    }
+
+    fn headed(store: &Store, new: &NewPost, headline: Option<&str>) -> Result<Post, StoreError> {
+        store.new_post_headed(new, &[], &[], headline)
+    }
+
+    fn refused(result: Result<Post, StoreError>, words: &str) {
+        match result {
+            Err(StoreError::Board(why)) => assert!(why.contains(words), "{why}"),
+            other => panic!("expected a refusal naming {words:?}, got {other:?}"),
+        }
+    }
+
+    const LONG: &str = "First line.\nThe detail behind it.";
+
+    #[test]
+    fn a_roles_post_needs_a_headline_unless_its_body_is_one_short_line() {
+        let (store, _clock) = store();
+        refused(
+            headed(&store, &note("surveyor", "owner", LONG), None),
+            "--headline",
+        );
+        let long_line = "x".repeat(141);
+        refused(
+            headed(&store, &note("surveyor", "owner", &long_line), None),
+            "--headline",
+        );
+        // A lane is held to the role's rule.
+        refused(
+            headed(&store, &note("lane-t-3", "surveyor", LONG), None),
+            "--headline",
+        );
+        assert_eq!(store.posts_since(Timestamp(0)).unwrap(), []);
+
+        let given = headed(
+            &store,
+            &note("surveyor", "owner", LONG),
+            Some("Merged the fix"),
+        );
+        assert_eq!(given.unwrap().headline.as_deref(), Some("Merged the fix"));
+        let short = headed(&store, &note("surveyor", "owner", "Merged the fix"), None).unwrap();
+        assert_eq!(short.headline.as_deref(), Some("Merged the fix"));
+        let at_limit = "y".repeat(140);
+        let own = headed(&store, &note("surveyor", "owner", &at_limit), None).unwrap();
+        assert_eq!(own.headline.as_deref(), Some(at_limit.as_str()));
+        assert_eq!(store.post(own.id).unwrap().headline, own.headline);
+    }
+
+    #[test]
+    fn a_body_with_surrounding_newlines_or_whitespace_past_the_limit_is_not_its_own_headline() {
+        let (store, _clock) = store();
+        for body in [
+            "First line\n".to_string(),
+            "\n\nDone\n\n".to_string(),
+            "\nDone".to_string(),
+            format!("{} ", "x".repeat(140)),
+            format!(" {}", "x".repeat(140)),
+        ] {
+            refused(
+                headed(&store, &note("surveyor", "owner", &body), None),
+                "--headline",
+            );
+        }
+        assert_eq!(store.posts_since(Timestamp(0)).unwrap(), []);
+    }
+
+    #[test]
+    fn a_role_questions_title_over_140_bytes_or_holding_a_newline_is_refused() {
+        let (store, _clock) = store();
+        let question = |title: &str| NewPost {
+            kind: PostKind::Question,
+            ..note(
+                "surveyor",
+                "owner",
+                &serde_json::json!({
+                    "topic": "t", "keep_list": false, "title": title,
+                    "context": [], "options": [], "recommendation": "r"
+                })
+                .to_string(),
+            )
+        };
+        refused(
+            headed(&store, &question(&"t".repeat(141)), None),
+            "140 bytes",
+        );
+        refused(headed(&store, &question("two\nlines"), None), "newline");
+        assert_eq!(store.posts_since(Timestamp(0)).unwrap(), []);
+        let made = headed(&store, &question(&"t".repeat(140)), None).unwrap();
+        assert_eq!(made.headline, Some("t".repeat(140)));
+    }
+
+    #[test]
+    fn a_given_headline_over_140_bytes_blank_or_holding_a_newline_is_refused() {
+        let (store, _clock) = store();
+        let new = note("surveyor", "owner", LONG);
+        refused(headed(&store, &new, Some(&"z".repeat(141))), "140 bytes");
+        refused(headed(&store, &new, Some("two\nlines")), "newline");
+        refused(headed(&store, &new, Some("  ")), "blank");
+        // 141 bytes in 47 characters: counted in bytes, over.
+        let wide = "…".repeat(47);
+        refused(headed(&store, &new, Some(&wide)), "140 bytes");
+        assert_eq!(store.posts_since(Timestamp(0)).unwrap(), []);
+    }
+
+    #[test]
+    fn a_questions_headline_is_its_title_and_refuses_one_given() {
+        let (store, _clock) = store();
+        let body = r#"{"topic":"t","keep_list":false,"title":"Which tier?","context":[],"options":[],"recommendation":"r"}"#;
+        let question = NewPost {
+            kind: PostKind::Question,
+            ..note("surveyor", "owner", body)
+        };
+        refused(headed(&store, &question, Some("Which tier?")), "its title");
+        let made = headed(&store, &question, None).unwrap();
+        assert_eq!(made.headline.as_deref(), Some("Which tier?"));
+    }
+
+    #[test]
+    fn the_owners_posts_carry_none() {
+        let (store, _clock) = store();
+        let made = headed(&store, &note("owner", "surveyor", LONG), None).unwrap();
+        assert_eq!(made.headline, None);
+        refused(
+            headed(&store, &note("owner", "surveyor", LONG), Some("x")),
+            "owner",
+        );
+    }
+
+    #[test]
+    fn a_template_is_fitted_not_refused() {
+        assert_eq!(fit_headline("one\ntwo"), "one two");
+        let fitted = fit_headline(&"é".repeat(100));
+        assert!(fitted.len() <= HEADLINE_MAX, "{}", fitted.len());
+        assert!(fitted.ends_with('…'));
+        assert_eq!(fitted.len(), 136 + "…".len());
+        let (store, _clock) = store();
+        let alert = NewPost {
+            kind: PostKind::Alert,
+            ..note(
+                "yardd",
+                "owner",
+                "Main of a/b is red: merges into it are held\nmore",
+            )
+        };
+        let made = headed(&store, &alert, Some(MAIN_RED_HEADLINE)).unwrap();
+        assert_eq!(made.headline.as_deref(), Some(MAIN_RED_HEADLINE));
+    }
+
+    #[test]
+    fn closes_and_events_carry_template_headlines() {
+        let (store, _clock) = store();
+        let root = headed(&store, &note("owner", "surveyor", "look"), None)
+            .unwrap()
+            .id;
+        let reply = NewPost {
+            addressee: None,
+            kind: PostKind::Reply,
+            reply_to: Some(root),
+            ..note("owner", "all", "and you")
+        };
+        store
+            .new_post_headed(&reply, &["flywheel".to_string()], &[], None)
+            .unwrap();
+        let topic = store.topic(root).unwrap();
+        let event = topic
+            .replies
+            .iter()
+            .find(|post| post.kind == PostKind::Event)
+            .unwrap();
+        assert_eq!(event.headline.as_deref(), Some("flywheel added by owner"));
+        let closed = store.close_topic(root, "owner", None).unwrap();
+        assert_eq!(closed.headline.as_deref(), Some("You closed this"));
+
+        let other = headed(&store, &note("flywheel", "surveyor", "x"), None)
+            .unwrap()
+            .id;
+        let closed = store.close_topic(other, "flywheel", Some(LONG)).unwrap();
+        assert_eq!(closed.headline.as_deref(), Some("flywheel closed this"));
+        let third = headed(&store, &note("flywheel", "surveyor", "y"), None)
+            .unwrap()
+            .id;
+        let closed = store
+            .close_topic(third, "surveyor", Some("Done here"))
+            .unwrap();
+        assert_eq!(closed.headline.as_deref(), Some("Done here"));
+        assert_eq!(closed_headline("yardd", None), "This thread is closed");
     }
 }

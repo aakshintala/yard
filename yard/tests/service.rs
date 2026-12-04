@@ -955,6 +955,161 @@ fn red_main_stops_new_launches_and_holds_merges() {
     assert_eq!(world.last_event(a), "after_merge.done");
 }
 
+/// Order O1 (`docs/design/order.md`, section 3).
+fn set_priority(world: &World, ticket: TicketId, level: &str, why: Option<&str>) {
+    let ticket = ticket.to_string();
+    let mut args = vec!["ticket", "priority", &ticket, level, "--by", "surveyor"];
+    if let Some(why) = why {
+        args.extend(["--why", why]);
+    }
+    world.ask(&args);
+}
+
+#[test]
+fn an_urgent_ticket_with_a_higher_id_starts_first() {
+    let mut world = World::new("urgent-first");
+    world.pending_ci();
+    let [a, _b, c] = ["a", "b", "c"].map(|title| world.ticket(title, TicketKind::Task));
+    set_priority(&world, c, "urgent", Some("checks fail on it"));
+    assert_eq!(world.tick(), [c, a]);
+}
+
+#[test]
+fn of_two_urgent_tickets_the_one_marked_first_starts_first() {
+    let mut world = World::new("urgent-time");
+    world.pending_ci();
+    let [a, b, c] = ["a", "b", "c"].map(|title| world.ticket(title, TicketKind::Task));
+    set_priority(&world, c, "urgent", Some("marked first"));
+    world.clock.advance(Duration::from_secs(1));
+    set_priority(&world, b, "urgent", Some("marked second"));
+    assert_eq!(world.tick(), [c, b]);
+    assert!(!world.store.held_by("run@lane-host").unwrap().contains(&a));
+}
+
+#[test]
+fn a_normal_ticket_blocking_an_urgent_one_starts_before_an_older_normal_one() {
+    let world = World::new("urgent-inherit");
+    let [old, blocker] = ["old", "blocker"].map(|title| world.ticket(title, TicketKind::Task));
+    let target = world
+        .store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "target".to_string(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: vec![blocker],
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    set_priority(&world, target, "urgent", Some("main is failing"));
+    let ready: Vec<TicketId> = world
+        .store
+        .ready_list()
+        .unwrap()
+        .iter()
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(ready, [blocker, old]);
+
+    // Once the urgent ticket closes, the blocker sorts as normal: by id.
+    world.store.close_ticket(target).unwrap();
+    let ready: Vec<TicketId> = world
+        .store
+        .ready_list()
+        .unwrap()
+        .iter()
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(ready, [old, blocker]);
+}
+
+#[test]
+fn a_blocker_of_an_urgent_ticket_takes_the_only_lane_before_an_older_ticket() {
+    let mut world = World::with("urgent-lane", |text| {
+        text.replacen("lanes = 2\n", "lanes = 1\n", 1)
+    });
+    world.pending_ci();
+    let [old, blocker] = ["old", "blocker"].map(|title| world.ticket(title, TicketKind::Task));
+    let target = world.ticket("target", TicketKind::Task);
+    world.store.block(target, blocker).unwrap();
+    set_priority(&world, target, "urgent", Some("main is failing"));
+    assert_eq!(world.tick(), [blocker]);
+    assert!(!world.store.held_by("run@lane-host").unwrap().contains(&old));
+}
+
+#[test]
+fn a_low_ticket_starts_only_when_no_other_ticket_of_its_repo_is_ready() {
+    // One lane: the normal ticket, which sorts first, takes it.
+    let mut world = World::with("low", |text| text.replacen("lanes = 2\n", "lanes = 1\n", 1));
+    world.pending_ci();
+    let low = world.ticket("low", TicketKind::Task);
+    let normal = world.ticket("normal", TicketKind::Task);
+    set_priority(&world, low, "low", None);
+    assert_eq!(world.tick(), [normal]);
+    assert!(!world.store.held_by("run@lane-host").unwrap().contains(&low));
+}
+
+#[test]
+fn a_low_ticket_takes_a_lane_the_started_normal_ticket_left_free() {
+    let mut world = World::new("low-spare");
+    world.pending_ci();
+    let low = world.ticket("low", TicketKind::Task);
+    let normal = world.ticket("normal", TicketKind::Task);
+    set_priority(&world, low, "low", None);
+    // Two lanes: the normal ticket started and holds nothing back.
+    assert_eq!(world.tick(), [normal, low]);
+}
+
+#[test]
+fn a_ready_ticket_no_host_can_take_does_not_keep_the_next_from_starting() {
+    let mut world = World::new("unplaceable");
+    world.pending_ci();
+    let low = world.ticket("low", TicketKind::Task);
+    let stuck = world.ticket("stuck", TicketKind::Task);
+    let next = world.ticket("next", TicketKind::Task);
+    set_priority(&world, low, "low", None);
+    set_priority(&world, stuck, "urgent", Some("checks fail on it"));
+    // Placed by an earlier pass on a host that has left `[hosts]`.
+    let payload = json!({"host": "gone-host"});
+    world.store.append_event(stuck, "placed", &payload).unwrap();
+    assert_eq!(world.tick(), [next, low]);
+    // Nor a low one: it is held back only by a ticket that could start.
+    let mut world = World::with("unplaceable-low", |text| {
+        text.replacen("lanes = 2\n", "lanes = 3\n", 1)
+    });
+    world.pending_ci();
+    let low = world.ticket("low", TicketKind::Task);
+    let stuck = world.ticket("stuck", TicketKind::Task);
+    set_priority(&world, low, "low", None);
+    world.store.append_event(stuck, "placed", &payload).unwrap();
+    assert_eq!(world.tick(), [low]);
+}
+
+#[test]
+fn a_running_ticket_is_not_stopped_when_an_urgent_one_becomes_ready() {
+    let mut world = World::new("urgent-running");
+    world.pending_ci();
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    assert_eq!(world.tick(), [a, b]);
+    let fix = world.ticket("fix", TicketKind::Task);
+    set_priority(&world, fix, "urgent", Some("checks fail on it"));
+    world.clock.advance(WAIT);
+    // Both keep their lanes and run again; the urgent ticket waits for one.
+    assert_eq!(world.tick(), [a, b]);
+    assert_eq!(world.store.held_by("run@lane-host").unwrap(), [a, b]);
+    assert!(
+        world
+            .store
+            .events(a)
+            .unwrap()
+            .iter()
+            .all(|e| e.name != "job.stopped")
+    );
+}
+
 #[test]
 fn a_sweep_keeps_its_repo_to_itself() {
     let mut world = World::new("sweep");
@@ -3703,6 +3858,33 @@ fn completing_a_role_rotation_records_the_bare_role_name() {
     assert_eq!(revoke.0, "coordinator");
 }
 
+/// Order O1: a lane token is refused any priority, under every `enforce`
+/// value, whatever `--by` it types.
+#[test]
+fn a_lane_token_sets_no_priority_whatever_by_it_names() {
+    for enforce in ["warn", "on"] {
+        let world = enforcing(&format!("lane-priority-{enforce}"), enforce);
+        let a = world.ticket("a", TicketKind::Task);
+        let lane = lane_token(&world, a);
+        let ask = |args: &[&str]| ask_as(&world, args, own() + 3, Some(&lane));
+        let set = ["ticket", "priority", "t-1", "low", "--by", "surveyor"];
+        assert!(refusal(ask(&set)).contains("may not set a ticket's priority"));
+        let new = [
+            "ticket",
+            "new",
+            "--repo",
+            "example/widgets",
+            "--title",
+            "t",
+            "--priority",
+            "low",
+        ];
+        assert!(refusal(ask(&new)).contains("may not set a ticket's priority"));
+        assert!(world.store.events(a).unwrap().is_empty());
+        assert_eq!(world.store.list_tickets().unwrap().len(), 1);
+    }
+}
+
 #[test]
 fn under_on_a_lane_unparks_only_its_own_ticket_and_only_a_park_that_is_no_brake() {
     let world = enforcing("on-lane-unpark", "on");
@@ -4149,6 +4331,29 @@ fn the_socket_refuses_a_ticket_close_by_owner() {
 fn the_socket_refuses_a_ticket_tier_by_owner() {
     let args = ["ticket", "tier", "t-1", "deep", "--by", "owner"];
     refused_as_owner("ticket-tier", &args, |_| {});
+}
+
+#[test]
+fn the_socket_refuses_a_ticket_priority_by_owner() {
+    let args = ["ticket", "priority", "t-1", "low", "--by", "owner"];
+    refused_as_owner("ticket-priority", &args, |_| {});
+}
+
+#[test]
+fn the_socket_refuses_a_ticket_new_priority_by_owner() {
+    let args = [
+        "ticket",
+        "new",
+        "--repo",
+        "example/widgets",
+        "--title",
+        "t",
+        "--priority",
+        "low",
+        "--by",
+        "owner",
+    ];
+    refused_as_owner("ticket-new-priority", &args, |_| {});
 }
 
 #[test]

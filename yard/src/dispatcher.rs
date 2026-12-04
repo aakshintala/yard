@@ -283,8 +283,9 @@ impl Dispatcher {
                 candidates.push((id, Some(host.clone())));
             }
         }
-        let ready = self.store.ready_list()?;
-        candidates.extend(ready.iter().map(|ticket| (ticket.id, None)));
+        // In start order (`docs/design/order.md`, section 3).
+        let ready = self.store.ready_ordered()?;
+        candidates.extend(ready.iter().map(|(ticket, _)| (ticket.id, None)));
         let closing = self.store.close_requested()?;
         candidates.extend(closing.iter().map(|id| (*id, None)));
         let mut medians = Medians::new();
@@ -312,7 +313,7 @@ impl Dispatcher {
             {
                 continue;
             }
-            let is_ready = ready.iter().any(|ready| ready.id == id);
+            let is_ready = ready.iter().any(|(ready, _)| ready.id == id);
             let pinned = match host {
                 Some(_) => None,
                 None => pinned(&self.store.events(id)?, &self.config),
