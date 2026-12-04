@@ -154,7 +154,7 @@ Blocked by O1.
 - [ ] While its repo's main is red a marked ticket is started by the dispatcher and its merge is not held; `main.hold_passed` is appended and the `report` of section 4 is sent to the owner (as filed, for the start too; O6 drops the start's). Its checks and reviews are required as for any ticket.
 - [ ] Its effective priority is `urgent` while main is red. While main is green the mark adds nothing, and section 3's inheritance still applies.
 - [ ] A ticket blocking a marked ticket is held as any other; a marked ticket is held by a pause.
-- [ ] Tests on the fake `GitHub` and clock: with main red, an unmarked ticket starts, builds and waits at its merge, and merges after main is green; a head failing only the check that fails on main waits and is checked again after green with no fix job started; a second check failing on main later joins the set; a head failing another check gets a fix round; a fix job ending `BLOCKED main_red` counts no round; the marked ticket starts over a full cap, not over `capacity`, and merges while red.
+- [ ] Tests on the fake `GitHub` and clock: with main red, a marked ticket starts and merges and an unmarked urgent one does neither; after main is green the mark changes nothing; the mark is gone after the ticket closes.
 
 ### O4. The import sets priority
 
@@ -184,4 +184,4 @@ Blocked by O3.
 - [ ] While its repo's main is red, one `fixes_main` ticket per repo may start on a host whose lanes are at the cap a role set, when the host is under its worker's `capacity`; at `capacity` it waits for a lane.
 - [ ] `yard status` and the console say that main is red and merges are held, not that work is held; `yardd`'s headline for a main turning red reads "Main is red, so merges are held".
 - [ ] contracts.md's Service line on a red main is rewritten to this, and spec.md's where it says launches stop.
-- [ ] Tests on the fake `GitHub` and clock: with main red, an unmarked ticket starts, is cut from the last green commit, builds and waits at its merge, and merges after main is green; a head failing only the check that fails on main waits and is checked again after green with no fix job started; a head failing another check gets a fix round; the marked ticket merges while red; a ticket whose blocker merged after the last green commit starts only after green.
+- [ ] Tests on the fake `GitHub` and clock: with main red, an unmarked ticket starts, builds and waits at its merge, and merges after main is green; a head failing only the check that fails on main waits and is checked again after green with no fix job started; a second check failing on main later joins the set; a head failing another check gets a fix round; a fix job ending `BLOCKED main_red` counts no round; the marked ticket starts over a full cap, not over `capacity`, and merges while red.
