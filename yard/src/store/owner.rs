@@ -656,6 +656,7 @@ mod tests {
             ending: Default::default(),
             routing: Default::default(),
             hints: Default::default(),
+            redactor: None,
         };
         old.migrate_with(&before).unwrap();
         old.conn

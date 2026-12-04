@@ -10,6 +10,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Store, StoreError, parsed};
+use crate::ports::github::redact::Known;
 use crate::types::{TicketId, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1178,8 +1179,38 @@ impl Store {
         Ok(headline.flatten())
     }
 
-    /// Insert `post`, ignoring its id, and return it with the id given.
+    /// The store with `redactor` run over every post's body and headline
+    /// before it is stored.
+    pub fn with_redactor(mut self, redactor: Known) -> Store {
+        self.redactor = Some(redactor);
+        self
+    }
+
+    /// `text` as the redactor leaves it, with the yard tokens this store
+    /// issued; unchanged when the store has no redactor.
+    fn redacted(&self, text: &str) -> String {
+        match &self.redactor {
+            Some(redactor) => redactor.redact(text, &[], &|word| {
+                matches!(
+                    self.token_by_hash(&crate::service::actor::hash(word)),
+                    Ok(Some(_))
+                )
+            }),
+            None => text.to_string(),
+        }
+    }
+
+    /// Insert `post`, ignoring its id, and return it with the id given. Its
+    /// body and headline go through the redactor first, whoever wrote it.
     pub(super) fn insert_post(&self, post: Post) -> Result<Post, StoreError> {
+        let post = Post {
+            body: self.redacted(&post.body),
+            headline: post
+                .headline
+                .as_deref()
+                .map(|headline| self.redacted(headline)),
+            ..post
+        };
         let id: i64 = self.conn.query_row(
             "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc,
                                 headline)
@@ -1473,6 +1504,53 @@ mod tests {
         ));
         // Only the two posts addressed to all were written; the refused ones left no row.
         assert_eq!(store.read_posts(&filter("all")).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_post_body_headline_and_title_are_redacted_on_write() {
+        let (store, _) = store();
+        let store = store.with_redactor(Known::new(
+            vec!["ghp_loadedsecret1234".to_string()],
+            None,
+            vec!["lane-host".to_string()],
+        ));
+        let leak = "yard on acme/app: ghp_loadedsecret1234 in /Users/someone/notes on LANE-HOST";
+        let clean = "yard on acme/app: [redacted] in ~/notes on [host]";
+        let note = store
+            .new_post(&post("owner", "all", PostKind::Note, leak))
+            .unwrap();
+        assert_eq!(note.body, clean);
+        assert_eq!(store.post(note.id).unwrap().body, clean);
+        let headed = store
+            .new_post_headed(
+                &post("surveyor", "owner", PostKind::Note, "body"),
+                &[],
+                &[],
+                Some(leak),
+            )
+            .unwrap();
+        assert_eq!(
+            store.post_headline(headed.id).unwrap().as_deref(),
+            Some(clean)
+        );
+        let question = serde_json::json!({
+            "topic": "yard", "keep_list": false, "title": leak, "context": [],
+            "options": [], "recommendation": "r",
+        });
+        let asked = store
+            .new_post(&post(
+                "surveyor",
+                "owner",
+                PostKind::Question,
+                &question.to_string(),
+            ))
+            .unwrap();
+        let stored = QuestionBody::parse(&store.post(asked.id).unwrap().body).unwrap();
+        assert_eq!(stored.title, clean);
+        assert_eq!(
+            store.post_headline(asked.id).unwrap().as_deref(),
+            Some(clean)
+        );
     }
 
     #[test]
@@ -1974,6 +2052,7 @@ mod tests {
             ending: Default::default(),
             routing: Default::default(),
             hints: Default::default(),
+            redactor: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -2018,6 +2097,7 @@ mod tests {
             ending: Default::default(),
             routing: Default::default(),
             hints: Default::default(),
+            redactor: None,
         };
         let upto = super::super::MIGRATIONS
             .iter()
@@ -2510,6 +2590,7 @@ mod thread_tests {
             ending: Default::default(),
             routing: Default::default(),
             hints: Default::default(),
+            redactor: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -2547,6 +2628,7 @@ mod thread_tests {
             ending: Default::default(),
             routing: Default::default(),
             hints: Default::default(),
+            redactor: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all

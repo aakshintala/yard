@@ -968,6 +968,7 @@ mod tests {
             ending: Default::default(),
             routing: Default::default(),
             hints: Default::default(),
+            redactor: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -1064,6 +1065,7 @@ mod tests {
             ending: Default::default(),
             routing: Default::default(),
             hints: Default::default(),
+            redactor: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all

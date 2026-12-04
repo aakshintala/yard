@@ -264,6 +264,10 @@ pub struct Store {
     routing: ParkRouting,
     /// Each repo's `environment_hints`, added to the park of its tickets.
     hints: std::collections::BTreeMap<String, Vec<crate::config::EnvironmentHint>>,
+    /// The redactor every board post's body and headline go through on
+    /// write (descriptions.md, section 4): from config in `yardd` and the
+    /// CLI; a store opened without it redacts nothing.
+    redactor: Option<crate::ports::github::redact::Known>,
 }
 
 impl Store {
@@ -312,7 +316,8 @@ impl Store {
     ) -> Result<Store, StoreError> {
         let store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?
             .with_routing(config.park_routing())
-            .with_environment_hints(config);
+            .with_environment_hints(config)
+            .with_redactor(crate::ports::github::redact::Known::from_config(config));
         store.route_backfilled()?;
         Ok(store)
     }
@@ -341,6 +346,7 @@ impl Store {
             ending: Default::default(),
             routing: ParkRouting::default(),
             hints: Default::default(),
+            redactor: None,
         };
         store.migrate()?;
         Ok(store)
@@ -776,6 +782,7 @@ mod tests {
             ending: Default::default(),
             routing: Default::default(),
             hints: Default::default(),
+            redactor: None,
         };
         store
             .conn
@@ -1095,6 +1102,7 @@ mod tests {
             ending: Default::default(),
             routing: Default::default(),
             hints: Default::default(),
+            redactor: None,
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),
