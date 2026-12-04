@@ -522,6 +522,8 @@ fn a_verify_job_lists_the_findings_in_its_prompt_and_returns_the_open_ids() {
             new: vec![],
             surveyor: vec![],
             preexisting: vec![],
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
         }
     );
     let prompt = fs::read_to_string(setup.root.join("state/t-3-verify-1-1/prompt.md")).unwrap();
@@ -916,6 +918,8 @@ fn every_block_kind_reads_a_status_line_with_no_trailing_newline() {
                 new: vec![],
                 surveyor: vec![],
                 preexisting: vec![],
+                causes: Vec::new(),
+                elsewhere: Vec::new(),
             },
         ),
     ] {
@@ -1437,6 +1441,8 @@ fn an_existing_job_dirs_inputs_are_never_rewritten() {
             new: vec![],
             surveyor: vec![],
             preexisting: vec![],
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
         }
     );
     // No temp dir is left beside the job dirs.
@@ -1612,6 +1618,8 @@ fn only_a_single_block_at_the_end_of_the_output_is_accepted() {
         new: vec![],
         surveyor: vec![],
         preexisting: vec![],
+        causes: Vec::new(),
+        elsewhere: Vec::new(),
     });
 
     assert_eq!(
@@ -1714,6 +1722,8 @@ fn a_verify_adds_findings_and_holds_undecided_ones_for_surveyor() {
             new: vec!["a.rs:3: leaks".to_string()],
             surveyor: vec![FindingId(7)],
             preexisting: vec![],
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
         })
     );
     assert_eq!(
@@ -1873,6 +1883,8 @@ fn a_verify_names_preexisting_findings_it_was_sent_and_closes() {
             new: vec![],
             surveyor: vec![],
             preexisting: vec![FindingId(7)],
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
         })
     );
     assert_eq!(
@@ -1883,6 +1895,48 @@ fn a_verify_names_preexisting_findings_it_was_sent_and_closes() {
         verify("```yard-verify\n{\"open\": [7], \"preexisting\": [7]}\n```"),
         None
     );
+}
+
+/// A verify may change the cause of a finding it was sent and name defects
+/// seen elsewhere; both fields may be left out. A cause for a finding it was
+/// not sent, a cause a verify may not give, or a cause on a pre-existing
+/// finding fails the parse.
+#[test]
+fn a_verify_changes_causes_of_findings_it_was_sent_and_names_defects_elsewhere() {
+    let sent = [FindingId(7), FindingId(8)];
+    let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
+    assert_eq!(
+        verify(
+            "```yard-verify\n{\"open\": [7, 8], \"causes\": {\"8\": \"test_gap\", \"7\": \
+             \"environment\"}, \"elsewhere\": [\"src/a.rs:3: leaks\"]}\n```"
+        ),
+        Some(JobOutput::Verify {
+            open: vec![FindingId(7), FindingId(8)],
+            new: vec![],
+            surveyor: vec![],
+            preexisting: vec![],
+            causes: vec![
+                (FindingId(7), Cause::Environment),
+                (FindingId(8), Cause::TestGap)
+            ],
+            elsewhere: vec!["src/a.rs:3: leaks".to_string()],
+        })
+    );
+    let refused = [
+        "{\"open\": [], \"causes\": {\"9\": \"test_gap\"}}",
+        "{\"open\": [], \"causes\": {\"7\": \"regression\"}}",
+        "{\"open\": [], \"causes\": {\"7\": \"older\"}}",
+        "{\"open\": [], \"causes\": {\"7\": \"disputed\"}}",
+        "{\"open\": [], \"causes\": {\"7\": \"mixed\"}}",
+        "{\"open\": [8], \"preexisting\": [7], \"causes\": {\"7\": \"test_gap\"}}",
+    ];
+    for block in refused {
+        assert_eq!(
+            verify(&format!("```yard-verify\n{block}\n```")),
+            None,
+            "{block}"
+        );
+    }
 }
 
 /// A review or verify job never runs on the family that writes the change.

@@ -8,7 +8,9 @@ Each finding shows the fix's claim beside it. The unclaimed ones, those the fix 
 - `UNDECIDED` findings, and findings that show the cause `spec_gap`, close when the fix proposes the answer as a doc line in this branch. If that line changes what a user sees, it stays open and goes to surveyor: list it in `surveyor`. If it is internal, judge the doc line against the code.
 - Anything else is `OPEN`.
 
-You may add a new finding only when it is a P1 (wrong results, a crash, lost data or a security hole) that the fix diff itself introduces. Nothing else is new.
+Each finding shows its cause after its id. When the evidence shows another cause, give it in `causes`: `implementation`, `test_gap`, `spec_gap`, or `environment` when the host or a tool failed and the change did not. Leave out a finding whose cause stands. A finding in `preexisting` takes the cause `older`; do not list it in `causes`.
+
+You may add a new finding only when it is a P1 (wrong results, a crash, lost data or a security hole) on a line the fix diff added or changed. Its cause is `regression`. A defect you see anywhere else is not a finding: put it in `elsewhere`, one string each, and it becomes a ticket.
 
 ## Findings
 
@@ -17,8 +19,8 @@ You may add a new finding only when it is a P1 (wrong results, a crash, lost dat
 
 {{brief}}
 
-Write no other `yard-verify` block anywhere in your reply: a second block, or any text after the block other than the one `STATUS:` line, fails the job. Only your last message is read: put the block and the `STATUS:` line together in that one message, not in separate messages. End your reply with exactly one block in this form, followed only by the single `STATUS:` line you are asked to end with: the ids still open, any new P1 findings, of the open ids those held for surveyor, and the ids that are pre-existing. All may be empty:
+Write no other `yard-verify` block anywhere in your reply: a second block, or any text after the block other than the one `STATUS:` line, fails the job. Only your last message is read: put the block and the `STATUS:` line together in that one message, not in separate messages. End your reply with exactly one block in this form, followed only by the single `STATUS:` line you are asked to end with: the ids still open, any new P1 findings, of the open ids those held for surveyor, the ids that are pre-existing, the causes you changed, and the defects seen elsewhere. All may be empty:
 
 ```yard-verify
-{"open": [12], "new": ["src/widget.rs:51: the fix leaks the file handle"], "surveyor": [], "preexisting": [14]}
+{"open": [12], "new": ["src/widget.rs:51: the fix leaks the file handle"], "surveyor": [], "preexisting": [14], "causes": {"12": "test_gap"}, "elsewhere": []}
 ```

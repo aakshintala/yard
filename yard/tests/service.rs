@@ -731,6 +731,8 @@ fn settle_closes_findings_held_for_surveyor_with_a_ruling() {
             new: Vec::new(),
             surveyor: vec![yard::types::FindingId(1)],
             preexisting: Vec::new(),
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
         };
         jobs.script(JobKind::Verify, JobState::Succeeded, verify);
     }
@@ -3421,6 +3423,8 @@ fn under_on_settle_is_surveyors_and_carries_its_name() {
             new: Vec::new(),
             surveyor: vec![yard::types::FindingId(1)],
             preexisting: Vec::new(),
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
         };
         jobs.script(JobKind::Verify, JobState::Succeeded, verify);
     }
@@ -3527,6 +3531,8 @@ fn a_role_granted_settle_by_the_config_settles() {
             new: Vec::new(),
             surveyor: vec![yard::types::FindingId(1)],
             preexisting: Vec::new(),
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
         };
         jobs.script(JobKind::Verify, JobState::Succeeded, verify);
     }

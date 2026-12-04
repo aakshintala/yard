@@ -899,6 +899,8 @@ fn rounds_alert_from_round_4_and_round_6_waits_for_an_acknowledgement() {
             new: vec!["The widget drops its fifth item.".to_string()],
             surveyor: Vec::new(),
             preexisting: Vec::new(),
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
         };
         world
             .jobs
@@ -965,6 +967,8 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
             new: vec!["Still off by one.".to_string()],
             surveyor: Vec::new(),
             preexisting: Vec::new(),
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
         };
         world
             .jobs
@@ -1052,6 +1056,8 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
             new: Vec::new(),
             surveyor: Vec::new(),
             preexisting: Vec::new(),
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
         };
         world
             .jobs
@@ -4101,6 +4107,8 @@ fn a_behaviour_finding_blocks_and_the_scoped_verify_may_add_one_from_the_fix_dif
         new: vec!["src/widget.rs:12: the fix leaks the handle".to_string()],
         surveyor: Vec::new(),
         preexisting: Vec::new(),
+        causes: Vec::new(),
+        elsewhere: Vec::new(),
     };
     world
         .jobs
@@ -4144,6 +4152,8 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
         new: Vec::new(),
         surveyor: vec![FindingId(1)],
         preexisting: Vec::new(),
+        causes: Vec::new(),
+        elsewhere: Vec::new(),
     };
     world
         .jobs
@@ -4199,6 +4209,8 @@ fn a_finding_held_for_surveyor_is_not_sent_to_the_next_fix() {
         new: Vec::new(),
         surveyor: vec![FindingId(1)],
         preexisting: Vec::new(),
+        causes: Vec::new(),
+        elsewhere: Vec::new(),
     };
     world
         .jobs
@@ -4249,6 +4261,8 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         new: Vec::new(),
         surveyor: vec![a],
         preexisting: Vec::new(),
+        causes: Vec::new(),
+        elsewhere: Vec::new(),
     };
     world
         .jobs
@@ -4513,6 +4527,8 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
         new: Vec::new(),
         surveyor: Vec::new(),
         preexisting: vec![FindingId(1)],
+        causes: Vec::new(),
+        elsewhere: Vec::new(),
     };
     world
         .jobs
@@ -6022,6 +6038,8 @@ fn a_refusal_retried_on_one_commit_is_retried_again_on_a_later_commit() {
         new: vec!["src/widget.rs:12: the fix leaks the handle".to_string()],
         surveyor: Vec::new(),
         preexisting: Vec::new(),
+        causes: Vec::new(),
+        elsewhere: Vec::new(),
     };
     world
         .jobs

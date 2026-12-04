@@ -9,7 +9,7 @@ use super::step::ParkReport;
 use crate::ports::git::Worktree;
 use crate::ports::github::RunAttempt;
 use crate::ports::job_runner::{Description, JobKind};
-use crate::store::{Cause, EventRow, ReviewKind};
+use crate::store::{Cause, Causes, EventRow, ReviewKind};
 use crate::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, ReviewId, TicketId, Tier};
 
 /// A step that finishes appends `<step>.done`. A name this build does not know
@@ -172,6 +172,10 @@ pub enum Event {
         finding: FindingId,
         ticket: TicketId,
     },
+    /// A ticket was filed for `text`: a verify saw a defect in code the fix
+    /// did not touch. Filed once per text across every record.
+    #[serde(rename = "sighting.filed")]
+    SightingFiled { text: String, ticket: TicketId },
     #[serde(rename = "review.done")]
     Reviewed {
         job: JobId,
@@ -214,6 +218,11 @@ pub enum Event {
         /// Of `open`, the `UNDECIDED` findings held for surveyor.
         #[serde(default)]
         surveyor: Vec<FindingId>,
+        /// Each cause this verify set: those it changed, `older` for each
+        /// pre-existing finding and `regression` for each it added. Absent
+        /// when it set none.
+        #[serde(default, skip_serializing_if = "Causes::is_empty")]
+        causes: Causes,
     },
     /// A role settled open findings, held for surveyor or not; they are
     /// closed.
