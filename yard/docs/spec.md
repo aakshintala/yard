@@ -102,7 +102,7 @@ Rules:
 - Branch updates merge main into the branch and never rebase. A merge conflict gets up to two mechanical tries (merge, rebuild, recheck) between parks.
 - A failed check is rerun once. If it then passes, the test is recorded; a second sighting files a flake ticket.
 - A test that fails on the base commit too while CI is green files a host ticket and does not park the lane. CI is the merge gate.
-- Lanes start automatically from the ready list up to the lane cap per host. Flywheel sets the caps.
+- Lanes start automatically from the ready list up to the lane cap per host. Any role sets the caps, never above the host's ceiling (identities.md section 1); flywheel is asked first.
 - Sweep tickets keep exclusivity: a sweep's claim on its paths blocks other lanes from those paths. Ordinary tickets claim no paths.
 
 Leaving the common path:

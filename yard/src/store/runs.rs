@@ -428,7 +428,7 @@ impl Store {
     /// Append the event `event` makes for `job` of `ticket` unless the job
     /// ended before `since`: a job still running, or one that ended at or
     /// after `since`, gets it. The read and the write are one transaction, so
-    /// no job ends between them. Returns whether it appended.
+    /// no job ends between them (it joins the caller's, when there is one). Returns whether it appended.
     pub fn append_unless_ended_before(
         &self,
         ticket: TicketId,
@@ -436,7 +436,7 @@ impl Store {
         since: Timestamp,
         event: impl FnOnce() -> Result<(String, Value), StoreError>,
     ) -> Result<bool, StoreError> {
-        let tx = self.transaction()?;
+        let tx = self.join()?;
         let append: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM jobs WHERE id = ?1
                             AND (state IS NULL OR ended_at >= ?2))",
@@ -447,7 +447,9 @@ impl Store {
             let (name, payload) = event()?;
             self.append_event(ticket, &name, &payload)?;
         }
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(append)
     }
 
