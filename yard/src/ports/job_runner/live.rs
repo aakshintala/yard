@@ -104,8 +104,9 @@ pub const RECORD_FIELDS: [&str; 8] = [
 /// `{"findings": [{"text": "...", "cause": "implementation"}, ...]}`.
 pub const REVIEW_BLOCK: &str = "yard-review";
 /// The fenced block a verify job ends with: `{"open": [<finding id>, ...]}`,
-/// and optionally `"new": ["..."]`, `"surveyor": [<finding id>, ...]` and
-/// `"preexisting": [<finding id>, ...]`.
+/// and optionally `"new": ["..."]`, `"surveyor": [<finding id>, ...]`,
+/// `"preexisting": [<finding id>, ...]`, `"causes": {"<finding id>": "<cause>"}`
+/// and `"elsewhere": ["..."]`.
 pub const VERIFY_BLOCK: &str = "yard-verify";
 /// The fenced block a question pass ends with: `{"questions": ["...", ...]}`.
 pub const QUESTIONS_BLOCK: &str = "yard-questions";
@@ -1408,17 +1409,40 @@ fn fill(template: &str, spec: &JobSpec) -> String {
         ),
         None => (String::new(), String::new()),
     };
-    template
-        .replace("{{ticket}}", &spec.ticket.to_string())
-        .replace("{{main}}", &main)
-        .replace("{{files}}", &files)
-        .replace("{{findings}}", &findings)
-        .replace("{{brief}}", &spec.brief)
-        // Last: the diff may quote a brief's own placeholders.
-        .replace(
-            "{{resolution}}",
-            spec.merge_review.as_deref().unwrap_or_default(),
-        )
+    let ticket = spec.ticket.to_string();
+    let resolution = spec.merge_review.as_deref().unwrap_or_default();
+    // One pass over the template: a value is never searched for placeholders,
+    // so a finding, a diff or a brief that quotes `{{docs}}` reaches the job as
+    // written.
+    let mut filled = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        filled.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let value = [
+            ("{{ticket}}", ticket.as_str()),
+            ("{{main}}", main.as_str()),
+            ("{{files}}", files.as_str()),
+            ("{{findings}}", findings.as_str()),
+            ("{{docs}}", spec.docs.as_str()),
+            ("{{brief}}", spec.brief.as_str()),
+            ("{{resolution}}", resolution),
+        ]
+        .into_iter()
+        .find(|(name, _)| rest.starts_with(name));
+        match value {
+            Some((name, value)) => {
+                filled.push_str(value);
+                rest = &rest[name.len()..];
+            }
+            None => {
+                filled.push_str("{{");
+                rest = &rest[2..];
+            }
+        }
+    }
+    filled.push_str(rest);
+    filled
 }
 
 /// The JSON in the fenced block tagged `tag`, when the text holds exactly one
@@ -1499,6 +1523,10 @@ struct VerifyBlock {
     surveyor: Vec<i64>,
     #[serde(default)]
     preexisting: Vec<i64>,
+    #[serde(default)]
+    causes: std::collections::BTreeMap<i64, Cause>,
+    #[serde(default)]
+    elsewhere: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -1566,18 +1594,40 @@ fn parse(kind: JobKind, text: &str, sent: &[FindingId]) -> Result<JobOutput, Unp
             let surveyor: Vec<FindingId> = parsed.surveyor.into_iter().map(FindingId).collect();
             let preexisting: Vec<FindingId> =
                 parsed.preexisting.into_iter().map(FindingId).collect();
-            let known = open.iter().chain(&preexisting).all(|id| sent.contains(id));
+            let causes: Vec<(FindingId, Cause)> = parsed
+                .causes
+                .into_iter()
+                .map(|(id, cause)| (FindingId(id), cause))
+                .collect();
+            if let Some((_, cause)) = causes
+                .iter()
+                .find(|(_, cause)| !Cause::VERIFY.contains(cause))
+            {
+                return Err(Unparsed::NoBlock(format!(
+                    "the `{VERIFY_BLOCK}` block gives a cause a verify may not give: {cause}"
+                )));
+            }
+            let known = open
+                .iter()
+                .chain(&preexisting)
+                .chain(causes.iter().map(|(id, _)| id))
+                .all(|id| sent.contains(id));
             let once = distinct(&open) && distinct(&surveyor) && distinct(&preexisting);
             // A finding held for surveyor stays open until surveyor settles it.
             let held = surveyor.iter().all(|id| open.contains(id));
-            // A pre-existing finding closes here, so it cannot stay open too.
-            let apart = !preexisting.iter().any(|id| open.contains(id));
+            // A pre-existing finding closes here, so it cannot stay open too,
+            // and its cause is `older`, so it takes no other.
+            let apart = !preexisting
+                .iter()
+                .any(|id| open.contains(id) || causes.iter().any(|(named, _)| named == id));
             match known && once && held && apart {
                 true => Ok(JobOutput::Verify {
                     open,
                     new: parsed.new,
                     surveyor,
                     preexisting,
+                    causes,
+                    elsewhere: parsed.elsewhere,
                 }),
                 false => Err(Unparsed::Invalid),
             }

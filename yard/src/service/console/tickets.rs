@@ -559,6 +559,9 @@ fn step_text(event: &Event) -> Option<String> {
         Event::FlakeFiled { test, ticket } => format!("Filed {ticket} for flaky {test}"),
         Event::HostFiled { test, ticket } => format!("Filed {ticket} for host failure {test}"),
         Event::FindingFiled { ticket, .. } => format!("Filed {ticket} for an older finding"),
+        Event::SightingFiled { ticket, .. } => {
+            format!("Filed {ticket} for a defect outside the fix")
+        }
         Event::Reviewed { findings, kind, .. } => {
             let what = match kind {
                 crate::store::ReviewKind::Code => "Code review",

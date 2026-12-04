@@ -444,6 +444,34 @@ impl Store {
         Ok(written == 1)
     }
 
+    /// Keep what a red main's failed checks read as, or forget it with
+    /// `None`, for the brief to name (parks.md section 1).
+    pub fn set_main_failed(&self, repo: &str, detail: Option<&str>) -> Result<(), StoreError> {
+        match detail {
+            Some(detail) => self.conn.execute(
+                "INSERT INTO main_failed (repo, detail) VALUES (?1, ?2)
+                 ON CONFLICT (repo) DO UPDATE SET detail = excluded.detail",
+                params![repo, detail],
+            )?,
+            None => self
+                .conn
+                .execute("DELETE FROM main_failed WHERE repo = ?1", [repo])?,
+        };
+        Ok(())
+    }
+
+    /// The failed checks last read for red main `repo`.
+    pub fn main_failed(&self, repo: &str) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT detail FROM main_failed WHERE repo = ?1",
+                [repo],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Every change of a main from `since` on, oldest first.
     pub fn main_changes_since(&self, since: Timestamp) -> Result<Vec<MainChange>, StoreError> {
         let mut statement = self

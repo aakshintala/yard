@@ -35,6 +35,8 @@ pub struct FakeGit {
     deleted: RefCell<Vec<String>>,
     unchanged: Cell<u32>,
     changed_paths: RefCell<Vec<String>>,
+    /// Paths `on_main` leaves out: every other path is at main.
+    not_on_main: RefCell<Vec<String>>,
     /// Calls to `is_ancestor` left before the head moves, and where to.
     moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
     /// A conflicted merge left in progress: the head, main and the paths.
@@ -118,6 +120,7 @@ impl FakeGit {
             deleted: RefCell::new(Vec::new()),
             unchanged: Cell::new(0),
             changed_paths: RefCell::new(Vec::new()),
+            not_on_main: RefCell::new(Vec::new()),
             moves_on_ancestor: RefCell::new(None),
             merging: RefCell::new(None),
             repair: Cell::new(FakeRepair::Merged),
@@ -203,6 +206,11 @@ impl FakeGit {
     /// to commit; the call after them says it has.
     pub fn leave_unchanged_for(&self, times: u32) {
         self.unchanged.set(times);
+    }
+
+    /// Paths `on_main` leaves out from now on, as files main does not have.
+    pub fn set_not_on_main(&self, paths: &[&str]) {
+        *self.not_on_main.borrow_mut() = paths.iter().map(|path| path.to_string()).collect();
     }
 
     /// What `changed_paths` returns from now on: the files the branch changes
@@ -483,6 +491,15 @@ impl Git for FakeGit {
 
     fn changed_paths(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {
         Ok(self.changed_paths.borrow().clone())
+    }
+
+    fn on_main(&self, _worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError> {
+        let absent = self.not_on_main.borrow();
+        Ok(paths
+            .iter()
+            .filter(|path| !absent.contains(path))
+            .cloned()
+            .collect())
     }
 
     fn changed(&self, _worktree: &Worktree) -> Result<bool, PortError> {

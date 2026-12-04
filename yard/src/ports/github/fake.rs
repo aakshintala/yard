@@ -112,8 +112,11 @@ impl FakeGitHub {
             checks: vec![Check {
                 name: "ci".to_string(),
                 state,
-                run: Some(RunAttempt { run: 1, attempt }),
+                // As the live adapter reads them: only a failed check has its
+                // run (a pending one's comes from `pending_runs`).
+                run: (state != CheckState::Pending).then_some(RunAttempt { run: 1, attempt }),
                 queued: state == CheckState::Pending,
+                platform: None,
             }],
             conflicting: false,
             merge_commit: None,
@@ -618,6 +621,23 @@ impl GitHub for FakeGitHub {
                 message: format!("#{issue}: GitHub answered 404"),
             }),
         }
+    }
+
+    /// The unfinished checks of the PR at `reference`, each with run 1 on
+    /// `ubuntu-latest`, as the live adapter's extra reads give them.
+    fn pending_runs(&self, _repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
+        let prs = self.prs.borrow();
+        let found = prs.iter().rev().find(|pr| pr.head.0 == reference);
+        Ok(found
+            .into_iter()
+            .flat_map(|pr| &pr.checks)
+            .filter(|check| check.state == CheckState::Pending)
+            .map(|check| Check {
+                run: check.run.or(Some(RunAttempt { run: 1, attempt: 1 })),
+                platform: Some("ubuntu-latest".to_string()),
+                ..check.clone()
+            })
+            .collect())
     }
 }
 

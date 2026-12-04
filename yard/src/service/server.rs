@@ -735,7 +735,9 @@ fn issue_gh_token(
 
 /// The `yard status` payload and its text: launching, red mains, running
 /// tickets, `parked` (the ids this host holds that are stopped), `parks`
-/// (every parked ticket with its reason, taker and since when) and builds.
+/// (every parked ticket with its reason, taker and since when), builds and
+/// `conditions` (every open wait condition: name, role, since when, the
+/// tickets waiting, whether it alerted, and what its alert names).
 /// `GET /api/status` returns the same payload.
 pub fn status(
     config: &Config,
@@ -749,6 +751,7 @@ pub fn status(
     }
     let parked = parked(&store, &held)?;
     let parks = store.parks()?;
+    let conditions = store.open_conditions()?;
     let (here, running) = held_and_running(&store, config, shared, &config.service.host)?;
     let lanes = lanes_in_use(&store, &here, &running, None)?;
     let lane_cap = dispatcher::caps(&store, config, shared, &config.service.host)?.lanes;
@@ -813,6 +816,14 @@ pub fn status(
             "taker": park.taker,
             "since": park.since,
         })).collect::<Vec<_>>(),
+        "conditions": conditions.iter().map(|open| json!({
+            "name": open.name,
+            "role": open.role,
+            "since": open.since,
+            "tickets": open.tickets,
+            "alerted": open.alerted,
+            "detail": open.detail,
+        })).collect::<Vec<_>>(),
         "lanes": {"in_use": lanes.taking.len(), "cap": lane_cap},
         "builds": {"in_use": slots.in_use(), "cap": slots.cap()},
         "hosts": hosts,
@@ -857,6 +868,19 @@ pub fn status(
             park.taker,
             age(minutes)
         );
+    }
+    for open in &conditions {
+        let minutes = (now.0 - open.since.0).max(0) / 60_000;
+        text += &format!(
+            "\nwait: {}\t{}\t{} tickets\t{}",
+            open.name,
+            open.role,
+            open.tickets.len(),
+            age(minutes)
+        );
+        if let Some(detail) = &open.detail {
+            text += &format!("\t{detail}");
+        }
     }
     Ok((value, text))
 }

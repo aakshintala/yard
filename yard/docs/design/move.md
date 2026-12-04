@@ -303,7 +303,7 @@ hint = "This test will not start inside the product's own session. Set the mark 
 
 The text matched is the park's `seen` before hints are added; each matching hint is added once.
 
-`pattern` is matched as a case-sensitive substring of a park's text, whatever its reason. The hint is added to the park's `seen`. The taker sets the mark and unparks; the ticket does not go back to the old tools. The mark arrives with V4c; until then the taker moves the ticket by hand.
+`pattern` is matched as a case-sensitive substring of a park's text, whatever its reason. The hint is added to the park's `seen`. The taker sets the mark and unparks; the ticket does not go back to the old tools. The mark arrives with V4b; until then the taker moves the ticket by hand.
 
 ## Open
 
@@ -324,7 +324,7 @@ The text matched is the park's `seen` before hints are added; each matching hint
 
 ## Tickets
 
-Each is filed by the coordinator. V1 to V4 are needed for the trial; V5 to V7 for the switch; V8 before flake tickets move.
+Each is filed by the coordinator. V1 to V4b are needed for the trial; V5 to V7 for the switch; V8 before flake tickets move.
 
 ### V1. Labels, milestone and branch on a ticket
 
@@ -351,19 +351,23 @@ Done when:
 - [ ] Closed issues and all comments are stored and indexed by the import; `yard archive search` and `show` work; nothing in the archive is offered by the dispatcher.
 - [ ] Tests: a ruling id in a closed issue's comment is found by search; an issue with a skip label is not in the archive.
 
-### V4. Docs named in briefs; environment hints
+V4 is cut in two (ruling on t-72): V4a needs V1 only; V4b needs models.md M1.
+
+### V4a. Docs named in briefs
+
+Depends on: V1.
 
 Done when:
-- [ ] `[repos."<owner>/<name>".docs]` loads and `{{docs}}` is filled as section 9 gives it, in every brief that has `{{brief}}`.
+- [x] `[repos."<owner>/<name>".docs]` loads and `{{docs}}` is filled as section 9 gives it, in every brief that has `{{brief}}`.
+- [x] Tests: a ticket with an area label gets that label's docs; a fix whose diff touches a mapped path gets that path's docs; a missing file is left out.
+
+### V4b. The harness mark and environment hints
+
+Depends on: models.md M1; identities marks ticket, parks P2. Replaces V4c.
+
+Done when:
+- [ ] `not-harness:<name>` is a mark; every job on a marked ticket, reviews and verifies included, skips that harness's entries and waits when none is left; `yard ticket mark --clear not-harness:<name> --all <repo>` removes it from every ticket of the repo.
 - [ ] A park whose text matches an `environment_hints` pattern carries the hint in `seen`, for any reason; tests for `job_failed` and a failed check, and that a second park of the same ticket does not double the hint.
-- [ ] Tests: a ticket with an area label gets that label's docs; a fix whose diff touches a mapped path gets that path's docs; a missing file is left out.
-
-### V4c. The harness mark
-
-Depends on: identities marks ticket, parks P2.
-
-Done when:
-- [ ] `not-harness:<name>` is a mark; every job on a marked ticket, reviews and verifies included, skips that harness's entries and waits when none is left; `--clear ... --all <repo>` removes it from every ticket of the repo.
 
 ### V5. Issues in, tickets out
 

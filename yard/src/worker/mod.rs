@@ -1024,6 +1024,9 @@ impl Worker {
                 GitCall::DiffStat { worktree } => {
                     json(serde_json::to_value(git.diff_stat(&worktree)?))
                 }
+                GitCall::OnMain { worktree, paths } => {
+                    json(serde_json::to_value(git.on_main(&worktree, &paths)?))
+                }
                 GitCall::AheadOfMain { worktree } => {
                     json(serde_json::to_value(git.ahead_of_main(&worktree)?))
                 }

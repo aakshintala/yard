@@ -39,7 +39,7 @@ use crate::ports::git::live::LiveGit;
 use crate::ports::git::remote::RemoteGit;
 use crate::ports::github::live::TokenCache;
 use crate::ports::github::redact::{Redacting, Redactor};
-use crate::ports::github::{BaseCi, GitHub};
+use crate::ports::github::{BaseCi, Check, GitHub};
 use crate::ports::job_runner::live::LiveJobRunner;
 use crate::ports::job_runner::remote::{RemoteJobRunner, Workers};
 use crate::ports::job_runner::{JobHandle, JobRunner, Usage};
@@ -245,6 +245,12 @@ pub trait Lanes: Send + Sync {
     /// CI on the head of the repo's base branch.
     fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError>;
 
+    /// The failed checks on the head of the repo's base branch, named in
+    /// the alert of a red main. None where they cannot be read.
+    fn main_failed(&self, _repo: &str) -> Result<Vec<Check>, ConductorError> {
+        Ok(Vec::new())
+    }
+
     /// Stop the ticket's unfinished jobs on this host through [`stop_jobs`],
     /// after yardd stopped the ticket, or only those under `keys`. Lanes
     /// that start no job of their own have none to stop.
@@ -343,13 +349,14 @@ pub fn run_pass(
         retry: Duration::from_secs(config.service.wait_secs),
     };
     let repo = ports.store.ticket(ticket)?.repo;
-    let (deep_paths, ci_start, required_checks, environment_hints, merge) =
+    let (deep_paths, ci_start, required_checks, environment_hints, docs, merge) =
         match config.repos.get(&repo) {
             Some(repo) => (
                 repo.deep_paths.clone(),
                 repo.ci_start(),
                 repo.required_checks.clone(),
                 repo.environment_hints.clone(),
+                repo.docs.clone(),
                 repo.merge_measure(),
             ),
             None => (
@@ -357,6 +364,7 @@ pub fn run_pass(
                 crate::config::Repo::default_ci_start(),
                 Vec::new(),
                 Vec::new(),
+                crate::config::Docs::default(),
                 crate::config::MergeMeasure::default(),
             ),
         };
@@ -383,6 +391,7 @@ pub fn run_pass(
             required_checks,
             waits: config.waits,
             environment_hints,
+            docs,
             merge,
         },
     };
@@ -611,6 +620,11 @@ impl Lanes for LiveLanes {
     fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {
         let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
         Ok(live.github.base_ci(repo)?)
+    }
+
+    fn main_failed(&self, repo: &str) -> Result<Vec<Check>, ConductorError> {
+        let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.github.base_failed(repo)?)
     }
 
     fn adopt(

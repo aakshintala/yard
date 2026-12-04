@@ -1,6 +1,20 @@
-//! Wait conditions `yardd` alerts the owner to: a CI outage and a CI job
-//! queued too long. One record per condition; the alert and the note that
-//! clears it are `yardd`'s posts to `owner`.
+//! Wait conditions (`docs/design/parks.md`, section 1; D-148-1): a thing
+//! that clears by itself and holds tickets while it lasts. One record per
+//! condition, not per ticket; each ticket that waits on it is a holder. Its
+//! alert and the note that clears it are `yardd`'s posts to the role that
+//! can act, named by [`condition_roles`].
+//!
+//! | Name | Waits on | Reaches |
+//! |---|---|---|
+//! | `github` | GitHub not answering | switchyard, and flywheel as well |
+//! | `github:<repo>` | GitHub not answering for the repo | owner |
+//! | `host:<name>` | the host's worker not connected | switchyard |
+//! | `main:<repo>` | the repo's main red | flywheel |
+//! | `ci:<repo>` | a ticket's head checks past `[waits] ci_minutes` | switchyard |
+//! | `ci-queued:<repo>` | a required check queued past `ci_minutes` | owner |
+//!
+//! A row from before roles were stored has none; its `ci:<repo>` key is the
+//! GitHub outage, read as `github:<repo>`. No migration rewrites it.
 
 use rusqlite::{OptionalExtension, params};
 
@@ -8,50 +22,241 @@ use super::posts::{NewPost, PostKind};
 use super::{Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
+/// An open wait condition, as `yard status` and a brief show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenCondition {
+    pub name: String,
+    /// The role its alert goes to.
+    pub role: String,
+    pub since: Timestamp,
+    /// The tickets waiting on it.
+    pub tickets: Vec<TicketId>,
+    /// Whether its alert is written.
+    pub alerted: bool,
+    /// What the alert names: a red main's failed checks, the runs a CI wait
+    /// is stuck on.
+    pub detail: Option<String>,
+}
+
+/// Who hears of condition `name`: the role its alert and clearing note go
+/// to, and the other roles sent the same.
+pub fn condition_roles(name: &str) -> (&'static str, &'static [&'static str]) {
+    match name.split_once(':').map_or(name, |(kind, _)| kind) {
+        "github" if name == "github" => ("switchyard", &["flywheel"]),
+        "host" | "ci" => ("switchyard", &[]),
+        "main" => ("flywheel", &[]),
+        _ => ("owner", &[]),
+    }
+}
+
+/// Minutes from `since` to `now`, never below zero.
+fn minutes(since: i64, now: i64) -> i64 {
+    (now - since).max(0) / 60_000
+}
+
+/// The alert for condition `name`, open `minutes` with `tickets` waiting.
+fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) -> String {
+    let (kind, what) = name.split_once(':').unwrap_or((name, ""));
+    let head = match kind {
+        "github" if what.is_empty() => {
+            format!("GitHub has not answered for {minutes} minutes; {tickets} tickets wait on it.")
+        }
+        "github" => format!(
+            "GitHub has not answered calls for {what} for {minutes} minutes; \
+             {tickets} tickets wait."
+        ),
+        "host" => format!(
+            "The worker for {what} has not been connected for {minutes} minutes; \
+             {tickets} tickets wait on it."
+        ),
+        "main" => format!(
+            "Main of {what} has been red for {minutes} minutes; {tickets} tickets wait on it."
+        ),
+        "ci" => format!("{tickets} tickets of {what} wait past the limit on one head's checks."),
+        _ => String::new(),
+    };
+    let detail = detail.filter(|detail| !detail.is_empty());
+    let body = match (head.is_empty(), detail) {
+        (true, Some(detail)) => detail.to_string(),
+        (true, None) => format!("{name} has been open {minutes} minutes."),
+        (false, Some(detail)) => format!("{head} {detail}"),
+        (false, None) => head,
+    };
+    format!("Wait {name}: {body}")
+}
+
+/// The note that condition `name`, open `minutes`, cleared.
+fn clearing_note(name: &str, minutes: i64) -> String {
+    let (kind, what) = name.split_once(':').unwrap_or((name, ""));
+    let what = match kind {
+        "github" if what.is_empty() => "The GitHub outage".to_string(),
+        "github" => format!("The GitHub outage on {what}"),
+        "host" => format!("The worker for {what} is connected again: its absence"),
+        "main" => format!("Main of {what} is green again: the red main"),
+        "ci" => format!("The CI wait on {what}"),
+        "ci-queued" => format!("The queued CI job on {what}"),
+        _ => name.to_string(),
+    };
+    format!("Wait {name}: {what} cleared after {minutes} minutes.")
+}
+
+/// The name a stored row is read by: a row with no role is from before
+/// D-148-1, and its `ci:<repo>` was the GitHub outage. A head-checks wait
+/// is stored under `checks:<repo>` while such a row is open.
+fn read_name(key: &str, role: Option<&str>) -> String {
+    match (role, key.strip_prefix("ci:"), key.strip_prefix("checks:")) {
+        (None, Some(repo), _) => format!("github:{repo}"),
+        (_, _, Some(repo)) => format!("ci:{repo}"),
+        _ => key.to_string(),
+    }
+}
+
 impl Store {
-    /// Record that `ticket` waits on condition `key`, opening the condition
-    /// if it is not open. Returns when it opened.
-    pub fn condition_hold(&self, key: &str, ticket: TicketId) -> Result<Timestamp, StoreError> {
+    /// The key condition `name` is stored under. `github:<repo>` is the old
+    /// row's `ci:<repo>` while one is open. A head-checks `ci:<repo>` is its
+    /// own row, under `checks:<repo>` when that key is held by the old
+    /// outage row, so the two coexist and neither rewrites the other.
+    fn condition_key(&self, name: &str) -> Result<String, StoreError> {
+        let legacy = |key: &str| -> Result<bool, StoreError> {
+            Ok(self
+                .conn
+                .query_row(
+                    "SELECT 1 FROM conditions WHERE key = ?1 AND role IS NULL",
+                    [key],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some())
+        };
+        if let Some(repo) = name.strip_prefix("github:") {
+            let old = format!("ci:{repo}");
+            if legacy(&old)? {
+                return Ok(old);
+            }
+        }
+        if let Some(repo) = name.strip_prefix("ci:") {
+            let own = format!("checks:{repo}");
+            let open = self
+                .conn
+                .query_row(
+                    "SELECT 1 FROM conditions WHERE key = ?1",
+                    [&own],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            if open || legacy(name)? {
+                return Ok(own);
+            }
+        }
+        Ok(name.to_string())
+    }
+
+    /// Record that `ticket` waits on condition `name`, opening it if it is
+    /// not open. Returns when it opened.
+    pub fn condition_hold(&self, name: &str, ticket: TicketId) -> Result<Timestamp, StoreError> {
         let tx = self.join()?;
-        self.conn.execute(
-            "INSERT OR IGNORE INTO conditions (key, opened_at) VALUES (?1, ?2)",
-            params![key, self.now().0],
-        )?;
+        let key = self.condition_key(name)?;
+        let opened = self.open_condition(&key, name)?;
         self.conn.execute(
             "INSERT OR IGNORE INTO condition_holders (key, ticket) VALUES (?1, ?2)",
             params![key, ticket.0],
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(opened)
+    }
+
+    /// Open the row `key` for condition `name` when it is not open; return
+    /// when it opened.
+    fn open_condition(&self, key: &str, name: &str) -> Result<Timestamp, StoreError> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO conditions (key, opened_at, role) VALUES (?1, ?2, ?3)",
+            params![key, self.now().0, condition_roles(name).0],
         )?;
         let opened = self.conn.query_row(
             "SELECT opened_at FROM conditions WHERE key = ?1",
             [key],
             |row| row.get(0),
         )?;
-        if let Some(tx) = tx {
-            tx.commit()?;
-        }
         Ok(Timestamp(opened))
     }
 
-    /// Write `body` as `yardd`'s alert to `owner` for the open condition
-    /// `key`, once: the check and the write are one transaction, so two
-    /// passes cannot both write it. Returns whether it wrote.
-    pub fn condition_alert(&self, key: &str, body: &str) -> Result<bool, StoreError> {
+    /// Condition `name` is open with exactly `tickets` waiting and `detail`
+    /// as what its alert names: opened when it was not, its holders
+    /// replaced. For a condition `yardd` reads whole each tick: a host's
+    /// worker, a repo's main.
+    pub fn condition_set(
+        &self,
+        name: &str,
+        tickets: &[TicketId],
+        detail: Option<&str>,
+    ) -> Result<(), StoreError> {
         let tx = self.join()?;
-        let open: Option<Option<i64>> = self
+        let key = self.condition_key(name)?;
+        self.open_condition(&key, name)?;
+        self.conn
+            .execute("DELETE FROM condition_holders WHERE key = ?1", [&key])?;
+        for ticket in tickets {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO condition_holders (key, ticket) VALUES (?1, ?2)",
+                params![key, ticket.0],
+            )?;
+        }
+        self.conn.execute(
+            "UPDATE conditions SET detail = ?2 WHERE key = ?1",
+            params![key, detail],
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    /// Write condition `name`'s alert, once, when it has been open
+    /// `after_minutes`: the check and the write are one transaction, so two
+    /// passes cannot both write it. `detail`, when given, is stored as what
+    /// the alert names. Returns whether it wrote.
+    pub fn condition_alert(
+        &self,
+        name: &str,
+        after_minutes: u32,
+        detail: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        let tx = self.join()?;
+        let key = self.condition_key(name)?;
+        let row: Option<(i64, Option<i64>, Option<String>)> = self
             .conn
             .query_row(
-                "SELECT alert FROM conditions WHERE key = ?1",
-                [key],
-                |row| row.get(0),
+                "SELECT opened_at, alert, detail FROM conditions WHERE key = ?1",
+                [&key],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        if open != Some(None) {
+        let Some((opened, None, stored)) = row else {
+            return Ok(false);
+        };
+        let open = minutes(opened, self.now().0);
+        if open < i64::from(after_minutes) {
             return Ok(false);
         }
-        let post = self.new_post(&owner_post(PostKind::Alert, None, None, body))?;
+        let detail = detail.map(str::to_string).or(stored);
+        // A red main's alert names its failed checks: with none read yet, it
+        // waits for the read, which the dispatcher retries every tick.
+        if detail.is_none() && name.starts_with("main:") {
+            return Ok(false);
+        }
+        let tickets: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM condition_holders WHERE key = ?1",
+            [&key],
+            |row| row.get(0),
+        )?;
+        let body = alert_body(name, open, tickets as usize, detail.as_deref());
+        let post = self.condition_post(name, PostKind::Alert, None, &body)?;
         self.conn.execute(
-            "UPDATE conditions SET alert = ?2 WHERE key = ?1",
-            params![key, post.id],
+            "UPDATE conditions SET alert = ?2, detail = ?3 WHERE key = ?1",
+            params![key, post, detail],
         )?;
         if let Some(tx) = tx {
             tx.commit()?;
@@ -59,25 +264,99 @@ impl Store {
         Ok(true)
     }
 
-    /// `ticket` no longer waits on `key`. The last holder to release closes
-    /// the condition; one closed after its alert writes `note` from `yardd`
-    /// to `owner`, replying to the alert. Returns whether it closed.
-    pub fn condition_release(
-        &self,
-        key: &str,
-        ticket: TicketId,
-        note: impl FnOnce(Timestamp) -> String,
-    ) -> Result<bool, StoreError> {
+    /// Alert every open condition with none yet that has been open its
+    /// time: `after_minutes`, and none for `ci:` and `ci-queued:`, which a
+    /// ticket holds only once past its own limit. The dispatcher's sweep, so
+    /// a condition no pass comes back to (a host that is down) still
+    /// alerts. Returns how many it wrote.
+    pub fn alert_due_conditions(&self, after_minutes: u32) -> Result<usize, StoreError> {
+        let mut written = 0;
+        for open in self.open_conditions()? {
+            if open.alerted {
+                continue;
+            }
+            let after = match open.name.split_once(':') {
+                Some(("ci" | "ci-queued", _)) => 0,
+                _ => after_minutes,
+            };
+            if self.condition_alert(&open.name, after, None)? {
+                written += 1;
+            }
+        }
+        Ok(written)
+    }
+
+    /// `ticket` no longer waits on condition `name`. The last holder to
+    /// release closes it; one closed after its alert writes the clearing
+    /// note to the same role, replying to the alert. Returns whether it
+    /// closed.
+    pub fn condition_release(&self, name: &str, ticket: TicketId) -> Result<bool, StoreError> {
         let tx = self.join()?;
+        let key = self.condition_key(name)?;
         self.conn.execute(
             "DELETE FROM condition_holders WHERE key = ?1 AND ticket = ?2",
             params![key, ticket.0],
         )?;
         let left: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM condition_holders WHERE key = ?1",
-            [key],
+            [&key],
             |row| row.get(0),
         )?;
+        let closed = left == 0 && self.close_condition(&key, name)?;
+        // Other holders remain: this holder's removal still commits.
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(closed)
+    }
+
+    /// A pass over `ticket` got past condition `name`: when `ticket` held it,
+    /// the wait is over for every holder, and the condition closes as
+    /// [`Self::condition_close`] does. A ticket that did not hold it changes
+    /// nothing. Returns whether it closed.
+    pub fn condition_clear(&self, name: &str, ticket: TicketId) -> Result<bool, StoreError> {
+        let tx = self.join()?;
+        let key = self.condition_key(name)?;
+        let held = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM condition_holders WHERE key = ?1 AND ticket = ?2",
+                params![key, ticket.0],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        let closed = held && self.close_condition(&key, name)?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(closed)
+    }
+
+    /// Set what open condition `name` names: its alert's detail, and the line
+    /// a brief shows. Nothing when it is not open.
+    pub fn condition_detail(&self, name: &str, detail: Option<&str>) -> Result<(), StoreError> {
+        let key = self.condition_key(name)?;
+        self.conn.execute(
+            "UPDATE conditions SET detail = ?2 WHERE key = ?1",
+            params![key, detail],
+        )?;
+        Ok(())
+    }
+
+    /// Close condition `name` whoever holds it, with the clearing note when
+    /// it had alerted. Returns whether it was open.
+    pub fn condition_close(&self, name: &str) -> Result<bool, StoreError> {
+        let tx = self.join()?;
+        let key = self.condition_key(name)?;
+        let closed = self.close_condition(&key, name)?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(closed)
+    }
+
+    fn close_condition(&self, key: &str, name: &str) -> Result<bool, StoreError> {
         let row: Option<(i64, Option<i64>)> = self
             .conn
             .query_row(
@@ -86,57 +365,136 @@ impl Store {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let Some((opened, alert)) = row.filter(|_| left == 0) else {
-            // Other holders remain: this holder's removal still commits.
-            if let Some(tx) = tx {
-                tx.commit()?;
-            }
+        let Some((opened, alert)) = row else {
             return Ok(false);
         };
         self.conn
+            .execute("DELETE FROM condition_holders WHERE key = ?1", [key])?;
+        self.conn
             .execute("DELETE FROM conditions WHERE key = ?1", [key])?;
         if let Some(alert) = alert {
-            let body = note(Timestamp(opened));
-            self.new_post(&owner_post(PostKind::Note, None, Some(alert), &body))?;
-        }
-        if let Some(tx) = tx {
-            tx.commit()?;
+            let body = clearing_note(name, minutes(opened, self.now().0));
+            self.condition_post(name, PostKind::Note, Some(alert), &body)?;
         }
         Ok(true)
     }
-}
 
-fn owner_post(
-    kind: PostKind,
-    ticket: Option<TicketId>,
-    reply_to: Option<i64>,
-    body: &str,
-) -> NewPost {
-    NewPost {
-        sender: "yardd".to_string(),
-        addressee: Some("owner".to_string()),
-        kind,
-        ticket,
-        reply_to,
-        body: body.to_string(),
+    /// The names of the conditions `ticket` holds.
+    pub fn conditions_held(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
+        Ok(self
+            .open_conditions()?
+            .into_iter()
+            .filter(|open| open.tickets.contains(&ticket))
+            .map(|open| open.name)
+            .collect())
+    }
+
+    /// Every open condition, oldest first.
+    pub fn open_conditions(&self) -> Result<Vec<OpenCondition>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT key, role, opened_at, alert IS NOT NULL, detail FROM conditions
+             ORDER BY opened_at, key",
+        )?;
+        type Row = (String, Option<String>, i64, bool, Option<String>);
+        let rows: Vec<Row> = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })?
+            .collect::<Result<_, _>>()?;
+        let mut holders = self
+            .conn
+            .prepare("SELECT ticket FROM condition_holders WHERE key = ?1 ORDER BY ticket")?;
+        let mut open = Vec::with_capacity(rows.len());
+        for (key, role, since, alerted, detail) in rows {
+            let tickets = holders
+                .query_map([&key], |row| row.get(0).map(TicketId))?
+                .collect::<Result<_, _>>()?;
+            let name = read_name(&key, role.as_deref());
+            open.push(OpenCondition {
+                role: role.unwrap_or_else(|| condition_roles(&name).0.to_string()),
+                name,
+                since: Timestamp(since),
+                tickets,
+                alerted,
+                detail,
+            });
+        }
+        Ok(open)
+    }
+
+    /// Write `yardd`'s `kind` post for condition `name` to its role and to
+    /// each other role [`condition_roles`] names, one post each: an alert
+    /// is no topic, so it takes no copies. A clearing note replies to the
+    /// alert its role was sent. Returns the role's post id.
+    fn condition_post(
+        &self,
+        name: &str,
+        kind: PostKind,
+        alert: Option<i64>,
+        body: &str,
+    ) -> Result<i64, StoreError> {
+        let (role, also) = condition_roles(name);
+        let mut first = 0;
+        for to in std::iter::once(role).chain(also.iter().copied()) {
+            let reply_to = match alert {
+                Some(alert) if to != role => self.alert_copy(alert, to)?,
+                alert => alert,
+            };
+            let post = self.new_post(&NewPost {
+                sender: "yardd".to_string(),
+                addressee: Some(to.to_string()),
+                kind,
+                ticket: None,
+                reply_to,
+                body: body.to_string(),
+            })?;
+            if to == role {
+                first = post.id;
+            }
+        }
+        Ok(first)
+    }
+
+    /// The copy of alert `alert` that `to` was sent with it.
+    fn alert_copy(&self, alert: i64, to: &str) -> Result<Option<i64>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT c.id FROM posts c, posts a
+                 WHERE a.id = ?1 AND c.id > a.id AND c.sender = 'yardd'
+                   AND c.addressee = ?2 AND c.kind = 'alert' AND c.body = a.body
+                 ORDER BY c.id LIMIT 1",
+                params![alert, to],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::posts::PostFilter;
+    use crate::store::posts::{Post, PostFilter};
     use crate::store::testing::{store, ticket};
 
-    fn owner_posts(store: &Store) -> Vec<super::super::posts::Post> {
+    fn posts_to(store: &Store, addressee: &str) -> Vec<Post> {
         store
             .read_posts(&PostFilter {
-                addressee: "owner",
+                addressee,
                 after: 0,
                 kind: None,
                 open_questions: false,
             })
             .unwrap()
+            .into_iter()
+            .filter(|post| post.addressee == addressee)
+            .collect()
     }
 
     #[test]
@@ -144,20 +502,191 @@ mod tests {
         let (store, _) = store();
         let a = ticket(&store, "a", &[]).id;
         let b = ticket(&store, "b", &[]).id;
-        store.condition_hold("ci:r", a).unwrap();
-        store.condition_hold("ci:r", b).unwrap();
-        assert!(store.condition_alert("ci:r", "down").unwrap());
+        store.condition_hold("ci-queued:r", a).unwrap();
+        store.condition_hold("ci-queued:r", b).unwrap();
+        assert!(
+            store
+                .condition_alert("ci-queued:r", 0, Some("down"))
+                .unwrap()
+        );
 
         // The first release keeps the condition open and is kept.
-        assert!(!store.condition_release("ci:r", a, |_| "up".into()).unwrap());
-        assert_eq!(owner_posts(&store).len(), 1);
+        assert!(!store.condition_release("ci-queued:r", a).unwrap());
+        assert_eq!(posts_to(&store, "owner").len(), 1);
         // The second finds one holder, not two, and closes with the note.
-        assert!(store.condition_release("ci:r", b, |_| "up".into()).unwrap());
-        let posts = owner_posts(&store);
+        assert!(store.condition_release("ci-queued:r", b).unwrap());
+        let posts = posts_to(&store, "owner");
         assert_eq!(posts.len(), 2);
-        assert_eq!(posts[1].body, "up");
+        assert_eq!(posts[1].kind, PostKind::Note);
+        assert_eq!(posts[1].reply_to, Some(posts[0].id));
+        assert!(posts[1].body.contains("queued CI job"), "{}", posts[1].body);
         // A later occurrence is a new condition and alerts again.
-        store.condition_hold("ci:r", a).unwrap();
-        assert!(store.condition_alert("ci:r", "down again").unwrap());
+        store.condition_hold("ci-queued:r", a).unwrap();
+        assert!(
+            store
+                .condition_alert("ci-queued:r", 0, Some("down again"))
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn each_condition_reaches_its_role() {
+        let (store, _) = store();
+        let a = ticket(&store, "a", &[]).id;
+        for name in [
+            "github",
+            "github:r",
+            "host:h",
+            "main:r",
+            "ci:r",
+            "ci-queued:r",
+        ] {
+            store.condition_hold(name, a).unwrap();
+            // A red main's alert waits for the checks it names.
+            if name == "main:r" {
+                assert!(!store.condition_alert(name, 0, None).unwrap(), "{name}");
+            }
+            let detail = (name == "main:r").then_some("Failed: ci.");
+            assert!(store.condition_alert(name, 0, detail).unwrap(), "{name}");
+        }
+        let names = |to: &str| -> Vec<String> {
+            posts_to(&store, to)
+                .into_iter()
+                .map(|post| post.body.split(':').take(2).collect::<Vec<_>>().join(":"))
+                .collect()
+        };
+        assert_eq!(names("switchyard").len(), 3, "{:?}", names("switchyard"));
+        assert_eq!(names("flywheel").len(), 2, "{:?}", names("flywheel"));
+        assert_eq!(names("owner").len(), 2, "{:?}", names("owner"));
+        // The `github` alert goes to flywheel as well; each note replies to
+        // the alert its role was sent.
+        let github = |to: &str| {
+            posts_to(&store, to)
+                .into_iter()
+                .filter(|post| post.body.starts_with("Wait github: "))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(github("flywheel").len(), 1);
+        store.condition_release("github", a).unwrap();
+        for to in ["switchyard", "flywheel"] {
+            let posts = github(to);
+            assert_eq!(posts.len(), 2, "{posts:?}");
+            assert_eq!(posts[1].reply_to, Some(posts[0].id), "{to}");
+        }
+        let opened = store.open_conditions().unwrap();
+        let roles: Vec<(&str, &str)> = opened
+            .iter()
+            .map(|open| (open.name.as_str(), open.role.as_str()))
+            .collect();
+        assert!(roles.contains(&("main:r", "flywheel")), "{roles:?}");
+        assert!(roles.contains(&("github:r", "owner")), "{roles:?}");
+    }
+
+    #[test]
+    fn a_condition_closed_before_its_alert_writes_nothing() {
+        let (store, clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        store.condition_hold("github", a).unwrap();
+        clock.advance(std::time::Duration::from_secs(10 * 60));
+        assert!(!store.condition_alert("github", 30, None).unwrap());
+        assert!(store.condition_release("github", a).unwrap());
+        assert!(posts_to(&store, "switchyard").is_empty());
+        assert!(store.open_conditions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_set_condition_counts_its_tickets_and_names_its_detail() {
+        let (store, clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        store
+            .condition_set("main:r", &[a, b], Some("Failed: ci (run 7)"))
+            .unwrap();
+        clock.advance(std::time::Duration::from_secs(31 * 60));
+        assert_eq!(store.alert_due_conditions(30).unwrap(), 1);
+        assert_eq!(store.alert_due_conditions(30).unwrap(), 0);
+        let alert = &posts_to(&store, "flywheel")[0];
+        assert!(alert.body.contains("2 tickets"), "{}", alert.body);
+        assert!(alert.body.contains("ci (run 7)"), "{}", alert.body);
+        assert!(store.condition_close("main:r").unwrap());
+        assert!(!store.condition_close("main:r").unwrap());
+        let posts = posts_to(&store, "flywheel");
+        assert_eq!(posts.len(), 2);
+        assert!(
+            posts[1].body.contains("cleared after 31 minutes"),
+            "{}",
+            posts[1].body
+        );
+    }
+
+    /// A row from before D-148-1 has no role: its `ci:<repo>` is the GitHub
+    /// outage, read and released as `github:<repo>`.
+    #[test]
+    fn an_old_outage_row_is_read_as_github_repo() {
+        let (store, _) = store();
+        let a = ticket(&store, "a", &[]).id;
+        store
+            .conn
+            .execute(
+                "INSERT INTO conditions (key, opened_at) VALUES ('ci:r', 0)",
+                [],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO condition_holders (key, ticket) VALUES ('ci:r', ?1)",
+                [a.0],
+            )
+            .unwrap();
+        let open = store.open_conditions().unwrap();
+        assert_eq!(open[0].name, "github:r");
+        assert_eq!(open[0].role, "owner");
+        // A head-checks wait opens beside it, and neither rewrites the other.
+        let b = ticket(&store, "b", &[]).id;
+        store.condition_hold("ci:r", b).unwrap();
+        assert!(store.condition_alert("ci:r", 0, Some("stuck")).unwrap());
+        let names: Vec<(String, Vec<TicketId>)> = store
+            .open_conditions()
+            .unwrap()
+            .into_iter()
+            .map(|open| (open.name, open.tickets))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("github:r".to_string(), vec![a]),
+                ("ci:r".to_string(), vec![b])
+            ]
+        );
+        assert_eq!(posts_to(&store, "switchyard").len(), 1);
+        // The outage holds and releases the old row; the checks wait stays.
+        assert_eq!(store.condition_hold("github:r", a).unwrap(), Timestamp(0));
+        assert!(store.condition_release("github:r", a).unwrap());
+        let open = store.open_conditions().unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].name, "ci:r");
+        // With the old row gone, the same name still finds its own row.
+        assert!(store.condition_release("ci:r", b).unwrap());
+        assert!(store.open_conditions().unwrap().is_empty());
+    }
+
+    /// A pass that waited on an outage and got past it closes it for every
+    /// holder; a ticket that held nothing closes nothing.
+    #[test]
+    fn a_holder_that_gets_past_closes_the_condition_for_all() {
+        let (store, clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        let other = ticket(&store, "o", &[]).id;
+        store.condition_hold("github", a).unwrap();
+        store.condition_hold("github", b).unwrap();
+        clock.advance(std::time::Duration::from_secs(40 * 60));
+        assert!(store.condition_alert("github", 30, None).unwrap());
+        assert!(!store.condition_clear("github", other).unwrap());
+        assert_eq!(store.open_conditions().unwrap().len(), 1);
+        assert!(store.condition_clear("github", a).unwrap());
+        assert!(store.open_conditions().unwrap().is_empty());
+        assert_eq!(posts_to(&store, "switchyard").len(), 2);
     }
 }

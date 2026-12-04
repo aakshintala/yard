@@ -1451,6 +1451,25 @@ impl Git for LiveGit {
             .collect())
     }
 
+    fn on_main(&self, worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError> {
+        let mut found = Vec::new();
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        for path in paths {
+            // `ls-tree` succeeds with no output for a path the tree lacks and
+            // fails for a ref or object it cannot read, which `cat-file -e`
+            // does not tell apart: an unreadable base is an error, not a
+            // missing file.
+            let listed = self.git(
+                &worktree.path,
+                &["ls-tree", "--name-only", main.as_str(), "--", path.as_str()],
+            )?;
+            if !listed.is_empty() {
+                found.push(path.clone());
+            }
+        }
+        Ok(found)
+    }
+
     fn ahead_of_main(&self, worktree: &Worktree) -> Result<bool, PortError> {
         let main = format!("refs/remotes/{REMOTE}/{}", self.main);
         Ok(!self.contains(&worktree.path, "HEAD", &main)?)
@@ -3355,6 +3374,40 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn on_main_keeps_only_the_paths_main_has_whatever_the_branch_holds() {
+        let sandbox = Sandbox::new();
+        sandbox.push_to_main("other", "docs/workflow.md", "rules\n");
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        // A file only the branch has is not at the base head.
+        sandbox.write(&worktree.path, "AGENTS.md", "branch only\n");
+        sandbox.git.commit(&worktree, "t-7: add a doc").unwrap();
+
+        let paths = ["AGENTS.md", "docs/workflow.md", "docs/gone.md"].map(str::to_string);
+        assert_eq!(
+            sandbox.git.on_main(&worktree, &paths).unwrap(),
+            ["docs/workflow.md"]
+        );
+        assert!(sandbox.git.on_main(&worktree, &[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn on_main_fails_when_the_base_ref_cannot_be_read() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let clone = worktree.path.clone();
+        sandbox.run(&clone, &["update-ref", "-d", "refs/remotes/origin/main"]);
+
+        let paths = ["docs/workflow.md".to_string()];
+        let error = sandbox.git.on_main(&worktree, &paths).unwrap_err();
+        // Git's own error, not an empty list that calls every doc absent.
+        let shown = error.to_string();
+        assert!(
+            shown.contains("ls-tree") && shown.contains("origin/main"),
+            "{shown}"
+        );
     }
 
     #[test]

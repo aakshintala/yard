@@ -53,11 +53,29 @@ pub struct Check {
     /// The Actions run and attempt a failed check belongs to. `None` for a
     /// check that is not an Actions job, such as a status or another App's
     /// check run: it counts as attempt 1 and cannot be rerun. Adapters need
-    /// only fill it in for a failed check.
+    /// only fill it in for a failed check; `GitHub::pending_runs` gives it for a pending one.
     pub run: Option<RunAttempt>,
     /// A pending check that has not started: queued, or not yet created.
     /// A check that is running or finished is not queued.
     pub queued: bool,
+    /// The runner labels of the Actions job behind a check whose run is
+    /// known (`ubuntu-latest`, `self-hosted/macOS`), joined by `/`: the
+    /// platform an alert names beside the run. Filled with `run`.
+    pub platform: Option<String>,
+}
+
+impl Check {
+    /// The check as an alert names it: its name, and its Actions run and
+    /// the platform it runs on when they are known.
+    pub fn named(&self) -> String {
+        match (self.run, &self.platform) {
+            (Some(run), Some(platform)) => {
+                format!("{} (run {} on {platform})", self.name, run.run)
+            }
+            (Some(run), None) => format!("{} (run {})", self.name, run.run),
+            _ => self.name.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +114,7 @@ impl PrSnapshot {
                     state: CheckState::Pending,
                     run: None,
                     queued: true,
+                    platform: None,
                 });
             }
         }
@@ -344,6 +363,21 @@ pub trait GitHub {
         Err(reads_no_issues())
     }
 
+    /// The failed checks on the head of the base branch, each with its run,
+    /// for the alert a red main sends. An adapter that cannot say lists
+    /// none.
+    fn base_failed(&self, _repo: &str) -> Result<Vec<Check>, PortError> {
+        Ok(Vec::new())
+    }
+
+    /// The checks on `reference` still to finish, each Actions check with
+    /// its run and platform, for the alert a CI wait sends. It costs one call
+    /// for each, so it is asked for only when an alert is due. An adapter that
+    /// cannot say lists none.
+    fn pending_runs(&self, _repo: &str, _reference: &str) -> Result<Vec<Check>, PortError> {
+        Ok(Vec::new())
+    }
+
     /// Name the ticket the next calls are made for, so the call log can count
     /// calls per ticket. `None` clears it. Only [`ForTicket`] calls this; an
     /// adapter with no call log keeps the default.
@@ -475,6 +509,14 @@ impl GitHub for ForTicket<'_> {
     fn issue_state(&self, repo: &str, issue: IssueNumber) -> Result<IssueState, PortError> {
         self.scoped(|github| github.issue_state(repo, issue))
     }
+
+    fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
+        self.scoped(|github| github.base_failed(repo))
+    }
+
+    fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
+        self.scoped(|github| github.pending_runs(repo, reference))
+    }
 }
 
 /// The tests a test log says failed, in the order it names them, each once.
@@ -518,6 +560,7 @@ mod tests {
             state,
             run: None,
             queued: false,
+            platform: None,
         }
     }
 

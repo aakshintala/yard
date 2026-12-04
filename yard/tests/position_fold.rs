@@ -779,6 +779,7 @@ impl World {
                 state,
                 run,
                 queued: false,
+                platform: None,
             });
         }
         Some(PrRead::Ready(PrSnapshot {
@@ -1063,6 +1064,7 @@ impl World {
                     commit: head,
                     open,
                     surveyor,
+                    causes: Default::default(),
                 }
             }
             // GitHub refuses a merge now and then (405): the step is tried
@@ -1247,6 +1249,7 @@ fn any_event(rng: &mut Rng) -> Event {
             commit,
             open: vec![finding],
             surveyor: rng.chance(50).then_some(finding).into_iter().collect(),
+            causes: Default::default(),
         },
         21 => Event::FindingsSettled {
             findings: vec![finding],
@@ -1450,6 +1453,7 @@ fn green(head: &str) -> PrRead {
             state: CheckState::Passed,
             run: None,
             queued: false,
+            platform: None,
         }],
         conflicting: false,
         behind: false,
@@ -1534,6 +1538,7 @@ fn the_ci_check_fails_on_a_merge_before_ci_on_the_fixed_head() {
         commit: sha("f1"),
         open: Vec::new(),
         surveyor: Vec::new(),
+        causes: Default::default(),
     });
     assert!(!holds(
         &MERGE_NEEDS_CI_ON_THE_READ_HEAD,

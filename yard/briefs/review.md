@@ -10,6 +10,7 @@ Report only defects this change introduced or changed. Each finding names the fi
 
 The ticket ends with its amendments: decisions and answers recorded after it was written. They override the ticket text. Never report a settled amendment as a finding.
 
+{{docs}}
 ## Ticket
 
 {{brief}}
