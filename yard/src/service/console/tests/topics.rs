@@ -456,6 +456,30 @@ fn the_archive_pages_through_45_closed_topics_newest_closed_first() {
 }
 
 #[test]
+fn the_role_filter_matches_any_member_of_a_topic_with_several_roles() {
+    let world = world("topics-role-filter", Duration::from_secs(5));
+    let store = &world.store;
+    let root = store
+        .new_post(&post("owner", "surveyor", PostKind::Note, "Both."))
+        .unwrap()
+        .id;
+    let reply = NewPost {
+        kind: PostKind::Reply,
+        reply_to: Some(root),
+        addressee: None,
+        ..post("owner", "surveyor", PostKind::Reply, "Add flywheel.")
+    };
+    store
+        .new_post_tagged(&reply, &["flywheel".to_string()], &[])
+        .unwrap();
+    let filtered =
+        |role: &str| ids(&json_of(&world, &format!("/api/topics?role={role}"))["topics"]);
+    assert_eq!(filtered("surveyor"), [root]);
+    assert_eq!(filtered("flywheel"), [root]);
+    assert!(filtered("switchyard").is_empty());
+}
+
+#[test]
 fn a_round_alert_follows_the_round_that_is_starting() {
     let world = world("topics-rounds", Duration::from_secs(5));
     let t1 = ticket(&world, "example/yard", "Two rounds done", "", None);
