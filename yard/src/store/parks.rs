@@ -153,6 +153,14 @@ impl Store {
     }
 
     /// The ticket's filer, when one was recorded.
+    /// Who takes a park with `reason` on `ticket`, as a park would be
+    /// routed now.
+    pub fn park_taker(&self, reason: &str, ticket: TicketId) -> Result<String, StoreError> {
+        Ok(self
+            .routing
+            .taker(reason, self.filed_by(ticket)?.as_deref()))
+    }
+
     pub(super) fn filed_by(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
         Ok(self.conn.query_row(
             "SELECT filed_by FROM tickets WHERE id = ?1",
@@ -369,6 +377,7 @@ impl Store {
             topic,
             tags: Vec::new(),
             cc: Vec::new(),
+            decision: None,
             headline: Some(super::posts::fit_headline(headline)),
         })?;
         self.fire_on_post(&post)?;

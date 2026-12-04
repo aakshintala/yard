@@ -141,6 +141,7 @@ impl World {
                 ci_start: Duration::from_secs(15 * 60),
                 required_checks: Vec::new(),
                 environment_hints: Vec::new(),
+                merge: Default::default(),
             },
         };
         conductor.run(ticket).unwrap().outcome
