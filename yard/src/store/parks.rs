@@ -60,6 +60,9 @@ pub struct ParkRouting {
     /// note of a ticket whose filer is not a configured role
     /// (`docs/design/descriptions.md`, section 3).
     pub unknown_filer: String,
+    /// Roles with `activations` on and no `max_tokens_per_day`: a role's
+    /// tag of one is refused (console-api.md, "Changes to the board").
+    pub unbudgeted: Vec<String>,
 }
 
 impl Default for ParkRouting {
@@ -70,6 +73,7 @@ impl Default for ParkRouting {
             parks: BTreeMap::new(),
             workflows: vec!["switchyard".to_string()],
             unknown_filer: "surveyor".to_string(),
+            unbudgeted: Vec::new(),
         }
     }
 }
@@ -353,6 +357,8 @@ impl Store {
             reply_to: topic,
             body: body.to_string(),
             topic,
+            tags: Vec::new(),
+            cc: Vec::new(),
         })?;
         self.fire_on_post(&post)?;
         Ok(post)
@@ -611,6 +617,7 @@ mod tests {
                 .collect(),
             workflows: workflows.iter().map(|role| role.to_string()).collect(),
             unknown_filer: "surveyor".to_string(),
+            unbudgeted: Vec::new(),
         }
     }
 

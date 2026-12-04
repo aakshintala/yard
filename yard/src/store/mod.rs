@@ -51,7 +51,9 @@ pub use owner_said::{
     DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
 };
 pub use parks::{PARK_MOVED, Park, ParkRouting, is_annotation, last_record};
-pub use posts::{NewPost, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic};
+pub use posts::{
+    NewPost, OWNER, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic, red_main_title,
+};
 pub use reviews::{Cause, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
 pub use runs::{Job, Run, Spent, TokenSum};
@@ -137,7 +139,11 @@ pub enum StoreError {
     TopicClosed(i64),
     #[error("{name} is not a party to topic {topic}, so cannot write in it")]
     NotAParty { name: String, topic: i64 },
-    #[error("{name} may not close topic {topic}: only its author, or its one named recipient, may")]
+    #[error(
+        "{name} may not close topic {topic}: its author closes it, in a topic of two names its \
+         recipient may too, the owner may close any, and one the owner started only the owner \
+         or idle close does"
+    )]
     MayNotClose { name: String, topic: i64 },
     #[error("a post in topic {topic} by this sender goes to {derived}, not {given}")]
     WrongAddressee {
@@ -153,6 +159,9 @@ pub enum StoreError {
     DueByPost,
     #[error("only yardd writes a post of kind park, when a ticket parks")]
     ParkByPost,
+    /// A board rule of threads with several members refused the post.
+    #[error("{0}")]
+    Board(String),
     #[error(
         "topic {0} is a park: it closes when the ticket is unparked or closed, or the park moves"
     )]

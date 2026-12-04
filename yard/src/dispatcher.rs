@@ -134,6 +134,9 @@ impl Dispatcher {
         if let Err(error) = self.store.fire_due() {
             eprintln!("yardd: firing timed commitments: {error}");
         }
+        if let Err(error) = self.store.idle_close(self.config.idle_close_days()) {
+            eprintln!("yardd: closing idle topics: {error}");
+        }
         self.read_main();
         self.stop_again();
         let launched = self.launch();
@@ -155,12 +158,33 @@ impl Dispatcher {
                     continue;
                 }
             };
-            match red {
-                true => self.shared.lock().red.insert(repo.clone()),
-                false => self.shared.lock().red.remove(repo),
+            let held = match red {
+                true => {
+                    self.shared.lock().red.insert(repo.clone());
+                    0
+                }
+                false => {
+                    let mut state = self.shared.lock();
+                    state.red.remove(repo);
+                    state.held.get(repo).map_or(0, |held| held.len())
+                }
             };
             if let Err(error) = self.store.record_main(repo, red) {
                 eprintln!("yardd: recording main of {repo}: {error}");
+            }
+            // Each read of a green main closes an open red-main thread for
+            // it: the turn to green, and at startup one left open. The
+            // count of held merges is forgotten only once the thread is
+            // closed, so a failed close is retried with it.
+            if !red {
+                match self.store.close_red_main(repo, held) {
+                    Ok(_) => {
+                        self.shared.lock().held.remove(repo);
+                    }
+                    Err(error) => {
+                        eprintln!("yardd: closing the red-main thread of {repo}: {error}");
+                    }
+                }
             }
         }
     }
@@ -2107,6 +2131,64 @@ mod tests {
         dispatcher.tick().unwrap();
         assert!(!red());
         assert_eq!(changes(&store), [(true, 2_000), (false, 4_000)]);
+    }
+
+    #[test]
+    fn a_failed_red_main_close_is_retried_with_the_count_of_held_merges() {
+        let config = config("red-main-retry");
+        let repo = config.repos.keys().next().unwrap().clone();
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let root = store
+            .new_post(&crate::store::NewPost {
+                sender: "yardd".to_string(),
+                addressee: Some("owner".to_string()),
+                kind: crate::store::PostKind::Alert,
+                ticket: None,
+                reply_to: None,
+                body: crate::store::red_main_title(&repo),
+            })
+            .unwrap()
+            .id;
+        let main = Arc::new(Main {
+            ci: Mutex::new(BaseCi::Red),
+        });
+        let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+        dispatcher.tick().unwrap();
+        for pr in [1, 2] {
+            shared
+                .lock()
+                .held
+                .entry(repo.clone())
+                .or_default()
+                .insert(crate::types::PrNumber(pr));
+        }
+
+        // The close fails once: a trigger refuses the thread's green post.
+        let other = rusqlite::Connection::open(&config.database).unwrap();
+        other
+            .execute_batch(
+                "CREATE TRIGGER no_green BEFORE INSERT ON posts
+                 WHEN NEW.body LIKE 'Main is green%'
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+            )
+            .unwrap();
+        *main.ci.lock().unwrap() = BaseCi::Green;
+        fake.advance(Duration::from_secs(1));
+        dispatcher.tick().unwrap();
+        assert!(store.topic(root).unwrap().open);
+
+        other.execute_batch("DROP TRIGGER no_green;").unwrap();
+        fake.advance(Duration::from_secs(1));
+        dispatcher.tick().unwrap();
+        let topic = store.topic(root).unwrap();
+        assert!(!topic.open);
+        assert_eq!(
+            topic.replies[0].body,
+            "Main is green again; 2 merges were held"
+        );
+        assert!(shared.lock().held.is_empty());
     }
 
     /// Every pass panics; main is green.

@@ -2411,7 +2411,9 @@ fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
 
     let topic = yard(&["read", "--topic", "2"]).unwrap();
     let lines: Vec<&str> = topic.text.lines().collect();
-    assert_eq!(lines[0], "topic\t1\topen\tsurveyor");
+    // The owner owes the unanswered question through its own replies, and
+    // surveyor the reply to the owner's.
+    assert_eq!(lines[0], "topic\t1\topen\towner,surveyor");
     assert!(lines[1].starts_with("1\t") && lines[2].starts_with("2\t"));
     assert_eq!(lines.len(), 3);
 
@@ -2419,7 +2421,7 @@ fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
     assert_eq!(
         listed.text,
         format!(
-            "1\tquestion\t{t}\tsurveyor\tsurveyor\t{}",
+            "1\tquestion\t{t}\tsurveyor\towner,surveyor\t{}",
             question("Tier?")
         )
     );
