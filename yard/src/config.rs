@@ -73,15 +73,16 @@ pub struct Config {
 }
 
 /// `[waits]` (`docs/design/parks.md`, section 1): when a wait that lasts
-/// reaches the owner.
+/// reaches the role that can act.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Waits {
-    /// Minutes a CI outage is open before `yardd` alerts the owner.
+    /// Minutes a wait condition is open before `yardd` alerts its role.
     #[serde(default = "default_alert_after_minutes")]
     pub alert_after_minutes: u32,
-    /// Minutes a ticket waits on one head's checks before `yardd` alerts the
-    /// owner to a queued job.
+    /// Minutes a ticket waits on one head's checks before it holds
+    /// `ci:<repo>`, and on a queued required job before it holds
+    /// `ci-queued:<repo>`.
     #[serde(default = "default_ci_minutes")]
     pub ci_minutes: u32,
 }

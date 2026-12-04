@@ -60,6 +60,17 @@ pub struct Check {
     pub queued: bool,
 }
 
+impl Check {
+    /// The check as an alert names it: its name, and its Actions run when
+    /// it has one.
+    pub fn named(&self) -> String {
+        match self.run {
+            Some(run) => format!("{} (run {})", self.name, run.run),
+            None => self.name.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrState {
     Open,
@@ -287,6 +298,13 @@ pub trait GitHub {
     /// running or there are none.
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError>;
 
+    /// The failed checks on the head of the base branch, each with its run,
+    /// for the alert a red main sends. An adapter that cannot say lists
+    /// none.
+    fn base_failed(&self, _repo: &str) -> Result<Vec<Check>, PortError> {
+        Ok(Vec::new())
+    }
+
     /// Name the ticket the next calls are made for, so the call log can count
     /// calls per ticket. `None` clears it. Only [`ForTicket`] calls this; an
     /// adapter with no call log keeps the default.
@@ -401,6 +419,10 @@ impl GitHub for ForTicket<'_> {
 
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
         self.scoped(|github| github.base_ci(repo))
+    }
+
+    fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
+        self.scoped(|github| github.base_failed(repo))
     }
 }
 

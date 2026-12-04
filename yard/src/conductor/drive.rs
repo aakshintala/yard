@@ -50,7 +50,7 @@ pub struct Config {
     pub ci_start: Duration,
     /// The checks every head gets: one GitHub lists no check for is pending.
     pub required_checks: Vec<String>,
-    /// When a wait that lasts reaches the owner.
+    /// When a wait that lasts reaches the role that can act.
     pub waits: crate::config::Waits,
     /// The repo's `environment_hints`, added to the `seen` of a park whose
     /// text they match.
@@ -150,6 +150,15 @@ enum Halt {
 impl<E: Into<ConductorError>> From<E> for Halt {
     fn from(error: E) -> Halt {
         Halt::Error(error.into())
+    }
+}
+
+/// The wait a rate limit from `port` is: GitHub's, which can be an outage,
+/// or `yardd`'s own hold of the call.
+fn limited(port: &str, wait: Duration) -> Wait {
+    match port {
+        "github" => Wait::RateLimited(wait),
+        _ => Wait::Held(wait),
     }
 }
 
@@ -255,11 +264,11 @@ impl Conductor<'_> {
             }
             let pr = match self.read_pr(ticket, &facts) {
                 Ok(pr) => pr,
-                Err(PortError::RateLimited { wait, .. }) => {
+                Err(PortError::RateLimited { port, wait, .. }) => {
                     let step = next_step(ticket.kind, &facts);
                     let outcome = Outcome::Wait {
                         step,
-                        on: Wait::RateLimited(wait),
+                        on: limited(port, wait),
                     };
                     return Ok(Report { outcome, alerts });
                 }
@@ -319,10 +328,12 @@ impl Conductor<'_> {
                     // A wait is not an error: the ticket is fine and the pass
                     // is tried again after the time GitHub gave.
                     Err(Halt::Error(ConductorError::Port(PortError::RateLimited {
-                        wait, ..
+                        port,
+                        wait,
+                        ..
                     }))) => Outcome::Wait {
                         step,
-                        on: Wait::RateLimited(wait),
+                        on: limited(port, wait),
                     },
                     // As a rate limit: the worker is away, the ticket is fine.
                     Err(Halt::Error(ConductorError::Port(PortError::HostDown { host }))) => {
@@ -396,52 +407,44 @@ impl Conductor<'_> {
         Some((key, body))
     }
 
-    /// Keep the conditions the owner hears of (`docs/design/parks.md`,
-    /// section 1; the amendment to the Activity row): a ticket whose GitHub
-    /// calls wait on an outage holds `ci:<repo>`, alerted once it has been
-    /// open `[waits] alert_after_minutes`; one with a required check queued
-    /// on its head holds `ci-queued:<repo>` from the pass that first saw it
-    /// queued, alerted once it has been open `[waits] ci_minutes`. A pass
-    /// past a condition releases it; the last release closes it, with a note
-    /// to the owner when it had alerted.
+    /// Keep the wait conditions a pass sees (`docs/design/parks.md`, section
+    /// 1; D-148-1). A ticket whose GitHub calls wait on an outage holds
+    /// `github` (switchyard's) and `github:<repo>` (the owner's), each
+    /// alerted once it has been open `[waits] alert_after_minutes`. One that
+    /// has waited on one head's checks for `[waits] ci_minutes` holds
+    /// `ci:<repo>` (switchyard's), alerted when it opens; one with a
+    /// required check queued on its head holds `ci-queued:<repo>` (the
+    /// owner's) from the pass that first saw it queued, once it has been
+    /// queued `ci_minutes`. A pass past a condition releases it; the last
+    /// release closes it, with a note when it had alerted. A host that is
+    /// down and a red main are read by the dispatcher, not here.
     fn track_conditions(&self, ticket: &Ticket, outcome: &Outcome) -> Result<(), ConductorError> {
         let repo = &ticket.repo;
-        let (outage, queued) = (format!("ci:{repo}"), format!("ci-queued:{repo}"));
+        let outages = ["github".to_string(), format!("github:{repo}")];
+        let (checks, queued) = (format!("ci:{repo}"), format!("ci-queued:{repo}"));
         let waits = self.config.waits;
         let now = self.store.now();
         let minutes = |since: Timestamp| u64::try_from(now.0 - since.0).unwrap_or(0) / 60_000;
-        let cleared = |what: &'static str| {
-            move |opened: Timestamp| {
-                format!(
-                    "{what} on {} cleared after {} minutes.",
-                    ticket.repo,
-                    minutes(opened)
-                )
-            }
-        };
         match outcome {
             Outcome::Wait {
                 on: Wait::RateLimited(_),
                 ..
             } => {
-                let opened = self.store.condition_hold(&outage, ticket.id)?;
-                if minutes(opened) >= u64::from(waits.alert_after_minutes) {
-                    let body = format!(
-                        "GitHub has not answered calls for {repo} for {} minutes; \
-                         its tickets wait.",
-                        minutes(opened)
-                    );
-                    self.store.condition_alert(&outage, &body)?;
+                for name in &outages {
+                    self.store.condition_hold(name, ticket.id)?;
+                    self.store
+                        .condition_alert(name, waits.alert_after_minutes, None)?;
                 }
             }
             // A pass that did not reach GitHub says nothing of an outage.
             Outcome::Wait {
-                on: Wait::HostDown(_) | Wait::PassRunning,
+                on: Wait::HostDown(_) | Wait::PassRunning | Wait::Held(_),
                 ..
             } => {}
             _ => {
-                self.store
-                    .condition_release(&outage, ticket.id, cleared("The GitHub outage"))?;
+                for name in &outages {
+                    self.store.condition_release(name, ticket.id)?;
+                }
             }
         }
         // A hold opened on an earlier head is not the new head's: the ticket's
@@ -450,8 +453,7 @@ impl Conductor<'_> {
         if let Some(seen) = self.queue_stretch_head(ticket.id)? {
             let pushed = Facts::fold(&self.events(ticket.id)?).pushed;
             if pushed.is_none_or(|pushed| pushed.0 != seen) {
-                self.store
-                    .condition_release(&queued, ticket.id, cleared("The queued CI job"))?;
+                self.store.condition_release(&queued, ticket.id)?;
             }
         }
         // A pass that could not read the checks does not show they cleared.
@@ -468,21 +470,57 @@ impl Conductor<'_> {
         ) {
             return Ok(());
         }
+        let on_checks = matches!(
+            outcome,
+            Outcome::Wait {
+                step: Step::WaitCi,
+                on: Wait::ChecksPending | Wait::Rerun | Wait::FailedRunNotDone,
+            }
+        );
+        // The checks still to finish on the head, read once for both
+        // conditions; `None` when the read does not show them.
+        let pending = match on_checks {
+            true => self.pending_checks(ticket)?,
+            false => Some(Vec::new()),
+        };
+        let Some(pending) = pending else {
+            return Ok(());
+        };
+        // `ci:<repo>`: the ticket's own clock on the head it waits on.
+        match self.head_wait_since(ticket.id)?.filter(|_| on_checks) {
+            Some(since) if minutes(since) >= u64::from(waits.ci_minutes) => {
+                let runs: Vec<String> = pending.iter().map(Check::named).collect();
+                let detail = format!(
+                    "{} has waited {} minutes on its head's checks; still to finish: {}.",
+                    ticket.id,
+                    minutes(since),
+                    match runs.is_empty() {
+                        true => "none listed".to_string(),
+                        false => runs.join(", "),
+                    }
+                );
+                self.store.condition_hold(&checks, ticket.id)?;
+                self.store.condition_alert(&checks, 0, Some(&detail))?;
+            }
+            _ => {
+                self.store.condition_release(&checks, ticket.id)?;
+            }
+        }
         // The clock is the ticket's own, per head: it starts when a pass first
         // sees a required check queued on that head (`ci.queued_seen`). A check
         // that starts running ends the stretch (`ci.queued_gone`); a new head
         // has no sighting. The ticket holds `ci-queued:<repo>` only once its
         // own clock has run `ci_minutes`.
-        let queued_now = match outcome {
+        let required = &self.config.required_checks;
+        let queued_now = matches!(
+            outcome,
             Outcome::Wait {
                 step: Step::WaitCi,
                 on: Wait::ChecksPending,
-            } => self.queued_required(ticket)?,
-            _ => Some(false),
-        };
-        let Some(queued_now) = queued_now else {
-            return Ok(());
-        };
+            }
+        ) && pending
+            .iter()
+            .any(|check| check.queued && (required.is_empty() || required.contains(&check.name)));
         // A park or a close is the record's last word: nothing is written after
         // it, so a stretch it interrupts ends at the next wait.
         let since = self.queue_clock(
@@ -493,32 +531,57 @@ impl Conductor<'_> {
         match since {
             Some(since) if minutes(since) >= u64::from(waits.ci_minutes) => {
                 self.store.condition_hold(&queued, ticket.id)?;
-                let body = format!(
+                let detail = format!(
                     "{} has waited {} minutes on CI for one head; a job is queued.",
                     ticket.id,
                     minutes(since)
                 );
-                self.store.condition_alert(&queued, &body)?;
+                self.store.condition_alert(&queued, 0, Some(&detail))?;
             }
             _ => {
-                self.store
-                    .condition_release(&queued, ticket.id, cleared("The queued CI job"))?;
+                self.store.condition_release(&queued, ticket.id)?;
             }
         }
         Ok(())
     }
 
-    /// Whether a required check on the ticket's head is queued, read now;
-    /// `None` when the read does not show it.
-    fn queued_required(&self, ticket: &Ticket) -> Result<Option<bool>, ConductorError> {
+    /// The checks on the ticket's head not yet finished, read now; `None`
+    /// when the read does not show them.
+    fn pending_checks(&self, ticket: &Ticket) -> Result<Option<Vec<Check>>, ConductorError> {
         let facts = Facts::fold(&self.events(ticket.id)?);
-        let required = &self.config.required_checks;
         Ok(match self.read_pr(ticket, &facts)? {
-            Some(PrRead::Ready(snapshot)) => Some(snapshot.checks.iter().any(|check| {
-                check.queued && (required.is_empty() || required.contains(&check.name))
-            })),
+            Some(PrRead::Ready(snapshot)) => Some(
+                snapshot
+                    .checks
+                    .into_iter()
+                    .filter(|check| check.state == CheckState::Pending)
+                    .collect(),
+            ),
             _ => None,
         })
+    }
+
+    /// Since when the ticket has waited on its pushed head's checks: the
+    /// push of that head, or the latest unpark after it. `None` with no
+    /// pushed head.
+    fn head_wait_since(&self, ticket: TicketId) -> Result<Option<Timestamp>, ConductorError> {
+        let rows = self.store.events(ticket)?;
+        let Some(head) = Facts::fold(&self.events(ticket)?).pushed else {
+            return Ok(None);
+        };
+        let Some(push) = rows.iter().rposition(|row| {
+            matches!(row.name.as_str(), "push.done" | "head.adopted")
+                && row.payload["commit"].as_str() == Some(&head.0)
+        }) else {
+            return Ok(None);
+        };
+        let since = rows[push..]
+            .iter()
+            .filter(|row| row.name == UNPARKED)
+            .map(|row| row.at)
+            .next_back()
+            .unwrap_or(rows[push].at);
+        Ok(Some(since))
     }
 
     /// The head of the ticket's open queue stretch: the head of its last

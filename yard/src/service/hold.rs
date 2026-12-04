@@ -5,7 +5,7 @@ use std::time::Duration;
 use super::Shared;
 use crate::ports::PortError;
 use crate::ports::github::{
-    BaseCi, FailedLog, GitHub, IssueClose, OpenPr, PrSnapshot, Rerun, Reruns, ReviewStatus,
+    BaseCi, Check, FailedLog, GitHub, IssueClose, OpenPr, PrSnapshot, Rerun, Reruns, ReviewStatus,
 };
 use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId};
 
@@ -54,7 +54,7 @@ impl GitHub for HoldMerges<'_> {
         if state.red.contains(repo) {
             state.held.entry(repo.to_string()).or_default().insert(pr);
             return Err(PortError::RateLimited {
-                port: "github",
+                port: "yardd",
                 wait: self.wait,
                 message: format!("merges into {repo} are held: CI on its main is red"),
             });
@@ -106,6 +106,10 @@ impl GitHub for HoldMerges<'_> {
 
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
         self.github.base_ci(repo)
+    }
+
+    fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
+        self.github.base_failed(repo)
     }
 
     fn set_ticket(&self, ticket: Option<TicketId>) {

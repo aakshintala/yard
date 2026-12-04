@@ -123,11 +123,11 @@ impl Store {
 
     /// The factory now, one line each, in the order of section 3, part 8:
     /// tickets running with step and host, parked tickets with reason and
-    /// age, each repo's main, each host's lanes and builds in use of its
+    /// age, open wait conditions, each repo's main, each host's lanes and builds in use of its
     /// caps, and the blocker edges on `ticket`. A parked ticket names its
     /// taker, the addressee of its open park topic, so a moved park names
-    /// the new one. Open wait conditions and a red main's failed checks
-    /// (parks P2) are not stored yet.
+    /// the new one. Each open wait condition (parks P2) is a line with its
+    /// role, tickets waiting and age; a red main names its failed checks.
     pub fn factory_lines(&self, ticket: Option<TicketId>) -> Result<Vec<String>, StoreError> {
         // One read snapshot, so a park, its taker and its stop event agree
         // while another connection parks, releases or moves a ticket. A
@@ -205,6 +205,20 @@ impl Store {
             };
             lines.push(format!("parked t-{id}: {reason}{taker}, {minutes} min"));
         }
+        let conditions = self.open_conditions()?;
+        for open in &conditions {
+            let minutes = (now - open.since.0).max(0) / 60_000;
+            let mut line = format!(
+                "wait {} for {}: {} tickets, {minutes} min",
+                open.name,
+                open.role,
+                open.tickets.len()
+            );
+            if let Some(detail) = &open.detail {
+                line += &format!("; {detail}");
+            }
+            lines.push(line);
+        }
         let mut mains = self.conn.prepare(
             "SELECT repo, state FROM main_states m
              WHERE seq = (SELECT max(seq) FROM main_states WHERE repo = m.repo) ORDER BY repo",
@@ -213,7 +227,16 @@ impl Store {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })? {
             let (repo, state) = row?;
-            lines.push(format!("main {repo}: {state}"));
+            // A red main names its failed checks as its condition's alert does.
+            let failed = conditions
+                .iter()
+                .find(|open| open.name == format!("main:{repo}"))
+                .and_then(|open| open.detail.as_deref())
+                .filter(|_| state == "red");
+            match failed {
+                Some(failed) => lines.push(format!("main {repo}: {state}; {failed}")),
+                None => lines.push(format!("main {repo}: {state}")),
+            }
         }
         let mut hosts = self
             .conn

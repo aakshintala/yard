@@ -2511,6 +2511,7 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::MergeRefused(message) => format!("GitHub refused the merge: {message}"),
         Wait::ChecksPending => "checks are still running".to_string(),
         Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
+        Wait::Held(wait) => format!("yardd held the call, for {}s", wait.as_secs()),
         Wait::HostDown(host) => format!("the worker for {host} is not connected"),
         Wait::PassRunning => "another pass over the ticket is running on this host".to_string(),
         Wait::Rerun => "CI was asked to rerun the failed jobs".to_string(),

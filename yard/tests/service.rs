@@ -4533,6 +4533,72 @@ fn placed_on(world: &World, ticket: TicketId) -> Option<String> {
     yard::dispatcher::placed(&events).map(ToString::to_string)
 }
 
+/// parks.md P2: a host whose worker drops holds the tickets placed there in
+/// one `host:<name>` condition, which `yard status` lists, alerts switchyard
+/// once after `alert_after_minutes`, and clears with one note on reconnect.
+#[test]
+fn a_host_whose_worker_drops_holds_its_tickets_in_one_condition_alerted_once() {
+    use yard::store::{PostFilter, PostKind};
+
+    let mut world = two_hosts("host-wait", |text| text);
+    let _far = fake_worker(&world.shared, "far-host", &["example/widgets"]);
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    assert_eq!(world.tick(), [a, b]);
+    assert_eq!(world.store.held_by("run@far-host").unwrap(), [b]);
+
+    let connection = world.shared.workers.get("far-host").unwrap();
+    world.shared.workers.remove(&connection);
+    world.tick();
+    let status = world.ask(&["status"]);
+    let conditions = status.value["conditions"].as_array().unwrap();
+    assert_eq!(conditions.len(), 1, "{conditions:?}");
+    assert_eq!(conditions[0]["name"], "host:far-host");
+    assert_eq!(conditions[0]["role"], "switchyard");
+    assert_eq!(conditions[0]["tickets"], json!([b.to_string()]));
+    assert!(
+        status
+            .text
+            .contains("wait: host:far-host\tswitchyard\t1 tickets"),
+        "{}",
+        status.text
+    );
+
+    let posts = |world: &World, kind| {
+        world
+            .store
+            .read_posts(&PostFilter {
+                addressee: "switchyard",
+                after: 0,
+                kind: Some(kind),
+                open_questions: false,
+            })
+            .unwrap()
+            .into_iter()
+            .filter(|post| post.sender == "yardd")
+            .map(|post| post.body)
+            .collect::<Vec<_>>()
+    };
+    world.clock.advance(Duration::from_secs(29 * 60));
+    world.tick();
+    assert_eq!(posts(&world, PostKind::Alert), Vec::<String>::new());
+    world.clock.advance(Duration::from_secs(2 * 60));
+    world.tick();
+    world.tick();
+    let alerts = posts(&world, PostKind::Alert);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    // The board redacts host names: the alert says which condition, and
+    // `yard status` names the host.
+    assert!(alerts[0].starts_with("Wait host:"), "{alerts:?}");
+    assert!(alerts[0].contains("1 tickets"), "{alerts:?}");
+
+    let _again = fake_worker(&world.shared, "far-host", &["example/widgets"]);
+    world.tick();
+    let notes = posts(&world, PostKind::Note);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    let status = world.ask(&["status"]).value;
+    assert_eq!(status["conditions"], json!([]));
+}
+
 #[test]
 fn a_ready_ticket_goes_to_the_connected_host_with_free_lanes() {
     let mut world = two_hosts("placement", |text| text);

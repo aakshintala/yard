@@ -1502,6 +1502,14 @@ impl GitHub for LiveGitHub {
         )
     }
 
+    fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
+        let checks = self.checks(repo, &self.config.base_branch)?;
+        Ok(checks
+            .into_iter()
+            .filter(|check| check.state == CheckState::Failed)
+            .collect())
+    }
+
     fn set_ticket(&self, ticket: Option<TicketId>) {
         self.ticket.set(ticket);
     }

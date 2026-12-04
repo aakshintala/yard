@@ -138,6 +138,13 @@ impl Dispatcher {
             eprintln!("yardd: closing idle topics: {error}");
         }
         self.read_main();
+        self.read_hosts();
+        if let Err(error) = self
+            .store
+            .alert_due_conditions(self.config.waits.alert_after_minutes)
+        {
+            eprintln!("yardd: alerting wait conditions: {error}");
+        }
         self.stop_again();
         let launched = self.launch();
         backup?;
@@ -172,6 +179,9 @@ impl Dispatcher {
             if let Err(error) = self.store.record_main(repo, red) {
                 eprintln!("yardd: recording main of {repo}: {error}");
             }
+            if let Err(error) = self.keep_main(repo, red) {
+                eprintln!("yardd: the main:{repo} condition: {error}");
+            }
             // Each read of a green main closes an open red-main thread for
             // it: the turn to green, and at startup one left open. The
             // count of held merges is forgotten only once the thread is
@@ -187,6 +197,92 @@ impl Dispatcher {
                 }
             }
         }
+    }
+
+    /// Keep `main:<repo>` (`docs/design/parks.md`, section 1): open while
+    /// main is red and a ticket of the repo waits, which is every open one
+    /// not stopped, naming main's failed checks; closed when it is green.
+    fn keep_main(&self, repo: &str, red: bool) -> Result<(), StoreError> {
+        let name = format!("main:{repo}");
+        if !red {
+            self.store.condition_close(&name)?;
+            return Ok(());
+        }
+        let mut waiting = Vec::new();
+        for ticket in self.store.list_tickets()? {
+            if ticket.state == TicketState::Open
+                && ticket.repo == repo
+                && stopped(&self.store.events(ticket.id)?).is_none()
+            {
+                waiting.push(ticket.id);
+            }
+        }
+        if waiting.is_empty() && !self.is_open(&name)? {
+            return Ok(());
+        }
+        // A failed read keeps the checks the condition last named.
+        let failed = match self.lanes.main_failed(repo) {
+            Ok(failed) => Some(failed),
+            Err(error) => {
+                eprintln!("yardd: reading main's failed checks of {repo}: {error}");
+                None
+            }
+        };
+        let detail = match failed {
+            Some(failed) if !failed.is_empty() => Some(format!(
+                "Failed: {}.",
+                failed
+                    .iter()
+                    .map(crate::ports::github::Check::named)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+            _ => self
+                .store
+                .open_conditions()?
+                .into_iter()
+                .find(|open| open.name == name)
+                .and_then(|open| open.detail),
+        };
+        self.store.condition_set(&name, &waiting, detail.as_deref())
+    }
+
+    /// Keep `host:<name>` for each host in `[hosts]` (`docs/design/parks.md`,
+    /// section 1): open while its worker is not connected and a ticket
+    /// placed there waits, which is every one it holds that is not parked;
+    /// closed once it is connected.
+    fn read_hosts(&self) {
+        for host in self.config.hosts.keys() {
+            let name = format!("host:{host}");
+            let kept = match connected(&self.config, &self.shared, host) {
+                true => self.store.condition_close(&name).map(|_| ()),
+                false => self.keep_host(host, &name),
+            };
+            if let Err(error) = kept {
+                eprintln!("yardd: the {name} condition: {error}");
+            }
+        }
+    }
+
+    fn keep_host(&self, host: &str, name: &str) -> Result<(), StoreError> {
+        let mut waiting = Vec::new();
+        for id in self.store.held_by(&holder(host))? {
+            if stopped(&self.store.events(id)?).is_none() {
+                waiting.push(id);
+            }
+        }
+        if waiting.is_empty() && !self.is_open(name)? {
+            return Ok(());
+        }
+        self.store.condition_set(name, &waiting, None)
+    }
+
+    fn is_open(&self, name: &str) -> Result<bool, StoreError> {
+        Ok(self
+            .store
+            .open_conditions()?
+            .iter()
+            .any(|open| open.name == name))
     }
 
     /// Try again to stop the jobs of each ticket whose stop failed, whatever
@@ -955,7 +1051,7 @@ pub fn pass(
         Ok(Report {
             outcome:
                 Outcome::Wait {
-                    on: Wait::RateLimited(asked),
+                    on: Wait::RateLimited(asked) | Wait::Held(asked),
                     ..
                 },
             ..
@@ -2030,6 +2126,15 @@ mod tests {
             Ok(*self.ci.lock().unwrap())
         }
 
+        fn main_failed(&self, _: &str) -> Result<Vec<crate::ports::github::Check>, ConductorError> {
+            Ok(vec![crate::ports::github::Check {
+                name: "test (macos-14)".to_string(),
+                state: crate::ports::github::CheckState::Failed,
+                run: Some(crate::ports::github::RunAttempt { run: 7, attempt: 1 }),
+                queued: false,
+            }])
+        }
+
         fn adopt(
             &self,
             _: TicketId,
@@ -2088,6 +2193,77 @@ mod tests {
         dispatcher.tick().unwrap();
         assert!(shared.lock().red.is_empty());
         assert_eq!(changes(&store), [(true, 1_000), (false, 4_000)]);
+    }
+
+    /// parks.md P2: a red main with a ticket waiting opens `main:<repo>`,
+    /// naming main's failed checks; flywheel gets one alert after
+    /// `alert_after_minutes` and one note when main is green.
+    #[test]
+    fn a_red_main_alerts_flywheel_once_naming_its_failed_checks_and_a_note_clears_it() {
+        use crate::store::{PostFilter, PostKind};
+
+        let config = config("red-main-wait");
+        let repo = config.repos.keys().next().unwrap().clone();
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let mut new = crate::store::testing::new_ticket("t", &[]);
+        new.repo = repo.clone();
+        let id = store.new_ticket(&new).unwrap().id;
+        let main = Arc::new(Main {
+            ci: Mutex::new(BaseCi::Red),
+        });
+        let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+        // No pass launches while main is red.
+        shared.lock().paused = true;
+        dispatcher.tick().unwrap();
+        let open = store.open_conditions().unwrap();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!(open[0].name, format!("main:{repo}"));
+        assert_eq!(open[0].role, "flywheel");
+        assert_eq!(open[0].tickets, [id]);
+        let lines = store.factory_lines(None).unwrap();
+        let failed = "Failed: test (macos-14) (run 7).";
+        assert!(
+            lines.contains(&format!("main {repo}: red; {failed}")),
+            "{lines:?}"
+        );
+        assert!(
+            lines.contains(&format!(
+                "wait main:{repo} for flywheel: 1 tickets, 0 min; {failed}"
+            )),
+            "{lines:?}"
+        );
+
+        let posts = |kind| {
+            store
+                .read_posts(&PostFilter {
+                    addressee: "flywheel",
+                    after: 0,
+                    kind: Some(kind),
+                    open_questions: false,
+                })
+                .unwrap()
+                .into_iter()
+                .map(|post| post.body)
+                .collect::<Vec<_>>()
+        };
+        fake.advance(Duration::from_secs(29 * 60));
+        dispatcher.tick().unwrap();
+        assert_eq!(posts(PostKind::Alert), Vec::<String>::new());
+        fake.advance(Duration::from_secs(2 * 60));
+        dispatcher.tick().unwrap();
+        dispatcher.tick().unwrap();
+        let alerts = posts(PostKind::Alert);
+        assert_eq!(alerts.len(), 1, "{alerts:?}");
+        assert!(alerts[0].contains(failed), "{alerts:?}");
+        assert!(alerts[0].contains("1 tickets"), "{alerts:?}");
+
+        *main.ci.lock().unwrap() = BaseCi::Green;
+        dispatcher.tick().unwrap();
+        let notes = posts(PostKind::Note);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(store.open_conditions().unwrap().is_empty());
     }
 
     #[test]

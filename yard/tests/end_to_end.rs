@@ -2789,6 +2789,185 @@ fn an_outage_that_clears_inside_the_window_never_reaches_the_owner() {
     assert_eq!(owner_notes(&world), Vec::<String>::new());
 }
 
+/// `yardd`'s posts of `kind` to `to`, oldest first.
+fn yardd_posts(world: &World, to: &str, kind: yard::store::PostKind) -> Vec<String> {
+    world
+        .store
+        .read_posts(&yard::store::PostFilter {
+            addressee: to,
+            after: 0,
+            kind: Some(kind),
+            open_questions: false,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|post| post.sender == "yardd" && post.addressee == to)
+        .map(|post| post.body)
+        .collect()
+}
+
+/// Every post `yardd` wrote to a role or the owner about a wait condition.
+fn condition_posts(world: &World) -> Vec<String> {
+    use yard::store::PostKind::{Alert, Note};
+    ["switchyard", "flywheel", "owner"]
+        .into_iter()
+        .flat_map(|to| [Alert, Note].map(|kind| yardd_posts(world, to, kind)))
+        .flatten()
+        .filter(|body| body.starts_with("Wait "))
+        .collect()
+}
+
+/// parks.md P2: twenty tickets waiting on a GitHub outage for an hour give
+/// one `github` alert (switchyard's, flywheel's as well) and the owner's
+/// `github:<repo>` alert, and park none; the outage's end gives one note.
+#[test]
+fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
+    use yard::store::PostKind::{Alert, Note};
+
+    let world = World::new();
+    world.github.open_with(CheckState::Pending);
+    let tickets: Vec<TicketId> = (0..20)
+        .map(|_| world.ticket(TicketKind::Task, &[]))
+        .collect();
+    for ticket in &tickets {
+        world.run(*ticket);
+    }
+    let limited = Limited {
+        inner: &world.github,
+        on_open: Cell::new(false),
+        on_read: Cell::new(true),
+        refusals: Cell::new(0),
+        after_read: &|| {},
+        before_open: &|| {},
+    };
+    for _ in 0..4 {
+        for ticket in &tickets {
+            let outcome = conductor_with(&world, &limited, &[])
+                .run(*ticket)
+                .unwrap()
+                .outcome;
+            assert!(
+                matches!(
+                    outcome,
+                    Outcome::Wait {
+                        on: Wait::RateLimited(_),
+                        ..
+                    }
+                ),
+                "{outcome:?}"
+            );
+        }
+        world.clock.advance(Duration::from_secs(20 * 60));
+    }
+    for ticket in &tickets {
+        assert!(!world.record(*ticket).contains(&"parked".to_string()));
+    }
+    let to = |role: &str, kind| yardd_posts(&world, role, kind);
+    let alerts = to("switchyard", Alert);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].starts_with("Wait github: "), "{alerts:?}");
+    assert!(alerts[0].contains("20 tickets"), "{alerts:?}");
+    assert_eq!(to("flywheel", Alert), alerts);
+    let owner = to("owner", Alert);
+    assert_eq!(owner.len(), 1, "{owner:?}");
+    assert!(owner[0].contains(&format!("github:{REPO}")), "{owner:?}");
+    let open = world.store.open_conditions().unwrap();
+    let github = open.iter().find(|open| open.name == "github").unwrap();
+    assert_eq!(github.tickets.len(), 20);
+
+    // GitHub answers again. Checks still run, short of the CI limit.
+    for ticket in &tickets {
+        let mut conductor = world.conductor("lane-a");
+        conductor.config.waits.ci_minutes = 24 * 60;
+        conductor.run(*ticket).unwrap();
+    }
+    for role in ["switchyard", "flywheel", "owner"] {
+        let notes = to(role, Note);
+        assert_eq!(notes.len(), 1, "{role}: {notes:?}");
+        assert!(notes[0].contains("GitHub outage"), "{notes:?}");
+        assert_eq!(to(role, Alert).len(), 1, "{role}");
+    }
+    assert!(world.store.open_conditions().unwrap().is_empty());
+}
+
+/// parks.md P2: an outage of ten minutes, inside `alert_after_minutes`,
+/// writes no post to anyone, neither alert nor note.
+#[test]
+fn an_outage_of_ten_minutes_posts_nothing() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    let limited = Limited {
+        inner: &world.github,
+        on_open: Cell::new(false),
+        on_read: Cell::new(true),
+        refusals: Cell::new(0),
+        after_read: &|| {},
+        before_open: &|| {},
+    };
+    conductor_with(&world, &limited, &[]).run(ticket).unwrap();
+    world.clock.advance(Duration::from_secs(5 * 60));
+    conductor_with(&world, &limited, &[]).run(ticket).unwrap();
+    world.clock.advance(Duration::from_secs(5 * 60));
+    world.run(ticket);
+    assert_eq!(condition_posts(&world), Vec::<String>::new());
+    assert!(world.store.open_conditions().unwrap().is_empty());
+}
+
+/// parks.md P2: a ticket that has waited 61 minutes on one head's checks
+/// opens `ci:<repo>`, alerting switchyard as it opens with the runs still to
+/// finish; at 59 minutes nothing is open. The checks passing closes it with
+/// one note.
+#[test]
+fn a_ticket_waiting_61_minutes_on_its_heads_checks_opens_ci_repo_with_its_alert() {
+    use yard::store::PostKind::{Alert, Note};
+
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    let pending = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::ChecksPending,
+    };
+    assert_eq!(world.run(ticket).outcome, pending);
+    // The job runs: pending, not queued, so no queued-job alert either way.
+    let mut running = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Pending, 1);
+    running.checks[0].queued = false;
+    world.github.set_pr(PrNumber(1), running).unwrap();
+    world.clock.advance(Duration::from_secs(59 * 60));
+    assert_eq!(world.run(ticket).outcome, pending);
+    assert!(world.store.open_conditions().unwrap().is_empty());
+    assert_eq!(condition_posts(&world), Vec::<String>::new());
+
+    world.clock.advance(Duration::from_secs(2 * 60));
+    assert_eq!(world.run(ticket).outcome, pending);
+    assert_eq!(world.run(ticket).outcome, pending);
+    let open = world.store.open_conditions().unwrap();
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0].name, format!("ci:{REPO}"));
+    assert_eq!(open[0].role, "switchyard");
+    assert_eq!(open[0].tickets, [ticket]);
+    let alerts = yardd_posts(&world, "switchyard", Alert);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains("61 minutes"), "{alerts:?}");
+    assert!(alerts[0].contains("ci (run 1)"), "{alerts:?}");
+    assert_eq!(owner_alerts(&world), Vec::<String>::new());
+
+    world
+        .github
+        .set_pr(
+            PrNumber(1),
+            FakeGitHub::snapshot_at(&sha("c1"), CheckState::Passed, 1),
+        )
+        .unwrap();
+    world.run(ticket);
+    let notes = yardd_posts(&world, "switchyard", Note);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("CI wait"), "{notes:?}");
+    assert!(world.store.open_conditions().unwrap().is_empty());
+}
+
 #[test]
 fn a_rerun_not_yet_possible_waits_and_one_refused_parks_and_neither_is_recorded() {
     let world = World::new();
