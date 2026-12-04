@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use crate::ports::job_runner::JobKind;
 use crate::types::Tier;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -661,27 +662,23 @@ pub struct Models {
 }
 
 impl Models {
-    /// The `display` of the first entry on any step's list that names one and
-    /// whose recorded identity is `model`: `<model>:<effort>` for an entry
-    /// with an effort, the model alone for one without (what a job records).
-    /// The review and behaviour lists come first, the jobs the console names;
-    /// an entry of the same model with no display does not hide one.
-    pub fn display(&self, model: &str) -> Option<&str> {
-        let steps = [
-            &self.review,
-            &self.behaviour,
-            &self.diagnose,
-            &self.build,
-            &self.questions,
-            &self.fix,
-            &self.verify,
-        ];
-        steps
+    /// The `display` of the entry a `kind` job's recorded `model` came from:
+    /// the entry on that step's list for the `tier` the job ran under whose
+    /// recorded identity is `model` (`<model>:<effort>` for an entry with an
+    /// effort, the model alone for one without). No other step's or tier's
+    /// entry is read; `None` when that entry names no display, and for a
+    /// kind the console does not name.
+    pub fn display(&self, kind: JobKind, tier: Tier, model: &str) -> Option<&str> {
+        let step = match kind {
+            JobKind::Review => &self.review,
+            JobKind::Behaviour => &self.behaviour,
+            _ => return None,
+        };
+        step.get(tier)
             .iter()
-            .flat_map(|step| [&step.0.small, &step.0.normal, &step.0.deep])
-            .flatten()
-            .filter(|entry| entry.recorded() == model)
-            .find_map(|entry| entry.display.as_deref())
+            .find(|entry| entry.recorded() == model)?
+            .display
+            .as_deref()
     }
 
     /// The steps whose families wrote the change, and those that must run on
@@ -2064,47 +2061,58 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_models_entry_may_name_its_display() {
-        let body = "[models]\ndiagnose = { model = \"a\", family = \"family-a\", display = \"Model A\" }\n\
-                    build = { model = \"a\", family = \"family-a\" }\n\
-                    review = { model = \"b\", family = \"family-b\" }\n\
-                    behaviour = { model = \"b\", family = \"family-b\" }\n\
-                    questions = { model = \"a\", family = \"family-a\" }\n\
-                    fix = { model = \"a\", family = \"family-a\" }\n\
-                    verify = { model = \"b\", family = \"family-b\" }\n";
-        let config = Config::parse(&with_models(body), Path::new("/")).unwrap();
-        assert_eq!(config.models.display("a"), Some("Model A"));
-        let efforts = body.replace(
-            "diagnose = { model = \"a\", family = \"family-a\", display = \"Model A\" }",
-            "diagnose = { model = \"a\", effort = \"high\", family = \"family-a\", display = \"Model A\" }",
-        );
-        let config = Config::parse(&with_models(&efforts), Path::new("/")).unwrap();
-        assert_eq!(config.models.display("a:high"), Some("Model A"));
-        assert_eq!(config.models.display("a"), None);
-        let config = Config::parse(&with_models(body), Path::new("/")).unwrap();
-        assert_eq!(config.models.display("b"), None);
-        assert_eq!(config.models.display("c"), None);
-    }
-
-    #[test]
-    fn an_earlier_entry_with_no_display_does_not_hide_a_later_one() {
-        let body = "[models]\ndiagnose = { model = \"a\", family = \"family-a\" }\n\
+    const DISPLAY_BODY: &str = "[models]\ndiagnose = { model = \"a\", family = \"family-a\" }\n\
                     build = { model = \"a\", family = \"family-a\" }\n\
                     review = { model = \"b\", family = \"family-b\", display = \"Model B\" }\n\
                     behaviour = { model = \"b\", family = \"family-b\" }\n\
                     questions = { model = \"a\", family = \"family-a\" }\n\
                     fix = { model = \"a\", family = \"family-a\" }\n\
                     verify = { model = \"b\", family = \"family-b\" }\n";
-        let config = Config::parse(&with_models(body), Path::new("/")).unwrap();
-        assert_eq!(config.models.display("b"), Some("Model B"));
-        // Reading `b` from verify first would find none; the list order
-        // does not matter when one entry names it.
-        let late = body.replace(", display = \"Model B\"", "").replace(
-            "verify = { model = \"b\", family = \"family-b\" }",
-            "verify = { model = \"b\", family = \"family-b\", display = \"Model B\" }",
+
+    #[test]
+    fn a_job_reads_its_display_from_its_own_step_only() {
+        let config = Config::parse(&with_models(DISPLAY_BODY), Path::new("/")).unwrap();
+        let models = &config.models;
+        // Review names it; behaviour and verify list the same model without.
+        assert_eq!(
+            models.display(JobKind::Review, Tier::Normal, "b"),
+            Some("Model B")
         );
-        let config = Config::parse(&with_models(&late), Path::new("/")).unwrap();
-        assert_eq!(config.models.display("b"), Some("Model B"));
+        assert_eq!(models.display(JobKind::Behaviour, Tier::Normal, "b"), None);
+        assert_eq!(models.display(JobKind::Verify, Tier::Normal, "b"), None);
+        assert_eq!(models.display(JobKind::Review, Tier::Normal, "c"), None);
+    }
+
+    #[test]
+    fn a_job_reads_its_display_from_the_tier_it_ran_under() {
+        let body = DISPLAY_BODY.replace(
+            "review = { model = \"b\", family = \"family-b\", display = \"Model B\" }",
+            "review = { small = { model = \"b\", family = \"family-b\" },\n\
+             normal = { model = \"b\", family = \"family-b\" },\n\
+             deep = { model = \"b\", family = \"family-b\", display = \"Deep B\" } }",
+        );
+        let config = Config::parse(&with_models(&body), Path::new("/")).unwrap();
+        let models = &config.models;
+        assert_eq!(
+            models.display(JobKind::Review, Tier::Deep, "b"),
+            Some("Deep B")
+        );
+        // The deep entry's display does not mask the normal entry's none.
+        assert_eq!(models.display(JobKind::Review, Tier::Normal, "b"), None);
+        assert_eq!(models.display(JobKind::Review, Tier::Small, "b"), None);
+    }
+
+    #[test]
+    fn a_display_matches_the_recorded_identity_with_its_effort() {
+        let body = DISPLAY_BODY.replace(
+            "review = { model = \"b\", family",
+            "review = { model = \"b\", effort = \"high\", family",
+        );
+        let config = Config::parse(&with_models(&body), Path::new("/")).unwrap();
+        assert_eq!(
+            config.models.display(JobKind::Review, Tier::Normal, "b:high"),
+            Some("Model B")
+        );
+        assert_eq!(config.models.display(JobKind::Review, Tier::Normal, "b"), None);
     }
 }

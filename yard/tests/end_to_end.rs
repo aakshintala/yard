@@ -2513,6 +2513,45 @@ fn a_check_running_for_an_hour_is_not_a_queued_job_and_alerts_no_one() {
 }
 
 #[test]
+fn a_job_first_seen_queued_an_hour_after_the_push_alerts_once_it_has_stayed_queued() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    let pending = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::ChecksPending,
+    };
+    assert_eq!(world.run(ticket).outcome, pending);
+    // The job runs for 90 minutes: no queue, no alert.
+    let mut running = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Pending, 1);
+    running.checks[0].queued = false;
+    world.github.set_pr(PrNumber(1), running).unwrap();
+    world.clock.advance(Duration::from_secs(90 * 60));
+    assert_eq!(world.run(ticket).outcome, pending);
+    // It is queued again (a rerun): this pass is the first sighting, 90
+    // minutes after the push, and does not alert.
+    world
+        .github
+        .set_pr(
+            PrNumber(1),
+            FakeGitHub::snapshot_at(&sha("c1"), CheckState::Pending, 1),
+        )
+        .unwrap();
+    assert_eq!(world.run(ticket).outcome, pending);
+    assert_eq!(owner_alerts(&world), Vec::<String>::new());
+    world.clock.advance(Duration::from_secs(59 * 60));
+    assert_eq!(world.run(ticket).outcome, pending);
+    assert_eq!(owner_alerts(&world), Vec::<String>::new());
+    // An hour after the sighting it alerts, once.
+    world.clock.advance(Duration::from_secs(2 * 60));
+    assert_eq!(world.run(ticket).outcome, pending);
+    assert_eq!(world.run(ticket).outcome, pending);
+    let alerts = owner_alerts(&world);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains("61 minutes on CI"), "{alerts:?}");
+}
+
+#[test]
 fn an_unread_pass_keeps_the_queued_condition_open_so_it_alerts_and_clears_once() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);

@@ -251,7 +251,12 @@ fn review(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
             continue;
         }
         let name = match (&job.model, job.family) {
-            (Some(model), _) => models.display(model).unwrap_or(model).to_string(),
+            // The entry the job ran from names it; no other entry does.
+            (Some(model), _) => job
+                .tier
+                .and_then(|tier| models.display(job.kind, tier, model))
+                .unwrap_or(model)
+                .to_string(),
             (None, Some(family)) => family,
             (None, None) => continue,
         };

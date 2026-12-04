@@ -266,6 +266,44 @@ fn a_reviewer_is_named_by_its_review_entry_whatever_an_earlier_entry_says() {
     assert_eq!(one["review"]["reviewers"], json!(["Reviewer B"]));
 }
 
+/// An entry on another tier with a display does not name a job that ran
+/// under a tier whose entry has none: the page shows the recorded model id.
+#[test]
+fn a_reviewer_takes_no_display_from_another_tiers_entry() {
+    let text = crate::config::testing::text("yard.db").replace(
+        "[models.review.deep]\nmodel = \"model-b\"\n",
+        "[models.review.deep]\nmodel = \"model-b\"\ndisplay = \"Deep Reviewer\"\n",
+    );
+    assert!(text.contains("Deep Reviewer"));
+    let world = world_from("review-tier-display", Duration::from_secs(5), None, None, &text);
+    let id = ticket_n(&world, 1, "example/yard", "Reviewed", "Why.\n", Some(1));
+    to_ci(&world, id, 7);
+    let run = world.store.start_run(id, "box").unwrap();
+    let job = world.store.new_job(run, id, JobKind::Review).unwrap();
+    world
+        .store
+        .set_job_model(
+            job.id,
+            &crate::ports::job_runner::JobModel::of("model-b", "family-b"),
+            crate::types::Tier::Normal,
+        )
+        .unwrap();
+    append(
+        &world,
+        id,
+        &[Event::Reviewed {
+            job: job.id,
+            review: ReviewId(1),
+            commit: sha("a"),
+            findings: Vec::new(),
+            kind: ReviewKind::Code,
+            causes: Vec::new(),
+        }],
+    );
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(one["review"]["reviewers"], json!(["model-b"]));
+}
+
 #[test]
 fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     let world = world("tickets", Duration::from_secs(5));

@@ -135,7 +135,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `review` | object or null | The review, once one is recorded; `null` before | see below |
 | `review.tier` | `small`, `standard`, `deep` | The review's tier | tickets.tier, `tier.raised` |
 | `review.tier_words` | string | The tier as the page shows it: `quick`, `standard`, `thorough` | fixed map |
-| `review.reviewers` | string[] | Each review job's model, by its entry's `display` (models.md), else the model id; the family where no model is recorded | jobs.model, jobs.family, `[models]` |
+| `review.reviewers` | string[] | Each review job's model, by the `display` of its own entry (models.md: the job's step, at the tier it ran under), else the model id; the family where no model is recorded | jobs.model, jobs.family, `[models]` |
 | `review.round` | integer | The newest round: 1 for the first review, one more for each fix round | events |
 | `review.findings_open` | integer | Findings still open, across rounds | findings |
 | `review.findings_closed` | integer | Findings no longer open, across rounds | findings |
@@ -477,7 +477,7 @@ What the first reader of the console could not use, and what changes. Whether th
 | Decisions run together | One decision a row: its text first, in full; under it one line, "<decided by>, ratified by <role>, <date>", and the id in small type. A decision replaced by a later one is behind "Show replaced" |
 | Topics on a ticket is always blank | Shown only when the ticket has a topic. The section and its heading are absent otherwise |
 
-The CI alerts to `owner` are `yardd`'s, one per condition, beside the roles' alerts of parks.md section 1: an outage after `[waits] alert_after_minutes`, a queued job at one hour (a required check GitHub lists as not started; one that is running does not count), each with a clearing note when it ends. A pass that could not read the checks leaves an open condition as it is.
+The CI alerts to `owner` are `yardd`'s, one per condition, beside the roles' alerts of parks.md section 1: an outage after `[waits] alert_after_minutes`, a queued job at one hour (a required check GitHub lists as not started, counted from the first pass that saw it queued on that head; one that is running does not count, and a new head starts again), each with a clearing note when it ends. A pass that could not read the checks leaves an open condition as it is.
 
 `review`, when not `null`:
 
@@ -485,7 +485,7 @@ The CI alerts to `owner` are `yardd`'s, one per condition, beside the roles' ale
 |---|---|---|---|
 | `review.tier` | `small`, `standard`, `deep` | The review's tier | tickets.tier, `tier.raised` |
 | `review.tier_words` | string | The tier as the page shows it: `quick`, `standard`, `thorough` | fixed map |
-| `review.reviewers[]` | string[] | Each review job's model, by its entry's `display` (models.md), else the model id; the family where the model is not recorded | jobs.model, jobs.family |
+| `review.reviewers[]` | string[] | Each review job's model, by the `display` of its own entry (models.md: the job's step, at the tier it ran under), else the model id; the family where the model is not recorded | jobs.model, jobs.family |
 | `review.round` | integer | The newest round | events |
 | `review.findings_open`, `review.findings_closed` | integer | Counts across rounds | findings |
 

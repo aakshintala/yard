@@ -395,10 +395,11 @@ impl Conductor<'_> {
     /// Keep the conditions the owner hears of (`docs/design/parks.md`,
     /// section 1; the amendment to the Activity row): a ticket whose GitHub
     /// calls wait on an outage holds `ci:<repo>`, alerted once it has been
-    /// open `[waits] alert_after_minutes`; one that has waited `[waits]
-    /// ci_minutes` on one head's checks holds `ci-queued:<repo>`, alerted
-    /// when it opens. A pass past a condition releases it; the last release
-    /// closes it, with a note to the owner when it had alerted.
+    /// open `[waits] alert_after_minutes`; one with a required check queued
+    /// on its head holds `ci-queued:<repo>` from the pass that first saw it
+    /// queued, alerted once it has been open `[waits] ci_minutes`. A pass
+    /// past a condition releases it; the last release closes it, with a note
+    /// to the owner when it had alerted.
     fn track_conditions(&self, ticket: &Ticket, outcome: &Outcome) -> Result<(), ConductorError> {
         let repo = &ticket.repo;
         let (outage, queued) = (format!("ci:{repo}"), format!("ci-queued:{repo}"));
@@ -453,32 +454,36 @@ impl Conductor<'_> {
         ) {
             return Ok(());
         }
-        let waited = match outcome {
+        // The clock starts when a pass first sees a required check queued on
+        // this head, not at the push or the unpark: the hold's opening is that
+        // sighting. A check that starts, or a new head, clears it.
+        let queued_now = match outcome {
             Outcome::Wait {
                 step: Step::WaitCi,
                 on: Wait::ChecksPending,
-            } => self.waited_on_checks(ticket.id)?,
-            _ => None,
+            } => self.queued_required(ticket)?,
+            _ => Some(false),
         };
-        // Queued is a check that has not started: one that has run for an
-        // hour is not what the owner can act on.
-        let stuck = match waited {
-            Some(since) if minutes(since) >= u64::from(waits.ci_minutes) => {
-                self.queued_required(ticket)?.map(|queued| (since, queued))
+        match queued_now {
+            Some(true) => {
+                let mut since = self.store.condition_hold(&queued, ticket.id)?;
+                // A hold that opened before this head was pushed belongs to
+                // an earlier head: this head's first sighting is now.
+                if self.pushed_at(ticket.id)?.is_some_and(|pushed| pushed > since) {
+                    self.store
+                        .condition_release(&queued, ticket.id, cleared("The queued CI job"))?;
+                    since = self.store.condition_hold(&queued, ticket.id)?;
+                }
+                if minutes(since) >= u64::from(waits.ci_minutes) {
+                    let body = format!(
+                        "{} has waited {} minutes on CI for one head; a job is queued.",
+                        ticket.id,
+                        minutes(since)
+                    );
+                    self.store.condition_alert(&queued, &body)?;
+                }
             }
-            _ => Some((Timestamp(0), false)),
-        };
-        match stuck {
-            Some((since, true)) => {
-                self.store.condition_hold(&queued, ticket.id)?;
-                let body = format!(
-                    "{} has waited {} minutes on CI for one head; a job is queued.",
-                    ticket.id,
-                    minutes(since)
-                );
-                self.store.condition_alert(&queued, &body)?;
-            }
-            Some((_, false)) => {
+            Some(false) => {
                 self.store
                     .condition_release(&queued, ticket.id, cleared("The queued CI job"))?;
             }
@@ -487,8 +492,8 @@ impl Conductor<'_> {
         Ok(())
     }
 
-    /// Whether a required check on the ticket's head is still queued, read
-    /// now; `None` when the read does not show it.
+    /// Whether a required check on the ticket's head is queued, read now;
+    /// `None` when the read does not show it.
     fn queued_required(&self, ticket: &Ticket) -> Result<Option<bool>, ConductorError> {
         let facts = Facts::fold(&self.events(ticket.id)?);
         let required = &self.config.required_checks;
@@ -500,27 +505,20 @@ impl Conductor<'_> {
         })
     }
 
-    /// When the ticket's pushed head was pushed, or the ticket last unparked
-    /// if that is later: since when it has waited on that head's checks.
-    fn waited_on_checks(&self, ticket: TicketId) -> Result<Option<Timestamp>, ConductorError> {
-        let rows = self.store.events(ticket)?;
-        let facts = Facts::fold(&self.events(ticket)?);
-        let Some(commit) = facts.pushed else {
+    /// When the ticket's pushed head was pushed.
+    fn pushed_at(&self, ticket: TicketId) -> Result<Option<Timestamp>, ConductorError> {
+        let Some(commit) = Facts::fold(&self.events(ticket)?).pushed else {
             return Ok(None);
         };
-        let pushed = rows
+        Ok(self
+            .store
+            .events(ticket)?
             .iter()
             .filter(|row| {
                 row.name == "push.done" && row.payload["commit"].as_str() == Some(&commit.0)
             })
             .map(|row| row.at)
-            .max();
-        let unparked = rows
-            .iter()
-            .filter(|row| row.name == UNPARKED)
-            .map(|row| row.at)
-            .max();
-        Ok(pushed.max(unparked))
+            .max())
     }
 
     /// The `seen` of a `finding_stuck` park: each stuck finding's id and the
