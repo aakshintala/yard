@@ -68,6 +68,10 @@ impl GitHub for HoldMerges<'_> {
         self.github.set_pr_body(repo, pr, body)
     }
 
+    fn set_pr_title(&self, repo: &str, pr: PrNumber, title: &str) -> Result<(), PortError> {
+        self.github.set_pr_title(repo, pr, title)
+    }
+
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
         let red = self.shared.lock().red.contains(repo);
         if red && let Some((store, ticket)) = self.fix() {

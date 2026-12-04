@@ -33,6 +33,7 @@ Rejected: one token per host shared by its lanes (a lane could then post as any 
 | `ticket new` | | yes | yes | yes | yes | yes | yes (flake and host tickets) | |
 | `ticket close` | | yes | yes | yes | yes | | held (after merge only) | |
 | `ticket tier` | | yes | yes | yes | yes | | | |
+| `ticket edit` (descriptions.md D3) | | yes | yes, any ticket | yes, any ticket | yes, any ticket | | | |
 | `ticket priority`, `ticket new --priority` (order.md) | yes | yes | yes | yes | yes | | | |
 | `ticket fixes-main`, `ticket new --fixes-main` (order.md) | yes | yes | yes | yes | yes | | | |
 | `ticket block`, `unblock` | | yes | yes | yes | yes | | | |

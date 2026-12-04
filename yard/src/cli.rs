@@ -25,9 +25,9 @@ use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
 use crate::ports::job_runner::{JobKind, JobRunner, JobState};
 use crate::service::server::{self, Request};
 use crate::store::{
-    Commitment, CommitmentState, Effective, EventRow, NewPost, NewReach, NewTicket, NewWork,
-    OwnerSaid, Post, PostFilter, PostKind, QuestionBody, ReachKind, Spent, Store, StoreError,
-    Ticket, TicketKind, Topic, UNKNOWN_FILER, WorkKind,
+    Commitment, CommitmentState, Effective, EventRow, Hold, Moved, NewPost, NewReach, NewTicket,
+    NewWork, OwnerSaid, Post, PostFilter, PostKind, QuestionBody, ReachKind, Spent, Store,
+    StoreError, Ticket, TicketEdit, TicketKind, Topic, UNKNOWN_FILER, WorkKind, format_at,
 };
 use crate::types::{BadTicketId, FindingId, IssueNumber, Priority, TicketId, Tier, Timestamp};
 
@@ -605,8 +605,50 @@ pub enum TicketCommand {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
     },
-    /// Print every ticket.
-    List,
+    /// Print every ticket, or those that carry every `--label` and the
+    /// `--milestone`. Exact matches.
+    List {
+        /// A label the ticket carries. Repeat for several: all must match.
+        #[arg(long)]
+        label: Vec<String>,
+        #[arg(long)]
+        milestone: Option<String>,
+    },
+    /// Add a label to a ticket, or take it off with --remove.
+    Label {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        label: String,
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Set a ticket's milestone, or clear it with --clear.
+    Milestone {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        #[arg(required_unless_present = "clear", conflicts_with = "clear")]
+        milestone: Option<String>,
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Hold a ticket off the ready list until a condition that ends by
+    /// itself. --clear alone removes every hold; with a kind, that one.
+    Hold {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// Until 00:00 UTC of this day, YYYY-MM-DD; replaces any date hold.
+        /// With --clear, no day.
+        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        until: Option<String>,
+        /// Until a sighting comment lands on the ticket's issue.
+        #[arg(long)]
+        sighting: bool,
+        /// Until this issue of the repo closes. Repeat for several.
+        #[arg(long)]
+        issue: Vec<i64>,
+        #[arg(long)]
+        clear: bool,
+    },
     /// Print the ready list: open tickets with no open blocker and no live claim.
     Ready,
     /// Ask for a ticket to close with no merge, and drop any claim on it.
@@ -631,6 +673,33 @@ pub enum TicketCommand {
         #[arg(value_parser = parse_tier)]
         tier: Tier,
         /// The role setting the tier. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Change an open ticket's title or body. Any role or admin may, whoever
+    /// filed it; the event keeps the text it replaced. Blockers, holds and
+    /// marks keep their own commands.
+    #[command(group(clap::ArgGroup::new("text").required(true).multiple(true).args(["title", "body_file"])))]
+    Edit {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The revision the edit was written from, as `yard ticket show`
+        /// prints it. Required: an edit from another revision, or with none,
+        /// is refused, and the refusal names the current one.
+        #[arg(long)]
+        at: Option<i64>,
+        /// The new title.
+        #[arg(long)]
+        title: Option<String>,
+        /// A file holding the new body, or `-` for stdin.
+        #[arg(long)]
+        body_file: Option<PathBuf>,
+        /// Edit while a job of the ticket runs. That job keeps the brief it
+        /// started with; the next job reads the new text.
+        #[arg(long)]
+        running: bool,
+        /// The role editing it. Checked against the caller's token: it must be the caller's own name.
         /// Default: the caller.
         #[arg(long)]
         by: Option<String>,
@@ -724,6 +793,10 @@ pub struct NewArgs {
     /// A ticket that must close first. Repeat for several.
     #[arg(long = "blocked-by", value_parser = parse_ticket)]
     pub blocked_by: Vec<TicketId>,
+    /// Diagnose before the build, whatever the kind.
+    #[arg(long)]
+    #[serde(default)]
+    pub diagnose_first: bool,
     /// Who files it, recorded as the ticket's filer. Checked against the
     /// caller's token: it must be the caller's own name. Default: the caller.
     #[arg(long)]
@@ -1101,6 +1174,9 @@ fn request(command: &Command) -> Result<Request, CliError> {
         Command::Ticket {
             command: TicketCommand::New(new),
         } => Some(&mut new.body_file),
+        Command::Ticket {
+            command: TicketCommand::Edit { body_file, .. },
+        } => Some(body_file),
         Command::Answer { text_file, .. } | Command::Post { text_file, .. } => Some(text_file),
         Command::Unpark { note_file, .. } => Some(note_file),
         _ => None,
@@ -1165,6 +1241,16 @@ pub struct LivePorts {
     pub jobs: LiveJobRunner,
 }
 
+/// The `yard` CLI that git's credential helper runs. yardd wires the
+/// adapters with its own path, for `yardd supervise`, but `credential` is a
+/// `yard` command, so the helper runs the `yard` beside it.
+fn cli_binary(exe: &Path) -> PathBuf {
+    match exe.file_name().is_some_and(|name| name == "yardd") {
+        true => exe.with_file_name("yard"),
+        false => exe.to_path_buf(),
+    }
+}
+
 /// Wire the live adapters from the config for a ticket in `repo`, with
 /// `yard` as the binary the job runner starts supervisors with. GitHub calls
 /// are logged through a connection of their own, and use the tokens in
@@ -1193,7 +1279,7 @@ pub fn live_ports(
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
     git.credential_config = config.source.clone().or(git.credential_config.take());
-    git.yard = Some(yard.to_path_buf());
+    git.yard = Some(cli_binary(yard));
     let github = live_github(config, &repo.base_branch, tokens)?;
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
         yard: yard.to_path_buf(),
@@ -1906,8 +1992,8 @@ pub(crate) fn named(by: &Option<String>) -> Result<&str, CliError> {
 }
 
 /// The `by` of a command whose record carries one: `ack`, `unpark`,
-/// `adopt`, `answer`, `settle`, `ticket close`, `ticket tier`, `ticket priority`, `miss` and
-/// `session record`.
+/// `adopt`, `answer`, `settle`, `ticket close`, `ticket tier`, `ticket edit`,
+/// `ticket priority`, `miss` and `session record`.
 pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
     match command {
         Command::Miss { by, .. }
@@ -1930,6 +2016,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
             command:
                 TicketCommand::Close { by, .. }
                 | TicketCommand::Tier { by, .. }
+                | TicketCommand::Edit { by, .. }
                 | TicketCommand::Priority { by, .. }
                 | TicketCommand::FixesMain { by, .. },
         }
@@ -2288,31 +2375,36 @@ fn ticket_command(
     stdin: &mut dyn Read,
     guard: Guard<'_>,
 ) -> Result<Output, CliError> {
+    let read_body = |file: Option<&std::path::Path>, stdin: &mut dyn Read| match file {
+        None => Ok(None),
+        Some(path) if path.as_os_str() == "-" => {
+            let mut body = String::new();
+            stdin.read_to_string(&mut body).map_err(CliError::Body)?;
+            Ok(Some(body))
+        }
+        Some(path) => std::fs::read_to_string(path)
+            .map(Some)
+            .map_err(CliError::Body),
+    };
     match command {
         TicketCommand::New(new) => {
-            let body = match new.body_file.as_deref() {
-                None => String::new(),
-                Some(path) if path.as_os_str() == "-" => {
-                    let mut body = String::new();
-                    stdin.read_to_string(&mut body).map_err(CliError::Body)?;
-                    body
-                }
-                Some(path) => std::fs::read_to_string(path).map_err(CliError::Body)?,
+            let body = read_body(new.body_file.as_deref(), stdin)?.unwrap_or_default();
+            let fields = NewTicket {
+                github_issue: new.github_issue.map(IssueNumber),
+                repo: new.repo.clone(),
+                title: new.title.clone(),
+                body,
+                kind: new.kind,
+                internal: new.internal,
+                blocked_by: new.blocked_by.clone(),
+                tier: new.tier.unwrap_or_default(),
+            };
+            let moved = Moved {
+                diagnose_first: new.diagnose_first,
+                ..Moved::default()
             };
             let ticket = store.atomically(|| {
-                let ticket = store.new_ticket_by(
-                    new.by.as_deref(),
-                    &NewTicket {
-                        github_issue: new.github_issue.map(IssueNumber),
-                        repo: new.repo.clone(),
-                        title: new.title.clone(),
-                        body,
-                        kind: new.kind,
-                        internal: new.internal,
-                        blocked_by: new.blocked_by.clone(),
-                        tier: new.tier.unwrap_or_default(),
-                    },
-                )?;
+                let ticket = store.new_ticket_moved_by(new.by.as_deref(), &fields, &moved)?;
                 let by = new.by.as_deref().unwrap_or(UNKNOWN_FILER);
                 if let Some(level) = new.priority {
                     store.set_priority(ticket.id, level, by, new.why.as_deref())?;
@@ -2326,7 +2418,36 @@ fn ticket_command(
             Output::new(ticket, text)
         }
         TicketCommand::Show { ticket } => show(store, *ticket),
-        TicketCommand::List => tickets(store.list_tickets()?),
+        TicketCommand::List { label, milestone } => {
+            tickets(store.list_tickets_where(label, milestone.as_deref())?)
+        }
+        TicketCommand::Label {
+            ticket,
+            label,
+            remove,
+        } => {
+            if label.trim().is_empty() {
+                return Err(CliError::Usage("the label is blank".to_string()));
+            }
+            store.label(*ticket, label, *remove)?;
+            show(store, *ticket)
+        }
+        TicketCommand::Milestone {
+            ticket, milestone, ..
+        } => {
+            store.set_milestone(*ticket, milestone.as_deref())?;
+            show(store, *ticket)
+        }
+        TicketCommand::Hold {
+            ticket,
+            until,
+            sighting,
+            issue,
+            clear,
+        } => {
+            hold(store, *ticket, until.as_deref(), *sighting, issue, *clear)?;
+            show(store, *ticket)
+        }
         TicketCommand::Ready => ready(store.ready_ordered()?),
         TicketCommand::Close { ticket, note, by } => {
             let event = Event::CloseRequested {
@@ -2342,6 +2463,32 @@ fn ticket_command(
             let by = named(by)?;
             let row = store.set_tier(*ticket, *tier, by)?;
             let text = format!("{ticket} tier set to {tier} by {by}");
+            Output::new(row, text)
+        }
+        TicketCommand::Edit {
+            ticket,
+            at,
+            title,
+            body_file,
+            running,
+            by,
+        } => {
+            let body = read_body(body_file.as_deref(), stdin)?;
+            let (edited, row) = store.edit_ticket(
+                *ticket,
+                &TicketEdit {
+                    at: *at,
+                    title: title.as_deref(),
+                    body: body.as_deref(),
+                    by: named(by)?,
+                    running: *running,
+                },
+            )?;
+            let text = format!(
+                "{ticket} edited by {}: now at revision {}",
+                named(by)?,
+                edited.revision
+            );
             Output::new(row, text)
         }
         TicketCommand::Priority {
@@ -2500,6 +2647,76 @@ fn waiting_on(wait: &Wait) -> String {
     }
 }
 
+/// `yard ticket hold`: set the named holds, or with `clear` remove them, or
+/// every hold when none is named. A hold is set only on a ticket that is
+/// not running.
+fn hold(
+    store: &Store,
+    ticket: TicketId,
+    until: Option<&str>,
+    sighting: bool,
+    issues: &[i64],
+    clear: bool,
+) -> Result<(), CliError> {
+    let usage = |text: &str| Err(CliError::Usage(text.to_string()));
+    let mut holds = Vec::new();
+    match until {
+        None => {}
+        Some("") if clear => holds.push(Hold::Date {
+            until: Timestamp(0),
+        }),
+        Some(day) => match crate::store::parse_day(day) {
+            Some(until) if !clear => holds.push(Hold::Date { until }),
+            Some(_) => return usage("--clear --until takes no day"),
+            None => return usage(&format!("\"{day}\" is not a day: write YYYY-MM-DD")),
+        },
+    }
+    if sighting {
+        holds.push(Hold::Sighting);
+    }
+    for issue in issues {
+        if *issue <= 0 {
+            return usage(&format!("#{issue} is not an issue number"));
+        }
+        holds.push(Hold::Issue {
+            issue: IssueNumber(*issue),
+        });
+    }
+    if clear {
+        if holds.is_empty() {
+            store.clear_hold(ticket, None)?;
+        }
+        for hold in &holds {
+            store.clear_hold(ticket, Some(hold))?;
+        }
+        return Ok(());
+    }
+    if holds.is_empty() {
+        return usage("name a hold: --until <YYYY-MM-DD>, --sighting or --issue <n>; or --clear");
+    }
+    for hold in &holds {
+        match store.hold(ticket, hold) {
+            // Checked by the store in the transaction that inserts the hold.
+            Err(StoreError::AlreadyClaimed { holder, .. }) => {
+                return usage(&format!(
+                    "{ticket} is running (claimed by {holder}): hold it once it stops"
+                ));
+            }
+            other => other?,
+        }
+    }
+    Ok(())
+}
+
+/// A hold as `yard ticket show` prints it.
+fn hold_line(hold: &Hold) -> String {
+    match hold {
+        Hold::Date { until } => format!("until {} UTC", &format_at(*until)[..10]),
+        Hold::Sighting => "until the next sighting on its issue".to_string(),
+        Hold::Issue { issue } => format!("until issue #{issue} closes"),
+    }
+}
+
 fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     let ticket = store.ticket(id)?;
     let blockers = store.open_blockers(id)?;
@@ -2515,6 +2732,7 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
         text += &format!(" (set {}, raised by the conductor)", ticket.tier);
     }
     text += &format!("\nfiled by: {}", ticket.filed_by);
+    text += &format!("\nrevision: {}", ticket.revision);
     let priority = store.effective_priority(id)?;
     text += &format!("\npriority: {}", priority_text(&ticket, &priority));
     if let Some(issue) = ticket.github_issue {
@@ -2526,6 +2744,25 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     if !blockers.is_empty() {
         text += &format!("\nblocked by: {}", ids(&blockers));
     }
+    if !ticket.labels.is_empty() {
+        text += &format!("\nlabels: {}", ticket.labels.join(", "));
+    }
+    if let Some(milestone) = &ticket.milestone {
+        text += &format!("\nmilestone: {milestone}");
+    }
+    if let Some(branch) = &ticket.branch {
+        text += &format!("\nbranch: {branch}");
+    }
+    if ticket.rounds_before > 0 {
+        text += &format!("\nrounds before yard: {}", ticket.rounds_before);
+    }
+    if ticket.diagnose_first {
+        text += "\ndiagnose first";
+    }
+    let holds = store.holds(id)?;
+    for hold in &holds {
+        text += &format!("\nheld {}", hold_line(hold));
+    }
     let spent = Spent::of(&store.jobs(id)?);
     if spent.jobs > 0 {
         text += &format!("\nspent: {}", spent.line());
@@ -2536,6 +2773,7 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     let mut value = serde_json::to_value(ticket)?;
     value["effective_tier"] = json!(effective);
     value["blocked_by"] = json!(blockers);
+    value["holds"] = json!(holds);
     value["spent"] = json!(spent);
     value["priority_effective"] = json!(priority.level);
     value["priority_from"] = json!(priority.from);
@@ -3996,6 +4234,88 @@ mod tests {
     }
 
     #[test]
+    fn labels_milestones_holds_and_diagnose_first_are_set_shown_and_filtered() {
+        let world = World::new("move");
+        let first = world.new_ticket("First", &["--diagnose-first"]);
+        assert_eq!(first["diagnose_first"], true);
+        world.new_ticket("Second", &[]);
+        let ids = |args: &[&str]| {
+            let listed = world.value(&[&["ticket", "list"], args].concat());
+            let listed = listed.as_array().unwrap().iter();
+            listed
+                .map(|t| t["id"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+
+        world.value(&["ticket", "label", "t-1", "area:tui"]);
+        world.value(&["ticket", "label", "t-1", "bug"]);
+        world.value(&["ticket", "label", "t-2", "area:tui"]);
+        world.value(&["ticket", "milestone", "t-2", "v0.0.1"]);
+        assert_eq!(ids(&["--label", "area:tui"]), ["t-1", "t-2"]);
+        assert_eq!(ids(&["--label", "area:tui", "--label", "bug"]), ["t-1"]);
+        assert_eq!(ids(&["--label", "area:*"]), Vec::<String>::new());
+        assert_eq!(
+            ids(&["--label", "area:tui", "--milestone", "v0.0.1"]),
+            ["t-2"]
+        );
+        world.value(&["ticket", "label", "t-1", "bug", "--remove"]);
+        assert_eq!(ids(&["--label", "bug"]), Vec::<String>::new());
+        world.value(&["ticket", "milestone", "t-2", "--clear"]);
+        assert_eq!(ids(&["--milestone", "v0.0.1"]), Vec::<String>::new());
+
+        let ready = || ids(&[]).len() - world.value(&["ticket", "ready"]).as_array().unwrap().len();
+        world.value(&[
+            "ticket",
+            "hold",
+            "t-1",
+            "--until",
+            "2026-12-25",
+            "--issue",
+            "41",
+        ]);
+        world.value(&["ticket", "hold", "t-1", "--sighting"]);
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap().text;
+        for line in [
+            "\nlabels: area:tui",
+            "\ndiagnose first",
+            "\nheld until 2026-12-25 UTC",
+            "\nheld until the next sighting on its issue",
+            "\nheld until issue #41 closes",
+        ] {
+            assert!(shown.contains(line), "{line}: {shown}");
+        }
+        assert_eq!(ready(), 1);
+        let held = world.value(&["ticket", "show", "t-1", "--json"]);
+        assert_eq!(
+            held["holds"],
+            json!([
+                {"kind": "date", "until": crate::store::parse_day("2026-12-25").unwrap().0},
+                {"kind": "sighting"},
+                {"kind": "issue", "issue": 41},
+            ])
+        );
+        world.value(&["ticket", "hold", "t-1", "--clear", "--until"]);
+        world.value(&["ticket", "hold", "t-1", "--clear", "--issue", "41"]);
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap().text;
+        assert!(!shown.contains("held until 2026"), "{shown}");
+        assert!(shown.contains("held until the next sighting"), "{shown}");
+        assert_eq!(ready(), 1);
+        world.value(&["ticket", "hold", "t-1", "--clear"]);
+        assert_eq!(ready(), 0);
+
+        for bad in [
+            &["ticket", "hold", "t-1"][..],
+            &["ticket", "hold", "t-1", "--until", "2026-02-30"],
+            &["ticket", "hold", "t-1", "--until"],
+        ] {
+            assert!(
+                matches!(world.yard(bad), Err(CliError::Usage(_))),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
     fn ticket_new_show_list_and_ready_print_tickets() {
         let world = World::new("new");
         let first = world.new_ticket("First", &[]);
@@ -4013,6 +4333,7 @@ mod tests {
                 "created_at": 1_000,
                 "tier": "normal",
                 "filed_by": "unknown",
+                "revision": 1,
                 "priority": "normal",
                 "priority_by": null,
                 "priority_why": null,
@@ -4021,6 +4342,11 @@ mod tests {
                 "fixes_main_by": null,
                 "fixes_main_why": null,
                 "fixes_main_at": null,
+                "labels": [],
+                "milestone": null,
+                "branch": null,
+                "rounds_before": 0,
+                "diagnose_first": false,
             })
         );
         let body = world.dir.join("body.md");
@@ -4050,7 +4376,7 @@ mod tests {
         assert_eq!(
             shown.text,
             "t-2\topen\tsweep\texample/widgets\tSecond\ntier: normal\nfiled by: surveyor\n\
-             priority: normal\nissue: #12\ninternal\nblocked by: t-1\n\nSweep the lot."
+             revision: 1\npriority: normal\nissue: #12\ninternal\nblocked by: t-1\n\nSweep the lot."
         );
         let list = world.yard(&["ticket", "list"]).unwrap();
         assert_eq!(list.value, json!([first, second]));
@@ -4092,6 +4418,43 @@ mod tests {
             .yard(&[&missing[..], &["no-such-file"]].concat())
             .unwrap_err();
         assert!(error.to_string().starts_with("body: "), "{error}");
+    }
+
+    #[test]
+    fn ticket_edit_changes_the_text_at_the_revision_shown_and_show_prints_the_new_one() {
+        let world = World::new("edit");
+        world.new_ticket("Old", &["--by", "owner"]);
+        let edit = |args: &[&str], stdin: &str| {
+            let command = [&["ticket", "edit", "t-1"][..], args].concat();
+            world.yard_with_stdin(&command, stdin)
+        };
+
+        // No --at, or a stale one, is refused naming the current revision.
+        let stale = ["--at", "2", "--title", "New", "--by", "surveyor"];
+        for args in [&["--title", "New", "--by", "surveyor"][..], &stale] {
+            let error = edit(args, "").unwrap_err().to_string();
+            assert!(error.contains("at revision 1"), "{error}");
+        }
+        let edited = edit(
+            &["--at", "1", "--body-file", "-", "--by", "flywheel"],
+            "A new body.",
+        )
+        .unwrap();
+        assert_eq!(edited.value["name"], "ticket.edited");
+        assert_eq!(edited.value["payload"]["by"], "flywheel");
+        assert_eq!(edited.value["payload"]["body"], "");
+        assert_eq!(edited.text, "t-1 edited by flywheel: now at revision 2");
+
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+        assert_eq!(shown.value["revision"], 2);
+        assert_eq!(shown.value["title"], "Old");
+        assert_eq!(shown.value["body"], "A new body.");
+        assert!(shown.text.contains("\nrevision: 2\n"), "{}", shown.text);
+        // An edit names some text to change.
+        let bare = [
+            "yard", "--config", "c", "ticket", "edit", "t-1", "--at", "2",
+        ];
+        assert!(Cli::try_parse_from(bare).is_err());
     }
 
     #[test]
@@ -4314,7 +4677,10 @@ mod tests {
             .into_iter()
             .map(|e| e.name)
             .collect();
-        assert_eq!(events, ["placed", "claim.done", "close.requested"]);
+        assert_eq!(
+            events,
+            ["placed", "claim.done", "job.started", "close.requested"]
+        );
         assert!(world.git.pushed().is_empty());
         assert!(world.github.opened().is_empty());
     }
@@ -4588,6 +4954,29 @@ esac
         }
     }
 
+    /// yardd wires the adapters with its own path. Its lanes' credential
+    /// helper still runs `yard credential`, since yardd has no such command.
+    #[test]
+    fn a_lane_wired_by_yardd_asks_the_yard_beside_it_for_credentials() {
+        let dir = temp_dir("helper-binary");
+        let key = key_file("cli-helper-binary");
+        let text = testing::text("yard.db")
+            .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1)
+            .replacen("\"keys/reviewer.pem\"", &format!("{key:?}"), 1);
+        let path = dir.join("yard.toml");
+        std::fs::write(&path, text).unwrap();
+        let config = Config::load(&path).unwrap();
+        let tokens = TokenCache::default();
+        let bin = dir.join("bin");
+        let wired = |exe: &str| {
+            let live = live_ports(&config, &bin.join(exe), None, &tokens).unwrap();
+            live.git.yard
+        };
+        assert_eq!(wired("yardd"), Some(bin.join("yard")));
+        assert_eq!(wired("yard"), Some(bin.join("yard")));
+        let _ = std::fs::remove_file(&key);
+    }
+
     /// Adapters wired twice from one cache make one token between them.
     #[test]
     fn live_ports_built_twice_share_one_token() {
@@ -4788,6 +5177,7 @@ esac
                 "questions.done",
                 "job.model_picked",
                 "build.done",
+                "job.started",
                 "check.done",
                 "push.done",
                 "open_pr.done"
@@ -4796,8 +5186,8 @@ esac
         assert_eq!(events[2]["payload"]["model"], "model-a");
         assert_eq!(events[2]["payload"]["provider"], "model:model-a");
         assert_eq!(events[4]["payload"]["model"], "model-a");
-        assert_eq!(events[8]["payload"]["pr"], 1);
-        let pushed = events[7]["payload"]["commit"].as_str().unwrap();
+        assert_eq!(events[9]["payload"]["pr"], 1);
+        let pushed = events[8]["payload"]["commit"].as_str().unwrap();
         let remote = std::process::Command::new("git")
             .args([
                 "-C",

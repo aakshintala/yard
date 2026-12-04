@@ -941,6 +941,7 @@ fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
         "questions.done",
         "job.model_picked",
         "build.done",
+        "job.started",
         "check.done",
         "push.done",
     ];
@@ -1383,7 +1384,14 @@ fn a_push_after_remove_worktree_and_delete_branch_fails_and_the_branch_stays_gon
         GitCall::RemoveWorktree { repo: repo.clone() },
     );
     assert_eq!(removed, worktree);
-    let deleted: String = git_ok(&mut yardd, 5, GitCall::DeleteBranch { repo: repo.clone() });
+    let deleted: String = git_ok(
+        &mut yardd,
+        5,
+        GitCall::DeleteBranch {
+            repo: repo.clone(),
+            imported: None,
+        },
+    );
     assert_eq!(deleted, "yard/t-1");
     assert!(!on_remote(&dir, branch));
 
@@ -1402,7 +1410,14 @@ fn a_push_after_remove_worktree_and_delete_branch_fails_and_the_branch_stays_gon
         8,
         GitCall::RemoveWorktree { repo: repo.clone() },
     );
-    let _: String = git_ok(&mut yardd, 9, GitCall::DeleteBranch { repo });
+    let _: String = git_ok(
+        &mut yardd,
+        9,
+        GitCall::DeleteBranch {
+            repo,
+            imported: None,
+        },
+    );
 
     // And a launch for the ticket starts nothing.
     let lane = dir.join("lane");
@@ -1579,6 +1594,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         kind: JobKind::Build,
         worktree: dir.join("worktrees/t-1"),
         brief: "Add the widget".to_string(),
+        revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
         builder: None,
@@ -1915,6 +1931,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             kind: JobKind::Check,
             worktree: dir.join("lane"),
             brief: String::new(),
+            revision: 1,
             findings: Vec::new(),
             authors: Vec::new(),
             builder: None,
