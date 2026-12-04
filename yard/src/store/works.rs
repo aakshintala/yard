@@ -299,6 +299,15 @@ impl Store {
         id.map(|id| self.work_by_id(id)).transpose()
     }
 
+    /// The key the root `root` was posted with in a stream, if any.
+    pub fn key_of(&self, root: i64) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT key FROM posts WHERE id = ?1", [root], |row| {
+                row.get(0)
+            })?)
+    }
+
     /// Place the open topic `id` is in into the piece of work or stream
     /// `work` names, or with none into General, and write an `event` in the
     /// topic naming who placed it. The triage role and the owner place any

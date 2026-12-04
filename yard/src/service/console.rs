@@ -373,7 +373,10 @@ impl Console {
                 }
             };
         }
-        if let Some(write) = writes::Target::of(path) {
+        // `GET /api/topics` reads; `POST` to the same path starts a thread.
+        if let Some(write) = writes::Target::of(path)
+            && !(read && write == writes::Target::Open)
+        {
             // `by` is there only for a write past the tiers.
             return match (&by, method) {
                 (Some(by), "POST") => self.write(&write, by, content_type, body),
@@ -435,15 +438,21 @@ impl Console {
             "/api/needs-you" => {
                 self.read("/api/needs-you", |store| topics::needs_you(store).map(Some))
             }
-            "/api/topics" => {
-                let query = target.split('#').next().unwrap_or("");
-                let query = query.split_once('?').map_or("", |(_, query)| query);
-                match topics::Query::parse(query) {
-                    Some(query) => {
-                        self.read("/api/topics", |store| topics::list(store, &query).map(Some))
-                    }
-                    None => Answer::error(400, true),
+            "/api/topics" => match topics::Query::parse(query_of(target)) {
+                Some(query) => {
+                    let roles = self.config.role_names();
+                    self.read("/api/topics", |store| {
+                        topics::list(store, &roles, &query).map(Some)
+                    })
                 }
+                None => Answer::error(400, true),
+            },
+            "/api/nav" => {
+                let roles = self.config.role_names();
+                let paused = self.shared.lock().paused;
+                self.read("/api/nav", |store| {
+                    topics::nav(store, &roles, paused).map(Some)
+                })
             }
             _ => {
                 if let Some(id) = path.strip_prefix("/api/tickets/") {
@@ -457,6 +466,18 @@ impl Console {
                 } else if let Some(name) = path.strip_prefix("/api/roles/") {
                     let names = self.config.role_names();
                     self.read("/api/roles/{name}", |store| roles::one(store, &names, name))
+                } else if let Some(role) = path.strip_prefix("/api/direct/") {
+                    let roles = self.config.role_names();
+                    let before = query_of(target).split('&').find_map(|pair| {
+                        pair.strip_prefix("before=")
+                            .map(|value| value.parse::<i64>())
+                    });
+                    match before.transpose() {
+                        Ok(before) => self.read("/api/direct/{role}", |store| {
+                            topics::direct(store, &roles, role, before)
+                        }),
+                        Err(_) => Answer::error(400, true),
+                    }
                 } else if let Some(id) = path.strip_prefix("/api/topics/") {
                     match id.parse::<i64>() {
                         Ok(id) => self.read("/api/topics/{id}", |store| topics::one(store, id)),
@@ -491,7 +512,8 @@ impl Console {
                 .map_err(writes::Refusal::from)
                 .and_then(|store| {
                     let roles = self.config.role_names();
-                    by.run(&store, || writes::run(&store, &roles, target, body))
+                    let triage = self.config.triage();
+                    by.run(&store, || writes::run(&store, &roles, triage, target, body))
                 }),
         };
         match done {
@@ -650,6 +672,12 @@ impl Console {
             "trouble": trouble,
         }))
     }
+}
+
+/// The query string of a request target: what follows `?`, before `#`.
+fn query_of(target: &str) -> &str {
+    let target = target.split('#').next().unwrap_or("");
+    target.split_once('?').map_or("", |(_, query)| query)
 }
 
 /// The time of the newest `yard-<ms>.db` in `dir`.

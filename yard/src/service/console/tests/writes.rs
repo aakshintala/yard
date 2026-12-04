@@ -559,6 +559,7 @@ fn a_note_goes_only_to_a_role_the_config_names() {
         run(
             &store,
             &roles,
+            "coordinator",
             &Target::Note(name.to_string()),
             br#"{"text": "hi"}"#,
         )

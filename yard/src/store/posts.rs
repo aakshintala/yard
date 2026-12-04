@@ -1042,6 +1042,99 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Whether `name` muted the topic of root `root`.
+    pub fn muted(&self, root: i64, name: &str) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT muted FROM topic_members WHERE topic = ?1 AND name = ?2",
+                params![root, name],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    /// Set `name`'s mute on the topic `id` is in, making `name` a member
+    /// when it is not one. A mute writes no post. Returns the root's id.
+    pub fn set_muted(&self, id: i64, name: &str, muted: bool) -> Result<i64, StoreError> {
+        check_name(name)?;
+        let tx = self.join()?;
+        let root = self.topic_root(id)?;
+        self.add_member(root.id, name, name)?;
+        self.conn.execute(
+            "UPDATE topic_members SET muted = ?3 WHERE topic = ?1 AND name = ?2",
+            params![root.id, name, muted],
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(root.id)
+    }
+
+    /// Every topic, open or closed, whoever its members are, oldest first.
+    // debt: reads every topic with its posts; read a page in SQL once the
+    // board holds thousands of topics.
+    pub fn all_topics(&self) -> Result<Vec<Topic>, StoreError> {
+        let _snapshot = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Deferred,
+        )?;
+        let roots: Vec<Post> = self
+            .conn
+            .prepare(&format!(
+                "SELECT {COLUMNS} FROM posts r WHERE r.topic IS NULL
+                   AND EXISTS (SELECT 1 FROM topic_members m WHERE m.topic = r.id)
+                 ORDER BY r.id"
+            ))?
+            .query_map([], row_post)?
+            .collect::<Result<_, _>>()?;
+        roots
+            .into_iter()
+            .map(|root| {
+                let replies = self.topic_replies(root.id)?;
+                let members = self.members(root.id)?;
+                Ok(Topic::new(root, replies, members))
+            })
+            .collect()
+    }
+
+    /// The roots of the topics that continue the topic of root `root`:
+    /// each root whose `reply_to` is a post of that topic, oldest first.
+    pub fn continued_in(&self, root: i64) -> Result<Vec<i64>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT r.id FROM posts r WHERE r.topic IS NULL
+               AND EXISTS (SELECT 1 FROM topic_members m WHERE m.topic = r.id)
+               AND r.reply_to IN (SELECT id FROM posts WHERE id = ?1 OR topic = ?1)
+             ORDER BY r.id",
+        )?;
+        let rows = statement.query_map([root], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Write the `event` in the closed topic of root `from` that says the
+    /// topic of root `to` continues it.
+    pub fn note_continued(&self, from: i64, to: i64) -> Result<Post, StoreError> {
+        let root = self.post(from)?;
+        let body = format!("Continues in #{to}");
+        self.insert_post(Post {
+            id: 0,
+            at: self.now(),
+            sender: super::commitments::YARDD.to_string(),
+            addressee: "all".to_string(),
+            kind: PostKind::Event,
+            ticket: root.ticket,
+            reply_to: Some(to),
+            headline: Some(fit_headline(&body)),
+            body,
+            topic: Some(root.id),
+            tags: Vec::new(),
+            cc: Vec::new(),
+            decision: None,
+            quiet: false,
+        })
+    }
+
     fn is_member(&self, root: i64, name: &str) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM topic_members WHERE topic = ?1 AND name = ?2)",
