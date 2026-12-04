@@ -8,6 +8,7 @@ use std::time::Duration;
 use super::claims;
 use super::describe;
 use super::event::{Event, Skipped};
+use super::evidence;
 use super::measure::measure;
 use super::position::{
     CheckFailed, Facts, LOST_CHECKS, MergeRepair, MergeResolved, Position, REVIEWS, Repaired,
@@ -1071,13 +1072,7 @@ impl Conductor<'_> {
                 // fails to set then leaves nothing pushed, so the PR read
                 // does not find a head the record lacks. Idempotent, so a
                 // pass that dies before the event sets it again.
-                if let Some(pr) = facts.pr {
-                    let note = (!facts.repairs.is_empty()).then(|| merge_note(&facts.repairs));
-                    let body = self.pr_body(ticket, note.as_deref())?;
-                    self.github
-                        .for_ticket(ticket.id)
-                        .set_pr_body(&ticket.repo, pr, &body)?;
-                }
+                self.set_pr_body(ticket, facts)?;
                 let commit = self.git.push(worktree)?;
                 Event::Pushed { commit }
             }
@@ -1386,20 +1381,42 @@ impl Conductor<'_> {
                     }
                     false => self.git.current_head(worktree)?,
                 };
-                let unclaimed = claims::unclaimed(&read_report(&result.log), &sent);
-                Event::Fixed {
+                let report = read_report(&result.log);
+                let unclaimed = claims::unclaimed(&report, &sent);
+                // Each `EVIDENCE` block goes in with `fix.done`, commit or
+                // none: a fix that only measured still reaches the verify
+                // and the PR body.
+                let (found, evidence_notes) = evidence::evidence(&report, &sent);
+                let mut events = found
+                    .into_iter()
+                    .map(|(finding, text)| Event::FindingEvidence { job, finding, text })
+                    .collect::<Vec<_>>();
+                events.push(Event::Fixed {
                     job,
                     commit,
                     round,
                     report: Some(result.log),
                     findings: sent,
                     unclaimed,
-                }
+                    evidence_notes,
+                });
+                let rows = events
+                    .iter()
+                    .map(Event::to_row)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(StoreError::Json)?;
+                self.store.append_held_all(self.held(ticket.id), &rows)?;
+                return Ok(());
             }
             Step::Verify => {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let commit = need(&facts.head, "a commit")?.clone();
                 let base = need(&facts.fix_base, "the commit before the fix")?;
+                // A fix that changed no file is not pushed, so its evidence
+                // reaches the PR body here. Idempotent, as at a push.
+                if base == &commit {
+                    self.set_pr_body(ticket, facts)?;
+                }
                 let diff = match base == &commit {
                     true => format!(
                         "The fix changed no file: the head is still {commit} and the diff is \
@@ -1544,7 +1561,8 @@ impl Conductor<'_> {
     /// The PR body (descriptions.md, section 4): the link line, the
     /// ticket's problem and outcome, the latest `CHANGED:` and `CHECK:`
     /// blocks a build or fix job gave, the ticket's Done when, its role and
-    /// owner decisions, each with its id and who made it, then `note`.
+    /// owner decisions, each with its id and who made it, each finding's
+    /// latest evidence from a fix job, then `note`.
     fn pr_body(&self, ticket: &Ticket, note: Option<&str>) -> Result<String, ConductorError> {
         let jobs = self.store.jobs(ticket.id)?;
         let reports = jobs
@@ -1569,14 +1587,30 @@ impl Conductor<'_> {
             .github_issue
             .filter(|_| !ticket.internal)
             .map(|issue| format!("Closes #{issue}"));
+        let evidence = Facts::fold(&self.events(ticket.id)?).evidence;
         Ok(describe::render(&describe::Parts {
             link,
             ticket_body: &ticket.body,
             changed,
             check,
             decisions,
+            evidence,
             note,
         }))
+    }
+
+    /// Write an open PR's body again, with the note on repaired merges of
+    /// main when there are any. Nothing when no PR is open.
+    fn set_pr_body(&self, ticket: &Ticket, facts: &Facts) -> Result<(), ConductorError> {
+        let Some(pr) = facts.pr else {
+            return Ok(());
+        };
+        let note = (!facts.repairs.is_empty()).then(|| merge_note(&facts.repairs));
+        let body = self.pr_body(ticket, note.as_deref())?;
+        self.github
+            .for_ticket(ticket.id)
+            .set_pr_body(&ticket.repo, pr, &body)?;
+        Ok(())
     }
 
     /// Whether the ticket has a role or owner decision, which its PR body
@@ -2797,7 +2831,8 @@ fn with_diagnosis(brief: String, facts: &Facts) -> String {
     }
 }
 
-/// The open findings for a verify, each with the last fix's claim beside it:
+/// The open findings for a verify, each with the last fix's claim beside it,
+/// its latest evidence and the last fix's notes on its `EVIDENCE` blocks:
 /// those it was sent and claimed no fix for first, then the rest in order.
 fn claimed(findings: Vec<Finding>, report: &str, facts: &Facts) -> Vec<Finding> {
     let ids: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
@@ -2814,6 +2849,20 @@ fn claimed(findings: Vec<Finding>, report: &str, facts: &Facts) -> Vec<Finding> 
             None => "none: the fix was not sent it".to_string(),
         };
         finding.body = format!("{}\n  - The fix's claim: {claim}", finding.body);
+        if let Some((_, job, text)) = facts.evidence.iter().find(|(of, ..)| *of == finding.id) {
+            finding.body = format!(
+                "{}\n  - Evidence from fix job {job}, a claim to check:\n{}",
+                finding.body,
+                describe::quoted(text, "    ")
+            );
+        }
+        for note in facts
+            .fix_evidence_notes
+            .iter()
+            .filter(|note| note.finding == finding.id)
+        {
+            finding.body = format!("{}\n  - Evidence note: {}", finding.body, note.case.says());
+        }
         match unclaimed {
             true => first.push(finding),
             false => rest.push(finding),

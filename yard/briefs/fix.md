@@ -18,6 +18,15 @@ End with one line per finding, then `STATUS: DONE`:
 - `F-<id>: FIXED <file>:<line> <test name>`, or `no test: <why>` in place of the test name, for a fix or a proposed doc line.
 - `F-<id>: NOT FIXED <why>` for anything else, a refutation included: give its evidence.
 
+Then, for each finding that asks for a measurement or an explanation and not a change (a cause, a count of runs), end with a block giving what you ran or read and what it showed, at most 20 lines. The block ends at its first blank line, code fence or line such as `STATUS:`, so put none inside it:
+
+```
+EVIDENCE F-<id>:
+`cargo test widget` run 200 times: 200 of 200 passed
+```
+
+yard records each block on its finding, shows it to the verify beside the finding and lists it in the PR's description, whether or not you changed a file. It is your claim, not a verdict: the verify checks it.
+
 After the finding lines and before `STATUS: DONE`, give two blocks for the PR's description, each at most 5 lines, for the branch as it now stands (they replace the build's), in plain words a reader who has not seen the code follows. Name no host, user name, token or path outside the repo:
 
 ```

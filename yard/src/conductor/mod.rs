@@ -9,6 +9,7 @@ mod claims;
 mod describe;
 mod drive;
 mod event;
+mod evidence;
 mod measure;
 mod position;
 mod rounds;

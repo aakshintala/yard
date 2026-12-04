@@ -313,6 +313,32 @@ A new file `briefs/questions-task.md`, appended by `prepare` to the question bri
 
 The model reads both files, so the cap that matters is the assembled brief's. For a `task` ticket it becomes 200 words around the ticket, up from 120; for a `bug` or `sweep` ticket it stays 120. Why 200: today's 119 words plus the section's 73, with a few words of room. The question pass runs on every ticket, so every word is paid on every claim; 80 more words is about 105 tokens, less than the cost of one fix round it is meant to save. The test `the_question_brief_is_short` changes to build the brief as `prepare` does for each kind and count the words around the ticket: under 120 for `bug` and `sweep`, under 200 for `task`. Each hit is an ordinary question: it parks with `questions` and is settled with `yard answer`, so no new park reason.
 
+## 3. A fix job's evidence (#144)
+
+A finding can ask for a measurement or an explanation and not a change: a cause, a count of runs. A fix job that measures changes no file and makes no commit, and the PR body is built from commits, decisions and notes, so its evidence reached nothing until a role pasted it into a decision. Now the fix brief asks for a block per such finding, after the `F-<id>:` lines:
+
+```
+EVIDENCE F-<id>:
+what the job ran or read, and what it showed
+```
+
+At most 20 lines; it ends at the first blank line, code fence, next `EVIDENCE` header or labelled line (`F-3:`, `CHANGED:`, `STATUS:`). `EVIDENCE <id>:` with a bare id is read the same.
+
+The conductor reads it leniently and says what it did (D-144-1). Each case is recorded on the fix job's `fix.done` as `evidence_notes` (finding id and case), and the verify brief shows the note beside the finding:
+
+| Case | What is kept |
+|---|---|
+| `repeated`: more than one block for a finding | The last |
+| `not_sent`: a block for a finding the job was not sent | Nothing |
+| `cut`: more than 20 lines | The first 20, then `(cut)` |
+| `empty`: no text | Nothing: an empty block is no evidence |
+
+Each kept block is appended as `finding.evidence` {`job`, `finding`, `text`} in `fix.done`'s transaction, whether or not the job made a commit. The latest per finding is shown in two places: the PR body's `## Evidence` section, and beside the finding in the next verify brief. A fix with no commit is not pushed, so the conductor sets the PR body again before that verify.
+
+Evidence is the fix job's claim, not a verdict. The verify checks it as it checks a refutation, and only a verify closes a finding.
+
+A fix that changes no file and gives no evidence goes on as before: to verify, with an empty diff and its report. Nothing new parks on it.
+
 ## What is not built
 
 No plan step separate from the ticket. A plan step adds a job and a review before every build. The evidence does not pay for it: a wrong ticket or plan was rarely the main cause of rounds, and where it mattered it showed up as a ruling, which the `spec_gap` park now asks for at round 0. The tickets that landed in 1 or 2 rounds had a quoted doc line, a named file and line and a stated cause, which the question pass and the diagnosis verdict require without a separate step.

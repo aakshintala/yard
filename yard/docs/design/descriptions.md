@@ -79,6 +79,7 @@ The conductor writes a PR's body from the ticket (the open-PR step and every lat
 | `## How to check` | The build job's `CHECK:` block: at most 5 lines, each a command to run with the result to expect, or a thing to look at with what it should show. "Run the tests" is not one. A fix job's block replaces the build's, as `CHANGED:` does; a fix job with none keeps the build's |
 | `## Done when` | The ticket's |
 | `## Decisions` | As today |
+| `## Evidence` | Each finding's latest `EVIDENCE` block from a fix job (review-rounds.md, section 3), with the finding's and the job's ids. Absent when no fix job gave one |
 | A role's note | As today, after a rule |
 
 Redaction. Yard has none today, and a job's words have not reached a public page before this. D2 adds one pass at the GitHub port, over every free-text field yard sends (PR body and title, issue comments, resolution note, close reason), whoever wrote it:
