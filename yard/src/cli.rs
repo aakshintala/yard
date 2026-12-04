@@ -225,6 +225,15 @@ pub enum Command {
         /// A file holding the body, or `-` for stdin.
         #[arg(long, conflicts_with = "text")]
         text_file: Option<PathBuf>,
+        /// Tag a configured role or `owner`: it must answer, and becomes a
+        /// member of the topic. Repeat for each. Only a role or the owner,
+        /// as a member, may tag; nothing in the body tags.
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        /// Copy in a configured role or `owner`: it becomes a member and owes
+        /// nothing. Repeat for each.
+        #[arg(long = "cc")]
+        cc: Vec<String>,
     },
     /// Print the posts for a name, or for `all`, oldest first: one tab-separated
     /// line each. With `--id`, print one post's body unescaped instead.
@@ -1126,6 +1135,8 @@ pub fn execute_store_guarded(
             reply_to,
             text,
             text_file,
+            tags,
+            cc,
         } => {
             let body = match (text, text_file.as_deref()) {
                 (Some(text), _) => text.clone(),
@@ -1141,14 +1152,18 @@ pub fn execute_store_guarded(
                     ))
                 })?;
             }
-            let post = store.new_post(&NewPost {
-                sender: from.clone(),
-                addressee: to.clone(),
-                kind: *kind,
-                ticket: *ticket,
-                reply_to: *reply_to,
-                body,
-            })?;
+            let post = store.new_post_tagged(
+                &NewPost {
+                    sender: from.clone(),
+                    addressee: to.clone(),
+                    kind: *kind,
+                    ticket: *ticket,
+                    reply_to: *reply_to,
+                    body,
+                },
+                tags,
+                cc,
+            )?;
             let text = post.id.to_string();
             Output::new(post, text)
         }
@@ -1192,7 +1207,9 @@ pub fn execute_store_guarded(
                 Output::new(value, text)
             }
             (None, None, Some(name)) if *open_topics => {
-                let topics = store.open_topics(name)?;
+                let mut topics = store.open_topics(name)?;
+                // The ones the name owes in first.
+                topics.sort_by_key(|topic| !topic.owed_by(name));
                 let text = topics
                     .iter()
                     .map(|topic| open_topic_line(topic, name))
@@ -1775,9 +1792,10 @@ fn post_line(post: &Post) -> String {
 /// and who owes the next post, or `closed` and `-`; then each post in the
 /// `read` format.
 fn topic_lines(topic: &Topic) -> String {
-    let state = match &topic.owes {
-        Some(owes) => format!("open\t{owes}"),
-        None => "closed\t-".to_string(),
+    let state = match (topic.open, &topic.owes) {
+        (true, Some(owes)) => format!("open\t{owes}"),
+        (true, None) => "open\t-".to_string(),
+        (false, _) => "closed\t-".to_string(),
     };
     let mut lines = vec![format!("topic\t{}\t{state}", topic.root.id)];
     lines.extend(
@@ -1789,8 +1807,9 @@ fn topic_lines(topic: &Topic) -> String {
 }
 
 /// One open topic as `yard read --open-topics` prints it for `name`: root
-/// id, kind, ticket or `-`, the other party, who owes the next post and the
-/// root's first line escaped, tab-separated.
+/// id, kind, ticket or `-`, the other members comma-separated (`all` for a
+/// topic for `all` no one else has written in), who owes comma-separated or
+/// `-`, and the root's first line escaped, tab-separated.
 fn open_topic_line(topic: &Topic, name: &str) -> String {
     let root = &topic.root;
     let ticket = root
@@ -1801,7 +1820,7 @@ fn open_topic_line(topic: &Topic, name: &str) -> String {
         "{}\t{}\t{ticket}\t{}\t{}\t{}",
         root.id,
         root.kind.word(),
-        topic.other_party(name),
+        topic.others(name),
         topic.owes.as_deref().unwrap_or("-"),
         escape(first)
     )
@@ -4213,6 +4232,8 @@ esac
             reply_to: Some(3),
             body: body.to_string(),
             topic: Some(3),
+            tags: Vec::new(),
+            cc: Vec::new(),
         };
         let line = post_line(&post);
         let fields: Vec<&str> = line.split('\t').collect();
@@ -4243,6 +4264,66 @@ esac
     ) -> Result<Vec<Post>, CliError> {
         let pace = Pace { clock, sleep };
         wait_for_posts(store, &pace, "owner", 0, timeout, &mut || false)
+    }
+
+    #[test]
+    fn a_tag_adds_a_member_and_reads_print_members_and_owes_comma_separated() {
+        let world = World::new("tags");
+        let post = |args: &[&str]| world.yard(&[&["post"], args].concat()).map(|out| out.text);
+        let root = post(&[
+            "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "hi",
+        ])
+        .unwrap();
+        post(&[
+            "--from",
+            "surveyor",
+            "--kind",
+            "reply",
+            "--reply-to",
+            &root,
+            "--tag",
+            "switchyard",
+            "--text",
+            "@owner look",
+        ])
+        .unwrap();
+        let open = world
+            .yard(&["read", "--for", "flywheel", "--open-topics"])
+            .unwrap()
+            .text;
+        assert_eq!(
+            open,
+            format!("{root}\tnote\t-\tsurveyor,switchyard\tflywheel,switchyard\thi")
+        );
+        let topic = world.yard(&["read", "--topic", &root]).unwrap().text;
+        assert_eq!(
+            topic.lines().next().unwrap(),
+            format!("topic\t{root}\topen\tflywheel,switchyard")
+        );
+        // An unknown name is refused, and so is a lane's tag.
+        for (from, tag) in [("surveyor", "nobody"), ("lane-t-1", "flywheel")] {
+            let refused = post(&[
+                "--from",
+                from,
+                "--kind",
+                "reply",
+                "--reply-to",
+                &root,
+                "--tag",
+                tag,
+                "--text",
+                "x",
+            ]);
+            assert!(refused.is_err(), "{from} {tag}");
+        }
+        // `@owner` in a body tagged no one.
+        assert!(
+            !world
+                .store
+                .members(root.parse().unwrap())
+                .unwrap()
+                .contains(&"owner".to_string())
+        );
     }
 
     #[test]
@@ -4629,8 +4710,9 @@ esac
             )
             .unwrap()
         };
+        // A role's note: the owner did not start it, so the role may close it.
         let root = store
-            .new_post(&board_post("owner", "surveyor", "look"))
+            .new_post(&board_post("surveyor", "owner", "look"))
             .unwrap();
         assert!(wait(root.id).is_empty());
         let reply = store

@@ -125,6 +125,20 @@ pub struct Role {
     /// `[models]` step. Absent, the role has none configured.
     #[serde(default)]
     pub model: Option<Step>,
+    /// Whether `yardd` starts the role's activations (roles.md, section 3).
+    /// A role with no `[roles.<name>]` table is a long session and starts
+    /// none.
+    #[serde(default = "default_activations")]
+    pub activations: bool,
+    /// The tokens the role's activations may spend in a day. A role's tag
+    /// of an activating role without one is refused, so two roles cannot
+    /// start each other without a bound.
+    #[serde(default)]
+    pub max_tokens_per_day: Option<u64>,
+}
+
+fn default_activations() -> bool {
+    true
 }
 
 impl Default for Role {
@@ -137,6 +151,8 @@ impl Default for Role {
             may: Vec::new(),
             may_not: Vec::new(),
             model: None,
+            activations: default_activations(),
+            max_tokens_per_day: None,
         }
     }
 }
@@ -269,11 +285,20 @@ pub struct Console {
     /// Days a sign-in lasts before the owner signs in again.
     #[serde(default = "session_days")]
     pub session_days: u32,
+    /// Days with no post after which `yardd` closes a topic the owner
+    /// started, or its own alert to the owner, that holds no unanswered
+    /// question.
+    #[serde(default = "idle_close_days")]
+    pub idle_close_days: u32,
     /// Whether a keep-list answer, `pause`, `resume` and each action button
     /// need a fresh passkey assertion (identities.md section 4). Off, they
     /// run on the session and a one-use challenge.
     #[serde(default)]
     pub signed_writes: bool,
+}
+
+fn idle_close_days() -> u32 {
+    14
 }
 
 fn session_days() -> u32 {
@@ -931,10 +956,42 @@ impl Config {
             }
         }
         crate::store::ParkRouting {
+            unbudgeted: self.unbudgeted_roles(),
             roles,
             parks,
             workflows,
         }
+    }
+
+    /// The roles with a `[roles.<name>]` table, `activations` on and no
+    /// `max_tokens_per_day`: a role's tag of one is refused.
+    pub fn unbudgeted_roles(&self) -> Vec<String> {
+        let tables = self.roles.iter().flatten();
+        tables
+            .filter(|(_, role)| role.activations && role.max_tokens_per_day.is_none())
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// What a load warns about without failing: each activating role with
+    /// no `max_tokens_per_day`.
+    pub fn warnings(&self) -> Vec<String> {
+        self.unbudgeted_roles()
+            .into_iter()
+            .map(|name| {
+                format!(
+                    "role {name} has activations on and no max_tokens_per_day: \
+                     a role's tag of it is refused until [roles.{name}] sets one"
+                )
+            })
+            .collect()
+    }
+
+    /// `[console] idle_close_days`, or its default with no console.
+    pub fn idle_close_days(&self) -> u32 {
+        self.console
+            .as_ref()
+            .map_or_else(idle_close_days, |console| console.idle_close_days)
     }
 
     /// The settings of role `name`: its table, or the defaults.
@@ -977,6 +1034,9 @@ impl Config {
             source: Box::new(source),
         })?;
         config.source = Some(absolute);
+        for warning in config.warnings() {
+            eprintln!("yard: config {}: {warning}", path.display());
+        }
         Ok(config)
     }
 
@@ -1508,6 +1568,25 @@ mod tests {
             let error = Config::parse(&text, Path::new("")).unwrap_err();
             assert!(error.to_string().contains("unknown field"), "{error}");
         }
+    }
+
+    #[test]
+    fn an_activating_role_with_no_daily_budget_is_warned_about_and_a_long_session_is_not() {
+        let full = testing::text("yard.db");
+        // No `[roles]` table: surveyor, flywheel and switchyard are long
+        // sessions, so nothing is warned about.
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert!(config.warnings().is_empty());
+        assert!(config.park_routing().unbudgeted.is_empty());
+        let tables = "\n[roles.reviewer]\n\n[roles.builder]\nmax_tokens_per_day = 500000\n\
+                      \n[roles.session]\nactivations = false\n";
+        let config = Config::parse(&(full + tables), Path::new("")).unwrap();
+        assert!(config.role("reviewer").activations);
+        assert_eq!(config.role("builder").max_tokens_per_day, Some(500_000));
+        assert_eq!(config.park_routing().unbudgeted, ["reviewer"]);
+        let warnings = config.warnings();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("reviewer") && warnings[0].contains("max_tokens_per_day"));
     }
 
     #[test]

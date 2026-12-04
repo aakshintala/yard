@@ -80,6 +80,7 @@ fn world_from(
         origin: Some(origin.to_string()),
         rp_id: None,
         session_days: 7,
+        idle_close_days: 14,
         signed_writes: false,
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
@@ -94,6 +95,7 @@ fn world_from(
             rp_id: Some("localhost".to_string()),
             origin: Some(format!("http://localhost:{}", addr.port())),
             session_days: 7,
+            idle_close_days: 14,
             signed_writes,
         });
     }

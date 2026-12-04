@@ -104,6 +104,10 @@ pub struct State {
     pub pause_reason: Option<String>,
     /// Repos whose main is red: nothing new launches there and merges wait.
     pub red: BTreeSet<String>,
+    /// The PRs whose merge waited on each red main, counted when it turns
+    /// green. Memory only, and not in the status payload.
+    #[serde(skip)]
+    pub held: BTreeMap<String, BTreeSet<crate::types::PrNumber>>,
     /// Tickets with a pass running in this process.
     pub running: BTreeSet<TicketId>,
     /// When a ticket whose last pass ended in a wait or an error may run
