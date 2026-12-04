@@ -1007,6 +1007,24 @@ test("All threads says finished pieces of work are included and that a thread yo
   assert.match(page.el("#list").innerHTML, /finished pieces of work included\. A thread you're not in is read-only until you write in it\./);
 });
 
+test("All threads lists archived topics and threads the owner is not in, and the latter offer a write that adds the owner", async () => {
+  const page = await at("#all");
+  const list = page.el("#list").innerHTML;
+  const row = id => list.match(new RegExp(`<div class="trow[^"]*" data-row="${id}">[\\s\\S]*?</button>`));
+  assert.ok(row(80), "the archived topic is listed");
+  assert.match(row(80)[0], /archived/);
+  assert.doesNotMatch(list, /data-archive="80"/, "an archived topic offers no Archive");
+  assert.ok(row(50), "a topic the owner is not in is listed");
+  assert.match(row(50)[0], /not you/);
+  const open = await at("#all/topic/50");
+  const thread = open.el("#thread").innerHTML;
+  assert.match(thread, /You(&#39;|')re not in this thread/);
+  assert.match(thread, /Writing here adds you to this thread\./);
+  assert.match(thread, /Write in this thread, which adds you to it/);
+  const mine = await at("#all/topic/10");
+  assert.doesNotMatch(mine.el("#thread").innerHTML, /adds you/);
+});
+
 test("the ticket page keeps Answer the question, Stop this lane, the review, the ready note and who decided", async () => {
   let page = await at("#needs/t/t-49");
   let html = page.el("#thread").innerHTML;
