@@ -4476,7 +4476,11 @@ fn evidence_blocks_not_kept_as_given_are_noted_for_the_verify() {
     // The note for the id that is not a finding reaches the brief, and the id
     // is not added to the findings the verify judges.
     assert!(verify.findings.iter().all(|f| f.id.0 != 9));
-    assert!(verify.brief.contains("## Evidence notes"), "{}", verify.brief);
+    assert!(
+        verify.brief.contains("## Evidence notes"),
+        "{}",
+        verify.brief
+    );
     assert!(
         verify
             .brief
