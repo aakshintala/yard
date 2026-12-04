@@ -192,6 +192,12 @@ pub const CHARTER_WRAP_BYTES: usize = "## Charter\n\n".len() + "\n\n".len();
 /// and its "left out" lines fit in it, so rendering can hold any budget
 /// config load accepts.
 pub const MIN_PART_BYTES: usize = 512;
+/// The longest a role name or a repo's `owner/name` may be. A left-out line
+/// names its role, or its repo, and must fit `MIN_PART_BYTES` with its
+/// heading and the other lines of its part, so a longer name is refused at
+/// load rather than cut out of a brief.
+pub const MAX_NAME_BYTES: usize = 64;
+pub const MAX_REPO_BYTES: usize = 140;
 
 impl Role {
     /// Each part budget of a brief, by name, in brief order.
@@ -1014,6 +1020,7 @@ impl Config {
             .map(|(name, _)| name)
             .find(|name| {
                 name.is_empty()
+                    || name.len() > MAX_NAME_BYTES
                     || RESERVED_NAMES.contains(&name.as_str())
                     || !name.bytes().all(|b| {
                         b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'
@@ -1022,7 +1029,12 @@ impl Config {
         {
             return Err(serde::de::Error::custom(format!(
                 "[roles.{name:?}]: a role name is lowercase letters, digits, - and _, \
-                 and not owner, admin or all"
+                 at most {MAX_NAME_BYTES} bytes, and not owner, admin or all"
+            )));
+        }
+        if let Some(repo) = config.repos.keys().find(|repo| repo.len() > MAX_REPO_BYTES) {
+            return Err(serde::de::Error::custom(format!(
+                "[repos.{repo:?}]: a repo name is at most {MAX_REPO_BYTES} bytes"
             )));
         }
         for (name, role) in config.roles.iter_mut().flatten() {
@@ -1686,6 +1698,24 @@ mod tests {
         }
         let text = format!("{full}\n[roles.code-review_2]\n");
         assert!(Config::parse(&text, Path::new("")).is_ok());
+    }
+
+    #[test]
+    fn a_role_or_repo_name_too_long_for_a_left_out_line_is_refused() {
+        let full = testing::text("yard.db");
+        let role = "r".repeat(MAX_NAME_BYTES + 1);
+        let error = Config::parse(&format!("{full}\n[roles.{role}]\n"), Path::new("")).unwrap_err();
+        assert!(error.to_string().contains("at most 64 bytes"), "{error}");
+        let role = "r".repeat(MAX_NAME_BYTES);
+        assert!(Config::parse(&format!("{full}\n[roles.{role}]\n"), Path::new("")).is_ok());
+        let repo = format!("example/{}", "w".repeat(MAX_REPO_BYTES));
+        let text =
+            format!("{full}\n[repos.\"{repo}\"]\nbase_branch = \"main\"\ncheck = \"true\"\n");
+        let error = Config::parse(&text, Path::new("")).unwrap_err();
+        assert!(
+            error.to_string().contains("a repo name is at most"),
+            "{error}"
+        );
     }
 
     #[test]

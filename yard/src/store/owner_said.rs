@@ -44,6 +44,10 @@ pub struct SessionAnswer {
     pub holds: bool,
 }
 
+/// The owner answers on a ticket: console answers with whether each holds,
+/// and the live answers recorded in session.
+pub type TicketOwnerAnswers = (Vec<(Post, bool)>, Vec<SessionAnswer>);
+
 /// What a retraction did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Retraction {
@@ -433,6 +437,43 @@ impl Store {
             holding.push(decision);
         }
         Ok((holding, console))
+    }
+
+    /// Every owner answer on `ticket`, whichever way it came, each with
+    /// whether it holds: the console answers to questions that name it, and
+    /// the live answers recorded in session. What `yard read --decisions
+    /// --ticket` lists beside the ticket's other decisions.
+    pub fn ticket_owner_answers(&self, ticket: TicketId) -> Result<TicketOwnerAnswers, StoreError> {
+        let columns = super::posts::COLUMNS
+            .split(", ")
+            .map(|column| format!("a.{column}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {columns} FROM posts a JOIN posts q ON q.id = a.topic
+             WHERE a.sender = 'owner' AND a.kind = 'answer' AND q.ticket = ?1
+             ORDER BY a.id"
+        ))?;
+        let posts: Vec<Post> = statement
+            .query_map([ticket.0], super::posts::row_post)?
+            .collect::<Result<_, _>>()?;
+        let mut console = Vec::new();
+        for post in posts {
+            let holds = self.console_answer_holds(&post)?;
+            console.push((post, holds));
+        }
+        let session = self
+            .decisions(ticket)?
+            .into_iter()
+            .filter(|decision| {
+                decision.kind == DecisionKind::OwnerSession && decision.retracted_at.is_none()
+            })
+            .map(|decision| {
+                let holds = self.owner_answer_holds(&decision)?;
+                Ok(SessionAnswer { decision, holds })
+            })
+            .collect::<Result<_, StoreError>>()?;
+        Ok((console, session))
     }
 
     /// The live owner answers recorded in session that `name` recorded, or

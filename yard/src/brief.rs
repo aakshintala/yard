@@ -7,8 +7,9 @@
 
 use crate::config::{ASK_MAX_BYTES, PREAMBLE_MAX_BYTES, Role};
 use crate::store::{
-    ALWAYS_HEADING, Commitment, CommitmentState, EarlierActivation, Lesson, Matched, Post,
-    RepoDecision, Store, StoreError, Subject, SubjectKind, always_part_len, render_always,
+    ALWAYS_HEADING, Commitment, CommitmentState, Decision, DecisionKind, EarlierActivation, Lesson,
+    Matched, Post, RepoDecision, Store, StoreError, Subject, SubjectKind, always_part_len,
+    render_always,
 };
 use crate::types::{TicketId, Timestamp};
 
@@ -687,83 +688,152 @@ fn subject_part(
 /// A decision post or row, newest first by time, as one entry.
 struct Entry {
     at: Timestamp,
+    /// Between entries of one time: a decision row ahead of a post, which
+    /// the store cannot order against it, then the later record first.
+    rank: (u8, i64),
     ticket: TicketId,
     text: String,
 }
 
-fn ticket_entries(store: &Store, ticket: TicketId) -> Result<Vec<Entry>, StoreError> {
+impl Entry {
+    fn newest_first(entries: &mut [Entry]) {
+        entries.sort_by_key(|entry| std::cmp::Reverse((entry.at, entry.rank)));
+    }
+}
+
+/// How a reader marks an owner answer: whether it holds on its subject.
+fn mark(holds: bool) -> &'static str {
+    if holds { "holds" } else { "replaced" }
+}
+
+/// One decision row as a line. An owner answer recorded in session is
+/// shown as the owner's, in session, recorded by its role, at the time the
+/// owner said it (identities.md section 4a).
+fn decision_entry(
+    decision: &Decision,
+    ticket: TicketId,
+    recorded: Timestamp,
+    holds: Option<bool>,
+) -> Entry {
+    let (at, by) = match decision.kind {
+        DecisionKind::OwnerSession => (
+            decision.said_at.unwrap_or(recorded),
+            format!(
+                "owner, in session, recorded by {}",
+                decision.recorded_by.as_deref().unwrap_or("-")
+            ),
+        ),
+        _ => (
+            recorded,
+            decision.decided_by.as_deref().unwrap_or("-").to_string(),
+        ),
+    };
+    let doc = decision
+        .doc
+        .as_deref()
+        .map(|doc| format!(" ({doc})"))
+        .unwrap_or_default();
+    let held = holds.map(|holds| format!(" ({})", mark(holds)));
+    Entry {
+        at,
+        rank: (1, decision.n),
+        ticket,
+        text: format!(
+            "- {} by {by}, {}{}: {}{doc}",
+            decision.name(),
+            when(at),
+            held.unwrap_or_default(),
+            decision.text
+        ),
+    }
+}
+
+fn decision_post_entry(post: &Post, ticket: TicketId, by: &str, holds: Option<bool>) -> Entry {
+    let held = holds.map(|holds| format!(" ({})", mark(holds)));
+    Entry {
+        at: post.at,
+        rank: (0, post.id),
+        ticket,
+        text: format!(
+            "- P-{} on {ticket} by {by}, {}{}: {}",
+            post.id,
+            when(post.at),
+            held.unwrap_or_default(),
+            post.body.trim()
+        ),
+    }
+}
+
+/// The decisions of `ticket`, newest first. For a brief, only those that
+/// count: an owner answer recorded in session while it holds, with a later
+/// console answer that replaced it in its place. For `all`, a reader's list,
+/// every owner answer on the ticket, each marked as holding or replaced.
+fn ticket_entries(store: &Store, ticket: TicketId, all: bool) -> Result<Vec<Entry>, StoreError> {
     let mut entries: Vec<Entry> = store
         .ticket_decision_posts(ticket)?
         .iter()
-        .map(|post| Entry {
-            at: post.at,
-            ticket,
-            text: format!(
-                "- P-{} on {ticket} by {}, {}: {}",
-                post.id,
-                post.sender,
-                when(post.at),
-                post.body.trim()
-            ),
-        })
+        .map(|post| decision_post_entry(post, ticket, &post.sender, None))
         .collect();
     let times = store.decision_times(ticket)?;
+    let recorded = |decision: &Decision| times.get(&decision.n).copied().unwrap_or(Timestamp(0));
     // A team decision no second role has ratified is a proposal, not yet a
     // ruling (spec 4.8): it is not shown, so it cannot displace one that is.
-    // An owner answer recorded in session is shown only while it holds; a
-    // later console answer that replaced it is shown in its place.
-    let (settled, console) = store.holding_decisions(ticket)?;
-    entries.extend(console.iter().map(|post| Entry {
-        at: post.at,
-        ticket,
-        text: format!(
-            "- P-{} on {ticket} by the owner on the console, {}: {}",
-            post.id,
-            when(post.at),
-            post.body.trim()
-        ),
-    }));
-    for decision in settled {
-        let at = times.get(&decision.n).copied().unwrap_or(Timestamp(0));
-        let by = decision.decided_by.as_deref().unwrap_or("-");
-        let doc = decision
-            .doc
-            .as_deref()
-            .map(|doc| format!(" ({doc})"))
-            .unwrap_or_default();
-        entries.push(Entry {
-            at,
-            ticket,
-            text: format!(
-                "- {} by {by}, {}: {}{doc}",
-                decision.name(),
-                when(at),
-                decision.text
-            ),
-        });
+    if all {
+        let (console, session) = store.ticket_owner_answers(ticket)?;
+        entries.extend(console.iter().map(|(post, holds)| {
+            decision_post_entry(post, ticket, "the owner on the console", Some(*holds))
+        }));
+        entries.extend(session.iter().map(|answer| {
+            decision_entry(
+                &answer.decision,
+                ticket,
+                recorded(&answer.decision),
+                Some(answer.holds),
+            )
+        }));
+        for decision in store.decisions(ticket)? {
+            if decision.settled() && decision.kind != DecisionKind::OwnerSession {
+                entries.push(decision_entry(&decision, ticket, recorded(&decision), None));
+            }
+        }
+    } else {
+        let (settled, console) = store.holding_decisions(ticket)?;
+        entries.extend(
+            console
+                .iter()
+                .map(|post| decision_post_entry(post, ticket, "the owner on the console", None)),
+        );
+        for decision in settled {
+            entries.push(decision_entry(&decision, ticket, recorded(&decision), None));
+        }
     }
-    entries.sort_by_key(|entry| std::cmp::Reverse(entry.at));
+    Entry::newest_first(&mut entries);
     Ok(entries)
 }
 
-/// The live decisions of `ticket` and those of the tickets joined to it by a
+/// The decisions of `ticket` and those of the tickets joined to it by a
 /// blocker edge, each group newest first: what part 7's same-ticket and
 /// joined groups draw from.
-fn ticket_groups(store: &Store, ticket: TicketId) -> Result<(Vec<Entry>, Vec<Entry>), StoreError> {
-    let same = ticket_entries(store, ticket)?;
+fn ticket_groups(
+    store: &Store,
+    ticket: TicketId,
+    all: bool,
+) -> Result<(Vec<Entry>, Vec<Entry>), StoreError> {
+    let same = ticket_entries(store, ticket, all)?;
     let mut joined = Vec::new();
     for other in store.joined_tickets(ticket)? {
-        joined.extend(ticket_entries(store, other)?);
+        joined.extend(ticket_entries(store, other, all)?);
     }
-    joined.sort_by_key(|entry| std::cmp::Reverse(entry.at));
+    Entry::newest_first(&mut joined);
     Ok((same, joined))
 }
 
-/// Every live decision on `ticket`, newest first, then those on the tickets
-/// joined to it, newest first, one uncut line each: what part 7's
-/// "decisions left out" line sends a role to read.
+/// Every decision on `ticket`, newest first, then those on the tickets
+/// joined to it, newest first, one uncut line each, with every owner answer
+/// marked as holding or replaced: what part 7's "decisions left out" line
+/// sends a role to read.
 pub fn ticket_decision_lines(store: &Store, ticket: TicketId) -> Result<Vec<String>, StoreError> {
-    let (same, joined) = ticket_groups(store, ticket)?;
+    let (same, joined) = ticket_groups(store, ticket, true)?;
     Ok(same
         .into_iter()
         .chain(joined)
@@ -808,7 +878,7 @@ fn decisions(store: &Store, role: &Role, about: &About) -> Result<Part, BriefErr
     // Each entry with its ticket, or none for a `repo` decision.
     let mut entries: Vec<(Option<TicketId>, String)> = Vec::new();
     if let Some(ticket) = about.ticket {
-        let (same, joined) = ticket_groups(store, ticket)?;
+        let (same, joined) = ticket_groups(store, ticket, false)?;
         tickets.push((ticket, same.len()));
         for entry in &joined {
             match tickets.iter_mut().find(|(id, _)| *id == entry.ticket) {
@@ -2304,5 +2374,210 @@ mod tests {
         let (subject, _, t1) = long_park(budget);
         assert_eq!(subject, format!("{}{footer}", heading("Subject")));
         assert!(park_footer(&subject, budget, t1).is_empty());
+    }
+
+    fn owner_question(store: &Store, ticket: TicketId) -> i64 {
+        let body = r#"{"topic": "t", "keep_list": false, "title": "May I?", "context": [], "options": [{"key": "A", "label": "Yes", "recommended": true, "for": [], "against": []}], "recommendation": "A."}"#;
+        write_as(
+            store,
+            "surveyor",
+            "owner",
+            PostKind::Question,
+            ticket,
+            None,
+            body,
+        )
+        .id
+    }
+
+    fn write_as(
+        store: &Store,
+        sender: &str,
+        addressee: &str,
+        kind: PostKind,
+        ticket: TicketId,
+        reply_to: Option<i64>,
+        body: &str,
+    ) -> Post {
+        store
+            .new_post(&NewPost {
+                sender: sender.to_string(),
+                addressee: Some(addressee.to_string()),
+                kind,
+                ticket: Some(ticket),
+                reply_to,
+                body: body.to_string(),
+            })
+            .unwrap()
+    }
+
+    fn said<'a>(ticket: TicketId, text: &'a str, at: Timestamp) -> crate::store::OwnerSaid<'a> {
+        crate::store::OwnerSaid {
+            ticket: Some(ticket),
+            topic: None,
+            text,
+            recorded_by: "surveyor",
+            said_at: at,
+        }
+    }
+
+    #[test]
+    fn the_ticket_reader_lists_a_console_answer_and_marks_a_replaced_session_answer() {
+        let (store, clock) = store();
+        let t1 = ticket(&store, "subject", &[]).id;
+        let start = store.now();
+        clock.advance(Duration::from_secs(60));
+        let asked = owner_question(&store, t1);
+        // An ordinary console answer, with no session answer before it.
+        write_as(
+            &store,
+            "owner",
+            "surveyor",
+            PostKind::Answer,
+            t1,
+            Some(asked),
+            "A. CONSOLE",
+        );
+        let lines = ticket_decision_lines(&store, t1).unwrap();
+        let console: Vec<_> = lines.iter().filter(|l| l.contains("CONSOLE")).collect();
+        assert_eq!(console.len(), 1, "{lines:?}");
+        assert!(
+            console[0].contains("the owner on the console"),
+            "{console:?}"
+        );
+        assert!(console[0].contains("(holds)"), "{console:?}");
+        // A session answer said before it, recorded after: replaced, still listed.
+        clock.advance(Duration::from_secs(60));
+        store
+            .record_owner_said(&said(t1, "SESSION", start))
+            .unwrap();
+        let lines = ticket_decision_lines(&store, t1).unwrap();
+        let session: Vec<_> = lines.iter().filter(|l| l.contains("SESSION")).collect();
+        assert_eq!(session.len(), 1, "{lines:?}");
+        assert!(session[0].contains("(replaced)"), "{session:?}");
+        let console: Vec<_> = lines.iter().filter(|l| l.contains("CONSOLE")).collect();
+        assert!(console[0].contains("(holds)"), "{console:?}");
+        // A brief carries only what holds.
+        let subject = write(&store, PostKind::Note, Some(t1), "What now?");
+        let built = brief(&store, &format!("topic:{}", subject.id));
+        assert!(!part(&built, "Decisions").contains("SESSION"));
+    }
+
+    #[test]
+    fn an_owner_answer_in_session_is_shown_as_the_owners_at_the_time_said() {
+        let (store, clock) = store();
+        let t1 = ticket(&store, "subject", &[]).id;
+        let said_at = store.now();
+        clock.advance(Duration::from_secs(3_600));
+        store
+            .record_owner_said(&said(t1, "Yes, install it.", said_at))
+            .unwrap();
+        let expected = format!(
+            "by owner, in session, recorded by surveyor, {}",
+            when(said_at)
+        );
+        let subject = write(&store, PostKind::Note, Some(t1), "What now?");
+        let built = brief(&store, &format!("topic:{}", subject.id));
+        let decisions = part(&built, "Decisions");
+        assert!(decisions.contains(&expected), "{decisions}");
+        assert!(!decisions.contains("by -"), "{decisions}");
+        let lines = ticket_decision_lines(&store, t1).unwrap();
+        assert!(lines[0].contains(&expected), "{lines:?}");
+    }
+
+    #[test]
+    fn a_decision_row_recorded_after_ten_posts_in_the_same_millisecond_is_not_cut() {
+        let (store, _clock) = store();
+        let t1 = ticket(&store, "subject", &[]).id;
+        for n in 0..SAME_TICKET_CAP {
+            decide(&store, Some(t1), &format!("POST {n}"), NewReach::default());
+        }
+        store
+            .record_decision(t1, DecisionKind::Owner, "ROW", None, Some("owner"), None)
+            .unwrap();
+        let subject = write(&store, PostKind::Note, Some(t1), "What now?");
+        let built = brief(&store, &format!("topic:{}", subject.id));
+        let decisions = part(&built, "Decisions");
+        assert!(decisions.contains("ROW"), "{decisions}");
+        assert!(decisions.contains("POST 9"), "{decisions}");
+        assert!(!decisions.contains("POST 0"), "{decisions}");
+        assert_eq!(
+            left_out(
+                decisions
+                    .trim_end()
+                    .rsplit_once("\n")
+                    .map_or(decisions, |(_, last)| last),
+                "decisions left out"
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn the_longest_names_the_config_allows_keep_each_left_out_line_whole() {
+        let role_name = "r".repeat(crate::config::MAX_NAME_BYTES);
+        let repo = format!("example/{}", "w".repeat(crate::config::MAX_REPO_BYTES - 8));
+        let (store, clock) = store();
+        let t1 = store
+            .new_ticket(&NewTicket {
+                repo: repo.clone(),
+                ..crate::store::testing::new_ticket("subject", &[])
+            })
+            .unwrap()
+            .id;
+        let evidence = write(&store, PostKind::Note, Some(t1), "evidence");
+        for n in 0..200 {
+            store
+                .add_commitment(&role_name, "ticket:t-1:merged", &format!("c {n}"), 1000)
+                .unwrap();
+            let new = NewLesson {
+                role: role_name.clone(),
+                kind: LessonKind::Fact,
+                scopes: vec!["ticket:t-1".to_string()],
+                evidence: format!("P-{}", evidence.id),
+                text: format!("lesson {n} {}", "x".repeat(60)),
+                replaces: None,
+            };
+            store.add_lesson(&new, 8000).unwrap();
+        }
+        for n in 0..30 {
+            clock.advance(Duration::from_secs(1));
+            let reach = NewReach {
+                repos: vec![repo.clone()],
+                ..repo_rule(&repo)
+            };
+            decide(
+                &store,
+                Some(t1),
+                &format!("repo rule {n} {}", "y".repeat(60)),
+                reach,
+            );
+        }
+        let min = crate::config::MIN_PART_BYTES;
+        let role = Role {
+            commitments_max_bytes: min,
+            lessons_matched_max_bytes: min,
+            decisions_max_bytes: min,
+            ..Role::default()
+        };
+        let subject = Subject::parse(&format!("topic:{}", evidence.id)).unwrap();
+        let built = build(&store, &role_name, &role, subject, PREAMBLE, CHARTER).unwrap();
+        for (name, line) in [
+            ("Commitments", format!("--role {role_name}`")),
+            (
+                "Lessons for this subject",
+                format!("--role {role_name} --subject {subject}`"),
+            ),
+            ("Decisions", format!("--repo {repo}`")),
+        ] {
+            let text = part(&built, name);
+            assert!(text.len() <= min, "{name}: {}", text.len());
+            let last = text.trim_end().lines().last().unwrap();
+            assert!(last.ends_with(&line), "{name}: {last}");
+            assert!(
+                last.split(' ').next().unwrap().parse::<usize>().is_ok(),
+                "{last}"
+            );
+        }
     }
 }
