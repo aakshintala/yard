@@ -913,6 +913,17 @@ async function systemAt(change, posts = []) {
   return page;
 }
 
+test("System lists each open wait condition with its tickets, and says None without one", async () => {
+  const page = await liveAt("#system", []);
+  const html = page.el("#thread").innerHTML;
+  assert.match(html, /Waits that clear by themselves/);
+  assert.match(html, /github: 2 tickets wait since[^<]*Switchyard was told/);
+  assert.match(html, /main:example\/yard: 1 ticket waits since[^<]*no alert yet/);
+  assert.match(html, /Failed: test \(run 7 on ubuntu-latest\)\./);
+  const none = await systemAt(j => { j.conditions = []; });
+  assert.match(none.el("#thread").innerHTML, /Waits that clear by themselves<\/h3><p>None\.<\/p>/);
+});
+
 test("System keeps Pause, Resume, restart role, restart workers and stop lane", async () => {
   const posts = [];
   const page = await liveAt("#system", posts);

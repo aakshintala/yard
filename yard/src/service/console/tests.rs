@@ -382,6 +382,14 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
         .claim(ticket, &holder("lane-host"), Duration::from_secs(60))
         .unwrap();
     world.shared.slots("lane-host").reserve("build-1", None);
+    world
+        .store
+        .condition_set(
+            "main:example/widgets",
+            &[ticket],
+            Some("Failed: test (run 7)."),
+        )
+        .unwrap();
     {
         let mut state = world.shared.lock();
         state.paused = true;
@@ -422,6 +430,12 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
         value["mains"],
         json!([{"repo": "widgets", "state": "red", "note": null}])
     );
+    let conditions = value["conditions"].as_array().unwrap();
+    assert_eq!(conditions.len(), 1, "{conditions:?}");
+    assert_eq!(conditions[0]["name"], "main:example/widgets");
+    assert_eq!(conditions[0]["role"], "flywheel");
+    assert_eq!(conditions[0]["tickets"], json!([ticket.to_string()]));
+    assert_eq!(conditions[0]["detail"], "Failed: test (run 7).");
     assert_eq!(value["quota"], json!([]));
     assert_eq!(value["backup"]["last_at"], 900);
     assert_eq!(value["backup"]["nightly_at"], Value::Null);

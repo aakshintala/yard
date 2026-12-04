@@ -471,6 +471,10 @@ impl GitHub for Redacting<'_> {
         self.github.base_failed(repo)
     }
 
+    fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
+        self.github.pending_runs(repo, reference)
+    }
+
     fn set_ticket(&self, ticket: Option<TicketId>) {
         self.github.set_ticket(ticket);
     }

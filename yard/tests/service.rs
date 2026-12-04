@@ -5264,6 +5264,35 @@ fn a_host_whose_worker_drops_holds_its_tickets_in_one_condition_alerted_once() {
     assert_eq!(status["conditions"], json!([]));
 }
 
+/// parks.md P2: a ticket placed on a host that dropped still waits for it
+/// once its claim has lapsed, and a condition is opened for it by a sweep
+/// that first sees the host gone long after the claim ended.
+#[test]
+fn a_host_down_counts_a_placed_ticket_whose_claim_has_lapsed() {
+    let mut world = two_hosts("host-wait-lapsed", |text| text);
+    let _far = fake_worker(&world.shared, "far-host", &["example/widgets"]);
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    assert_eq!(world.tick(), [a, b]);
+    assert_eq!(world.store.held_by("run@far-host").unwrap(), [b]);
+
+    let connection = world.shared.workers.get("far-host").unwrap();
+    world.shared.workers.remove(&connection);
+    // Hours pass with no sweep: the lease ends, and the record still places
+    // the ticket on the host.
+    world.clock.advance(Duration::from_secs(5 * 60 * 60));
+    assert_eq!(world.store.held_by("run@far-host").unwrap(), []);
+    world.tick();
+    let status = world.ask(&["status"]);
+    let hosts: Vec<_> = status.value["conditions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|open| open["name"] == "host:far-host")
+        .collect();
+    assert_eq!(hosts.len(), 1, "{status:?}");
+    assert_eq!(hosts[0]["tickets"], json!([b.to_string()]));
+}
+
 #[test]
 fn a_ready_ticket_goes_to_the_connected_host_with_free_lanes() {
     let mut world = two_hosts("placement", |text| text);

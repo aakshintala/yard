@@ -271,6 +271,12 @@ Fixture: `fixtures/system.json`.
 | `mains[].repo` | string | Configured repo | configuration |
 | `mains[].state` | `green`, `red`, `running` | Main's CI | memory (red-main state) |
 | `mains[].note` | string or null | The last red spell today | not stored yet |
+| `conditions[].name` | string | An open wait condition (parks.md section 1): `github`, `github:<repo>`, `host:<name>`, `main:<repo>`, `ci:<repo>` or `ci-queued:<repo>` | conditions |
+| `conditions[].role` | string | The role its alert goes to | conditions.role |
+| `conditions[].since` | ms | When it opened | conditions.opened_at |
+| `conditions[].tickets` | string[] | The tickets waiting on it | condition_holders |
+| `conditions[].alerted` | bool | Its alert is written | conditions.alert |
+| `conditions[].detail` | string or null | What the alert names: a red main's failed checks, the runs a CI wait is stuck on | conditions.detail |
 | `quota[].name` | string | Subscription | not stored yet |
 | `quota[].left` | integer | Percent left | not stored yet |
 | `quota[].reset` | string | When it resets, in words | not stored yet |
@@ -290,7 +296,7 @@ Fixture: `fixtures/system.json`.
 | `recorded_answers[].topic` | integer or null | The topic it answers, as its root post | decisions.topic |
 | `recorded_answers[].retracted` | bool | The owner retracted it | decisions.retracted_at |
 
-Until quota is stored, `quota` is `[]` and the app shows "Not known".
+Until quota is stored, `quota` is `[]` and the app shows "Not known". System lists each open condition with its age, its role and how many tickets wait on it, and says "None" when there is none.
 
 System shows each passkey with its kind in words: "Built into this kind of device", "Separate key or another device" or "Not recorded". Whenever one is live it offers "Add another passkey", which opens `/enrol`. Enrolling stays an act on the host: no endpoint issues an enrolment code to a session, at any tier, so a stolen session cookie cannot become a passkey (D-104-1).
 
@@ -487,7 +493,7 @@ What the first reader of the console could not use, and what changes. Whether th
 | Decisions run together | One decision a row: its text first, in full; under it one line, "<decided by>, ratified by <role>, <date>", and the id in small type. A decision replaced by a later one is behind "Show replaced" |
 | Topics on a ticket is always blank | Shown only when the ticket has a topic. The section and its heading are absent otherwise |
 
-The CI alerts to `owner` are `yardd`'s, one per condition, beside the roles' alerts of parks.md section 1: an outage after `[waits] alert_after_minutes`, a queued job at one hour (a required check GitHub lists as not started, counted from the first pass that saw it queued on that head, per ticket (`ci.queued_seen`, contracts.md): a ticket holds the repo's condition only once its own clock has run the hour, and a ticket whose job starts or whose head changes lets it go; one that is running does not count, and a new head starts again), each with a clearing note when it ends. A pass that could not read the checks leaves an open condition as it is.
+The CI alerts to `owner` are `yardd`'s, one per condition, beside the roles' alerts of parks.md section 1: an outage (`github:<repo>`; an old row named `ci:<repo>` is read as it) after `[waits] alert_after_minutes`, a queued job at one hour (a required check GitHub lists as not started, counted from the first pass that saw it queued on that head, per ticket (`ci.queued_seen`, contracts.md): a ticket holds the repo's condition only once its own clock has run the hour, and a ticket whose job starts or whose head changes lets it go; one that is running does not count, and a new head starts again), each with a clearing note when it ends. A pass that could not read the checks leaves an open condition as it is.
 
 `review`, when not `null`:
 

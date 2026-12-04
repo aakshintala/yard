@@ -34,6 +34,24 @@
       "note": "Red for 12 minutes today: runner timeout"
     }
   ],
+  "conditions": [
+    {
+      "name": "github",
+      "role": "switchyard",
+      "since": 1796216400000,
+      "tickets": ["t-41", "t-49"],
+      "alerted": true,
+      "detail": null
+    },
+    {
+      "name": "main:example/yard",
+      "role": "flywheel",
+      "since": 1796218200000,
+      "tickets": ["t-39"],
+      "alerted": false,
+      "detail": "Failed: test (run 7 on ubuntu-latest)."
+    }
+  ],
   "quota": [
     {
       "name": "Claude",

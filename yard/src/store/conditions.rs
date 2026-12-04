@@ -101,19 +101,22 @@ fn clearing_note(name: &str, minutes: i64) -> String {
 }
 
 /// The name a stored row is read by: a row with no role is from before
-/// D-148-1, and its `ci:<repo>` was the GitHub outage.
+/// D-148-1, and its `ci:<repo>` was the GitHub outage. A head-checks wait
+/// is stored under `checks:<repo>` while such a row is open.
 fn read_name(key: &str, role: Option<&str>) -> String {
-    match (role, key.strip_prefix("ci:")) {
-        (None, Some(repo)) => format!("github:{repo}"),
+    match (role, key.strip_prefix("ci:"), key.strip_prefix("checks:")) {
+        (None, Some(repo), _) => format!("github:{repo}"),
+        (_, _, Some(repo)) => format!("ci:{repo}"),
         _ => key.to_string(),
     }
 }
 
 impl Store {
-    /// The key condition `name` is stored under, or `None` when it cannot be
-    /// stored now. `github:<repo>` is the old row's `ci:<repo>` while one
-    /// is open; a new `ci:<repo>` waits until that old row has closed.
-    fn condition_key(&self, name: &str) -> Result<Option<String>, StoreError> {
+    /// The key condition `name` is stored under. `github:<repo>` is the old
+    /// row's `ci:<repo>` while one is open. A head-checks `ci:<repo>` is its
+    /// own row, under `checks:<repo>` when that key is held by the old
+    /// outage row, so the two coexist and neither rewrites the other.
+    fn condition_key(&self, name: &str) -> Result<String, StoreError> {
         let legacy = |key: &str| -> Result<bool, StoreError> {
             Ok(self
                 .conn
@@ -128,26 +131,32 @@ impl Store {
         if let Some(repo) = name.strip_prefix("github:") {
             let old = format!("ci:{repo}");
             if legacy(&old)? {
-                return Ok(Some(old));
+                return Ok(old);
             }
         }
-        if name.starts_with("ci:") && legacy(name)? {
-            return Ok(None);
+        if let Some(repo) = name.strip_prefix("ci:") {
+            let own = format!("checks:{repo}");
+            let open = self
+                .conn
+                .query_row(
+                    "SELECT 1 FROM conditions WHERE key = ?1",
+                    [&own],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            if open || legacy(name)? {
+                return Ok(own);
+            }
         }
-        Ok(Some(name.to_string()))
+        Ok(name.to_string())
     }
 
     /// Record that `ticket` waits on condition `name`, opening it if it is
     /// not open. Returns when it opened.
-    pub fn condition_hold(
-        &self,
-        name: &str,
-        ticket: TicketId,
-    ) -> Result<Option<Timestamp>, StoreError> {
+    pub fn condition_hold(&self, name: &str, ticket: TicketId) -> Result<Timestamp, StoreError> {
         let tx = self.join()?;
-        let Some(key) = self.condition_key(name)? else {
-            return Ok(None);
-        };
+        let key = self.condition_key(name)?;
         let opened = self.open_condition(&key, name)?;
         self.conn.execute(
             "INSERT OR IGNORE INTO condition_holders (key, ticket) VALUES (?1, ?2)",
@@ -156,7 +165,7 @@ impl Store {
         if let Some(tx) = tx {
             tx.commit()?;
         }
-        Ok(Some(opened))
+        Ok(opened)
     }
 
     /// Open the row `key` for condition `name` when it is not open; return
@@ -185,9 +194,7 @@ impl Store {
         detail: Option<&str>,
     ) -> Result<(), StoreError> {
         let tx = self.join()?;
-        let Some(key) = self.condition_key(name)? else {
-            return Ok(());
-        };
+        let key = self.condition_key(name)?;
         self.open_condition(&key, name)?;
         self.conn
             .execute("DELETE FROM condition_holders WHERE key = ?1", [&key])?;
@@ -218,9 +225,7 @@ impl Store {
         detail: Option<&str>,
     ) -> Result<bool, StoreError> {
         let tx = self.join()?;
-        let Some(key) = self.condition_key(name)? else {
-            return Ok(false);
-        };
+        let key = self.condition_key(name)?;
         let row: Option<(i64, Option<i64>, Option<String>)> = self
             .conn
             .query_row(
@@ -282,9 +287,7 @@ impl Store {
     /// closed.
     pub fn condition_release(&self, name: &str, ticket: TicketId) -> Result<bool, StoreError> {
         let tx = self.join()?;
-        let Some(key) = self.condition_key(name)? else {
-            return Ok(false);
-        };
+        let key = self.condition_key(name)?;
         self.conn.execute(
             "DELETE FROM condition_holders WHERE key = ?1 AND ticket = ?2",
             params![key, ticket.0],
@@ -302,13 +305,45 @@ impl Store {
         Ok(closed)
     }
 
+    /// A pass over `ticket` got past condition `name`: when `ticket` held it,
+    /// the wait is over for every holder, and the condition closes as
+    /// [`Self::condition_close`] does. A ticket that did not hold it changes
+    /// nothing. Returns whether it closed.
+    pub fn condition_clear(&self, name: &str, ticket: TicketId) -> Result<bool, StoreError> {
+        let tx = self.join()?;
+        let key = self.condition_key(name)?;
+        let held = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM condition_holders WHERE key = ?1 AND ticket = ?2",
+                params![key, ticket.0],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        let closed = held && self.close_condition(&key, name)?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(closed)
+    }
+
+    /// Set what open condition `name` names: its alert's detail, and the line
+    /// a brief shows. Nothing when it is not open.
+    pub fn condition_detail(&self, name: &str, detail: Option<&str>) -> Result<(), StoreError> {
+        let key = self.condition_key(name)?;
+        self.conn.execute(
+            "UPDATE conditions SET detail = ?2 WHERE key = ?1",
+            params![key, detail],
+        )?;
+        Ok(())
+    }
+
     /// Close condition `name` whoever holds it, with the clearing note when
     /// it had alerted. Returns whether it was open.
     pub fn condition_close(&self, name: &str) -> Result<bool, StoreError> {
         let tx = self.join()?;
-        let Some(key) = self.condition_key(name)? else {
-            return Ok(false);
-        };
+        let key = self.condition_key(name)?;
         let closed = self.close_condition(&key, name)?;
         if let Some(tx) = tx {
             tx.commit()?;
@@ -597,14 +632,51 @@ mod tests {
         let open = store.open_conditions().unwrap();
         assert_eq!(open[0].name, "github:r");
         assert_eq!(open[0].role, "owner");
-        // A head-checks wait cannot open beside it, and its hold is no error.
-        assert_eq!(store.condition_hold("ci:r", a).unwrap(), None);
-        // The outage holds and releases the old row.
+        // A head-checks wait opens beside it, and neither rewrites the other.
+        let b = ticket(&store, "b", &[]).id;
+        store.condition_hold("ci:r", b).unwrap();
+        assert!(store.condition_alert("ci:r", 0, Some("stuck")).unwrap());
+        let names: Vec<(String, Vec<TicketId>)> = store
+            .open_conditions()
+            .unwrap()
+            .into_iter()
+            .map(|open| (open.name, open.tickets))
+            .collect();
         assert_eq!(
-            store.condition_hold("github:r", a).unwrap(),
-            Some(Timestamp(0))
+            names,
+            [
+                ("github:r".to_string(), vec![a]),
+                ("ci:r".to_string(), vec![b])
+            ]
         );
+        assert_eq!(posts_to(&store, "switchyard").len(), 1);
+        // The outage holds and releases the old row; the checks wait stays.
+        assert_eq!(store.condition_hold("github:r", a).unwrap(), Timestamp(0));
         assert!(store.condition_release("github:r", a).unwrap());
+        let open = store.open_conditions().unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].name, "ci:r");
+        // With the old row gone, the same name still finds its own row.
+        assert!(store.condition_release("ci:r", b).unwrap());
         assert!(store.open_conditions().unwrap().is_empty());
+    }
+
+    /// A pass that waited on an outage and got past it closes it for every
+    /// holder; a ticket that held nothing closes nothing.
+    #[test]
+    fn a_holder_that_gets_past_closes_the_condition_for_all() {
+        let (store, clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        let other = ticket(&store, "o", &[]).id;
+        store.condition_hold("github", a).unwrap();
+        store.condition_hold("github", b).unwrap();
+        clock.advance(std::time::Duration::from_secs(40 * 60));
+        assert!(store.condition_alert("github", 30, None).unwrap());
+        assert!(!store.condition_clear("github", other).unwrap());
+        assert_eq!(store.open_conditions().unwrap().len(), 1);
+        assert!(store.condition_clear("github", a).unwrap());
+        assert!(store.open_conditions().unwrap().is_empty());
+        assert_eq!(posts_to(&store, "switchyard").len(), 2);
     }
 }

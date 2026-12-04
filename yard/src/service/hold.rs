@@ -77,6 +77,12 @@ impl GitHub for HoldMerges<'_> {
         let mut state = self.shared.lock();
         if state.red.contains(repo) {
             state.held.entry(repo.to_string()).or_default().insert(pr);
+            // The pass waits on the red main: it holds `main:<repo>`.
+            if let Some((store, ticket)) = self.pass
+                && let Err(error) = store.condition_hold(&format!("main:{repo}"), ticket)
+            {
+                eprintln!("yardd: {ticket} waits on main of {repo}: {error}");
+            }
             return Err(PortError::RateLimited {
                 port: "yardd",
                 wait: self.wait,
@@ -134,6 +140,10 @@ impl GitHub for HoldMerges<'_> {
 
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
         self.github.base_failed(repo)
+    }
+
+    fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
+        self.github.pending_runs(repo, reference)
     }
 
     fn set_ticket(&self, ticket: Option<TicketId>) {

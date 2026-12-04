@@ -140,6 +140,9 @@ impl Dispatcher {
         if let Err(error) = self.store.idle_close(self.config.idle_close_days()) {
             eprintln!("yardd: closing idle topics: {error}");
         }
+        if let Err(error) = self.release_idle_holders() {
+            eprintln!("yardd: releasing idle condition holders: {error}");
+        }
         self.read_main();
         self.read_hosts();
         if let Err(error) = self
@@ -235,82 +238,106 @@ impl Dispatcher {
         }
     }
 
-    /// Keep `main:<repo>` (`docs/design/parks.md`, section 1): open while
-    /// main is red and a ticket of the repo waits, which is every open one
-    /// not stopped, naming main's failed checks; closed when it is green.
+    /// Keep `main:<repo>` (`docs/design/parks.md`, section 1). It opens when
+    /// a pass waits on the red main: [`admit`] refusing a start, or a held
+    /// merge (`HoldMerges`), each holding it for its ticket. This names
+    /// main's failed checks while it is open and closes it when main is
+    /// green.
     fn keep_main(&self, repo: &str, red: bool) -> Result<(), StoreError> {
         let name = format!("main:{repo}");
         if !red {
             self.store.condition_close(&name)?;
             return Ok(());
         }
-        let mut waiting = Vec::new();
-        for ticket in self.store.list_tickets()? {
-            if ticket.state == TicketState::Open
-                && ticket.repo == repo
-                && stopped(&self.store.events(ticket.id)?).is_none()
-            {
-                waiting.push(ticket.id);
-            }
-        }
-        if waiting.is_empty() && !self.is_open(&name)? {
+        if !self.is_open(&name)? {
             return Ok(());
         }
         // A failed read keeps the checks the condition last named.
-        let failed = match self.lanes.main_failed(repo) {
-            Ok(failed) => Some(failed),
+        match self.lanes.main_failed(repo) {
+            Ok(failed) if !failed.is_empty() => {
+                let detail = format!(
+                    "Failed: {}.",
+                    failed
+                        .iter()
+                        .map(crate::ports::github::Check::named)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                self.store.condition_detail(&name, Some(&detail))
+            }
+            Ok(_) => Ok(()),
             Err(error) => {
                 eprintln!("yardd: reading main's failed checks of {repo}: {error}");
-                None
+                Ok(())
             }
-        };
-        let detail = match failed {
-            Some(failed) if !failed.is_empty() => Some(format!(
-                "Failed: {}.",
-                failed
-                    .iter()
-                    .map(crate::ports::github::Check::named)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )),
-            _ => self
-                .store
-                .open_conditions()?
-                .into_iter()
-                .find(|open| open.name == name)
-                .and_then(|open| open.detail),
-        };
-        self.store.condition_set(&name, &waiting, detail.as_deref())
+        }
+    }
+
+    /// A ticket that is closed or stopped waits on nothing, and the one
+    /// marked as main's fix is not held by its red: release each such holder
+    /// of every open condition, so a stop or a close by hand, which no pass
+    /// follows, still lets a condition close (parks.md section 1: the last
+    /// waiter to go closes it).
+    fn release_idle_holders(&self) -> Result<(), StoreError> {
+        for open in self.store.open_conditions()? {
+            for id in open.tickets {
+                let ticket = self.store.ticket(id)?;
+                let idle = ticket.state == TicketState::Closed
+                    || stopped(&self.store.events(id)?).is_some()
+                    || (open.name.starts_with("main:") && ticket.fixes_main);
+                if idle {
+                    self.store.condition_release(&open.name, id)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Keep `host:<name>` for each host in `[hosts]` (`docs/design/parks.md`,
     /// section 1): open while its worker is not connected and a ticket
-    /// placed there waits, which is every one it holds that is not parked;
-    /// closed once it is connected.
+    /// pinned there waits, which is every open one it is placed on that is
+    /// not parked, whether or not its claim is live; closed once it is
+    /// connected.
     fn read_hosts(&self) {
+        let mut pinned_to: BTreeMap<String, Vec<TicketId>> = BTreeMap::new();
+        match self.store.list_tickets() {
+            Ok(tickets) => {
+                for ticket in tickets {
+                    if ticket.state != TicketState::Open {
+                        continue;
+                    }
+                    let Ok(events) = self.store.events(ticket.id) else {
+                        continue;
+                    };
+                    if stopped(&events).is_some() {
+                        continue;
+                    }
+                    if let Some(on) = pinned(&events, &self.config) {
+                        pinned_to.entry(on).or_default().push(ticket.id);
+                    }
+                }
+            }
+            Err(error) => {
+                eprintln!("yardd: reading tickets for the host conditions: {error}");
+                return;
+            }
+        }
         for host in self.config.hosts.keys() {
             let name = format!("host:{host}");
             let kept = match connected(&self.config, &self.shared, host) {
                 true => self.store.condition_close(&name).map(|_| ()),
-                false => self.keep_host(host, &name),
+                false => {
+                    let waiting = pinned_to.remove(host).unwrap_or_default();
+                    match waiting.is_empty() && !matches!(self.is_open(&name), Ok(true)) {
+                        true => Ok(()),
+                        false => self.store.condition_set(&name, &waiting, None),
+                    }
+                }
             };
             if let Err(error) = kept {
                 eprintln!("yardd: the {name} condition: {error}");
             }
         }
-    }
-
-    fn keep_host(&self, host: &str, name: &str) -> Result<(), StoreError> {
-        let mut waiting = Vec::new();
-        for id in self.store.held_by(&holder(host))? {
-            if stopped(&self.store.events(id)?).is_none() {
-                waiting.push(id);
-            }
-        }
-        if waiting.is_empty() && !self.is_open(name)? {
-            return Ok(());
-        }
-        self.store.condition_set(name, &waiting, None)
     }
 
     fn is_open(&self, name: &str) -> Result<bool, StoreError> {
@@ -851,6 +878,7 @@ pub fn admit(
         // Checked again under the final lock; here, so the brake below does
         // not stop a ticket that could not start anyway.
         if shared.lock().red.contains(&ticket.repo) {
+            hold_red(store, &ticket.repo, id);
             return Ok(Err(format!("main of {} is red", ticket.repo)));
         }
     }
@@ -872,11 +900,20 @@ pub fn admit(
         return Ok(Err(refused));
     }
     if held_by_red && state.red.contains(&ticket.repo) {
+        drop(state);
+        hold_red(store, &ticket.repo, id);
         return Ok(Err(format!("main of {} is red", ticket.repo)));
     }
     state.running.insert(id);
     state.on_host.insert(id, host.clone());
     Ok(Ok(host))
+}
+
+/// `ticket` waits on its repo's red main: it holds `main:<repo>`.
+fn hold_red(store: &Store, repo: &str, ticket: TicketId) {
+    if let Err(error) = store.condition_hold(&format!("main:{repo}"), ticket) {
+        eprintln!("yardd: {ticket} waits on main of {repo}: {error}");
+    }
 }
 
 /// `host`'s live claims and the passes running on it (each on the host
@@ -2266,10 +2303,11 @@ mod tests {
 
         fn main_failed(&self, _: &str) -> Result<Vec<crate::ports::github::Check>, ConductorError> {
             Ok(vec![crate::ports::github::Check {
-                name: "test (macos-14)".to_string(),
+                name: "test".to_string(),
                 state: crate::ports::github::CheckState::Failed,
                 run: Some(crate::ports::github::RunAttempt { run: 7, attempt: 1 }),
                 queued: false,
+                platform: Some("macos-14".to_string()),
             }])
         }
 
@@ -2352,8 +2390,10 @@ mod tests {
             ci: Mutex::new(BaseCi::Red),
         });
         let (mut dispatcher, shared) = on_main(&config, &clock, &main);
-        // No pass launches while main is red.
-        shared.lock().paused = true;
+        // Main is red, so admission holds the ticket, which opens the
+        // condition; the next tick names the failed checks.
+        dispatcher.tick().unwrap();
+        assert_eq!(shared.lock().running.len(), 0);
         dispatcher.tick().unwrap();
         let open = store.open_conditions().unwrap();
         assert_eq!(open.len(), 1, "{open:?}");
@@ -2361,7 +2401,7 @@ mod tests {
         assert_eq!(open[0].role, "flywheel");
         assert_eq!(open[0].tickets, [id]);
         let lines = store.factory_lines(None).unwrap();
-        let failed = "Failed: test (macos-14) (run 7).";
+        let failed = "Failed: test (run 7 on macos-14).";
         assert!(
             lines.contains(&format!("main {repo}: red; {failed}")),
             "{lines:?}"
@@ -2402,6 +2442,96 @@ mod tests {
         let notes = posts(PostKind::Note);
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(store.open_conditions().unwrap().is_empty());
+    }
+
+    /// parks.md P2: only a ticket the red main holds counts as waiting on it.
+    /// The one marked as main's fix is let through, so it never holds the
+    /// condition; one stopped by hand, with no pass to follow, lets go.
+    #[test]
+    fn a_red_main_counts_only_the_tickets_it_holds() {
+        let config = config("red-main-holders");
+        let repo = config.repos.keys().next().unwrap().clone();
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let ticket = |title| {
+            let mut new = crate::store::testing::new_ticket(title, &[]);
+            new.repo = repo.clone();
+            store.new_ticket(&new).unwrap().id
+        };
+        let (fix, held, building) = (ticket("fix"), ticket("held"), ticket("building"));
+        store
+            .set_fixes_main(fix, true, "surveyor", Some("main is red"))
+            .unwrap();
+        let main = Arc::new(Main {
+            ci: Mutex::new(BaseCi::Red),
+        });
+        let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+        let name = format!("main:{repo}");
+        // With only the fix open and nothing held, main names no waiter.
+        shared.lock().paused = true;
+        dispatcher.tick().unwrap();
+        assert!(store.open_conditions().unwrap().is_empty());
+        // A pass held by the red main, and one that is merely open.
+        store.condition_hold(&name, held).unwrap();
+        store.condition_hold(&name, fix).unwrap();
+        dispatcher.tick().unwrap();
+        let open = store.open_conditions().unwrap();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!(
+            open[0].tickets,
+            [held],
+            "the fix and {building} do not wait"
+        );
+        // The one held is stopped by hand: nothing waits, so it closes.
+        store
+            .append_event(held, "parked", &serde_json::json!({"reason": "stopped"}))
+            .unwrap();
+        dispatcher.tick().unwrap();
+        assert!(store.open_conditions().unwrap().is_empty());
+    }
+
+    /// parks.md P2: the console stopping the only ticket that waits on a CI
+    /// wait leaves no pass to release it, so the dispatcher's sweep does: the
+    /// condition closes, with its note when it had alerted.
+    #[test]
+    fn a_ticket_stopped_by_hand_lets_go_of_the_ci_condition_it_held() {
+        use crate::store::{PostFilter, PostKind};
+
+        let config = config("stopped-ci-holder");
+        let repo = config.repos.keys().next().unwrap().clone();
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let mut new = crate::store::testing::new_ticket("t", &[]);
+        new.repo = repo.clone();
+        let id = store.new_ticket(&new).unwrap().id;
+        let name = format!("ci:{repo}");
+        store.condition_hold(&name, id).unwrap();
+        assert!(store.condition_alert(&name, 0, Some("stuck")).unwrap());
+        let main = Arc::new(Main {
+            ci: Mutex::new(BaseCi::Green),
+        });
+        let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+        shared.lock().paused = true;
+        // A ticket that is only waiting keeps it.
+        dispatcher.tick().unwrap();
+        assert_eq!(store.open_conditions().unwrap().len(), 1);
+        // Stopped by hand: no pass follows, and the next tick lets go.
+        store
+            .append_event(id, "parked", &serde_json::json!({"reason": "stopped"}))
+            .unwrap();
+        dispatcher.tick().unwrap();
+        assert!(store.open_conditions().unwrap().is_empty());
+        let notes = store
+            .read_posts(&PostFilter {
+                addressee: "switchyard",
+                after: 0,
+                kind: Some(PostKind::Note),
+                open_questions: false,
+            })
+            .unwrap();
+        assert_eq!(notes.len(), 1, "{notes:?}");
     }
 
     #[test]

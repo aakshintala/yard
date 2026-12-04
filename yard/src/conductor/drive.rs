@@ -30,7 +30,7 @@ use crate::ports::job_runner::{
 };
 use crate::store::{
     DecisionKind, EventRow, Finding, Held, Job, NewPost, NewTicket, PostKind, ReviewKind, Store,
-    StoreError, Ticket, TicketKind, Verdict,
+    StoreError, Ticket, TicketKind, Verdict, is_annotation,
 };
 use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
 
@@ -164,6 +164,25 @@ fn limited(port: &str, wait: Duration) -> Wait {
         "github" => Wait::RateLimited(wait),
         _ => Wait::Held(wait),
     }
+}
+
+/// Since when a ticket has waited on its head's checks: the time of its last
+/// record that is a step of its own work (a push, a review, a rerun, an
+/// unpark). A pass that waits writes nothing, so the clock runs from the
+/// step that began the wait, not from the push: a head that waited on
+/// reviews is not late on its checks. A note, an edit, a mark or a queue
+/// sighting is no step, and does not restart it. `None` with no record.
+fn wait_since(rows: &[crate::store::EventRow]) -> Option<Timestamp> {
+    rows.iter()
+        .rev()
+        .find(|row| {
+            let name = row.name.as_str();
+            !(is_annotation(name)
+                || ["ticket.", "decision.", "ci.", "main."]
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix)))
+        })
+        .map(|row| row.at)
 }
 
 /// Whether the PR body's Decisions lists `decision`: a role's or the owner's.
@@ -445,9 +464,11 @@ impl Conductor<'_> {
                 on: Wait::HostDown(_) | Wait::PassRunning | Wait::Held(_),
                 ..
             } => {}
+            // A pass that waited on an outage and gets past it saw GitHub
+            // answer: the outage is over for every ticket it held.
             _ => {
                 for name in &outages {
-                    self.store.condition_release(name, ticket.id)?;
+                    self.store.condition_clear(name, ticket.id)?;
                 }
             }
         }
@@ -490,21 +511,35 @@ impl Conductor<'_> {
         let Some(pending) = pending else {
             return Ok(());
         };
-        // `ci:<repo>`: the ticket's own clock on the head it waits on.
-        match self.head_wait_since(ticket.id)?.filter(|_| on_checks) {
+        // `ci:<repo>`: the ticket's own clock on the head's checks, from the
+        // step that began the wait, not from the push: a head that waited on
+        // reviews is not late on its checks.
+        let waiting = wait_since(&self.store.events(ticket.id)?).filter(|_| on_checks);
+        match waiting {
             Some(since) if minutes(since) >= u64::from(waits.ci_minutes) => {
-                let runs: Vec<String> = pending.iter().map(Check::named).collect();
-                let detail = format!(
-                    "{} has waited {} minutes on its head's checks; still to finish: {}.",
-                    ticket.id,
-                    minutes(since),
-                    match runs.is_empty() {
-                        true => "none listed".to_string(),
-                        false => runs.join(", "),
-                    }
-                );
                 self.store.condition_hold(&checks, ticket.id)?;
-                self.store.condition_alert(&checks, 0, Some(&detail))?;
+                let alerted = self
+                    .store
+                    .open_conditions()?
+                    .iter()
+                    .any(|open| open.name == checks && open.alerted);
+                if !alerted {
+                    let runs: Vec<String> = self
+                        .with_runs(ticket, pending.clone())
+                        .iter()
+                        .map(Check::named)
+                        .collect();
+                    let detail = format!(
+                        "{} has waited {} minutes on its head's checks; still to finish: {}.",
+                        ticket.id,
+                        minutes(since),
+                        match runs.is_empty() {
+                            true => "none listed".to_string(),
+                            false => runs.join(", "),
+                        }
+                    );
+                    self.store.condition_alert(&checks, 0, Some(&detail))?;
+                }
             }
             _ => {
                 self.store.condition_release(&checks, ticket.id)?;
@@ -565,27 +600,24 @@ impl Conductor<'_> {
         })
     }
 
-    /// Since when the ticket has waited on its pushed head's checks: the
-    /// push of that head, or the latest unpark after it. `None` with no
-    /// pushed head.
-    fn head_wait_since(&self, ticket: TicketId) -> Result<Option<Timestamp>, ConductorError> {
-        let rows = self.store.events(ticket)?;
-        let Some(head) = Facts::fold(&self.events(ticket)?).pushed else {
-            return Ok(None);
+    /// `pending`, each Actions check with its run and platform where the
+    /// adapter can say; the names alone where it cannot.
+    fn with_runs(&self, ticket: &Ticket, mut pending: Vec<Check>) -> Vec<Check> {
+        let Some(head) = Facts::fold(&self.events(ticket.id).unwrap_or_default()).pushed else {
+            return pending;
         };
-        let Some(push) = rows.iter().rposition(|row| {
-            matches!(row.name.as_str(), "push.done" | "head.adopted")
-                && row.payload["commit"].as_str() == Some(&head.0)
-        }) else {
-            return Ok(None);
-        };
-        let since = rows[push..]
-            .iter()
-            .filter(|row| row.name == UNPARKED)
-            .map(|row| row.at)
-            .next_back()
-            .unwrap_or(rows[push].at);
-        Ok(Some(since))
+        let known = self
+            .github
+            .for_ticket(ticket.id)
+            .pending_runs(&ticket.repo, &head.0)
+            .unwrap_or_default();
+        for check in &mut pending {
+            if let Some(known) = known.iter().find(|known| known.name == check.name) {
+                check.run = known.run;
+                check.platform.clone_from(&known.platform);
+            }
+        }
+        pending
     }
 
     /// The head of the ticket's open queue stretch: the head of its last
@@ -3495,6 +3527,37 @@ fn amendments(store: &Store, ticket: TicketId) -> Result<String, StoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// parks.md P2: the checks-wait clock starts at the step that began the
+    /// wait. Reviews that took 61 minutes after the push do not make the
+    /// first wait on a new pending check late, and a note or a queue
+    /// sighting during the wait does not restart it.
+    #[test]
+    fn the_checks_wait_runs_from_the_step_before_it_not_from_the_push() {
+        let row = |seq: i64, name: &str, minute: i64| crate::store::EventRow {
+            seq,
+            ticket: TicketId(1),
+            name: name.to_string(),
+            payload: serde_json::json!({}),
+            at: Timestamp(minute * 60_000),
+        };
+        let minute = |at: Option<Timestamp>| at.map(|at| at.0 / 60_000);
+        let rows = [
+            row(1, "push.done", 0),
+            row(2, "open_pr.done", 1),
+            row(3, "review.done", 61),
+        ];
+        assert_eq!(minute(wait_since(&rows)), Some(61));
+        let rows = [
+            row(1, "push.done", 0),
+            row(2, "review.done", 61),
+            row(3, "ci.queued_seen", 62),
+            row(4, "ticket.edited", 63),
+            row(5, "park.moved", 64),
+        ];
+        assert_eq!(minute(wait_since(&rows)), Some(61));
+        assert_eq!(wait_since(&[]), None);
+    }
 
     #[test]
     fn a_report_cut_inside_a_utf8_character_still_reaches_the_build_brief() {

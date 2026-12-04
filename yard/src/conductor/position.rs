@@ -1160,6 +1160,7 @@ mod tests {
                 attempt,
             }),
             queued: false,
+            platform: None,
         });
         PrRead::Ready(PrSnapshot {
             head: sha(head),

@@ -584,6 +584,7 @@ fn a_required_check_github_has_not_created_yet_is_pending_until_it_passes() {
         state: CheckState::Passed,
         run: None,
         queued: false,
+        platform: None,
     });
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
     assert_eq!(conductor.run(ticket).unwrap(), done());
@@ -2681,6 +2682,7 @@ fn an_optional_check_red_after_its_rerun_leaves_the_owner_no_alert() {
         state: CheckState::Failed,
         run: Some(RunAttempt { run: 7, attempt: 2 }),
         queued: false,
+        platform: None,
     });
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
     world.append(
@@ -2759,6 +2761,7 @@ fn a_required_check_not_yet_rerun_leaves_the_owner_no_alert_though_an_optional_o
         state: CheckState::Failed,
         run: None,
         queued: false,
+        platform: None,
     });
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
     let Outcome::Park(report) = conductor_with(&world, &world.github, &["ci"])
@@ -2785,6 +2788,7 @@ fn a_required_check_not_yet_rerun_leaves_the_owner_no_alert_though_an_optional_o
         state: CheckState::Failed,
         run: None,
         queued: false,
+        platform: None,
     });
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
     conductor_with(&world, &world.github, &["ci"])
@@ -3154,6 +3158,47 @@ fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
     assert!(world.store.open_conditions().unwrap().is_empty());
 }
 
+/// parks.md section 1: a pass that waited on an outage and gets past it closes
+/// the outage; the tickets still in backoff do not hold it open and delay its
+/// clearing note.
+#[test]
+fn one_ticket_getting_past_an_outage_clears_it_for_the_others() {
+    use yard::store::PostKind::Note;
+
+    let world = World::new();
+    world.github.open_with(CheckState::Pending);
+    let tickets: Vec<TicketId> = (0..2)
+        .map(|_| world.ticket(TicketKind::Task, &[]))
+        .collect();
+    for ticket in &tickets {
+        world.run(*ticket);
+    }
+    let limited = Limited {
+        inner: &world.github,
+        on_open: Cell::new(false),
+        on_read: Cell::new(true),
+        refusals: Cell::new(0),
+        after_read: &|| {},
+        before_open: &|| {},
+    };
+    for ticket in &tickets {
+        conductor_with(&world, &limited, &[]).run(*ticket).unwrap();
+    }
+    world.clock.advance(Duration::from_secs(40 * 60));
+    conductor_with(&world, &limited, &[])
+        .run(tickets[0])
+        .unwrap();
+    assert_eq!(world.store.open_conditions().unwrap().len(), 2);
+    // GitHub answers one ticket's pass; the other has not run again.
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.waits.ci_minutes = 24 * 60;
+    conductor.run(tickets[0]).unwrap();
+    assert!(world.store.open_conditions().unwrap().is_empty());
+    for role in ["switchyard", "flywheel", "owner"] {
+        assert_eq!(yardd_posts(&world, role, Note).len(), 1, "{role}");
+    }
+}
+
 /// parks.md P2: an outage of ten minutes, inside `alert_after_minutes`,
 /// writes no post to anyone, neither alert nor note.
 #[test]
@@ -3215,7 +3260,12 @@ fn a_ticket_waiting_61_minutes_on_its_heads_checks_opens_ci_repo_with_its_alert(
     let alerts = yardd_posts(&world, "switchyard", Alert);
     assert_eq!(alerts.len(), 1, "{alerts:?}");
     assert!(alerts[0].contains("61 minutes"), "{alerts:?}");
-    assert!(alerts[0].contains("ci (run 1)"), "{alerts:?}");
+    // The snapshot's pending check has no run, as on the live adapter: the
+    // run and platform come from the extra read.
+    assert!(
+        alerts[0].contains("ci (run 1 on ubuntu-latest)"),
+        "{alerts:?}"
+    );
     assert_eq!(owner_alerts(&world), Vec::<String>::new());
 
     world
