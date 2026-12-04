@@ -110,6 +110,7 @@ One table per moved role. A role with no `[roles.<name>]` table, or with `activa
 | `activation_max_minutes` | `30` | An activation running longer is stopped, end reason `timeout` |
 | `max_tokens_per_day` | none | Past it, `yardd` starts no activation for the role and posts an alert to `owner`. Required before the role may hold a repeating commitment |
 | `compact_window_tokens` | `150000` | The context size at which the harness compacts a session of this role (section 10) |
+| `compaction_hooks` | `true` | Whether the role's harness runs the two compaction hooks of section 10. `false` applies the rule there for a harness that cannot |
 | `headlines_max_bytes` | `3000` | Budget for headlines of what the role's other sessions wrote (section 10) |
 | `journal_max_bytes` | `4000` | Budget for the role's newest journal lines in a brief (section 10) |
 | `journal_thread_max_bytes` | `2000` | Budget for the journal lines written on the brief's own thread (section 10) |
@@ -1060,7 +1061,7 @@ Done when:
 - [ ] `[roles.<name>]` gains `compact_window_tokens` (default 150000); `yardd` passes it to the harness on every activation job.
 - [ ] `yard activation compact-note` prints the summary instruction of section 10; `yard activation restore` prints the brief as built now without part 6, with the fixed part between its two lines, and records the compaction.
 - [ ] `yardd` writes the harness's hook settings into the role's activation directory so that both commands run at a compaction; it changes no account setting.
-- [ ] An activation whose log shows a compaction that `restore` did not record is stopped with end reason `compacted`, its thread is reset and the subject starts again fresh. With `[roles] compaction_hooks = false`, a thread whose last turn read more than half the window is not resumed.
+- [ ] An activation whose log shows a compaction that `restore` did not record is stopped with end reason `compacted`, its thread is reset and the subject starts again fresh. With `compaction_hooks = false`, a thread whose last turn read more than half the window is not resumed.
 - [ ] No `yard` command or brief text asks a session to compact itself.
 - [ ] `yard activation cost` reports, per day, compactions per thread, and wakes after the cache lifetime with the cache-write tokens of each.
 - [ ] Tests, with a stub harness: `restore` output equals a fresh brief of the same store without part 6; a commitment added after the session started is in it; the fixed part is byte-identical to the one in the first brief; a compaction is counted once.
