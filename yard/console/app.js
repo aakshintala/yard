@@ -318,7 +318,7 @@ function listHtml() {
   let h = `<header><h2 id="list-title">${esc(title)}</h2>${newBtn}</header>`;
   if (w && w.kind === "stream") h += `<p class="scope">${w.open} open, kept by ${esc(w.keeper)}. Roles handle these without you. A thread shows under Needs you only when one asks you something.</p>`;
   else if (w) h += `<p class="scope">${esc(w.scope)}</p>`;
-  if (v === "all") h += `<p class="scope">Every thread, yours or not. A thread you're not in is read-only until you write in it.</p>`;
+  if (v === "all") h += `<p class="scope">Every thread, yours or not, finished pieces of work included. A thread you're not in is read-only until you write in it.</p>`;
   if (!d) return h + failed(name);
   const g = sortRows(d.topics), inWork = !!w;
   if (v !== "needs" && g.needs.length) h += subhead("Needs you");
@@ -404,7 +404,7 @@ function renderPane() {
     return;
   }
   col.dataset.pane = d && direct ? state.view : ""; col.dataset.topic = "";
-  col.innerHTML = !d ? failed(name) : state.view === "system" ? `<div class="screen"><h2>System</h2>${systemHtml(d)}</div>` : directHtml(d);
+  col.innerHTML = !d ? failed(name) : state.view === "system" ? `<div class="screen">${systemHtml(d)}</div>` : directHtml(d);
 }
 /* The phone's thread covers the list, so the page must not scroll under it and the covered columns are inert. */
 function syncLock() {
@@ -684,16 +684,35 @@ function resetComposer(open) {
 window.addEventListener("hashchange", () => applyRoute(parseRoute(location.hash)));
 
 /* ---------- System, the ticket page and the role sheet (reached by links) ---------- */
+/* Each card or line whose field yardd does not serve yet is left out (launching.since, merging, stuck, waiting: t-131). */
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+function pausedBy(l) {
+  const who = l.paused_by === "owner" ? "You paused it" : l.paused_by === "red-main" ? "A red main branch paused it" : `${cap(l.paused_by || "someone")} paused it`;
+  return `${who}${l.since != null ? ` at ${hm(l.since)}` : ""}${l.reason ? `: “${esc(l.reason)}”` : "."}`;
+}
 function systemHtml(d) {
-  const on = d.launching.on, mainTag = { green: "green", red: "red", running: "amber" };
-  return `<div class="sysgrid">
-    <div><h3>Workers</h3><dl>${d.hosts.map(h => `<dt>${esc(h.name)}, busy</dt><dd>${h.lanes_busy} of ${h.lanes}${h.lanes_held_parked ? `, ${h.lanes_held_parked} held, taking no lane` : ""}</dd>`).join("")}</dl></div>
-    <div><h3>Main branch</h3><dl>${d.mains.map(m => `<dt>${esc(m.repo)}</dt><dd class="${mainTag[m.state] === "red" ? "bad" : ""}">${esc(m.state)}</dd>`).join("")}</dl></div>
-    <div><h3>Launching</h3><p>${on ? "On." : `Paused${d.launching.paused_by === "owner" ? " by you" : ""}.`}</p></div>
-    <div><h3>Subscriptions</h3>${d.quota.length ? d.quota.map(q => `<p>${esc(q.name)}: ${Number(q.left)}% left. ${esc(q.reset)}</p>`).join("") : "<p>Not known.</p>"}</div>
-    <div><h3>Store</h3><p>${d.backup.last_at ? `Last backup ${hm(d.backup.last_at)} to ${esc(d.backup.target)}.` : "No backup yet."}</p></div>
-    <div><h3>Controls</h3><div class="linkrow">${[["pause", "Pause launching"], ["resume", "Resume launching"], ["restart-role", "Restart a role"], ["restart-workers", "Restart yardd's workers"], ["stop-lane", "Stop a lane"]].map(([k, l]) =>
-      `<button type="button" class="new${k === "stop-lane" || k === "restart-workers" ? " danger" : ""}" data-action="${k}" ${(k === "pause" && !on) || (k === "resume" && on) ? "disabled" : ""}>${l}</button>`).join("")}</div></div></div>`;
+  const l = d.launching, on = l.on, held = d.hosts.reduce((n, h) => n + h.lanes_held_parked, 0), merged = data.nav ? data.nav.merged_today : null;
+  const cards = [];
+  if (merged != null) cards.push(`<div><h3>Today</h3><p class="big">${Number(merged)}</p><p>merged.${d.merging ? ` ${d.merging.now} ${d.merging.now === 1 ? "is" : "are"} merging now, ${d.merging.waiting} ${d.merging.waiting === 1 ? "is" : "are"} waiting their turn.` : ""}</p></div>`);
+  cards.push(`<div><h3>Main branch</h3><dl>${d.mains.map(m => `<dt>${esc(m.repo)}</dt><dd class="${m.state === "red" ? "bad" : ""}">${esc(m.state)}</dd>`).join("")}</dl>${d.mains.filter(m => m.note).map(m => `<p class="mnote">${esc(cap(m.repo))}: ${esc(m.note)}</p>`).join("")}</div>`);
+  cards.push(`<div><h3>Workers</h3><dl>${d.hosts.map(h => `<dt>${esc(cap(h.name))}, busy</dt><dd>${h.lanes_busy} of ${h.lanes}</dd>`).join("")}${d.stuck != null ? `<dt>Stuck over an hour</dt><dd class="${d.stuck ? "bad" : ""}">${d.stuck}</dd>` : ""}</dl></div>`);
+  if (d.waiting) {
+    const by = k => d.waiting.filter(w => w.kind === k).length;
+    cards.push(`<div><h3>Waiting on someone</h3><dl><dt>On you</dt><dd>${by("owner")}</dd><dt>On a role</dt><dd>${by("role")}</dd><dt>On a blocker</dt><dd>${by("blocker")}</dd></dl>
+      ${d.waiting.length ? `<ul class="waits">${d.waiting.map(w => `<li><a href="#system/t/${esc(w.ticket)}">${esc(w.title)}</a>: ${w.kind === "owner" ? "on you" : w.kind === "blocker" ? `blocked by ${esc(w.on)}` : `on ${esc(w.on)}`}, since ${hm(w.since)}</li>`).join("")}</ul>` : ""}</div>`);
+  }
+  cards.push(`<div><h3>Subscriptions</h3>${d.quota.length ? d.quota.map(q => `<p>${esc(q.name)}: ${Number(q.left)}% left. ${esc(q.reset)}</p>`).join("") : "<p>Not known.</p>"}</div>`);
+  cards.push(`<div><h3>Store</h3><p>${d.backup.last_at ? `Last backup ${hm(d.backup.last_at)} to ${esc(d.backup.target)}.` : "No backup yet."}</p></div>`);
+  cards.push(`<div class="wide"><h3>Answers recorded for you</h3><p>What roles recorded in your name in the last 30 days. Nothing here needs you; press "Not what I said" if one is wrong.</p>
+    ${d.recorded_answers.length ? `<ul class="answers">${d.recorded_answers.map(a => `<li><q>${esc(a.text)}</q><p>Recorded by ${esc(nameOf(a.role))}, said ${hm(a.said_at)}${a.topic != null ? `, <a href="#system/topic/${esc(a.topic)}">in its thread</a>` : ""}.${a.retracted ? " You said it was not what you said." : ""}</p>
+      ${a.retracted ? "" : `<button type="button" class="new" data-retract="${esc(a.decision)}" aria-label="Not what I said: ${esc(a.text)}">Not what I said</button>`}</li>`).join("")}</ul>` : "<p>None in the last 30 days.</p>"}</div>`);
+  cards.push(`<div><h3>Controls</h3><p>${on ? "Pause stops new work from starting. Work in flight finishes." : pausedBy(l)}</p><div class="linkrow">${[["pause", "Pause yard"], ["resume", "Resume yard"], ["restart-role", "Restart a role"], ["restart-workers", "Restart yardd's workers"], ["stop-lane", "Stop a lane"]].map(([k, t]) =>
+    `<button type="button" class="new${k === "stop-lane" || k === "restart-workers" ? " danger" : ""}" data-action="${k}" ${(k === "pause" && !on) || (k === "resume" && on) ? "disabled" : ""}>${t}</button>`).join("")}</div></div>`);
+  const banner = on ? "" : `<div class="banner" role="status"><div><p><b>Yard is paused.</b> ${pausedBy(l)}</p><p class="q">New work waits. Work already running finishes.</p></div>
+    <button type="button" class="new" data-action="resume">Resume yard</button></div>`;
+  const heldLine = held > 0 ? `<p class="held">${held === 1 ? "1 ticket is" : `${held} tickets are`} waiting on someone and still holding a worker.</p>` : "";
+  const lede = on ? "Everything is running. Trouble shows up as a thread under Needs you; this page is for when you want to look." : "Paused. Trouble still shows up as a thread under Needs you.";
+  return `${banner}${heldLine}<h2>System</h2><p class="lede">${lede}</p><div class="sysgrid">${cards.join("")}</div>`;
 }
 const TONE = { normal: "", warn: "amber", bad: "red", good: "green" };
 const tagFor = k => ({ decision: "green", alert: "red", report: "plain" }[k] || "plain");
@@ -813,6 +832,25 @@ async function sheetForAction(k, lane) {
     const body = k === "restart-role" ? { role: v } : k === "stop-lane" ? { ticket: v } : {};
     return send(`actions/${k}`, body, `${H[0]}${v ? " " + v : ""}: recorded on the board`, true);
   }, "Confirm");
+}
+/* Pause asks why: roles see the reason, and Resume shows it again. One line, at most 200 bytes, as yardd takes it. */
+const reasonOf = () => { const t = $("#pz-why"); return t ? t.value.replace(/\s+/g, " ").trim() : ""; };
+function pauseSheet() {
+  openSheet(`<h3 id="sheet-title">Pause yard</h3><p class="q">New work stops starting. Work already running finishes.</p>
+    <div class="field"><label for="pz-why">Why are you pausing? <span class="note">Roles see this, and Resume shows it to you again.</span></label><textarea id="pz-why" rows="2"></textarea></div>`,
+  () => send("actions/pause", { reason: reasonOf() }, "Yard paused", true), "Pause yard", true, () => {
+    const r = reasonOf();
+    if (!r) { $("#pz-why").focus(); toast("Say why you are pausing"); return false; }
+    if (new TextEncoder().encode(r).length > 200) { $("#pz-why").focus(); toast("Keep the reason under 200 characters"); return false; }
+    return true;
+  });
+}
+/* "Not what I said": the role's record of an answer in the owner's name stops counting (identities.md section 4a). */
+function retractSheet(id) {
+  const a = ((data.system || {}).recorded_answers || []).find(x => x.decision === id);
+  openSheet(`<h3 id="sheet-title">Not what you said?</h3>${a ? `<p><q>${esc(a.text)}</q></p><p class="q">Recorded by ${esc(nameOf(a.role))}.</p>` : ""}
+    <p>The answer stops counting. A ticket it let go on that has not merged waits on you again, and ${a ? esc(nameOf(a.role)) : "the role"} is told.</p>`,
+  () => send(`decisions/${encodeURIComponent(id)}/retract`, {}, "Retracted"), "Not what I said", true);
 }
 function archiveSheet(id) {
   openSheet(`<h3 id="sheet-title">Archive this thread? It becomes read-only.</h3>`, async () => {
@@ -946,10 +984,12 @@ document.addEventListener("click", async e => {
   if (d.ntrole !== undefined) { state.nt = { work: null, role: d.ntrole || null }; state.picker = null; renderOpen(true); return; }
   if (d.send) { await sendComposer(b); return; }
   if (d.openWork !== undefined) { await openWork(); return; }
-  if (d.action === "pause" || d.action === "resume") {   // one press: a 409 confirm, not a sheet, asks when it matters
-    if (!b.disabled) await send(`actions/${d.action}`, {}, d.action === "pause" ? "Launching paused" : "Launching resumed", true);
+  if (d.action === "pause") { if (!b.disabled) pauseSheet(); return; }
+  if (d.action === "resume") {   // one press: a 409 confirm, not a sheet, asks when it matters
+    if (!b.disabled) await send("actions/resume", {}, "Yard resumed", true);
     return;
   }
+  if (d.retract) { retractSheet(d.retract); return; }
   if (d.action) { sheetForAction(d.action, d.lane); return; }
   if (d.dmOlder) {
     if (b.disabled) return;
