@@ -657,6 +657,7 @@ mod tests {
             clock: store.clock.clone(),
             ending: Default::default(),
             routing: Default::default(),
+            hints: Default::default(),
         };
         old.migrate_with(&before).unwrap();
         old.conn

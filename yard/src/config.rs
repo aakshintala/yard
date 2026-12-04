@@ -526,6 +526,31 @@ pub struct Repo {
     /// pending.
     #[serde(default)]
     pub required_checks: Vec<String>,
+    /// Text to add to a park's `seen` when the park's text
+    /// matches, in config order (move.md section 9).
+    #[serde(default)]
+    pub environment_hints: Vec<EnvironmentHint>,
+}
+
+/// One `[[repos."<owner>/<name>".environment_hints]]` entry: `hint` is added
+/// to the `seen` of a park whose text holds `pattern`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnvironmentHint {
+    #[serde(deserialize_with = "not_empty")]
+    pub pattern: String,
+    #[serde(deserialize_with = "not_empty")]
+    pub hint: String,
+}
+
+fn not_empty<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    use serde::de::Error;
+    match String::deserialize(deserializer)? {
+        text if text.is_empty() => Err(D::Error::custom(
+            "an environment hint's pattern and hint may not be empty",
+        )),
+        text => Ok(text),
+    }
 }
 
 /// The default `ci_start_minutes`, and the window for a repo not in the config.
@@ -571,6 +596,16 @@ impl Repo {
     pub fn default_ci_start() -> Duration {
         Duration::from_secs(60 * u64::from(DEFAULT_CI_START_MINUTES))
     }
+}
+
+/// The hints whose `pattern` is a case-sensitive substring of a park's text,
+/// in config order.
+pub fn environment_hints<'a>(hints: &'a [EnvironmentHint], text: &str) -> Vec<&'a str> {
+    hints
+        .iter()
+        .filter(|hint| text.contains(&hint.pattern))
+        .map(|hint| hint.hint.as_str())
+        .collect()
 }
 
 /// Whether any of `paths` is under one of `deep_paths`. A prefix matches
@@ -825,6 +860,10 @@ pub struct Model {
     /// cheapest, for the spend brake. At least 1.
     #[serde(default = "default_weight", deserialize_with = "at_least_one_weight")]
     pub weight: u32,
+    /// The program the job's model runs in, `[a-z][a-z0-9-]*`. Read by the
+    /// `not-harness:<name>` mark only (move.md), which is not built yet.
+    #[serde(default, deserialize_with = "harness_name")]
+    pub harness: Option<String>,
 }
 
 impl Model {
@@ -834,6 +873,22 @@ impl Model {
             Some(provider) => provider.clone(),
             None => format!("model:{}", self.model),
         }
+    }
+}
+
+fn harness_name<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    use serde::de::Error;
+    let name = String::deserialize(deserializer)?;
+    let mut bytes = name.bytes();
+    let valid = bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    match valid {
+        true => Ok(Some(name)),
+        false => Err(D::Error::custom(format!(
+            "harness {name:?}: a harness name is [a-z][a-z0-9-]*"
+        ))),
     }
 }
 
@@ -1269,6 +1324,42 @@ mod tests {
     }
 
     #[test]
+    fn environment_hints_match_as_case_sensitive_substrings_in_config_order() {
+        let hints = "\n[[repos.\"example/widgets\".environment_hints]]\n\
+            pattern = \"from_session\"\nhint = \"first\"\n\
+            [[repos.\"example/widgets\".environment_hints]]\n\
+            pattern = \"disk\"\nhint = \"second\"\n\
+            [[repos.\"example/widgets\".environment_hints]]\n\
+            pattern = \"session\"\nhint = \"third\"\n";
+        let text = testing::text("yard.db") + hints;
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        let repo = &config.repos["example/widgets"];
+        assert_eq!(
+            environment_hints(
+                &repo.environment_hints,
+                "test refuses from_session; disk full"
+            ),
+            ["first", "second", "third"]
+        );
+        assert_eq!(
+            environment_hints(&repo.environment_hints, "a new session"),
+            ["third"]
+        );
+        assert!(environment_hints(&repo.environment_hints, "FROM_SESSION").is_empty());
+
+        let unset = Config::parse(&testing::text("yard.db"), Path::new("")).unwrap();
+        assert!(unset.repos["example/widgets"].environment_hints.is_empty());
+
+        for bad in [
+            text.replacen("pattern = \"disk\"", "pattern = \"\"", 1),
+            text.replacen("hint = \"second\"", "hint = \"\"", 1),
+        ] {
+            let error = Config::parse(&bad, Path::new("")).unwrap_err();
+            assert!(error.to_string().contains("may not be empty"), "{error}");
+        }
+    }
+
+    #[test]
     fn a_deep_path_prefix_matches_whole_components_only() {
         let repo = Repo {
             base_branch: "main".to_string(),
@@ -1277,6 +1368,7 @@ mod tests {
             deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
             ci_start_minutes: 15,
             required_checks: Vec::new(),
+            environment_hints: Vec::new(),
         };
         let touches = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
@@ -1341,6 +1433,23 @@ mod tests {
             ),
             ("p2".to_string(), Some("weekly"), 3)
         );
+
+        assert_eq!(first.harness, None);
+
+        // `harness` is a name, [a-z][a-z0-9-]*.
+        let named = body.replacen("weight = 3", "weight = 3, harness = \"code-2\"", 1);
+        let config = Config::parse(&with_models(&named), Path::new("")).unwrap();
+        assert_eq!(
+            config.models.questions.get(Tier::Normal)[1]
+                .harness
+                .as_deref(),
+            Some("code-2")
+        );
+        for bad in ["", "2code", "Code", "code_2", "-code"] {
+            let bad = body.replacen("weight = 3", &format!("weight = 3, harness = {bad:?}"), 1);
+            let error = Config::parse(&with_models(&bad), Path::new("")).unwrap_err();
+            assert!(error.to_string().contains("[a-z][a-z0-9-]*"), "{error}");
+        }
 
         // A table missing a tier, an empty list, a zero weight: each fails.
         for bad in [
