@@ -24,8 +24,8 @@ use serde_json::{Value, json};
 use ureq::http::{Request, Response};
 
 use super::{
-    BaseCi, Check, CheckState, FailedLog, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, Rerun,
-    Reruns, ReviewStatus, RunAttempt,
+    BaseCi, Check, CheckState, FailedLog, GitHub, Issue, IssueClose, IssueComment, IssueState,
+    OpenPr, PrSnapshot, PrState, Rerun, Reruns, ReviewStatus, RunAttempt,
 };
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
@@ -1510,6 +1510,125 @@ impl GitHub for LiveGitHub {
             }
         }
         Ok(logs)
+    }
+
+    /// Every page of the repo's open issues, oldest first; GitHub lists pull
+    /// requests as issues too, and those are left out.
+    fn open_issues(&self, repo: &str) -> Result<Vec<Issue>, PortError> {
+        #[derive(Deserialize)]
+        struct Login {
+            login: String,
+        }
+        #[derive(Deserialize)]
+        struct Name {
+            name: String,
+        }
+        #[derive(Deserialize)]
+        struct Milestone {
+            title: String,
+        }
+        #[derive(Deserialize)]
+        struct Listed {
+            number: i64,
+            title: String,
+            body: Option<String>,
+            labels: Vec<Name>,
+            milestone: Option<Milestone>,
+            user: Option<Login>,
+            pull_request: Option<Value>,
+        }
+        let listed: Vec<Listed> = self.every_page(
+            repo,
+            "/repos/{owner}/{repo}/issues",
+            &format!(
+                "/repos/{repo}/issues?{}",
+                query(&[("state", "open"), ("sort", "created"), ("direction", "asc")])
+            ),
+            "list the open issues",
+            |page: Vec<Listed>| page,
+        )?;
+        let mut issues: Vec<Issue> = listed
+            .into_iter()
+            .filter(|issue| issue.pull_request.is_none())
+            .map(|issue| Issue {
+                number: IssueNumber(issue.number),
+                title: issue.title,
+                body: issue.body.unwrap_or_default(),
+                labels: issue.labels.into_iter().map(|label| label.name).collect(),
+                milestone: issue.milestone.map(|milestone| milestone.title),
+                author: issue.user.map(|user| user.login).unwrap_or_default(),
+            })
+            .collect();
+        issues.sort_by_key(|issue| issue.number);
+        Ok(issues)
+    }
+
+    fn issue_comments(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+    ) -> Result<Vec<IssueComment>, PortError> {
+        #[derive(Deserialize)]
+        struct Login {
+            login: String,
+        }
+        #[derive(Deserialize)]
+        struct Listed {
+            body: Option<String>,
+            user: Option<Login>,
+            html_url: String,
+        }
+        let listed: Vec<Listed> = self.every_page(
+            repo,
+            "/repos/{owner}/{repo}/issues/{issue_number}/comments",
+            &format!("/repos/{repo}/issues/{issue}/comments"),
+            &format!("read the comments on #{issue}"),
+            |page: Vec<Listed>| page,
+        )?;
+        Ok(listed
+            .into_iter()
+            .map(|comment| IssueComment {
+                author: comment.user.map(|user| user.login).unwrap_or_default(),
+                body: comment.body.unwrap_or_default(),
+                url: comment.html_url,
+            })
+            .collect())
+    }
+
+    /// A 410 (deleted) reads as closed. A 404 is an error, not a close: GitHub
+    /// also answers 404 for an issue the App cannot read, and a hold or an
+    /// import must not read that as the issue having ended.
+    fn issue_state(&self, repo: &str, issue: IssueNumber) -> Result<IssueState, PortError> {
+        #[derive(Deserialize)]
+        struct State {
+            state: String,
+        }
+        let what = format!("read the state of #{issue}");
+        let answer = self.call(
+            App::Agents,
+            repo,
+            "GET",
+            "/repos/{owner}/{repo}/issues/{issue_number}",
+            &format!("/repos/{repo}/issues/{issue}"),
+            None,
+        )?;
+        if answer.status == 410 {
+            return Ok(IssueState::Closed);
+        }
+        if answer.status == 404 {
+            return Err(PortError::Failed {
+                port: "github",
+                message: format!(
+                    "{what}: GitHub answered 404, so the issue does not exist or the App \
+                     cannot read it"
+                ),
+            });
+        }
+        let read: State = answer.expect_ok(&what)?.json(&what)?;
+        Ok(match read.state.as_str() {
+            "open" => IssueState::Open,
+            _ => IssueState::Closed,
+        })
     }
 
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
