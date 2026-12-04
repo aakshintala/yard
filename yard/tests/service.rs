@@ -1717,6 +1717,46 @@ fn a_service_stop_keeps_the_usage_of_the_jobs_it_ends() {
 }
 
 #[test]
+fn a_record_that_cannot_be_read_after_a_stop_leaves_the_job_to_be_read_again() {
+    let mut world = World::new("stop-unreadable");
+    let a = world.ticket("a", TicketKind::Task);
+    let key = world.running_build(a);
+    let jobs = world.lanes.jobs.lock().unwrap();
+    jobs.use_usage(full_usage());
+    jobs.fail_next_result();
+    yard::service::stop_jobs(&world.store, "lane-host", &world.shared, &*jobs, a, None).unwrap();
+    drop(jobs);
+    // The worker dropped before it gave the record: the job is not ended with
+    // unknown usage, and the dispatcher reads it again.
+    assert_eq!(world.store.unfinished_jobs(a).unwrap().len(), 1);
+    assert!(world.shared.lock().unstopped.values().any(|t| *t == a));
+
+    world.tick();
+    world.assert_stopped(a, &key);
+    let ended = world.store.jobs(a).unwrap().pop().unwrap();
+    assert_eq!(ended.usage, full_usage());
+
+    // The same at a restart.
+    let b = world.ticket("b", TicketKind::Task);
+    let key = world.running_build(b);
+    world
+        .store
+        .append_event(
+            b,
+            "parked",
+            &json!({"step": "build", "reason": "pass_failed", "seen": "", "logs": []}),
+        )
+        .unwrap();
+    let shared = Shared::new(1);
+    let jobs = world.lanes.jobs.lock().unwrap();
+    jobs.fail_next_result();
+    yard::service::reserve_unfinished(&world.store, "lane-host", &shared, &*jobs).unwrap();
+    assert!(jobs.stopped().contains(&key));
+    assert_eq!(world.store.unfinished_jobs(b).unwrap().len(), 1);
+    assert!(shared.lock().unstopped.values().any(|t| *t == b));
+}
+
+#[test]
 fn a_restart_stops_and_ends_an_unfinished_row_the_runner_cannot_find() {
     let world = World::new("recover-stop");
     let a = world.ticket("a", TicketKind::Task);

@@ -302,9 +302,12 @@ pub fn reserve_unfinished(
         } else {
             "not started: yardd restarted before the job began"
         };
-        match slots.stop(jobs, &job.key) {
-            Ok(()) => {
-                store.end_job_unfenced(&job.key, ended, spent_by(jobs, &job))?;
+        match slots
+            .stop(jobs, &job.key)
+            .and_then(|()| spent_by(jobs, &job))
+        {
+            Ok(spent) => {
+                store.end_job_unfenced(&job.key, ended, spent)?;
                 shared.lock().unstopped.remove(&job.key);
             }
             Err(error) => {
@@ -319,16 +322,22 @@ pub fn reserve_unfinished(
     Ok(())
 }
 
-/// What a job's record gave before yardd stopped it: nothing known when the
-/// runner has no record of it.
-fn spent_by(jobs: &dyn JobRunner, job: &UnfinishedJob) -> (Option<u64>, Usage) {
+/// What a job's record gave once yardd stopped it: nothing known when the
+/// runner has no job under its key. An error reading the record (a worker
+/// that dropped, say) is returned, not taken for "nothing known": the caller
+/// leaves the job unfinished and tries again, since an ended job is never
+/// read again and its usage would be lost.
+fn spent_by(jobs: &dyn JobRunner, job: &UnfinishedJob) -> Result<(Option<u64>, Usage), PortError> {
     let handle = match &job.handle {
         Some(handle) => Some(JobHandle(handle.clone())),
-        None => jobs.find(&job.key).ok().flatten(),
+        None => jobs.find(&job.key)?,
     };
-    match handle.and_then(|handle| jobs.result(&handle).ok()) {
-        Some(result) => (result.tokens, result.usage),
-        None => (None, Usage::default()),
+    match handle {
+        Some(handle) => {
+            let result = jobs.result(&handle)?;
+            Ok((result.tokens, result.usage))
+        }
+        None => Ok((None, Usage::default())),
     }
 }
 
@@ -362,9 +371,13 @@ pub fn stop_jobs(
             continue;
         }
         seen.push(job.key.clone());
-        match shared.slots.stop(jobs, &job.key) {
-            Ok(()) => {
-                store.end_job_unfenced(&job.key, STOPPED, spent_by(jobs, &job))?;
+        match shared
+            .slots
+            .stop(jobs, &job.key)
+            .and_then(|()| spent_by(jobs, &job))
+        {
+            Ok(spent) => {
+                store.end_job_unfenced(&job.key, STOPPED, spent)?;
                 shared.lock().unstopped.remove(&job.key);
             }
             Err(error) => {

@@ -21,6 +21,7 @@ pub struct FakeJobRunner {
     keys: RefCell<Vec<String>>,
     stopped: RefCell<Vec<String>>,
     fail_stop: std::cell::Cell<bool>,
+    fail_result: std::cell::Cell<bool>,
     models: RefCell<HashMap<JobKind, JobModel>>,
     lists: RefCell<HashMap<(JobKind, Tier), Vec<live::Model>>>,
     resumable: std::cell::Cell<bool>,
@@ -36,6 +37,7 @@ impl FakeJobRunner {
             keys: RefCell::new(Vec::new()),
             stopped: RefCell::new(Vec::new()),
             fail_stop: std::cell::Cell::new(false),
+            fail_result: std::cell::Cell::new(false),
             models: RefCell::new(HashMap::new()),
             lists: RefCell::new(HashMap::new()),
             resumable: std::cell::Cell::new(false),
@@ -117,6 +119,11 @@ impl FakeJobRunner {
     /// Make the next `stop` fail, as a job that will not end would.
     pub fn fail_next_stop(&self) {
         self.fail_stop.set(true);
+    }
+
+    /// Make the next `result` fail, as a worker that dropped would.
+    pub fn fail_next_result(&self) {
+        self.fail_result.set(true);
     }
 
     fn begin(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
@@ -249,6 +256,12 @@ impl JobRunner for FakeJobRunner {
     }
 
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        if self.fail_result.replace(false) {
+            return Err(PortError::Failed {
+                port: "job_runner",
+                message: "the worker dropped".to_string(),
+            });
+        }
         let (_, output, log) = self.job(job)?;
         Ok(JobResult {
             log: log.unwrap_or_else(|| format!("logs/{}.log", job.0)),
