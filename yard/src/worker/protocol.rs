@@ -33,7 +33,7 @@ pub enum JobDirState {
 /// How a call failed, as `PortError` names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallError {
-    /// `failed`, `head_moved`, `rate_limited`, `not_mergeable` or `claim_lost`.
+    /// `failed`, `head_moved`, `rate_limited`, `not_mergeable`, `claim_lost` or `branch_missing`.
     pub kind: String,
     /// The error's message without its port, which the receiving side adds.
     pub message: String,
@@ -52,6 +52,7 @@ impl CallError {
             }
             PortError::Failed { message, .. } => ("failed", message.clone(), None),
             PortError::ClaimLost { message, .. } => ("claim_lost", message.clone(), None),
+            PortError::BranchMissing { message, .. } => ("branch_missing", message.clone(), None),
             PortError::NotImplemented { .. } | PortError::HostDown { .. } => {
                 ("failed", error.to_string(), None)
             }
@@ -69,6 +70,7 @@ impl CallError {
             "head_moved" => PortError::HeadMoved { port, message },
             "not_mergeable" => PortError::NotMergeable { port, message },
             "claim_lost" => PortError::ClaimLost { port, message },
+            "branch_missing" => PortError::BranchMissing { port, message },
             "rate_limited" => PortError::RateLimited {
                 port,
                 wait: std::time::Duration::from_secs(self.wait_secs.unwrap_or(0)),
@@ -86,6 +88,10 @@ impl CallError {
 pub enum GitCall {
     Worktree {
         repo: String,
+    },
+    WorktreeOn {
+        repo: String,
+        branch: String,
     },
     Changed {
         worktree: Worktree,
@@ -155,6 +161,17 @@ pub enum GitCall {
     },
     DeleteBranch {
         repo: String,
+        #[serde(default)]
+        imported: Option<String>,
+    },
+    State {
+        repo: String,
+    },
+    SaveClosed {
+        repo: String,
+    },
+    DeleteClosed {
+        repo: String,
     },
 }
 
@@ -180,16 +197,27 @@ impl GitCall {
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }
+            | GitCall::WorktreeOn { .. }
             | GitCall::RemoveWorktree { .. }
-            | GitCall::DeleteBranch { .. } => None,
+            | GitCall::DeleteBranch { .. }
+            | GitCall::State { .. }
+            | GitCall::SaveClosed { .. }
+            | GitCall::DeleteClosed { .. } => None,
         }
     }
 
-    /// Whether the call is one of the two a closed ticket still takes.
+    /// Whether the call is one of those a closed ticket still takes: the
+    /// removals, deleting its saved ref 30 days on, and the save a close
+    /// retries. A close that died after the worktree went but before it
+    /// recorded that retries the save, which finds no worktree and does
+    /// nothing; it never makes one.
     pub fn cleanup(&self) -> bool {
         matches!(
             self,
-            GitCall::RemoveWorktree { .. } | GitCall::DeleteBranch { .. }
+            GitCall::RemoveWorktree { .. }
+                | GitCall::DeleteBranch { .. }
+                | GitCall::SaveClosed { .. }
+                | GitCall::DeleteClosed { .. }
         )
     }
 }
@@ -581,6 +609,10 @@ mod tests {
             PortError::RateLimited {
                 port,
                 wait: std::time::Duration::from_secs(30),
+                message: message.clone(),
+            },
+            PortError::BranchMissing {
+                port,
                 message: message.clone(),
             },
         ];

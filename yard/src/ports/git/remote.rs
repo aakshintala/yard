@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 
-use super::{Git, MergeMain, MergeTree, Resolution, Worktree};
+use super::{Git, MergeMain, MergeTree, Resolution, Worktree, WorktreeState};
 use crate::ports::PortError;
 use crate::ports::job_runner::remote::Workers;
 use crate::types::{CommitSha, TicketId};
@@ -76,6 +76,17 @@ impl Git for RemoteGit {
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
         let repo = repo.to_string();
         self.call(ticket, GitCall::Worktree { repo })
+    }
+
+    fn worktree_on(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        branch: &str,
+    ) -> Result<Option<Worktree>, PortError> {
+        let repo = repo.to_string();
+        let branch = branch.to_string();
+        self.call(ticket, GitCall::WorktreeOn { repo, branch })
     }
 
     fn changed(&self, worktree: &Worktree) -> Result<bool, PortError> {
@@ -208,8 +219,29 @@ impl Git for RemoteGit {
         self.call(ticket, GitCall::RemoveWorktree { repo })
     }
 
-    fn delete_branch(&self, repo: &str, ticket: TicketId) -> Result<String, PortError> {
+    fn delete_branch(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        imported: Option<&str>,
+    ) -> Result<String, PortError> {
         let repo = repo.to_string();
-        self.call(ticket, GitCall::DeleteBranch { repo })
+        let imported = imported.map(str::to_string);
+        self.call(ticket, GitCall::DeleteBranch { repo, imported })
+    }
+
+    fn state(&self, repo: &str, ticket: TicketId) -> Result<Option<WorktreeState>, PortError> {
+        let repo = repo.to_string();
+        self.call(ticket, GitCall::State { repo })
+    }
+
+    fn save_closed(&self, repo: &str, ticket: TicketId) -> Result<Option<CommitSha>, PortError> {
+        let repo = repo.to_string();
+        self.call(ticket, GitCall::SaveClosed { repo })
+    }
+
+    fn delete_closed(&self, repo: &str, ticket: TicketId) -> Result<(), PortError> {
+        let repo = repo.to_string();
+        self.call(ticket, GitCall::DeleteClosed { repo })
     }
 }

@@ -26,7 +26,8 @@ use yard::ports::job_runner::{
     MergeConflict,
 };
 use yard::store::{
-    Cause, NewTicket, ParkRouting, PostFilter, PostKind, Store, StoreError, TicketKind, TicketState,
+    Cause, Moved, NewTicket, ParkRouting, PostFilter, PostKind, Store, StoreError, TicketKind,
+    TicketState,
 };
 use yard::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, TicketId, Tier, Timestamp};
 
@@ -116,6 +117,21 @@ impl World {
             tier: Tier::Normal,
         };
         self.store.new_ticket(&new).unwrap().id
+    }
+
+    /// A task moved onto yard, carrying `moved`.
+    fn moved(&self, moved: Moved) -> TicketId {
+        let new = NewTicket {
+            github_issue: None,
+            repo: REPO.to_string(),
+            title: "Add the widget".to_string(),
+            body: "It should hold three items.".to_string(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        };
+        self.store.new_ticket_moved(&new, &moved).unwrap().id
     }
 
     /// The names in the ticket's record, oldest first.
@@ -1776,7 +1792,13 @@ fn a_ticket_closed_without_a_pr_gets_the_note_and_its_worktree_is_removed() {
         [(ISSUE, IssueClose::NotPlanned)]
     );
     assert_eq!(world.git.removed(), [world.worktree(ticket)]);
-    assert_eq!(after_merge(&world, ticket)[2..], ALL_SUB_STEPS);
+    // The worktree is saved to its ref before anything is removed.
+    assert_eq!(after_merge(&world, ticket)[2], "close.saved");
+    assert_eq!(after_merge(&world, ticket)[3..], ALL_SUB_STEPS);
+    assert_eq!(
+        world.git.closed(ticket),
+        Some(CommitSha("saved-t-1".to_string()))
+    );
     assert_eq!(
         world.store.ticket(ticket).unwrap().state,
         TicketState::Closed
@@ -2014,6 +2036,246 @@ fn the_resolution_lists_only_the_owner_answer_that_holds() {
     assert!(!note.contains("Refuse it"), "{note}");
 }
 
+/// Identities ticket 17: a close of an unmerged ticket stops its job and
+/// saves its worktree first. A save that fails removes nothing: the ticket
+/// stays open and parks `job_failed` for the closer; an unpark ends the
+/// request, and a later close tries the save again.
+#[test]
+fn a_close_whose_save_fails_parks_for_the_closer_and_an_unpark_ends_the_request() {
+    let world = World::new();
+    let ticket = world.published(false);
+    let worktree = world.worktree(ticket);
+    world.append(
+        ticket,
+        &Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: worktree.clone(),
+        },
+    );
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    world.git.set_uncommitted(&["src/new.rs"]);
+    world.append(
+        ticket,
+        &Event::CloseRequested {
+            reason: "split into t-4.".to_string(),
+            by: "coordinator".to_string(),
+        },
+    );
+    world.git.fail_next_save();
+
+    let report = world.run(ticket);
+
+    assert!(matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    let events = world.store.events(ticket).unwrap();
+    let last = events.last().unwrap();
+    assert_eq!(last.name, "parked");
+    assert_eq!(last.payload["reason"], "job_failed");
+    assert_eq!(last.payload["for"], "coordinator");
+    let seen = last.payload["seen"].as_str().unwrap();
+    assert!(seen.contains("refs/yard/closed/t-1"), "{seen}");
+    assert!(seen.contains("refused by the fake remote"), "{seen}");
+    // The job is stopped, with what the worktree held and why.
+    assert!(world.store.unfinished_jobs(ticket).unwrap().is_empty());
+    let stopped = events
+        .iter()
+        .find(|event| event.name == "job.stopped")
+        .unwrap();
+    assert_eq!(stopped.payload["job"], job.id.0);
+    assert_eq!(stopped.payload["by"], "coordinator");
+    assert_eq!(stopped.payload["why"], "ticket closed");
+    assert_eq!(
+        stopped.payload["uncommitted"],
+        serde_json::json!(["src/new.rs"])
+    );
+    // Nothing is removed or closed: the worktree, the branch and the issue.
+    assert!(world.git.removed().is_empty());
+    assert!(world.git.deleted_branches().is_empty());
+    assert!(world.git.has_worktree(ticket));
+    assert!(world.github.closed_issues().is_empty());
+    assert_ne!(
+        world.store.ticket(ticket).unwrap().state,
+        TicketState::Closed
+    );
+    // A parked close is not relaunched as a close request.
+    assert!(world.store.close_requested().unwrap().is_empty());
+
+    // An unpark ends the close request: nothing is closed or removed, and a
+    // later, separate close asks anew and saves.
+    world.append(
+        ticket,
+        &Event::Unparked {
+            by: "flywheel".to_string(),
+            ruling: None,
+        },
+    );
+    assert!(world.store.close_requested().unwrap().is_empty());
+    world.append(
+        ticket,
+        &Event::CloseRequested {
+            reason: "split into t-4.".to_string(),
+            by: "coordinator".to_string(),
+        },
+    );
+    assert_eq!(world.store.close_requested().unwrap(), [ticket]);
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(
+        world.git.closed(ticket),
+        Some(CommitSha("saved-t-1".to_string()))
+    );
+    assert_eq!(world.git.removed(), [worktree]);
+    assert_eq!(
+        world.store.ticket(ticket).unwrap().state,
+        TicketState::Closed
+    );
+}
+
+/// After a close's failed save parks and is unparked, the close is over: the
+/// ticket's own steps run again (the stopped job's step included) and the
+/// worktree is not removed or saved by a close nobody asked for again.
+#[test]
+fn an_unpark_after_a_close_whose_save_failed_runs_the_ticket_not_the_close() {
+    let world = World::new();
+    let ticket = world.published(false);
+    let worktree = world.worktree(ticket);
+    world.append(
+        ticket,
+        &Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree,
+        },
+    );
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    world.append(
+        ticket,
+        &Event::CloseRequested {
+            reason: "split into t-4.".to_string(),
+            by: "coordinator".to_string(),
+        },
+    );
+    world.git.fail_next_save();
+    assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
+    world.append(
+        ticket,
+        &Event::Unparked {
+            by: "flywheel".to_string(),
+            ruling: None,
+        },
+    );
+
+    world.run(ticket);
+
+    let record = world.record(ticket);
+    assert!(record.contains(&"build.done".to_string()), "{record:?}");
+    assert_eq!(world.git.save_attempts(), 1, "{record:?}");
+    assert!(world.git.closed(ticket).is_none());
+    // The ticket then merged by its own path, not as a close.
+    assert!(record.contains(&"merge.done".to_string()), "{record:?}");
+}
+
+/// A `close.saved` from an earlier try does not stand for the worktree as it
+/// is now: a retry before the worktree is removed saves it again, so what was
+/// changed after the first save is in the ref.
+#[test]
+fn a_retried_close_saves_the_worktree_again_before_removing_it() {
+    let world = World::new();
+    let ticket = asked_to_close_with_an_open_pr(&world, "split into t-4.");
+    // An earlier try saved, then died before it removed anything.
+    world.append(
+        ticket,
+        &Event::CloseSaved {
+            reference: "refs/yard/closed/t-1".to_string(),
+            commit: sha("old"),
+        },
+    );
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(world.git.save_attempts(), 1);
+    assert_eq!(
+        world.git.closed(ticket),
+        Some(CommitSha("saved-t-1".to_string()))
+    );
+    let saved = world
+        .record(ticket)
+        .into_iter()
+        .filter(|name| name == "close.saved")
+        .count();
+    assert_eq!(saved, 2);
+}
+
+/// A PR merged outside yardd has its work on main: the close saves nothing,
+/// and a save that would fail does not park the ticket.
+#[test]
+fn a_close_of_a_pr_merged_by_hand_saves_nothing_and_does_not_park_on_a_failed_save() {
+    let world = World::new();
+    let ticket = asked_to_close_with_an_open_pr(&world, "duplicate of t-4.");
+    let merged = PrSnapshot {
+        state: PrState::Merged,
+        ..FakeGitHub::snapshot(&sha("c1"), CheckState::Passed)
+    };
+    world.github.set_pr(PrNumber(1), merged).unwrap();
+    world.git.fail_next_save();
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(world.git.save_attempts(), 0);
+    assert_eq!(world.git.closed(ticket), None);
+    assert_eq!(
+        world.store.ticket(ticket).unwrap().state,
+        TicketState::Closed
+    );
+}
+
+/// A close's own stop is recorded before the job is stopped, once: a pass
+/// that died between the stop and the record would leave a finished job and
+/// nothing to record from, and a retry does not record it twice.
+#[test]
+fn a_closes_stop_of_a_job_is_recorded_once_with_the_job_still_unfinished() {
+    let world = World::new();
+    let ticket = world.published(false);
+    let worktree = world.worktree(ticket);
+    world.append(
+        ticket,
+        &Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree,
+        },
+    );
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    world.append(
+        ticket,
+        &Event::CloseRequested {
+            reason: "split into t-4.".to_string(),
+            by: "coordinator".to_string(),
+        },
+    );
+    world.jobs.fail_next_stop();
+
+    // The stop of the job fails: the record of it is already there, and the
+    // job is still unfinished for the retry.
+    assert!(world.conductor("lane-a").run(ticket).is_err());
+    assert_eq!(world.store.unfinished_jobs(ticket).unwrap().len(), 1);
+    let stopped = |world: &World| {
+        world
+            .store
+            .events(ticket)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.name == "job.stopped")
+            .count()
+    };
+    assert_eq!(stopped(&world), 1);
+
+    assert_eq!(world.run(ticket), done());
+    assert!(world.store.unfinished_jobs(ticket).unwrap().is_empty());
+    assert_eq!(stopped(&world), 1);
+    let _ = job;
+}
+
 #[test]
 fn a_close_request_closes_the_open_pr_with_its_reason_then_deletes_the_branch() {
     let world = World::new();
@@ -2029,7 +2291,7 @@ fn a_close_request_closes_the_open_pr_with_its_reason_then_deletes_the_branch() 
     let pr = world.github.fetch_pr(REPO, PrNumber(1)).unwrap();
     assert_eq!(pr.state, PrState::Closed);
     assert_eq!(world.git.deleted_branches(), ["yard/t-1"]);
-    let mut want = vec!["after_merge.pr_closed"];
+    let mut want = vec!["close.saved", "after_merge.pr_closed"];
     want.extend(ALL_SUB_STEPS);
     // After claim, push, the PR and the close request.
     assert_eq!(after_merge(&world, ticket)[4..], want);
@@ -4524,6 +4786,133 @@ fn a_fix_that_changes_nothing_keeps_the_head_and_the_verify_gets_its_report() {
     );
     assert!(verify.brief.contains("## Fix report"));
     assert_eq!(world.git.pushed(), [sha("c1")]);
+    // No `EVIDENCE` block and no commit: no new park, and nothing recorded
+    // as evidence (D-144-1).
+    assert!(
+        !world
+            .record(ticket)
+            .contains(&"finding.evidence".to_string())
+    );
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+    let bodies = world.github.bodies();
+    assert!(bodies.iter().all(|(_, body)| !body.contains("## Evidence")));
+}
+
+/// A fix job that only measured: no file changed, and an `EVIDENCE` block
+/// for its finding. The block is recorded on the finding, the round goes on
+/// to a verify that is shown it beside the finding, and the PR body lists
+/// it under "Evidence" (#144).
+#[test]
+fn a_fix_with_no_commit_and_evidence_reaches_the_verify_and_the_pr_body() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let review = JobOutput::Review {
+        findings: vec![(
+            "src/widget.rs:9: say how often the test passes".to_string(),
+            Cause::Implementation,
+        )],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    let report = "F-1: NOT FIXED nothing to change: measured\n\
+                  EVIDENCE F-1:\n`cargo test widget` run 200 times\n200 of 200 runs passed\n\n\
+                  STATUS: DONE";
+    world
+        .jobs
+        .script_text(JobKind::Fix, JobState::Succeeded, JobOutput::None, report);
+    let started = |kind| {
+        if kind == JobKind::Fix {
+            world.git.leave_unchanged();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+
+    let events = world.store.events(ticket).unwrap();
+    let evidence: Vec<_> = events
+        .iter()
+        .filter(|event| event.name == "finding.evidence")
+        .collect();
+    assert_eq!(evidence.len(), 1);
+    assert_eq!(evidence[0].payload["finding"], 1);
+    assert_eq!(
+        evidence[0].payload["text"],
+        "`cargo test widget` run 200 times\n200 of 200 runs passed"
+    );
+    let fixed = events.iter().find(|e| e.name == "fix.done").unwrap();
+    assert_eq!(fixed.payload["commit"], "c1");
+    assert_eq!(evidence[0].payload["job"], fixed.payload["job"]);
+    assert!(
+        fixed.payload.get("evidence_notes").is_none(),
+        "{}",
+        fixed.payload
+    );
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+
+    let started = world.jobs.started();
+    let verify = started.iter().find(|s| s.kind == JobKind::Verify).unwrap();
+    let body = &verify.findings[0].body;
+    assert!(body.contains("Evidence from fix job"), "{body}");
+    assert!(body.contains("    > 200 of 200 runs passed"), "{body}");
+
+    let bodies = world.github.bodies();
+    let (_, last) = bodies.last().expect("the PR body is set after the fix");
+    assert!(last.contains("## Evidence"), "{last}");
+    assert!(last.contains("- F-1, from fix job"), "{last}");
+    assert!(last.contains("  > 200 of 200 runs passed"), "{last}");
+}
+
+/// A block for a finding the fix was not sent is ignored, a second block
+/// for one finding replaces the first, and both are noted on `fix.done`;
+/// the verify is shown the note beside the finding.
+#[test]
+fn evidence_blocks_not_kept_as_given_are_noted_for_the_verify() {
+    let report = "F-1: FIXED a.rs:1 one_is_kept\nF-2: NOT FIXED measured\n\
+                  EVIDENCE F-2:\nfirst try\n\nEVIDENCE F-2:\n10 of 10 passed\n\n\
+                  EVIDENCE F-9:\nnot sent\n\nSTATUS: DONE";
+    let (fixed, verify) = fix_with_report(report);
+    assert_eq!(
+        fixed["evidence_notes"],
+        serde_json::json!([
+            {"finding": 2, "case": "repeated"},
+            {"finding": 9, "case": "not_sent"},
+        ])
+    );
+    let two = verify.findings.iter().find(|f| f.id.0 == 2).unwrap();
+    assert!(two.body.contains("    > 10 of 10 passed"), "{}", two.body);
+    assert!(!two.body.contains("first try"), "{}", two.body);
+    assert!(
+        two.body
+            .contains("Evidence note: the fix gave more than one EVIDENCE block"),
+        "{}",
+        two.body
+    );
+    // The note for the id that is not a finding reaches the brief, and the id
+    // is not added to the findings the verify judges.
+    assert!(verify.findings.iter().all(|f| f.id.0 != 9));
+    assert!(
+        verify.brief.contains("## Evidence notes"),
+        "{}",
+        verify.brief
+    );
+    assert!(
+        verify
+            .brief
+            .contains("- id 9: the fix gave an EVIDENCE block for it though it was not sent it"),
+        "{}",
+        verify.brief
+    );
 }
 
 /// Review three findings, fix them with `report` as the fix job's final
@@ -5982,6 +6371,7 @@ fn the_push_loop_from_the_incident_parks_and_after_an_unpark_reaches_the_ci_wait
             report: None,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         },
         Event::Checked {
             job: JobId(5),
@@ -7089,6 +7479,182 @@ fn an_unpark_after_a_merge_git_reproduces_keeps_the_reviews() {
     assert_eq!(reviews, 0);
 }
 
+const EXISTING_WORK: &str = "Work on this ticket exists on this branch";
+
+#[test]
+fn a_ticket_on_a_branch_with_an_open_pr_is_built_checked_reviewed_and_merged_through_that_pr() {
+    let world = World::new();
+    let branch = "fix/widget-count";
+    // The PR the old tools opened for the branch, at its last pushed head.
+    let existing = world
+        .github
+        .open_pr(&OpenPr {
+            repo: REPO.to_string(),
+            branch: branch.to_string(),
+            head: sha("c0"),
+            title: "Add the widget".to_string(),
+            body: String::new(),
+        })
+        .unwrap();
+    let ticket = world.moved(Moved {
+        branch: Some(branch.to_string()),
+        ..Moved::default()
+    });
+
+    // The push moves the branch on; GitHub shows the new head on the next read.
+    let Outcome::Wait { step, .. } = world.run(ticket).outcome else {
+        panic!("expected a wait for GitHub to show the pushed head");
+    };
+    assert_eq!(step, Step::WaitCi);
+    let caught_up = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+    world.github.set_pr(existing, caught_up).unwrap();
+    assert_eq!(world.run(ticket), done());
+
+    // The worktree came from the branch, and the record holds the check,
+    // both reviews and the merge, on the one PR.
+    // Asked once, at the claim: the push itself guards the branch.
+    assert_eq!(world.git.started_on(), [branch]);
+    let record = world.record(ticket);
+    for step in ["build.done", "check.done", "review.done", "merge.done"] {
+        assert!(record.contains(&step.to_string()), "{step}: {record:?}");
+    }
+    assert_eq!(world.github.opened().len(), 1, "a second PR was opened");
+    let pr = world.github.fetch_pr(REPO, existing).unwrap();
+    assert_eq!(pr.state, PrState::Merged);
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+
+    // The build is told of the work and its PR; the reviews are not.
+    let started = world.jobs.started();
+    let build = started
+        .iter()
+        .find(|spec| spec.kind == JobKind::Build)
+        .unwrap();
+    let told = format!("{EXISTING_WORK} (PR #{}).", existing.0);
+    assert!(build.brief.contains(&told), "{}", build.brief);
+    assert!(
+        build.brief.find(&told) < build.brief.find("## Amendments"),
+        "{}",
+        build.brief
+    );
+    for spec in started.iter().filter(|spec| spec.kind != JobKind::Build) {
+        assert!(!spec.brief.contains(EXISTING_WORK), "{}", spec.kind);
+    }
+}
+
+#[test]
+fn a_ticket_on_a_branch_with_no_pr_is_told_of_the_work_with_no_pr_number() {
+    let world = World::new();
+    let ticket = world.moved(Moved {
+        branch: Some("fix/widget-count".to_string()),
+        ..Moved::default()
+    });
+
+    assert_eq!(world.run(ticket), done());
+
+    let started = world.jobs.started();
+    let build = started
+        .iter()
+        .find(|spec| spec.kind == JobKind::Build)
+        .unwrap();
+    let told = format!("{EXISTING_WORK}. Read the diff");
+    assert!(build.brief.contains(&told), "{}", build.brief);
+    // The PR it opened is from the ticket's branch.
+    assert_eq!(world.github.opened()[0].branch, "fix/widget-count");
+}
+
+#[test]
+fn a_ticket_whose_branch_is_gone_from_the_remote_parks_and_never_starts_afresh() {
+    let world = World::new();
+    world.git.remove_remote_branch("fix/widget-count");
+    let ticket = world.moved(Moved {
+        branch: Some("fix/widget-count".to_string()),
+        ..Moved::default()
+    });
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::Claim);
+    assert_eq!(report.reason, ParkReason::BranchMissing);
+    assert!(report.seen.contains("fix/widget-count"), "{}", report.seen);
+    assert_eq!(world.record(ticket), ["parked"]);
+    assert!(world.jobs.started().is_empty());
+}
+
+#[test]
+fn a_branch_deleted_after_the_claim_parks_at_the_push_and_is_not_recreated() {
+    let world = World::new();
+    world
+        .git
+        .remove_remote_branch_after_claim("fix/widget-count");
+    let ticket = world.moved(Moved {
+        branch: Some("fix/widget-count".to_string()),
+        ..Moved::default()
+    });
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::Push);
+    assert_eq!(report.reason, ParkReason::BranchMissing);
+    assert!(report.seen.contains("fix/widget-count"), "{}", report.seen);
+    assert!(world.git.pushed().is_empty());
+    assert!(world.github.opened().is_empty());
+}
+
+#[test]
+fn a_ticket_imported_at_round_5_parks_round_limit_before_its_first_fix_on_yard() {
+    let world = World::new();
+    let ticket = world.moved(Moved {
+        rounds_before: 5,
+        ..Moved::default()
+    });
+    let review = JobOutput::Review {
+        findings: vec![(
+            "The widget drops its fourth item.".to_string(),
+            Cause::Implementation,
+        )],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+
+    let report = world.run(ticket);
+    let Outcome::Park(park) = report.outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(park.step, Step::Fix);
+    assert_eq!(park.reason, ParkReason::RoundLimit);
+    assert!(
+        park.seen.starts_with("round 6 would start"),
+        "{}",
+        park.seen
+    );
+    assert_eq!(report.alerts, [6]);
+    assert!(!world.job_kinds().contains(&JobKind::Fix));
+}
+
+#[test]
+fn a_task_marked_diagnose_first_is_diagnosed_before_its_build() {
+    let world = World::new();
+    let ticket = world.moved(Moved {
+        diagnose_first: true,
+        ..Moved::default()
+    });
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(
+        world.record(ticket)[..4],
+        [
+            "claim.done",
+            "questions.done",
+            "diagnose.done",
+            "build.done"
+        ]
+    );
+}
+
 const NO_BLOCK_TEXT: &str = "I read the diff and the findings are below.\nSTATUS: DONE\n";
 
 /// The next `kind` job ends done with a last message that holds no block.
@@ -7452,6 +8018,88 @@ fn a_filer_that_is_not_a_role_has_its_note_sent_to_the_unknown_filer() {
             ("owner".to_string(), 1),
             ("unknown".to_string(), 1)
         ]
+    );
+}
+
+#[test]
+fn the_repairs_of_a_failed_check_and_of_a_conflicting_merge_are_told_of_the_existing_work() {
+    let branch = "fix/widget-count";
+    // A failed local check sends the build back with the paragraph.
+    let world = World::new();
+    let ticket = world.moved(Moved {
+        branch: Some(branch.to_string()),
+        ..Moved::default()
+    });
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    assert_eq!(world.run(ticket), done());
+    let builds = jobs_of(&world, JobKind::Build);
+    assert_eq!(builds.len(), 2);
+    assert!(builds[1].repair.is_some());
+    for build in &builds {
+        assert!(build.brief.contains(EXISTING_WORK), "{}", build.brief);
+    }
+
+    // A conflicting merge of main sends a fix job with it.
+    let world = World::new();
+    let ticket = world.moved(Moved {
+        branch: Some(branch.to_string()),
+        ..Moved::default()
+    });
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    conflict_on(&world, "c1");
+    conflict_in_widget(&world);
+    world.run(ticket);
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1);
+    assert!(fixes[0].conflict.is_some());
+    let told = format!("{EXISTING_WORK} (PR #1).");
+    assert!(fixes[0].brief.contains(&told), "{}", fixes[0].brief);
+}
+
+#[test]
+fn a_moved_ticket_closed_before_its_first_claim_closes_the_pr_its_branch_already_has() {
+    let world = World::new();
+    let branch = "fix/widget-count";
+    let existing = world
+        .github
+        .open_pr(&OpenPr {
+            repo: REPO.to_string(),
+            branch: branch.to_string(),
+            head: sha("c0"),
+            title: "Add the widget".to_string(),
+            body: String::new(),
+        })
+        .unwrap();
+    let ticket = world.moved(Moved {
+        branch: Some(branch.to_string()),
+        ..Moved::default()
+    });
+    world.append(
+        ticket,
+        &Event::CloseRequested {
+            reason: "won't do.".to_string(),
+            by: "surveyor".to_string(),
+        },
+    );
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(
+        world.github.fetch_pr(REPO, existing).unwrap().state,
+        PrState::Closed
+    );
+    // The imported branch is the one cleaned up, not yard/t-<n>.
+    assert_eq!(world.git.deleted_branches(), [branch]);
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"after_merge.pr_closed".to_string())
+    );
+    assert_eq!(
+        world.store.ticket(ticket).unwrap().state,
+        TicketState::Closed
     );
 }
 

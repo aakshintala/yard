@@ -7,7 +7,7 @@ use std::cmp::Reverse;
 
 use serde_json::{Value, json};
 
-use crate::conductor::{Event, Facts, ParkReason, ParkReport, Position, Step, place};
+use crate::conductor::{Event, Facts, ParkReason, ParkReport, Position, Shape, Step, place};
 use crate::config::Models;
 use crate::dispatcher::{SPEND_STOPPED, STOPS};
 use crate::ports::job_runner::JobKind;
@@ -381,9 +381,10 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::PassFailed => "passes kept failing",
         ParkReason::NoProgress => "no progress",
         ParkReason::NothingBuilt => "the build job built nothing",
+        ParkReason::BranchMissing => "the ticket's branch is gone from the remote",
         ParkReason::MergeRefused => "GitHub kept refusing the merge",
         ParkReason::FindingStuck => "a finding two verifies left open",
-        ParkReason::Stopped => "the owner stopped it",
+        ParkReason::Stopped => "its job was stopped by hand",
     }
 }
 
@@ -427,7 +428,7 @@ fn merged_pr(events: &[Event]) -> Option<i64> {
 
 /// Where a ticket in flight is, from `position()` with no PR read.
 fn derived(read: &Read) -> Position {
-    place(read.ticket.kind, &read.facts, None).position
+    place(Shape::from(&read.ticket), &read.facts, None).position
 }
 
 /// The step a ticket in flight is at.
@@ -569,6 +570,7 @@ fn step_text(event: &Event) -> Option<String> {
             }
         }
         Event::Fixed { round, .. } => format!("Fixed, round {round}"),
+        Event::FindingEvidence { finding, .. } => format!("Evidence given for finding {finding}"),
         Event::Verified { open, .. } => match open.len() {
             0 => "Verified".to_string(),
             n => format!("Verified: {} open", plural(n, "finding")),
@@ -578,6 +580,8 @@ fn step_text(event: &Event) -> Option<String> {
         Event::MergeRefused { count, .. } => format!("GitHub refused the merge ({count})"),
         Event::CloseRequested { reason, by } => format!("Close asked by {by}: {reason}"),
         Event::AfterMerge { .. } => "Closed".to_string(),
+        Event::CloseSaved { reference, .. } => format!("Work saved to {reference}"),
+        Event::CloseSavedDeleted { reference } => format!("Saved work {reference} deleted"),
         Event::TierRaised { to, .. } => format!("Review tier raised to {to}"),
         Event::Parked(report) => format!("Parked: {}", park_reason(report.reason)),
         Event::RoundsAcknowledged { by } => format!("Rounds acknowledged by {by}"),

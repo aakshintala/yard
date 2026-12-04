@@ -691,8 +691,11 @@ fn subject_part(
 /// A decision post or row, newest first by time, as one entry.
 struct Entry {
     at: Timestamp,
-    /// Between entries of one time: a decision row ahead of a post, which
-    /// the store cannot order against it, then the later record first.
+    /// Breaks a tie in time so the order is the same on every read: posts
+    /// by post id and decision rows by row id, each its table's insertion
+    /// order, and a row after every post of that millisecond. Posts and rows
+    /// share no counter, so this is not insertion order across the two; it
+    /// is the written order when one transaction writes posts then a row.
     rank: (u8, i64),
     ticket: TicketId,
     text: String,
@@ -2557,7 +2560,7 @@ mod tests {
     }
 
     #[test]
-    fn a_decision_row_recorded_after_ten_posts_in_the_same_millisecond_is_not_cut() {
+    fn in_one_millisecond_posts_sort_by_id_then_a_decision_row_so_ten_posts_keep_the_row() {
         let (store, _clock) = store();
         let t1 = ticket(&store, "subject", &[]).id;
         for n in 0..SAME_TICKET_CAP {
