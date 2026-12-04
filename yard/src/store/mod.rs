@@ -63,7 +63,9 @@ pub use rounds::RoundsReport;
 pub use runs::{Job, Run, Spent, TokenSum};
 pub use service::{BrakeSpend, JobCostMedians, MainChange, RepoSpends, Spend, UnfinishedJob};
 pub use slots::Caps;
-pub use tickets::{NewTicket, Ticket, TicketKind, TicketState, UNKNOWN_FILER};
+pub use tickets::{
+    Effective, NewTicket, PRIORITY_WHY_MAX, Ticket, TicketKind, TicketState, UNKNOWN_FILER,
+};
 pub use tokens::{NewToken, Revoke, Token};
 
 /// Every migration as `(name, sql)`, in name order: each file in
@@ -746,7 +748,11 @@ mod tests {
         let path = store_from_before(&dir);
         let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
         assert_eq!(names(&store), known());
-        assert_eq!(store.list_tickets().unwrap().len(), 1);
+        let tickets = store.list_tickets().unwrap();
+        assert_eq!(tickets.len(), 1);
+        // A ticket from before priorities is `normal`, set by nobody.
+        assert_eq!(tickets[0].priority, crate::types::Priority::Normal);
+        assert_eq!(tickets[0].priority_by, None);
         let version: i64 = store
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))

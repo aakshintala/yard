@@ -253,6 +253,13 @@ impl Server {
         {
             return Err(CliError::Service("unauthorized".to_string()));
         }
+        // A lane sets no priority, whatever `--by` it types, under every
+        // `enforce` value.
+        if name.starts_with("lane:") && authz::sets_priority(command) {
+            return Err(CliError::Service(format!(
+                "{name} may not set a ticket's priority"
+            )));
+        }
         let refusals = [
             authz::authorize(&caller.actor, command, &StoreFacts(self), &self.config).err(),
             claimed_name(command)
@@ -684,6 +691,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             | TicketCommand::Ready
             | TicketCommand::Close { .. }
             | TicketCommand::Tier { .. }
+            | TicketCommand::Priority { .. }
             | TicketCommand::Block { .. }
             | TicketCommand::Unblock { .. } => None,
         },
@@ -732,7 +740,7 @@ fn command_word(command: &Command) -> String {
 
 /// The actor a command names by argument, when it names one: `--by` on
 /// `ack`, `unpark`, `adopt`, `answer`, `settle`, `pause`, `close`,
-/// `ticket close` and `ticket tier`, `--from` on `post`, `--role` on `status`,
+/// `ticket close`, `ticket tier` and `ticket priority`, `--from` on `post`, `--role` on `status`,
 /// `commitment add` and `lesson add`, and `--by` on `miss` and
 /// `session record`. A `--holder` is not the caller's name: the table
 /// decides who may give one.
@@ -751,7 +759,10 @@ fn claimed_name(command: &Command) -> Option<&str> {
             command: JobCommand::Stop { by, .. },
         }
         | Command::Ticket {
-            command: TicketCommand::Close { by, .. } | TicketCommand::Tier { by, .. },
+            command:
+                TicketCommand::Close { by, .. }
+                | TicketCommand::Tier { by, .. }
+                | TicketCommand::Priority { by, .. },
         }
         | Command::Park {
             command: ParkCommand::Move { by, .. },
