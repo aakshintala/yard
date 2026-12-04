@@ -45,7 +45,7 @@ The dispatcher takes the ready tickets of each repo in this order:
 
 The effective priority of a ticket is the highest of its own and that of every open ticket it blocks, through any number of edges. The effective milestone is the earliest in the same set. Both are computed when the ready list is read and stored nowhere, so closing the urgent ticket, or removing the edge, lowers its blockers at the next tick, and adding the edge again raises them.
 
-Example: t-59 (normal) is ready, t-132 (urgent) is ready, and t-140 (normal) blocks t-132. The order is t-132, t-140, t-59. When t-132 closes, t-140 is `normal` again.
+Example: t-59 (normal) is ready. t-132 (urgent) waits on t-140 (normal), which is ready. The ready list is t-140, then t-59, because t-140 blocks an urgent ticket. When t-140 closes, t-132 is ready and is first. Had the edge been removed, or t-132 closed, while t-140 was still waiting, t-140 would be `normal` again and sort after t-59.
 
 `yard ticket ready` prints the list in this order, with each ticket's effective priority, and the ticket it inherits from when that differs from its own.
 
@@ -66,7 +66,7 @@ Rejected: ordering build slots, model quota and merges by priority. None of them
 
 - While its repo's main is red, a marked ticket starts and merges in spite of the hold. Its own checks must pass as for any ticket.
 - Its effective priority is `urgent` while main is red.
-- While main is green the mark does nothing. It is cleared when the ticket closes.
+- While main is green the mark adds nothing: the ticket has its own level and whatever it inherits by section 3. The mark is cleared when the ticket closes.
 - The mark exempts that ticket only: tickets blocking it gain the priority of section 3 and stay held with the rest of the repo. A fix that needs another ticket merged first marks both.
 - Pause still holds it.
 
@@ -92,8 +92,8 @@ Rejected: importing a later milestone's tickets as `low`. The milestone key of s
 
 - A ticket's row and its detail show `urgent` or `low` when its own or its effective priority is not `normal`, with who set it and why, or the ticket it inherits from.
 - The ticket's detail has a priority control with the three levels; `urgent` asks for one line of why.
-- System lists the urgent tickets: ticket, title, who set it, why, since when. It has one line when any ticket has been ready and not started for more than 14 days: "<n> tickets have waited over 14 days to start", linking to them.
-- A ticket marked as fixing main shows "fixes main" on its row, and the red-main thread names it.
+- System lists the urgent tickets: ticket, title, who set it, why, since when. When any ticket has been ready and not started for more than 14 days it has the line "<n> tickets have waited over 14 days to start", which opens the list of them.
+- A ticket marked as fixing main shows "fixes main" on its row and in its detail.
 
 ## Contract changes
 
@@ -106,7 +106,7 @@ Rejected: importing a later milestone's tickets as `low`. The milestone key of s
 | contracts.md CLI | `yard ticket new --priority`, `--why`, `--fixes-main`; `yard ticket priority`; `yard ticket fixes-main`; `yard ticket ready` prints effective priority |
 | contracts.md Configuration | `[repos."<owner>/<name>"] milestones`; `[repos."<owner>/<name>".import] low_labels`, `fixes_main_labels` |
 | identities.md section 1 | New grant `priority`; surveyor and flywheel hold it by default |
-| console-api.md | `priority`, `priority_effective`, `priority_by`, `priority_why`, `priority_from` and `fixes_main` on a ticket; `POST /api/tickets/{id}/priority`; `urgent[]` and `waited_long` on `GET /api/system` |
+| console-api.md | `priority`, `priority_effective`, `priority_by`, `priority_why`, `priority_from` and `fixes_main` on a ticket; `POST /api/tickets/{id}/priority`; `urgent[]` and `waited_long[]` on `GET /api/system` |
 
 ## Tickets
 
@@ -135,13 +135,13 @@ Blocked by O1.
 
 - [ ] `yard ticket new --fixes-main` and `yard ticket fixes-main [--clear]` set and clear the mark, need the `priority` grant or `owner`, and append `ticket.fixes_main`.
 - [ ] While its repo's main is red a marked ticket is started by the dispatcher and its merge is not held; `main.hold_passed` is appended for each. Its checks and reviews are required as for any ticket.
-- [ ] Its effective priority is `urgent` while main is red and its own level while main is green.
+- [ ] Its effective priority is `urgent` while main is red. While main is green the mark adds nothing, and section 3's inheritance still applies.
 - [ ] A ticket blocking a marked ticket is held as any other; a marked ticket is held by a pause.
 - [ ] Tests on the fake `GitHub` and clock: with main red, a marked ticket starts and merges and an unmarked urgent one does neither; after main is green the mark changes nothing; the mark is gone after the ticket closes.
 
 ### O4. The import sets priority
 
-Blocked by O1 and move.md ticket V2.
+Blocked by O1, O3 and move.md ticket V2.
 
 - [ ] `low_labels` and `fixes_main_labels` are read; the import sets `low` and the mark as section 5 says, and the dry run prints each ticket's priority and mark.
 - [ ] A second run does not change a priority a role or the owner has set since.
@@ -149,9 +149,10 @@ Blocked by O1 and move.md ticket V2.
 
 ### O5. The console shows and sets priority
 
-Blocked by O1 and console-api.md ticket 15.
+Blocked by O1, O3 and console-api.md ticket 15.
 
 - [ ] A ticket in the console's reads carries `priority`, `priority_effective`, `priority_by`, `priority_why`, `priority_from` (a ticket id or null) and `fixes_main`, and console-api.md's tables and fixtures hold them.
 - [ ] `POST /api/tickets/{id}/priority` with `{"level": "...", "why": "..."}` is a session write that sets the level as `owner`; `urgent` without `why` is 400; an unknown ticket is 404.
-- [ ] The ticket's detail has the control; rows show `urgent` and `low` as section 6 says.
-- [ ] `GET /api/system` gains `urgent[]` (`ticket`, `title`, `by`, `why`, `since`) and `waited_long` (integer: tickets ready and not started for over 14 days, whatever their level), and System shows both.
+- [ ] The ticket's detail has the control; `urgent` asks for one line of why before it sends.
+- [ ] A row and the detail show `urgent` or `low` when the ticket's own or effective priority is not `normal`, with who set it and why, or the ticket it inherits from; a ticket with `fixes_main` shows "fixes main" in both. A test covers an own level, an inherited one and the mark.
+- [ ] `GET /api/system` gains `urgent[]` (`ticket`, `title`, `by`, `why`, `since`) and `waited_long[]` (`ticket`, `title`, `priority`, `since`: tickets ready and not started for over 14 days, whatever their level, oldest first). System lists the urgent tickets, and shows "<n> tickets have waited over 14 days to start" when `waited_long[]` is not empty; the line opens the list, each row opening its ticket.
