@@ -161,19 +161,20 @@ fn about(store: &Store, subject: Subject) -> Result<About, BriefError> {
         SubjectKind::Park => (Some(park_event(store, id)?.ticket), None, None),
         SubjectKind::Due => {
             let commitment = store.commitment(id)?;
-            // A commitment on a topic or a kind of post names no ticket: the
-            // post that fired it is about the one the matching post was.
+            // A commitment on a topic or a kind of post names no ticket. A
+            // topic's own ticket comes first, even when the closing answer
+            // names another; for a kind of post, the post that fired it is
+            // about the one the matching post was.
             let fired = commitment
                 .fired_post
                 .map(|post| store.post(post).map(|post| post.ticket))
                 .transpose()?
                 .flatten();
-            // A topic's answer may name no ticket: the topic's own is used.
             let topic = match Trigger::parse(&commitment.trigger) {
                 Ok(Trigger::TopicClosed(root)) => store.topic(root)?.root.ticket,
                 _ => None,
             };
-            (commitment.ticket.or(fired).or(topic), None, None)
+            (commitment.ticket.or(topic).or(fired), None, None)
         }
         SubjectKind::Improve => return Err(BriefError::Improve),
     };
@@ -2676,6 +2677,33 @@ mod tests {
         let decisions = part(&built, "Decisions");
         assert!(decisions.contains("RULE ON T1"), "{decisions}");
         assert!(!decisions.contains("RULE ON OTHER"), "{decisions}");
+    }
+
+    #[test]
+    fn a_topic_closed_by_an_answer_naming_another_ticket_takes_the_topics_ticket() {
+        let (store, _clock) = store();
+        let a = ticket(&store, "subject", &[]).id;
+        let b = ticket(&store, "other", &[]).id;
+        decide(&store, Some(a), "RULE ON A", NewReach::default());
+        decide(&store, Some(b), "RULE ON B", NewReach::default());
+        let root = write(&store, PostKind::Question, Some(a), "A topic?");
+        let on_topic = store
+            .add_commitment(ROLE, &format!("topic:{}:closed", root.id), "follow up", 30)
+            .unwrap();
+        let answer = NewPost {
+            sender: ROLE.to_string(),
+            addressee: Some("surveyor".to_string()),
+            kind: PostKind::Answer,
+            ticket: Some(b),
+            reply_to: Some(root.id),
+            body: "Done.".to_string(),
+        };
+        store.new_post(&answer).unwrap();
+        assert!(store.commitment(on_topic.id).unwrap().fired_post.is_some());
+        let built = brief(&store, &format!("due:{}", on_topic.id));
+        let decisions = part(&built, "Decisions");
+        assert!(decisions.contains("RULE ON A"), "{decisions}");
+        assert!(!decisions.contains("RULE ON B"), "{decisions}");
     }
 
     #[test]
