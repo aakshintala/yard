@@ -64,9 +64,9 @@ pub use owner_said::{
 };
 pub use parks::{PARK_MOVED, Park, ParkRouting, is_annotation, last_record};
 pub use posts::{
-    HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostFilter,
-    PostKind, QuestionBody, QuestionOption, Topic, check_headline, closed_headline, fit_headline,
-    post_headline, red_main_title,
+    Activation, HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post,
+    PostFilter, PostKind, QuestionBody, QuestionOption, Topic, Unstarted, activations,
+    check_headline, closed_headline, fit_headline, post_headline, red_main_title,
 };
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use reviews::{Cause, Causes, Finding, FindingState, ReviewKind, Verdict};
@@ -337,7 +337,7 @@ impl Store {
         clock: Arc<dyn Clock>,
     ) -> Result<Store, StoreError> {
         let store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?
-            .with_routing(config.park_routing())
+            .try_with_routing(config.park_routing())?
             .with_environment_hints(config)
             .with_redactor(crate::ports::github::redact::Known::from_config(config));
         store.route_backfilled()?;

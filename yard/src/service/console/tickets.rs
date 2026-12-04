@@ -385,6 +385,7 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::MergeRefused => "GitHub kept refusing the merge",
         ParkReason::FindingStuck => "a finding two verifies left open",
         ParkReason::Stopped => "its job was stopped by hand",
+        ParkReason::HostLost => "its host was forgotten",
     }
 }
 

@@ -1,0 +1,177 @@
+//! A lane host that went away: when it counts as down, the alert once it
+//! has been down `[service] host_alert_secs`, and `yard host forget`.
+//! See `docs/design/worker.md`, section 5.
+
+use crate::conductor::ParkReason;
+use crate::config::Config;
+use crate::dispatcher;
+use crate::ports::job_runner::Usage;
+use crate::store::{EventRow, NewPost, PostKind, Store, StoreError, TicketState};
+use crate::types::TicketId;
+
+use super::{Shared, holder};
+
+/// How long past a host's lease `yard host forget` waits: longer than the
+/// supervisors' 10 s check, so every job there has stopped.
+pub const FORGET_GRACE_MS: i64 = 60_000;
+
+/// The open tickets whose record matches `which`, in id order.
+fn open_where(
+    store: &Store,
+    which: impl Fn(&[EventRow]) -> bool,
+) -> Result<Vec<TicketId>, StoreError> {
+    let mut found = Vec::new();
+    for ticket in store.list_tickets()? {
+        if ticket.state == TicketState::Open && which(&store.events(ticket.id)?) {
+            found.push(ticket.id);
+        }
+    }
+    Ok(found)
+}
+
+/// The open tickets placed on `host`.
+pub fn placed_on(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError> {
+    open_where(store, |events| dispatcher::placed(events) == Some(host))
+}
+
+/// Every ticket, open or closed, that `yard host forget` took from `host`.
+pub fn forgotten_on(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError> {
+    let mut found = Vec::new();
+    for ticket in store.list_tickets()? {
+        if dispatcher::forgotten(&store.events(ticket.id)?) == Some(host) {
+            found.push(ticket.id);
+        }
+    }
+    Ok(found)
+}
+
+/// When `host` went down, in ms since the epoch. `None` for a connected or
+/// in-process host. A host whose worker has not connected since `yardd`
+/// started counts as down from that start when a ticket is placed on it,
+/// and shows `None` when none is (D-59-1).
+pub fn down_since(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    host: &str,
+) -> Result<Option<i64>, StoreError> {
+    if !config.remote(host) || shared.workers.get(host).is_some() {
+        return Ok(None);
+    }
+    if let Some(at) = shared.workers.down_since(host) {
+        return Ok(Some(at));
+    }
+    Ok((!placed_on(store, host)?.is_empty()).then(|| shared.workers.started()))
+}
+
+/// When `host`'s lease ends in `yardd`'s view, in ms since the epoch:
+/// `worker_lease_secs` after the last ack it sent, or after `yardd` started
+/// when it sent none since (D-59-1).
+pub fn lease_end(config: &Config, shared: &Shared, host: &str) -> i64 {
+    let from = shared
+        .workers
+        .last_ack(host)
+        .unwrap_or_else(|| shared.workers.started());
+    from + config.service.worker_lease_secs as i64 * 1000
+}
+
+/// Whether `host` has been down past `host_alert_secs` at `now`.
+pub fn alerting(config: &Config, down_since: Option<i64>, now: i64) -> bool {
+    down_since.is_some_and(|at| now - at >= config.service.host_alert_secs as i64 * 1000)
+}
+
+/// Post and log one alert for each host down past `host_alert_secs`, once
+/// per time it went down.
+pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
+    for host in config.hosts.keys() {
+        let since = match down_since(store, config, shared, host) {
+            Ok(since) => since,
+            Err(error) => {
+                eprintln!("yardd: reading whether {host} is down: {error}");
+                continue;
+            }
+        };
+        if !alerting(config, since, now) {
+            continue;
+        }
+        let Some(since) = since else { continue };
+        if shared.lock().down_alerted.get(host) == Some(&since) {
+            continue;
+        }
+        let body = format!(
+            "Host {host} has had no worker for over {} s (down since {since} ms since the \
+             epoch). If it will not return, `yard host forget {host}` parks its tickets.",
+            config.service.host_alert_secs
+        );
+        eprintln!("yardd: alert: {body}");
+        let posted = store.new_post(&NewPost {
+            sender: "yardd".to_string(),
+            addressee: Some("owner".to_string()),
+            kind: PostKind::Alert,
+            ticket: None,
+            reply_to: None,
+            body,
+        });
+        match posted {
+            Ok(_) => {
+                shared.lock().down_alerted.insert(host.clone(), since);
+            }
+            Err(error) => eprintln!("yardd: posting the alert for {host}: {error}"),
+        }
+    }
+}
+
+/// `yard host forget <host>` at `now`: refused while `host`'s worker is
+/// connected or before its lease has ended plus [`FORGET_GRACE_MS`]. Then
+/// every open ticket placed on `host` parks with `host_lost`, its claim by
+/// `host`'s passes is released, and every job `yardd` holds unfinished there
+/// ends. Returns the tickets it parked.
+pub fn forget(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    host: &str,
+    by: &str,
+    now: i64,
+) -> Result<Vec<TicketId>, String> {
+    let read = |error: StoreError| error.to_string();
+    if !config.remote(host) {
+        return Err(format!(
+            "{host} is not a worker host in [hosts]: there is nothing to forget"
+        ));
+    }
+    // Held to the end: a worker that registers meanwhile waits, so none
+    // renews the lease or takes a job while the tickets are parked.
+    let _registering = shared.workers.registering();
+    if shared.workers.get(host).is_some() {
+        return Err(format!("{host}'s worker is connected"));
+    }
+    let allowed = lease_end(config, shared, host) + FORGET_GRACE_MS;
+    if now < allowed {
+        return Err(format!(
+            "{host}'s lease has not ended: forget is allowed from {allowed} ms since the epoch, \
+             in {} s",
+            (allowed - now + 999) / 1000
+        ));
+    }
+    let tickets = placed_on(store, host).map_err(read)?;
+    for id in &tickets {
+        let seen =
+            format!("{by} ran yard host forget {host}: the host is gone, and its worktree with it");
+        dispatcher::park_here(store, *id, ParkReason::HostLost, seen).map_err(read)?;
+        store.release_claim(*id, &holder(host)).map_err(read)?;
+    }
+    let slots = shared.slots(host);
+    for job in store.unfinished_jobs_on(host).map_err(read)? {
+        slots.free_key(&job.key);
+        store
+            .end_job_unfenced(
+                &job.key,
+                &format!("lost: yard host forget {host}"),
+                (None, Usage::default()),
+            )
+            .map_err(read)?;
+        shared.lock().unstopped.remove(&job.key);
+    }
+    Ok(tickets)
+}
