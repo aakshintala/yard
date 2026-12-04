@@ -252,6 +252,12 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("move a park to another taker"),
         },
+        // A note is a ticket decision every later brief carries.
+        Command::Note { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("leave a note on a ticket: only a role or admin may"),
+        },
         // An owner answer given in a role's session is recorded by that
         // role, with its own token (section 4a). Admin is the owner over
         // SSH, but an owner answer needs the owner's own words heard in a
