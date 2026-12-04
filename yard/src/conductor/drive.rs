@@ -319,6 +319,44 @@ impl Conductor<'_> {
                 }
                 Err(error) => return Err(error.into()),
             };
+            // A stale head is judged against the worktree's history, which
+            // may not be where the record has it: find it, or re-root it
+            // from the pushed branch, before git is asked anything there.
+            let pr = match (pr, &facts.worktree) {
+                (Some(read), Some(worktree)) if Self::stale_needs_worktree(&facts, &read) => {
+                    let step = next_step(Shape::from(ticket), &facts);
+                    // The record is written below: hold the claim first.
+                    self.hold_claim(ticket.id, false)?;
+                    match self.relocate(&mut located, step, ticket, &facts) {
+                        Ok(true) => continue,
+                        Ok(false) => {}
+                        Err(Halt::Park(mut report)) => {
+                            if !self.append_park(ticket, &mut report, &facts, None)? {
+                                continue;
+                            }
+                            return Ok(Report {
+                                outcome: Outcome::Park(report),
+                                alerts,
+                            });
+                        }
+                        Err(Halt::Parked(report)) => {
+                            return Ok(Report {
+                                outcome: Outcome::Park(report),
+                                alerts,
+                            });
+                        }
+                        Err(Halt::Wait(step, on)) => {
+                            return Ok(Report {
+                                outcome: Outcome::Wait { step, on },
+                                alerts,
+                            });
+                        }
+                        Err(Halt::Error(error)) => return Err(error),
+                    }
+                    Some(self.judge_stale(&facts, worktree, read)?)
+                }
+                (pr, _) => pr,
+            };
             let derived = place(Shape::from(ticket), &facts, pr.as_ref());
             if derived.rounds.alert {
                 alerts.push(derived.rounds.round);
@@ -964,7 +1002,7 @@ impl Conductor<'_> {
             &facts.worktree,
             facts.merged || facts.finished || facts.close_reason.is_some(),
         ) {
-            (Some(pr), Some(pushed), Some(worktree), false) => {
+            (Some(pr), Some(pushed), Some(_), false) => {
                 let mut read =
                     self.github
                         .for_ticket(ticket.id)
@@ -976,21 +1014,37 @@ impl Conductor<'_> {
                 {
                     snapshot.expect(&self.config.required_checks);
                 }
-                let PrRead::Wait(PrWait::StaleHead { seen, pushed }) = &read else {
-                    return Ok(Some(read));
-                };
-                if facts.pushed_all.contains(seen)
-                    || self.git.is_ancestor(worktree, seen, pushed)?
-                {
-                    return Ok(Some(read));
-                }
-                Ok(Some(PrRead::Moved {
-                    seen: seen.clone(),
-                    pushed: pushed.clone(),
-                }))
+                Ok(Some(read))
             }
             _ => Ok(None),
         }
+    }
+
+    /// Whether `read`, a `StaleHead` wait, needs the worktree to be judged:
+    /// the head GitHub shows is one the record never pushed.
+    fn stale_needs_worktree(facts: &Facts, read: &PrRead) -> bool {
+        matches!(read, PrRead::Wait(PrWait::StaleHead { seen, .. }) if !facts.pushed_all.contains(seen))
+    }
+
+    /// A `StaleHead` wait whose head the record never pushed is `Moved` when
+    /// git says it is not in the history of the pushed commit. That asks the
+    /// recorded worktree, so the caller has located it first.
+    fn judge_stale(
+        &self,
+        facts: &Facts,
+        worktree: &Worktree,
+        read: PrRead,
+    ) -> Result<PrRead, PortError> {
+        let PrRead::Wait(PrWait::StaleHead { seen, pushed }) = &read else {
+            return Ok(read);
+        };
+        if facts.pushed_all.contains(seen) || self.git.is_ancestor(worktree, seen, pushed)? {
+            return Ok(read);
+        }
+        Ok(PrRead::Moved {
+            seen: seen.clone(),
+            pushed: pushed.clone(),
+        })
     }
 
     fn step(

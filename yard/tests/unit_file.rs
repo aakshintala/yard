@@ -159,6 +159,17 @@ fn the_runner_unit_runs_confined_as_the_lane_user_in_the_lanes_slice() {
             "no {line}: {service:?}"
         );
     }
+    // Jobs inherit the runner's PATH, and the toolchain installed as the
+    // lane user (INSTALL.md section 9) is on it.
+    let path = service
+        .iter()
+        .find_map(|line| line.strip_prefix("Environment=PATH="))
+        .unwrap_or_else(|| panic!("no Environment=PATH=: {service:?}"));
+    assert!(
+        path.split(':')
+            .any(|dir| dir == "/var/lib/yard-lane/.cargo/bin"),
+        "{path}"
+    );
     // yardd.service owns /run/yard; a second unit there would remove it.
     assert!(!service.contains(&"RuntimeDirectory=yard".to_string()));
     let slice = section_of("yard-lanes.slice", "Slice");

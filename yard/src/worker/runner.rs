@@ -6,7 +6,8 @@
 //!
 //! It takes the calls the worker takes from yardd (`launch`, `find`,
 //! `result`, `fetch`, `cancel`, `git`), plus `jobs`, which lists its job dirs
-//! for `register.jobs`, and it sends `ended` when a job ends, which the
+//! for `register.jobs`, `repos`, which lists its clones for `capacity.repos`,
+//! and it sends `ended` when a job ends, which the
 //! worker forwards as `finished`.
 //!
 //! The fences of worker.md section 5 are checked here, under the ticket's
@@ -93,6 +94,12 @@ pub struct Runner {
     pub(crate) served: AtomicU64,
     /// Keys a thread of this runner is waiting on to send `ended`.
     watching: Mutex<HashSet<String>>,
+    /// Set by [`Runner::stop`]: `serve` takes no more connections.
+    stopping: AtomicBool,
+    /// Whether to take a connection only from another user than the
+    /// runner's own: every job runs as the runner's user, so a job that
+    /// reached the socket could cancel or remove another lane's work.
+    confined: bool,
 }
 
 pub(crate) enum Answer {
@@ -111,7 +118,29 @@ impl Runner {
             queued: AtomicU64::new(0),
             served: AtomicU64::new(0),
             watching: Mutex::new(HashSet::new()),
+            stopping: AtomicBool::new(false),
+            confined: false,
         }
+    }
+
+    /// Take a connection only from a user other than the runner's own
+    /// (`yard runner --confined`): the worker's.
+    pub fn confined(mut self, confined: bool) -> Runner {
+        self.confined = confined;
+        self
+    }
+
+    /// Stop serving: close every worker connection, remove the socket and
+    /// make [`Runner::serve`] return. Jobs already started keep running.
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        for peer in self.lock_peers().iter() {
+            let writer = peer.writer.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = writer.shutdown(std::net::Shutdown::Both);
+        }
+        // A connection wakes the accept that is waiting.
+        let _ = UnixStream::connect(&self.config.runner);
+        let _ = fs::remove_file(&self.config.runner);
     }
 
     /// Bind the socket at the config's `runner` path, mode 0660, replacing a
@@ -143,6 +172,13 @@ impl Runner {
         self.watch_unfinished();
         for stream in listener.incoming() {
             let stream = stream?;
+            if self.stopping.load(Ordering::SeqCst) {
+                break;
+            }
+            if self.confined && !from_another_user(&stream) {
+                eprintln!("yard runner: refusing a connection from the runner's own user");
+                continue;
+            }
             let runner = self.clone();
             std::thread::spawn(move || runner.serve_peer(stream));
         }
@@ -169,6 +205,12 @@ impl Runner {
         }
         peer.open.store(false, Ordering::SeqCst);
         self.lock_peers().retain(|held| !Arc::ptr_eq(held, &peer));
+    }
+
+    /// How many worker connections are open.
+    #[cfg(test)]
+    pub(crate) fn peer_count(&self) -> usize {
+        self.lock_peers().len()
     }
 
     fn lock_peers(&self) -> MutexGuard<'_, Vec<Arc<Peer>>> {
@@ -201,6 +243,12 @@ impl Runner {
             Message::Jobs { id } => (
                 id,
                 serde_json::to_value(self.jobs())
+                    .map(Answer::Value)
+                    .map_err(|e| failed(e.to_string())),
+            ),
+            Message::Repos { id } => (
+                id,
+                serde_json::to_value(super::repos(&self.config.clones))
                     .map(Answer::Value)
                     .map_err(|e| failed(e.to_string())),
             ),
@@ -642,6 +690,43 @@ impl Runner {
     }
 }
 
+/// Whether the peer of `stream` is a user other than this process's own.
+/// A peer whose user the kernel will not name is not.
+fn from_another_user(stream: &UnixStream) -> bool {
+    // SAFETY: geteuid cannot fail.
+    let own = unsafe { libc::geteuid() };
+    peer_uid(stream.as_raw_fd()).is_some_and(|peer| peer != own)
+}
+
+#[cfg(target_os = "linux")]
+fn peer_uid(fd: RawFd) -> Option<u32> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `cred` and `len` are valid for the call and `len` is its size.
+    let got = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    (got == 0).then_some(cred.uid)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn peer_uid(fd: RawFd) -> Option<u32> {
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: both out-pointers are valid for the call.
+    let got = unsafe { libc::getpeereid(fd, &mut uid, &mut gid) };
+    (got == 0).then_some(uid)
+}
+
 /// Why a confined runner will not start: what it can reach that only the
 /// worker's user may. The token file must be unreadable to it, and the lease
 /// file and its directory unwritable, so a lane can neither read the
@@ -715,7 +800,7 @@ pub fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), sup
             unsafe { std::env::set_var("XDG_RUNTIME_DIR", dir) };
         }
     }
-    let runner = Arc::new(Runner::new(config));
+    let runner = Arc::new(Runner::new(config).confined(args.confined));
     let listener = runner.bind().map_err(|source| super::WorkerError::Runner {
         path: runner.config.runner.clone(),
         source,

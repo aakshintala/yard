@@ -671,6 +671,17 @@ impl Git for FakeGit {
         ancestor: &CommitSha,
         descendant: &CommitSha,
     ) -> Result<bool, PortError> {
+        // A `locate_next` that is not `Here` says the recorded worktree is
+        // not on this host: git cannot run in it.
+        if matches!(
+            *self.locate.borrow(),
+            Some(Located::Rerooted { .. } | Located::Missing)
+        ) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "is_ancestor: the recorded worktree is not on this host".to_string(),
+            });
+        }
         let mut moves = self.moves_on_ancestor.borrow_mut();
         if let Some((call, head)) = moves.take() {
             match call {

@@ -119,7 +119,7 @@ yardd will not start while a path it writes is not writable by `yard` or a brief
 The box runs its lanes through a worker (`docs/design/worker.md`, section 7). It is two processes, each with its own user, so the code a job runs cannot read the worker's token:
 
 - `yard-worker.service` runs `yard worker` as `yard-worker`. It holds this host's worker token, talks to yardd and starts nothing itself.
-- `yard-runner.service` runs `yard runner` as `yard-lane`, in `yard-lanes.slice`. It starts every job, check and git command the worker asks for, and listens on `/run/yard-runner/runner.sock` (mode 0660, owner `yard-lane`, group `yard-worker`).
+- `yard-runner.service` runs `yard runner` as `yard-lane`, in `yard-lanes.slice`. It starts every job, check and git command the worker asks for, and listens on `/run/yard-runner/runner.sock` (mode 0660, owner `yard-lane`, group `yard-worker`). The worker cannot enter `yard-lane`'s directories: the runner lists the clones for the worker's `capacity`, and refuses a connection from `yard-lane` itself, so a job cannot use the socket.
 
 Users and directories. The runner's group is `yard-worker`, so it can reach what the worker shares with it and nothing that is the worker's alone. The worker keeps its lease in `/var/lib/yard-worker`, which the runner and its jobs can read and not write, so a lane cannot extend its own lease.
 
@@ -132,7 +132,7 @@ sudo install -d -o yard-lane -g yard-lane -m 0700 \
   /var/lib/yard-lane/clones /var/lib/yard-lane/worktrees /var/lib/yard-lane/jobs /var/lib/yard-lane/tmp
 ```
 
-Then, as `yard-lane` with its home in place of `/var/lib/yard`, set up the toolchain and harness logins (section 4) and each clone, its push credential and its git identity (section 6). One harness needs a user session, which a system unit does not have, so let `yard-lane` keep one with nobody logged in:
+Then, as `yard-lane` with its home in place of `/var/lib/yard`, set up the toolchain and harness logins (section 4) and each clone, its push credential and its git identity (section 6). Its `cargo` lands in `/var/lib/yard-lane/.cargo/bin`, which `yard-runner.service` puts first on the `PATH` of every job and check (an `Environment=PATH=` line in the unit; `worker.toml` has no `PATH` key). Install `delegate` in `/usr/local/bin`, which that `PATH` also has. One harness needs a user session, which a system unit does not have, so let `yard-lane` keep one with nobody logged in:
 
 ```sh
 sudo loginctl enable-linger yard-lane

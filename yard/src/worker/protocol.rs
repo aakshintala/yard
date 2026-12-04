@@ -384,6 +384,13 @@ pub enum Message {
     Jobs {
         id: u64,
     },
+    /// Worker to its runner: the `owner/name` of each clone under the
+    /// runner's `clones` root, what `capacity.repos` lists. The reply
+    /// carries a `[String]`. The worker cannot read the clones itself: they
+    /// belong to the runner's user.
+    Repos {
+        id: u64,
+    },
     /// Runner to the worker: a job ended. The worker sends yardd a
     /// `finished` built from it. Sent once to each worker connected then.
     Ended {
@@ -411,7 +418,8 @@ impl Message {
             | Message::Git { id, .. }
             | Message::Reply { id, .. }
             | Message::Error { id, .. }
-            | Message::Jobs { id } => Some(*id),
+            | Message::Jobs { id }
+            | Message::Repos { id } => Some(*id),
             _ => None,
         }
     }
@@ -428,7 +436,8 @@ impl Message {
             | Message::Git { id, .. }
             | Message::Reply { id, .. }
             | Message::Error { id, .. }
-            | Message::Jobs { id } => *id = to,
+            | Message::Jobs { id }
+            | Message::Repos { id } => *id = to,
             _ => {}
         }
         self
@@ -602,6 +611,7 @@ mod tests {
     #[test]
     fn jobs_and_ended_round_trip_and_a_reply_takes_a_new_id() {
         round_trip(Message::Jobs { id: 3 }, "jobs");
+        round_trip(Message::Repos { id: 4 }, "repos");
         let key = "t-1-check-1-1".to_string();
         let message = Message::Ended {
             key,

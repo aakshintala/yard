@@ -566,9 +566,9 @@ impl Worker {
         if self.hup.swap(false, Ordering::SeqCst) {
             self.reload();
         }
-        self.send_capacity();
+        self.send_capacity(link);
         self.heartbeats(number, link.clone());
-        let reloads = self.reloads(number);
+        let reloads = self.reloads(number, link.clone());
         // A read that times out, after `silence` with no line, ends it.
         while let Ok(Some(message)) = read(&mut reader) {
             let arrived = Instant::now();
@@ -612,6 +612,10 @@ impl Worker {
         if let Ok(stream) = reader.get_ref().try_clone() {
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
+        // Nothing this connection carried starts from here: close its runner
+        // link now, not after the reload thread's sleep, so a call queued on
+        // a ticket lock finds its connection gone when the lock frees.
+        link.close();
         // Once this returns, a `SIGHUP` is the next connection's to answer.
         let _ = reloads.join();
         Ok(())
@@ -654,10 +658,20 @@ impl Worker {
         }
     }
 
-    /// Send this host's ceiling and the repos it has clones of.
-    fn send_capacity(&self) {
+    /// Send this host's ceiling and the repos it has clones of. The clones
+    /// are the runner's user's: the runner lists them.
+    fn send_capacity(&self, link: &Link) {
         let (lanes, builds) = *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner);
-        let repos = repos(&self.config.clones);
+        let repos = link
+            .value(Message::Repos { id: 0 })
+            .and_then(|listed| {
+                serde_json::from_value(listed)
+                    .map_err(|e| failed(format!("the runner's repos: {e}")))
+            })
+            .unwrap_or_else(|error| {
+                eprintln!("yard worker: listing the runner's clones: {error}");
+                Vec::new()
+            });
         self.send(&Message::Capacity {
             lanes,
             builds,
@@ -683,14 +697,14 @@ impl Worker {
 
     /// While connection `number` is live, check each second for a `SIGHUP`
     /// and answer it with a fresh `capacity`.
-    fn reloads(self: &Arc<Worker>, number: u64) -> std::thread::JoinHandle<()> {
+    fn reloads(self: &Arc<Worker>, number: u64, link: Arc<Link>) -> std::thread::JoinHandle<()> {
         let worker = self.clone();
         std::thread::spawn(move || {
             while worker.live.load(Ordering::SeqCst) == number {
                 std::thread::sleep(Duration::from_secs(1));
                 if worker.hup.swap(false, Ordering::SeqCst) {
                     worker.reload();
-                    worker.send_capacity();
+                    worker.send_capacity(&link);
                 }
             }
         })

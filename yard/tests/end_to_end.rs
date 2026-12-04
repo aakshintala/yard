@@ -854,6 +854,90 @@ fn a_worktree_not_where_the_record_has_it_with_no_pushed_branch_parks() {
     assert!(!record.contains(&"check.done".to_string()), "{record:?}");
 }
 
+/// A ticket with a PR open that GitHub shows at a head the record never
+/// pushed (`c0`), so judging it asks git for history in the recorded worktree.
+fn waiting_on_a_stale_head(world: &World) -> (TicketId, Worktree) {
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    let pr = world.github.open_pr(&open_pr(&worktree, "c0")).unwrap();
+    let job = JobId(1);
+    let commit = world.git.commit(&worktree, "t-7: work").unwrap();
+    for event in [
+        Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: worktree.clone(),
+        },
+        Event::QuestionsAsked {
+            job,
+            questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
+        },
+        Event::Built {
+            job,
+            commit: commit.clone(),
+        },
+        Event::Checked {
+            job,
+            commit: commit.clone(),
+        },
+        Event::Pushed { commit },
+        Event::PrOpened { pr },
+    ] {
+        let (name, payload) = event.to_row().unwrap();
+        world.store.append_event(ticket, &name, &payload).unwrap();
+    }
+    (ticket, worktree)
+}
+
+#[test]
+fn a_stale_head_read_reroots_a_worktree_that_is_not_where_the_record_has_it() {
+    let world = World::new();
+    let (ticket, recorded) = waiting_on_a_stale_head(&world);
+    let new = Worktree {
+        path: "/elsewhere/worktrees/example/widgets/t-1".into(),
+        branch: recorded.branch.clone(),
+    };
+    world.git.locate_next(Located::Rerooted {
+        worktree: new,
+        commit: sha("c1"),
+    });
+
+    // The ancestry of the stale head is read in the re-rooted worktree: the
+    // pass is a wait on it, not a failure of git in the old path.
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            on: Wait::Pr(PrWait::StaleHead { .. }),
+            ..
+        }
+    ));
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"worktree.rerooted".to_string())
+    );
+}
+
+#[test]
+fn a_stale_head_read_with_no_worktree_and_no_pushed_branch_parks() {
+    let world = World::new();
+    let (ticket, recorded) = waiting_on_a_stale_head(&world);
+    world.git.locate_next(Located::Missing);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert_eq!(
+        report.seen,
+        format!(
+            "no worktree at {} and no pushed branch",
+            recorded.path.display()
+        )
+    );
+}
+
 fn hinted_conductor<'a>(world: &'a World, hints: &[(&str, &str)]) -> Conductor<'a> {
     let mut conductor = world.conductor("lane-a");
     conductor.config.environment_hints = hints
