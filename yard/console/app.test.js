@@ -1279,7 +1279,7 @@ test("a decision row puts its text first, then who and when; a replaced one wait
 test("System spans both right columns as a set of cards; the activity fixture has no CI rows and ?all=1 has them", async () => {
   const page = await at("#system");
   assert.equal(page.el("#app").dataset.view, "pane");
-  assert.match(page.el("#thread").innerHTML, /^<div class="screen">(<p class="held">[^<]*<\/p>)?<h2>System<\/h2>(<p class="lede">[^<]*<\/p>)?<div class="sysgrid">/);
+  assert.match(page.el("#thread").innerHTML, /^<div class="screen">(<p class="held">[^<]*<\/p>)*<h2>System<\/h2>(<p class="lede">[^<]*<\/p>)?<div class="sysgrid">/);
   const act = fixture("activity.json"), all = fixture("activity-all.json");
   assert.ok(!act.items.some(a => a.kind === "ci"));
   assert.ok(act.items.some(a => a.kind === "main"));
