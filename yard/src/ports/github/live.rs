@@ -157,6 +157,32 @@ struct Caches {
 #[derive(Clone, Default)]
 pub struct TokenCache(Arc<Shared>);
 
+impl TokenCache {
+    /// Hold `value` until `until`, as a scoped token is, for a test.
+    #[cfg(test)]
+    pub(crate) fn hold(&self, value: &str, until: Timestamp) {
+        let mut caches = self.0.caches.lock().unwrap_or_else(PoisonError::into_inner);
+        caches.scoped.push(Token {
+            value: value.to_string(),
+            renew_at: until,
+        });
+    }
+
+    /// Every token the cache holds that has not run out at `now`, and every
+    /// scoped token `yard gh-token` handed out: the values redaction must
+    /// remove from any text.
+    pub fn held(&self, now: Timestamp) -> Vec<String> {
+        let caches = self.0.caches.lock().unwrap_or_else(PoisonError::into_inner);
+        let scoped = caches.scoped.iter().filter(|held| now < held.renew_at);
+        caches
+            .tokens
+            .values()
+            .chain(scoped)
+            .map(|token| token.value.clone())
+            .collect()
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     caches: Mutex<Caches>,
@@ -1450,14 +1476,6 @@ impl GitHub for LiveGitHub {
     }
 
     fn held_tokens(&self) -> Vec<String> {
-        let now = self.clock.now();
-        let caches = self.caches();
-        let scoped = caches.scoped.iter().filter(|held| now < held.renew_at);
-        caches
-            .tokens
-            .values()
-            .chain(scoped)
-            .map(|token| token.value.clone())
-            .collect()
+        self.cache.held(self.clock.now())
     }
 }
