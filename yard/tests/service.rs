@@ -2119,6 +2119,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
         kind: JobKind::Build,
         worktree: PathBuf::from("w"),
         brief: String::new(),
+        revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
         builder: None,
@@ -2274,6 +2275,7 @@ impl World {
             kind: JobKind::Build,
             worktree: PathBuf::from("w"),
             brief: String::new(),
+            revision: 1,
             findings: Vec::new(),
             authors: Vec::new(),
             builder: None,
@@ -3156,6 +3158,20 @@ fn two_concurrent_rotates_of_one_token_leave_one_unused_replacement() {
         })
         .count();
     assert_eq!(accepted, 1);
+}
+
+#[test]
+fn a_lane_token_cannot_edit_a_ticket_under_any_enforce_value() {
+    for enforce in ["off", "warn"] {
+        let world = enforcing(&format!("edit-lane-{enforce}"), enforce);
+        let a = world.ticket("a", TicketKind::Task);
+        let lane = lane_token(&world, a);
+        let args = ["ticket", "edit", "t-1", "--at", "1", "--title", "Changed"];
+        let error = refusal(ask_as(&world, &args, own() + 3, Some(&lane)));
+        assert!(error.contains("edit a ticket"), "{enforce}: {error}");
+        assert_eq!(world.store.ticket(a).unwrap().title, "a", "{enforce}");
+        assert_eq!(world.store.ticket(a).unwrap().revision, 1, "{enforce}");
+    }
 }
 
 #[test]

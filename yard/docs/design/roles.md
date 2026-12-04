@@ -111,8 +111,8 @@ One table per moved role. A role with no `[roles.<name>]` table, or with `activa
 | `max_tokens_per_day` | none | Past it, `yardd` starts no activation for the role and posts an alert to `owner`. Required before the role may hold a repeating commitment |
 | `resume_max_tokens` | `40000` | A reply resumes the earlier session unless that session's last turn read more than this many tokens of context; `0` never resumes |
 | `improve_every_hours` | `24` | The self-improvement run (section 4); `0` turns it off |
-| `brief_max_bytes` | `81920` | Hard cap on a brief (section 6) |
-| `improve_brief_max_bytes` | `131072` | Hard cap on a self-improvement run's brief (section 4) |
+| `brief_max_bytes` | `90112` | Hard cap on a brief (section 6) |
+| `improve_brief_max_bytes` | `139264` | Hard cap on a self-improvement run's brief (section 4) |
 
 Config load also fails when a role name is over 64 bytes or a repo's `owner/name` over 140, because a left-out line names its role or repo and must fit the 512 bytes. Config load fails when a variable part's budget (parts 3 to 8, except the fixed ones) is under 512 bytes, which a heading and its left-out lines need, or when the part budgets of section 6 sum to more than `brief_max_bytes`, or the input budgets of section 4 sum to more than `improve_brief_max_bytes`. Each error names the budgets and their sum. Rendering also cuts each part to its budget (section 6), so no stored content can push a brief past its cap.
 
@@ -252,6 +252,7 @@ Each lesson has a scope: `always`, or one or more of the forms below. A lesson w
 | `repo:<owner/name>` | The subject's ticket is in that repo |
 | `tool:<name>` | `<name>`, a command name such as `gh` or `delegate`, appears as a whole word in the rendered subject (part 6 of the brief) |
 | `kind:<subject kind>` | The activation's subject kind is that kind: `topic`, `post`, `park`, `due` or `improve` (section 3) |
+| `park:<reason>` | The activation's subject is a park with that reason, such as `questions` or `spec_gap`, or `denied` for a command a guard refused. Any reason parks.md defines is accepted. It is the scope for a lesson about how to rule on that kind of park; a lesson about a question passed to another role is scoped `kind:topic` |
 | `ticket:<id>` | The subject's ticket is that ticket |
 
 #### What is not a lesson
@@ -392,18 +393,49 @@ The session ends when its process exits. The preamble tells it to stop once the 
 | End reason | When |
 |---|---|
 | `settled` | The topic is closed, the post answered or ratified, the note answered by a post that replies to it, the ticket unparked or closed, the commitment done or dropped, the self-improvement run's report written; for a fire of a repeating commitment, the session exited without `timeout` or `failed`, since the commitment itself stays open |
-| `waiting` | The subject is a topic and the other party owes the next post |
+| `waiting` | The subject is a topic and the other party owes the next post, or the activation opened a topic to another role about its subject's ticket and that role owes the next post |
 | `unsettled` | Neither |
 | `timeout` | Stopped at `activation_max_minutes` |
 | `failed` | The job failed (`delegate` status other than `DONE` or `DONE_WITH_CONCERNS`) |
 
 An `unsettled`, `timeout` or `failed` activation is started once more, fresh, with the earlier activation's final text added to the subject. A second one in a row on the same subject posts an `alert` to `owner` and starts nothing more.
 
+### Rules for starts and stops
+
+- The daily cap. `max_tokens_per_day` counts a UTC day. It sums the tokens each ended activation's job reported, the last figure each running one reported, and the tokens of the jobs they delegated (below). A job that reports no usage counts 0 and its end event carries `usage: "unknown"`.
+- A start the cap blocks stays `queued` and starts when the day turns, in the order queued. `owner` gets one alert per role per day, at the first blocked start, with the tokens used and the cap. A start from a `note` the owner wrote is never blocked by the cap.
+- `yard activation stop` ends an activation with reason `stopped`. It starts no restart and posts no alert; the next event on the subject starts an activation as usual. `timeout` means only that `activation_max_minutes` passed.
+- A park starts one activation, kind `park`. The park topic that parks.md opens in the same transaction starts nothing: it is that activation's thread, and a later post in it while the ticket is parked is an event on the park subject, never a `topic` activation.
+- A `wake_on` match with no commitment behind it ends `settled` on a clean exit, as a repeating commitment's fire does.
+
+### An activation delegates
+
+An activation starts with no file read, and a ruling can need the PR's diff, two copies of a document and a test run at the base. It hands that work to jobs of its own: readers and workers started with `delegate run`, or subagents of its own harness.
+
+- A job an activation starts does not delegate further. Its brief says so, as a sub-orchestrator's lane brief does today. How deep delegation may go is the roles' to decide as a team: it is a line of `briefs/activation.md`, changed by a pull request, and `yardd` enforces no depth. Whatever the depth, every job in the tree carries the activation's id, counts against the role's day and is stopped when the activation ends.
+- It reads and computes, and the activation makes every write to the store itself. The job runs with the activation's `YARD_ACTIVATION` and with `YARD_DELEGATED=1`, and without `YARD_TOKEN`. With `YARD_DELEGATED` set, the `yard` CLI refuses every write before it looks for a token, so it does not fall back to the role user's token file (identities.md section 2); reads still work.
+- This stops a mistaken write, not a hostile job. A delegated job runs as the role's user and could unset the variable; it is trusted as far as the activation that wrote its brief, and a write it made would be recorded under the role's name.
+- A delegated job runs plain commands (a build, a test run, `gh`, a read). It never runs a command that starts jobs of its own or drives a ticket's fix round: that is the lane's work.
+- A delegated job runs on the control host. A test that needs another host, such as a suite that only builds on a Mac, is not delegated: the activation asks for it in its `unpark` note or `answer`, and the ticket's own job runs it on a host that can.
+- When the activation ends, `yardd` stops any of its jobs still running. Their time is inside `activation_max_minutes`.
+- Their tokens count against the role's `max_tokens_per_day`. `activations` gains `delegated_jobs` (a count) and `delegated_tokens`, filled at the end from the `delegate` job records that carry the activation's id. A harness subagent's tokens are already in the activation's own usage.
+
+Two things in `delegate` come first, in its own repo:
+
+- A job record keeps no environment and no parent today. `delegate` gains a tag: `DELEGATE_TAG` in the caller's environment is stored on the job record, copied to a resumed job, and `delegate list --tag <tag>` prints the ids that carry it. The activation's job runs with `DELEGATE_TAG=activation:<id>`; `yardd` lists by that tag to sum tokens and to cancel, one id at a time.
+- The environment reaches a job on every route but `fiber/*`, whose jobs run in a hub that does not get it. There `YARD_DELEGATED` would not arrive and the write refusal would not hold. `delegate` knows nothing of yard, so the switch is its own: with `DELEGATE_NO_FIBER=1` in the environment, `delegate run` and `delegate resume` refuse a `fiber/*` route with exit 2, naming the reason. `yardd` sets it beside `DELEGATE_TAG` on every activation, until Fiber carries an environment per turn.
+
+Rejected: no delegation, as the first brief text said. One context then reads everything, which is the cost this design removes, and thirty minutes is not enough for a wide read. Rejected: a delegated job writing to the store under the role's token. A ruling would then be made by a job nobody asked.
+
 ### Resume
 
 A reply in a topic whose last activation ended `waiting` starts a new activation row with `resumes` set.
 - When that earlier activation's job can be resumed and its last turn read at most `resume_max_tokens` of context, the job is `delegate resume <job> <prompt>` and the prompt is the posts since, however long ago the activation ended.
 - Otherwise it is a fresh session with a full brief, which carries the earlier activation's final text (A returning subject, above).
+
+A new park on a ticket is resumed the same way when the role's last activation on that ticket ended within `park_resume_minutes` (default 10) and its job can be resumed under `resume_max_tokens`: the prompt is the new park. A ticket that parks three times in a quarter of an hour on three refusals is then one session's work, not three cold starts. While an activation on the ticket is still running, the new park waits its turn (section 5) and is resumed into it when it ends.
+
+Passing a question on. A role that cannot settle a park's question, because it is about cause, scope, design or acceptance, opens a topic to the role that can, with the ticket set and the question quoted, and ends. The ticket stays parked. Its activation ends `waiting`; the other role's reply resumes it under the rule above, and it then answers the park with the ruling, naming the decision it relays. It does not hold its thirty minutes open for the reply.
 
 Reason: the role keeps its train of thought across a wait, whether the reply takes ten minutes or five hours. A resumed activation's context is its brief plus the turns of earlier activations on the same topic, about 25k to 40k tokens for one or two exchanges; past the cache lifetime that is written to the cache again, which costs about what a fresh brief does. The cap is what keeps a topic with dozens of replies from becoming the long session this design removes: such a topic starts fresh once its context passes twice a brief.
 
@@ -444,7 +476,7 @@ Commands:
 | `yard activation show <id>` | One row and its log path |
 | `yard activation brief --role <r> --subject <kind>:<id>` | Prints the brief it would send, starting nothing and recording nothing |
 | `yard activation start --role <r> --subject <kind>:<id>` | Starts one by hand (the owner, admin or any role) |
-| `yard activation stop <id>` | Cancels its job; end reason `timeout` |
+| `yard activation stop <id>` | Cancels its job; end reason `stopped`, which starts no restart and no alert (section 3) |
 | `yard activation cost [--role <r>] [--days <n>]` | The per-day table of section 6 |
 | `yard read --decisions --ticket <id>` | Every live decision on the ticket, with every owner answer on it (a console answer, or one recorded in session, shown as "owner, in session, recorded by <role>" at the time the owner said it) marked `holds` or `replaced`, newest first, then every live decision on the tickets joined to it by a blocker edge, newest first, one line each: the list a brief's "decisions left out" line names, so the count that line gives can be read back whole |
 | `yard read --decisions --repo <owner/name>` | Every live `repo` decision of the repo, newest first, one line each: the list a brief's "repo decisions left out" line names |
@@ -477,7 +509,7 @@ For the period since the last run. Each input has a byte budget. Items are rende
 | Live lessons: scope, evidence, created, last applied, and how many activations in the period left each out | Most left out first, then oldest last applied first | 16,000 |
 | The last run's report | Fixed | 4,000 |
 
-With the default `charter_max_bytes`, the budgets sum to 130,000 bytes, within `improve_brief_max_bytes` 131,072. Config load checks the sum (section 1).
+With the default `charter_max_bytes`, the budgets sum to 136,000 bytes with the authority file's 6,000 (section 1), within `improve_brief_max_bytes` 139,264. Config load checks the sum (section 1).
 
 `yardd` records each `yard` command it refuses from an activation in table `refusals` (`id`, `activation`, `command`, `error`, `at`), so the counts need no log reading.
 
@@ -548,7 +580,9 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 | 7 | Decisions | 6,000 (`decisions_max_bytes`) | 1,500 | No | The 10 newest same-ticket `ticket` decisions, then the 5 newest on tickets joined to it by a blocker edge, then live `repo` decisions of the subject's repo newest first (section 3, part 7), each `repo` entry with its document and document ticket. A replaced decision is left out, and so is a team decision no second role has ratified: it is a proposal, not yet a ruling, and cannot displace one that is. Each entry cut at 400 bytes. Whole entries to the budget, then "<n> decisions left out; `yard read --decisions --ticket <id>`" once for each ticket with any left out, the subject first, with that ticket's count, and, when those lines do not all fit, as many as fit then "<n> decisions left out on <k> more tickets; `yard read --decisions --ticket <subject>`", never cut; then "<n> repo decisions left out; `yard read --decisions --repo <r>`" when its count is not zero. The ticket counts sum to every live decision that qualified for the same-ticket and joined groups and is not shown, and the repo count to every live `repo` decision not shown, whether a cap or the budget cut it |
 | 8 | The factory now | 4,000 (`factory_max_bytes`) | 1,000 | No | In the order of section 3, part 8. Whole lines to the budget, then "<n> lines left out; `yard status`" |
 | 9 | The ask | 1,000, fixed | 250 | No | Fixed template per subject kind |
-| | Total | 81,000, within `brief_max_bytes` 81,920 | 20,250 | | |
+| 7a | The role's own recent decisions | 3,000 (`decisions_own_max_bytes`) | 750 | No | Every decision the role recorded in the last 48 hours on any ticket or none, one line each, those on the subject's repo first and then the rest, newest first within each: its id, its ticket, and the first 150 bytes of its text. Those already in part 7 are left out. The `improve` brief has no part 7a: its cross-subject and reach inputs (section 4) already list the role's decisions of the period. Whole lines to the budget, then "<n> decisions left out; `yard read --decisions --by <role> --since 48h`" |
+| | The authority file (section 1), between parts 1 and 2 | 6,000 (`authority_max_bytes`) | 1,500 | Yes | Config load fails when it is larger |
+| | Total | 90,000, within `brief_max_bytes` 90,112 | 22,500 | | |
 
 Against the evidence. The measured long sessions re-read 116k to 167k tokens on every turn. A full brief is at most about 20k tokens, a sixth to an eighth of that. A subject takes a median of 1 wake or 3 turns, so an activation's context grows little past its brief. The budgets stay: raising them buys context the evidence does not show a need for, and every byte of brief is paid on every turn of every activation.
 
@@ -582,7 +616,7 @@ A long session's usage, for the comparison of section 9, is kept in table `sessi
 - It runs as the role's Unix user, in a runner unit for roles (`deploy/systemd/yard-role-runner.service`), beside the lane and review runners of the identities design. Until that unit exists, it runs where jobs run today.
 - Jobs outlive a `yardd` restart (worker.md section 5), so an activation that rebuilds and restarts `yardd` is found again by key and its end is recorded.
 - Which harness runs it is set by `model`, through `delegate`. Harness internals are out of scope.
-- An activation holds no build slot. It counts against `max_parallel` and `max_tokens_per_day` only.
+- An activation holds no build slot. It counts against `max_parallel` and `max_tokens_per_day` only. A job it delegates (section 3) holds no lane slot; one that builds or runs tests takes a build slot on the control host like any other job.
 
 ## 8. What stays a long session
 
@@ -612,7 +646,7 @@ The first role moved is the build coordinator: the session that today files yard
 
 Steps:
 1. R1 and R2 land. The long session uses commitments and lessons for 1 day. Each day's usage is measured from its transcript and recorded with `yard session record` (section 6), which R2 delivers. Misses are marked with `yard miss`.
-2. R3 to R6, R8 and R9 land. The coordinator moves to activations for 3 days. The long session is stopped. When a cost measure misses its pass mark after day 1, the experiment stops there and the long session returns.
+2. R3 to R6, R8, R9 and R13 land. The coordinator moves to activations for 3 days. The long session is stopped. When a cost measure misses its pass mark after day 1, the experiment stops there and the long session returns.
 3. R7 lands before or during the 3 days.
 4. Compare the 3 days with the baseline, per day.
 
@@ -635,11 +669,16 @@ Measures:
 | Unprompted status messages | 171 in 23 hours; ~40% only restated console state | `note` posts from activations with no `reply_to`, per day | Under 10 a day |
 | Questions answered wrongly for lack of context | Step 1's day | `misses` with kind `context` | At most the baseline |
 | Commitments missed | Step 1's day | `misses` with kind `commitment`, plus commitments `fired` more than 24 hours without `done` or `drop` | At most the baseline |
+| Review rounds after a ruling | Step 1's day | For each `answer` or `unpark` by the role on a parked ticket, the review rounds the ticket ran afterwards, leaving out the first, which the answer itself starts; the median | At most the baseline |
+| Rulings replaced or refuted | Step 1's day | The role's decisions of each day that another role or the owner replaced, or a later review finding settled against, within 7 days. A decision the role itself replaced is a correction: it is reported beside this count and is not a pass mark; counted at the end of day 3 and again 7 days later | At most the baseline at each count |
+| Rulings the owner overrode | Step 1's day | Owner answers that replace a decision the role recorded | At most the baseline |
 | Time from a post to the role's reply | Step 1's day | Posts | Median not more than double the baseline |
 | Lesson churn | None | Lessons added, rescoped plus retired per day | Day 3 at most day 2 |
 | Matched lessons left out | None | Activations with a non-empty `lessons_left_out` | Under 5% of activations |
 | Unsettled activations | None | `end_reason` | Under 10% of activations |
 | Stable-prefix changes | None | Distinct `stable_hash` per day | Few per day |
+
+The three ruling measures are the trial's check on the quality of decisions; the rest measure cost and missed context. Their counts are small, so a difference of one or two is read by hand, ruling by ruling, before it fails the model.
 
 Subjects per day (39 to 59) and the share resumed after other work (45%) are not pass marks. They are checked in the activation days to confirm the load was comparable.
 
@@ -656,6 +695,9 @@ Each choice this design left open, what was chosen and what was rejected.
 7. Who may change lessons. Chosen: the role only; the owner asks by note, and the note is the evidence the role records. Rejected: a console button to retire a lesson. It is one more signed write, and the role does not learn why.
 8. Experiment length. Chosen: 1 day of baseline and 3 days of activations (section 9). Rejected: 7 or 14 days each side, which is a month before the other roles can move. Rejected: 1 day each side, which measures cost and nothing the daily run or a 24-hour miss can show.
 9. Who may change a charter. Chosen: the owner for `## May decide` and for the authority file every brief carries; for every other part a team decision, proposed by one role and ratified and applied by another, never the charter's own role (section 1). Rejected: the owner for every edit; the role itself.
+10. Delegation. Chosen: an activation delegates reading and computing to jobs that cannot write to the store and, until the roles decide otherwise, cannot delegate further; their tokens count against the role's day (section 3). Rejected: no delegation; delegated jobs that write.
+11. The role's own recent decisions. Chosen: a line for each of the last 48 hours in every brief (section 6, part 7a). Rejected: leaving them to `yard read`, which an activation runs only when it thinks to.
+12. A scope for lessons about ruling. Chosen: `park:<reason>` (section 2c). Rejected: matching a lesson on the commands the role ran in its last activations, which needs a command log and shows the lesson after the mistake, not before.
 
 ## Tickets
 
@@ -726,6 +768,7 @@ Done when:
 - [ ] Moving an activation to `running` sets `last_applied_at` and `last_applied_activation` on every lesson in its brief and fills `lessons_applied` and `lessons_left_out`, in one transaction.
 - [ ] The rules of section 5 hold: one per subject, one per ticket, `max_parallel`; a test shows two parks on one ticket run in turn and two tickets run together.
 - [ ] End reasons are recorded from the store at job end; one restart after `unsettled`, `timeout` or `failed`, then an alert to `owner`.
+- [ ] The rules for starts and stops of section 3 hold, with a test each: `yard activation stop` ends `stopped` with no restart and no alert, and a later event on the subject starts an activation; the cap counts a UTC day, a blocked start runs when the day turns, three blocked starts give one alert, and an owner's note starts past the cap; a park starts one activation and a post in its topic starts no second; a `wake_on` match settles on a clean exit.
 - [ ] `activation_max_minutes` and `max_tokens_per_day` hold, with tests on the fake runner and clock.
 - [ ] `yard activation list|show|start|stop` exist.
 - [ ] `yard topic attach|detach` exist with the rules of section 8; a test shows a reply in an attached topic starts no activation, and one after the heartbeat goes stale does.
@@ -752,6 +795,7 @@ Done when:
 - [ ] A reply in a topic whose last activation ended `waiting` resumes through `delegate resume` with the posts since, unless that activation's last turn read more than `resume_max_tokens` or its job cannot be resumed; then a fresh activation; `resumes` is set either way.
 - [ ] `seen_at` is set at brief time and moved by `yard read --decisions`; `yard post --kind decision`, `yard answer` and `yard settle` from an activation are refused when the role recorded a decision on the same ticket after `seen_at`, listing them.
 - [ ] `yard read --decisions --repo <r>` exists; every form of `yard read --decisions` prints the `repo` decisions recorded after `seen_at` in any repo, marked new. A `repo` decision from an activation is refused when any role recorded a `repo` decision in that repo after `seen_at` (section 5).
+- [ ] A new park on a ticket within `park_resume_minutes` of the role's last activation on it resumes that activation, with the park as the prompt; a park activation that opened a topic to another role ends `waiting`, and that role's reply resumes it. Tests show both, and a park 11 minutes later starting fresh.
 - [ ] Tests: a reply 5 hours later resumes; one whose earlier activation read past `resume_max_tokens` starts fresh with the earlier final text in its brief; the refused decision succeeds after the read; a `repo` decision is refused after another role's `repo` decision in the same repo and allowed after one in another repo; a `yard read --decisions --ticket <id>` shows the other role's `repo` decision and the retry then succeeds.
 
 Depends on: R5.
@@ -794,7 +838,38 @@ Done when:
 - [ ] It is refused, writing nothing and naming the reason, when: the decision is not ratified; the ratifier is the proposer; the ratifier is the charter's own role; the caller is not the ratifier (the proposer, the charter's own role and a lane are each tested); the diff does not apply cleanly; the result is over `charter_max_bytes`; the diff adds, removes or changes a line in the section `## May decide` or its heading.
 - [ ] A charter with no `## May decide` section fails config load, naming the role.
 - [ ] `briefs/improve.md` says a proposed charter edit is a decision post to the other roles, and to `owner` only when it touches `## May decide`. The `improve` scope allows that post and still refuses any other post to another role; a test shows both.
+- [ ] The defaults of `brief_max_bytes` and `improve_brief_max_bytes` rise to 90112 and 139264.
 - [ ] `[roles] authority` names the authority file and `authority_max_bytes` caps it; config load fails when it is missing, over the cap, or pushes a role's budgets past `brief_max_bytes`. Every brief, the `improve` brief included, carries it whole before the charter. `yard role charter apply` cannot write it.
 - [ ] `briefs/activation.md` says the authority file wins over a charter, and no longer tells a role to propose a standing rule to the owner.
 - [ ] Tests: one per refusal; an applied edit is in the next `yard role brief`; an edit by the owner to the file is picked up without a restart, as config reload does today.
 
+### R11. An activation delegates
+
+Depends on: R5, R6.
+
+Done when:
+- [ ] `briefs/activation.md` drops "Do not delegate further" and says: delegate wide reads and test runs; a delegated job does not delegate (the one line that sets the depth) and does not write to the store; every write is the activation's own.
+- [ ] A job an activation starts has `YARD_ACTIVATION` and `YARD_DELEGATED=1` and no `YARD_TOKEN`. With `YARD_DELEGATED` set the CLI refuses every write and allows reads; tests show a write refused with a valid token file present for the user, and a read allowed.
+- [ ] `activations` gains `delegated_jobs` and `delegated_tokens`, filled at the end from the job records carrying the activation's id; `max_tokens_per_day` counts them. The `delegate` tag and `delegate list --tag` land first.
+- [ ] `yardd` starts every activation with `DELEGATE_TAG=activation:<id>` and `DELEGATE_NO_FIBER=1`; `delegate` refusing a `fiber/*` route under that switch lands first, in its own repo.
+- [ ] At an activation's end `yardd` stops its jobs still running; a test on the fake runner shows it.
+- [ ] `yard activation cost` reports delegated tokens beside the activation's own.
+
+### R12. The role's own recent decisions, and the `park:<reason>` scope
+
+Done when:
+- [ ] Every brief but `improve` carries part 7a as section 6 gives it, within `decisions_own_max_bytes` (default 3000), the subject's repo first, leaving out decisions already in part 7; the left-out line gives the count.
+- [ ] `yard lesson add|rescope` take scope `park:<reason>`; an unknown reason is refused, naming the reasons; a lesson with it is rendered for a park of that reason and no other subject.
+- [ ] `yard read --decisions --by <role> [--since <n>h|d]`, the command the left-out line names, lists the decisions the role recorded, newest first; a test shows the left-out ones in it. `--for <role>` keeps its meaning, the owner's answers to that role's questions.
+- [ ] The `improve` brief does not carry part 7a; a test shows it absent.
+- [ ] Tests: a decision the role recorded an hour ago on an unlinked ticket is in the next brief of every subject kind but `improve`; one 49 hours old is not; 60 recent decisions stay within the budget.
+
+### R13. Measures of ruling quality
+
+Depends on: R6.
+
+Done when:
+- [ ] `yard activation cost --quality [--role <r>] [--day <d>]` prints, per day: the median review rounds after the role's `answer` or `unpark`; the role's decisions replaced by another role or the owner, or settled against, within 7 days, and beside it those the role replaced itself; owner answers that replace a role's decision. Each row lists the decision ids it counted.
+- [ ] The same three figures are computed for a long session's day from the store, so the baseline day and the activation days are read by one command.
+- [ ] The rounds figure leaves out the first round after each answer.
+- [ ] Tests on a fixed store for each figure, including a decision replaced on day 8, which is not counted, and one the role replaced itself, which is counted only as a correction.

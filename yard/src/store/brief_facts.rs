@@ -124,10 +124,30 @@ impl Store {
     /// The factory now, one line each, in the order of section 3, part 8:
     /// tickets running with step and host, parked tickets with reason and
     /// age, each repo's main, each host's lanes and builds in use of its
-    /// caps, and the blocker edges on `ticket`. A park's taker (parks P1),
-    /// open wait conditions and a red main's failed checks (parks P2) are
-    /// not stored yet.
+    /// caps, and the blocker edges on `ticket`. A parked ticket names its
+    /// taker, the addressee of its open park topic, so a moved park names
+    /// the new one. Open wait conditions and a red main's failed checks
+    /// (parks P2) are not stored yet.
     pub fn factory_lines(&self, ticket: Option<TicketId>) -> Result<Vec<String>, StoreError> {
+        // One read snapshot, so a park, its taker and its stop event agree
+        // while another connection parks, releases or moves a ticket. A
+        // caller already in a transaction has its own snapshot.
+        let snapshot = match self.conn.is_autocommit() {
+            true => Some(rusqlite::Transaction::new_unchecked(
+                &self.conn,
+                rusqlite::TransactionBehavior::Deferred,
+            )?),
+            false => None,
+        };
+        let lines = self.factory_lines_in_snapshot(ticket)?;
+        drop(snapshot);
+        Ok(lines)
+    }
+
+    fn factory_lines_in_snapshot(
+        &self,
+        ticket: Option<TicketId>,
+    ) -> Result<Vec<String>, StoreError> {
         let now = self.now().0;
         let mut lines = Vec::new();
         let mut claims = self.conn.prepare(
@@ -156,6 +176,11 @@ impl Store {
         let open: Vec<i64> = open
             .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
+        let takers: BTreeMap<i64, String> = self
+            .parks()?
+            .into_iter()
+            .map(|park| (park.ticket.0, park.taker))
+            .collect();
         for id in open {
             let events = self.events(TicketId(id))?;
             if crate::dispatcher::stopped(&events).is_none() {
@@ -174,7 +199,11 @@ impl Store {
                 .and_then(|reason| reason.as_str())
                 .unwrap_or(&stop.name);
             let minutes = (now - stop.at.0).max(0) / 60_000;
-            lines.push(format!("parked t-{id}: {reason}, {minutes} min"));
+            let taker = match takers.get(&id) {
+                Some(taker) => format!(" for {taker}"),
+                None => String::new(),
+            };
+            lines.push(format!("parked t-{id}: {reason}{taker}, {minutes} min"));
         }
         let mut mains = self.conn.prepare(
             "SELECT repo, state FROM main_states m
@@ -219,5 +248,90 @@ impl Store {
             }
         }
         Ok(lines)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::ports::clock::SystemClock;
+    use crate::store::testing::ticket;
+
+    /// A copy of the database at `template`, opened, with another connection
+    /// that parks t-1 (its stop event, then its park topic) at the
+    /// `fire_at`-th progress callback of the store's next statements.
+    fn store_parked_at(
+        template: &std::path::Path,
+        copy: &std::path::Path,
+        fire_at: usize,
+    ) -> (Store, Arc<AtomicUsize>) {
+        std::fs::copy(template, copy).unwrap();
+        let mut store = Store::open(copy, Arc::new(SystemClock)).unwrap();
+        let other = rusqlite::Connection::open(copy).unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let _ = store.conn.progress_handler(
+            1,
+            Some(move || {
+                if counter.fetch_add(1, Ordering::SeqCst) + 1 == fire_at {
+                    other
+                        .execute(
+                            "INSERT INTO events (ticket_id, name, payload, at)
+                             VALUES (1, 'parked', '{\"reason\":\"questions\"}', 0)",
+                            [],
+                        )
+                        .unwrap();
+                    other
+                        .execute(
+                            "INSERT INTO posts (at, sender, addressee, kind, ticket, body)
+                             VALUES (0, 'yardd', 'surveyor', 'park', 1, '')",
+                            [],
+                        )
+                        .unwrap();
+                }
+                false
+            }),
+        );
+        (store, calls)
+    }
+
+    #[test]
+    fn a_parked_line_always_names_its_taker_while_another_connection_parks() {
+        let dir =
+            std::env::temp_dir().join(format!("yard-factory-snapshot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let template = dir.join("template.db");
+        drop({
+            let store = Store::open(&template, Arc::new(SystemClock)).unwrap();
+            ticket(&store, "parked meanwhile", &[]);
+            store
+        });
+        let copy = dir.join("copy.db");
+        // How many progress callbacks one call makes.
+        let (store, calls) = store_parked_at(&template, &copy, usize::MAX);
+        store.factory_lines(None).unwrap();
+        let total = calls.load(Ordering::SeqCst);
+        drop(store);
+        assert!(total > 1);
+        // The other connection parks the ticket at the k-th callback, for
+        // every k the call reaches. A parked line must name its taker
+        // whatever k is: the park, its taker and its stop event come from
+        // one snapshot.
+        for k in 1..=total {
+            let (store, _) = store_parked_at(&template, &copy, k);
+            for line in store.factory_lines(None).unwrap() {
+                if line.starts_with("parked ") {
+                    assert!(
+                        line.contains(" for surveyor,"),
+                        "no taker at call {k}: {line}"
+                    );
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

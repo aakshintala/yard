@@ -213,6 +213,7 @@ fn detail(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
         "problem": section(&ticket.body, "problem"),
         "after": section(&ticket.body, "after this"),
         "intro": intro(&ticket.body),
+        "revision": ticket.revision,
         "review": review(store, models, read)?,
         "note": null,
         "done_when": done_when(&ticket.body),
@@ -600,6 +601,7 @@ fn step_text(event: &Event) -> Option<String> {
         | Event::WorktreeRemoved { .. }
         | Event::BranchDeleted { .. }
         | Event::JobModelPicked { .. }
+        | Event::JobStarted { .. }
         | Event::Unknown => return None,
     })
 }

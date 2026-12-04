@@ -132,6 +132,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `problem` | string or null | The text under the body's `## Problem` heading (descriptions.md); `null` when the heading is absent | tickets.body |
 | `after` | string or null | The text under the body's `## After this` heading; `null` when the heading is absent | tickets.body |
 | `intro` | string or null | The body's text before `## Done when` (all of it without that heading); `null` when blank. The page shows it when `problem` and `after` are both `null` | tickets.body |
+| `revision` | integer | The ticket's revision: 1 when filed, raised by each `yard ticket edit`, which names it in `--at` | tickets.revision |
 | `review` | object or null | The review, once one is recorded; `null` before | see below |
 | `review.tier` | `small`, `standard`, `deep` | The review's tier | tickets.tier, `tier.raised` |
 | `review.tier_words` | string | The tier as the page shows it: `quick`, `standard`, `thorough` | fixed map |

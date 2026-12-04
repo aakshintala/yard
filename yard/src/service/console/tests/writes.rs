@@ -1317,8 +1317,12 @@ fn restart_workers_posts_after_the_sends_naming_the_hosts_reached_and_not() {
     assert_eq!(line, "{\"type\":\"restart\"}\n");
     let expected = "Restarted the workers on lane-b; not reached: lane-c";
     assert_eq!(value["text"], expected);
+    // The post goes through the redactor: the hosts are configured ones.
     let lines: Vec<String> = actions(&world).into_iter().map(|p| p.body).collect();
-    assert_eq!(lines, [expected]);
+    assert_eq!(
+        lines,
+        ["Restarted the workers on [host]; not reached: [host]"]
+    );
 }
 
 #[test]
@@ -1557,6 +1561,7 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
         kind,
         worktree: PathBuf::from("w"),
         brief: String::new(),
+        revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
         builder: None,

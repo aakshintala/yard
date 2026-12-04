@@ -242,7 +242,7 @@ impl Facts {
             };
             match event {
                 // A pick comes before every model job, so it would break any run.
-                Event::Parked(_) | Event::JobModelPicked { .. } => {
+                Event::Parked(_) | Event::JobModelPicked { .. } | Event::JobStarted { .. } => {
                     if matches!(event, Event::Parked(_)) {
                         facts.stop_pending = None;
                     }
@@ -547,7 +547,7 @@ impl Facts {
                 Event::JobRetried {
                     kind, commit, rule, ..
                 } => facts.retried.push((*kind, commit.clone(), rule.clone())),
-                Event::JobModelPicked { .. } => {}
+                Event::JobModelPicked { .. } | Event::JobStarted { .. } => {}
                 Event::JobStopped { job, by, .. } => {
                     facts.stopped.push((*job, by.clone()));
                     facts.stop_pending = Some(by.clone());

@@ -144,6 +144,7 @@ impl Console {
         let mut effect = None;
         let mut state = self.shared.lock();
         let done = Store::open_configured(&self.config, self.clock.clone())
+            .map(|store| store.with_held_tokens(self.shared.tokens.clone()))
             .map_err(Refusal::from)
             .and_then(|store| {
                 by.run(&store, || {
@@ -333,6 +334,7 @@ impl Console {
             let noted = match reached.is_empty() {
                 true => Ok(()),
                 false => Store::open_configured(&self.config, self.clock.clone())
+                    .map(|store| store.with_held_tokens(self.shared.tokens.clone()))
                     .and_then(|store| store.action_post(OWNER, None, &text).map(|_| ())),
             };
             if let Ok(value) = &mut done {

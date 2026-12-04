@@ -378,7 +378,8 @@ impl Server {
                     && state.pause_reason == reason
                     && state.paused_by.as_deref() == Some(actor.as_str());
                 if !same {
-                    let store = Store::open_configured(&self.config, self.clock.clone())?;
+                    let store = Store::open_configured(&self.config, self.clock.clone())?
+                        .with_held_tokens(self.shared.tokens.clone());
                     store.action_post(&actor, None, &super::pause_line(reason.as_deref()))?;
                 }
                 state.paused = true;
@@ -527,7 +528,8 @@ impl Server {
                 wait_output(&store, &pace, for_name, *after, *timeout, gone)
             }
             command => {
-                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let store = Store::open_configured(&self.config, self.clock.clone())?
+                    .with_held_tokens(self.shared.tokens.clone());
                 // The table's answer can depend on the ticket's record and
                 // claim. The write asks again inside its own transaction, so
                 // a record that changed since `admit` refuses it.
@@ -864,6 +866,10 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
                 .as_ref()
                 .filter(|path| path.as_os_str() != "-")
                 .map(|_| "body_file"),
+            TicketCommand::Edit { body_file, .. } => body_file
+                .as_ref()
+                .filter(|path| path.as_os_str() != "-")
+                .map(|_| "body_file"),
             TicketCommand::Show { .. }
             | TicketCommand::List
             | TicketCommand::Ready
@@ -946,7 +952,7 @@ fn command_word(command: &Command) -> String {
 
 /// The actor a command names by argument, when it names one: `--by` on
 /// `ack`, `unpark`, `adopt`, `answer`, `settle`, `pause`, `close`,
-/// `ticket close`, `ticket tier` and `ticket priority`, `--from` on `post`, `--role` on `status`,
+/// `ticket close`, `ticket tier`, `ticket edit` and `ticket priority`, `--from` on `post`, `--role` on `status`,
 /// `commitment add` and `lesson add`, and `--by` on `miss` and
 /// `session record`. A `--holder` is not the caller's name: the table
 /// decides who may give one.
@@ -971,6 +977,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
             command:
                 TicketCommand::Close { by, .. }
                 | TicketCommand::Tier { by, .. }
+                | TicketCommand::Edit { by, .. }
                 | TicketCommand::Priority { by, .. },
         }
         | Command::Park {

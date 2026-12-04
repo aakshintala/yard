@@ -1970,7 +1970,51 @@ mod tests {
             .unwrap();
         let text = store.factory_lines(None).unwrap().join("\n");
         assert!(!text.contains("running"), "{text}");
-        assert!(text.contains("parked t-1: questions, 0 min"), "{text}");
+        assert!(
+            text.contains("parked t-1: questions for surveyor, 0 min"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_factory_names_each_parks_taker_and_follows_a_moved_park() {
+        let (store, _) = store();
+        let t1 = ticket(&store, "stuck", &[]).id;
+        let t2 = ticket(&store, "broken", &[]).id;
+        let park = store
+            .append_event(t1, "parked", &json!({"reason": "questions"}))
+            .unwrap();
+        store
+            .append_event(t2, "parked", &json!({"reason": "ci_failed"}))
+            .unwrap();
+        let text = store.factory_lines(None).unwrap().join("\n");
+        assert!(
+            text.contains("parked t-1: questions for surveyor"),
+            "{text}"
+        );
+        assert!(
+            text.contains("parked t-2: ci_failed for flywheel"),
+            "{text}"
+        );
+        store
+            .move_park(t1, "switchyard", "surveyor", "a guard question", || Ok(()))
+            .unwrap();
+        let text = store.factory_lines(None).unwrap().join("\n");
+        assert!(
+            text.contains("parked t-1: questions for switchyard"),
+            "{text}"
+        );
+        let built = brief(&store, &format!("park:{}", park.seq));
+        let factory = part(&built, "The factory now");
+        assert!(
+            factory.contains("- parked t-1: questions for switchyard,"),
+            "{factory}"
+        );
+        assert!(
+            factory.contains("- parked t-2: ci_failed for flywheel,"),
+            "{factory}"
+        );
+        assert!(!factory.contains("for surveyor"), "{factory}");
     }
 
     #[test]
