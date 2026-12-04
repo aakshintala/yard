@@ -135,8 +135,9 @@ pub fn authorize(
             // filed by the conductor's pass inside yardd
             // (`Store::file_once`), once per test, under the claim; this
             // command cannot say what a ticket is for, so a worker gets none.
-            TicketCommand::New(_) => match who {
+            TicketCommand::New(new) => match who {
                 Owner | ReviewWorker => refuse("create a ticket"),
+                Lane(_) if new.priority.is_some() => refuse("set a ticket's priority"),
                 Worker(_) => refuse(
                     "create a ticket: yardd files flake and host tickets itself, in the \
                      conductor's pass",
@@ -160,6 +161,13 @@ pub fn authorize(
                 Admin => Ok(()),
                 _ if granted(Grant::Tier) => Ok(()),
                 _ => refuse("set a ticket's tier"),
+            },
+            // Any role sets any level; a level the owner set is the owner's
+            // (`Store::set_priority`).
+            TicketCommand::Priority { .. } => match who {
+                Owner | Admin => Ok(()),
+                _ if role => Ok(()),
+                _ => refuse("set a ticket's priority"),
             },
             TicketCommand::Block { .. } | TicketCommand::Unblock { .. } => match who {
                 Admin => Ok(()),
@@ -359,6 +367,21 @@ pub fn claim_holder(actor: &Actor) -> Option<String> {
     }
 }
 
+/// Whether `command` sets a ticket's priority: `ticket priority`, or
+/// `ticket new --priority`. A lane is refused it under every `enforce`
+/// value (`docs/design/order.md`, section 2).
+pub fn sets_priority(command: &Command) -> bool {
+    match command {
+        Command::Ticket {
+            command: TicketCommand::Priority { .. },
+        } => true,
+        Command::Ticket {
+            command: TicketCommand::New(new),
+        } => new.priority.is_some(),
+        _ => false,
+    }
+}
+
 /// Whether the design added `command`: its row holds under every `enforce`
 /// value. Every other command had a `warn` period.
 pub fn always_applied(command: &Command) -> bool {
@@ -530,6 +553,26 @@ mod tests {
             "-yy---y--",
         );
         row(&["ticket", "tier", "t-1", "deep"], &facts, "-yyy-----");
+        // Order O1: any role sets any level; a lane sets none, at creation
+        // or after.
+        for level in ["urgent", "normal", "low"] {
+            let args = ["ticket", "priority", "t-1", level, "--why", "w"];
+            row(&args, &facts, "yyyyy----");
+        }
+        row(
+            &[
+                "ticket",
+                "new",
+                "--repo",
+                "o/r",
+                "--title",
+                "T",
+                "--priority",
+                "low",
+            ],
+            &facts,
+            "-yyyy----",
+        );
         row(
             &["ticket", "block", "t-1", "--by", "t-2"],
             &facts,

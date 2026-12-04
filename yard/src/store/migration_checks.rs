@@ -1,0 +1,565 @@
+//! Checks on the migrations as a set: that none loses a column or a row it
+//! was not meant to, and that no two share a version. Git shows no conflict
+//! when two branches each add a migration, so these catch what a merge hides:
+//! a table rebuild written before another branch added a column to the table,
+//! and two files that took the same version.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rusqlite::Connection;
+
+use super::MIGRATIONS;
+
+/// Columns a migration drops on purpose: `(migration, table, column, why)`.
+/// A table a migration drops on purpose lists each of its columns.
+const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[(
+    "202612031900_job_tier",
+    "jobs",
+    "weight",
+    "the tier a job ran at replaced its weight, which no read used after it",
+)];
+
+/// Tables a migration deletes rows from on purpose: `(migration, table, why)`.
+const DELETED_ROWS: &[(&str, &str, &str)] = &[];
+
+/// The versions that two or more migrations already share:
+/// `(version, slugs, why it is harmless)`. Each group touches different
+/// tables or adds different columns, so either order gives the same schema.
+/// This list never grows: a new migration takes a version no other has.
+const SHARED_VERSIONS: &[(&str, &[&str], &str)] = &[
+    (
+        "202612022357",
+        &["decision_makers", "role_status"],
+        "one adds columns to decisions, the other creates role_status",
+    ),
+    (
+        "202612022358",
+        &["commitments", "main_states"],
+        "one rebuilds posts and creates commitments, the other creates main_states",
+    ),
+    (
+        "202612031200",
+        &["run_event_seq", "token_replaces"],
+        "one adds a column to runs, the other to tokens",
+    ),
+    (
+        "202612031600",
+        &[
+            "decision_seq",
+            "filed_by_unknown",
+            "job_providers",
+            "job_usage",
+        ],
+        "decisions, tickets and jobs each touched by one; the two on jobs add different columns",
+    ),
+    (
+        "202612031700",
+        &["github_call_actor", "owner_session"],
+        "one adds a column to github_calls, the other rebuilds decisions",
+    ),
+    (
+        "202612031900",
+        &["job_tier", "topic_members"],
+        "one changes jobs, the other rebuilds posts and creates topic_members",
+    ),
+];
+
+#[test]
+fn no_two_migrations_share_a_version_but_the_listed_ones() {
+    let shared = shared_versions(MIGRATIONS);
+    assert!(shared.is_empty(), "{}", shared.join("\n"));
+}
+
+#[test]
+fn a_new_shared_version_fails() {
+    let migrations: &[(&str, &str)] = &[
+        ("202612032000_action_posts", ""),
+        ("202612032000_other", ""),
+        ("202612031900_job_tier", ""),
+        ("202612031900_topic_members", ""),
+        ("202612031900_third", ""),
+    ];
+    assert_eq!(
+        shared_versions(migrations),
+        [
+            "202612031900 is shared by job_tier, topic_members, third: rename the newer to a version after every migration on main",
+            "202612032000 is shared by action_posts, other: rename the newer to a version after every migration on main",
+        ]
+    );
+}
+
+/// Each version more than one of `migrations` has, unless listed with
+/// exactly those slugs in [`SHARED_VERSIONS`].
+fn shared_versions(migrations: &[(&str, &str)]) -> Vec<String> {
+    let mut by_version: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (name, _) in migrations {
+        let (version, slug) = name.split_once('_').unwrap();
+        by_version.entry(version).or_default().push(slug);
+    }
+    by_version
+        .into_iter()
+        .filter(|(version, slugs)| {
+            slugs.len() > 1
+                && !SHARED_VERSIONS
+                    .iter()
+                    .any(|(listed, listed_slugs, _)| listed == version && listed_slugs == slugs)
+        })
+        .map(|(version, slugs)| {
+            format!(
+                "{version} is shared by {}: rename the newer to a version after every migration on main",
+                slugs.join(", ")
+            )
+        })
+        .collect()
+}
+
+/// Per table: its columns, its row count, the columns that name a row, and
+/// for each row (by those columns' values) the columns that hold a value.
+type Snapshot = BTreeMap<
+    String,
+    (
+        BTreeSet<String>,
+        i64,
+        Vec<String>,
+        BTreeMap<String, BTreeSet<String>>,
+    ),
+>;
+
+#[test]
+fn no_migration_loses_a_column_or_a_row_but_the_listed_ones() {
+    let lost = losses(MIGRATIONS);
+    assert!(lost.is_empty(), "{}", lost.join("\n"));
+}
+
+#[test]
+fn a_rebuild_that_drops_a_column_a_row_or_a_value_fails() {
+    let rebuild = |copy: &str| {
+        format!(
+            "CREATE TABLE things_new (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT) STRICT;
+             {copy}
+             DROP TABLE things;
+             ALTER TABLE things_new RENAME TO things;"
+        )
+    };
+    let create =
+        "CREATE TABLE things (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT) STRICT;";
+    let add = "ALTER TABLE things ADD COLUMN size INTEGER;";
+    let copied = rebuild("INSERT INTO things_new SELECT id, name, note FROM things;");
+    assert_eq!(
+        losses(&[
+            ("0001_things", create),
+            ("0002_size", add),
+            ("0003_rebuild", &copied)
+        ]),
+        ["0003_rebuild: things.size is gone"]
+    );
+    let none = rebuild("");
+    assert_eq!(
+        losses(&[("0001_things", create), ("0002_rebuild", &none)]),
+        ["0002_rebuild: things had 1 rows, now 0"]
+    );
+    let nulled = rebuild("INSERT INTO things_new SELECT id, name, NULL FROM things;");
+    assert_eq!(
+        losses(&[("0001_things", create), ("0002_rebuild", &nulled)]),
+        ["0002_rebuild: things.note of row 1 is now null"]
+    );
+    let whole = rebuild("INSERT INTO things_new SELECT id, name, note FROM things;");
+    assert!(losses(&[("0001_things", create), ("0002_rebuild", &whole)]).is_empty());
+}
+
+#[test]
+fn a_value_moved_to_another_row_a_late_column_or_a_generated_column_is_caught() {
+    let create =
+        "CREATE TABLE things (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT) STRICT;";
+    // The seeded row loses its note while a new row gains one: the count of
+    // notes is the same.
+    let moved =
+        "CREATE TABLE things_new (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT) STRICT;
+         INSERT INTO things_new SELECT id, name, NULL FROM things;
+         INSERT INTO things_new VALUES (99, 'y', 'z');
+         DROP TABLE things; ALTER TABLE things_new RENAME TO things;";
+    assert_eq!(
+        losses(&[("0001_things", create), ("0002_moved", moved)]),
+        ["0002_moved: things.note of row 1 is now null"]
+    );
+    // Row 2 has no note before, row 1 has: the rebuild swaps them.
+    let two = "INSERT INTO things VALUES (2, 'b', NULL);";
+    let swapped =
+        "CREATE TABLE things_new (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT) STRICT;
+         INSERT INTO things_new SELECT id, name, CASE id WHEN 1 THEN NULL ELSE 'q' END FROM things;
+         DROP TABLE things; ALTER TABLE things_new RENAME TO things;";
+    assert_eq!(
+        losses(&[
+            ("0001_things", create),
+            ("0002_two", two),
+            ("0003_swapped", swapped)
+        ]),
+        ["0003_swapped: things.note of row 1 is now null"]
+    );
+    // A column added after the row was seeded is filled before the next
+    // migration, so a rebuild that keeps the column and not its data fails.
+    let add = "ALTER TABLE things ADD COLUMN size INTEGER;";
+    let emptied = "CREATE TABLE things_new
+             (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, size INTEGER) STRICT;
+         INSERT INTO things_new (id, name, note) SELECT id, name, note FROM things;
+         DROP TABLE things; ALTER TABLE things_new RENAME TO things;";
+    assert_eq!(
+        losses(&[
+            ("0001_things", create),
+            ("0002_size", add),
+            ("0003_rebuild", emptied)
+        ]),
+        ["0003_rebuild: things.size of row 1 is now null"]
+    );
+    // A generated column is a column.
+    let generated = "CREATE TABLE things (id INTEGER PRIMARY KEY, double INTEGER GENERATED ALWAYS AS (id * 2) VIRTUAL) STRICT;";
+    let plain = "CREATE TABLE things_new (id INTEGER PRIMARY KEY) STRICT;
+         INSERT INTO things_new SELECT id FROM things;
+         DROP TABLE things; ALTER TABLE things_new RENAME TO things;";
+    assert_eq!(
+        losses(&[("0001_things", generated), ("0002_plain", plain)]),
+        ["0002_plain: things.double is gone"]
+    );
+}
+
+/// Apply `migrations` in order to an empty database, a row in every table
+/// before each, and name each column, row or value one of them lost that
+/// [`DROPPED_COLUMNS`] or [`DELETED_ROWS`] does not list.
+fn losses(migrations: &[(&str, &str)]) -> Vec<String> {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", true).unwrap();
+    let mut lost = Vec::new();
+    for (name, sql) in migrations {
+        // Every table holds a row before every migration, so a rebuild
+        // copies one: a table seeded when it first appears keeps that row
+        // through each later migration.
+        seed(&conn).unwrap_or_else(|e| panic!("seeding before {name}: {e}"));
+        let before = snapshot(&conn, &BTreeMap::new());
+        let tx = conn.unchecked_transaction().unwrap();
+        tx.execute_batch(sql)
+            .unwrap_or_else(|e| panic!("{name} fails on seeded rows: {e}"));
+        tx.commit().unwrap();
+        // The rows are found again by the columns that named them before:
+        // a migration may change a table's key.
+        let keys = before
+            .iter()
+            .map(|(table, (_, _, key, _))| (table.clone(), key.clone()))
+            .collect();
+        let after = snapshot(&conn, &keys);
+        for (table, (columns, rows, _, held)) in &before {
+            let now = after.get(table);
+            for column in columns {
+                let dropped = DROPPED_COLUMNS
+                    .iter()
+                    .any(|(m, t, c, _)| m == name && t == table && c == column);
+                if !dropped && !now.is_some_and(|(now, _, _, _)| now.contains(column)) {
+                    lost.push(format!("{name}: {table}.{column} is gone"));
+                }
+            }
+            let Some((now_columns, now_rows, _, now_held)) = now else {
+                continue;
+            };
+            if deleting(name, table) {
+                continue;
+            }
+            if now_rows < rows {
+                lost.push(format!("{name}: {table} had {rows} rows, now {now_rows}"));
+                continue;
+            }
+            for (key, was) in held {
+                let Some(is) = now_held.get(key) else {
+                    lost.push(format!("{name}: {table} row {key} is gone"));
+                    continue;
+                };
+                for column in was {
+                    let dropped = DROPPED_COLUMNS
+                        .iter()
+                        .any(|(m, t, c, _)| m == name && t == table && c == column);
+                    if now_columns.contains(column) && !is.contains(column) && !dropped {
+                        lost.push(format!("{name}: {table}.{column} of row {key} is now null"));
+                    }
+                }
+            }
+        }
+    }
+    lost
+}
+
+fn deleting(migration: &str, table: &str) -> bool {
+    DELETED_ROWS
+        .iter()
+        .any(|(m, t, _)| *m == migration && *t == table)
+}
+
+fn tables(conn: &Connection) -> Vec<String> {
+    let mut statement = conn
+        .prepare(
+            "SELECT name FROM sqlite_schema WHERE type = 'table'
+             AND name NOT LIKE 'sqlite_%' AND name <> 'migrations' ORDER BY name",
+        )
+        .unwrap();
+    statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// Each table as it is now. `keys` says which columns name a row in a table;
+/// a table it leaves out is keyed by its primary key, or its rowid.
+fn snapshot(conn: &Connection, keys: &BTreeMap<String, Vec<String>>) -> Snapshot {
+    tables(conn)
+        .into_iter()
+        .map(|table| {
+            let columns = columns(conn, &table);
+            let names: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
+            let key = keys
+                .get(&table)
+                .cloned()
+                .unwrap_or_else(|| key_columns(&columns));
+            let filled: String = names
+                .iter()
+                .map(|c| format!(r#", "{c}" IS NOT NULL"#))
+                .collect();
+            let key_expr = key
+                .iter()
+                .map(|c| format!("quote({c})"))
+                .collect::<Vec<_>>()
+                .join(" || ',' || ");
+            // A key column the table no longer has leaves its rows unnamed.
+            let held = match conn.prepare(&format!(r#"SELECT {key_expr}{filled} FROM "{table}""#)) {
+                Ok(mut statement) => statement
+                    .query_map([], |row| {
+                        let mut filled = BTreeSet::new();
+                        for (at, name) in names.iter().enumerate() {
+                            if row.get::<_, bool>(at + 1)? {
+                                filled.insert(name.to_string());
+                            }
+                        }
+                        Ok((row.get::<_, String>(0)?, filled))
+                    })
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap(),
+                Err(_) => BTreeMap::new(),
+            };
+            let rows = conn
+                .query_row(&format!(r#"SELECT COUNT(*) FROM "{table}""#), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            let names = names.iter().map(|c| c.to_string()).collect();
+            (table, (names, rows, key, held))
+        })
+        .collect()
+}
+
+/// The primary key columns in key order, or the rowid when there are none.
+fn key_columns(columns: &[Column]) -> Vec<String> {
+    let mut keys: Vec<&Column> = columns.iter().filter(|c| c.pk > 0).collect();
+    keys.sort_by_key(|c| c.pk);
+    if keys.is_empty() {
+        vec!["rowid".to_string()]
+    } else {
+        keys.iter().map(|c| format!(r#""{}""#, c.name)).collect()
+    }
+}
+
+struct Column {
+    name: String,
+    kind: String,
+    not_null: bool,
+    pk: i64,
+    /// A generated column: it cannot be written.
+    generated: bool,
+}
+
+/// Every column, generated ones too (`table_info` leaves them out).
+fn columns(conn: &Connection, table: &str) -> Vec<Column> {
+    let mut statement = conn
+        .prepare(&format!(r#"PRAGMA table_xinfo("{table}")"#))
+        .unwrap();
+    statement
+        .query_map([], |row| {
+            Ok((
+                Column {
+                    name: row.get(1)?,
+                    kind: row.get::<_, String>(2)?.to_uppercase(),
+                    not_null: row.get(3)?,
+                    pk: row.get(5)?,
+                    generated: row.get::<_, i64>(6)? >= 2,
+                },
+                row.get::<_, i64>(6)?,
+            ))
+        })
+        .unwrap()
+        .filter(|c| c.as_ref().map_or(true, |(_, hidden)| *hidden != 1))
+        .map(|c| c.map(|(c, _)| c))
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// Put one row in each empty table, every column filled where the schema
+/// lets it: a parent's row before a row that references it.
+fn seed(conn: &Connection) -> rusqlite::Result<()> {
+    let mut done = BTreeSet::new();
+    for table in tables(conn) {
+        seed_table(conn, &table, &mut done)?;
+    }
+    Ok(())
+}
+
+/// Rows the generic seed cannot write, by table: SQL run instead of it.
+const SEEDS: &[(&str, &str)] = &[(
+    // `ticket_id <> blocked_by` needs a second ticket.
+    "deps",
+    "INSERT INTO tickets (repo, title, body, state, kind, internal, created_at)
+         VALUES ('x', 'x', 'x', 'x', 'x', 0, 1);
+     INSERT INTO deps (ticket_id, blocked_by)
+         VALUES ((SELECT MIN(id) FROM tickets), last_insert_rowid());",
+)];
+
+fn seed_table(conn: &Connection, table: &str, done: &mut BTreeSet<String>) -> rusqlite::Result<()> {
+    if !done.insert(table.to_string()) {
+        return Ok(());
+    }
+    // (column, parent table, parent column or the parent's key).
+    let mut statement = conn.prepare(&format!(r#"PRAGMA foreign_key_list("{table}")"#))?;
+    let parents: Vec<(String, String, Option<String>)> = statement
+        .query_map([], |row| Ok((row.get(3)?, row.get(2)?, row.get(4)?)))?
+        .collect::<Result<_, _>>()?;
+    for (_, parent, _) in &parents {
+        if parent != table {
+            seed_table(conn, parent, done)?;
+        }
+    }
+    let create: String = conn.query_row(
+        "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?1",
+        [table],
+        |row| row.get(0),
+    )?;
+    let empty: bool = conn.query_row(
+        &format!(r#"SELECT NOT EXISTS (SELECT 1 FROM "{table}")"#),
+        [],
+        |row| row.get(0),
+    )?;
+    let all = columns(conn, table);
+    if !empty {
+        // A column a later migration added is null in the row seeded before
+        // it: fill it, so a rebuild that leaves its data out shows.
+        let first = format!(
+            r#"({keys}) = (SELECT {keys} FROM "{table}" ORDER BY {keys} LIMIT 1)"#,
+            keys = key_columns(&all).join(", ")
+        );
+        let mut sets = Vec::new();
+        for column in all.iter().filter(|c| !c.generated && c.pk == 0) {
+            if let Some(value) = column_value(&create, &parents, table, column) {
+                sets.push(format!(r#""{0}" = COALESCE("{0}", {value})"#, column.name));
+            }
+        }
+        let update = |sets: &[String]| {
+            let update = conn.execute(
+                &format!(r#"UPDATE "{table}" SET {} WHERE {first}"#, sets.join(", ")),
+                [],
+            );
+            match update {
+                // An append-only table refuses the update by trigger.
+                Err(rusqlite::Error::SqliteFailure(e, _))
+                    if e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER =>
+                {
+                    Ok(true)
+                }
+                Err(rusqlite::Error::SqliteFailure(e, _))
+                    if e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_CHECK =>
+                {
+                    Ok(false)
+                }
+                other => other.map(|_| true),
+            }
+        };
+        // All at once, so a CHECK across columns sees them together. When one
+        // refuses (`kind` decides which of two columns may be set), fill each
+        // column on its own and leave the ones a CHECK refuses null.
+        if !sets.is_empty() && !update(&sets)? {
+            for set in &sets {
+                update(std::slice::from_ref(set))?;
+            }
+        }
+        return Ok(());
+    }
+    if let Some((_, sql)) = SEEDS.iter().find(|(t, _)| *t == table) {
+        return conn.execute_batch(sql);
+    }
+    let mut names = Vec::new();
+    let mut values = Vec::new();
+    for column in all.iter().filter(|c| !c.generated) {
+        let Some(value) = column_value(&create, &parents, table, column) else {
+            continue;
+        };
+        names.push(format!(r#""{}""#, column.name));
+        values.push(value);
+    }
+    conn.execute(
+        &format!(
+            r#"INSERT INTO "{table}" ({}) VALUES ({})"#,
+            names.join(", "),
+            values.join(", ")
+        ),
+        [],
+    )
+    .map(|_| ())
+}
+
+/// The SQL value to put in `column`, or none for a column that points at
+/// another row of its own table and may be null.
+fn column_value(
+    create: &str,
+    parents: &[(String, String, Option<String>)],
+    table: &str,
+    column: &Column,
+) -> Option<String> {
+    let parent = parents.iter().find(|(from, _, _)| *from == column.name);
+    match parent {
+        // A row cannot point at another of its own table's rows yet.
+        Some((_, parent, _)) if parent == table && !column.not_null => None,
+        Some((_, parent, to)) => {
+            let to = match to {
+                Some(to) => to.clone(),
+                None => "rowid".to_string(),
+            };
+            Some(format!(r#"(SELECT "{to}" FROM "{parent}" LIMIT 1)"#))
+        }
+        None => Some(value_for(create, column)),
+    }
+}
+
+/// A value for `column` that its table's CHECKs, read from `create`, allow.
+fn value_for(create: &str, column: &Column) -> String {
+    let name = &column.name;
+    let check = |pattern: &str| create.contains(&pattern.replace("{}", name));
+    if check("json_valid({})") {
+        return "'{}'".to_string();
+    }
+    if check("date({})") {
+        return "'2026-12-03'".to_string();
+    }
+    // `<column> IN (<first>, ...)`: the first value listed.
+    for at in create.match_indices(&format!("{name} IN (")) {
+        let preceded = create[..at.0]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+        if preceded {
+            let rest = &create[at.0 + at.1.len()..];
+            let first = rest.split([',', ')']).next().unwrap().trim();
+            return first.to_string();
+        }
+    }
+    match column.kind.as_str() {
+        "INTEGER" | "INT" => "1",
+        "REAL" => "1.5",
+        "BLOB" => "x'01'",
+        _ => "'x'",
+    }
+    .to_string()
+}
