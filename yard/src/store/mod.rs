@@ -54,7 +54,7 @@ pub use posts::{NewPost, Post, PostFilter, PostKind, QuestionBody, QuestionOptio
 pub use reviews::{Cause, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
 pub use runs::{Job, Run, Spent, TokenSum};
-pub use service::{MainChange, RepoSpends, Spend, UnfinishedJob, Weighted};
+pub use service::{BrakeSpend, JobCostMedians, MainChange, RepoSpends, Spend, UnfinishedJob};
 pub use slots::Caps;
 pub use tickets::{NewTicket, Ticket, TicketKind, TicketState};
 pub use tokens::{NewToken, Revoke, Token};

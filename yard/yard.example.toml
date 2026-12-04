@@ -101,8 +101,7 @@ check_env = []
 # tiers are required.
 # Optional on an entry: provider, the subscription it draws on (default
 # model:<model>); quota_key, a limit inside the provider for this model
-# alone; weight, what a token on it costs against the cheapest, for the
-# spend brake (default 1).
+# alone.
 # Each review, behaviour and verify list needs an entry of a family outside
 # every build and fix list. A fix prefers the build's family.
 [models]

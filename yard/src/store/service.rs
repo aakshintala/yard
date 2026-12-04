@@ -28,26 +28,92 @@ pub struct Spend {
 }
 
 /// What a ticket's model jobs cost, as the spend brake counts it
-/// (`docs/design/models.md`, section 3): each job's tokens times its entry's
-/// weight, and a started job that reported no tokens at the upper median of
-/// the jobs of its kind in the repo that did, times its weight.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Weighted {
-    /// The tokens the jobs reported.
+/// (`docs/design/models.md`, section 3): each job's recorded cost, and a
+/// started job with none at [`JobCostMedians::of`] its step and tier.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct BrakeSpend {
+    /// The tokens the jobs reported, input plus output.
     pub tokens: i64,
-    /// Reported and estimated tokens, each times its job's weight.
-    pub weighted: i64,
-    /// The jobs counted at the estimate.
-    pub estimated: i64,
+    /// Recorded and estimated cost, in USD.
+    pub cost_usd: f64,
+    /// The part of `cost_usd` the runner itself estimated. A cost whose
+    /// record lacks the flag counts as estimated: it is not known to be exact.
+    pub runner_estimated_usd: f64,
+    /// The jobs with no cost counted at a median.
+    pub estimated_jobs: i64,
+    /// The jobs with no cost and no median to take, counted as $0.
+    pub zero_jobs: i64,
 }
 
-/// What every ticket of a repo has spent by [`Weighted`], and which of them
-/// merged, with each merged ticket's cost ([`Spend::cost_usd`]).
+/// The upper median cost of a repo's jobs that recorded one, by step and the
+/// tier recorded on the job, and by step across tiers.
+#[derive(Debug, Clone, Default)]
+pub struct JobCostMedians {
+    by_tier: HashMap<(String, String), f64>,
+    by_step: HashMap<String, f64>,
+}
+
+impl JobCostMedians {
+    /// What a job of `kind` run under `tier` with no cost counts as: the
+    /// median of its step and tier, else of its step across tiers, else
+    /// `None`, which counts as $0.
+    pub fn of(&self, kind: &str, tier: Option<&str>) -> Option<f64> {
+        tier.and_then(|tier| self.by_tier.get(&(kind.to_string(), tier.to_string())))
+            .or_else(|| self.by_step.get(kind))
+            .copied()
+    }
+}
+
+/// A repo's job cost medians, and what each of its merged tickets spent.
 #[derive(Debug, Clone, Default)]
 pub struct RepoSpends {
-    pub tickets: HashMap<TicketId, Weighted>,
-    pub merged: Vec<TicketId>,
-    pub merged_costs: Vec<Option<f64>>,
+    pub medians: JobCostMedians,
+    pub merged: Vec<BrakeSpend>,
+}
+
+/// One model job as the brake reads it.
+struct CostRow {
+    ticket: i64,
+    kind: String,
+    tier: Option<String>,
+    tokens: Option<i64>,
+    cost_usd: Option<f64>,
+    runner_estimated: bool,
+    started: bool,
+}
+
+fn upper_median(mut values: Vec<f64>) -> f64 {
+    values.sort_unstable_by(f64::total_cmp);
+    values[values.len() / 2]
+}
+
+/// Fold a ticket's rows into what it spent. A job never started (no handle)
+/// spent nothing.
+fn brake_spend<'a>(
+    rows: impl Iterator<Item = &'a CostRow>,
+    medians: &JobCostMedians,
+) -> BrakeSpend {
+    let mut spend = BrakeSpend::default();
+    for row in rows {
+        spend.tokens += row.tokens.unwrap_or(0);
+        match row.cost_usd {
+            Some(cost) => {
+                spend.cost_usd += cost;
+                if row.runner_estimated {
+                    spend.runner_estimated_usd += cost;
+                }
+            }
+            None if row.started => match medians.of(&row.kind, row.tier.as_deref()) {
+                Some(median) => {
+                    spend.cost_usd += median;
+                    spend.estimated_jobs += 1;
+                }
+                None => spend.zero_jobs += 1,
+            },
+            None => {}
+        }
+    }
+    spend
 }
 
 /// A repo's main turning red or green, as `yardd` read it.
@@ -121,95 +187,97 @@ impl Store {
         }
     }
 
-    /// What each ticket of `repo` spent by [`Weighted`], and which merged.
-    /// A job recorded with no weight counts at weight 1; a check, and a job
-    /// that has not ended, are not counted, and a job never started (no
-    /// handle) is not estimated.
-    pub fn repo_spends(&self, repo: &str) -> Result<RepoSpends, StoreError> {
-        let mut statement = self.conn.prepare(
-            "SELECT tickets.id, jobs.kind, jobs.tokens, COALESCE(jobs.weight, 1),
-                    jobs.handle IS NOT NULL
+    /// The model jobs (any but a check) of the tickets `filter` picks, a
+    /// clause on `tickets` with one parameter.
+    fn cost_rows(
+        &self,
+        filter: &str,
+        value: &dyn rusqlite::ToSql,
+    ) -> Result<Vec<CostRow>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT tickets.id, jobs.kind, jobs.tier, jobs.tokens, jobs.cost_usd,
+                    COALESCE(jobs.cost_estimated, 1) = 1, jobs.handle IS NOT NULL
              FROM jobs JOIN runs ON runs.id = jobs.run_id
              JOIN tickets ON tickets.id = runs.ticket_id
-             WHERE tickets.repo = ?1 AND jobs.kind != ?2 AND jobs.state IS NOT NULL",
-        )?;
+             WHERE {filter} AND jobs.kind != ?2"
+        ))?;
         let check = super::text(&JobKind::Check)?;
-        let rows: Vec<(i64, String, Option<i64>, i64, bool)> = statement
-            .query_map(params![repo, check], |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                ))
+        let rows = statement
+            .query_map(params![value, check], |row| {
+                Ok(CostRow {
+                    ticket: row.get(0)?,
+                    kind: row.get(1)?,
+                    tier: row.get(2)?,
+                    tokens: row.get(3)?,
+                    cost_usd: row.get(4)?,
+                    runner_estimated: row.get(5)?,
+                    started: row.get(6)?,
+                })
             })?
             .collect::<Result<_, _>>()?;
-        // The upper median of the reported tokens of each kind.
-        let mut reported: HashMap<&str, Vec<i64>> = HashMap::new();
-        for (_, kind, tokens, _, _) in &rows {
-            if let Some(tokens) = tokens {
-                reported.entry(kind).or_default().push(*tokens);
+        Ok(rows)
+    }
+
+    /// The upper median cost of `repo`'s jobs by step and tier, and what
+    /// each of its merged tickets spent by [`BrakeSpend`].
+    pub fn repo_spends(&self, repo: &str) -> Result<RepoSpends, StoreError> {
+        let rows = self.cost_rows("tickets.repo = ?1", &repo)?;
+        let mut by_tier: HashMap<(String, String), Vec<f64>> = HashMap::new();
+        let mut by_step: HashMap<String, Vec<f64>> = HashMap::new();
+        for row in &rows {
+            let Some(cost) = row.cost_usd else { continue };
+            by_step.entry(row.kind.clone()).or_default().push(cost);
+            if let Some(tier) = &row.tier {
+                let key = (row.kind.clone(), tier.clone());
+                by_tier.entry(key).or_default().push(cost);
             }
         }
-        let medians: HashMap<&str, i64> = reported
-            .into_iter()
-            .map(|(kind, mut tokens)| {
-                tokens.sort_unstable();
-                (kind, tokens[tokens.len() / 2])
-            })
-            .collect();
+        let medians = JobCostMedians {
+            by_tier: by_tier
+                .into_iter()
+                .map(|(k, v)| (k, upper_median(v)))
+                .collect(),
+            by_step: by_step
+                .into_iter()
+                .map(|(k, v)| (k, upper_median(v)))
+                .collect(),
+        };
         let mut merged = self.conn.prepare(
             "SELECT id FROM tickets WHERE repo = ?1 AND EXISTS (
                  SELECT 1 FROM events
                  WHERE events.ticket_id = tickets.id AND events.name = 'merge.done')",
         )?;
-        let merged = merged
-            .query_map([repo], |row| Ok(TicketId(row.get(0)?)))?
+        let merged: Vec<i64> = merged
+            .query_map([repo], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
-        let merged_costs = self
-            .merged_spends(repo)?
+        let merged = merged
             .into_iter()
-            .map(|spend| spend.cost_usd)
+            .map(|id| brake_spend(rows.iter().filter(|row| row.ticket == id), &medians))
             .collect();
-        let mut spends = RepoSpends {
-            tickets: HashMap::new(),
-            merged,
-            merged_costs,
-        };
-        for (ticket, kind, tokens, weight, started) in &rows {
-            let ticket = TicketId(*ticket);
-            let spend = spends.tickets.entry(ticket).or_default();
-            match tokens {
-                Some(tokens) => {
-                    spend.tokens += tokens;
-                    spend.weighted += tokens * weight;
-                }
-                // A kind none of whose jobs ever reported counts as zero,
-                // and a job never started spent nothing.
-                None if *started => {
-                    if let Some(median) = medians.get(kind.as_str()) {
-                        spend.weighted += median * weight;
-                        spend.estimated += 1;
-                    }
-                }
-                None => {}
-            }
-        }
-        Ok(spends)
+        Ok(RepoSpends { medians, merged })
     }
 
-    /// How many ended jobs that started reported no tokens, by step (job
-    /// kind). A step none of whose jobs ever reported is counted as zero by
-    /// the spend brake, so this is the blind spot made visible. A check is
-    /// not a model job, and a job never started (no handle) is left out.
-    pub fn jobs_without_tokens(
+    /// What `ticket` spent by [`BrakeSpend`], its jobs with no cost counted
+    /// at `medians`.
+    pub fn brake_spend(
         &self,
-    ) -> Result<std::collections::BTreeMap<String, i64>, StoreError> {
+        ticket: TicketId,
+        medians: &JobCostMedians,
+    ) -> Result<BrakeSpend, StoreError> {
+        let rows = self.cost_rows("tickets.id = ?1", &ticket.0)?;
+        Ok(brake_spend(rows.iter(), medians))
+    }
+
+    /// How many ended jobs that started recorded no cost, by step (job
+    /// kind). The spend brake counts such a job at a median, and as $0 when
+    /// its step has no job with a cost, so this is the blind spot made
+    /// visible. A check is not a model job, and a job never started (no
+    /// handle) is left out.
+    pub fn jobs_without_cost(&self) -> Result<std::collections::BTreeMap<String, i64>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT jobs.kind, COUNT(*) FROM jobs
              WHERE jobs.kind != ?1 AND jobs.state IS NOT NULL
-               AND jobs.handle IS NOT NULL AND jobs.tokens IS NULL
+               AND jobs.handle IS NOT NULL AND jobs.cost_usd IS NULL
              GROUP BY jobs.kind",
         )?;
         let check = super::text(&JobKind::Check)?;

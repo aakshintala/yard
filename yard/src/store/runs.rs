@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::{Held, Store, StoreError, parsed, text};
 use crate::ports::job_runner::{JobKind, JobModel, JobState, Usage};
-use crate::types::{CommitSha, JobId, RunId, TicketId, Timestamp};
+use crate::types::{CommitSha, JobId, RunId, TicketId, Tier, Timestamp};
 
 /// One conductor invocation on a ticket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -310,17 +310,23 @@ impl Store {
         })
     }
 
-    /// Record the entry a job is started on: its model, family, provider
-    /// and spend weight, before the runner is asked to start it.
-    pub fn set_job_model(&self, job: JobId, model: &JobModel) -> Result<(), StoreError> {
+    /// Record the entry a job is started on: its model, family and
+    /// provider, and the tier whose list it was picked from, before the
+    /// runner is asked to start it.
+    pub fn set_job_model(
+        &self,
+        job: JobId,
+        model: &JobModel,
+        tier: Tier,
+    ) -> Result<(), StoreError> {
         self.conn.execute(
-            "UPDATE jobs SET model = ?2, family = ?3, provider = ?4, weight = ?5 WHERE id = ?1",
+            "UPDATE jobs SET model = ?2, family = ?3, provider = ?4, tier = ?5 WHERE id = ?1",
             params![
                 job.0,
                 model.model,
                 model.family,
                 model.provider,
-                model.weight
+                tier.to_string()
             ],
         )?;
         Ok(())
@@ -745,7 +751,7 @@ mod tests {
         let record = |run, ticket, kind, family: &str| {
             let job = store.new_job(run, ticket, kind).unwrap().id;
             store
-                .set_job_model(job, &JobModel::of("some/model", family))
+                .set_job_model(job, &JobModel::of("some/model", family), Tier::Normal)
                 .unwrap();
         };
         record(run, id, JobKind::Build, "claude");

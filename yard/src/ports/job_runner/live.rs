@@ -124,8 +124,6 @@ pub struct Model {
     pub family: String,
     /// The subscription the model draws on.
     pub provider: String,
-    /// What a token on this entry costs against the list's cheapest.
-    pub weight: u32,
 }
 
 impl Model {
@@ -1655,7 +1653,6 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
                     model: entry.name(),
                     family: entry.family.clone(),
                     provider: entry.provider.clone(),
-                    weight: entry.weight,
                 };
                 return Pick {
                     chosen: Some(chosen),

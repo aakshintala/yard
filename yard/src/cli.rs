@@ -1002,7 +1002,6 @@ fn models(models: &crate::config::Models) -> HashMap<(JobKind, Tier), Vec<live_j
         effort: model.effort.clone(),
         family: model.family.clone(),
         provider: model.provider(),
-        weight: model.weight,
     };
     let steps = [
         (JobKind::Diagnose, &models.diagnose),
