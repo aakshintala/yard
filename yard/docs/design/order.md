@@ -69,7 +69,7 @@ Rejected: ordering build slots, model quota and merges by priority. None of them
 - The mark exempts that ticket only: tickets blocking it gain the priority of section 3 and stay held with the rest of the repo. A fix that needs another ticket merged first marks both.
 - Pause still holds it.
 
-Each use appends `ticket.fixes_main` {`by`, `set`, `why`}. A start or a merge made under the mark appends `main.hold_passed` {`ticket`}.
+Each use appends `ticket.fixes_main` {`by`, `set`, `why`}. A start or a merge made under the mark appends `main.hold_passed` {`ticket`, `step`} and sends the owner a `report`: "<ticket> started while main is red, as its fix (marked by <role>: <why>)", or "merged" for the merge. The red-main thread is not written by anything yet (console-api.md); when it is, these lines belong in it.
 
 Rejected: letting every `urgent` ticket through a red main. The hold exists so that nothing lands on a base that cannot be checked; one named exception is the way out, and a level many tickets carry would be a bypass.
 
@@ -101,7 +101,7 @@ Rejected: importing a later milestone's tickets as `low`. The milestone key of s
 | contracts.md Store | Tickets gain `priority` (`urgent`, `normal`, `low`; default `normal`), `priority_by`, `priority_why`, `fixes_main` |
 | contracts.md Store | The ready list is ordered by effective priority, effective milestone, id |
 | contracts.md Service | A red main does not hold the start or the merge of a ticket marked `fixes_main` in that repo |
-| contracts.md Events | New `ticket.priority` {`level`, `by`, `why`}, `ticket.fixes_main` {`by`, `set`, `why`}, `main.hold_passed` {`ticket`} |
+| contracts.md Events | New `ticket.priority` {`level`, `by`, `why`}, `ticket.fixes_main` {`by`, `set`, `why`}, `main.hold_passed` {`ticket`, `step`} |
 | contracts.md CLI | `yard ticket new --priority`, `--why`, `--fixes-main`; `yard ticket priority`; `yard ticket fixes-main`; `yard ticket ready` prints effective priority |
 | contracts.md Configuration | `[repos."<owner>/<name>"] milestones`; `[repos."<owner>/<name>".import] low_labels`, `fixes_main_labels` |
 | identities.md section 1 | `ticket priority` and `ticket fixes-main` are in every role's shared set; a lane token is refused |
@@ -133,7 +133,7 @@ Blocked by move.md ticket V1.
 Blocked by O1.
 
 - [ ] `yard ticket new --fixes-main` and `yard ticket fixes-main [--clear]` set and clear the mark for any role or `owner`, refuse a lane, require `--why` when setting, and append `ticket.fixes_main`.
-- [ ] While its repo's main is red a marked ticket is started by the dispatcher and its merge is not held; `main.hold_passed` is appended for each. Its checks and reviews are required as for any ticket.
+- [ ] While its repo's main is red a marked ticket is started by the dispatcher and its merge is not held; for each, `main.hold_passed` is appended and the `report` of section 4 is sent to the owner. Its checks and reviews are required as for any ticket.
 - [ ] Its effective priority is `urgent` while main is red. While main is green the mark adds nothing, and section 3's inheritance still applies.
 - [ ] A ticket blocking a marked ticket is held as any other; a marked ticket is held by a pause.
 - [ ] Tests on the fake `GitHub` and clock: with main red, a marked ticket starts and merges and an unmarked urgent one does neither; after main is green the mark changes nothing; the mark is gone after the ticket closes.
