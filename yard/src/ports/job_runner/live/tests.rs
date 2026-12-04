@@ -738,7 +738,11 @@ fn the_record_fields_read_are_these_and_the_documented_record_has_them() {
             "/status",
             "/result/text",
             "/result/usage/inputTokens",
-            "/result/usage/outputTokens"
+            "/result/usage/outputTokens",
+            "/result/usage/cacheReadTokens",
+            "/result/usage/cacheWriteTokens",
+            "/result/costUsd",
+            "/result/costEstimated"
         ]
     );
     let documented = r#"{"status":"DONE","result":{"status":"DONE","text":"Renamed the helper in 4 files.\n\nSTATUS: DONE","sessionId":"7c1e0a52-3b9f-4e0c-9a55-0d6f1b2c8e41","backend":"cursor","model":"model-id","usage":{"inputTokens":18234,"outputTokens":1207,"cacheReadTokens":9100,"cacheWriteTokens":0},"costUsd":0.0148,"costEstimated":true,"durationMs":84213,"jobId":"d2f4a8e6-51c7-4b3a-8f90-6e1a7c3b5d02"},"supervisorPid":48213}"#;
@@ -759,7 +763,35 @@ fn the_record_fields_read_are_these_and_the_documented_record_has_them() {
         runner.wait_for(&job, MINUTE).unwrap(),
         Some(JobState::Succeeded)
     );
-    assert_eq!(runner.result(&job).unwrap().tokens, Some(7));
+    let result = runner.result(&job).unwrap();
+    assert_eq!(result.tokens, Some(7));
+    // A record with only input and output leaves the rest unknown.
+    assert_eq!(
+        result.usage,
+        Usage {
+            input_tokens: Some(3),
+            output_tokens: Some(4),
+            ..Usage::default()
+        }
+    );
+
+    // The documented record gives all six.
+    fs::write(setup.bin("record.json"), documented).unwrap();
+    let job = runner
+        .start("t-3-build-1-2", &setup.spec(JobKind::Build))
+        .unwrap();
+    runner.wait_for(&job, MINUTE).unwrap();
+    assert_eq!(
+        runner.result(&job).unwrap().usage,
+        Usage {
+            input_tokens: Some(18_234),
+            output_tokens: Some(1_207),
+            cache_read_tokens: Some(9_100),
+            cache_write_tokens: Some(0),
+            cost_usd: Some(0.0148),
+            cost_estimated: Some(true),
+        }
+    );
 }
 
 #[test]

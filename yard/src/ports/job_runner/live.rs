@@ -50,7 +50,7 @@ use serde_json::Value;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
     CheckEnd, CheckFailure, Description, JobHandle, JobKind, JobModel, JobOutput, JobResult,
-    JobRunner, JobSpec, JobState, Pick,
+    JobRunner, JobSpec, JobState, Pick, Usage,
 };
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
@@ -62,6 +62,10 @@ const STATUS: &str = "/status";
 const TEXT: &str = "/result/text";
 const INPUT_TOKENS: &str = "/result/usage/inputTokens";
 const OUTPUT_TOKENS: &str = "/result/usage/outputTokens";
+const CACHE_READ_TOKENS: &str = "/result/usage/cacheReadTokens";
+const CACHE_WRITE_TOKENS: &str = "/result/usage/cacheWriteTokens";
+const COST_USD: &str = "/result/costUsd";
+const COST_ESTIMATED: &str = "/result/costEstimated";
 
 /// `delegate watch` exits 0 when every job has ended and 1 when `--timeout`
 /// ran out with a job still `RUNNING`. Any other code is an error.
@@ -83,7 +87,18 @@ const STOP_WAIT: Duration = Duration::from_secs(2);
 /// prints the job id on its first stdout line, `watch --timeout` exits 0 once
 /// the job has ended and 1 on a timeout, and `status` prints `<id>: <STATE>`
 /// first, which says whether a job that did not end is still running.
-pub const RECORD_FIELDS: [&str; 4] = [STATUS, TEXT, INPUT_TOKENS, OUTPUT_TOKENS];
+/// Of these, the cache counts and the cost are optional: a record without
+/// them, or with one that is malformed, leaves that field unknown.
+pub const RECORD_FIELDS: [&str; 8] = [
+    STATUS,
+    TEXT,
+    INPUT_TOKENS,
+    OUTPUT_TOKENS,
+    CACHE_READ_TOKENS,
+    CACHE_WRITE_TOKENS,
+    COST_USD,
+    COST_ESTIMATED,
+];
 
 /// The fenced block a review job ends with:
 /// `{"findings": [{"text": "...", "cause": "implementation"}, ...]}`.
@@ -1609,6 +1624,24 @@ fn tokens(record: &Value) -> Result<Option<u64>, ()> {
     }
 }
 
+/// Every count and the cost the record gives; what it lacks, or gives in a
+/// form that is not a whole count, a finite non-negative cost or a bool, is
+/// unknown.
+fn usage(record: &Value) -> Usage {
+    let count = |field| record.pointer(field).and_then(Value::as_u64);
+    Usage {
+        input_tokens: count(INPUT_TOKENS),
+        output_tokens: count(OUTPUT_TOKENS),
+        cache_read_tokens: count(CACHE_READ_TOKENS),
+        cache_write_tokens: count(CACHE_WRITE_TOKENS),
+        cost_usd: record
+            .pointer(COST_USD)
+            .and_then(Value::as_f64)
+            .filter(|cost| cost.is_finite() && *cost >= 0.0),
+        cost_estimated: record.pointer(COST_ESTIMATED).and_then(Value::as_bool),
+    }
+}
+
 /// A job succeeded only when `delegate` printed a record that says `DONE` or
 /// `DONE_WITH_CONCERNS` (what a reviewer with findings ends on: the job did
 /// its work, and the check and the reviews judge the result), its text is a string holding the output its kind must end with, and its
@@ -1820,6 +1853,7 @@ impl JobRunner for LiveJobRunner {
         let failed_launch = |log: &str| JobResult {
             log: dir.join(log).display().to_string(),
             tokens: None,
+            usage: Usage::default(),
             output: JobOutput::None,
         };
         if kind == JobKind::Check {
@@ -1837,6 +1871,7 @@ impl JobRunner for LiveJobRunner {
             return Ok(JobResult {
                 log: dir.join("stdout").display().to_string(),
                 tokens: None,
+                usage: Usage::default(),
                 output: JobOutput::Check {
                     failed,
                     failed_on_base,
@@ -1881,6 +1916,7 @@ impl JobRunner for LiveJobRunner {
         Ok(JobResult {
             log: log.display().to_string(),
             tokens: record.and_then(|record| tokens(record).ok().flatten()),
+            usage: record.map(usage).unwrap_or_default(),
             output: output.unwrap_or(JobOutput::None),
         })
     }
