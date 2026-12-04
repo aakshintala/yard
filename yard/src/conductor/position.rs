@@ -2,6 +2,7 @@
 //! Pure: no clock, no store, no network.
 
 use super::event::Event;
+use super::evidence::Note as EvidenceNote;
 use super::measure::Full;
 use super::rounds::Rounds;
 use super::step::{ParkReason, ParkReport, Step, Wait};
@@ -66,6 +67,11 @@ pub struct Facts {
     pub fix_findings: Vec<FindingId>,
     /// Of those, the ones the last fix's report claims no fix for.
     pub fix_unclaimed: Vec<FindingId>,
+    /// The notes on the last fix's `EVIDENCE` blocks.
+    pub fix_evidence_notes: Vec<EvidenceNote>,
+    /// Each finding's latest evidence, with the fix job that gave it, in
+    /// the order the findings first got one.
+    pub evidence: Vec<(FindingId, JobId, String)>,
     /// The findings surveyor settled. Settlement is final: a verify that
     /// names one, before or after, does not open it again.
     pub settled: Vec<FindingId>,
@@ -464,6 +470,7 @@ impl Facts {
                     report,
                     findings,
                     unclaimed,
+                    evidence_notes,
                     ..
                 } => {
                     // A CI fix sent no findings: on a fix still waiting on its
@@ -474,6 +481,7 @@ impl Facts {
                     if first {
                         facts.fix_findings = findings.clone();
                         facts.fix_unclaimed = unclaimed.clone();
+                        facts.fix_evidence_notes = evidence_notes.clone();
                         facts.fix_base = before;
                         facts.fix_report = report.clone();
                     }
@@ -485,6 +493,12 @@ impl Facts {
                     facts.check_failed = None;
                     facts.fix_unverified = true;
                     facts.fixes += 1;
+                }
+                Event::FindingEvidence { job, finding, text } => {
+                    match facts.evidence.iter_mut().find(|(of, ..)| of == finding) {
+                        Some(entry) => *entry = (*finding, *job, text.clone()),
+                        None => facts.evidence.push((*finding, *job, text.clone())),
+                    }
                 }
                 Event::Verified { open, surveyor, .. } => {
                     let live = |ids: &[FindingId]| -> Vec<FindingId> {
@@ -1103,6 +1117,7 @@ mod tests {
             report: None,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         }];
         events.extend(shipped(&commit));
         events.push(Event::Verified {
@@ -1232,6 +1247,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         assert_eq!(at(&events, None), Position::Run(Step::Check));
         events.extend(shipped("c2"));
@@ -1257,6 +1273,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         events.extend(shipped("c2"));
         events.push(Event::FindingsSettled {
@@ -1574,6 +1591,7 @@ mod tests {
             report: None,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         let facts = Facts::fold(&events);
         assert_eq!(facts.fix_owed, None);
@@ -1626,6 +1644,7 @@ mod tests {
             report: Some("fix-1.log".to_string()),
             findings: vec![FindingId(1)],
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         events.extend(shipped("f1"));
         events.pop();
@@ -1640,6 +1659,7 @@ mod tests {
             report: Some("fix-2.log".to_string()),
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         let facts = Facts::fold(&events);
         assert_eq!(facts.head, Some(sha("f2")));
@@ -1660,6 +1680,7 @@ mod tests {
             round: 5,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         let derived = position(TicketKind::Task.into(), &events, None);
         assert_eq!(derived.position, Position::Run(Step::Check));
@@ -2250,6 +2271,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         events.extend(shipped("c2"));
         assert_eq!(Facts::fold(&events).fix_base, Some(sha("c1")));
@@ -2297,6 +2319,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         events.extend(shipped("c2"));
         events.push(Event::FindingsSettled {
@@ -2395,6 +2418,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         events.push(Event::WorktreeMoved { commit: sha("x9") });
         events.extend(shipped("x9"));

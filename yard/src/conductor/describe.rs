@@ -1,8 +1,10 @@
 //! The PR body (descriptions.md, section 4): the link line, the ticket's
 //! problem and outcome, what the lane changed and how to check it, the
-//! ticket's Done when, the decisions and a role's note. Pure text: the
-//! conductor reads the ticket, the jobs' reports and the decisions, and
-//! the GitHub port redacts what is sent.
+//! ticket's Done when, the decisions, the fix jobs' evidence and a role's
+//! note. Pure text: the conductor reads the ticket, the jobs' reports, the
+//! decisions and the evidence, and the GitHub port redacts what is sent.
+
+use crate::types::{FindingId, JobId};
 
 /// The most lines a `CHANGED:` or `CHECK:` block shows.
 pub const BLOCK_LINES: usize = 5;
@@ -18,6 +20,9 @@ pub struct Parts<'a> {
     pub check: Option<Vec<String>>,
     /// Each role decision as its list line.
     pub decisions: Vec<String>,
+    /// Each finding's latest `EVIDENCE` block: the finding, the fix job
+    /// that gave it and its text.
+    pub evidence: Vec<(FindingId, JobId, String)>,
     pub note: Option<&'a str>,
 }
 
@@ -54,6 +59,23 @@ pub fn render(parts: &Parts<'_>) -> String {
     if !parts.decisions.is_empty() {
         sections.push(format!("## Decisions\n\n{}", parts.decisions.join("\n")));
     }
+    if !parts.evidence.is_empty() {
+        let entries: Vec<String> = parts
+            .evidence
+            .iter()
+            .map(|(finding, job, text)| {
+                format!(
+                    "- F-{finding}, from fix job {job}:\n\n{}",
+                    quoted(text, "  ")
+                )
+            })
+            .collect();
+        sections.push(format!(
+            "## Evidence\n\nWhat a fix job measured or found for a finding that asked for it, \
+             the latest for each. It is the job's claim; a verify checks it.\n\n{}",
+            entries.join("\n\n")
+        ));
+    }
     if let Some(note) = parts.note {
         sections.push(format!("---\n\n{note}"));
     }
@@ -82,7 +104,7 @@ pub fn block(report: &str, name: &str) -> Option<Vec<String>> {
 }
 
 /// A line such as `STATUS: DONE`, `CHECK:` or `F-3: FIXED`.
-fn starts_block(line: &str) -> bool {
+pub(super) fn starts_block(line: &str) -> bool {
     let Some((label, _)) = line.split_once(':') else {
         return false;
     };
@@ -91,6 +113,14 @@ fn starts_block(line: &str) -> bool {
         && label
             .chars()
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+/// `text` as a Markdown quote, each line after `indent`.
+pub(super) fn quoted(text: &str, indent: &str) -> String {
+    text.lines()
+        .map(|line| format!("{indent}> {line}").trim_end().to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The block as a list, cut at [`BLOCK_LINES`] with a line saying how many
@@ -244,6 +274,11 @@ mod tests {
             changed: Some(vec!["The widget holds three.".to_string()]),
             check: Some(vec!["`cargo test widget`: 3 pass".to_string()]),
             decisions: vec!["- D-1-1 (surveyor): keep it".to_string()],
+            evidence: vec![(
+                FindingId(454),
+                JobId(812),
+                "200 of 200 runs passed".to_string(),
+            )],
             note: Some("A note."),
         };
         let body = render(&parts);
@@ -255,6 +290,8 @@ mod tests {
             "## How to check\n\n- `cargo test widget`: 3 pass",
             "## Done when\n\n- [ ] a test",
             "## Decisions\n\n- D-1-1 (surveyor): keep it",
+            "## Evidence\n\n",
+            "- F-454, from fix job 812:\n\n  > 200 of 200 runs passed",
             "---\n\nA note.",
         ];
         let at: Vec<usize> = order.iter().map(|part| body.find(part).unwrap()).collect();
