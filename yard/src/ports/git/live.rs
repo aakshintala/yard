@@ -536,11 +536,13 @@ fn marker(line: &str, kind: char) -> bool {
 /// Where a removed line of a conflicted file stands among the conflict
 /// regions git's own merge left in it: the markers are the removed lines
 /// from `<<<<<<<` to `>>>>>>>`; a line that looks like one outside a region
-/// is the file's own. A removed line of exactly seven `=` inside a region
-/// cannot be told from the separator, and is taken for it.
+/// is the file's own. A region has one separator: the first removed line of
+/// exactly seven `=` in it. Later ones are the file's own text (a Markdown
+/// rule), whichever side wrote them, and are counted.
 #[derive(Default)]
 struct Markers {
     inside: bool,
+    separated: bool,
 }
 
 impl Markers {
@@ -549,13 +551,18 @@ impl Markers {
         match self.inside {
             false if marker(line, '<') => {
                 self.inside = true;
+                self.separated = false;
                 true
             }
             true if marker(line, '>') => {
                 self.inside = false;
                 true
             }
-            true => marker(line, '|') || marker(line, '='),
+            true if marker(line, '=') && !self.separated => {
+                self.separated = true;
+                true
+            }
+            true => marker(line, '|'),
             false => false,
         }
     }
@@ -2077,6 +2084,23 @@ mod tests {
             &[],
         );
         // The 101 rule lines and main's `theirs`.
+        assert_eq!(counts(&resolution), [("file".to_string(), true, 0, 102)]);
+    }
+
+    #[test]
+    fn seven_equals_lines_inside_a_conflict_region_are_counted_but_the_separator() {
+        // 101 Markdown rules the branch wrote in the conflicted lines, which
+        // the resolution drops: only the one real separator is a marker.
+        let mine = "=======\n".repeat(101) + "mine\n";
+        let resolution = resolved_as(
+            b"base\n",
+            mine.as_bytes(),
+            b"theirs\n",
+            "main moves",
+            b"mine\n",
+            &[],
+        );
+        // The 101 rules and main's `theirs`.
         assert_eq!(counts(&resolution), [("file".to_string(), true, 0, 102)]);
     }
 
