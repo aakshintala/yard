@@ -54,7 +54,9 @@ pub use owner_said::{
 };
 pub use parks::{PARK_MOVED, Park, ParkRouting, is_annotation, last_record};
 pub use posts::{
-    NewPost, OWNER, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic, red_main_title,
+    HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostFilter,
+    PostKind, QuestionBody, QuestionOption, Topic, check_headline, closed_headline, fit_headline,
+    post_headline, red_main_title,
 };
 pub use reviews::{Cause, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;

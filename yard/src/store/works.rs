@@ -369,6 +369,7 @@ impl Store {
             kind: PostKind::Event,
             ticket: root.ticket,
             reply_to: Some(root.id),
+            headline: Some(super::posts::fit_headline(&body)),
             body,
             topic: Some(root.id),
             tags: Vec::new(),
