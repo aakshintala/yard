@@ -779,6 +779,7 @@ impl World {
                 state,
                 run,
                 queued: false,
+                platform: None,
             });
         }
         Some(PrRead::Ready(PrSnapshot {
@@ -1450,6 +1451,7 @@ fn green(head: &str) -> PrRead {
             state: CheckState::Passed,
             run: None,
             queued: false,
+            platform: None,
         }],
         conflicting: false,
         behind: false,

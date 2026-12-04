@@ -604,6 +604,20 @@ impl Console {
                 })
             })
             .collect();
+        let conditions: Vec<Value> = store
+            .open_conditions()?
+            .into_iter()
+            .map(|open| {
+                json!({
+                    "name": open.name,
+                    "role": open.role,
+                    "since": open.since.0,
+                    "tickets": open.tickets,
+                    "alerted": open.alerted,
+                    "detail": open.detail,
+                })
+            })
+            .collect();
         let trouble: Vec<Value> = store
             .unstarted()?
             .into_iter()
@@ -623,6 +637,7 @@ impl Console {
                 "reason": state.pause_reason,
             },
             "mains": mains,
+            "conditions": conditions,
             "quota": [],
             "backup": {
                 "last_at": newest_backup(&self.config.service.backup_dir).map(|at| at.0),

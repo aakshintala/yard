@@ -272,10 +272,11 @@ worker_token_days = 30
 # may = ["workflows"]
 # may_not = []
 
-# How long a wait lasts before yardd tells the owner (docs/design/parks.md,
-# section 1). A CI outage alerts after alert_after_minutes; a ticket that has
-# waited ci_minutes on one head's checks alerts as a queued job. Each ends
-# with a note to the owner when it clears.
+# How long a wait lasts before yardd tells the role that can act
+# (docs/design/parks.md, section 1). A GitHub outage, a host that is down and
+# a red main alert after alert_after_minutes; a ticket that has waited
+# ci_minutes on one head's checks alerts switchyard, and the owner too when a
+# required job is queued. Each ends with a note when it clears.
 [waits]
 alert_after_minutes = 30
 ci_minutes = 60
