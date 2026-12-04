@@ -158,6 +158,8 @@ pub enum StoreError {
     DueByPost,
     #[error("only yardd writes a post of kind park, when a ticket parks")]
     ParkByPost,
+    #[error("only the console writes a post of kind action, when the owner presses a button")]
+    ActionByPost,
     /// A board rule of threads with several members refused the post.
     #[error("{0}")]
     Board(String),

@@ -38,7 +38,7 @@ use crate::conductor::{
 use crate::config::Config;
 use crate::ports::clock::Clock;
 use crate::ports::github::BaseCi;
-use crate::service::{Lanes, Shared, State, holder};
+use crate::service::{Lanes, ServiceError, Shared, State, holder};
 use crate::store::{
     BrakeSpend, Caps, EventRow, RepoSpends, Store, StoreError, Ticket, TicketKind, TicketState,
 };
@@ -1049,16 +1049,25 @@ fn no_model_notice(
 fn stop_jobs(lanes: &dyn Lanes, shared: &Shared, id: TicketId, keys: Option<&[String]>) {
     let stopped = lanes.stop_jobs(id, keys, shared);
     let mut state = shared.lock();
-    if let Err(error) = &stopped {
+    if keys.is_none() {
+        note_stop(&mut state, id, &stopped);
+    } else if let Err(error) = &stopped {
         eprintln!("yardd: stopping {id}'s jobs: {error}");
     }
-    if keys.is_none() {
-        match stopped {
-            Ok(()) => state.unlisted.remove(&id),
-            Err(_) => state.unlisted.insert(id),
-        };
-    }
     state.running.remove(&id);
+}
+
+/// Record the result of a stop of all of `id`'s jobs: a stop that failed
+/// before the jobs were listed leaves the ticket in `unlisted`, for the next
+/// tick to try again, and one that got through takes it out.
+pub fn note_stop(state: &mut State, id: TicketId, stopped: &Result<(), ServiceError>) {
+    match stopped {
+        Ok(()) => state.unlisted.remove(&id),
+        Err(error) => {
+            eprintln!("yardd: stopping {id}'s jobs: {error}");
+            state.unlisted.insert(id)
+        }
+    };
 }
 
 /// Errors that neither count toward [`MAX_ERRORS`] nor reset the count:
@@ -1116,6 +1125,18 @@ fn park_failed(
     error: &str,
 ) -> Result<(), StoreError> {
     let store = Store::open_configured(config, clock.clone())?;
+    let seen = format!("{MAX_ERRORS} passes in a row ended in an error; the last: {error}");
+    park_here(&store, id, ParkReason::PassFailed, seen)
+}
+
+/// Park the ticket with `reason`, at the step its record puts it at, from
+/// outside a pass: appended by `yardd`, which holds no claim.
+pub fn park_here(
+    store: &Store,
+    id: TicketId,
+    reason: ParkReason,
+    seen: String,
+) -> Result<(), StoreError> {
     let ticket = store.ticket(id)?;
     // An unreadable event is no reason not to park: it may be the error.
     let events: Vec<Event> = store
@@ -1130,8 +1151,8 @@ fn park_failed(
     };
     let report = ParkReport {
         step,
-        reason: ParkReason::PassFailed,
-        seen: format!("{MAX_ERRORS} passes in a row ended in an error; the last: {error}"),
+        reason,
+        seen,
         logs: Vec::new(),
     };
     let (name, payload) = Event::Parked(store.hinted(&ticket.repo, report)).to_row()?;

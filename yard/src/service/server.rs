@@ -338,11 +338,23 @@ impl Server {
             Command::Adopt { ticket, by, note } => {
                 adopted(&self.lanes.adopt(*ticket, named(by)?, note)?)
             }
-            Command::Pause { reason } => {
+            Command::Pause { reason, by } => {
                 let reason = super::pause_reason(reason.as_deref()).map_err(CliError::Usage)?;
+                let actor = by.clone().unwrap_or_else(|| "admin".to_string());
+                // The lock is held from the check to the change, as the
+                // console's button holds it: a pause that changes nothing
+                // writes no post.
                 let mut state = self.shared.lock();
+                let same = state.paused
+                    && state.pause_reason == reason
+                    && state.paused_by.as_deref() == Some(actor.as_str());
+                if !same {
+                    let store = Store::open_configured(&self.config, self.clock.clone())?;
+                    store.action_post(&actor, None, &super::pause_line(reason.as_deref()))?;
+                }
                 state.paused = true;
                 state.pause_reason = reason;
+                state.paused_by = Some(actor);
                 drop(state);
                 self.status()
             }
@@ -350,6 +362,7 @@ impl Server {
                 let mut state = self.shared.lock();
                 state.paused = false;
                 state.pause_reason = None;
+                state.paused_by = None;
                 drop(state);
                 self.status()
             }
@@ -699,8 +712,8 @@ fn command_word(command: &Command) -> String {
 }
 
 /// The actor a command names by argument, when it names one: `--by` on
-/// `ack`, `unpark`, `adopt`, `answer`, `settle`, `close`, `ticket close` and
-/// `ticket tier`, `--from` on `post`, `--role` on `status`,
+/// `ack`, `unpark`, `adopt`, `answer`, `settle`, `pause`, `close`,
+/// `ticket close` and `ticket tier`, `--from` on `post`, `--role` on `status`,
 /// `commitment add` and `lesson add`, and `--by` on `miss` and
 /// `session record`. A `--holder` is not the caller's name: the table
 /// decides who may give one.
@@ -714,6 +727,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Decision {
             command: DecisionCommand::Record { by, .. },
         }
+        | Command::Pause { by, .. }
         | Command::Job {
             command: JobCommand::Stop { by, .. },
         }

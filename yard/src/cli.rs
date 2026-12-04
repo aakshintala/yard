@@ -310,6 +310,12 @@ pub enum Command {
         /// the owner to confirm while one is held.
         #[arg(long)]
         reason: Option<String>,
+        /// Who paused. Under `enforce = "on"` it must be the caller's own
+        /// name; until then what is given here is what
+        /// `launching.paused_by` reports; with none, the caller (`admin`
+        /// for the box's own user).
+        #[arg(long)]
+        by: Option<String>,
     },
     /// Let yardd launch passes again.
     Resume,
@@ -1555,6 +1561,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
             command: SessionCommand::Record { by, .. },
         }
         | Command::Ack { by, .. }
+        | Command::Pause { by, .. }
         | Command::Unpark { by, .. }
         | Command::Adopt { by, .. }
         | Command::Answer { by, .. }
