@@ -440,7 +440,7 @@ fn a_second_401_on_a_cached_token_fails_the_call() {
 }
 
 #[test]
-fn open_pr_returns_the_branch_s_open_pr_and_opens_nothing() {
+fn open_pr_returns_the_branch_s_open_pr_and_sets_its_body() {
     let stub = Stub::start(vec![
         installation(),
         token(1),
@@ -449,11 +449,15 @@ fn open_pr_returns_the_branch_s_open_pr_and_opens_nothing() {
             200,
             &format!("[{}]", pull(7, "open", "null", "c1")),
         ),
+        reply("PATCH /repos/example/widgets/pulls/7", 200, "{}"),
     ]);
     let h = harness(&stub, "existing");
 
     assert_eq!(h.github.open_pr(&open_pr_request()).unwrap(), PrNumber(7));
-    assert_eq!(stub.sent().len(), 3);
+    // It opens nothing, and sets the request's body on the PR it found.
+    assert_eq!(stub.sent().len(), 4);
+    assert_eq!(stub.sent()[3].line, "PATCH /repos/example/widgets/pulls/7");
+    assert!(stub.sent()[3].body.contains(&open_pr_request().body));
     assert_eq!(jwt_claims(&stub.sent()[0].authorization)["iss"], "101");
 }
 
@@ -1054,6 +1058,7 @@ fn a_branch_name_with_an_ampersand_is_searched_whole() {
             200,
             &format!("[{}]", pull(7, "open", "null", "c1")),
         ),
+        reply("PATCH /repos/example/widgets/pulls/7", 200, "{}"),
     ]);
     let h = harness(&stub, "encoded");
     let request = OpenPr {
@@ -1079,6 +1084,7 @@ fn a_create_that_loses_the_race_returns_the_pr_that_won() {
                 "message": "A pull request already exists for example:yard/t-1."}]}"#,
         ),
         reply(list, 200, &format!("[{}]", pull(9, "open", "null", "c1"))),
+        reply("PATCH /repos/example/widgets/pulls/9", 200, "{}"),
     ]);
     let h = harness(&stub, "race");
 
@@ -1840,4 +1846,45 @@ fn passes_that_find_the_token_missing_together_make_one() {
         .filter(|line| line.starts_with("POST /app/installations/42/access_tokens"))
         .count();
     assert_eq!(made, 1);
+}
+
+#[test]
+fn text_holding_an_installation_token_the_adapter_holds_is_redacted_before_it_is_sent() {
+    let held = "ghs_anInstallationTokenYardHolds";
+    let patch = || {
+        reply(
+            "PATCH /repos/example/widgets/pulls/7",
+            200,
+            r#"{"number": 7, "state": "open"}"#,
+        )
+    };
+    let stub = Stub::start(vec![
+        installation(),
+        reply(
+            "POST /app/installations/42/access_tokens",
+            201,
+            &format!(r#"{{"token": "{held}", "expires_at": "2026-12-01T13:00:00Z"}}"#),
+        ),
+        patch(),
+        patch(),
+    ]);
+    let h = harness(&stub, "held-token");
+    let redactor = crate::ports::github::redact::Redactor::new(
+        Vec::new(),
+        Box::new(|_| false),
+        None,
+        Vec::new(),
+    );
+    let github = crate::ports::github::redact::Redacting {
+        github: &h.github,
+        redactor: &redactor,
+    };
+    // The first call makes the token; the second carries it in its text.
+    github.set_pr_body(REPO, PrNumber(7), "first").unwrap();
+    github
+        .set_pr_body(REPO, PrNumber(7), &format!("the job saw {held}."))
+        .unwrap();
+
+    let sent: Value = serde_json::from_str(&stub.sent()[3].body).unwrap();
+    assert_eq!(sent["body"], "the job saw [redacted].");
 }
