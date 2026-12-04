@@ -58,7 +58,7 @@ Rejected: one token per host shared by its lanes (a lane could then post as any 
 | `post`, `read`, `wait` (board, stage 2) | note or answer, with passkey | yes | yes | yes | yes | `read` and `wait` only | | |
 | Ratify a team decision (stage 2) | | | yes, not its own | yes, not its own | yes, not its own | | | |
 | Append conductor events | | yes | | | | | held, not `review.done` or `verify.done` | `review.done`, `verify.done` for tickets yardd sent it |
-| `gh-token` (agents App installation token) | | yes | | | | own repo, `contents` read | any configured repo, conductor permission set | repo of a ticket yardd sent it, `contents` read |
+| `gh-token` (agents App installation token) | | yes | with the `workflows` grant: a configured repo, with `workflows` (section 5) | the same | the same; held by default | own repo, `contents` read | any configured repo, conductor permission set | repo of a ticket yardd sent it, `contents` read |
 | Restart a role, restart workers, stop a lane | yes, with passkey (console buttons) | yes (CLI) | yes (CLI) | yes (CLI) | yes (CLI) | | | |
 | `token issue`, `list`, `revoke`; `owner enroll`; `review trust-on` | | yes | | | | | | |
 | Post the `yard/review` status | Nobody asks for it: `yardd` posts it from records whose actor is `worker:review` (section 5) |||||||
@@ -70,6 +70,7 @@ The unpark list leaves out `round_limit`, `spend.stopped`, `questions` and `surv
 Roles are team mates who run the factory. A role may do everything except what is kept for the owner, so the three role columns are one permission set, `role`, and every configured role holds all of it:
 - Every configured role gets a token with identity `role:<name>`, and a role named only in the config (such as `coordinator`) holds what `surveyor` holds.
 - A host's ceiling is not a role's: a role raises or lowers a host's lane and build caps, and the effective cap is never above the `capacity` in the worker's own file (worker.md section 6). On a host short of memory that file is the bound that keeps a raised cap from taking the host down.
+- No role command destroys work that cannot be got back. Closing a ticket with no merge used to: the close now keeps the branch's head for 30 days (ticket 17).
 - No command is split between roles. Which role is asked first is a separate thing: a park names its taker (parks.md section 2), a stream has its keeper, a new thread goes to the triage role. Those say who is expected to act, and any role may act.
 - What a role does not hold is what is kept for the owner: issuing and revoking tokens, enrolling a passkey, `review trust-on`, the App keys, a token that can push workflow files (below), a role's `max_tokens_per_day`, the config file, a role's charter, and changing a guard. A setting the owner made by hand (a priority set in the console, a thread the owner started) is changed only by the owner; a role that wants it changed asks.
 - `own role` in a cell means the role acts on its own rows only: a role's commitments and lessons are its own memory, and another role asks it by a post. It is not a permission kept from anyone.
@@ -459,9 +460,9 @@ Done when:
 Depends on: 10; each row is enforced when its command is built.
 
 Done when:
-- [ ] The permission table's rows for `ticket mark`, `note`, `park move`, the `unpark` flags, `job cancel`, `caps`, `cache clear`, `slot run`, `commitment`, `lesson` and `miss` are enforced as written; `own role` and `the park's taker` are checked against the caller's token and the park's `for`.
+- [ ] The permission table's rows for `ticket mark`, `note`, `park move`, the `unpark` flags, `job cancel`, `caps`, `cache clear`, `slot run`, `commitment`, `lesson` and `miss` are enforced as written; `own role` is checked against the caller's token. (`park move` and the `unpark` flags are any role's since ticket 17; no check against the park's `for`.)
 - [ ] A lane token is refused `post`.
-- [ ] Tests: one refusal and one success per new row; a role is refused another role's `lesson add` and `commitment drop`; a role that is not a park's taker is refused `park move` and `unpark --ruling` on it; a lane token's `post` is refused and its `read` is not.
+- [ ] Tests: one refusal and one success per new row; a role is refused another role's `lesson add` and `commitment drop`; a role that is not a park's taker moves it and unparks it with `--ruling`, and the record carries that role; a lane token's `post` is refused and its `read` is not.
 
 ### 14. An owner answer recorded from a role's session
 
@@ -504,6 +505,7 @@ Done when:
 - [ ] `park move` and `unpark --ruling`, `--body`, `--ci-job`, `--waive-proof` are accepted from a role that is not the park's taker; the record carries the actor. The taker is still who the park is for.
 - [ ] `yard caps` raises and lowers for any role; `caps_lower` is gone. A cap a role sets never takes effect above the worker's own `capacity` (worker.md section 6), which is set in the worker's file on its host and is not a role's to change: a test sets a cap over it and the host runs no more than `capacity`. `yard caps` prints the effective cap beside the one asked for when they differ.
 - [ ] A role may run the CLI forms of restart a role, restart workers and stop a lane (console-api.md), `yard activation start` (roles.md), `yard session record` (roles.md), `yard import github` (move.md), `yard ticket edit` on any ticket (descriptions.md), `yard work open --stream` and `yard topic place` (console-api.md).
+- [ ] `ticket close` on a ticket that has not merged first saves the work: the conductor pushes the branch's head to `refs/yard/closed/<ticket>` on the remote before after-merge removes the worktree, the branch and `refs/yard/wip/<branch>`, and the close fails, changing nothing, when that push fails. A ticket with no commit of its own has nothing to save. `yardd` deletes a `refs/yard/closed/` ref 30 days after the close. `yard ticket show` on the closed ticket prints the ref. A test closes a ticket before its push step and fetches its head from the ref.
 - [ ] Still refused for a role, each with a test: `token issue`, `list` and `revoke`; `owner enroll`; `review trust-on`; a `gh-token` with `workflows` without the grant; another role's `lesson` and `commitment` rows; closing a thread the owner started; changing a priority the owner set (order.md); appending `review.done` or `verify.done`.
 - [ ] A lane token and a worker token are refused everything they were refused before; a test runs the table's Lane and Worker columns unchanged.
 - [ ] Tests: a role named only in the config settles, closes a ticket, pauses, raises a cap, cancels a job and moves another role's park.
