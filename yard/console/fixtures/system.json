@@ -75,5 +75,25 @@
       "created_at": 1795900000000,
       "last_used_at": 1796219000000
     }
+  ],
+  "recorded_answers": [
+    {
+      "decision": "D-118-2",
+      "text": "Yes, ship it without the flag.",
+      "role": "surveyor",
+      "said_at": 1796210000000,
+      "recorded_at": 1796210300000,
+      "topic": null,
+      "retracted": false
+    },
+    {
+      "decision": "D-P412-1",
+      "text": "Use the second disk for backups.",
+      "role": "flywheel",
+      "said_at": 1795900000000,
+      "recorded_at": 1795900120000,
+      "topic": 412,
+      "retracted": true
+    }
   ]
 }

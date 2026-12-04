@@ -21,6 +21,7 @@ python3 -I - "$here" "$here/../docs/design/console-api.md" <<'PY'
 import copy, glob, json, os, re, shutil, sys, tempfile
 
 HOME_RE = re.compile(r"(?<![\w.-])/(Users|home)(?![\w-])")
+NOT_BUILT_RE = re.compile(r"not built \(t-\d+\)")
 
 
 def check_all(root, doc):
@@ -38,7 +39,9 @@ def check_all(root, doc):
             errors.append(f"{sec.splitlines()[0]}: no Fixture line")
             continue
         paths, types = [], {}
-        for cell, typ in re.findall(r"^\| (`[^|]+`) \| ([^|]*) \|", sec, flags=re.M):
+        for cell, typ, meaning in re.findall(r"^\| (`[^|]+`) \| ([^|]*) \|((?:\\\||[^|])*)", sec, flags=re.M):
+            if NOT_BUILT_RE.search(meaning):
+                continue  # named ahead of its code: the ticket that builds it removes the mark
             for p in re.findall(r"[a-z0-9_\[\].]+", cell.replace("`", "")):
                 paths.append(p)
                 types[p] = typ
@@ -165,14 +168,17 @@ def walk(name, value, path, types, errors):
 
 def selftest(root, doc):
     """Each bad fixture, written to a temp directory, must be rejected."""
-    def set_at(fix, mutate):
+    def set_at_doc(fix, mutate, against):
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copytree(os.path.join(root, "fixtures"), os.path.join(tmp, "fixtures"))
             f = os.path.join(tmp, "fixtures", fix)
             data = json.load(open(f))
             mutate(data)
             json.dump(data, open(f, "w"))
-            return check_all(tmp, doc)[0]
+            return check_all(tmp, against)[0]
+
+    def set_at(fix, mutate):
+        return set_at_doc(fix, mutate, doc)
 
     cases = [
         ("question.options null", "topics/1.json", lambda d: d["question"].update(options=None), "options"),
@@ -192,6 +198,25 @@ def selftest(root, doc):
         errs = set_at(fix, mutate)
         if not any(want in e for e in errs):
             sys.exit(f"check.sh: self-test: the check accepted a bad fixture ({label})")
+
+    # A row marked "not built (<ticket>)" needs no fixture field; the same row unmarked, or marked
+    # without a ticket, does. The row is found by its field name, not its prose.
+    text = open(doc).read()
+    row = re.search(r"^\| `lessons_changed_7d` \| [^|]* \| ", text, flags=re.M)
+    assert row, "check.sh: self-test: the lessons_changed_7d row moved"
+    drop = lambda d: d.pop("lessons_changed_7d")
+    for label, prefix, skipped in [
+        ("marked", "not built (t-0). ", True),
+        ("marked after an escaped pipe", "A \\| B; not built (t-0). ", True),
+        ("marked without a ticket", "not built (yet). ", False),
+        ("unmarked", "", False),
+    ]:
+        with tempfile.TemporaryDirectory() as tmp:
+            variant = os.path.join(tmp, "console-api.md")
+            open(variant, "w").write(text[:row.end()] + prefix + text[row.end():])
+            rejected = any("lessons_changed_7d" in e for e in set_at_doc("roles/flywheel.json", drop, variant))
+        if rejected == skipped:
+            sys.exit(f"check.sh: self-test: wrong verdict on a missing field ({label})")
 
 
 root, doc = sys.argv[1], sys.argv[2]

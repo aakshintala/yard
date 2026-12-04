@@ -1,7 +1,9 @@
 //! The topic writes of the console API: reply, close, answer and note
 //! (`docs/design/console-api.md`, Write endpoints). Each is a post from
 //! `owner` made through the same store calls as `yard post` and
-//! `yard close`, so the board's rules are checked in one place.
+//! `yard close`, so the board's rules are checked in one place. Retract
+//! takes back an owner answer a role recorded from its session
+//! (`docs/design/identities.md`, section 4a).
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -17,6 +19,8 @@ pub enum Target {
     Close(String),
     Answer(String),
     Note(String),
+    /// `POST /api/decisions/{id}/retract`: `id` is the decision's name.
+    Retract(String),
 }
 
 impl Target {
@@ -33,6 +37,7 @@ impl Target {
             ("topics", "close") => Some(Target::Close(id)),
             ("questions", "answer") => Some(Target::Answer(id)),
             ("roles", "notes") => Some(Target::Note(id)),
+            ("decisions", "retract") => Some(Target::Retract(id)),
             _ => None,
         }
     }
@@ -122,6 +127,10 @@ struct Close {
     #[serde(default)]
     text: String,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Nothing {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -233,6 +242,24 @@ pub fn run(
                 "topic": post.id,
             });
             Ok((reply, Some(post.id)))
+        }
+        Target::Retract(name) => {
+            let Nothing {} = parse(body)?;
+            let retraction = store
+                .retract_decision(name, OWNER)
+                .map_err(|error| match error {
+                    StoreError::OwnerSaid(reason) if reason.starts_with("no decision") => {
+                        Refusal::new(404, reason)
+                    }
+                    StoreError::OwnerSaid(reason) => Refusal::new(409, reason),
+                    error => error.into(),
+                })?;
+            let reply = json!({
+                "ok": true,
+                "text": format!("{name} retracted"),
+                "reparked": retraction.reparked,
+            });
+            Ok((reply, None))
         }
     }
 }

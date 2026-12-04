@@ -23,9 +23,9 @@ use super::owner::owner_command;
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    CliError, Command, CommitmentCommand, JobCommand, LessonCommand, Output, Pace, ParkCommand,
-    SessionCommand, TicketCommand, adopted, execute_store_guarded, named, outcome, set_by,
-    stop_jobs, wait_output,
+    CliError, Command, CommitmentCommand, DecisionCommand, JobCommand, LessonCommand, Output, Pace,
+    ParkCommand, SessionCommand, TicketCommand, adopted, execute_store_guarded, named, outcome,
+    set_by, stop_jobs, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -594,6 +594,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "note_file"),
         Command::Claim { .. }
+        | Command::Decision { .. }
         | Command::Settle { .. }
         | Command::Run { .. }
         | Command::Events { .. }
@@ -640,6 +641,9 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Adopt { by, .. }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
+        | Command::Decision {
+            command: DecisionCommand::Record { by, .. },
+        }
         | Command::Job {
             command: JobCommand::Stop { by, .. },
         }

@@ -3,26 +3,22 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="light dark">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'">
 <title>Yard</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<div class="app">
-  <p class="note" id="origin-notice" role="status" hidden></p>
-  <header class="top"><h1 id="screen-title">Needs you</h1><span class="sub" id="screen-sub"></span></header>
-  <main id="main"></main>
-  <div class="foot" id="foot"></div>
+<p class="note" id="origin-notice" role="status" hidden></p>
+<div class="app" id="app" data-view="threads">
+  <nav class="work" id="nav" aria-label="Pieces of work"></nav>
+  <section class="threads" id="list" aria-label="Threads"></section>
+  <main class="thread" id="thread" aria-label="Thread"><p class="placeholder">Pick a thread to read it.</p></main>
 </div>
-
-<nav class="tabs" aria-label="Sections"><div class="brand" aria-hidden="true">Yard</div><div class="inner" id="tabbar"></div><p class="keyhint">Press <kbd>?</kbd> for keys</p></nav>
-
-<section id="detail" hidden role="region" aria-label="Detail"><div class="wrap" id="detail-body"></div><p class="none-open">Nothing selected. Pick a row on the left.</p></section>
 
 <dialog class="sheet" id="sheet" aria-labelledby="sheet-title"><div class="sh" id="sheet-body"></div></dialog>
 <dialog class="sheet" id="signin" aria-labelledby="signin-title"><form method="dialog" class="sh"><h3 id="signin-title">Sign in at the console's own address</h3><p id="signin-body"></p><button class="btn">Close</button></form></dialog>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="foot" id="foot"></div>
 
 <script src="origin.js"></script>
 <script src="app.js"></script>
