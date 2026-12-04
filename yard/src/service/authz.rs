@@ -139,6 +139,7 @@ pub fn authorize(
             TicketCommand::New(new) => match who {
                 Owner | ReviewWorker => refuse("create a ticket"),
                 Lane(_) if new.priority.is_some() => refuse("set a ticket's priority"),
+                Lane(_) if new.fixes_main => refuse("mark a ticket as fixing main"),
                 Worker(_) => refuse(
                     "create a ticket: yardd files flake and host tickets itself, in the \
                      conductor's pass",
@@ -176,6 +177,13 @@ pub fn authorize(
                 Owner | Admin => Ok(()),
                 _ if role => Ok(()),
                 _ => refuse("set a ticket's priority"),
+            },
+            // Any role or the owner sets or clears the mark (order.md,
+            // section 4).
+            TicketCommand::FixesMain { .. } => match who {
+                Owner | Admin => Ok(()),
+                _ if role => Ok(()),
+                _ => refuse("mark a ticket as fixing main"),
             },
             TicketCommand::Block { .. } | TicketCommand::Unblock { .. } => match who {
                 Admin => Ok(()),
@@ -430,6 +438,21 @@ pub fn sets_priority(command: &Command) -> bool {
     }
 }
 
+/// Whether `command` sets or clears a ticket's `fixes_main` mark: `ticket
+/// fixes-main`, or `ticket new --fixes-main`. A lane is refused it under
+/// every `enforce` value (`docs/design/order.md`, section 4).
+pub fn marks_fixes_main(command: &Command) -> bool {
+    match command {
+        Command::Ticket {
+            command: TicketCommand::FixesMain { .. },
+        } => true,
+        Command::Ticket {
+            command: TicketCommand::New(new),
+        } => new.fixes_main,
+        _ => false,
+    }
+}
+
 /// Whether the design added `command`: its row holds under every `enforce`
 /// value. Every other command had a `warn` period.
 pub fn always_applied(command: &Command) -> bool {
@@ -630,6 +653,32 @@ mod tests {
                 "T",
                 "--priority",
                 "low",
+            ],
+            &facts,
+            "-yyyy----",
+        );
+        // Order O3: the same for the fixes-main mark.
+        row(
+            &["ticket", "fixes-main", "t-1", "--why", "w"],
+            &facts,
+            "yyyyy----",
+        );
+        row(
+            &["ticket", "fixes-main", "t-1", "--clear"],
+            &facts,
+            "yyyyy----",
+        );
+        row(
+            &[
+                "ticket",
+                "new",
+                "--repo",
+                "o/r",
+                "--title",
+                "T",
+                "--fixes-main",
+                "--why",
+                "w",
             ],
             &facts,
             "-yyyy----",
