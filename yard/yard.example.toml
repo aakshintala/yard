@@ -190,6 +190,13 @@ backup_keep = 24
 # Optional: the address yardd listens on for workers, the box's tailnet
 # address. Absent, no listener runs. Required by any host with worker_token.
 # worker_listen = "100.64.0.1:7879"
+# Optional: how long a worker's jobs may outlive its last heartbeat ack, in
+# seconds. A worker cut off from yardd longer stops its jobs, and
+# `yard host forget` waits this plus 60 s. At least 120. Default 7200.
+worker_lease_secs = 7200
+# Optional: how long a host's worker may be gone before yard status shows
+# it down and yardd logs an alert, in seconds. Default 3600.
+host_alert_secs = 3600
 
 # Optional: who is asking. yardd resolves an actor for each request: a peer
 # on yardd's own uid is admin; otherwise the token the request carries.
@@ -238,7 +245,8 @@ worker_token_days = 30
 # a table; a role with none is a long session.
 # activations = true
 # Tokens its activations may spend in a day. An activating role without it
-# is warned about at load, and another role's tag of it is refused.
+# is warned about at load, another role's tag of it is refused, and another
+# role's post to it starts nothing.
 # max_tokens_per_day = 2000000
 # The charter file, relative to this file; a role needs one for a brief.
 # charter = "roles/coordinator.md"

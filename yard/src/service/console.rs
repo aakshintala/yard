@@ -618,6 +618,17 @@ impl Console {
                 })
             })
             .collect();
+        let trouble: Vec<Value> = store
+            .unstarted()?
+            .into_iter()
+            .map(|unstarted| {
+                json!({
+                    "role": unstarted.role,
+                    "count": unstarted.count,
+                    "since": unstarted.since.0,
+                })
+            })
+            .collect();
         Ok(json!({
             "hosts": hosts,
             "launching": {
@@ -636,6 +647,7 @@ impl Console {
             },
             "passkeys": passkeys,
             "recorded_answers": recorded_answers,
+            "trouble": trouble,
         }))
     }
 }

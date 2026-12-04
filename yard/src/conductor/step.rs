@@ -128,6 +128,9 @@ pub enum ParkReason {
     /// The owner pressed Stop on the console: the ticket's job was
     /// cancelled and a role decides what follows.
     Stopped,
+    /// `yard host forget` gave up the host the ticket was placed on: its
+    /// worktree went with the host, not with the change.
+    HostLost,
 }
 
 /// The short report the conductor writes when it stops a ticket: the step,

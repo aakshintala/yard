@@ -659,6 +659,8 @@ test("Reply on a post quotes it, and the reply carries reply_to", async () => {
   box(page, 10, "Why not both?");
   await page.click({ dataset: { send: "10" }, disabled: false });
   assert.deepEqual(posts, [["api/topics/10/reply", { text: "Why not both?", reply_to: 12, tags: [], cc: [] }, false]]);
+  assert.ok(!("quiet" in posts[0][1]), "the owner's reply is never quiet");
+  assert.doesNotMatch(src, /\bquiet\s*:/, "no write the page makes names quiet");
   assert.doesNotMatch(page.el(".ctop").innerHTML, /Replying to/, "the quote clears once sent");
 });
 
@@ -948,6 +950,17 @@ test("System shows the cards, today's merges from nav, and held workers at the t
   assert.match(one.el("#thread").innerHTML, /1 ticket is waiting on someone and still holding a worker\./);
   const none = await systemAt(j => { j.hosts.forEach(h => { h.lanes_held_parked = 0; }); });
   assert.doesNotMatch(none.el("#thread").innerHTML, /holding a worker/);
+});
+
+test("System states each role with no daily budget whose posts started nothing, at the top", async () => {
+  const page = await liveAt("#system", []);
+  const html = page.el("#thread").innerHTML;
+  assert.match(html, /Design has no daily budget: 3 posts to it since \d\d:\d\d started nothing\./);
+  assert.ok(html.indexOf("no daily budget") < html.indexOf("<h2>System</h2>"), "the line is at the top");
+  const one = await systemAt(j => { j.trouble = [{ role: "flywheel", count: 1, since: 1796205000000 }]; });
+  assert.match(one.el("#thread").innerHTML, /Flywheel has no daily budget: 1 post to it since/);
+  const none = await systemAt(j => { j.trouble = []; });
+  assert.doesNotMatch(none.el("#thread").innerHTML, /no daily budget/);
 });
 
 test("a paused yard is stated at the top with who paused and why, and the time once launching.since is served", async () => {
@@ -1277,7 +1290,7 @@ test("a decision row puts its text first, then who and when; a replaced one wait
 test("System spans both right columns as a set of cards; the activity fixture has no CI rows and ?all=1 has them", async () => {
   const page = await at("#system");
   assert.equal(page.el("#app").dataset.view, "pane");
-  assert.match(page.el("#thread").innerHTML, /^<div class="screen">(<p class="held">[^<]*<\/p>)?<h2>System<\/h2>(<p class="lede">[^<]*<\/p>)?<div class="sysgrid">/);
+  assert.match(page.el("#thread").innerHTML, /^<div class="screen">(<p class="held">[^<]*<\/p>)*<h2>System<\/h2>(<p class="lede">[^<]*<\/p>)?<div class="sysgrid">/);
   const act = fixture("activity.json"), all = fixture("activity-all.json");
   assert.ok(!act.items.some(a => a.kind === "ci"));
   assert.ok(act.items.some(a => a.kind === "main"));

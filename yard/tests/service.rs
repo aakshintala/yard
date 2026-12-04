@@ -2379,7 +2379,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
     let far = world.store.new_job(there, a, JobKind::Check).unwrap();
 
     let shared = Shared::new(1);
-    yard::service::reserve_unfinished(&world.store, "lane-host", &shared, &*jobs).unwrap();
+    yard::service::reserve_unfinished(&world.store, "lane-host", &shared, &*jobs, None).unwrap();
     assert_eq!(shared.slots("lane-host").in_use(), 1);
     let rows = world.store.jobs(a).unwrap();
     assert_eq!(rows.iter().find(|j| j.id == far.id).unwrap().state, None);
@@ -2417,7 +2417,7 @@ fn a_restart_keeps_the_usage_of_a_stopped_tickets_build() {
     let shared = Shared::new(1);
     let jobs = world.lanes.jobs.lock().unwrap();
     jobs.use_usage(full_usage());
-    yard::service::reserve_unfinished(&world.store, "lane-host", &shared, &*jobs).unwrap();
+    yard::service::reserve_unfinished(&world.store, "lane-host", &shared, &*jobs, None).unwrap();
     assert!(jobs.stopped().contains(&key));
     let ended = world.store.jobs(a).unwrap().pop().unwrap();
     assert_eq!(ended.usage, full_usage());
@@ -2472,7 +2472,7 @@ fn a_record_that_cannot_be_read_after_a_stop_leaves_the_job_to_be_read_again() {
     let shared = Shared::new(1);
     let jobs = world.lanes.jobs.lock().unwrap();
     jobs.fail_next_result();
-    yard::service::reserve_unfinished(&world.store, "lane-host", &shared, &*jobs).unwrap();
+    yard::service::reserve_unfinished(&world.store, "lane-host", &shared, &*jobs, None).unwrap();
     assert!(jobs.stopped().contains(&key));
     assert_eq!(world.store.unfinished_jobs(b).unwrap().len(), 1);
     assert!(shared.lock().unstopped.values().any(|t| *t == b));
@@ -2487,7 +2487,7 @@ fn a_restart_stops_and_ends_an_unfinished_row_the_runner_cannot_find() {
     let jobs = world.lanes.jobs.lock().unwrap();
 
     let shared = Shared::new(1);
-    yard::service::reserve_unfinished(&world.store, "lane-host", &shared, &*jobs).unwrap();
+    yard::service::reserve_unfinished(&world.store, "lane-host", &shared, &*jobs, None).unwrap();
 
     // The supervisor may yet arrive, so the runner is told to stop the key
     // before anything is admitted; the row is ended and holds no slot.
@@ -2656,7 +2656,7 @@ fn a_restart_stops_and_ends_a_parked_ticket_s_build_instead_of_reserving_it() {
     let shared = Shared::new(1);
     let jobs = world.lanes.jobs.lock().unwrap();
     assert!(jobs.find(&key).unwrap().is_some());
-    yard::service::reserve_unfinished(&world.store, "lane-host", &shared, &*jobs).unwrap();
+    yard::service::reserve_unfinished(&world.store, "lane-host", &shared, &*jobs, None).unwrap();
     assert_eq!(shared.slots("lane-host").in_use(), 0);
     assert!(jobs.stopped().contains(&key));
     assert_eq!(world.store.unfinished_jobs(a).unwrap(), []);
@@ -2670,7 +2670,8 @@ fn a_failed_stop_at_restart_is_tried_again_on_the_next_tick(mut world: World, ti
     let build = world.store.new_job(run, ticket, JobKind::Build).unwrap();
     let jobs = world.lanes.jobs.lock().unwrap();
     jobs.fail_next_stop();
-    yard::service::reserve_unfinished(&world.store, "lane-host", &world.shared, &*jobs).unwrap();
+    yard::service::reserve_unfinished(&world.store, "lane-host", &world.shared, &*jobs, None)
+        .unwrap();
     assert!(jobs.stopped().is_empty());
     drop(jobs);
     assert_eq!(world.shared.slots("lane-host").in_use(), 1);
@@ -2714,10 +2715,12 @@ fn a_retried_reservation_frees_the_slot_a_failed_stop_kept() {
     let build = world.store.new_job(run, a, JobKind::Build).unwrap();
     let jobs = world.lanes.jobs.lock().unwrap();
     jobs.fail_next_stop();
-    yard::service::reserve_unfinished(&world.store, "lane-host", &world.shared, &*jobs).unwrap();
+    yard::service::reserve_unfinished(&world.store, "lane-host", &world.shared, &*jobs, None)
+        .unwrap();
     assert_eq!(world.shared.slots("lane-host").in_use(), 1);
 
-    yard::service::reserve_unfinished(&world.store, "lane-host", &world.shared, &*jobs).unwrap();
+    yard::service::reserve_unfinished(&world.store, "lane-host", &world.shared, &*jobs, None)
+        .unwrap();
     assert!(jobs.stopped().contains(&build.key));
     assert_eq!(world.shared.slots("lane-host").in_use(), 0);
     assert!(world.shared.lock().unstopped.is_empty());
@@ -2740,7 +2743,7 @@ fn a_tick_stops_again_only_the_job_whose_stop_failed() {
     {
         let jobs = world.lanes.jobs.lock().unwrap();
         jobs.fail_next_stop();
-        yard::service::reserve_unfinished(&world.store, "lane-host", &world.shared, &*jobs)
+        yard::service::reserve_unfinished(&world.store, "lane-host", &world.shared, &*jobs, None)
             .unwrap();
     }
     assert_eq!(world.shared.slots("lane-host").in_use(), 2);

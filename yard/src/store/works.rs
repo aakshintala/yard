@@ -375,6 +375,7 @@ impl Store {
             topic: Some(root.id),
             tags: Vec::new(),
             cc: Vec::new(),
+            quiet: false,
         })?;
         if let Some(tx) = tx {
             tx.commit()?;

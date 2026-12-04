@@ -66,8 +66,15 @@ pub struct ParkRouting {
     /// (`docs/design/descriptions.md`, section 3).
     pub unknown_filer: String,
     /// Roles with `activations` on and no `max_tokens_per_day`: a role's
-    /// tag of one is refused (console-api.md, "Changes to the board").
+    /// tag of one is refused (console-api.md, "Changes to the board"), and
+    /// a role's post to one starts no activation (console-api.md, ticket 21).
     pub unbudgeted: Vec<String>,
+    /// Roles with a `max_tokens_per_day`, whether or not `activations` is on.
+    /// Their unstarted posts are forgotten when the store opens.
+    pub budgeted: Vec<String>,
+    /// Roles `yardd` starts activations for: a `[roles.<name>]` table with
+    /// `activations` on. A role with no table is a long session.
+    pub activating: Vec<String>,
     /// `[console] triage`: the role that places threads and opens streams
     /// beside the owner (console-api.md, "Pieces of work and streams").
     pub triage: String,
@@ -82,6 +89,8 @@ impl Default for ParkRouting {
             workflows: vec!["switchyard".to_string()],
             unknown_filer: "surveyor".to_string(),
             unbudgeted: Vec::new(),
+            budgeted: Vec::new(),
+            activating: Vec::new(),
             triage: crate::config::DEFAULT_TRIAGE.to_string(),
         }
     }
@@ -103,7 +112,7 @@ impl ParkRouting {
                 .filter(|filer| self.roles.iter().any(|role| role == filer))
                 .unwrap_or("surveyor"),
             "surveyor" | "no_ci_job" | "pr_closed" | "nothing_built" => "surveyor",
-            "ci_missing" | "environment" | "denied" | "pass_failed" => "switchyard",
+            "ci_missing" | "environment" | "denied" | "pass_failed" | "host_lost" => "switchyard",
             "workflow_edit" => self.workflows.first().map_or("owner", String::as_str),
             // job_failed, finding_stuck, ci_failed, merge_conflict,
             // merge_refused, head_moved, round_limit, no_progress,
@@ -139,10 +148,44 @@ fn stop_reason(name: &str, payload: &Value) -> Option<String> {
 
 impl Store {
     /// The store with `routing` as who takes each park. A store opened
-    /// without it uses the default roles.
-    pub fn with_routing(mut self, routing: ParkRouting) -> Store {
+    /// without it uses the default roles. Panics when the store cannot be
+    /// written: production opens through [`Store::try_with_routing`].
+    ///
+    /// A role that has a budget under `routing`, with activations on or off,
+    /// has no posts that started nothing: those it had are forgotten, so
+    /// removing the budget later does not bring them back (console-api.md,
+    /// ticket 21).
+    #[allow(clippy::expect_used)]
+    pub fn with_routing(self, routing: ParkRouting) -> Store {
+        self.try_with_routing(routing)
+            .expect("the unstarted posts of a budgeted role are forgotten")
+    }
+
+    /// [`Store::with_routing`], failing when a budgeted role's entries
+    /// cannot be forgotten (a lock held past the busy timeout while there are
+    /// some): a swallowed failure would let them reappear when
+    /// the budget is removed again. A role with no budget keeps its entries
+    /// even while its `activations` are off: `unstarted` hides it at read
+    /// time.
+    pub fn try_with_routing(mut self, routing: ParkRouting) -> Result<Store, StoreError> {
         self.routing = routing;
-        self
+        let budgeted = serde_json::to_string(&self.routing.budgeted).unwrap_or_default();
+        // A read first: a store opened while another connection holds the
+        // write lock still opens when there is nothing to forget.
+        let any: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM unstarted_posts
+                            WHERE role IN (SELECT value FROM json_each(?1)))",
+            [&budgeted],
+            |row| row.get(0),
+        )?;
+        if any {
+            self.conn.execute(
+                "DELETE FROM unstarted_posts
+                 WHERE role IN (SELECT value FROM json_each(?1))",
+                [&budgeted],
+            )?;
+        }
+        Ok(self)
     }
 
     /// The store with each repo's `environment_hints` from `config`.
@@ -396,6 +439,7 @@ impl Store {
             cc: Vec::new(),
             decision: None,
             headline: Some(super::posts::fit_headline(headline)),
+            quiet: false,
         })?;
         self.fire_on_post(&post)?;
         Ok(post)
@@ -614,6 +658,7 @@ pub fn park_headline(reason: &str) -> &'static str {
         "environment" => "The machine or a tool failed, not the change",
         "denied" => "A permission guard refused a command the job needed",
         "pass_failed" => "Yard itself failed three times on this",
+        "host_lost" => "A host failed, not the change",
         "workflow_edit" => "The change edits a workflow file",
         _ => "Work stopped and needs a decision",
     }
@@ -664,6 +709,7 @@ mod tests {
             ("environment", "switchyard"),
             ("denied", "switchyard"),
             ("pass_failed", "switchyard"),
+            ("host_lost", "switchyard"),
             ("workflow_edit", "switchyard"),
         ];
         for (reason, expected) in table {
