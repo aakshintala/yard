@@ -38,6 +38,7 @@ run|resume)
     shift
     echo "$@" > "$dir/run-$n.args"
     echo "$YARD_ACTIVATION" > "$dir/run-$n.activation"
+    echo "$YARD_TOKEN" > "$dir/run-$n.token"
     hold() {
         echo $$ > "$dir/run-started.tmp" && mv "$dir/run-started.tmp" "$dir/run-started"
         while [ ! -f "$dir/release" ] && [ -d "$dir" ]; do sleep 0.01; done
@@ -470,10 +471,11 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
             id: 9,
             model: "example/role:high".to_string(),
             timeout_ms: 60_000,
+            token: "role-token-for-9".to_string(),
         }),
         ..setup.spec(JobKind::Activation)
     };
-    let key = "activation-flywheel-9";
+    let key = "t-0-activation-1000-9";
     let job = runner.start(key, &spec).unwrap();
     wait_for_file(&setup.root.join(format!("state/{key}/exit")));
     assert_eq!(
@@ -491,6 +493,8 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
     );
     let activation = fs::read_to_string(setup.bin("run-1.activation")).unwrap();
     assert_eq!(activation, "9\n");
+    let token = fs::read_to_string(setup.bin("run-1.token")).unwrap();
+    assert_eq!(token, "role-token-for-9\n");
 }
 
 #[test]

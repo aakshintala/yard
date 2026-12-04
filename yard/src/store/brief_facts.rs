@@ -20,7 +20,7 @@ pub struct EarlierActivation {
 
 impl Store {
     /// The ended activations of `role` on `subject` (`<kind>:<id>`) or, for
-    /// a `park` or `due` subject, on `ticket`, newest first; with no
+    /// a `park` or `due` subject, on `ticket` whatever their kind, newest first; with no
     /// subject, the role's newest. The newest carries its final text, read
     /// from its log (the brief shows only that one's); the others, and one
     /// whose log cannot be read, carry none.
@@ -43,7 +43,7 @@ impl Store {
              WHERE role = ?1 AND state = 'ended'
                AND (?2 IS NULL
                     OR (subject_kind = ?2 AND subject_id IS ?3)
-                    OR (?4 AND subject_kind IN ('park', 'due') AND ticket = ?5))
+                    OR (?4 AND ticket = ?5))
              ORDER BY ended_at DESC, id DESC",
         )?;
         let rows = statement.query_map(

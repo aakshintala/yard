@@ -892,7 +892,10 @@ impl LiveJobRunner {
             order.model = Some(job.model.clone());
             order.prompt = Some(spec.brief.clone());
             order.job_timeout_ms = Some(job.timeout_ms);
-            order.env = vec![("YARD_ACTIVATION".to_string(), job.id.to_string())];
+            order.env = vec![
+                ("YARD_ACTIVATION".to_string(), job.id.to_string()),
+                ("YARD_TOKEN".to_string(), job.token.clone()),
+            ];
             return Ok(order);
         }
         order.model = Some(self.model(spec)?);

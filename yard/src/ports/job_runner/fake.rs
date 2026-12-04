@@ -279,6 +279,13 @@ impl JobRunner for FakeJobRunner {
         }
     }
 
+    /// What every job is told to report ([`FakeJobRunner::use_tokens`]),
+    /// while it runs as well as when it ended.
+    fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
+        let _ = job;
+        Ok(self.tokens.get())
+    }
+
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
         if self.fail_result.replace(false) {
             return Err(PortError::Failed {

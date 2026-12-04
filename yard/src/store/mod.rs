@@ -67,7 +67,7 @@ pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerAnswer, OwnerCredentia
 pub use owner_said::{
     DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
 };
-pub use parks::{PARK_MOVED, Park, ParkRouting, is_annotation, last_record};
+pub use parks::{PARK_MOVED, Park, ParkRouting, is_annotation, is_stop_event, last_record};
 pub use posts::{
     HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostActivation,
     PostFilter, PostKind, QuestionBody, QuestionOption, Topic, Unstarted, check_headline,

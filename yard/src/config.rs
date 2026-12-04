@@ -1589,6 +1589,31 @@ pub(crate) mod testing {
 mod tests {
     use super::*;
 
+    /// Every `wake_on` form the example names, its own line included,
+    /// parses.
+    #[test]
+    fn the_example_wake_on_forms_all_parse() {
+        let text = testing::text("yard.db");
+        let start = text.find("# What else wakes the role").unwrap();
+        let end = start + text[start..].find("# wake_on = ").unwrap();
+        let end = end + text[end..].find('\n').unwrap();
+        let mut forms = 0;
+        for word in text[start..end].split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
+            let word = word.trim_matches(|c| matches!(c, '"' | '[' | ']' | '.'));
+            if !(word.starts_with("ticket:") || word.starts_with("post:")) {
+                continue;
+            }
+            let word = word
+                .replace("<id>", "1")
+                .replace("<kind>", "question")
+                .replace("<reason>", "ci_failed")
+                .replace("<ticket>", "1");
+            crate::store::WakeOn::parse(&word).unwrap_or_else(|error| panic!("{error}"));
+            forms += 1;
+        }
+        assert!(forms >= 4, "{forms}");
+    }
+
     #[test]
     fn host_order_follows_the_file_whatever_a_header_carries_after_it() {
         let text = testing::text("yard.db").replacen(

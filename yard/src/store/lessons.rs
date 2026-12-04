@@ -758,7 +758,7 @@ impl Store {
                 let Some((ticket, name, payload)) = event else {
                     return Err(StoreError::NoParkEvent(seq));
                 };
-                if name != "parked" {
+                if !super::parks::is_stop_event(&name) {
                     return Err(StoreError::NoParkEvent(seq));
                 }
                 let ticket = self.ticket(TicketId(ticket))?;

@@ -152,10 +152,12 @@ impl Activation {
         Subject::parse(&self.subject)
     }
 
-    /// The job runner's key: `activation-<role>-<id>`, the form a runner key
-    /// may take of section 3's `activation:<role>:<id>`.
+    /// The job runner's key. A worker takes a launch only when the key is
+    /// `t-<ticket>-<kind>-<ms>-<id>` and its ticket is the order's, so an
+    /// activation's is `t-0-activation-<queued_at>-<id>`: ticket 0 is no
+    /// ticket, and no ticket's lock, close or placement applies to it.
     pub fn job_key(&self) -> String {
-        format!("activation-{}-{}", self.role, self.id)
+        format!("t-0-activation-{}-{}", self.queued_at.0, self.id)
     }
 }
 
@@ -334,7 +336,9 @@ impl Store {
     /// park topic (D-169-1, 4); and a `due` subject for a `wake_on` match.
     /// For the caller's transaction.
     pub(super) fn activate_on_post(&self, post: &Post) -> Result<(), StoreError> {
+        // A quiet reply asks no one and starts no one (section 3).
         if self.routing.activating.is_empty()
+            || post.quiet
             || matches!(
                 post.kind,
                 PostKind::Event | PostKind::Action | PostKind::Due | PostKind::Park
@@ -344,7 +348,13 @@ impl Store {
         }
         self.wake_on_post(post)?;
         let subject = |kind| Subject::of(kind, Some(post.id));
-        let addressed = self.activating(&post.addressee).is_some() && post.sender != post.addressee;
+        // A role with no daily budget is started only by the owner's post.
+        let startable = |role: &str| {
+            self.activating(role).is_some()
+                && (post.sender == OWNER
+                    || !self.routing.unbudgeted.iter().any(|name| name == role))
+        };
+        let addressed = startable(&post.addressee) && post.sender != post.addressee;
         if post.topic.is_none() {
             let owner_note = post.kind == PostKind::Note && post.sender == OWNER;
             if addressed
@@ -367,15 +377,17 @@ impl Store {
         if !topic.open || matches!(post.kind, PostKind::Event | PostKind::Action) {
             return Ok(());
         }
-        if topic.root.kind == PostKind::Park {
-            return self.activate_in_park(&topic.root, post);
-        }
+        // While a live session is attached, nothing starts for the topic,
+        // a park's included (section 8).
         if self.attached_live(topic.root.id)?.is_some() {
             return Ok(());
         }
+        if topic.root.kind == PostKind::Park {
+            return self.activate_in_park(&topic.root, post);
+        }
         let owes = topic.owes.clone().unwrap_or_default();
         for role in owes.split(',').filter(|role| !role.is_empty()) {
-            if role != post.sender && self.activating(role).is_some() {
+            if role != post.sender && startable(role) {
                 self.queue_activation(
                     role,
                     Subject::of(SubjectKind::Topic, Some(topic.root.id)),
@@ -404,7 +416,8 @@ impl Store {
             return Ok(());
         }
         let parked: Option<i64> = self.conn.query_row(
-            "SELECT MAX(seq) FROM events WHERE ticket_id = ?1 AND name = 'parked'",
+            "SELECT MAX(seq) FROM events
+             WHERE ticket_id = ?1 AND name IN ('parked', 'spend.stopped')",
             [ticket.0],
             |row| row.get(0),
         )?;
@@ -443,13 +456,13 @@ impl Store {
     }
 
     /// Queue the activations `event` starts: a `park` subject for the
-    /// park's taker on `parked`, and a `due` subject for a `wake_on`
+    /// park's taker on `parked` or `spend.stopped`, and a `due` subject for a `wake_on`
     /// match. For the caller's transaction.
     pub(super) fn activate_on_event(&self, event: &EventRow) -> Result<(), StoreError> {
         if self.routing.activating.is_empty() {
             return Ok(());
         }
-        if event.name == "parked"
+        if super::parks::is_stop_event(&event.name)
             && let Some(taker) = event.payload["for"].as_str()
             && self.activating(taker).is_some()
         {
@@ -572,8 +585,9 @@ impl Store {
         })
     }
 
-    /// Queue an activation by hand (`yard activation start`): not held by
-    /// `max_tokens_per_day`. Refused for a role with `activations` off and
+    /// Queue an activation by hand (`yard activation start`). It is held by
+    /// `max_tokens_per_day` like any other start, unless its subject is a
+    /// `note` the owner wrote: that one is never held (section 3). Refused for a role with `activations` off and
     /// a subject that already has one queued or running.
     pub fn start_activation(
         &self,
@@ -588,8 +602,15 @@ impl Store {
         }
         let tx = self.transaction()?;
         let ticket = self.subject_ticket(subject)?;
+        let owner_note = match (subject.kind, subject.id) {
+            (SubjectKind::Post, Some(id)) => {
+                let post = self.post(id)?;
+                post.kind == PostKind::Note && post.sender == OWNER
+            }
+            _ => false,
+        };
         let id = self
-            .queue_activation(role, subject, ticket, true, by)?
+            .queue_activation(role, subject, ticket, owner_note, by)?
             .ok_or_else(|| {
                 StoreError::Activation(format!(
                     "{role} already has an activation queued or running on {subject}"
@@ -636,13 +657,15 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The tokens `role`'s activations started this UTC day have used: each
-    /// ended one's reported total, and each running one's last figure.
+    /// The tokens `role`'s activations have used this UTC day: each one that
+    /// ended today, by its reported total, and each running one, by its last
+    /// reported figure ([`Store::record_running_tokens`]), whenever it
+    /// started.
     pub fn activation_tokens_today(&self, role: &str) -> Result<u64, StoreError> {
         let day = self.now().0 - self.now().0.rem_euclid(DAY_MS);
         let used: i64 = self.conn.query_row(
             "SELECT COALESCE(SUM(tokens), 0) FROM activations
-             WHERE role = ?1 AND started_at >= ?2",
+             WHERE role = ?1 AND (state = 'running' OR ended_at >= ?2)",
             params![role, day],
             |row| row.get(0),
         )?;
@@ -778,6 +801,17 @@ impl Store {
         Ok(row)
     }
 
+    /// Keep the last total a running activation's job reported, so the
+    /// day's cap counts it before the job ends (D-169-1, 1). The end
+    /// replaces it with the job's final figure.
+    pub fn record_running_tokens(&self, id: i64, tokens: u64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE activations SET tokens = ?2 WHERE id = ?1 AND state = 'running'",
+            params![id, i64::try_from(tokens).unwrap_or(i64::MAX)],
+        )?;
+        Ok(())
+    }
+
     pub fn set_activation_handle(&self, id: i64, handle: &str) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE activations SET handle = ?2 WHERE id = ?1",
@@ -859,6 +893,7 @@ impl Store {
                 wall,
             ],
         )?;
+        self.revoke_activation_tokens(id)?;
         let subject = row.subject()?;
         if reason.retried() {
             match row.retry_of {
@@ -885,7 +920,9 @@ impl Store {
                     )?;
                 }
             }
-        } else if row.again && !matches!(reason, EndReason::Settled | EndReason::Stopped) {
+        } else if row.again && reason != EndReason::Stopped {
+            // An event came while it ran: whatever it ended as, the new
+            // event starts a fresh one (section 5). Only a stop drops it.
             self.insert_activation(&row.role, subject, row.ticket, false, YARDD, None)?;
         }
         let row = self.activation(id)?;
@@ -939,10 +976,39 @@ impl Store {
             ),
             SubjectKind::Improve => true,
         };
+        if !settled && self.awaits_opened_topic(row)? {
+            return Ok(EndReason::Waiting);
+        }
         Ok(match settled {
             true => EndReason::Settled,
             false => EndReason::Unsettled,
         })
+    }
+
+    /// Whether `row` opened a topic on its own ticket while it ran, and
+    /// another role owes the next post in it (section 3, `waiting`).
+    fn awaits_opened_topic(&self, row: &Activation) -> Result<bool, StoreError> {
+        let (Some(ticket), Some(started)) = (row.ticket, row.started_at) else {
+            return Ok(false);
+        };
+        let mut statement = self.conn.prepare(
+            "SELECT id FROM posts
+             WHERE sender = ?1 AND ticket = ?2 AND topic IS NULL AND at >= ?3
+               AND kind IN ('question', 'note')",
+        )?;
+        let roots = statement
+            .query_map(params![row.role, ticket.0, started.0], |row| {
+                row.get::<_, i64>(0)
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(statement);
+        for root in roots {
+            let topic = self.topic(root)?;
+            if topic.open && topic.owes.is_some() && !topic.owed_by(&row.role) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The role attached to topic `id` with a fresh heartbeat, if any.

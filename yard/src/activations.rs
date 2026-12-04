@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use crate::config::Config;
 use crate::ports::job_runner::{ActivationJob, JobHandle, JobKind, JobRunner, JobSpec, JobState};
+use crate::service::actor::Kind;
 use crate::store::{Activation, Ended, Exit, Started, Store, StoreError, Subject, TicketKind};
 use crate::types::{TicketId, Tier};
 
@@ -36,7 +37,13 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
     Ok(started)
 }
 
-/// End `row` when it was asked to stop, ran out of time, or its job ended.
+/// End `row` when it was asked to stop, its job ended, or it ran out of
+/// time; while it runs, keep the token total its job has reported so far.
+/// A job that ended is read as it ended whatever the clock says, so a
+/// restart of `yardd` after the limit does not turn a finished job into a
+/// timeout. A job whose result cannot be read stays running: the next tick
+/// reads it again, and unknown usage is only what a record that was read
+/// does not give.
 fn end_if_over(
     store: &Store,
     config: &Config,
@@ -48,39 +55,39 @@ fn end_if_over(
     let over = row
         .started_at
         .is_some_and(|started| store.now().0 - started.0 >= max_ms);
-    let cut = match (row.stop_requested_at.is_some(), over) {
-        (true, _) => Some(Exit::Stopped),
-        (false, true) => Some(Exit::Timeout),
-        (false, false) => None,
+    let stop = row.stop_requested_at.is_some();
+    let handle = handle(jobs, row)?;
+    let state = match (&handle, stop) {
+        (Some(handle), false) => jobs
+            .wait_for(handle, Duration::ZERO)
+            .map_err(|error| error.to_string())?,
+        _ => None,
     };
-    if let Some(exit) = cut {
-        jobs.stop(&key).map_err(|error| error.to_string())?;
-        let ended = handle(jobs, row)
-            .ok()
-            .flatten()
-            .and_then(|handle| read(jobs, &handle).ok())
-            .unwrap_or_default();
-        store
-            .end_activation(row.id, exit, &ended)
-            .map_err(|error| error.to_string())?;
-        return Ok(());
-    }
-    let Some(handle) = handle(jobs, row).map_err(|error| error.to_string())? else {
+    let exit = match (stop, state, &handle) {
+        (true, _, _) => Exit::Stopped,
+        (false, Some(state), _) => Exit::Job {
+            succeeded: state == JobState::Succeeded,
+        },
+        (false, None, _) if over => Exit::Timeout,
         // Marked running but never started: the start crashed.
-        store
-            .end_activation(row.id, Exit::Job { succeeded: false }, &Ended::default())
-            .map_err(|error| error.to_string())?;
-        return Ok(());
+        (false, None, None) => Exit::Job { succeeded: false },
+        (false, None, Some(handle)) => {
+            match jobs.reported_tokens(handle) {
+                Ok(Some(tokens)) => store
+                    .record_running_tokens(row.id, tokens)
+                    .map_err(|error| error.to_string())?,
+                Ok(None) => {}
+                Err(error) => eprintln!("yardd: usage of activation A-{}: {error}", row.id),
+            }
+            return Ok(());
+        }
     };
-    let Some(state) = jobs
-        .wait_for(&handle, Duration::ZERO)
-        .map_err(|error| error.to_string())?
-    else {
-        return Ok(());
-    };
-    let ended = read(jobs, &handle).unwrap_or_default();
-    let exit = Exit::Job {
-        succeeded: state == JobState::Succeeded,
+    if matches!(exit, Exit::Stopped | Exit::Timeout) {
+        jobs.stop(&key).map_err(|error| error.to_string())?;
+    }
+    let ended = match &handle {
+        Some(handle) => read(jobs, handle)?,
+        None => Ended::default(),
     };
     store
         .end_activation(row.id, exit, &ended)
@@ -140,6 +147,8 @@ fn start(
         None => model.model.clone(),
     };
     let key = row.job_key();
+    let token = crate::service::actor::generate(Kind::Role)
+        .map_err(|_| "no random bytes for a token".to_string())?;
     let applied = brief
         .lessons_always
         .iter()
@@ -161,8 +170,21 @@ fn start(
             },
         )
         .map_err(|error| error.to_string())?;
+    // Valid while the activation runs; the supervisor's limit bounds it.
+    let expires = store
+        .now()
+        .plus(Duration::from_secs((role.activation_max_minutes + 1) * 60));
+    store
+        .issue_activation_token(
+            row.id,
+            &row.role,
+            &crate::service::actor::hash(&token),
+            expires,
+        )
+        .map_err(|error| error.to_string())?;
     let spec = JobSpec {
-        ticket: row.ticket.unwrap_or(TicketId(0)),
+        // No ticket: the key and order name ticket 0 (`Activation::job_key`).
+        ticket: TicketId(0),
         ticket_kind: TicketKind::Task,
         kind: JobKind::Activation,
         worktree: charter_path
@@ -184,6 +206,7 @@ fn start(
             // The engine stops it at `activation_max_minutes`; the
             // supervisor's limit, a minute later, holds while yardd is down.
             timeout_ms: (role.activation_max_minutes + 1) * 60_000,
+            token,
         }),
     };
     let handle = jobs.start(&key, &spec).map_err(|error| error.to_string())?;
@@ -207,6 +230,7 @@ mod tests {
     use crate::store::testing::ticket;
     use crate::store::{
         ActivationState, EndReason, LessonKind, NewLesson, NewPost, PostFilter, PostKind,
+        SubjectKind,
     };
 
     const ROLE: &str = "flywheel";
@@ -246,6 +270,34 @@ mod tests {
             self.store.new_post(&new).unwrap().id
         }
 
+        /// `post` on `ticket`: a root, or a reply to `reply_to`.
+        fn post_on(&self, sender: &str, to: &str, ticket: TicketId) -> i64 {
+            let new = NewPost {
+                sender: sender.to_string(),
+                addressee: Some(to.to_string()),
+                kind: PostKind::Note,
+                ticket: Some(ticket),
+                reply_to: None,
+                body: "about the ticket".to_string(),
+            };
+            self.store.new_post(&new).unwrap().id
+        }
+
+        fn quiet_reply(&self, sender: &str, reply_to: i64) {
+            let new = NewPost {
+                sender: sender.to_string(),
+                addressee: None,
+                kind: PostKind::Reply,
+                ticket: None,
+                reply_to: Some(reply_to),
+                body: "read".to_string(),
+            };
+            let quiet = true;
+            self.store
+                .write_post(&new, &[], &[], None, (None, None), None, quiet)
+                .unwrap();
+        }
+
         fn alerts(&self) -> Vec<String> {
             let filter = PostFilter {
                 addressee: "owner",
@@ -272,8 +324,18 @@ mod tests {
     }
 
     /// A store and config where `flywheel` activates with `role` added to
-    /// its table.
+    /// its table, and a daily budget unless `role` sets one.
     fn harness(role: &str) -> Harness {
+        let budget = match role.contains("max_tokens_per_day") {
+            true => "",
+            false => "max_tokens_per_day = 100000000\n",
+        };
+        build(&format!("{budget}{role}"))
+    }
+
+    /// [`harness`] with the role's table as written: no budget unless it
+    /// sets one.
+    fn build(role: &str) -> Harness {
         let charter = std::env::temp_dir().join(format!(
             "yard-activation-charter-{}-{:?}.md",
             std::process::id(),
@@ -708,5 +770,246 @@ mod tests {
         let rows: Vec<Activation> = [earlier[0], id].map(|id| h.row(id)).to_vec();
         assert_eq!(rows[0].stable_hash, rows[1].stable_hash);
         assert_eq!(rows[0].stable_bytes, rows[1].stable_bytes);
+    }
+
+    #[test]
+    fn an_activation_key_is_one_a_worker_takes_and_names_its_kind() {
+        let h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        let [row] = h.rows().try_into().unwrap();
+        let key = row.job_key();
+        assert_eq!(crate::worker::key_ticket(&key), Some("t-0"));
+        assert_eq!(crate::worker::key_kind(&key), Some(JobKind::Activation));
+        h.tick();
+        assert_eq!(h.jobs.started()[0].ticket, TicketId(0));
+    }
+
+    #[test]
+    fn an_activation_gets_a_role_token_that_works_only_while_it_runs() {
+        let h = harness("");
+        h.jobs.hold(true);
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        let [id] = h.tick().try_into().unwrap();
+        let token = h.jobs.started()[0].activation.clone().unwrap().token;
+        let hash = crate::service::actor::hash(&token);
+        let row = h.store.token_by_hash(&hash).unwrap().unwrap();
+        assert_eq!(row.identity, format!("role:{ROLE}"));
+        assert!(h.store.token_used(row.id, "test").unwrap());
+        h.store.stop_activation(id).unwrap();
+        h.tick();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Stopped));
+        assert!(!h.store.token_used(row.id, "test").unwrap());
+        let row = h.store.token_by_hash(&hash).unwrap().unwrap();
+        assert!(row.revoked_at.is_some());
+    }
+
+    #[test]
+    fn the_cap_counts_what_a_running_job_reported_and_across_midnight() {
+        let h =
+            harness("max_tokens_per_day = 100\nmax_parallel = 4\nactivation_max_minutes = 3000");
+        h.jobs.hold(true);
+        h.jobs.use_tokens(Some(100));
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        let [first] = h.tick().try_into().unwrap();
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(first).state, ActivationState::Running);
+        assert_eq!(h.row(first).tokens, Some(100));
+        assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 100);
+        // Another subject waits though the role has a free place.
+        h.post("switchyard", ROLE, PostKind::Note, None);
+        assert!(h.tick().is_empty());
+        assert_eq!(h.alerts().len(), 1);
+        // The day turns while the first still runs: its figure still counts.
+        h.clock.advance(DAY);
+        assert!(h.tick().is_empty());
+        assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 100);
+        assert_eq!(h.alerts().len(), 2, "one alert for the new day");
+    }
+
+    #[test]
+    fn a_manual_start_is_held_by_the_cap_unless_it_is_an_owners_note() {
+        let h = harness("max_tokens_per_day = 100");
+        h.jobs.use_tokens(Some(100));
+        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let [first] = h.tick().try_into().unwrap();
+        h.store.stop_activation(first).unwrap();
+        h.tick();
+        let topic = Subject::of(SubjectKind::Topic, Some(root));
+        let manual = h.store.start_activation(ROLE, topic, ROLE).unwrap();
+        assert!(!manual.uncapped);
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(manual.id).state, ActivationState::Queued);
+        let note = h.post("owner", ROLE, PostKind::Note, None);
+        let [started] = h.tick().try_into().unwrap();
+        h.store.stop_activation(started).unwrap();
+        h.tick();
+        let again = Subject::of(SubjectKind::Post, Some(note));
+        let manual = h.store.start_activation(ROLE, again, ROLE).unwrap();
+        assert!(manual.uncapped);
+        assert_eq!(h.tick(), vec![manual.id]);
+    }
+
+    #[test]
+    fn a_job_that_finished_before_yardd_saw_the_limit_is_not_a_timeout() {
+        let h = harness("activation_max_minutes = 10");
+        h.jobs.hold(true);
+        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let [id] = h.tick().try_into().unwrap();
+        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.store.close_topic(root, ROLE, Some("done")).unwrap();
+        h.jobs.hold(false);
+        h.clock.advance(Duration::from_secs(20 * 60));
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Settled));
+        assert!(h.jobs.stopped().is_empty());
+        assert_eq!(h.rows().len(), 1, "no retry");
+    }
+
+    #[test]
+    fn a_result_that_cannot_be_read_leaves_it_running_until_it_can() {
+        let h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        let [id] = h.tick().try_into().unwrap();
+        h.jobs.fail_next_result();
+        assert!(h.tick().is_empty());
+        let row = h.row(id);
+        assert_eq!((row.state, row.tokens), (ActivationState::Running, None));
+        h.tick();
+        let row = h.row(id);
+        assert_eq!(row.state, ActivationState::Ended);
+        assert_eq!((row.tokens, row.usage.as_deref()), (Some(100), None));
+        assert!(row.log.is_some());
+    }
+
+    #[test]
+    fn a_stop_whose_result_cannot_be_read_is_ended_when_it_can() {
+        let h = harness("");
+        h.jobs.hold(true);
+        h.jobs.use_tokens(Some(40));
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        let [id] = h.tick().try_into().unwrap();
+        h.store.stop_activation(id).unwrap();
+        h.jobs.fail_next_result();
+        h.tick();
+        assert_eq!(h.row(id).state, ActivationState::Running);
+        h.tick();
+        let row = h.row(id);
+        assert_eq!(
+            (row.end_reason, row.tokens),
+            (Some(EndReason::Stopped), Some(40))
+        );
+        assert_eq!(row.usage, None);
+    }
+
+    #[test]
+    fn a_quiet_reply_starts_no_one_and_a_role_with_no_budget_waits_for_the_owner() {
+        let h = harness("");
+        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let [id] = h.tick().try_into().unwrap();
+        h.store.stop_activation(id).unwrap();
+        h.tick();
+        h.quiet_reply("surveyor", root);
+        assert_eq!(h.rows().len(), 1, "a quiet reply started {:?}", h.rows());
+        let h = build("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Alert, None);
+        assert!(h.rows().is_empty());
+        let note = h.post("owner", ROLE, PostKind::Note, None);
+        let [row] = h.rows().try_into().unwrap();
+        assert_eq!(row.subject, format!("post:{note}"));
+    }
+
+    #[test]
+    fn an_owners_reply_in_a_park_topic_with_a_session_attached_starts_nothing() {
+        let h = harness("attach_stale_secs = 60");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.park(t1);
+        let [id] = h.tick().try_into().unwrap();
+        h.store.stop_activation(id).unwrap();
+        h.tick();
+        let topic = h.store.parks().unwrap()[0].topic;
+        h.store.attach_topic(topic, ROLE).unwrap();
+        h.post("owner", "", PostKind::Reply, Some(topic));
+        assert_eq!(h.rows().len(), 1, "{:?}", h.rows());
+        h.clock.advance(Duration::from_secs(61));
+        h.post("owner", "", PostKind::Reply, Some(topic));
+        assert_eq!(h.rows().len(), 2);
+    }
+
+    #[test]
+    fn a_spend_stop_starts_a_park_activation_its_taker_settles_by_unparking() {
+        let h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        let stop = h
+            .store
+            .append_event(t1, "spend.stopped", &json!({"median_tokens": 100}))
+            .unwrap()
+            .seq;
+        let [row] = h.rows().try_into().unwrap();
+        assert_eq!(row.subject, format!("park:{stop}"));
+        let [id] = h.tick().try_into().unwrap();
+        assert!(
+            h.jobs.started()[0]
+                .brief
+                .contains(&format!("Park E-{stop}"))
+        );
+        // A reply in its park topic is an event on the same subject.
+        let topic = h.store.parks().unwrap()[0].topic;
+        h.post("owner", "", PostKind::Reply, Some(topic));
+        assert_eq!(h.rows().len(), 1);
+        h.store.append_event(t1, "unparked", &json!({})).unwrap();
+        h.tick();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Settled));
+    }
+
+    #[test]
+    fn a_returning_park_carries_an_earlier_topic_activation_on_its_ticket() {
+        let h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        let root = h.post_on("surveyor", ROLE, t1);
+        let [earlier] = h.tick().try_into().unwrap();
+        h.store.stop_activation(earlier).unwrap();
+        h.tick();
+        assert_eq!(h.row(earlier).subject, format!("topic:{root}"));
+        h.park(t1);
+        h.tick();
+        let brief = &h.jobs.started()[1].brief;
+        assert!(brief.contains(&format!("- A-{earlier} (topic:")), "{brief}");
+    }
+
+    #[test]
+    fn an_event_that_came_while_it_ran_starts_another_though_it_settled() {
+        let h = harness("");
+        h.jobs.hold(true);
+        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let [id] = h.tick().try_into().unwrap();
+        h.post("surveyor", "", PostKind::Reply, Some(root));
+        assert!(h.row(id).again);
+        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.store.close_topic(root, ROLE, Some("done")).unwrap();
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Settled));
+        let [_, next] = h.rows().try_into().unwrap();
+        assert_eq!(
+            (next.subject, next.retry_of),
+            (format!("topic:{root}"), None)
+        );
+    }
+
+    #[test]
+    fn a_park_activation_waiting_on_a_topic_it_opened_ends_waiting() {
+        let h = harness("");
+        h.jobs.hold(true);
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.park(t1);
+        let [id] = h.tick().try_into().unwrap();
+        // It passes the question on, to a role that owes the next post.
+        h.post_on(ROLE, "surveyor", t1);
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Waiting));
+        assert!(h.alerts().is_empty());
+        assert_eq!(h.rows().len(), 1, "waiting is not retried");
     }
 }

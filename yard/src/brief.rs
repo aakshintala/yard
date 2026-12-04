@@ -191,7 +191,7 @@ fn park_event(store: &Store, seq: i64) -> Result<crate::store::EventRow, BriefEr
     store
         .events(TicketId(ticket))?
         .into_iter()
-        .find(|event| event.seq == seq && event.name == "parked")
+        .find(|event| event.seq == seq && crate::store::is_stop_event(&event.name))
         .ok_or_else(|| StoreError::NoParkEvent(seq).into())
 }
 

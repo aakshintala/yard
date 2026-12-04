@@ -5914,7 +5914,8 @@ esac
         let charter = world.dir.join("charter.md");
         std::fs::write(&charter, "Land tickets.\n").unwrap();
         let role: crate::config::Role = toml::from_str(&format!(
-            "charter = {:?}\nmodel = {{ model = \"m\", family = \"f\" }}\n",
+            "charter = {:?}\nmodel = {{ model = \"m\", family = \"f\" }}\n\
+             max_tokens_per_day = 1000000\n",
             charter.display().to_string()
         ))
         .unwrap();
@@ -5952,7 +5953,8 @@ esac
         assert!(shown.text.contains("ended stopped") && shown.text.ends_with("log: -"));
         let started = start("flywheel").unwrap().value;
         assert_eq!(started["started_by"], "owner");
-        assert_eq!(started["uncapped"], true);
+        // A topic is not an owner's note: the day's cap holds it.
+        assert_eq!(started["uncapped"], false);
         let topic = note["id"].to_string();
         let attach = |by: &str| world.yard(&["topic", "attach", &topic, "--by", by]);
         attach("flywheel").unwrap();

@@ -457,7 +457,7 @@ Table `activations`:
 | `resumes` | The earlier activation on the same subject that ended `waiting` and that this one follows, or NULL. Set whether the harness session was resumed or, over `resume_max_tokens` or with a job that cannot be resumed, a fresh one was started; `resumed` (0 or 1) says which |
 | `state` | `queued`, `running`, `ended` |
 | `end_reason` | As above |
-| `key`, `handle` | The job runner's key (`activation:<role>:<id>`) and handle |
+| `key`, `handle` | The job runner's key (`t-0-activation-<queued_at ms>-<id>`: a worker takes a launch only under a `t-<ticket>-<kind>-<ms>-<id>` key, and an activation belongs to no ticket) and handle |
 | `model`, `family` | As recorded on jobs |
 | `brief_bytes`, `stable_bytes`, `stable_hash` | Brief size, size of the stable part, SHA-256 of the stable part |
 | `lessons_applied`, `lessons_left_out` | Ids of the lessons rendered into its brief, and of the matched lessons cut by the budget (section 2c) |

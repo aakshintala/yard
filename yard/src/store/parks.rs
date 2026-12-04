@@ -143,6 +143,12 @@ pub struct Park {
     pub topic: i64,
 }
 
+/// Whether `name` is an event that parks a ticket: `parked`, or
+/// `spend.stopped` (parks.md section 2). A park subject's `seq` is one.
+pub fn is_stop_event(name: &str) -> bool {
+    name == "parked" || name == crate::dispatcher::SPEND_STOPPED
+}
+
 /// The reason of a stop event: a `parked` event's `reason`, or the name
 /// `spend.stopped`. None for any other event.
 fn stop_reason(name: &str, payload: &Value) -> Option<String> {

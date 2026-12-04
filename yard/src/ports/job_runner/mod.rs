@@ -40,7 +40,7 @@ pub enum JobKind {
 }
 
 /// What an activation's job needs beyond its brief.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ActivationJob {
     /// The activation's id, set in the job's environment as
     /// `YARD_ACTIVATION`.
@@ -49,6 +49,22 @@ pub struct ActivationJob {
     pub model: String,
     /// How long the job may run before its supervisor cancels it.
     pub timeout_ms: u64,
+    /// The role's token for this activation, set in the job's environment
+    /// as `YARD_TOKEN`: valid while the activation runs (roles.md
+    /// section 7).
+    pub token: String,
+}
+
+// The token is a credential: it is never printed.
+impl fmt::Debug for ActivationJob {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ActivationJob")
+            .field("id", &self.id)
+            .field("model", &self.model)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("token", &"<redacted>")
+            .finish()
+    }
 }
 
 impl fmt::Display for JobKind {
@@ -350,6 +366,14 @@ pub trait JobRunner {
 
     /// The result of a job that has ended.
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError>;
+
+    /// The token total a job still running has reported so far, when its
+    /// runner can tell; `None` when it cannot. An activation's daily cap
+    /// counts it before the job ends (roles.md section 3).
+    fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
+        let _ = job;
+        Ok(None)
+    }
 
     /// Whether the ended job `job` can be resumed: its session kept, so a
     /// new prompt reaches the same model with what it already did.
