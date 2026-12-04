@@ -889,6 +889,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Lesson { .. }
         | Command::Miss { .. }
         | Command::Session { .. }
+        | Command::Activation { .. }
         | Command::Job { .. }
         | Command::Restart { .. }
         | Command::Lane { .. }

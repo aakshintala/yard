@@ -875,6 +875,12 @@ fn standing(store: &Store, id: TicketId) -> Result<Standing, StoreError> {
     }
 }
 
+/// Whether `id`, a held ticket, takes a lane now: it is not stopped, and
+/// not waiting on a run after its unpark.
+pub fn takes_lane(store: &Store, id: TicketId) -> Result<bool, StoreError> {
+    Ok(standing(store, id)? == Standing::Taking)
+}
+
 /// The tickets in `held` that are stopped by a park or a spend stop: they
 /// keep their claims but take no lane.
 pub fn parked(store: &Store, held: &[TicketId]) -> Result<Vec<TicketId>, StoreError> {
