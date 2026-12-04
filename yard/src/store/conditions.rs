@@ -242,6 +242,11 @@ impl Store {
             return Ok(false);
         }
         let detail = detail.map(str::to_string).or(stored);
+        // A red main's alert names its failed checks: with none read yet, it
+        // waits for the read, which the dispatcher retries every tick.
+        if detail.is_none() && name.starts_with("main:") {
+            return Ok(false);
+        }
         let tickets: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM condition_holders WHERE key = ?1",
             [&key],
@@ -537,7 +542,12 @@ mod tests {
             "ci-queued:r",
         ] {
             store.condition_hold(name, a).unwrap();
-            assert!(store.condition_alert(name, 0, None).unwrap(), "{name}");
+            // A red main's alert waits for the checks it names.
+            if name == "main:r" {
+                assert!(!store.condition_alert(name, 0, None).unwrap(), "{name}");
+            }
+            let detail = (name == "main:r").then_some("Failed: ci.");
+            assert!(store.condition_alert(name, 0, detail).unwrap(), "{name}");
         }
         let names = |to: &str| -> Vec<String> {
             posts_to(&store, to)

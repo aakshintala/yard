@@ -30,7 +30,7 @@ use crate::ports::job_runner::{
 };
 use crate::store::{
     DecisionKind, EventRow, Finding, Held, Job, NewPost, NewTicket, PostKind, ReviewKind, Store,
-    StoreError, Ticket, TicketKind, Verdict, is_annotation,
+    StoreError, Ticket, TicketKind, Verdict,
 };
 use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
 
@@ -166,22 +166,40 @@ fn limited(port: &str, wait: Duration) -> Wait {
     }
 }
 
+/// The records that begin a wait on a head's checks: a push, an adopted
+/// head, the PR opening, a rerun, a merge of main, a finished review, fix
+/// or verify, a settle, a repaired check or an unpark. The checks of the
+/// head start or start again at each; a note, a tier, a mark, a queue
+/// sighting or a spend stop starts nothing.
+fn begins_checks_wait(name: &str) -> bool {
+    matches!(
+        name,
+        "push.done"
+            | "head.adopted"
+            | "open_pr.done"
+            | "wait_ci.rerun"
+            | "wait_ci.merged_main"
+            | "wait_ci.merged_main_before_rerun"
+            | "merge.repaired"
+            | "merge.resolved"
+            | "check.repaired"
+            | "review.done"
+            | "fix.done"
+            | "verify.done"
+            | "findings.settled"
+            | "unparked"
+    )
+}
+
 /// Since when a ticket has waited on its head's checks: the time of its last
-/// record that is a step of its own work (a push, a review, a rerun, an
-/// unpark). A pass that waits writes nothing, so the clock runs from the
-/// step that began the wait, not from the push: a head that waited on
-/// reviews is not late on its checks. A note, an edit, a mark or a queue
-/// sighting is no step, and does not restart it. `None` with no record.
+/// record that [`begins_checks_wait`]. A pass that waits writes nothing, so
+/// the clock runs from the step that began the wait, not from the push: a
+/// head that waited on reviews is not late on its checks. `None` with no
+/// such record.
 fn wait_since(rows: &[crate::store::EventRow]) -> Option<Timestamp> {
     rows.iter()
         .rev()
-        .find(|row| {
-            let name = row.name.as_str();
-            !(is_annotation(name)
-                || ["ticket.", "decision.", "ci.", "main."]
-                    .iter()
-                    .any(|prefix| name.starts_with(prefix)))
-        })
+        .find(|row| begins_checks_wait(&row.name))
         .map(|row| row.at)
 }
 
@@ -523,12 +541,20 @@ impl Conductor<'_> {
                     .open_conditions()?
                     .iter()
                     .any(|open| open.name == checks && open.alerted);
-                if !alerted {
-                    let runs: Vec<String> = self
-                        .with_runs(ticket, pending.clone())
-                        .iter()
-                        .map(Check::named)
-                        .collect();
+                // A failed read of the runs is tried again next pass: the
+                // one alert is not posted without them.
+                let runs = match alerted {
+                    true => None,
+                    false => match self.with_runs(ticket, pending.clone()) {
+                        Ok(runs) => Some(runs),
+                        Err(error) => {
+                            eprintln!("yardd: reading the runs of {}: {error}", ticket.id);
+                            None
+                        }
+                    },
+                };
+                if let Some(runs) = runs {
+                    let runs: Vec<String> = runs.iter().map(Check::named).collect();
                     let detail = format!(
                         "{} has waited {} minutes on its head's checks; still to finish: {}.",
                         ticket.id,
@@ -601,23 +627,27 @@ impl Conductor<'_> {
     }
 
     /// `pending`, each Actions check with its run and platform where the
-    /// adapter can say; the names alone where it cannot.
-    fn with_runs(&self, ticket: &Ticket, mut pending: Vec<Check>) -> Vec<Check> {
-        let Some(head) = Facts::fold(&self.events(ticket.id).unwrap_or_default()).pushed else {
-            return pending;
+    /// adapter can say; the names alone where it cannot. An error is the
+    /// caller's: a read that failed says nothing of the runs.
+    fn with_runs(
+        &self,
+        ticket: &Ticket,
+        mut pending: Vec<Check>,
+    ) -> Result<Vec<Check>, ConductorError> {
+        let Some(head) = Facts::fold(&self.events(ticket.id)?).pushed else {
+            return Ok(pending);
         };
         let known = self
             .github
             .for_ticket(ticket.id)
-            .pending_runs(&ticket.repo, &head.0)
-            .unwrap_or_default();
+            .pending_runs(&ticket.repo, &head.0)?;
         for check in &mut pending {
             if let Some(known) = known.iter().find(|known| known.name == check.name) {
                 check.run = known.run;
                 check.platform.clone_from(&known.platform);
             }
         }
-        pending
+        Ok(pending)
     }
 
     /// The head of the ticket's open queue stretch: the head of its last
@@ -648,16 +678,24 @@ impl Conductor<'_> {
         let Some(head) = Facts::fold(&self.events(ticket)?).pushed else {
             return Ok(None);
         };
-        let last = self
-            .store
-            .events(ticket)?
+        let rows = self.store.events(ticket)?;
+        // A step of the ticket's own after the sighting (a review, a rerun,
+        // a merge of main) ends the stretch even where no pass saw the check
+        // leave the queue: a check queued after it is a new wait, timed from
+        // its own first sighting.
+        let begun = rows
+            .iter()
+            .rev()
+            .find(|row| begins_checks_wait(&row.name))
+            .map_or(0, |row| row.seq);
+        let last = rows
             .into_iter()
             .rev()
             .find(|row| {
                 matches!(row.name.as_str(), QUEUED_SEEN | QUEUED_GONE)
                     && row.payload["head"].as_str() == Some(&head.0)
             })
-            .filter(|row| row.name == QUEUED_SEEN);
+            .filter(|row| row.name == QUEUED_SEEN && row.seq > begun);
         let payload = serde_json::json!({ "head": head.0 });
         Ok(match (queued, last) {
             (true, Some(seen)) => Some(seen.at),
@@ -3557,6 +3595,39 @@ mod tests {
         ];
         assert_eq!(minute(wait_since(&rows)), Some(61));
         assert_eq!(wait_since(&[]), None);
+    }
+
+    /// An event that is no step of the ticket's own work starts no wait: a
+    /// tier set at minute 59, a rounds acknowledgement, a spend stop or a
+    /// queue sighting leaves the clock where the push put it.
+    #[test]
+    fn a_record_that_is_no_step_does_not_restart_the_checks_wait() {
+        let row = |seq: i64, name: &str, minute: i64| crate::store::EventRow {
+            seq,
+            ticket: TicketId(1),
+            name: name.to_string(),
+            payload: serde_json::json!({}),
+            at: Timestamp(minute * 60_000),
+        };
+        let mut rows = vec![row(1, "push.done", 0), row(2, "open_pr.done", 1)];
+        for (seq, name) in [
+            "tier.set",
+            "rounds.acknowledged",
+            "spend.stopped",
+            "job.started",
+            "flake.seen",
+            "finding.evidence",
+            "ticket.fixes_main",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            rows.push(row(seq as i64 + 3, name, 59));
+        }
+        assert_eq!(wait_since(&rows).map(|at| at.0 / 60_000), Some(1));
+        // A rerun is a step.
+        rows.push(row(20, "wait_ci.rerun", 62));
+        assert_eq!(wait_since(&rows).map(|at| at.0 / 60_000), Some(62));
     }
 
     #[test]

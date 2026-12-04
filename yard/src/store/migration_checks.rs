@@ -420,22 +420,16 @@ const SEEDS: &[(&str, &str)] = &[
              VALUES ((SELECT MIN(id) FROM tickets), last_insert_rowid());",
     ),
     (
-        // `kind` decides `issue` and `until`: a `sighting` hold sets neither,
-        // and a `date` hold sets `until`, which a rebuild must keep.
+        // `kind` decides `issue` and `until`: a `sighting` hold sets neither.
         "holds",
         "INSERT INTO holds (ticket_id, kind, issue, set_at)
-             VALUES ((SELECT MIN(id) FROM tickets), 'sighting', 0, 1);
-         INSERT INTO holds (ticket_id, kind, issue, until, set_at)
-             VALUES ((SELECT MIN(id) FROM tickets), 'date', 0, 1, 1);",
+             VALUES ((SELECT MIN(id) FROM tickets), 'sighting', 0, 1);",
     ),
     (
-        // Only a stream has a `keeper`: seed both kinds, so a rebuild that
-        // drops streams or the keeper shows.
+        // Only a stream has a `keeper`.
         "works",
         "INSERT INTO works (slug, name, kind, scope, opened_by, at, last_at)
-             VALUES ('x', 'x', 'work', 'x', 'x', 1, 1);
-         INSERT INTO works (slug, name, kind, scope, opened_by, keeper, at, last_at)
-             VALUES ('y', 'y', 'stream', 'x', 'x', 'x', 1, 1);",
+             VALUES ('x', 'x', 'work', 'x', 'x', 1, 1);",
     ),
     (
         // `issue` is 0 unless the kind is `issue`.

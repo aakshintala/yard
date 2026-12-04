@@ -1022,6 +1022,7 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
         after_read: &settle,
         before_open: &|| {},
         refusals: Cell::new(0),
+        runs_down: Cell::new(false),
     };
     let conductor = Conductor {
         github: &github,
@@ -1104,6 +1105,7 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
         after_read: &settle,
         before_open: &|| {},
         refusals: Cell::new(0),
+        runs_down: Cell::new(false),
     };
     let conductor = Conductor {
         github: &github,
@@ -1392,6 +1394,8 @@ struct Limited<'a> {
     on_read: Cell<bool>,
     /// Merges GitHub refuses with a 405 before it lets one through.
     refusals: Cell<u32>,
+    /// Reading the runs of the pending checks fails, as on a GitHub error.
+    runs_down: Cell<bool>,
     /// Called after each read of the PR: something that lands between the
     /// pass reading the record and placing the ticket.
     after_read: &'a dyn Fn(),
@@ -1414,6 +1418,16 @@ fn limited(on: &Cell<bool>) -> Result<(), PortError> {
 }
 
 impl GitHub for Limited<'_> {
+    fn pending_runs(&self, _repo: &str, _reference: &str) -> Result<Vec<Check>, PortError> {
+        match self.runs_down.get() {
+            true => Err(PortError::Failed {
+                port: "github",
+                message: "500 reading the runs".to_string(),
+            }),
+            false => Ok(Vec::new()),
+        }
+    }
+
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
         limited(&self.on_open)?;
         (self.before_open)();
@@ -1520,6 +1534,7 @@ fn a_refused_merge_ends_the_pass_as_a_wait_and_the_next_pass_merges() {
         on_open: Cell::new(false),
         on_read: Cell::new(false),
         refusals: Cell::new(1),
+        runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &|| {},
     };
@@ -1562,6 +1577,7 @@ fn a_rate_limited_call_ends_the_pass_as_a_wait_and_the_next_pass_goes_on() {
             on_open: Cell::new(on_open),
             on_read: Cell::new(!on_open),
             refusals: Cell::new(0),
+            runs_down: Cell::new(false),
             after_read: &|| {},
             before_open: &|| {},
         };
@@ -1605,6 +1621,7 @@ fn a_behind_read_after_a_refusal_neither_parks_on_a_stale_read_nor_on_the_confli
             on_open: Cell::new(false),
             on_read: Cell::new(false),
             refusals: Cell::new(1),
+            runs_down: Cell::new(false),
             after_read: &|| {},
             before_open: &|| {},
         };
@@ -1658,6 +1675,7 @@ fn a_behind_read_after_a_refusal_with_a_failed_check_reruns_and_does_not_merge()
         on_open: Cell::new(false),
         on_read: Cell::new(false),
         refusals: Cell::new(1),
+        runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &|| {},
     };
@@ -2935,6 +2953,98 @@ fn a_new_head_starts_the_queue_clock_again() {
     assert_eq!(owner_alerts(&world).len(), 1);
 }
 
+/// parks.md P2: the queue clock times a wait. A step of the ticket's own
+/// after the sighting (here a rerun of the same head) ends the stretch even
+/// when no pass saw the check leave the queue; a check queued after it is a
+/// new wait, timed from its own first sighting, not from the earlier one.
+#[test]
+fn a_step_after_a_queue_sighting_starts_the_queue_clock_again() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    world.clock.advance(Duration::from_secs(61 * 60));
+    world.append(
+        ticket,
+        &Event::RerunRequested {
+            commit: sha("c1"),
+            tests: Vec::new(),
+            runs: Vec::new(),
+        },
+    );
+    world.run(ticket);
+    assert_eq!(owner_alerts(&world), Vec::<String>::new());
+    world.clock.advance(Duration::from_secs(59 * 60));
+    world.run(ticket);
+    assert_eq!(owner_alerts(&world), Vec::<String>::new());
+    world.clock.advance(Duration::from_secs(2 * 60));
+    world.run(ticket);
+    let alerts = owner_alerts(&world);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains("61 minutes on CI"), "{alerts:?}");
+}
+
+/// parks.md P2: a record that is no step (a tier set) does not postpone the
+/// head's checks alert: set at minute 59, it leaves the clock at the push.
+#[test]
+fn a_tier_set_during_the_checks_wait_does_not_postpone_its_alert() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    let mut running = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Pending, 1);
+    running.checks[0].queued = false;
+    world.run(ticket);
+    world.github.set_pr(PrNumber(1), running).unwrap();
+    world.clock.advance(Duration::from_secs(59 * 60));
+    world.run(ticket);
+    assert!(world.store.open_conditions().unwrap().is_empty());
+    world
+        .store
+        .append_event(ticket, "tier.set", &serde_json::json!({"tier": "high"}))
+        .unwrap();
+    world.clock.advance(Duration::from_secs(2 * 60));
+    world.run(ticket);
+    let open = world.store.open_conditions().unwrap();
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0].name, format!("ci:{REPO}"));
+}
+
+/// parks.md P2: the one `ci:<repo>` alert names the stuck runs, so a read of
+/// them that fails is tried again next pass, and the alert is posted once,
+/// with them, when it works.
+#[test]
+fn a_failed_read_of_the_stuck_runs_delays_the_ci_alert_instead_of_posting_it_bare() {
+    use yard::store::PostKind::Alert;
+
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    let limited = Limited {
+        inner: &world.github,
+        on_open: Cell::new(false),
+        on_read: Cell::new(false),
+        refusals: Cell::new(0),
+        runs_down: Cell::new(true),
+        after_read: &|| {},
+        before_open: &|| {},
+    };
+    world.clock.advance(Duration::from_secs(61 * 60));
+    conductor_with(&world, &limited, &[]).run(ticket).unwrap();
+    conductor_with(&world, &limited, &[]).run(ticket).unwrap();
+    assert_eq!(world.store.open_conditions().unwrap().len(), 2);
+    assert_eq!(
+        yardd_posts(&world, "switchyard", Alert),
+        Vec::<String>::new()
+    );
+    limited.runs_down.set(false);
+    conductor_with(&world, &limited, &[]).run(ticket).unwrap();
+    conductor_with(&world, &limited, &[]).run(ticket).unwrap();
+    let alerts = yardd_posts(&world, "switchyard", Alert);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains("still to finish: ci"), "{alerts:?}");
+}
+
 /// The hold is the head's: a ticket that pushed a new head lets it go even
 /// while GitHub still reports the old one and the pass reads no checks.
 #[test]
@@ -2982,6 +3092,7 @@ fn an_unread_pass_keeps_the_queued_condition_open_so_it_alerts_and_clears_once()
         on_open: Cell::new(false),
         on_read: Cell::new(true),
         refusals: Cell::new(0),
+        runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &|| {},
     };
@@ -3005,6 +3116,7 @@ fn an_outage_alerts_the_owner_after_the_window_not_before_and_a_note_clears_it()
         on_open: Cell::new(false),
         on_read: Cell::new(true),
         refusals: Cell::new(0),
+        runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &|| {},
     };
@@ -3047,6 +3159,7 @@ fn an_outage_that_clears_inside_the_window_never_reaches_the_owner() {
         on_open: Cell::new(false),
         on_read: Cell::new(true),
         refusals: Cell::new(0),
+        runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &|| {},
     };
@@ -3105,6 +3218,7 @@ fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
         on_open: Cell::new(false),
         on_read: Cell::new(true),
         refusals: Cell::new(0),
+        runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &|| {},
     };
@@ -3178,6 +3292,7 @@ fn one_ticket_getting_past_an_outage_clears_it_for_the_others() {
         on_open: Cell::new(false),
         on_read: Cell::new(true),
         refusals: Cell::new(0),
+        runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &|| {},
     };
@@ -3212,6 +3327,7 @@ fn an_outage_of_ten_minutes_posts_nothing() {
         on_open: Cell::new(false),
         on_read: Cell::new(true),
         refusals: Cell::new(0),
+        runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &|| {},
     };
@@ -7430,6 +7546,7 @@ fn a_rate_limited_pr_read_after_the_unpark_does_not_block_recording_the_new_head
         on_open: Cell::new(false),
         on_read: Cell::new(true),
         refusals: Cell::new(0),
+        runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &|| {},
     };
@@ -9080,6 +9197,7 @@ fn an_edit_while_the_pr_opens_reaches_its_title() {
         on_open: Cell::new(false),
         on_read: Cell::new(false),
         refusals: Cell::new(0),
+        runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &edit,
     };

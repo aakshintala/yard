@@ -227,12 +227,12 @@ impl Store {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })? {
             let (repo, state) = row?;
-            // A red main names its failed checks as its condition's alert does.
-            let failed = conditions
-                .iter()
-                .find(|open| open.name == format!("main:{repo}"))
-                .and_then(|open| open.detail.as_deref())
-                .filter(|_| state == "red");
+            // A red main names its failed checks as its condition's alert
+            // does, and so when no ticket waits on it and no condition is open.
+            let failed = match state == "red" {
+                true => self.main_failed(&repo)?,
+                false => None,
+            };
             match failed {
                 Some(failed) => lines.push(format!("main {repo}: {state}; {failed}")),
                 None => lines.push(format!("main {repo}: {state}")),
