@@ -239,8 +239,9 @@ impl Dispatcher {
         // Held tickets run on the host that holds them; ready ones are
         // placed below; a requested close drops the claim and may have open
         // blockers, so it can be in neither list, and runs where it is
-        // placed. A ticket in two lists is let in once: `admit` counts it
-        // running.
+        // placed. A ticket in two lists is let in once: only its first
+        // entry is kept, because a quick pass can end before the second
+        // entry is judged, and `admit` would then let it in again.
         let mut candidates: Vec<(TicketId, Option<String>)> = Vec::new();
         for host in self.config.hosts.keys() {
             for id in self.store.held_by(&holder(host))? {
@@ -271,7 +272,11 @@ impl Dispatcher {
             }
         }
         let now = self.clock.monotonic();
+        let mut seen = BTreeSet::new();
         for (id, mut host) in candidates {
+            if !seen.insert(id) {
+                continue;
+            }
             let ticket = self.store.ticket(id)?;
             if ticket.state == TicketState::Closed || !self.config.repos.contains_key(&ticket.repo)
             {
