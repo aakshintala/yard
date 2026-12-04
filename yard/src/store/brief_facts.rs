@@ -250,3 +250,88 @@ impl Store {
         Ok(lines)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::ports::clock::SystemClock;
+    use crate::store::testing::ticket;
+
+    /// A copy of the database at `template`, opened, with another connection
+    /// that parks t-1 (its stop event, then its park topic) at the
+    /// `fire_at`-th progress callback of the store's next statements.
+    fn store_parked_at(
+        template: &std::path::Path,
+        copy: &std::path::Path,
+        fire_at: usize,
+    ) -> (Store, Arc<AtomicUsize>) {
+        std::fs::copy(template, copy).unwrap();
+        let mut store = Store::open(copy, Arc::new(SystemClock)).unwrap();
+        let other = rusqlite::Connection::open(copy).unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let _ = store.conn.progress_handler(
+            1,
+            Some(move || {
+                if counter.fetch_add(1, Ordering::SeqCst) + 1 == fire_at {
+                    other
+                        .execute(
+                            "INSERT INTO events (ticket_id, name, payload, at)
+                             VALUES (1, 'parked', '{\"reason\":\"questions\"}', 0)",
+                            [],
+                        )
+                        .unwrap();
+                    other
+                        .execute(
+                            "INSERT INTO posts (at, sender, addressee, kind, ticket, body)
+                             VALUES (0, 'yardd', 'surveyor', 'park', 1, '')",
+                            [],
+                        )
+                        .unwrap();
+                }
+                false
+            }),
+        );
+        (store, calls)
+    }
+
+    #[test]
+    fn a_parked_line_always_names_its_taker_while_another_connection_parks() {
+        let dir =
+            std::env::temp_dir().join(format!("yard-factory-snapshot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let template = dir.join("template.db");
+        drop({
+            let store = Store::open(&template, Arc::new(SystemClock)).unwrap();
+            ticket(&store, "parked meanwhile", &[]);
+            store
+        });
+        let copy = dir.join("copy.db");
+        // How many progress callbacks one call makes.
+        let (store, calls) = store_parked_at(&template, &copy, usize::MAX);
+        store.factory_lines(None).unwrap();
+        let total = calls.load(Ordering::SeqCst);
+        drop(store);
+        assert!(total > 1);
+        // The other connection parks the ticket at the k-th callback, for
+        // every k the call reaches. A parked line must name its taker
+        // whatever k is: the park, its taker and its stop event come from
+        // one snapshot.
+        for k in 1..=total {
+            let (store, _) = store_parked_at(&template, &copy, k);
+            for line in store.factory_lines(None).unwrap() {
+                if line.starts_with("parked ") {
+                    assert!(
+                        line.contains(" for surveyor,"),
+                        "no taker at call {k}: {line}"
+                    );
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
