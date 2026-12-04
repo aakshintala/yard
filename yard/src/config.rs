@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use crate::ports::job_runner::JobKind;
 use crate::types::Tier;
 
 pub mod glob;
@@ -49,6 +50,9 @@ pub struct Config {
     /// Optional: the console over HTTP. Absent, `yardd` opens no TCP port.
     #[serde(default)]
     pub console: Option<Console>,
+    /// How long a wait lasts before the owner hears of it.
+    #[serde(default)]
+    pub waits: Waits,
     /// Required, but read as absent here so the error names the key: an
     /// empty `unknown_filer` fails the load below.
     #[serde(default)]
@@ -66,6 +70,37 @@ pub struct Config {
     /// config from a check's clean environment.
     #[serde(skip)]
     pub source: Option<PathBuf>,
+}
+
+/// `[waits]` (`docs/design/parks.md`, section 1): when a wait that lasts
+/// reaches the owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Waits {
+    /// Minutes a CI outage is open before `yardd` alerts the owner.
+    #[serde(default = "default_alert_after_minutes")]
+    pub alert_after_minutes: u32,
+    /// Minutes a ticket waits on one head's checks before `yardd` alerts the
+    /// owner to a queued job.
+    #[serde(default = "default_ci_minutes")]
+    pub ci_minutes: u32,
+}
+
+impl Default for Waits {
+    fn default() -> Waits {
+        Waits {
+            alert_after_minutes: default_alert_after_minutes(),
+            ci_minutes: default_ci_minutes(),
+        }
+    }
+}
+
+fn default_alert_after_minutes() -> u32 {
+    30
+}
+
+fn default_ci_minutes() -> u32 {
+    60
 }
 
 /// `[tickets]`: who hears of a ticket whose filer is not a role.
@@ -855,6 +890,25 @@ pub struct Models {
 }
 
 impl Models {
+    /// The `display` of the entry a `kind` job's recorded `model` came from:
+    /// the entry on that step's list for the `tier` the job ran under whose
+    /// recorded identity is `model` (`<model>:<effort>` for an entry with an
+    /// effort, the model alone for one without). No other step's or tier's
+    /// entry is read; `None` when that entry names no display, and for a
+    /// kind the console does not name.
+    pub fn display(&self, kind: JobKind, tier: Tier, model: &str) -> Option<&str> {
+        let step = match kind {
+            JobKind::Review => &self.review,
+            JobKind::Behaviour => &self.behaviour,
+            _ => return None,
+        };
+        step.get(tier)
+            .iter()
+            .find(|entry| entry.recorded() == model)?
+            .display
+            .as_deref()
+    }
+
     /// The steps whose families wrote the change, and those that must run on
     /// another family.
     fn authors(&self) -> [&Step; 2] {
@@ -978,6 +1032,9 @@ pub struct Model {
     /// A limit inside the provider that applies to this model alone.
     #[serde(default)]
     pub quota_key: Option<String>,
+    /// The model's name as a reader should see it. Used by the console only.
+    #[serde(default)]
+    pub display: Option<String>,
     /// The program the job's model runs in, `[a-z][a-z0-9-]*`. Read by the
     /// `not-harness:<name>` mark only (move.md), which is not built yet.
     #[serde(default, deserialize_with = "harness_name")]
@@ -990,6 +1047,15 @@ impl Model {
         match &self.provider {
             Some(provider) => provider.clone(),
             None => format!("model:{}", self.model),
+        }
+    }
+
+    /// The entry as a job records its model: `<model>:<effort>`, or the
+    /// model alone when the entry has no effort.
+    pub fn recorded(&self) -> String {
+        match &self.effort {
+            Some(effort) => format!("{}:{effort}", self.model),
+            None => self.model.clone(),
         }
     }
 }
@@ -2475,6 +2541,66 @@ mod tests {
             error
                 .to_string()
                 .starts_with("config no-such-dir/yard.toml: ")
+        );
+    }
+
+    const DISPLAY_BODY: &str = "[models]\ndiagnose = { model = \"a\", family = \"family-a\" }\n\
+                    build = { model = \"a\", family = \"family-a\" }\n\
+                    review = { model = \"b\", family = \"family-b\", display = \"Model B\" }\n\
+                    behaviour = { model = \"b\", family = \"family-b\" }\n\
+                    questions = { model = \"a\", family = \"family-a\" }\n\
+                    fix = { model = \"a\", family = \"family-a\" }\n\
+                    verify = { model = \"b\", family = \"family-b\" }\n";
+
+    #[test]
+    fn a_job_reads_its_display_from_its_own_step_only() {
+        let config = Config::parse(&with_models(DISPLAY_BODY), Path::new("/")).unwrap();
+        let models = &config.models;
+        // Review names it; behaviour and verify list the same model without.
+        assert_eq!(
+            models.display(JobKind::Review, Tier::Normal, "b"),
+            Some("Model B")
+        );
+        assert_eq!(models.display(JobKind::Behaviour, Tier::Normal, "b"), None);
+        assert_eq!(models.display(JobKind::Verify, Tier::Normal, "b"), None);
+        assert_eq!(models.display(JobKind::Review, Tier::Normal, "c"), None);
+    }
+
+    #[test]
+    fn a_job_reads_its_display_from_the_tier_it_ran_under() {
+        let body = DISPLAY_BODY.replace(
+            "review = { model = \"b\", family = \"family-b\", display = \"Model B\" }",
+            "review = { small = { model = \"b\", family = \"family-b\" },\n\
+             normal = { model = \"b\", family = \"family-b\" },\n\
+             deep = { model = \"b\", family = \"family-b\", display = \"Deep B\" } }",
+        );
+        let config = Config::parse(&with_models(&body), Path::new("/")).unwrap();
+        let models = &config.models;
+        assert_eq!(
+            models.display(JobKind::Review, Tier::Deep, "b"),
+            Some("Deep B")
+        );
+        // The deep entry's display does not mask the normal entry's none.
+        assert_eq!(models.display(JobKind::Review, Tier::Normal, "b"), None);
+        assert_eq!(models.display(JobKind::Review, Tier::Small, "b"), None);
+    }
+
+    #[test]
+    fn a_display_matches_the_recorded_identity_with_its_effort() {
+        let body = DISPLAY_BODY.replace(
+            "review = { model = \"b\", family",
+            "review = { model = \"b\", effort = \"high\", family",
+        );
+        let config = Config::parse(&with_models(&body), Path::new("/")).unwrap();
+        assert_eq!(
+            config
+                .models
+                .display(JobKind::Review, Tier::Normal, "b:high"),
+            Some("Model B")
+        );
+        assert_eq!(
+            config.models.display(JobKind::Review, Tier::Normal, "b"),
+            None
         );
     }
 }

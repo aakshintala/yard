@@ -14,10 +14,17 @@ use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId};
 
 /// What [`Redactor::redact`] removes.
 pub struct Redactor<'a> {
-    /// Secret values: loaded tokens and the App keys' text.
-    secrets: Vec<String>,
+    known: Known,
     /// Whether a `yard_<kind>_<code>` word is a token yardd issued.
     issued: Box<dyn Fn(&str) -> bool + 'a>,
+}
+
+/// The values a redactor removes that yardd knows when it starts: no test
+/// for issued tokens, so a [`crate::store::Store`] can keep one and answer
+/// that test from its own tokens.
+pub struct Known {
+    /// Secret values: loaded tokens and the App keys' text.
+    secrets: Vec<String>,
     /// The worktrees' root: a path inside a worktree loses everything up to
     /// the repo's root.
     worktrees: Option<String>,
@@ -32,6 +39,36 @@ impl<'a> Redactor<'a> {
         worktrees: Option<&Path>,
         hosts: Vec<String>,
     ) -> Redactor<'a> {
+        Redactor {
+            known: Known::new(secrets, worktrees, hosts),
+            issued,
+        }
+    }
+
+    /// The redactor for yardd's config ([`Known::from_config`]). `issued`
+    /// says whether a word is a token yardd issued.
+    pub fn from_config(config: &Config, issued: Box<dyn Fn(&str) -> bool + 'a>) -> Redactor<'a> {
+        Redactor {
+            known: Known::from_config(config),
+            issued,
+        }
+    }
+
+    /// `text` with every secret, worktree root, home path and host name
+    /// replaced.
+    pub fn redact(&self, text: &str) -> String {
+        self.redact_with(text, &[])
+    }
+
+    /// [`Redactor::redact`], and also every value in `held`: secrets that
+    /// exist only while yardd runs, such as GitHub installation tokens.
+    pub fn redact_with(&self, text: &str, held: &[String]) -> String {
+        self.known.redact(text, held, &*self.issued)
+    }
+}
+
+impl Known {
+    pub fn new(secrets: Vec<String>, worktrees: Option<&Path>, hosts: Vec<String>) -> Known {
         let mut secrets: Vec<String> = secrets
             .into_iter()
             .map(|secret| secret.trim().to_string())
@@ -44,18 +81,16 @@ impl<'a> Redactor<'a> {
             .map(|host| host.to_ascii_lowercase())
             .filter(|host| host.chars().count() >= 4)
             .collect();
-        Redactor {
+        Known {
             secrets,
-            issued,
             worktrees: worktrees.map(|root| root.display().to_string()),
             hosts,
         }
     }
 
-    /// The redactor for yardd's config: the token files it loads, the App
+    /// The values for yardd's config: the token files it loads, the App
     /// keys, `YARD_TOKEN`, the configured hosts and the console's origin.
-    /// `issued` says whether a word is a token yardd issued.
-    pub fn from_config(config: &Config, issued: Box<dyn Fn(&str) -> bool + 'a>) -> Redactor<'a> {
+    pub fn from_config(config: &Config) -> Known {
         let mut files: Vec<&PathBuf> = Vec::new();
         files.extend(config.github.agents.key_path.as_ref());
         files.extend(config.github.reviewer.key_path.as_ref());
@@ -87,18 +122,12 @@ impl<'a> Redactor<'a> {
             hosts.push(origin_host(console.origin.as_deref().unwrap_or_default()));
             hosts.extend(console.rp_id.clone());
         }
-        Redactor::new(secrets, issued, Some(&config.worktrees), hosts)
+        Known::new(secrets, Some(&config.worktrees), hosts)
     }
 
-    /// `text` with every secret, worktree root, home path and host name
-    /// replaced.
-    pub fn redact(&self, text: &str) -> String {
-        self.redact_with(text, &[])
-    }
-
-    /// [`Redactor::redact`], and also every value in `held`: secrets that
-    /// exist only while yardd runs, such as GitHub installation tokens.
-    pub fn redact_with(&self, text: &str, held: &[String]) -> String {
+    /// `text` with every secret, every value in `held`, each yard token
+    /// `issued` accepts, worktree root, home path and host name replaced.
+    pub fn redact(&self, text: &str, held: &[String], issued: &dyn Fn(&str) -> bool) -> String {
         let mut text = text.to_string();
         let mut held: Vec<&String> = held.iter().filter(|secret| secret.len() >= 8).collect();
         held.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
@@ -108,7 +137,7 @@ impl<'a> Redactor<'a> {
         let text = self.words(
             &text,
             |c| c.is_ascii_alphanumeric() || c == '_',
-            |word| self.issued_tokens(word),
+            |word| issued_tokens(word, issued),
         );
         let text = match &self.worktrees {
             Some(root) => inside_worktree(&text, root),
@@ -125,37 +154,39 @@ impl<'a> Redactor<'a> {
                 .then(|| format!("[host]{}", &word[name.len()..]))
         })
     }
+}
 
-    /// `word` with each issued yard token in it replaced: a token may sit
-    /// inside a longer run of letters, digits and underscores.
-    fn issued_tokens(&self, word: &str) -> Option<String> {
-        let mut out = String::new();
-        let mut from = 0;
-        let mut at = 0;
-        while let Some(found) = word[at..].find("yard_") {
-            let start = at + found;
-            // `yard_<kind>_` and a 52-character code, or all the rest.
-            let fixed = word[start + 5..]
-                .find('_')
-                .map(|kind| start + 5 + kind + 1 + TOKEN_CODE)
-                .filter(|end| *end <= word.len() && word.is_char_boundary(*end));
-            let end = [fixed, Some(word.len())]
-                .into_iter()
-                .flatten()
-                .find(|end| (self.issued)(&word[start..*end]));
-            match end {
-                Some(end) => {
-                    out.push_str(&word[from..start]);
-                    out.push_str("[redacted]");
-                    from = end;
-                    at = end;
-                }
-                None => at = start + 5,
+/// `word` with each yard token `issued` accepts replaced: a token may sit
+/// inside a longer run of letters, digits and underscores.
+fn issued_tokens(word: &str, issued: &dyn Fn(&str) -> bool) -> Option<String> {
+    let mut out = String::new();
+    let mut from = 0;
+    let mut at = 0;
+    while let Some(found) = word[at..].find("yard_") {
+        let start = at + found;
+        // `yard_<kind>_` and a 52-character code, or all the rest.
+        let fixed = word[start + 5..]
+            .find('_')
+            .map(|kind| start + 5 + kind + 1 + TOKEN_CODE)
+            .filter(|end| *end <= word.len() && word.is_char_boundary(*end));
+        let end = [fixed, Some(word.len())]
+            .into_iter()
+            .flatten()
+            .find(|end| issued(&word[start..*end]));
+        match end {
+            Some(end) => {
+                out.push_str(&word[from..start]);
+                out.push_str("[redacted]");
+                from = end;
+                at = end;
             }
+            None => at = start + 5,
         }
-        (from > 0).then(|| out + &word[from..])
     }
+    (from > 0).then(|| out + &word[from..])
+}
 
+impl Known {
     /// `text` with each run of `part` characters that `swap` answers for
     /// replaced by its answer.
     fn words(

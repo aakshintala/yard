@@ -1,52 +1,26 @@
 {
-  "id": "t-47",
-  "repo": "fiber",
-  "title": "Scrollback search keeps the current match in view",
-  "group": "flight",
-  "position": "building",
-  "tone": "normal",
-  "host": "box",
-  "pr": null,
-  "issue": 5281,
-  "review": null,
-  "note": null,
-  "pr_url": null,
-  "issue_url": "https://github.com/example/fiber/issues/5281",
-  "revision": 1,
+  "after": null,
+  "decisions": [],
   "done_when": [
     "The current match is scrolled into view on next and previous",
     "The match is never hidden under the search bar"
   ],
-  "steps": [
-    {
-      "at": 1796219520000,
-      "text": "Claimed on the box",
-      "state": "done"
-    },
-    {
-      "at": 1796219640000,
-      "text": "Questions: none",
-      "state": "done"
-    },
-    {
-      "at": 1796219700000,
-      "text": "Building (25 min so far)",
-      "state": "now"
-    },
-    {
-      "at": null,
-      "text": "Local check",
-      "state": "todo"
-    },
-    {
-      "at": null,
-      "text": "PR",
-      "state": "todo"
-    }
-  ],
+  "group": "flight",
+  "host": "box",
+  "id": "t-47",
+  "intro": null,
+  "issue": 5281,
+  "issue_url": "https://github.com/example/fiber/issues/5281",
+  "note": null,
   "park": null,
+  "position": "building",
+  "pr": null,
+  "pr_url": null,
+  "problem": null,
   "question": null,
-  "decisions": [],
+  "repo": "fiber",
+  "review": null,
+  "revision": 1,
   "spend": {
     "jobs": 0,
     "cost_usd": 0.0,
@@ -74,5 +48,34 @@
         "jobs": 0
       }
     ]
-  }
+  },
+  "steps": [
+    {
+      "at": 1796219520000,
+      "text": "Claimed on the box",
+      "state": "done"
+    },
+    {
+      "at": 1796219640000,
+      "text": "Questions: none",
+      "state": "done"
+    },
+    {
+      "at": 1796219700000,
+      "text": "Building (25 min so far)",
+      "state": "now"
+    },
+    {
+      "at": null,
+      "text": "Local check",
+      "state": "todo"
+    },
+    {
+      "at": null,
+      "text": "PR",
+      "state": "todo"
+    }
+  ],
+  "title": "Scrollback search keeps the current match in view",
+  "tone": "normal"
 }

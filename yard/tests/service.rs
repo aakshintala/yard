@@ -230,8 +230,11 @@ impl World {
     }
 
     fn last_event(&self, ticket: TicketId) -> String {
+        // The queue sightings time a wait; they are not how far the ticket got.
         let events = self.store.events(ticket).unwrap();
-        events.last().unwrap().name.clone()
+        let progress = events.iter().rev();
+        let mut progress = progress.filter(|event| !event.name.starts_with("ci.queued_"));
+        progress.next().unwrap().name.clone()
     }
 
     /// Show the PR at the newest pushed commit, its checks passed.

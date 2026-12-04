@@ -1,23 +1,23 @@
 {
-  "id": "t-58",
-  "repo": "fiber",
-  "title": "Status bar shows the git branch of the focused pane",
-  "group": "ready",
-  "position": "ready, needs a plan first",
-  "tone": "normal",
-  "host": null,
-  "pr": null,
-  "issue": null,
-  "review": null,
-  "note": "Needs a plan first; surveyor said 2 modules.",
-  "pr_url": null,
-  "issue_url": null,
-  "revision": 1,
-  "done_when": [],
-  "steps": [],
-  "park": null,
-  "question": null,
+  "after": null,
   "decisions": [],
+  "done_when": [],
+  "group": "ready",
+  "host": null,
+  "id": "t-58",
+  "intro": null,
+  "issue": null,
+  "issue_url": null,
+  "note": "Needs a plan first; surveyor said 2 modules.",
+  "park": null,
+  "position": "ready, needs a plan first",
+  "pr": null,
+  "pr_url": null,
+  "problem": "The status bar repeats the repo name twice.",
+  "question": null,
+  "repo": "fiber",
+  "review": null,
+  "revision": 1,
   "spend": {
     "jobs": 0,
     "cost_usd": 0.0,
@@ -45,5 +45,8 @@
         "jobs": 0
       }
     ]
-  }
+  },
+  "steps": [],
+  "title": "Status bar shows the git branch of the focused pane",
+  "tone": "normal"
 }

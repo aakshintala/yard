@@ -157,6 +157,32 @@ struct Caches {
 #[derive(Clone, Default)]
 pub struct TokenCache(Arc<Shared>);
 
+impl TokenCache {
+    /// Hold `value` until `until`, as a scoped token is, for a test.
+    #[cfg(test)]
+    pub(crate) fn hold(&self, value: &str, until: Timestamp) {
+        let mut caches = self.0.caches.lock().unwrap_or_else(PoisonError::into_inner);
+        caches.scoped.push(Token {
+            value: value.to_string(),
+            renew_at: until,
+        });
+    }
+
+    /// Every token the cache holds that has not run out at `now`, and every
+    /// scoped token `yard gh-token` handed out: the values redaction must
+    /// remove from any text.
+    pub fn held(&self, now: Timestamp) -> Vec<String> {
+        let caches = self.0.caches.lock().unwrap_or_else(PoisonError::into_inner);
+        let scoped = caches.scoped.iter().filter(|held| now < held.renew_at);
+        caches
+            .tokens
+            .values()
+            .chain(scoped)
+            .map(|token| token.value.clone())
+            .collect()
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     caches: Mutex<Caches>,
@@ -368,12 +394,14 @@ impl LiveGitHub {
                 name: run.name.clone(),
                 state,
                 run: run_attempt,
+                queued: run.queued(),
             });
         }
         let statuses = statuses.iter().map(|status| Check {
             name: status.context.clone(),
             state: status.state(),
             run: None,
+            queued: false,
         });
         Ok(checks.into_iter().chain(statuses).collect())
     }
@@ -1084,6 +1112,14 @@ struct Status {
 }
 
 impl CheckRun {
+    /// Not started: GitHub's `queued`, `waiting`, `pending` and `requested`.
+    fn queued(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "queued" | "waiting" | "pending" | "requested"
+        )
+    }
+
     fn state(&self) -> CheckState {
         if failed_conclusion(&self.status, self.conclusion.as_deref()) {
             CheckState::Failed
@@ -1453,14 +1489,6 @@ impl GitHub for LiveGitHub {
     }
 
     fn held_tokens(&self) -> Vec<String> {
-        let now = self.clock.now();
-        let caches = self.caches();
-        let scoped = caches.scoped.iter().filter(|held| now < held.renew_at);
-        caches
-            .tokens
-            .values()
-            .chain(scoped)
-            .map(|token| token.value.clone())
-            .collect()
+        self.cache.held(self.clock.now())
     }
 }

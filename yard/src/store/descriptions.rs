@@ -146,6 +146,8 @@ mod tests {
             ending: Default::default(),
             routing: Default::default(),
             hints: Default::default(),
+            redactor: None,
+            held: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all

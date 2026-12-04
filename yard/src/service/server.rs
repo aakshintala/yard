@@ -366,7 +366,8 @@ impl Server {
                     && state.pause_reason == reason
                     && state.paused_by.as_deref() == Some(actor.as_str());
                 if !same {
-                    let store = Store::open_configured(&self.config, self.clock.clone())?;
+                    let store = Store::open_configured(&self.config, self.clock.clone())?
+                        .with_held_tokens(self.shared.tokens.clone());
                     store.action_post(&actor, None, &super::pause_line(reason.as_deref()))?;
                 }
                 state.paused = true;
@@ -406,7 +407,8 @@ impl Server {
                 wait_output(&store, &pace, for_name, *after, *timeout, gone)
             }
             command => {
-                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let store = Store::open_configured(&self.config, self.clock.clone())?
+                    .with_held_tokens(self.shared.tokens.clone());
                 // The table's answer can depend on the ticket's record and
                 // claim. The write asks again inside its own transaction, so
                 // a record that changed since `admit` refuses it.

@@ -55,6 +55,9 @@ pub struct Check {
     /// check run: it counts as attempt 1 and cannot be rerun. Adapters need
     /// only fill it in for a failed check.
     pub run: Option<RunAttempt>,
+    /// A pending check that has not started: queued, or not yet created.
+    /// A check that is running or finished is not queued.
+    pub queued: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +95,7 @@ impl PrSnapshot {
                     name: name.clone(),
                     state: CheckState::Pending,
                     run: None,
+                    queued: true,
                 });
             }
         }
@@ -440,6 +444,7 @@ mod tests {
             name: "ci".to_string(),
             state,
             run: None,
+            queued: false,
         }
     }
 

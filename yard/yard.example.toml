@@ -263,3 +263,11 @@ worker_token_days = 30
 # and switchyard they add to the column's defaults; may_not takes one away.
 # may = ["settle"]
 # may_not = []
+
+# How long a wait lasts before yardd tells the owner (docs/design/parks.md,
+# section 1). A CI outage alerts after alert_after_minutes; a ticket that has
+# waited ci_minutes on one head's checks alerts as a queued job. Each ends
+# with a note to the owner when it clears.
+[waits]
+alert_after_minutes = 30
+ci_minutes = 60
