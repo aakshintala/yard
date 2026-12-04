@@ -253,6 +253,13 @@ pub fn authorize(
             Owner | Admin => Ok(()),
             _ => refuse("stop a ticket's jobs"),
         },
+        // A host failed, not a change: switchyard takes the park, and any
+        // role may give the host up once its lease has ended.
+        Command::Host { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("forget a host"),
+        },
         Command::Pause { .. } | Command::Resume => match who {
             Owner | Admin => Ok(()),
             _ if granted(Grant::Pause) => Ok(()),
@@ -373,6 +380,7 @@ pub fn always_applied(command: &Command) -> bool {
         Command::Token { .. }
             | Command::Owner { .. }
             | Command::Job { .. }
+            | Command::Host { .. }
             | Command::Decision { .. }
             | Command::Answer {
                 owner_said: Some(_),

@@ -24,11 +24,11 @@ use crate::dispatcher;
 use crate::ports::clock::SystemClock;
 use crate::ports::github::live::TokenCache;
 use crate::ports::job_runner::remote::{Connection, RemoteJobRunner};
-use crate::store::Store;
-use crate::worker::protocol::{Message, VERSION};
 
-/// How long a worker's jobs may outlive its last heartbeat ack.
-pub const LEASE_SECS: u64 = 7200;
+use crate::store::{Store, StoreError, TicketState};
+use crate::types::TicketId;
+use crate::worker::key_ticket;
+use crate::worker::protocol::{GitCall, JobDirState, JobEntry, Message, VERSION};
 
 /// How long a failed reservation waits before it tries again.
 const RESERVE_RETRY: Duration = Duration::from_secs(2);
@@ -184,9 +184,12 @@ impl Listener {
         });
         // The place is held until the token is proven or the peer is
         // refused and closed.
-        let host = match read_message(&mut reader, MAX_REGISTER) {
+        let (host, jobs) = match read_message(&mut reader, MAX_REGISTER) {
             Ok(Some(message)) => match self.check(&message) {
-                Ok(host) => host,
+                Ok(host) => match message {
+                    Message::Register { jobs, .. } => (host, jobs),
+                    _ => (host, Vec::new()),
+                },
                 Err(refusal) => {
                     eprintln!("yardd: refused a worker: {}", refusal.detail);
                     let reason = match refusal.proven {
@@ -207,28 +210,56 @@ impl Listener {
             return;
         }
         let connection = Arc::new(Connection::new(&host, writer));
-        if !self.shared.workers.insert(connection.clone()) {
-            let reason = format!("a worker for {host} is already connected");
+        let refuse = |reason: String| {
             let _ = connection.send(&Message::Refused { reason });
+            connection.close();
+        };
+        if self.shared.workers.get(&host).is_some() {
+            return refuse(format!("a worker for {host} is already connected"));
+        }
+        let stop = match self.stop_list(&host, &jobs) {
+            Ok(stop) => stop,
+            Err(error) => {
+                eprintln!("yardd: reading which of {host}'s jobs to stop: {error}");
+                return refuse(format!("yardd could not read its store: {error}"));
+            }
+        };
+        // Until its first `capacity` the host has no caps: close its build
+        // slots before the worker hears it is registered, so a pass that
+        // applied the older caps takes none.
+        self.shared.slots(&host).set_cap(0);
+        let registered = Message::Registered {
+            lease_secs: self.config.service.worker_lease_secs,
+            stop,
+        };
+        if connection.send(&registered).is_err() {
             connection.close();
             return;
         }
-        // Until its first `capacity` the host has no caps: close its build
-        // slots now, so a pass that applied the older caps takes none.
-        self.apply_ceiling(&host);
-        let registered = Message::Registered {
-            lease_secs: LEASE_SECS,
-            stop: Vec::new(),
+        self.shared.workers.ack(&host);
+        // Before the connection is anyone's to call through.
+        let early = match self.clean_forgotten(&host, &connection, &mut reader) {
+            Ok(early) => early,
+            Err(error) => {
+                eprintln!("yardd: removing {host}'s forgotten worktrees: {error}");
+                connection.close();
+                return;
+            }
         };
-        if connection.send(&registered).is_err() {
-            self.shared.workers.remove(&connection);
-            return;
+        if !self.shared.workers.insert(connection.clone()) {
+            return refuse(format!("a worker for {host} is already connected"));
         }
-        self.reserve(&host, connection.clone());
+        for message in early {
+            connection.receive(message);
+        }
+        self.apply_ceiling(&host);
+        self.reserve(&host, connection.clone(), jobs);
         loop {
             match read_message(&mut reader, MAX_LINE) {
                 Ok(Some(Message::Heartbeat { seq, .. })) => {
-                    let _ = connection.send(&Message::HeartbeatAck { seq });
+                    if connection.send(&Message::HeartbeatAck { seq }).is_ok() {
+                        self.shared.workers.ack(&host);
+                    }
                 }
                 Ok(Some(message)) => {
                     let capacity = matches!(message, Message::Capacity { .. });
@@ -241,6 +272,87 @@ impl Listener {
             }
         }
         self.shared.workers.remove(&connection);
+    }
+
+    /// The keys of `jobs`, as a `register` lists them, that the worker must
+    /// stop before it serves a call: each `running` or `pending` one whose
+    /// ticket is closed, is being closed, or is not placed on `host` (a
+    /// ticket `yard host forget` took from it is placed nowhere).
+    fn stop_list(&self, host: &str, jobs: &[JobEntry]) -> Result<Vec<String>, StoreError> {
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
+        let closing = store.close_requested()?;
+        let mut stop = Vec::new();
+        for job in jobs {
+            if !matches!(job.state, JobDirState::Running | JobDirState::Pending) {
+                continue;
+            }
+            let ticket = key_ticket(&job.key).and_then(|ticket| ticket.parse::<TicketId>().ok());
+            let keep = match ticket {
+                Some(ticket) => match store.ticket(ticket) {
+                    Ok(row) => {
+                        row.state == TicketState::Open
+                            && !closing.contains(&ticket)
+                            && dispatcher::placed(&store.events(ticket)?) == Some(host)
+                    }
+                    Err(StoreError::NoTicket(_)) => false,
+                    Err(error) => return Err(error),
+                },
+                None => false,
+            };
+            if !keep {
+                stop.push(job.key.clone());
+            }
+        }
+        Ok(stop)
+    }
+
+    /// Send `remove_worktree` for each ticket `yard host forget` took from
+    /// `host`, each answered before the next, ahead of any other call. A
+    /// heartbeat is acked; any other line is returned, for the connection
+    /// once it is in place. A failed removal is logged, not retried: the
+    /// worker's `closed/<ticket>` tombstone is what fences the ticket.
+    fn clean_forgotten(
+        &self,
+        host: &str,
+        connection: &Connection,
+        reader: &mut impl BufRead,
+    ) -> Result<Vec<Message>, String> {
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))
+            .map_err(|e| e.to_string())?;
+        let tickets = super::hosts::forgotten_on(&store, host).map_err(|e| e.to_string())?;
+        let mut early = Vec::new();
+        for ticket in tickets {
+            let repo = store.ticket(ticket).map_err(|e| e.to_string())?.repo;
+            let id = connection.next_id();
+            let call = Message::Git {
+                id,
+                ticket,
+                base_branch: "main".to_string(),
+                call: GitCall::RemoveWorktree { repo },
+            };
+            connection.send(&call).map_err(|e| e.to_string())?;
+            loop {
+                match read_message(reader, MAX_LINE).map_err(|e| e.to_string())? {
+                    None => return Err("the worker closed the connection".to_string()),
+                    Some(Message::Heartbeat { seq, .. }) => {
+                        connection
+                            .send(&Message::HeartbeatAck { seq })
+                            .map_err(|e| e.to_string())?;
+                        self.shared.workers.ack(host);
+                    }
+                    Some(Message::Reply { id: got, .. }) if got == id => break,
+                    Some(Message::Error { id: got, error }) if got == id => {
+                        eprintln!(
+                            "yardd: removing forgotten {ticket}'s worktree on {host}: {}",
+                            error.message
+                        );
+                        break;
+                    }
+                    Some(other) => early.push(other),
+                }
+            }
+        }
+        Ok(early)
     }
 
     /// Set the host's build slots to its caps now that its worker's ceiling
@@ -286,10 +398,10 @@ impl Listener {
     }
 
     /// On a host's first registration, hold its unfinished jobs' build slots
-    /// through the worker, then let passes launch there. Runs on its own
+    /// as its `register` listed them, then let passes launch there. Runs on its own
     /// thread: its calls need this connection's reader running. A failure is
     /// retried while `connection` lives; a new connection starts it again.
-    fn reserve(&self, host: &str, connection: Arc<Connection>) {
+    fn reserve(&self, host: &str, connection: Arc<Connection>, listed: Vec<JobEntry>) {
         if !self.shared.lock().awaiting.contains(host) {
             return;
         }
@@ -308,7 +420,7 @@ impl Listener {
                     host: host.clone(),
                     policy,
                 };
-                reserve_unfinished(&store, &host, &shared, &jobs)
+                reserve_unfinished(&store, &host, &shared, &jobs, Some(&listed))
             };
             let what = format!("reserving jobs on {host}");
             if retry_while(|| connection.alive(), RESERVE_RETRY, &what, attempt) {

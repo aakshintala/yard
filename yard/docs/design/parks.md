@@ -73,6 +73,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `environment` (review-rounds.md) | switchyard | The host or a tool failed, not the change |
 | `denied` | switchyard | A guard refused a command the job needed. Rules below |
 | `pass_failed` | switchyard | The conductor itself failed three times: a defect in yard or its host |
+| `host_lost` (worker.md) | switchyard | A host failed, not the change: `yard host forget` gave up the host the ticket was placed on, and its worktree with it |
 | `workflow_edit` (identities.md) | The first role in config order that holds the `workflows` grant; `owner` when none does | Only a holder can push the change; with no holder, only the owner can |
 
 Three reasons get more than a taker:

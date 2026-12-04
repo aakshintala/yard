@@ -134,6 +134,7 @@ fn check_order(lane: &Path) -> Order {
         }),
         job_timeout_ms: None,
         resume: None,
+        start_within_secs: Some(60),
     }
 }
 
@@ -728,6 +729,10 @@ fn seed_repo(dir: &Path) {
 /// yardd's side of one ticket on `example/widgets` whose jobs and git run in
 /// a worker on the same host, with a fake GitHub.
 struct Lane {
+    /// The worker serving the lane, until a test replaces it.
+    worker: Arc<Worker>,
+    /// The relay the worker reaches yardd through, when the lane has one.
+    relay: Option<Relay>,
     dir: PathBuf,
     config: Config,
     shared: Arc<Shared>,
@@ -743,11 +748,18 @@ struct Lane {
 impl Lane {
     /// A lane whose repo's check is `check`.
     fn new(name: &str, check: &str) -> Lane {
+        Lane::open(name, check, FAKE_DELEGATE, false)
+    }
+
+    /// A lane whose `delegate` is the script `delegate`. With `relayed`, the
+    /// worker reaches yardd through a [`Relay`] and reconnects as `run`
+    /// does; without, it connects once.
+    fn open(name: &str, check: &str, delegate_text: &str, relayed: bool) -> Lane {
         let dir = temp_dir(name);
         seed_repo(&dir);
         let delegate = dir.join("bin/delegate");
         fs::create_dir_all(delegate.parent().unwrap()).unwrap();
-        fs::write(&delegate, FAKE_DELEGATE).unwrap();
+        fs::write(&delegate, delegate_text).unwrap();
         let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
         fs::set_permissions(&delegate, mode).unwrap();
 
@@ -769,9 +781,17 @@ impl Lane {
             silence: crate::service::workers::SILENCE,
         };
         std::thread::spawn(move || listener.serve(tcp));
-        let worker = Arc::new(Worker::new(worker_config(&dir, &addr, RIGHT)).unwrap());
+        let relay = relayed.then(|| Relay::new(&addr));
+        let to = relay
+            .as_ref()
+            .map_or(addr.clone(), |relay| relay.addr.clone());
+        let worker = Arc::new(Worker::new(worker_config(&dir, &to, RIGHT)).unwrap());
         let state = worker.config.state.clone();
-        std::thread::spawn(move || worker.connect_once());
+        let serving = worker.clone();
+        std::thread::spawn(move || match relayed {
+            true => drop(serving.run()),
+            false => drop(serving.connect_once()),
+        });
         wait_until("the worker to register", || {
             shared.lock().awaiting.is_empty()
         });
@@ -808,6 +828,8 @@ impl Lane {
             policy: live.jobs,
         };
         Lane {
+            worker,
+            relay,
             dir,
             config,
             shared,
@@ -901,7 +923,8 @@ fn concurrent_ended_calls_on_a_failed_check_add_the_base_checkout_once_and_run_a
 
     let key = "t-1-check-1000-1";
     // No connection is live, so the launch is for number 0.
-    worker.launch(0, key, &order).unwrap();
+    grant_lease(&worker.config, 3_600);
+    worker.launch(0, key, &order, Instant::now()).unwrap();
     wait_until("the check to end", || {
         worker.config.state.join(key).join("exit").exists()
     });
@@ -2142,4 +2165,887 @@ fn the_worker_starts_on_git_2_40_or_later_and_refuses_an_older_one() {
     assert!(git_new_enough("git version 3.0.0\n").is_ok());
     assert!(git_new_enough("git version 2.39.5\n").is_err());
     assert!(git_new_enough("").is_err());
+}
+
+/// Write `config`'s lease to end `secs` from now, as an ack would.
+fn grant_lease(config: &WorkerConfig, secs: i64) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    fs::create_dir_all(&config.state).unwrap();
+    fs::write(config.lease(), (now + secs * 1000).to_string()).unwrap();
+}
+
+/// A TCP relay on a fixed address to whichever yardd listens behind it now,
+/// as a yardd restarted on the same address would be. `cut` closes every
+/// connection through it, `to` sends later ones to a new yardd, or refuses
+/// them with `None`.
+struct Relay {
+    addr: String,
+    to: Arc<std::sync::Mutex<Option<String>>>,
+    open: Arc<std::sync::Mutex<Vec<TcpStream>>>,
+}
+
+impl Relay {
+    fn new(to: &str) -> Relay {
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = tcp.local_addr().unwrap().to_string();
+        let to = Arc::new(std::sync::Mutex::new(Some(to.to_string())));
+        let open = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (target, held) = (to.clone(), open.clone());
+        std::thread::spawn(move || {
+            for client in tcp.incoming().flatten() {
+                let target = target.lock().unwrap().clone();
+                let Some(backend) = target.and_then(|to| TcpStream::connect(to).ok()) else {
+                    let _ = client.shutdown(std::net::Shutdown::Both);
+                    continue;
+                };
+                let mut held = held.lock().unwrap();
+                held.push(client.try_clone().unwrap());
+                held.push(backend.try_clone().unwrap());
+                for (mut from, mut into) in [
+                    (client.try_clone().unwrap(), backend.try_clone().unwrap()),
+                    (backend.try_clone().unwrap(), client.try_clone().unwrap()),
+                ] {
+                    std::thread::spawn(move || {
+                        let _ = std::io::copy(&mut from, &mut into);
+                        let _ = into.shutdown(std::net::Shutdown::Both);
+                    });
+                }
+            }
+        });
+        Relay { addr, to, open }
+    }
+
+    /// Close every connection through the relay; later ones go to `to`.
+    fn cut(&self, to: Option<&str>) {
+        *self.to.lock().unwrap() = to.map(str::to_string);
+        for stream in self.open.lock().unwrap().drain(..) {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+/// [`FakeYardd::accept`] with a `registered` of `lease_secs` and `stop`;
+/// returns the `register` too.
+fn accept_with(listener: &TcpListener, lease_secs: u64, stop: Vec<String>) -> (FakeYardd, Message) {
+    let (stream, _) = listener.accept().unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let register = read(&mut reader).unwrap().unwrap();
+    assert!(matches!(register, Message::Register { .. }), "{register:?}");
+    let mut yardd = FakeYardd { stream, reader };
+    yardd.send(&Message::Registered { lease_secs, stop });
+    (yardd, register)
+}
+
+/// A worker for `dir`, tuned by `tune`, connected once to a fake yardd
+/// that gave it a lease of `lease_secs`.
+fn connected_with(
+    dir: &Path,
+    lease_secs: u64,
+    tune: impl FnOnce(&mut Worker),
+) -> (
+    Arc<Worker>,
+    TcpListener,
+    FakeYardd,
+    std::thread::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let mut worker = Worker::new(worker_config(dir, &addr, RIGHT)).unwrap();
+    tune(&mut worker);
+    let worker = Arc::new(worker);
+    let serving = worker.clone();
+    let thread = std::thread::spawn(move || drop(serving.connect_once()));
+    let (yardd, _) = accept_with(&listener, lease_secs, Vec::new());
+    (worker, listener, yardd, thread)
+}
+
+#[test]
+fn reconnects_back_off_from_one_second_doubling_to_thirty() {
+    let mut pause = None;
+    let mut pauses = Vec::new();
+    for _ in 0..7 {
+        let next = backoff(pause);
+        pauses.push(next.as_secs());
+        pause = Some(next);
+    }
+    assert_eq!(pauses, [1, 2, 4, 8, 16, 30, 30]);
+}
+
+#[test]
+fn a_launch_held_past_its_start_within_secs_starts_nothing_while_heartbeats_go_on() {
+    let dir = temp_dir("start-within");
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let (worker, _listener, mut yardd, _thread) = connected_with(&dir, 7200, |worker| {
+        worker.heartbeat = Duration::from_millis(100);
+    });
+    let lock = ticket_lock(&worker.config.state, "t-1").unwrap();
+    lock.lock().unwrap();
+    let key = "t-1-check-1000-1".to_string();
+    let mut order = check_order(&lane);
+    order.start_within_secs = Some(1);
+    yardd.send(&Message::Launch {
+        id: 1,
+        key: key.clone(),
+        order,
+    });
+    wait_until("the launch to queue on the ticket lock", || {
+        worker.queued.load(Ordering::SeqCst) == 1
+    });
+    // Held past its second: the heartbeats go on meanwhile.
+    let held = Instant::now();
+    let mut beats = 0;
+    while held.elapsed() < Duration::from_millis(1_500) {
+        if let Message::Heartbeat { .. } = read(&mut yardd.reader).unwrap().unwrap() {
+            beats += 1;
+        }
+    }
+    assert!(beats >= 5, "{beats} heartbeats while the launch was held");
+    lock.unlock().unwrap();
+    let reply = loop {
+        match read(&mut yardd.reader).unwrap().unwrap() {
+            Message::Heartbeat { .. } => {}
+            other => break other,
+        }
+    };
+    match reply {
+        Message::Error { id: 1, error } => {
+            assert_eq!(error.kind, "failed");
+            assert!(error.message.contains("within"), "{}", error.message);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!lane.join("ran").exists(), "the job ran");
+    assert!(!worker.config.state.join(&key).join("lock").exists());
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn heartbeats_carry_seq_and_each_ack_renews_the_lease_from_when_its_heartbeat_went() {
+    let dir = temp_dir("lease-renew");
+    let (worker, _listener, mut yardd, _thread) = connected_with(&dir, 600, |worker| {
+        worker.heartbeat = Duration::from_millis(100);
+    });
+    let lease = || {
+        fs::read_to_string(worker.config.lease())
+            .unwrap()
+            .parse::<i64>()
+            .unwrap()
+    };
+    wait_until("registered to write the lease", || {
+        worker.config.lease().exists()
+    });
+    let first = lease();
+    let mut seqs = Vec::new();
+    while seqs.len() < 3 {
+        if let Message::Heartbeat { seq, .. } = read(&mut yardd.reader).unwrap().unwrap() {
+            seqs.push(seq);
+            yardd.send(&Message::HeartbeatAck { seq });
+        }
+    }
+    assert_eq!(seqs, [1, 2, 3]);
+    wait_until("an ack to renew the lease", || lease() > first);
+    assert!(
+        lease() - first < 2_000,
+        "renewed from the heartbeat, not later"
+    );
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_worker_drops_a_yardd_silent_past_its_limit_and_reconnects() {
+    let dir = temp_dir("worker-silence");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let mut worker = Worker::new(worker_config(&dir, &addr, RIGHT)).unwrap();
+    worker.silence = Duration::from_millis(300);
+    let worker = Arc::new(worker);
+    let serving = worker.clone();
+    std::thread::spawn(move || serving.run());
+    // yardd registers it and then says nothing, without closing.
+    let (_silent, _) = accept_with(&listener, 7200, Vec::new());
+    let (_again, register) = accept_with(&listener, 7200, Vec::new());
+    assert!(matches!(register, Message::Register { .. }));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_worker_cut_off_past_its_lease_has_stopped_its_job() {
+    let dir = temp_dir("lease-past");
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    // A lease of 2 s that no ack renews: yardd is cut off from here on.
+    let (worker, _listener, mut yardd, _thread) = connected_with(&dir, 2, |_| {});
+    let key = "t-1-check-1000-1".to_string();
+    let reply = yardd.call(
+        Message::Launch {
+            id: 1,
+            key: key.clone(),
+            order: check_order(&lane),
+        },
+        1,
+    );
+    assert!(matches!(reply, Message::Started { .. }), "{reply:?}");
+    wait_until("the job to run", || lane.join("ran").exists());
+    let exit = worker.config.state.join(&key).join("exit");
+    // The supervisor looks at the lease every 10 s.
+    let until = Instant::now() + Duration::from_secs(30);
+    while !exit.exists() {
+        assert!(Instant::now() < until, "the job outlived its lease");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(fs::read_to_string(&exit).unwrap().trim(), "lost");
+    // A check's stderr goes to its stdout.
+    let log = fs::read_to_string(worker.config.state.join(&key).join("stdout")).unwrap();
+    assert!(log.contains("lease"), "{log}");
+    // And no launch starts past the lease.
+    let reply = yardd.call(
+        Message::Launch {
+            id: 2,
+            key: "t-1-check-1000-2".to_string(),
+            order: check_order(&lane),
+        },
+        2,
+    );
+    match reply {
+        Message::Error { error, .. } => assert!(error.message.contains("lease"), "{error:?}"),
+        other => panic!("{other:?}"),
+    }
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_launch_held_on_the_ticket_lock_across_a_partition_past_the_lease_never_starts() {
+    let dir = temp_dir("partition");
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    // The partition: yardd goes silent without closing, so the connection
+    // still looks live to the worker. Its lease of 1 s runs out meanwhile,
+    // and yardd closes the ticket on its side.
+    let (worker, _listener, mut yardd, _thread) = connected_with(&dir, 1, |_| {});
+    let lock = ticket_lock(&worker.config.state, "t-1").unwrap();
+    lock.lock().unwrap();
+    let key = "t-1-check-1000-1".to_string();
+    yardd.send(&Message::Launch {
+        id: 1,
+        key: key.clone(),
+        order: check_order(&lane),
+    });
+    wait_until("the launch to queue on the ticket lock", || {
+        worker.queued.load(Ordering::SeqCst) == 1
+    });
+    wait_until("the lease to end", || lease_past(&worker.config.lease()));
+    assert_ne!(
+        worker.live.load(Ordering::SeqCst),
+        0,
+        "the connection looks live"
+    );
+    lock.unlock().unwrap();
+    let reply = loop {
+        match read(&mut yardd.reader).unwrap().unwrap() {
+            Message::Heartbeat { .. } | Message::Capacity { .. } => {}
+            other => break other,
+        }
+    };
+    match reply {
+        Message::Error { id: 1, error } => assert!(error.message.contains("lease"), "{error:?}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(!lane.join("ran").exists(), "the job ran");
+    assert!(!worker.config.state.join(&key).join("lock").exists());
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_pending_launch_named_in_registered_stop_leaves_a_tombstone_and_never_starts() {
+    let dir = temp_dir("pending-stop");
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let (worker, listener, mut yardd, thread) = connected(&dir);
+    let state = worker.config.state.clone();
+    let lock = ticket_lock(&state, "t-1").unwrap();
+    lock.lock().unwrap();
+    let key = "t-1-check-1000-1".to_string();
+    yardd.send(&Message::Launch {
+        id: 1,
+        key: key.clone(),
+        order: check_order(&lane),
+    });
+    wait_until("the launch to queue on the ticket lock", || {
+        worker.queued.load(Ordering::SeqCst) == 1
+    });
+    yardd.drop_connection();
+    thread.join().unwrap();
+    let serving = worker.clone();
+    let _again = std::thread::spawn(move || serving.connect_once());
+    // The ticket closed meanwhile: yardd names the pending launch.
+    let (_yardd, register) = accept_with(&listener, 7200, vec![key.clone()]);
+    let Message::Register { jobs, .. } = register else {
+        unreachable!()
+    };
+    assert_eq!(
+        jobs,
+        [protocol::JobEntry {
+            key: key.clone(),
+            state: protocol::JobDirState::Pending,
+        }]
+    );
+    lock.unlock().unwrap();
+    wait_until("the stop and the held launch", || {
+        worker.served.load(Ordering::SeqCst) == 2
+    });
+    let tombstone = fs::read_to_string(state.join(&key).join("lock")).unwrap();
+    assert_eq!(tombstone.trim(), STOPPED);
+    // The stop ran before the connection served anything.
+    wait_until("the new connection", || {
+        worker.live.load(Ordering::SeqCst) == 2
+    });
+    assert!(!lane.join("ran").exists(), "the job ran");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// [`FAKE_DELEGATE`] whose build, `job-1`, runs until `go` exists.
+/// A `cancel` ends it too.
+fn gated_delegate(go: &Path) -> String {
+    let cancelled = go.with_extension("cancelled");
+    let gate = format!("[ \"$2\" = job-1 ] && [ ! -f {go:?} ] && [ ! -f {cancelled:?} ]");
+    FAKE_DELEGATE.replacen(
+        "watch)\n",
+        &format!(
+            "cancel)\n  touch {cancelled:?} ;;\n\
+             status)\n  if {gate}; then echo \"$2: RUNNING\"; else echo \"$2: DONE\"; fi ;;\n\
+             watch)\n  if {gate}; then sleep 0.2; exit 1; fi\n"
+        ),
+        1,
+    )
+}
+
+/// The keys of the lane's build jobs in the worker's state dir.
+fn builds(lane: &Lane) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(&lane.state) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains("-build-") && lane.state.join(name).join("lock").exists())
+        .collect()
+}
+
+fn count(lane: &Lane, name: &str) -> usize {
+    lane.names().iter().filter(|got| *got == name).count()
+}
+
+#[test]
+fn a_worker_killed_mid_build_and_restarted_leaves_the_build_recorded_once() {
+    let dir = temp_dir("kill-worker-go");
+    let go = dir.join("go");
+    let mut lane = Lane::open(
+        "kill-worker",
+        "test -f widget.txt",
+        &gated_delegate(&go),
+        false,
+    );
+    let (workers, config) = (lane.shared.workers.clone(), lane.worker.config.clone());
+    let watcher = {
+        let state = lane.state.clone();
+        std::thread::spawn(move || {
+            wait_until("the build to start", || {
+                fs::read_dir(&state).is_ok_and(|entries| {
+                    entries.flatten().any(|entry| {
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        name.contains("-build-") && entry.path().join("lock").exists()
+                    })
+                })
+            });
+            // The worker dies: yardd sees its connection close.
+            let connection = workers.get("lane-host").unwrap();
+            workers.remove(&connection);
+            let restarted = Arc::new(Worker::new(config).unwrap());
+            let serving = restarted.clone();
+            std::thread::spawn(move || serving.connect_once());
+            wait_until("the restarted worker to wait on the build", || {
+                restarted
+                    .lock_watching()
+                    .iter()
+                    .any(|key| key.contains("-build-"))
+            });
+            fs::write(&go, "").unwrap();
+            restarted
+        })
+    };
+    lane.pass();
+    lane.worker = watcher.join().unwrap();
+    assert_eq!(count(&lane, "build.done"), 1, "{:?}", lane.names());
+    assert!(
+        lane.names().contains(&"push.done".to_string()),
+        "{:?}",
+        lane.names()
+    );
+    assert_eq!(builds(&lane).len(), 1, "{:?}", builds(&lane));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_yardd_restarted_mid_build_leaves_the_build_recorded_once() {
+    let dir = temp_dir("restart-yardd-go");
+    let go = dir.join("go");
+    let lane = Lane::open(
+        "restart-yardd",
+        "test -f widget.txt",
+        &gated_delegate(&go),
+        true,
+    );
+    pass_dying_in_build(&lane);
+    assert_eq!(count(&lane, "build.done"), 0, "{:?}", lane.names());
+
+    // A new yardd on the same address: new memory, the same store.
+    let shared = Arc::new(Shared::new(1));
+    shared.lock().awaiting.insert("lane-host".to_string());
+    let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = tcp.local_addr().unwrap().to_string();
+    let listener = Listener {
+        config: lane.config.clone(),
+        yard: yard_binary(),
+        shared: shared.clone(),
+        silence: crate::service::workers::SILENCE,
+    };
+    std::thread::spawn(move || listener.serve(tcp));
+    lane.relay.as_ref().unwrap().cut(Some(&addr));
+    // The worker reconnects on its own, and yardd reserves the build from
+    // its `register`.
+    wait_until("the worker to register with the new yardd", || {
+        shared.lock().awaiting.is_empty()
+    });
+    assert_eq!(shared.slots("lane-host").in_use(), 1);
+    fs::write(&go, "").unwrap();
+    let live = crate::cli::live_ports(
+        &lane.config,
+        &yard_binary(),
+        Some("example/widgets"),
+        &Default::default(),
+    )
+    .unwrap();
+    let jobs = RemoteJobRunner {
+        workers: shared.workers.clone(),
+        host: "lane-host".to_string(),
+        policy: live.jobs,
+    };
+    let git = crate::ports::git::remote::RemoteGit {
+        workers: shared.workers.clone(),
+        host: "lane-host".to_string(),
+        main: "main".to_string(),
+    };
+    {
+        use crate::service::{Ports, run_pass};
+        let ports = Ports {
+            store: &lane.store,
+            github: &lane.github,
+            jobs: &jobs,
+            git: &git,
+        };
+        let _ = run_pass(ports, &lane.config, &shared, "lane-host", lane.ticket);
+    }
+    assert_eq!(count(&lane, "build.done"), 1, "{:?}", lane.names());
+    assert!(
+        lane.names().contains(&"push.done".to_string()),
+        "{:?}",
+        lane.names()
+    );
+    assert_eq!(builds(&lane).len(), 1, "{:?}", builds(&lane));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_connection_dropped_for_longer_than_a_wait_slice_keeps_the_claim() {
+    let dir = temp_dir("partition-claim-go");
+    let go = dir.join("go");
+    let mut lane = Lane::open(
+        "partition-claim",
+        "test -f widget.txt",
+        &gated_delegate(&go),
+        true,
+    );
+    // A claim lease of 2 s: `wait_for` slices of 1 s.
+    lane.config.lease_secs = 2;
+    let relay = Arc::new(std::sync::Mutex::new(lane.relay.take().unwrap()));
+    let (workers, state) = (lane.shared.workers.clone(), lane.state.clone());
+    let cutter = {
+        let relay = relay.clone();
+        std::thread::spawn(move || {
+            wait_until("the build to start", || {
+                fs::read_dir(&state).is_ok_and(|entries| {
+                    entries.flatten().any(|entry| {
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        name.contains("-build-") && entry.path().join("lock").exists()
+                    })
+                })
+            });
+            let relay = relay.lock().unwrap();
+            let to = relay.to.lock().unwrap().clone();
+            relay.cut(None);
+            wait_until("yardd to see the worker gone", || {
+                workers.get("lane-host").is_none()
+            });
+            // Three slices with no worker.
+            std::thread::sleep(Duration::from_secs(3));
+            relay.cut(to.as_deref());
+            wait_until("the worker to reconnect", || {
+                workers.get("lane-host").is_some()
+            });
+            fs::write(&go, "").unwrap();
+        })
+    };
+    {
+        use crate::service::{Ports, run_pass};
+        let ports = Ports {
+            store: &lane.store,
+            github: &lane.github,
+            jobs: &lane.jobs,
+            git: &lane.git,
+        };
+        let report = run_pass(ports, &lane.config, &lane.shared, "lane-host", lane.ticket);
+        // No `ClaimLost`: each empty slice renewed the claim.
+        assert!(report.is_ok(), "{:?}", report.map(|report| report.outcome));
+    }
+    cutter.join().unwrap();
+    let names = lane.names();
+    assert_eq!(count(&lane, "build.done"), 1, "{names:?}");
+    assert!(names.contains(&"push.done".to_string()), "{names:?}");
+    assert!(!names.contains(&"parked".to_string()), "{names:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A runner whose wait on a build fails: a yardd killed mid-build never
+/// reads the build's end.
+struct DieInWait<'a>(&'a RemoteJobRunner);
+impl JobRunner for DieInWait<'_> {
+    fn pick(
+        &self,
+        spec: &crate::ports::job_runner::JobSpec,
+    ) -> Option<crate::ports::job_runner::Pick> {
+        self.0.pick(spec)
+    }
+    fn start(
+        &self,
+        key: &str,
+        spec: &crate::ports::job_runner::JobSpec,
+    ) -> Result<JobHandle, PortError> {
+        self.0.start(key, spec)
+    }
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.0.find(key)
+    }
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.0.stop(key)
+    }
+    fn wait(&self, job: &JobHandle) -> Result<crate::ports::job_runner::JobState, PortError> {
+        self.0.wait(job)
+    }
+    fn wait_for(
+        &self,
+        job: &JobHandle,
+        timeout: Duration,
+    ) -> Result<Option<crate::ports::job_runner::JobState>, PortError> {
+        match job.0.contains("-build-") {
+            true => Err(failed("yardd was killed".to_string())),
+            false => self.0.wait_for(job, timeout),
+        }
+    }
+    fn result(&self, job: &JobHandle) -> Result<crate::ports::job_runner::JobResult, PortError> {
+        self.0.result(job)
+    }
+}
+
+/// Run a pass over the lane's ticket that dies in its build's wait, leaving
+/// the build running and unfinished in the store.
+fn pass_dying_in_build(lane: &Lane) {
+    use crate::service::{Ports, run_pass};
+    let ports = Ports {
+        store: &lane.store,
+        github: &lane.github,
+        jobs: &DieInWait(&lane.jobs),
+        git: &lane.git,
+    };
+    let _ = run_pass(ports, &lane.config, &lane.shared, "lane-host", lane.ticket);
+    assert_eq!(builds(lane).len(), 1);
+}
+
+/// A lane mid-build whose worker then dies, and the `go` that lets its build
+/// end.
+fn lane_with_a_dead_worker(name: &str) -> (Lane, PathBuf) {
+    let go = std::env::temp_dir().join(format!("yard-worker-{}-{name}-go", std::process::id()));
+    let _ = fs::remove_file(&go);
+    let lane = Lane::open(name, "test -f widget.txt", &gated_delegate(&go), false);
+    pass_dying_in_build(&lane);
+    let connection = lane.shared.workers.get("lane-host").unwrap();
+    lane.shared.workers.remove(&connection);
+    (lane, go)
+}
+
+fn now_ms() -> i64 {
+    crate::ports::job_runner::remote::now_ms()
+}
+
+#[test]
+fn forget_is_refused_until_the_lease_ends_then_parks_the_ticket_and_a_close_completes() {
+    use crate::service::hosts::{FORGET_GRACE_MS, forget, lease_end};
+    let (lane, _go) = lane_with_a_dead_worker("forget");
+    let forget_at = |now: i64| {
+        forget(
+            &lane.store,
+            &lane.config,
+            &lane.shared,
+            "lane-host",
+            "switchyard",
+            now,
+        )
+    };
+
+    let refused = forget_at(now_ms()).unwrap_err();
+    let allowed = lease_end(&lane.config, &lane.shared, "lane-host") + FORGET_GRACE_MS;
+    assert!(refused.contains("lease has not ended"), "{refused}");
+    assert!(refused.contains(&allowed.to_string()), "{refused}");
+    assert!(!lane.names().contains(&"parked".to_string()));
+
+    assert_eq!(forget_at(allowed).unwrap(), [lane.ticket]);
+    let park = lane
+        .events()
+        .into_iter()
+        .rfind(|event| event.name == "parked")
+        .unwrap();
+    assert_eq!(park.payload["reason"], "host_lost");
+    assert_eq!(park.payload["for"], "switchyard");
+    let events = lane.events();
+    assert_eq!(crate::dispatcher::placed(&events), None);
+    assert_eq!(crate::dispatcher::forgotten(&events), Some("lane-host"));
+    assert!(
+        lane.store
+            .unfinished_jobs_on("lane-host")
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(lane.shared.slots("lane-host").in_use(), 0);
+
+    // The role closes it: the close runs on the box's clone, where removing
+    // a worktree that is not there succeeds.
+    let payload = serde_json::json!({"reason": "its host is gone", "by": "switchyard"});
+    lane.store
+        .request_close(lane.ticket, "close.requested", &payload)
+        .unwrap();
+    // The box's own clone of the repo, which yardd's roots name.
+    let clone = lane.config.clones.join("example/widgets");
+    fs::create_dir_all(clone.parent().unwrap()).unwrap();
+    let remote = lane.dir.join("remote.git");
+    git(
+        &lane.dir,
+        &[
+            "clone",
+            "--quiet",
+            remote.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    let live = crate::cli::live_ports(
+        &lane.config,
+        &yard_binary(),
+        Some("example/widgets"),
+        &Default::default(),
+    )
+    .unwrap();
+    let report = {
+        use crate::service::{Ports, run_pass};
+        let ports = Ports {
+            store: &lane.store,
+            github: &lane.github,
+            jobs: &live.jobs,
+            git: &live.git,
+        };
+        let host = lane.config.service.host.clone();
+        run_pass(ports, &lane.config, &lane.shared, &host, lane.ticket)
+    };
+    assert!(report.is_ok(), "{:?}", report.map(|report| report.outcome));
+    assert_eq!(
+        lane.store.ticket(lane.ticket).unwrap().state,
+        crate::store::TicketState::Closed,
+        "{:?}",
+        lane.names()
+    );
+}
+
+#[test]
+fn a_forgotten_worker_that_connects_again_runs_nothing_and_loses_the_worktree() {
+    use crate::service::hosts::{FORGET_GRACE_MS, forget, lease_end};
+    let (lane, go) = lane_with_a_dead_worker("forgotten-returns");
+    let allowed = lease_end(&lane.config, &lane.shared, "lane-host") + FORGET_GRACE_MS;
+    forget(
+        &lane.store,
+        &lane.config,
+        &lane.shared,
+        "lane-host",
+        "switchyard",
+        allowed,
+    )
+    .unwrap();
+    let worktree = lane.payload("claim.done")["worktree"]["path"]
+        .as_str()
+        .map(PathBuf::from)
+        .unwrap();
+    assert!(worktree.exists());
+    let build = builds(&lane).pop().unwrap();
+    assert!(
+        !lane.state.join(&build).join("exit").exists(),
+        "the build still runs"
+    );
+
+    // The worker comes back.
+    let returned = Arc::new(Worker::new(lane.worker.config.clone()).unwrap());
+    let serving = returned.clone();
+    std::thread::spawn(move || serving.connect_once());
+    wait_until("the worker to connect", || {
+        lane.shared.workers.get("lane-host").is_some()
+    });
+    // `registered.stop` stopped the build, and `remove_worktree` came before
+    // the connection was anyone's to call through.
+    assert!(!worktree.exists(), "{worktree:?}");
+    assert!(
+        lane.state
+            .join("closed")
+            .join(lane.ticket.to_string())
+            .exists()
+    );
+    let exit = fs::read_to_string(lane.state.join(&build).join("exit")).unwrap();
+    assert_ne!(exit.trim(), "0", "the build ran to its end");
+    // Nothing of the ticket starts there again.
+    fs::write(&go, "").unwrap();
+    let mut order = check_order(&worktree);
+    order.ticket = lane.ticket;
+    let launched = lane
+        .jobs
+        .workers
+        .get("lane-host")
+        .unwrap()
+        .call(|id| Message::Launch {
+            id,
+            key: format!("{}-check-9000-9", lane.ticket),
+            order,
+        });
+    match launched {
+        Err(PortError::Failed { message, .. }) => assert!(message.contains("closed"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(builds(&lane), [build]);
+    let _ = fs::remove_file(&go);
+    let _ = fs::remove_file(go.with_extension("cancelled"));
+}
+
+#[test]
+fn after_a_restart_a_host_with_a_placed_ticket_is_down_from_the_start_and_alerts_once() {
+    use crate::service::hosts::{alert_down, down_since, forget};
+    let dir = temp_dir("down-since");
+    let shared = Shared::new(1);
+    let config = yard_config(&dir, "127.0.0.1:1");
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let started = shared.workers.started();
+    // No ticket placed and its worker never connected: not down.
+    assert_eq!(
+        down_since(&store, &config, &shared, "lane-host").unwrap(),
+        None
+    );
+
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Work".to_string(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let placed = serde_json::json!({"host": "lane-host"});
+    store
+        .append_event(ticket, crate::dispatcher::PLACED, &placed)
+        .unwrap();
+    assert_eq!(
+        down_since(&store, &config, &shared, "lane-host").unwrap(),
+        Some(started)
+    );
+
+    let alerts = || {
+        store
+            .read_posts(&crate::store::PostFilter {
+                addressee: "owner",
+                after: 0,
+                kind: Some(crate::store::PostKind::Alert),
+                open_questions: false,
+            })
+            .unwrap()
+            .len()
+    };
+    let alert_ms = config.service.host_alert_secs as i64 * 1000;
+    alert_down(&store, &config, &shared, started + alert_ms - 1);
+    assert_eq!(alerts(), 0);
+    alert_down(&store, &config, &shared, started + alert_ms);
+    alert_down(&store, &config, &shared, started + alert_ms + 1);
+    assert_eq!(alerts(), 1);
+
+    // With no ack since the start, forget waits out a lease from the start
+    // and says when it may run.
+    let refused = forget(
+        &store,
+        &config,
+        &shared,
+        "lane-host",
+        "switchyard",
+        started + 1,
+    )
+    .unwrap_err();
+    let allowed = started + config.service.worker_lease_secs as i64 * 1000 + 60_000;
+    assert!(refused.contains(&allowed.to_string()), "{refused}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_supervisor_whose_lease_is_past_starts_nothing_and_exits_lost() {
+    let dir = temp_dir("supervise-lease");
+    let job = dir.join("job");
+    fs::create_dir_all(&job).unwrap();
+    fs::write(job.join("kind"), "check").unwrap();
+    fs::write(job.join("findings"), "[]").unwrap();
+    let lease = dir.join("lease");
+    let ran = dir.join("ran");
+    let supervise = |lease_ms: i64| {
+        fs::write(&lease, lease_ms.to_string()).unwrap();
+        let _ = fs::remove_file(job.join("lock"));
+        let _ = fs::remove_file(job.join("exit"));
+        let status = std::process::Command::new(yard_binary())
+            .arg("supervise")
+            .arg("--dir")
+            .arg(&job)
+            .arg("--lease")
+            .arg(&lease)
+            .arg("--merge-stderr")
+            .args(["--", "sh", "-c"])
+            .arg(format!("touch {ran:?}"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        fs::read_to_string(job.join("exit")).unwrap()
+    };
+    assert_eq!(supervise(now_ms() - 1).trim(), "lost");
+    assert!(!ran.exists(), "the job started past the lease");
+    assert_eq!(supervise(now_ms() + 600_000).trim(), "0");
+    assert!(ran.exists());
+    let _ = fs::remove_dir_all(&dir);
 }

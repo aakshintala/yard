@@ -178,6 +178,10 @@ pub struct LiveConfig {
     /// How long a model job may run before it is cancelled and fails: `None`
     /// for no limit. A worker sets none: each order brings its own.
     pub job_timeout: Option<Duration>,
+    /// The host's lease file, which each supervisor holds its job to
+    /// (`yard supervise --lease`): a worker's `<state>/lease`. `None` in
+    /// `yardd`, whose own jobs hold no lease.
+    pub lease: Option<PathBuf>,
 }
 
 /// Everything policy decides about one job, resolved where the job is asked
@@ -209,7 +213,16 @@ pub struct Order {
     /// this job resumes with `prompt`, instead of starting a new session.
     #[serde(default)]
     pub resume: Option<String>,
+    /// How long the order stays valid, in seconds, counted by the worker
+    /// from the moment its `launch` arrived: one not started by then starts
+    /// nothing (`docs/design/worker.md` section 5). `None`, in older orders:
+    /// no limit.
+    #[serde(default)]
+    pub start_within_secs: Option<u64>,
 }
+
+/// How long an order `yardd` sends stays valid.
+pub const START_WITHIN_SECS: u64 = 60;
 
 /// The repo's check settings a check job runs with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -373,6 +386,16 @@ impl LiveJobRunner {
         renamed
     }
 
+    /// `yard supervise` for the job dir `dir`, held to the host's lease when
+    /// the config names one.
+    fn supervisor(&self, dir: &Path) -> Command {
+        let mut command = supervise::command(&self.config.yard, dir);
+        if let Some(lease) = &self.config.lease {
+            command.arg("--lease").arg(lease);
+        }
+        command
+    }
+
     /// The supervisor command for a model job: `delegate run` with the
     /// prompt in the job dir.
     fn model_command(
@@ -386,7 +409,7 @@ impl LiveJobRunner {
             .as_deref()
             .ok_or_else(|| failed(format!("the order for a {kind} job names no model")))?;
         let prompt = dir.join("prompt.md");
-        let mut command = supervise::command(&self.config.yard, dir);
+        let mut command = self.supervisor(dir);
         if let Some(limit) = order.job_timeout_ms {
             command.arg("--job-timeout-ms").arg(limit.to_string());
         }
@@ -433,7 +456,7 @@ impl LiveJobRunner {
         check: &CheckOrder,
     ) -> Command {
         let tmp = self.config.check_tmp.join(key);
-        let mut command = supervise::command(&self.config.yard, dir);
+        let mut command = self.supervisor(dir);
         command
             .arg("--cwd")
             .arg(cwd)
@@ -845,6 +868,7 @@ impl LiveJobRunner {
             check: None,
             job_timeout_ms: None,
             resume: None,
+            start_within_secs: Some(START_WITHIN_SECS),
         };
         if spec.kind == JobKind::Check {
             order.check = Some(self.check_order());

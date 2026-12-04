@@ -103,6 +103,11 @@ impl Connection {
             .map_err(|e| failed(format!("worker {}: {e}", self.host)))
     }
 
+    /// A fresh call id, for a call whose reply is read by hand.
+    pub fn next_id(&self) -> u64 {
+        self.next.fetch_add(1, Ordering::SeqCst)
+    }
+
     /// Send the call `make` builds with a fresh id and wait for its reply.
     pub fn call(&self, make: impl FnOnce(u64) -> Message) -> Result<Message, PortError> {
         self.call_for(PORT, make)
@@ -217,7 +222,6 @@ impl Connection {
 }
 
 /// The live connections, by host.
-#[derive(Default)]
 pub struct Workers {
     by_host: Mutex<HashMap<String, Arc<Connection>>>,
     /// When each host's last connection dropped, in ms since the epoch;
@@ -225,6 +229,30 @@ pub struct Workers {
     down: Mutex<HashMap<String, i64>>,
     /// Signalled when a connection is inserted.
     connected: Condvar,
+    /// When yardd last answered each host's `register` or heartbeat, in ms
+    /// since the epoch: the host's lease runs `worker_lease_secs` from it.
+    acked: Mutex<HashMap<String, i64>>,
+    /// When this run of yardd started, in ms since the epoch.
+    started: i64,
+}
+
+impl Default for Workers {
+    fn default() -> Workers {
+        Workers {
+            by_host: Mutex::default(),
+            down: Mutex::default(),
+            connected: Condvar::new(),
+            acked: Mutex::default(),
+            started: now_ms(),
+        }
+    }
+}
+
+/// Milliseconds since the epoch, now.
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as i64)
 }
 
 impl Workers {
@@ -243,6 +271,24 @@ impl Workers {
             Some(_) => None,
             None => self.lock_down().get(host).copied(),
         }
+    }
+
+    /// When this run of yardd started, in ms since the epoch.
+    pub fn started(&self) -> i64 {
+        self.started
+    }
+
+    /// Note that yardd just answered `host`'s `register` or heartbeat.
+    pub fn ack(&self, host: &str) {
+        let mut acked = self.acked.lock().unwrap_or_else(PoisonError::into_inner);
+        acked.insert(host.to_string(), now_ms());
+    }
+
+    /// When yardd last answered `host`'s worker in this run, in ms since
+    /// the epoch.
+    pub fn last_ack(&self, host: &str) -> Option<i64> {
+        let acked = self.acked.lock().unwrap_or_else(PoisonError::into_inner);
+        acked.get(host).copied()
     }
 
     pub fn get(&self, host: &str) -> Option<Arc<Connection>> {
@@ -291,10 +337,7 @@ impl Workers {
             .is_some_and(|held| Arc::ptr_eq(held, connection))
         {
             by_host.remove(&connection.host);
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |since| since.as_millis() as i64);
-            self.lock_down().insert(connection.host.clone(), now);
+            self.lock_down().insert(connection.host.clone(), now_ms());
         }
     }
 }

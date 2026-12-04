@@ -138,6 +138,8 @@ impl Dispatcher {
             eprintln!("yardd: closing idle topics: {error}");
         }
         self.read_main();
+        let now = crate::ports::job_runner::remote::now_ms();
+        crate::service::hosts::alert_down(&self.store, &self.config, &self.shared, now);
         self.stop_again();
         let launched = self.launch();
         backup?;
@@ -886,13 +888,32 @@ fn said(panic: &(dyn Any + Send)) -> &str {
     }
 }
 
-/// The host the ticket's latest `placed` names, if any.
+/// The host the ticket's latest `placed` names, if any and if `yard host
+/// forget` has not taken the ticket from it since.
 pub fn placed(events: &[EventRow]) -> Option<&str> {
-    events
+    match forgotten(events) {
+        Some(_) => None,
+        None => last_placed(events).map(|(_, host)| host),
+    }
+}
+
+/// The host `yard host forget` took the ticket from: the last `placed`
+/// one, when a `host_lost` park follows it. Such a ticket is placed nowhere,
+/// so its passes and its git run on the service host.
+pub fn forgotten(events: &[EventRow]) -> Option<&str> {
+    let (at, host) = last_placed(events)?;
+    events[at + 1..]
         .iter()
-        .rev()
-        .find(|event| event.name == PLACED)
-        .and_then(|event| event.payload["host"].as_str())
+        .any(|event| event.name == "parked" && event.payload["reason"] == HOST_LOST)
+        .then_some(host)
+}
+
+/// The reason `yard host forget` parks a ticket with.
+pub const HOST_LOST: &str = "host_lost";
+
+fn last_placed(events: &[EventRow]) -> Option<(usize, &str)> {
+    let at = events.iter().rposition(|event| event.name == PLACED)?;
+    events[at].payload["host"].as_str().map(|host| (at, host))
 }
 
 /// The name of the last stop in `events` when no release follows it: any

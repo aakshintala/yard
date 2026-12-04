@@ -30,6 +30,14 @@
 //!   still runs then, it writes this file, the note the job's log ends with,
 //!   and cancels the job. It is written after `exit`, so the runner reads the
 //!   job's end as before; the runner confirms the cancel.
+//!
+//! With `--lease <file>`, as a worker starts it, the supervisor holds the job
+//! to the host's lease: the file holds the time, in ms since the epoch, after
+//! which nothing may run (`docs/design/worker.md` section 5). It reads the
+//! file before it starts the command and every [`LEASE_CHECK`] after; once
+//! the time is past, or the file is gone, it stops the command and records
+//! `exit` as `lost`. A model job's `delegate` job is held the same way after
+//! `delegate run` ends, and cancelled once the lease is past.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -57,6 +65,28 @@ pub const STOPPED: &str = "stopped";
 pub const BROKEN: i32 = 2;
 /// The file a model job's dir holds once it ran past its limit.
 pub const TIMED_OUT: &str = "timeout";
+/// How often a supervisor with `--lease` reads the lease.
+pub const LEASE_CHECK: Duration = Duration::from_secs(10);
+/// How a job stopped at the end of its host's lease ended.
+pub const LOST: &str = "lost";
+
+/// Whether the lease in `path` has ended: the time it holds, in ms since
+/// the epoch, is past, or the file cannot be read. A worker writes it before
+/// any job starts, so a missing file is a lease nobody renewed.
+pub fn lease_past(path: &Path) -> bool {
+    let until = fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.trim().parse::<u128>().ok());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis());
+    until.is_none_or(|until| now >= until)
+}
+
+/// The note a job stopped at the end of its host's lease ends with.
+fn lease_note() -> &'static str {
+    "\nyard: the host's lease with yardd ended, so the job was stopped\n"
+}
 
 /// The note a timed-out model job's log ends with.
 pub(super) fn timeout_note(limit: Duration) -> String {
@@ -72,6 +102,7 @@ struct Args {
     tmp: Option<PathBuf>,
     timeout: Option<Duration>,
     job_timeout: Option<Duration>,
+    lease: Option<PathBuf>,
     merge_stderr: bool,
     command: Vec<OsString>,
 }
@@ -83,6 +114,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         tmp: None,
         timeout: None,
         job_timeout: None,
+        lease: None,
         merge_stderr: false,
         command: Vec::new(),
     };
@@ -104,6 +136,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
                 let ms = ms.ok_or("bad --job-timeout-ms")?;
                 parsed.job_timeout = Some(Duration::from_millis(ms));
             }
+            Some("--lease") => parsed.lease = Some(value()?.into()),
             Some("--merge-stderr") => parsed.merge_stderr = true,
             Some("--") => {
                 parsed.command = args.cloned().collect();
@@ -113,7 +146,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         }
     }
     if parsed.dir.as_os_str().is_empty() || parsed.command.is_empty() {
-        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--merge-stderr] -- <command...>".into());
+        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file>] [--merge-stderr] -- <command...>".into());
     }
     Ok(parsed)
 }
@@ -147,6 +180,14 @@ pub fn main(args: &[OsString]) -> i32 {
         true => "stdout",
         false => "stderr",
     };
+    if args.lease.as_deref().is_some_and(lease_past) {
+        let _ = append(&args.dir.join(log), lease_note());
+        if let Err(error) = write_atomic(&args.dir.join("exit"), LOST) {
+            let _ = writeln!(io::stderr(), "yard supervise: exit: {error}");
+            return BROKEN;
+        }
+        return 0;
+    }
     let mut ended = run(&args).unwrap_or_else(|error| {
         let _ = append(&args.dir.join("stderr"), &format!("yard: {error}\n"));
         "exit 127".to_string()
@@ -162,17 +203,25 @@ pub fn main(args: &[OsString]) -> i32 {
         let _ = writeln!(io::stderr(), "yard supervise: exit: {error}");
         return BROKEN;
     }
-    if let Some(limit) = args.job_timeout.filter(|_| ended == "0") {
-        hold_to(&args.dir, &args.command[0], limit);
+    if ended == "0" && (args.job_timeout.is_some() || args.lease.is_some()) {
+        hold_to(
+            &args.dir,
+            &args.command[0],
+            args.job_timeout,
+            args.lease.as_deref(),
+        );
     }
     0
 }
 
 /// Hold the `delegate` job `delegate run` printed the id of to `limit`,
-/// counted from the time of the job dir's `lock`: watch it until then, and
-/// when it still runs, write [`TIMED_OUT`] and cancel it. The lock's time is
-/// read on every turn, so a test can move it.
-fn hold_to(dir: &Path, delegate: &OsString, limit: Duration) {
+/// counted from the time of the job dir's `lock`, and to the lease in
+/// `lease`: watch it until then, and when it still runs, cancel it. Past the
+/// limit it writes [`TIMED_OUT`] first; past the lease it rewrites `exit` as
+/// [`LOST`] after. The lock's time is read on every turn, so a test can move
+/// it. A watch that fails other than by timing out ends the hold: the job
+/// cannot be watched, and a supervisor must not spin.
+fn hold_to(dir: &Path, delegate: &OsString, limit: Option<Duration>, lease: Option<&Path>) {
     let stdout = fs::read_to_string(dir.join("stdout")).unwrap_or_default();
     let Some(id) = stdout
         .lines()
@@ -193,22 +242,43 @@ fn hold_to(dir: &Path, delegate: &OsString, limit: Duration) {
             .stderr(Stdio::null())
             .status()
     };
-    loop {
-        let started = fs::metadata(dir.join("lock")).and_then(|meta| meta.modified());
-        let Ok(started) = started else { return };
-        let left = limit.saturating_sub(started.elapsed().unwrap_or_default());
-        if left.is_zero() {
-            break;
+    let lost = loop {
+        if lease.is_some_and(lease_past) {
+            break true;
+        }
+        let mut left = match limit {
+            Some(limit) => {
+                let started = fs::metadata(dir.join("lock")).and_then(|meta| meta.modified());
+                let Ok(started) = started else { return };
+                let left = limit.saturating_sub(started.elapsed().unwrap_or_default());
+                if left.is_zero() {
+                    break false;
+                }
+                left
+            }
+            None => LEASE_CHECK,
+        };
+        if lease.is_some() {
+            left = left.min(LEASE_CHECK);
         }
         let seconds = left.as_millis().div_ceil(1000).max(1).to_string();
         match delegate(&["watch", id, "--timeout", &seconds]).map(|status| status.code()) {
             Ok(Some(0)) => return,
-            // Still running at the watch's timeout, or the watch failed: look
-            // at the clock again.
-            _ => thread::sleep(Duration::from_millis(20)),
+            // Still running at the watch's timeout: look at the clock again.
+            Ok(Some(1)) => {}
+            // The watch failed: with a limit, as before, try again; with only
+            // a lease, the job cannot be held.
+            _ if limit.is_some() => thread::sleep(Duration::from_millis(20)),
+            _ => return,
         }
+    };
+    if lost {
+        let _ = append(&dir.join("stderr"), lease_note());
+        let _ = delegate(&["cancel", id]);
+        let _ = write_atomic(&dir.join("exit"), LOST);
+        return;
     }
-    let note = timeout_note(limit);
+    let note = timeout_note(limit.unwrap_or_default());
     let _ = append(&dir.join("stderr"), &format!("\n{note}"));
     if write_atomic(&dir.join(TIMED_OUT), &note).is_ok() {
         let _ = delegate(&["cancel", id]);
@@ -303,15 +373,33 @@ fn run(args: &Args) -> io::Result<String> {
         // SAFETY: kill takes plain integers and touches no memory.
         unsafe { kill(std::process::id() as i32, 9) };
     }
-    let Some(timeout) = args.timeout else {
+    if args.timeout.is_none() && args.lease.is_none() {
         return child.wait().map(ended);
-    };
-    let deadline = Instant::now() + timeout;
+    }
+    let deadline = args.timeout.map(|timeout| Instant::now() + timeout);
+    let mut lease_read = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(ended(status));
         }
-        if Instant::now() >= deadline {
+        if let Some(lease) = &args.lease
+            && lease_read.elapsed() >= LEASE_CHECK
+        {
+            lease_read = Instant::now();
+            if lease_past(lease) {
+                kill_group(child.id(), Some(&mut child));
+                let log = match args.merge_stderr {
+                    true => "stdout",
+                    false => "stderr",
+                };
+                let _ = append(&args.dir.join(log), lease_note());
+                return Ok(LOST.to_string());
+            }
+        }
+        if let Some(deadline) = deadline
+            && Instant::now() >= deadline
+        {
+            let timeout = args.timeout.unwrap_or_default();
             kill_group(child.id(), Some(&mut child));
             let seconds = timeout.as_secs_f64();
             let log = match args.merge_stderr {

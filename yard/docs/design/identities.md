@@ -41,6 +41,7 @@ Rejected: one token per host shared by its lanes (a lane could then post as any 
 | `unpark --ruling`, `--body`, `--ci-job`, `--waive-proof` | | yes | yes | yes | yes | | | |
 | `unpark --model` (models.md) | | yes | yes | yes | yes | | | |
 | `job cancel` | | yes | yes | yes | yes | | | |
+| `host forget` (worker.md) | | yes | yes | yes | yes | | | |
 | `caps` (repos.md) | | yes | yes | yes | yes | | | |
 | `cache clear` (repos.md) | | yes | yes | yes | yes | | | |
 | `slot run` (repos.md) | | | | | | own, on its host | held | |

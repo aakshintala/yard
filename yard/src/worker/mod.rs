@@ -23,7 +23,7 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -33,7 +33,7 @@ use crate::ports::PortError;
 use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
 use crate::ports::job_runner::live::{LiveConfig, LiveJobRunner, ORDER, Order, check_key};
-use crate::ports::job_runner::supervise::STOPPED;
+use crate::ports::job_runner::supervise::{STOPPED, lease_past};
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
 use crate::types::TicketId;
 use protocol::{
@@ -45,6 +45,29 @@ const LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// The most a `fetch` reply carries, whatever `max` it was asked for.
 const FETCH_MAX: u64 = 4 << 20;
+
+/// How often the worker sends a heartbeat.
+pub const HEARTBEAT: Duration = Duration::from_secs(15);
+
+/// How long the worker waits for a line from yardd before it drops the
+/// connection and reconnects: three heartbeats with no ack.
+pub const SILENCE: Duration = Duration::from_secs(45);
+
+/// The first pause before a reconnect, doubled after each failed attempt up
+/// to [`BACKOFF_MAX`].
+pub const BACKOFF_MIN: Duration = Duration::from_secs(1);
+pub const BACKOFF_MAX: Duration = Duration::from_secs(30);
+
+/// The pause after `last`, which a connection that registered resets.
+pub fn backoff(last: Option<Duration>) -> Duration {
+    last.map_or(BACKOFF_MIN, |last| (last * 2).min(BACKOFF_MAX))
+}
+
+/// Milliseconds since the epoch at `at`.
+fn epoch_ms(at: SystemTime) -> u128 {
+    at.duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis())
+}
 
 /// `worker.toml`. Every key but `lanes` and `builds` is required and an
 /// unknown key is an error. A relative path is read against the file's
@@ -137,6 +160,7 @@ impl WorkerConfig {
     /// brings its own.
     fn live(&self) -> LiveConfig {
         LiveConfig {
+            lease: Some(self.lease()),
             yard: self.yard.clone(),
             delegate: self.delegate.clone(),
             path: None,
@@ -153,6 +177,13 @@ impl WorkerConfig {
             check_timeout: Duration::ZERO,
             job_timeout: None,
         }
+    }
+
+    /// The host's lease: the time, in ms since the epoch, after which no
+    /// job of this worker may run. Written on `registered` and on each
+    /// `heartbeat_ack`; read by `launch` and by each `yard supervise`.
+    pub fn lease(&self) -> PathBuf {
+        self.state.join("lease")
     }
 }
 
@@ -240,6 +271,8 @@ pub struct Worker {
     served: AtomicU64,
     /// The live connection's writer, by its number.
     writer: Mutex<Option<(u64, TcpStream)>>,
+    /// The number of the last connection yardd registered.
+    registered: AtomicU64,
     /// Keys a thread in this process is waiting on to send `finished`.
     watching: Mutex<HashSet<String>>,
     /// Calls being answered on their own threads.
@@ -250,6 +283,18 @@ pub struct Worker {
     /// How many times a restart's drain found a call still in flight and
     /// waited: what a test reads to know the drain is at its boundary.
     drain_waits: AtomicU64,
+    /// Keys of `launch` calls whose threads have not yet started or refused
+    /// their job: `register` lists them as `pending`.
+    launching: Mutex<HashSet<String>>,
+    /// The `lease_secs` of the latest `registered`.
+    lease_secs: AtomicU64,
+    /// When each heartbeat of the live connection was sent, by `seq`: its
+    /// ack renews the lease from that time.
+    beats: Mutex<std::collections::HashMap<u64, SystemTime>>,
+    /// How often a heartbeat goes out, and how long a silent yardd is
+    /// waited for; [`HEARTBEAT`] and [`SILENCE`] but in tests.
+    pub heartbeat: Duration,
+    pub silence: Duration,
 }
 
 impl Worker {
@@ -270,10 +315,16 @@ impl Worker {
             queued: AtomicU64::new(0),
             served: AtomicU64::new(0),
             writer: Mutex::new(None),
+            registered: AtomicU64::new(0),
             watching: Mutex::new(HashSet::new()),
             in_flight: AtomicU64::new(0),
             restart: AtomicBool::new(false),
             drain_waits: AtomicU64::new(0),
+            launching: Mutex::new(HashSet::new()),
+            lease_secs: AtomicU64::new(0),
+            beats: Mutex::new(std::collections::HashMap::new()),
+            heartbeat: HEARTBEAT,
+            silence: SILENCE,
         })
     }
 
@@ -287,10 +338,14 @@ impl Worker {
         self.serve(stream)
     }
 
-    /// Serve until killed or told to restart: reconnect a second after each
-    /// drop. `Ok` means yardd sent `restart` and every call has answered.
+    /// Serve until killed or told to restart: reconnect after each drop,
+    /// pausing [`BACKOFF_MIN`] and doubling to [`BACKOFF_MAX`] while
+    /// attempts fail; a connection that registered starts the pause again.
+    /// `Ok` means yardd sent `restart` and every call has answered.
     pub fn run(self: &Arc<Worker>) -> Result<(), WorkerError> {
+        let mut pause = None;
         loop {
+            let before = self.connections.load(Ordering::SeqCst);
             let served = self.connect_once();
             if self.restarting() {
                 return Ok(());
@@ -300,7 +355,12 @@ impl Worker {
                 Err(error) => eprintln!("yard worker: {error}"),
                 Ok(()) => eprintln!("yard worker: yardd closed the connection"),
             }
-            std::thread::sleep(Duration::from_secs(1));
+            if self.registered.load(Ordering::SeqCst) > before {
+                pause = None;
+            }
+            let next = backoff(pause);
+            pause = Some(next);
+            std::thread::sleep(next);
         }
     }
 
@@ -308,7 +368,11 @@ impl Worker {
     pub fn serve(self: &Arc<Worker>, stream: TcpStream) -> Result<(), WorkerError> {
         let protocol = |e: std::io::Error| WorkerError::Protocol(e.to_string());
         let number = self.connections.fetch_add(1, Ordering::SeqCst) + 1;
+        stream
+            .set_read_timeout(Some(self.silence))
+            .map_err(protocol)?;
         let mut writer = stream.try_clone().map_err(protocol)?;
+        let sent = SystemTime::now();
         let register = Message::Register {
             host: self.config.host.clone(),
             token: self.token.clone(),
@@ -321,15 +385,33 @@ impl Worker {
             .write_all(register.line().as_bytes())
             .map_err(protocol)?;
         let mut reader = BufReader::new(stream);
-        match read(&mut reader).map_err(protocol)? {
-            Some(Message::Registered { .. }) => {}
+        let stop = match read(&mut reader).map_err(protocol)? {
+            Some(Message::Registered { lease_secs, stop }) => {
+                self.registered.store(number, Ordering::SeqCst);
+                self.lease_secs.store(lease_secs, Ordering::SeqCst);
+                // `registered` answers the `register` sent at `sent`.
+                self.renew(sent);
+                stop
+            }
             Some(Message::Refused { reason }) => return Err(WorkerError::Refused(reason)),
             other => {
                 return Err(WorkerError::Protocol(format!(
                     "expected registered: {other:?}"
                 )));
             }
+        };
+        // Before any other call is served: stop each job yardd named, and
+        // tombstone each that has not started, so it never does.
+        for key in &stop {
+            let stopped = match key_kind(key) {
+                Some(kind) => self.cancel(key, kind).map(drop),
+                None => Err(failed(format!("key {key} names no job kind"))),
+            };
+            if let Err(error) = stopped {
+                eprintln!("yard worker: stopping {key}, as yardd asked: {error}");
+            }
         }
+        self.lock_beats().clear();
         *self.lock_writer() = Some((number, writer.try_clone().map_err(protocol)?));
         self.live.store(number, Ordering::SeqCst);
         // A `SIGHUP` while no connection was live is still owed its reread:
@@ -341,15 +423,30 @@ impl Worker {
         self.heartbeats(number);
         let reloads = self.reloads(number);
         self.watch_unfinished();
+        // A read that times out, after `silence` with no line, ends it.
         while let Ok(Some(message)) = read(&mut reader) {
-            if message == Message::Restart {
-                self.restart.store(true, Ordering::SeqCst);
-                break;
+            let arrived = Instant::now();
+            match message {
+                Message::Restart => {
+                    self.restart.store(true, Ordering::SeqCst);
+                    break;
+                }
+                Message::HeartbeatAck { seq } => {
+                    let beat = self.lock_beats().remove(&seq);
+                    if let Some(sent) = beat {
+                        self.renew(sent);
+                    }
+                    continue;
+                }
+                Message::Launch { ref key, .. } => {
+                    self.lock_launching().insert(key.clone());
+                }
+                _ => {}
             }
             let worker = self.clone();
             self.in_flight.fetch_add(1, Ordering::SeqCst);
             std::thread::spawn(move || {
-                worker.clone().call(number, message);
+                worker.clone().call(number, message, arrived);
                 worker.in_flight.fetch_sub(1, Ordering::SeqCst);
             });
         }
@@ -368,6 +465,9 @@ impl Worker {
             *held = None;
         }
         drop(held);
+        if let Ok(stream) = reader.get_ref().try_clone() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
         // Once this returns, a `SIGHUP` is the next connection's to answer.
         let _ = reloads.join();
         Ok(())
@@ -380,6 +480,32 @@ impl Worker {
 
     fn lock_writer(&self) -> std::sync::MutexGuard<'_, Option<(u64, TcpStream)>> {
         self.writer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lock_launching(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.launching
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lock_beats(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<u64, SystemTime>> {
+        self.beats.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Write the lease: `sent`, when yardd's answer was asked for, plus the
+    /// `lease_secs` yardd gave. yardd counts its own view of the lease from
+    /// its answer, which is no earlier, so the host's never ends later.
+    fn renew(&self, sent: SystemTime) {
+        let secs = self.lease_secs.load(Ordering::SeqCst);
+        let until = epoch_ms(sent + Duration::from_secs(secs));
+        let path = self.config.lease();
+        let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+        let written = fs::create_dir_all(&self.config.state)
+            .and_then(|()| fs::write(&temp, until.to_string()))
+            .and_then(|()| fs::rename(&temp, &path));
+        if let Err(error) = written {
+            eprintln!("yard worker: writing {}: {error}", path.display());
+        }
     }
 
     /// Send on the live connection; dropped when there is none.
@@ -431,15 +557,25 @@ impl Worker {
         })
     }
 
-    /// A heartbeat every 15 s while connection `number` is live.
+    /// A heartbeat every [`HEARTBEAT`] while connection `number` is live,
+    /// each with the time it went, for its ack to renew the lease from.
     fn heartbeats(self: &Arc<Worker>, number: u64) {
         let worker = self.clone();
         std::thread::spawn(move || {
             let mut seq = 0;
-            while worker.live.load(Ordering::SeqCst) == number {
-                std::thread::sleep(Duration::from_secs(15));
+            loop {
+                std::thread::sleep(worker.heartbeat);
+                if worker.live.load(Ordering::SeqCst) != number {
+                    return;
+                }
                 seq += 1;
-                worker.send(&Message::Heartbeat { seq, running: 0 });
+                let running = worker
+                    .jobs()
+                    .iter()
+                    .filter(|job| job.state == JobDirState::Running)
+                    .count() as u32;
+                worker.lock_beats().insert(seq, SystemTime::now());
+                worker.send(&Message::Heartbeat { seq, running });
             }
         });
     }
@@ -465,6 +601,15 @@ impl Worker {
                 Some(JobEntry { key, state })
             })
             .collect();
+        // A `launch` accepted earlier that has not yet started or refused.
+        for key in self.lock_launching().iter() {
+            if !jobs.iter().any(|job| job.key == *key) {
+                jobs.push(JobEntry {
+                    key: key.clone(),
+                    state: JobDirState::Pending,
+                });
+            }
+        }
         jobs.sort_by(|a, b| a.key.cmp(&b.key));
         jobs
     }
@@ -493,9 +638,13 @@ impl Worker {
         Ok(out)
     }
 
-    fn call(self: Arc<Worker>, number: u64, message: Message) {
+    fn call(self: Arc<Worker>, number: u64, message: Message, arrived: Instant) {
         let (id, answer) = match message {
-            Message::Launch { id, key, order } => (id, self.launch(number, &key, &order)),
+            Message::Launch { id, key, order } => {
+                let launched = self.launch(number, &key, &order, arrived);
+                self.lock_launching().remove(&key);
+                (id, launched)
+            }
             Message::Find { id, key } => (id, self.find(&key)),
             Message::Result { id, key } => (id, self.result(&key)),
             Message::Fetch {
@@ -535,14 +684,17 @@ impl Worker {
         }
     }
 
-    /// Start a job under the ticket's lock, unless connection `number` has
-    /// dropped or the key holds a tombstone by then. Once it runs, a thread
-    /// waits on it and sends `finished`.
+    /// Start a job under the ticket's lock, unless by then connection
+    /// `number` has dropped, the order's `start_within_secs` since it
+    /// `arrived` have passed, the host's lease has ended, the ticket is closed
+    /// or the key holds a tombstone. Once it runs, a thread waits on it and
+    /// sends `finished`.
     fn launch(
         self: &Arc<Worker>,
         number: u64,
         key: &str,
         order: &Order,
+        arrived: Instant,
     ) -> Result<Answer, PortError> {
         let ticket = order.ticket.to_string();
         if key_ticket(key) != Some(ticket.as_str()) {
@@ -559,6 +711,18 @@ impl Worker {
             if self.live.load(Ordering::SeqCst) != number {
                 return Err(failed(format!(
                     "launch {key}: the connection that sent it has dropped"
+                )));
+            }
+            if let Some(within) = order.start_within_secs
+                && arrived.elapsed() > Duration::from_secs(within)
+            {
+                return Err(failed(format!(
+                    "launch {key}: the order was not started within its {within} s"
+                )));
+            }
+            if lease_past(&self.config.lease()) {
+                return Err(failed(format!(
+                    "launch {key}: the host's lease with yardd has ended"
                 )));
             }
             let lock = fs::read_to_string(self.config.state.join(key).join("lock"));
