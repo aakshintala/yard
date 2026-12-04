@@ -6,6 +6,7 @@ A question counts only when two builders could meet the ticket's "Done when" lis
 
 One more check, on every ticket: Does the ticket say, in words a reader who has not seen the code follows, what goes wrong today and what is different after? Read meaning, not headings: a problem under "What happens" or "Why" counts. If either is missing, or only restates the title or Done when, name which in your answer's `DESCRIPTION:` line. A missing part is never a question.
 
+{{docs}}
 ## Ticket
 
 {{brief}}

@@ -253,6 +253,10 @@ pub trait Git {
     /// head, in path order: what tells why GitHub started no check.
     fn workflows(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
 
+    /// The paths of `paths` that exist at main as the clone last fetched it
+    /// (`origin/<main>`), in their order. No fetch.
+    fn on_main(&self, worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError>;
+
     /// Whether the worktree's head holds a commit that main, as the clone
     /// last fetched it (`origin/<main>`), lacks: the branch has something to
     /// push and review. No fetch.

@@ -9,6 +9,8 @@ The ticket ends with its amendments, which override its text.
 ## Findings
 
 {{findings}}
+
+{{docs}}
 ## Ticket
 
 {{brief}}

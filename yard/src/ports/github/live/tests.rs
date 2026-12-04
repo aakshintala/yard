@@ -190,6 +190,7 @@ fn check(name: &str, state: CheckState) -> Check {
         state,
         run: None,
         queued: false,
+        platform: None,
     }
 }
 
@@ -1278,6 +1279,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             required_checks: Vec::new(),
             waits: Default::default(),
             environment_hints: Vec::new(),
+            docs: Default::default(),
             merge: Default::default(),
         },
     };
@@ -1589,6 +1591,70 @@ fn a_failed_actions_check_carries_its_run_and_attempt() {
             check("other", CheckState::Failed),
             check("legacy", CheckState::Failed),
         ]
+    );
+}
+
+/// parks.md P2: an alert names a check's run and the platform its job runs
+/// on, which is the job's runner labels.
+#[test]
+fn a_failed_actions_check_names_the_platform_its_job_runs_on() {
+    let runs = r#"{"total_count": 1, "check_runs": [
+        {"id": 51, "name": "test", "status": "completed", "conclusion": "failure",
+         "app": {"slug": "github-actions"}}]}"#;
+    let mut script = vec![installation(), token(1)];
+    script.extend(read(
+        pull(7, "open", "null", "c1"),
+        runs.to_string(),
+        statuses(&[]),
+    ));
+    script.push(reply(
+        "GET /repos/example/widgets/actions/jobs/51",
+        200,
+        r#"{"id": 51, "run_id": 9, "run_attempt": 2, "labels": ["ubuntu-latest"]}"#,
+    ));
+    let stub = Stub::start(script);
+    let h = harness(&stub, "fetch-platform");
+    let checks = h.github.fetch_pr(REPO, PrNumber(7)).unwrap().checks;
+    assert_eq!(checks[0].platform.as_deref(), Some("ubuntu-latest"));
+    assert_eq!(checks[0].named(), "test (run 9 on ubuntu-latest)");
+}
+
+/// parks.md P2: `pending_runs` reads the run and platform of each unfinished
+/// Actions check, which `fetch_pr` leaves unread to save a call each.
+#[test]
+fn pending_runs_names_the_run_and_platform_of_each_unfinished_actions_check() {
+    let runs = r#"{"total_count": 3, "check_runs": [
+        {"id": 61, "name": "test (macos-14)", "status": "queued", "conclusion": null,
+         "app": {"slug": "github-actions"}},
+        {"id": 62, "name": "lint", "status": "completed", "conclusion": "success",
+         "app": {"slug": "github-actions"}},
+        {"id": 63, "name": "docs", "status": "in_progress", "conclusion": null,
+         "app": {"slug": "other-ci"}}]}"#;
+    let mut script = vec![installation(), token(1)];
+    script.extend([
+        reply(
+            "GET /repos/example/widgets/commits/c1/check-runs?per_page=100&page=1",
+            200,
+            runs,
+        ),
+        reply(
+            "GET /repos/example/widgets/commits/c1/status?per_page=100&page=1",
+            200,
+            &statuses(&[]),
+        ),
+        reply(
+            "GET /repos/example/widgets/actions/jobs/61",
+            200,
+            r#"{"id": 61, "run_id": 8, "run_attempt": 1, "labels": ["self-hosted", "macOS"]}"#,
+        ),
+    ]);
+    let stub = Stub::start(script);
+    let h = harness(&stub, "pending-runs");
+    let pending = h.github.pending_runs(REPO, "c1").unwrap();
+    let named: Vec<String> = pending.iter().map(Check::named).collect();
+    assert_eq!(
+        named,
+        ["test (macos-14) (run 8 on self-hosted/macOS)", "docs"]
     );
 }
 

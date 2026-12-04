@@ -334,8 +334,19 @@ impl LiveGitHub {
 
     /// The check runs and the commit statuses on `reference`, a commit or a
     /// branch: two calls, plus one for each further page of 100, plus one for
-    /// each failed Actions check, to learn its run and attempt.
+    /// each failed Actions check, to learn its run, attempt and platform.
     fn checks(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
+        self.read_checks(repo, reference, false)
+    }
+
+    /// [`Self::checks`], and with `pending` also one call for each
+    /// unfinished Actions check, for the run and platform an alert names.
+    fn read_checks(
+        &self,
+        repo: &str,
+        reference: &str,
+        pending: bool,
+    ) -> Result<Vec<Check>, PortError> {
         let what = format!("read the checks on {reference}");
         let mut runs = Vec::new();
         for page in 1.. {
@@ -386,15 +397,17 @@ impl LiveGitHub {
         for run in &runs {
             let state = run.state();
             let actions = run.app.as_ref().is_some_and(|app| app.slug == ACTIONS);
-            let run_attempt = match state {
+            let (run_attempt, platform) = match state {
                 CheckState::Failed if actions => self.job_run(repo, run.id)?,
-                _ => None,
+                CheckState::Pending if actions && pending => self.job_run(repo, run.id)?,
+                _ => (None, None),
             };
             checks.push(Check {
                 name: run.name.clone(),
                 state,
                 run: run_attempt,
                 queued: run.queued(),
+                platform,
             });
         }
         let statuses = statuses.iter().map(|status| Check {
@@ -402,18 +415,25 @@ impl LiveGitHub {
             state: status.state(),
             run: None,
             queued: false,
+            platform: None,
         });
         Ok(checks.into_iter().chain(statuses).collect())
     }
 
-    /// The run and attempt of the Actions job behind check run `id`: an
-    /// Actions check run's id is its job's id. `None` when GitHub has no such
-    /// job.
-    fn job_run(&self, repo: &str, id: i64) -> Result<Option<RunAttempt>, PortError> {
+    /// The run and attempt of the Actions job behind check run `id`, and the
+    /// platform its runner labels name: an Actions check run's id is its
+    /// job's id. `None` when GitHub has no such job.
+    fn job_run(
+        &self,
+        repo: &str,
+        id: i64,
+    ) -> Result<(Option<RunAttempt>, Option<String>), PortError> {
         #[derive(Deserialize)]
         struct JobRun {
             run_id: i64,
             run_attempt: u32,
+            #[serde(default)]
+            labels: Vec<String>,
         }
         let what = format!("read Actions job {id}");
         let answer = self.call(
@@ -425,13 +445,17 @@ impl LiveGitHub {
             None,
         )?;
         if answer.status == 404 {
-            return Ok(None);
+            return Ok((None, None));
         }
         let job: JobRun = answer.expect_ok(&what)?.json(&what)?;
-        Ok(Some(RunAttempt {
-            run: job.run_id,
-            attempt: job.run_attempt,
-        }))
+        let platform = (!job.labels.is_empty()).then(|| job.labels.join("/"));
+        Ok((
+            Some(RunAttempt {
+                run: job.run_id,
+                attempt: job.run_attempt,
+            }),
+            platform,
+        ))
     }
 
     /// Every item of a listing, a page of 100 at a time until a short page.
@@ -1500,6 +1524,22 @@ impl GitHub for LiveGitHub {
                 BaseCi::Green
             },
         )
+    }
+
+    fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
+        let checks = self.checks(repo, &self.config.base_branch)?;
+        Ok(checks
+            .into_iter()
+            .filter(|check| check.state == CheckState::Failed)
+            .collect())
+    }
+
+    fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
+        let checks = self.read_checks(repo, reference, true)?;
+        Ok(checks
+            .into_iter()
+            .filter(|check| check.state == CheckState::Pending)
+            .collect())
     }
 
     fn set_ticket(&self, ticket: Option<TicketId>) {

@@ -15,7 +15,7 @@ use super::position::{
     Shape, failed_checks, next_step, place, stuck_seen,
 };
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
-use crate::config::{EnvironmentHint, MergeMeasure, touches_deep};
+use crate::config::{Docs, EnvironmentHint, MergeMeasure, touches_deep};
 use crate::dispatcher::{PLACED, UNPARKED, placed};
 use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Resolution, Worktree};
@@ -29,8 +29,8 @@ use crate::ports::job_runner::{
     JobResult, JobRunner, JobSpec, JobState, MergeConflict, Usage,
 };
 use crate::store::{
-    DecisionKind, EventRow, Finding, Held, Job, NewPost, NewTicket, PostKind, ReviewKind, Store,
-    StoreError, Ticket, TicketKind, Verdict, WIP_FAILED, WIP_SAVED,
+    Causes, DecisionKind, EventRow, Finding, Held, Job, NewPost, NewTicket, PostKind, ReviewKind,
+    Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED, WIP_SAVED,
 };
 use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
 
@@ -51,11 +51,13 @@ pub struct Config {
     pub ci_start: Duration,
     /// The checks every head gets: one GitHub lists no check for is pending.
     pub required_checks: Vec<String>,
-    /// When a wait that lasts reaches the owner.
+    /// When a wait that lasts reaches the role that can act.
     pub waits: crate::config::Waits,
     /// The repo's `environment_hints`, added to the `seen` of a park whose
     /// text they match.
     pub environment_hints: Vec<EnvironmentHint>,
+    /// The repo's docs, named in each job's brief.
+    pub docs: Docs,
     /// The repo's measure of a merge resolution: past it the reviews run
     /// again in full.
     pub merge: MergeMeasure,
@@ -155,6 +157,52 @@ impl<E: Into<ConductorError>> From<E> for Halt {
     fn from(error: E) -> Halt {
         Halt::Error(error.into())
     }
+}
+
+/// The wait a rate limit from `port` is: GitHub's, which can be an outage,
+/// or `yardd`'s own hold of the call.
+fn limited(port: &str, wait: Duration) -> Wait {
+    match port {
+        "github" => Wait::RateLimited(wait),
+        _ => Wait::Held(wait),
+    }
+}
+
+/// The records that begin a wait on a head's checks: a push, an adopted
+/// head, the PR opening, a rerun, a merge of main, a finished review, fix
+/// or verify, a settle, a repaired check or an unpark. The checks of the
+/// head start or start again at each; a note, a tier, a mark, a queue
+/// sighting or a spend stop starts nothing.
+fn begins_checks_wait(name: &str) -> bool {
+    matches!(
+        name,
+        "push.done"
+            | "head.adopted"
+            | "open_pr.done"
+            | "wait_ci.rerun"
+            | "wait_ci.merged_main"
+            | "wait_ci.merged_main_before_rerun"
+            | "merge.repaired"
+            | "merge.resolved"
+            | "check.repaired"
+            | "review.done"
+            | "fix.done"
+            | "verify.done"
+            | "findings.settled"
+            | "unparked"
+    )
+}
+
+/// Since when a ticket has waited on its head's checks: the time of its last
+/// record that [`begins_checks_wait`]. A pass that waits writes nothing, so
+/// the clock runs from the step that began the wait, not from the push: a
+/// head that waited on reviews is not late on its checks. `None` with no
+/// such record.
+fn wait_since(rows: &[crate::store::EventRow]) -> Option<Timestamp> {
+    rows.iter()
+        .rev()
+        .find(|row| begins_checks_wait(&row.name))
+        .map(|row| row.at)
 }
 
 /// Whether the PR body's Decisions lists `decision`: a role's or the owner's.
@@ -259,11 +307,11 @@ impl Conductor<'_> {
             }
             let pr = match self.read_pr(ticket, &facts) {
                 Ok(pr) => pr,
-                Err(PortError::RateLimited { wait, .. }) => {
+                Err(PortError::RateLimited { port, wait, .. }) => {
                     let step = next_step(Shape::from(ticket), &facts);
                     let outcome = Outcome::Wait {
                         step,
-                        on: Wait::RateLimited(wait),
+                        on: limited(port, wait),
                     };
                     return Ok(Report { outcome, alerts });
                 }
@@ -323,10 +371,12 @@ impl Conductor<'_> {
                     // A wait is not an error: the ticket is fine and the pass
                     // is tried again after the time GitHub gave.
                     Err(Halt::Error(ConductorError::Port(PortError::RateLimited {
-                        wait, ..
+                        port,
+                        wait,
+                        ..
                     }))) => Outcome::Wait {
                         step,
-                        on: Wait::RateLimited(wait),
+                        on: limited(port, wait),
                     },
                     // As a rate limit: the worker is away, the ticket is fine.
                     Err(Halt::Error(ConductorError::Port(PortError::HostDown { host }))) => {
@@ -400,52 +450,46 @@ impl Conductor<'_> {
         Some((key, body))
     }
 
-    /// Keep the conditions the owner hears of (`docs/design/parks.md`,
-    /// section 1; the amendment to the Activity row): a ticket whose GitHub
-    /// calls wait on an outage holds `ci:<repo>`, alerted once it has been
-    /// open `[waits] alert_after_minutes`; one with a required check queued
-    /// on its head holds `ci-queued:<repo>` from the pass that first saw it
-    /// queued, alerted once it has been open `[waits] ci_minutes`. A pass
-    /// past a condition releases it; the last release closes it, with a note
-    /// to the owner when it had alerted.
+    /// Keep the wait conditions a pass sees (`docs/design/parks.md`, section
+    /// 1; D-148-1). A ticket whose GitHub calls wait on an outage holds
+    /// `github` (switchyard's) and `github:<repo>` (the owner's), each
+    /// alerted once it has been open `[waits] alert_after_minutes`. One that
+    /// has waited on one head's checks for `[waits] ci_minutes` holds
+    /// `ci:<repo>` (switchyard's), alerted when it opens; one with a
+    /// required check queued on its head holds `ci-queued:<repo>` (the
+    /// owner's) from the pass that first saw it queued, once it has been
+    /// queued `ci_minutes`. A pass past a condition releases it; the last
+    /// release closes it, with a note when it had alerted. A host that is
+    /// down and a red main are read by the dispatcher, not here.
     fn track_conditions(&self, ticket: &Ticket, outcome: &Outcome) -> Result<(), ConductorError> {
         let repo = &ticket.repo;
-        let (outage, queued) = (format!("ci:{repo}"), format!("ci-queued:{repo}"));
+        let outages = ["github".to_string(), format!("github:{repo}")];
+        let (checks, queued) = (format!("ci:{repo}"), format!("ci-queued:{repo}"));
         let waits = self.config.waits;
         let now = self.store.now();
         let minutes = |since: Timestamp| u64::try_from(now.0 - since.0).unwrap_or(0) / 60_000;
-        let cleared = |what: &'static str| {
-            move |opened: Timestamp| {
-                format!(
-                    "{what} on {} cleared after {} minutes.",
-                    ticket.repo,
-                    minutes(opened)
-                )
-            }
-        };
         match outcome {
             Outcome::Wait {
                 on: Wait::RateLimited(_),
                 ..
             } => {
-                let opened = self.store.condition_hold(&outage, ticket.id)?;
-                if minutes(opened) >= u64::from(waits.alert_after_minutes) {
-                    let body = format!(
-                        "GitHub has not answered calls for {repo} for {} minutes; \
-                         its tickets wait.",
-                        minutes(opened)
-                    );
-                    self.store.condition_alert(&outage, &body)?;
+                for name in &outages {
+                    self.store.condition_hold(name, ticket.id)?;
+                    self.store
+                        .condition_alert(name, waits.alert_after_minutes, None)?;
                 }
             }
             // A pass that did not reach GitHub says nothing of an outage.
             Outcome::Wait {
-                on: Wait::HostDown(_) | Wait::PassRunning,
+                on: Wait::HostDown(_) | Wait::PassRunning | Wait::Held(_),
                 ..
             } => {}
+            // A pass that waited on an outage and gets past it saw GitHub
+            // answer: the outage is over for every ticket it held.
             _ => {
-                self.store
-                    .condition_release(&outage, ticket.id, cleared("The GitHub outage"))?;
+                for name in &outages {
+                    self.store.condition_clear(name, ticket.id)?;
+                }
             }
         }
         // A hold opened on an earlier head is not the new head's: the ticket's
@@ -454,8 +498,7 @@ impl Conductor<'_> {
         if let Some(seen) = self.queue_stretch_head(ticket.id)? {
             let pushed = Facts::fold(&self.events(ticket.id)?).pushed;
             if pushed.is_none_or(|pushed| pushed.0 != seen) {
-                self.store
-                    .condition_release(&queued, ticket.id, cleared("The queued CI job"))?;
+                self.store.condition_release(&queued, ticket.id)?;
             }
         }
         // A pass that could not read the checks does not show they cleared.
@@ -472,21 +515,79 @@ impl Conductor<'_> {
         ) {
             return Ok(());
         }
+        let on_checks = matches!(
+            outcome,
+            Outcome::Wait {
+                step: Step::WaitCi,
+                on: Wait::ChecksPending | Wait::Rerun | Wait::FailedRunNotDone,
+            }
+        );
+        // The checks still to finish on the head, read once for both
+        // conditions; `None` when the read does not show them.
+        let pending = match on_checks {
+            true => self.pending_checks(ticket)?,
+            false => Some(Vec::new()),
+        };
+        let Some(pending) = pending else {
+            return Ok(());
+        };
+        // `ci:<repo>`: the ticket's own clock on the head's checks, from the
+        // step that began the wait, not from the push: a head that waited on
+        // reviews is not late on its checks.
+        let waiting = wait_since(&self.store.events(ticket.id)?).filter(|_| on_checks);
+        match waiting {
+            Some(since) if minutes(since) >= u64::from(waits.ci_minutes) => {
+                self.store.condition_hold(&checks, ticket.id)?;
+                let alerted = self
+                    .store
+                    .open_conditions()?
+                    .iter()
+                    .any(|open| open.name == checks && open.alerted);
+                // A failed read of the runs is tried again next pass: the
+                // one alert is not posted without them.
+                let runs = match alerted {
+                    true => None,
+                    false => match self.with_runs(ticket, pending.clone()) {
+                        Ok(runs) => Some(runs),
+                        Err(error) => {
+                            eprintln!("yardd: reading the runs of {}: {error}", ticket.id);
+                            None
+                        }
+                    },
+                };
+                if let Some(runs) = runs {
+                    let runs: Vec<String> = runs.iter().map(Check::named).collect();
+                    let detail = format!(
+                        "{} has waited {} minutes on its head's checks; still to finish: {}.",
+                        ticket.id,
+                        minutes(since),
+                        match runs.is_empty() {
+                            true => "none listed".to_string(),
+                            false => runs.join(", "),
+                        }
+                    );
+                    self.store.condition_alert(&checks, 0, Some(&detail))?;
+                }
+            }
+            _ => {
+                self.store.condition_release(&checks, ticket.id)?;
+            }
+        }
         // The clock is the ticket's own, per head: it starts when a pass first
         // sees a required check queued on that head (`ci.queued_seen`). A check
         // that starts running ends the stretch (`ci.queued_gone`); a new head
         // has no sighting. The ticket holds `ci-queued:<repo>` only once its
         // own clock has run `ci_minutes`.
-        let queued_now = match outcome {
+        let required = &self.config.required_checks;
+        let queued_now = matches!(
+            outcome,
             Outcome::Wait {
                 step: Step::WaitCi,
                 on: Wait::ChecksPending,
-            } => self.queued_required(ticket)?,
-            _ => Some(false),
-        };
-        let Some(queued_now) = queued_now else {
-            return Ok(());
-        };
+            }
+        ) && pending
+            .iter()
+            .any(|check| check.queued && (required.is_empty() || required.contains(&check.name)));
         // A park or a close is the record's last word: nothing is written after
         // it, so a stretch it interrupts ends at the next wait.
         let since = self.queue_clock(
@@ -497,32 +598,58 @@ impl Conductor<'_> {
         match since {
             Some(since) if minutes(since) >= u64::from(waits.ci_minutes) => {
                 self.store.condition_hold(&queued, ticket.id)?;
-                let body = format!(
+                let detail = format!(
                     "{} has waited {} minutes on CI for one head; a job is queued.",
                     ticket.id,
                     minutes(since)
                 );
-                self.store.condition_alert(&queued, &body)?;
+                self.store.condition_alert(&queued, 0, Some(&detail))?;
             }
             _ => {
-                self.store
-                    .condition_release(&queued, ticket.id, cleared("The queued CI job"))?;
+                self.store.condition_release(&queued, ticket.id)?;
             }
         }
         Ok(())
     }
 
-    /// Whether a required check on the ticket's head is queued, read now;
-    /// `None` when the read does not show it.
-    fn queued_required(&self, ticket: &Ticket) -> Result<Option<bool>, ConductorError> {
+    /// The checks on the ticket's head not yet finished, read now; `None`
+    /// when the read does not show them.
+    fn pending_checks(&self, ticket: &Ticket) -> Result<Option<Vec<Check>>, ConductorError> {
         let facts = Facts::fold(&self.events(ticket.id)?);
-        let required = &self.config.required_checks;
         Ok(match self.read_pr(ticket, &facts)? {
-            Some(PrRead::Ready(snapshot)) => Some(snapshot.checks.iter().any(|check| {
-                check.queued && (required.is_empty() || required.contains(&check.name))
-            })),
+            Some(PrRead::Ready(snapshot)) => Some(
+                snapshot
+                    .checks
+                    .into_iter()
+                    .filter(|check| check.state == CheckState::Pending)
+                    .collect(),
+            ),
             _ => None,
         })
+    }
+
+    /// `pending`, each Actions check with its run and platform where the
+    /// adapter can say; the names alone where it cannot. An error is the
+    /// caller's: a read that failed says nothing of the runs.
+    fn with_runs(
+        &self,
+        ticket: &Ticket,
+        mut pending: Vec<Check>,
+    ) -> Result<Vec<Check>, ConductorError> {
+        let Some(head) = Facts::fold(&self.events(ticket.id)?).pushed else {
+            return Ok(pending);
+        };
+        let known = self
+            .github
+            .for_ticket(ticket.id)
+            .pending_runs(&ticket.repo, &head.0)?;
+        for check in &mut pending {
+            if let Some(known) = known.iter().find(|known| known.name == check.name) {
+                check.run = known.run;
+                check.platform.clone_from(&known.platform);
+            }
+        }
+        Ok(pending)
     }
 
     /// The head of the ticket's open queue stretch: the head of its last
@@ -553,16 +680,24 @@ impl Conductor<'_> {
         let Some(head) = Facts::fold(&self.events(ticket)?).pushed else {
             return Ok(None);
         };
-        let last = self
-            .store
-            .events(ticket)?
+        let rows = self.store.events(ticket)?;
+        // A step of the ticket's own after the sighting (a review, a rerun,
+        // a merge of main) ends the stretch even where no pass saw the check
+        // leave the queue: a check queued after it is a new wait, timed from
+        // its own first sighting.
+        let begun = rows
+            .iter()
+            .rev()
+            .find(|row| begins_checks_wait(&row.name))
+            .map_or(0, |row| row.seq);
+        let last = rows
             .into_iter()
             .rev()
             .find(|row| {
                 matches!(row.name.as_str(), QUEUED_SEEN | QUEUED_GONE)
                     && row.payload["head"].as_str() == Some(&head.0)
             })
-            .filter(|row| row.name == QUEUED_SEEN);
+            .filter(|row| row.name == QUEUED_SEEN && row.seq > begun);
         let payload = serde_json::json!({ "head": head.0 });
         Ok(match (queued, last) {
             (true, Some(seen)) => Some(seen.at),
@@ -967,6 +1102,7 @@ impl Conductor<'_> {
                 repair: None,
                 conflict: None,
                 merge_review: None,
+                docs: String::new(),
             };
             self.job(step, run, &spec, on)
         };
@@ -1160,6 +1296,7 @@ impl Conductor<'_> {
                     repair: None,
                     conflict: None,
                     merge_review: None,
+                    docs: String::new(),
                 };
                 let (job, state, result, _) =
                     self.run_job(step, run, &spec, Some(&commit), false)?;
@@ -1449,6 +1586,7 @@ impl Conductor<'_> {
                             repair: None,
                             conflict: None,
                             merge_review: Some(sections.join("\n\n")),
+                            docs: String::new(),
                         };
                         self.job(step, run, &spec, Some(&commit))?
                     }
@@ -1553,7 +1691,7 @@ impl Conductor<'_> {
                     ),
                     false => format!(
                         "`git diff {base}..{commit}`: judge the findings against it, and add \
-                         only a new P1 that this diff itself introduces."
+                         only a new P1 on a line this diff added or changed."
                     ),
                 };
                 let report = match &facts.fix_report {
@@ -1581,6 +1719,8 @@ impl Conductor<'_> {
                     new,
                     surveyor,
                     preexisting,
+                    causes,
+                    elsewhere,
                 } = result.output
                 else {
                     return Err(unusable(step, JobKind::Verify, result));
@@ -1591,10 +1731,17 @@ impl Conductor<'_> {
                     .filter(|finding| preexisting.contains(&finding.id))
                     .map(|finding| (finding.id, preexisting_ticket(ticket, finding)))
                     .collect();
+                let elsewhere: Vec<_> = elsewhere
+                    .into_iter()
+                    .map(|text| {
+                        let new = sighting_ticket(ticket, &text);
+                        (text, new)
+                    })
+                    .collect();
                 // Closing, filing, the new findings and `verify.done` go in
                 // together, so the record never shows a verify without what it
                 // closed, filed and added.
-                let event = |open: &[FindingId], surveyor: &[FindingId]| {
+                let event = |open: &[FindingId], surveyor: &[FindingId], causes: &Causes| {
                     let (open, surveyor) = (open.to_vec(), surveyor.to_vec());
                     let commit = commit.clone();
                     Event::Verified {
@@ -1602,6 +1749,7 @@ impl Conductor<'_> {
                         commit,
                         open,
                         surveyor,
+                        causes: causes.clone(),
                     }
                     .to_row()
                 };
@@ -1613,6 +1761,8 @@ impl Conductor<'_> {
                     surveyor: &surveyor,
                     new: &new,
                     preexisting: &preexisting,
+                    causes: &causes,
+                    elsewhere: &elsewhere,
                 };
                 self.store
                     .record_verify(self.held(ticket.id), verdict, event)?;
@@ -2070,6 +2220,7 @@ impl Conductor<'_> {
             }),
             conflict: None,
             merge_review: None,
+            docs: String::new(),
         };
         let (job, log, spent) = match recovered {
             Some(done) => {
@@ -2169,6 +2320,7 @@ impl Conductor<'_> {
                         files: pending.files.clone(),
                     }),
                     merge_review: None,
+                    docs: String::new(),
                 };
                 let (job, state, result) = loop {
                     let ran = self.run_job(Step::MergeMain, run, &spec, Some(main), true);
@@ -2802,6 +2954,38 @@ impl Conductor<'_> {
         Ok(started)
     }
 
+    /// The `{{docs}}` section of a `kind` job on `ticket`: the files the
+    /// repo's `docs` config names it (move.md section 9), less those not at
+    /// the base head, which are logged, then the `rule`. Empty when the
+    /// config names nothing.
+    fn docs(&self, ticket: TicketId, kind: JobKind) -> Result<String, Halt> {
+        let docs = &self.config.docs;
+        let Some(worktree) = Facts::fold(&self.events(ticket)?).worktree else {
+            return Ok(String::new());
+        };
+        let changed = match Docs::reads_diff(kind) && !docs.by_path.is_empty() {
+            true => self.git.changed_paths(&worktree)?,
+            false => Vec::new(),
+        };
+        let labels = self.store.ticket(ticket)?.labels;
+        let named = docs.named(kind, &labels, &changed);
+        let found = self.git.on_main(&worktree, &named)?;
+        for missing in named.iter().filter(|file| !found.contains(file)) {
+            eprintln!("yardd: {ticket}: the doc {missing} is not at the base head; left out");
+        }
+        let mut section = String::new();
+        if !found.is_empty() {
+            section.push_str("## Repo docs\n\nRead these files of the repo before you start:\n\n");
+            for file in &found {
+                section.push_str(&format!("- `{file}`\n"));
+            }
+        }
+        if let Some(rule) = &docs.rule {
+            section.push_str(&format!("\n{rule}\n"));
+        }
+        Ok(section.trim_start().to_string())
+    }
+
     /// `spec` with its brief built from `ticket`'s text, when `ticket` is at
     /// a later revision than the one the brief began with: what the brief
     /// added after the ticket's text (amendments, a diagnosis, a CI failure)
@@ -2839,17 +3023,15 @@ impl Conductor<'_> {
         retry: bool,
     ) -> Result<(JobId, JobState, JobResult, bool), Halt> {
         let kind = spec.kind;
+        let mut filled = spec.clone();
         // A fix prefers the family of the ticket's build.
-        let filled;
-        let spec = match kind {
-            JobKind::Fix => {
-                let mut fix = spec.clone();
-                fix.builder = self.store.build_family(spec.ticket)?;
-                filled = fix;
-                &filled
-            }
-            _ => spec,
-        };
+        if kind == JobKind::Fix {
+            filled.builder = self.store.build_family(spec.ticket)?;
+        }
+        if kind != JobKind::Check {
+            filled.docs = self.docs(spec.ticket, kind)?;
+        }
+        let spec = &filled;
         let (job, handle) = loop {
             let (job, left_behind) = loop {
                 let (job, left_behind) =
@@ -3563,6 +3745,16 @@ fn preexisting_ticket(from: &Ticket, finding: &Finding) -> NewTicket {
     filed(from, format!("Pre-existing: {first}"), body)
 }
 
+/// The ticket for a defect a verify saw in code the fix did not touch.
+fn sighting_ticket(from: &Ticket, text: &str) -> NewTicket {
+    let first = text.lines().next().unwrap_or_default();
+    let body = format!(
+        "A scoped verify of {} saw this in code its fix did not touch:\n\n{text}",
+        from.id
+    );
+    filed(from, format!("Seen elsewhere: {first}"), body)
+}
+
 /// The park for a ticket whose `branch` is gone from the remote: it never
 /// falls back to a fresh branch.
 fn branch_missing(step: Step, branch: &str) -> Halt {
@@ -3694,6 +3886,70 @@ fn amendments(store: &Store, ticket: TicketId) -> Result<String, StoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// parks.md P2: the checks-wait clock starts at the step that began the
+    /// wait. Reviews that took 61 minutes after the push do not make the
+    /// first wait on a new pending check late, and a note or a queue
+    /// sighting during the wait does not restart it.
+    #[test]
+    fn the_checks_wait_runs_from_the_step_before_it_not_from_the_push() {
+        let row = |seq: i64, name: &str, minute: i64| crate::store::EventRow {
+            seq,
+            ticket: TicketId(1),
+            name: name.to_string(),
+            payload: serde_json::json!({}),
+            at: Timestamp(minute * 60_000),
+        };
+        let minute = |at: Option<Timestamp>| at.map(|at| at.0 / 60_000);
+        let rows = [
+            row(1, "push.done", 0),
+            row(2, "open_pr.done", 1),
+            row(3, "review.done", 61),
+        ];
+        assert_eq!(minute(wait_since(&rows)), Some(61));
+        let rows = [
+            row(1, "push.done", 0),
+            row(2, "review.done", 61),
+            row(3, "ci.queued_seen", 62),
+            row(4, "ticket.edited", 63),
+            row(5, "park.moved", 64),
+        ];
+        assert_eq!(minute(wait_since(&rows)), Some(61));
+        assert_eq!(wait_since(&[]), None);
+    }
+
+    /// An event that is no step of the ticket's own work starts no wait: a
+    /// tier set at minute 59, a rounds acknowledgement, a spend stop or a
+    /// queue sighting leaves the clock where the push put it.
+    #[test]
+    fn a_record_that_is_no_step_does_not_restart_the_checks_wait() {
+        let row = |seq: i64, name: &str, minute: i64| crate::store::EventRow {
+            seq,
+            ticket: TicketId(1),
+            name: name.to_string(),
+            payload: serde_json::json!({}),
+            at: Timestamp(minute * 60_000),
+        };
+        let mut rows = vec![row(1, "push.done", 0), row(2, "open_pr.done", 1)];
+        for (seq, name) in [
+            "tier.set",
+            "rounds.acknowledged",
+            "spend.stopped",
+            "job.started",
+            "flake.seen",
+            "finding.evidence",
+            "ticket.fixes_main",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            rows.push(row(seq as i64 + 3, name, 59));
+        }
+        assert_eq!(wait_since(&rows).map(|at| at.0 / 60_000), Some(1));
+        // A rerun is a step.
+        rows.push(row(20, "wait_ci.rerun", 62));
+        assert_eq!(wait_since(&rows).map(|at| at.0 / 60_000), Some(62));
+    }
 
     #[test]
     fn a_report_cut_inside_a_utf8_character_still_reaches_the_build_brief() {
