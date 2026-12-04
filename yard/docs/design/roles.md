@@ -76,7 +76,11 @@ Nothing else outlives an activation. A role keeps no state file.
 
 A rule the role must follow every time, such as a guard it must not trip or a kind of decision it may not make, goes in the charter's section `## Standing rules`. The charter is part 2 of every brief, so every activation reads it at its start. Nothing is read once and then paraphrased.
 
-A lesson is a fact, not a rule. When the self-improvement run (section 4) sees one refusal or mistake recur across activations, it proposes the charter edit to the owner as a topic with the exact text change. A role never edits its own charter.
+A lesson is a fact, not a rule. When the self-improvement run (section 4) sees one refusal or mistake recur across activations, it proposes the charter edit as a topic with the exact text change. A role never edits its own charter.
+
+Who may change a charter is split. The section `## May decide`, which says what the role decides alone, with another role, or never, is changed only by the owner. Every other part changes by a team decision: one role proposes the exact diff, a different role ratifies it, and the role whose charter it is does neither the ratifying nor the applying. What is kept for the owner and how the roles decide as a team are the same for every role, so they are not in a charter at all: they are in the shared brief every activation reads (`briefs/activation.md`), which changes by a pull request like any brief.
+
+`yard role charter apply <role> --decision <id>` applies a ratified diff. `yardd` writes the file; it refuses when the decision is not ratified, when the ratifier is the proposer, when the caller is the charter's own role or a lane, when the diff does not apply cleanly, when the result is over `charter_max_bytes`, and when the diff touches `## May decide` (that part the owner changes, by editing the file or from the console). Each apply appends `charter.changed` {`role`, `by`, `decision`, `bytes`} and the old text is kept in the event.
 
 A rule about a repo's code, not about the role's own conduct, is a `repo` decision (section 2b). It belongs in the repo's documents, which lanes and reviewers read too, not in one role's charter.
 
@@ -114,7 +118,7 @@ Config load also fails when a role name is over 64 bytes or a repo's `owner/name
 
 The charter file sits with `yard.toml`, owned by `yard`, mode 0644. The role user can read it and cannot write it.
 
-Rejected: the charter in the store, editable by the role. A role would rewrite its own rules.
+Rejected: the charter in the store, editable by the role. A role would rewrite its own rules. Rejected: every charter edit waiting for the owner. Most edits are a standing rule learned from a repeated mistake, and a second role's reading is the check that matters; what a role may decide is the part that stays with the owner.
 
 ## 2. Memory
 
@@ -487,11 +491,11 @@ It may write:
 | A ticket against yard or a tool, when the root cause is a defect | `yard ticket new` | `yardd` records the activation on the ticket and labels it `improve`, so the console and `yard ticket list` show it came from this run. A defect is not a lesson (section 2c) |
 | Commitments: add, drop, and close out ones fired and not done | `yard commitment add`, `yard commitment drop`, `yard commitment done` | |
 | A miss on one of the role's own posts | `yard miss` | Recorded with the role as `by` (section 9) |
-| A proposed charter edit | A topic opened to `owner` (issue #66) | The body holds the reason, the evidence ids and the exact change as a unified diff against the charter file. The owner applies it by editing the file |
+| A proposed charter edit | A decision post in a topic (issue #66): to the other roles, or to `owner` when the diff touches `## May decide` | The body holds the reason, the evidence ids and the exact change as a unified diff against the charter file. A different role ratifies it and applies it with `yard role charter apply` (section 1); a change to `## May decide` the owner applies |
 | A decision that should have had reach `repo`, or a `lapsed` one | A topic opened to `owner` | The body names the decisions and the document. The run may not decide, so a role or the owner posts the `repo` decision |
 | One report, at most 4,000 bytes, addressed to the role itself | `yard post --kind report --to <role>` | Lists every write of the run, with its id and why. It is the next run's input |
 
-A role never edits its own charter: the file is not writable by the role's user (section 1), and the run only proposes.
+A role never edits its own charter: the file is not writable by the role's user (section 1), the run only proposes, and `yard role charter apply` refuses the charter's own role.
 
 It may not answer topics, decide, unpark, settle or close tickets. Once identities enforcement is on, an `improve` activation's token carries scope `improve`, which permits only the commands above and a topic opened only to `owner`. Before that, the preamble says so and the report lists every write.
 
@@ -779,3 +783,15 @@ Done when:
 - [ ] Tests on the fake clock: an `every:1h` commitment fires three times in three hours and once after a restart that spans a tick; the eleventh `add --repeat` is refused; a role with no budget is refused.
 
 Depends on: R3, R5.
+
+### R10. A charter changes by a ratified team decision
+
+Depends on: R5.
+
+Done when:
+- [ ] `yard role charter apply <role> --decision <id>` applies the decision's unified diff to the role's charter file and appends `charter.changed` {`role`, `by`, `decision`, `bytes`} with the old text.
+- [ ] It is refused, writing nothing and naming the reason, when: the decision is not ratified; the ratifier is the proposer; the caller is the charter's own role or a lane; the diff does not apply cleanly; the result is over `charter_max_bytes`; the diff adds, removes or changes a line in the section `## May decide` or its heading.
+- [ ] A charter with no `## May decide` section fails config load, naming the role.
+- [ ] `briefs/improve.md` says a proposed charter edit is a decision post to the other roles, and to `owner` only when it touches `## May decide`.
+- [ ] Tests: one per refusal; an applied edit is in the next `yard role brief`; an edit by the owner to the file is picked up without a restart, as config reload does today.
+
