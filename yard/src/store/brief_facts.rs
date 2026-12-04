@@ -124,9 +124,10 @@ impl Store {
     /// The factory now, one line each, in the order of section 3, part 8:
     /// tickets running with step and host, parked tickets with reason and
     /// age, each repo's main, each host's lanes and builds in use of its
-    /// caps, and the blocker edges on `ticket`. A park's taker (parks P1),
-    /// open wait conditions and a red main's failed checks (parks P2) are
-    /// not stored yet.
+    /// caps, and the blocker edges on `ticket`. A parked ticket names its
+    /// taker, the addressee of its open park topic, so a moved park names
+    /// the new one. Open wait conditions and a red main's failed checks
+    /// (parks P2) are not stored yet.
     pub fn factory_lines(&self, ticket: Option<TicketId>) -> Result<Vec<String>, StoreError> {
         let now = self.now().0;
         let mut lines = Vec::new();
@@ -156,6 +157,11 @@ impl Store {
         let open: Vec<i64> = open
             .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
+        let takers: BTreeMap<i64, String> = self
+            .parks()?
+            .into_iter()
+            .map(|park| (park.ticket.0, park.taker))
+            .collect();
         for id in open {
             let events = self.events(TicketId(id))?;
             if crate::dispatcher::stopped(&events).is_none() {
@@ -174,7 +180,11 @@ impl Store {
                 .and_then(|reason| reason.as_str())
                 .unwrap_or(&stop.name);
             let minutes = (now - stop.at.0).max(0) / 60_000;
-            lines.push(format!("parked t-{id}: {reason}, {minutes} min"));
+            let taker = match takers.get(&id) {
+                Some(taker) => format!(" for {taker}"),
+                None => String::new(),
+            };
+            lines.push(format!("parked t-{id}: {reason}{taker}, {minutes} min"));
         }
         let mut mains = self.conn.prepare(
             "SELECT repo, state FROM main_states m
