@@ -529,7 +529,7 @@ Two levels only: a piece of work holds threads. Rejected: grouping by repo (two 
 
 ### Headlines
 
-Every post by a role carries `headline`: one line, at most 140 bytes, saying in plain words what the post changes for its reader. `yard post --headline <text>`; a role's post without one is refused, writing nothing. A question's headline is its `title`, so `--headline` is not given there. A body that is one line of at most 140 bytes is its own headline, and `--headline` may be left off. A post that records an answer the owner gave (`yard answer`) takes its headline from `yardd`'s template, the option's key and label, not from the recording role's words. `yardd`'s own posts carry a headline from a fixed template. The owner's posts carry none.
+Every post by a role carries `headline`: one line, at most 140 bytes, saying in plain words what the post changes for its reader. `yard post --headline <text>`; a role's post without one is refused, writing nothing. A question's headline is its `title`, so `--headline` is not given there. A body that is one line of at most 140 bytes is its own headline, and `--headline` may be left off. A post that records an answer the owner gave (`yard answer --owner-said`, `yard decision record --owner-said`) takes its headline from `yardd`'s template, the option's key and label, not from the recording role's words. `yardd`'s own posts carry a headline from a fixed template. The owner's posts carry none.
 
 The console shows the headline and keeps the body behind "Show the detail". A post from before this column shows its first line.
 

@@ -2641,7 +2641,10 @@ mod headline_tests {
                 .to_string(),
             )
         };
-        refused(headed(&store, &question(&"t".repeat(141)), None), "140 bytes");
+        refused(
+            headed(&store, &question(&"t".repeat(141)), None),
+            "140 bytes",
+        );
         refused(headed(&store, &question("two\nlines"), None), "newline");
         assert_eq!(store.posts_since(Timestamp(0)).unwrap(), []);
         let made = headed(&store, &question(&"t".repeat(140)), None).unwrap();
