@@ -530,6 +530,23 @@ fn a_verify_job_lists_the_findings_in_its_prompt_and_returns_the_open_ids() {
 }
 
 #[test]
+fn a_finding_that_quotes_a_placeholder_reaches_the_job_as_written() {
+    let setup = Setup::new("quoted-placeholder");
+    let runner = setup.runner();
+    let mut spec = setup.spec(JobKind::Verify);
+    spec.findings[0].body = "The brief shows `{{docs}}` and `{{ticket}}` unfilled.".to_string();
+    spec.docs = "## Repo docs\n\n- `AGENTS.md`\n".to_string();
+    let prompt = runner.prepare(&spec).unwrap().prompt.unwrap();
+    assert!(
+        prompt.contains("- [7] (test_gap) The brief shows `{{docs}}` and `{{ticket}}` unfilled.\n"),
+        "{prompt}"
+    );
+    spec.docs = String::new();
+    let prompt = runner.prepare(&spec).unwrap().prompt.unwrap();
+    assert!(prompt.contains("shows `{{docs}}` and"), "{prompt}");
+}
+
+#[test]
 fn a_job_delegate_does_not_call_done_fails_and_keeps_its_text() {
     let setup = Setup::new("failure");
     let runner = setup.runner();

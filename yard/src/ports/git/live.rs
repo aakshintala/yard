@@ -1453,12 +1453,17 @@ impl Git for LiveGit {
 
     fn on_main(&self, worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError> {
         let mut found = Vec::new();
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
         for path in paths {
-            let object = format!("refs/remotes/{REMOTE}/{}:{path}", self.main);
-            if self
-                .run(&worktree.path, &["cat-file", "-e", object.as_str()])?
-                .success
-            {
+            // `ls-tree` succeeds with no output for a path the tree lacks and
+            // fails for a ref or object it cannot read, which `cat-file -e`
+            // does not tell apart: an unreadable base is an error, not a
+            // missing file.
+            let listed = self.git(
+                &worktree.path,
+                &["ls-tree", "--name-only", main.as_str(), "--", path.as_str()],
+            )?;
+            if !listed.is_empty() {
                 found.push(path.clone());
             }
         }
@@ -3386,6 +3391,17 @@ mod tests {
             ["docs/workflow.md"]
         );
         assert!(sandbox.git.on_main(&worktree, &[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn on_main_fails_when_the_base_ref_cannot_be_read() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let clone = worktree.path.clone();
+        sandbox.run(&clone, &["update-ref", "-d", "refs/remotes/origin/main"]);
+
+        let paths = ["docs/workflow.md".to_string()];
+        assert!(sandbox.git.on_main(&worktree, &paths).is_err());
     }
 
     #[test]

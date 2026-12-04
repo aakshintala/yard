@@ -768,7 +768,10 @@ fn under(prefix: &str, path: &str) -> bool {
     while let Some(part) = parts.next() {
         if parts.peek().is_none() {
             return match part {
-                "*" => !rest.is_empty(),
+                // One directory: a file directly under the parent is no match.
+                "*" => rest
+                    .split_once('/')
+                    .is_some_and(|(directory, _)| !directory.is_empty()),
                 part => rest.starts_with(part),
             };
         }
@@ -1815,6 +1818,7 @@ mod tests {
         assert!(!under("crates/*/tests/", "crates/tests/x.rs"));
         assert!(under("crates/*", "crates/app/src/lib.rs"));
         assert!(!under("crates/*", "crates/"));
+        assert!(!under("crates/*", "crates/README.md"));
     }
 
     #[test]

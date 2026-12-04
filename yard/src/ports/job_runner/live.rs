@@ -1379,18 +1379,40 @@ fn fill(template: &str, spec: &JobSpec) -> String {
         ),
         None => (String::new(), String::new()),
     };
-    template
-        .replace("{{ticket}}", &spec.ticket.to_string())
-        .replace("{{main}}", &main)
-        .replace("{{files}}", &files)
-        .replace("{{findings}}", &findings)
-        .replace("{{docs}}", &spec.docs)
-        .replace("{{brief}}", &spec.brief)
-        // Last: the diff may quote a brief's own placeholders.
-        .replace(
-            "{{resolution}}",
-            spec.merge_review.as_deref().unwrap_or_default(),
-        )
+    let ticket = spec.ticket.to_string();
+    let resolution = spec.merge_review.as_deref().unwrap_or_default();
+    // One pass over the template: a value is never searched for placeholders,
+    // so a finding, a diff or a brief that quotes `{{docs}}` reaches the job as
+    // written.
+    let mut filled = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        filled.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let value = [
+            ("{{ticket}}", ticket.as_str()),
+            ("{{main}}", main.as_str()),
+            ("{{files}}", files.as_str()),
+            ("{{findings}}", findings.as_str()),
+            ("{{docs}}", spec.docs.as_str()),
+            ("{{brief}}", spec.brief.as_str()),
+            ("{{resolution}}", resolution),
+        ]
+        .into_iter()
+        .find(|(name, _)| rest.starts_with(name));
+        match value {
+            Some((name, value)) => {
+                filled.push_str(value);
+                rest = &rest[name.len()..];
+            }
+            None => {
+                filled.push_str("{{");
+                rest = &rest[2..];
+            }
+        }
+    }
+    filled.push_str(rest);
+    filled
 }
 
 /// The JSON in the fenced block tagged `tag`, when the text holds exactly one
