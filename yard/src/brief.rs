@@ -1981,7 +1981,7 @@ mod tests {
         let (store, _) = store();
         let t1 = ticket(&store, "stuck", &[]).id;
         let t2 = ticket(&store, "broken", &[]).id;
-        store
+        let park = store
             .append_event(t1, "parked", &json!({"reason": "questions"}))
             .unwrap();
         store
@@ -2004,6 +2004,17 @@ mod tests {
             text.contains("parked t-1: questions for switchyard"),
             "{text}"
         );
+        let built = brief(&store, &format!("park:{}", park.seq));
+        let factory = part(&built, "The factory now");
+        assert!(
+            factory.contains("- parked t-1: questions for switchyard,"),
+            "{factory}"
+        );
+        assert!(
+            factory.contains("- parked t-2: ci_failed for flywheel,"),
+            "{factory}"
+        );
+        assert!(!factory.contains("for surveyor"), "{factory}");
     }
 
     #[test]

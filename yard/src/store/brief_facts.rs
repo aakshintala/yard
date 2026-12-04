@@ -129,6 +129,25 @@ impl Store {
     /// the new one. Open wait conditions and a red main's failed checks
     /// (parks P2) are not stored yet.
     pub fn factory_lines(&self, ticket: Option<TicketId>) -> Result<Vec<String>, StoreError> {
+        // One read snapshot, so a park, its taker and its stop event agree
+        // while another connection parks, releases or moves a ticket. A
+        // caller already in a transaction has its own snapshot.
+        let snapshot = match self.conn.is_autocommit() {
+            true => Some(rusqlite::Transaction::new_unchecked(
+                &self.conn,
+                rusqlite::TransactionBehavior::Deferred,
+            )?),
+            false => None,
+        };
+        let lines = self.factory_lines_in_snapshot(ticket)?;
+        drop(snapshot);
+        Ok(lines)
+    }
+
+    fn factory_lines_in_snapshot(
+        &self,
+        ticket: Option<TicketId>,
+    ) -> Result<Vec<String>, StoreError> {
         let now = self.now().0;
         let mut lines = Vec::new();
         let mut claims = self.conn.prepare(
