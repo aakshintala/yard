@@ -25,7 +25,8 @@ use super::{Lanes, Shared, holder};
 use crate::cli::{
     CliError, Command, CommitmentCommand, DecisionCommand, JobCommand, LaneCommand, LessonCommand,
     Output, Pace, ParkCommand, RestartCommand, SessionCommand, TicketCommand, TopicCommand,
-    WorkCommand, adopted, execute_store_guarded, named, outcome, set_by, stop_jobs, wait_output,
+    WorkCommand, adopted, execute_store_guarded, named, outcome, record_lane_stop, set_by,
+    stop_jobs, stop_why, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -510,8 +511,8 @@ impl Server {
                 })
             }
             Command::Lane {
-                command: LaneCommand::Stop { ticket, by },
-            } => self.stop_lane(*ticket, named(by)?),
+                command: LaneCommand::Stop { ticket, by, why },
+            } => self.stop_lane(*ticket, named(by)?, why),
             Command::Wait {
                 for_name,
                 after,
@@ -546,7 +547,8 @@ impl Server {
     /// holds no passkey. Parks a claimed, unparked ticket `stopped`, under
     /// the same fence, then cancels its running jobs through the job runner.
     /// A ticket waiting on CI can be stopped.
-    fn stop_lane(&self, id: TicketId, by: &str) -> Result<Output, CliError> {
+    fn stop_lane(&self, id: TicketId, by: &str, why: &str) -> Result<Output, CliError> {
+        let why = stop_why(why)?;
         // Held from before the park until the scan below is done: a job
         // start already past its read of the record has its job started
         // first, and one after reads the park and starts nothing.
@@ -561,11 +563,19 @@ impl Server {
         if store.parks()?.iter().any(|park| park.ticket == id) {
             return Err(CliError::Service(format!("{id} is already parked")));
         }
+        // What the worktree held, read before anything is stopped, as for
+        // `yard job stop`: a worktree that cannot be read stops nothing.
+        let state = self.lanes.worktree_state(id).map_err(|error| {
+            CliError::Service(format!(
+                "{id}'s worktree could not be read, so nothing was stopped: {error}"
+            ))
+        })?;
+        record_lane_stop(&store, id, by, why, state.as_ref())?;
         dispatcher::park_here(
             &store,
             id,
             ParkReason::Stopped,
-            format!("{by} stopped the lane with `yard lane stop`"),
+            format!("{by} stopped the lane with `yard lane stop`: {why}"),
         )?;
         let stopped = self.lanes.stop_jobs(id, None, &self.shared);
         let pending = {

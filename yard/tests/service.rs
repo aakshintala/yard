@@ -569,6 +569,42 @@ fn job_stop_records_the_stop_then_stops_the_tickets_running_job() {
     assert_eq!(world.lanes.jobs.lock().unwrap().stopped(), [job.key]);
 }
 
+/// `yard lane stop` is a stop like `yard job stop`: it records `job.stopped`
+/// with the reason and the worktree's head, and reports to flywheel.
+#[test]
+fn a_lane_stop_records_the_stop_and_reports_it_to_flywheel() {
+    use yard::store::{PostFilter, PostKind};
+
+    let world = World::new("lane-stop-records");
+    let a = world.ticket("a", TicketKind::Task);
+    world
+        .store
+        .claim(a, "run@lane-host", Duration::from_secs(3600))
+        .unwrap();
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    let job = world.store.new_job(run, a, JobKind::Build).unwrap();
+
+    world.ask(&["lane", "stop", "t-1", "--why", "wrong approach"]);
+
+    let events = world.store.events(a).unwrap();
+    let names: Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
+    assert_eq!(names, ["job.stopped", "parked"]);
+    assert_eq!(events[0].payload["job"], job.id.0);
+    assert_eq!(events[0].payload["by"], "admin");
+    assert_eq!(events[0].payload["why"], "wrong approach");
+    let reports = world
+        .store
+        .read_posts(&PostFilter {
+            addressee: "flywheel",
+            after: 0,
+            kind: Some(PostKind::Report),
+            open_questions: false,
+        })
+        .unwrap();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert!(reports[0].body.contains("wrong approach"));
+}
+
 /// Identities ticket 17: yardd deletes the ref a close saved unmerged work
 /// to 30 days after the close, not after the save: a save comes first and a
 /// later step of the close can take days.
@@ -3829,11 +3865,16 @@ fn a_role_stops_a_lane_and_restarts_workers_and_a_lane_may_not() {
         .unwrap();
 
     // A ticket with no live claim is not a lane.
-    let error = refusal(as_role(&["lane", "stop", "t-2"]));
+    let error = refusal(as_role(&["lane", "stop", "t-2", "--why", "stuck"]));
     assert!(error.contains("not running"), "{error}");
 
+    // A stop gives its reason.
+    let error = refusal(as_role(&["lane", "stop", "t-1", "--why", "  "]));
+    assert!(error.contains("--why"), "{error}");
+    assert!(world.store.events(a).unwrap().is_empty());
+
     // A ticket waiting on CI, with no job, is stopped: it parks `stopped`.
-    let stopped = ok(&["lane", "stop", "t-1"]);
+    let stopped = ok(&["lane", "stop", "t-1", "--why", "stuck"]);
     assert_eq!(stopped.text, "Stopped t-1; it is parked");
     let events = world.store.events(a).unwrap();
     let parked = events.last().unwrap();
@@ -3858,7 +3899,7 @@ fn a_role_stops_a_lane_and_restarts_workers_and_a_lane_may_not() {
         actions,
         [("coordinator".to_string(), "Stopped t-1".to_string())]
     );
-    let error = refusal(as_role(&["lane", "stop", "t-1"]));
+    let error = refusal(as_role(&["lane", "stop", "t-1", "--why", "stuck"]));
     assert!(error.contains("already parked"), "{error}");
 
     // The workers: the one this world's lane host runs is sent `restart`.
@@ -3873,7 +3914,7 @@ fn a_role_stops_a_lane_and_restarts_workers_and_a_lane_may_not() {
     // A lane is refused all three.
     let lane = lane_token(&world, b);
     for args in [
-        &["lane", "stop", "t-2"][..],
+        &["lane", "stop", "t-2", "--why", "stuck"][..],
         &["restart", "workers"],
         &["restart", "role", "coordinator"],
     ] {

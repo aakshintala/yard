@@ -29,7 +29,9 @@ use crate::store::{
     OwnerSaid, Post, PostFilter, PostKind, QuestionBody, ReachKind, Spent, Store, StoreError,
     Ticket, TicketKind, Topic, UNKNOWN_FILER, WorkKind,
 };
-use crate::types::{BadTicketId, FindingId, IssueNumber, Priority, TicketId, Tier, Timestamp};
+use crate::types::{
+    BadTicketId, FindingId, IssueNumber, JobId, Priority, TicketId, Tier, Timestamp,
+};
 
 pub mod doctor;
 mod lessons;
@@ -564,6 +566,9 @@ pub enum LaneCommand {
         /// Default: the caller.
         #[arg(long)]
         by: Option<String>,
+        /// Why: recorded on `job.stopped` and sent to flywheel.
+        #[arg(long)]
+        why: String,
     },
 }
 
@@ -1999,6 +2004,78 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
 /// Who a `yard job stop` reports to: the role a `stopped` park is for.
 const STOP_REPORT_TO: &str = "flywheel";
 
+/// Tell flywheel, who takes the `stopped` park, that `by` stopped `jobs` of
+/// `ticket` and why; nothing when no job was stopped or flywheel stopped it.
+pub fn report_stop(
+    store: &Store,
+    ticket: TicketId,
+    by: &str,
+    why: &str,
+    jobs: &[JobId],
+) -> Result<(), StoreError> {
+    if jobs.is_empty() || by == STOP_REPORT_TO {
+        return Ok(());
+    }
+    let jobs: Vec<String> = jobs.iter().map(ToString::to_string).collect();
+    store.new_post(&NewPost {
+        sender: by.to_string(),
+        addressee: Some(STOP_REPORT_TO.to_string()),
+        kind: PostKind::Report,
+        ticket: Some(ticket),
+        reply_to: None,
+        body: format!(
+            "{by} stopped {ticket}'s job {}: {why}. It parks `stopped` for you.",
+            jobs.join(", ")
+        ),
+    })?;
+    Ok(())
+}
+
+/// The reason a stop gives, trimmed; blank is a usage error.
+pub fn stop_why(why: &str) -> Result<&str, CliError> {
+    match why.trim() {
+        "" => Err(CliError::Usage(
+            "give --why: why the job is stopped".to_string(),
+        )),
+        why => Ok(why),
+    }
+}
+
+/// Record `job.stopped` for every job of `ticket` that has not ended, with
+/// `why` and what the worktree held (read before anything stops), and report
+/// it to flywheel. For a stop that parks the ticket itself (`yard lane stop`
+/// and the console's Stop): the jobs are stopped by the caller afterwards.
+/// Returns the jobs recorded.
+pub fn record_lane_stop(
+    store: &Store,
+    ticket: TicketId,
+    by: &str,
+    why: &str,
+    state: Option<&WorktreeState>,
+) -> Result<Vec<JobId>, StoreError> {
+    let mut recorded = Vec::new();
+    for job in store.unfinished_jobs(ticket)? {
+        let began = store.now();
+        let wrote = store.append_unless_ended_before(ticket, job.id, began, || {
+            let event = Event::JobStopped {
+                job: job.id,
+                by: by.to_string(),
+                why: Some(why.to_string()),
+                head: state.map(|state| state.head.clone()),
+                uncommitted: state
+                    .map(|state| state.uncommitted.clone())
+                    .unwrap_or_default(),
+            };
+            Ok(event.to_row()?)
+        })?;
+        if wrote {
+            recorded.push(job.id);
+        }
+    }
+    report_stop(store, ticket, by, why, &recorded)?;
+    Ok(recorded)
+}
+
 /// `yard job stop`: for each job of `ticket` that has not ended, `stop` it
 /// by key and, once that succeeds, append `job.stopped`. The check that the
 /// job has not ended and the append are one transaction. A job whose stop
@@ -2022,12 +2099,7 @@ pub fn stop_jobs(
     stop: &dyn Fn(&str) -> Result<(), ConductorError>,
 ) -> Result<Output, CliError> {
     let by = named(by)?;
-    let why = why.trim();
-    if why.is_empty() {
-        return Err(CliError::Usage(
-            "give --why: why the job is stopped".to_string(),
-        ));
-    }
+    let why = stop_why(why)?;
     let jobs = store.unfinished_jobs(ticket)?;
     if jobs.is_empty() {
         return Err(CliError::Service(format!("{ticket} has no job running")));
@@ -2079,20 +2151,8 @@ pub fn stop_jobs(
             ended = true;
         }
     }
-    if !stopped.is_empty() && by != STOP_REPORT_TO {
-        let jobs: Vec<String> = stopped.iter().map(|job| job.id.to_string()).collect();
-        store.new_post(&NewPost {
-            sender: by.to_string(),
-            addressee: Some(STOP_REPORT_TO.to_string()),
-            kind: PostKind::Report,
-            ticket: Some(ticket),
-            reply_to: None,
-            body: format!(
-                "{by} stopped {ticket}'s job {}: {why}. It parks `stopped` for you.",
-                jobs.join(", ")
-            ),
-        })?;
-    }
+    let stopped_ids: Vec<JobId> = stopped.iter().map(|job| job.id).collect();
+    report_stop(store, ticket, by, why, &stopped_ids)?;
     if let Some(error) = failed {
         if lines.is_empty() {
             return Err(error.into());

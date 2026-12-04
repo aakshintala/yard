@@ -222,6 +222,9 @@ impl Facts {
         let mut repeated: Option<(&Event, u32)> = None;
         // The reason of the last park, until an unpark releases it.
         let mut last_park = None;
+        // A park that came after a close request (the close could not save
+        // the work): its unpark ends the request.
+        let mut close_parked = false;
         for event in events {
             // The look at the worktree after an unpark is owed until a pass
             // acts: an event a role or the CLI records between (a tier, a
@@ -531,6 +534,7 @@ impl Facts {
                 Event::CloseRequested { reason, by } => {
                     facts.close_reason.get_or_insert_with(|| reason.clone());
                     facts.closed_by = Some(by.clone());
+                    close_parked = false;
                 }
                 Event::CloseSaved { .. } | Event::CloseSavedDeleted { .. } => {}
                 Event::ResolutionNoted { .. } => facts.noted = true,
@@ -563,12 +567,20 @@ impl Facts {
                             .as_ref()
                             .is_some_and(|failure| report.logs.contains(&failure.log));
                     last_park = Some(report.reason);
+                    close_parked = facts.close_reason.is_some();
                     if report.reason == ParkReason::MergeConflict {
                         facts.merge_repair = None;
                     }
                 }
                 Event::Unparked { ruling, .. } => {
                     facts.lost.clear();
+                    // The close's job stays stopped and the next pass runs
+                    // the ticket's step again; a later `ticket close` asks
+                    // for the close anew.
+                    if std::mem::take(&mut close_parked) && !facts.merged {
+                        facts.close_reason = None;
+                        facts.closed_by = None;
+                    }
                     // A repair that changed nothing is not started again:
                     // the check reruns, and a second failure parks.
                     if std::mem::take(&mut facts.repair_unchanged) {

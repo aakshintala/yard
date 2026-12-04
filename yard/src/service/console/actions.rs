@@ -44,6 +44,7 @@ struct Resume {
 #[serde(deny_unknown_fields)]
 struct StopLane {
     ticket: String,
+    why: String,
 }
 
 #[derive(Deserialize)]
@@ -111,6 +112,32 @@ impl Console {
                 .map(|id| self.shared.starts.stop(id)),
             _ => None,
         };
+        // What the worktree held, read before anything is stopped, as for
+        // `yard job stop`: a worktree that cannot be read stops nothing. An
+        // unknown ticket is the 404 below, not a read error.
+        let stop_id = fence.as_ref().and_then(|_| {
+            value["ticket"]
+                .as_str()
+                .and_then(|ticket| ticket.parse::<TicketId>().ok())
+        });
+        let known = |id: TicketId| {
+            Store::open_configured(&self.config, self.clock.clone())
+                .ok()
+                .is_some_and(|store| store.ticket(id).is_ok())
+        };
+        let stop_state = match stop_id.filter(|id| known(*id)) {
+            Some(id) => match self.lanes.worktree_state(id) {
+                Ok(state) => state,
+                Err(error) => {
+                    drop(fence);
+                    let text = format!(
+                        "{id}'s worktree could not be read, so nothing was stopped: {error}"
+                    );
+                    return Refusal::new(409, text).answer();
+                }
+            },
+            None => None,
+        };
         // A 409 is the answer, but the challenge is spent all the same. The
         // lock is held from the check to the change.
         let mut refused = None;
@@ -169,7 +196,10 @@ impl Console {
                             Ok((json!({ "ok": true, "text": text }), post))
                         }
                         "stop-lane" => {
-                            let StopLane { ticket } = parse(value)?;
+                            let StopLane { ticket, why } = parse(value)?;
+                            let why = crate::cli::stop_why(&why)
+                                .map_err(|_| Refusal::new(400, "say why the lane is stopped"))?
+                                .to_string();
                             let unknown = || Refusal::new(404, format!("{ticket} does not exist"));
                             let id: TicketId = ticket.parse().map_err(|_| unknown())?;
                             let found = match store.ticket(id) {
@@ -193,11 +223,18 @@ impl Console {
                                     format!("{id} is already parked"),
                                 ));
                             }
+                            crate::cli::record_lane_stop(
+                                &store,
+                                id,
+                                OWNER,
+                                &why,
+                                stop_state.as_ref(),
+                            )?;
                             crate::dispatcher::park_here(
                                 &store,
                                 id,
                                 ParkReason::Stopped,
-                                "the owner pressed Stop on the console".to_string(),
+                                format!("the owner pressed Stop on the console: {why}"),
                             )?;
                             let post =
                                 store.action_post(OWNER, Some(id), &format!("Stopped {id}"))?;

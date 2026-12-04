@@ -2159,8 +2159,8 @@ impl Conductor<'_> {
     /// A close with no merge first saves the worktree as it stands, under
     /// `refs/yard/closed/<ticket>` on the remote, before anything is closed
     /// or removed, and saves it again on a retry while the worktree is there. When the save fails the ticket parks `job_failed` for the
-    /// closer with git's error and nothing else happens: an unpark or a
-    /// second close runs it again.
+    /// closer with git's error and nothing else happens: a second close runs
+    /// it again, and an unpark ends the request (the ticket's step runs).
     fn after_merge(&self, ticket: &Ticket, facts: &Facts) -> Result<(), Halt> {
         if facts.close_reason.is_some() {
             self.stop_jobs(ticket, facts)?;
@@ -2290,7 +2290,7 @@ impl Conductor<'_> {
             reason: ParkReason::JobFailed,
             seen: format!(
                 "the close could not save the worktree to {reference}, so nothing was closed \
-                 or removed: {error}. `yard unpark` or another `yard ticket close` tries again"
+                 or removed: {error}. another `yard ticket close` tries again; `yard unpark` drops the close"
             ),
             logs: Vec::new(),
         };

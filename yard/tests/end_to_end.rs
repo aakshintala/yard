@@ -2004,10 +2004,10 @@ fn the_resolution_lists_only_the_owner_answer_that_holds() {
 
 /// Identities ticket 17: a close of an unmerged ticket stops its job and
 /// saves its worktree first. A save that fails removes nothing: the ticket
-/// stays open and parks `job_failed` for the closer, and an unpark tries
-/// the save again.
+/// stays open and parks `job_failed` for the closer; an unpark ends the
+/// request, and a later close tries the save again.
 #[test]
-fn a_close_whose_save_fails_parks_for_the_closer_and_an_unpark_runs_it() {
+fn a_close_whose_save_fails_parks_for_the_closer_and_an_unpark_ends_the_request() {
     let world = World::new();
     let ticket = world.published(false);
     let worktree = world.worktree(ticket);
@@ -2066,6 +2066,8 @@ fn a_close_whose_save_fails_parks_for_the_closer_and_an_unpark_runs_it() {
     // A parked close is not relaunched as a close request.
     assert!(world.store.close_requested().unwrap().is_empty());
 
+    // An unpark ends the close request: nothing is closed or removed, and a
+    // later, separate close asks anew and saves.
     world.append(
         ticket,
         &Event::Unparked {
@@ -2073,6 +2075,15 @@ fn a_close_whose_save_fails_parks_for_the_closer_and_an_unpark_runs_it() {
             ruling: None,
         },
     );
+    assert!(world.store.close_requested().unwrap().is_empty());
+    world.append(
+        ticket,
+        &Event::CloseRequested {
+            reason: "split into t-4.".to_string(),
+            by: "coordinator".to_string(),
+        },
+    );
+    assert_eq!(world.store.close_requested().unwrap(), [ticket]);
     assert_eq!(world.run(ticket), done());
 
     assert_eq!(
@@ -2084,6 +2095,50 @@ fn a_close_whose_save_fails_parks_for_the_closer_and_an_unpark_runs_it() {
         world.store.ticket(ticket).unwrap().state,
         TicketState::Closed
     );
+}
+
+/// After a close's failed save parks and is unparked, the close is over: the
+/// ticket's own steps run again (the stopped job's step included) and the
+/// worktree is not removed or saved by a close nobody asked for again.
+#[test]
+fn an_unpark_after_a_close_whose_save_failed_runs_the_ticket_not_the_close() {
+    let world = World::new();
+    let ticket = world.published(false);
+    let worktree = world.worktree(ticket);
+    world.append(
+        ticket,
+        &Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree,
+        },
+    );
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    world.append(
+        ticket,
+        &Event::CloseRequested {
+            reason: "split into t-4.".to_string(),
+            by: "coordinator".to_string(),
+        },
+    );
+    world.git.fail_next_save();
+    assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
+    world.append(
+        ticket,
+        &Event::Unparked {
+            by: "flywheel".to_string(),
+            ruling: None,
+        },
+    );
+
+    world.run(ticket);
+
+    let record = world.record(ticket);
+    assert!(record.contains(&"build.done".to_string()), "{record:?}");
+    assert_eq!(world.git.save_attempts(), 1, "{record:?}");
+    assert!(world.git.closed(ticket).is_none());
+    // The ticket then merged by its own path, not as a close.
+    assert!(record.contains(&"merge.done".to_string()), "{record:?}");
 }
 
 /// A `close.saved` from an earlier try does not stand for the worktree as it

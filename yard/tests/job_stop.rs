@@ -705,3 +705,37 @@ fn the_stop_report_goes_to_flywheel_though_the_park_is_routed_to_another_role() 
     stop_jobs(&world.store, ticket, &by, "done", None, &|_| Ok(())).unwrap();
     assert_eq!((reports("flywheel"), reports("switchyard")), (1, 0));
 }
+
+/// The `stopped` park is flywheel's whatever `[roles.<name>] parks` lists, so
+/// the park and its report go to one role (D-139-1).
+#[test]
+fn a_stopped_park_is_flywheels_whatever_a_role_config_routes() {
+    use std::collections::BTreeMap;
+    use yard::conductor::ParkReason;
+    use yard::store::ParkRouting;
+
+    let routing = ParkRouting {
+        roles: vec!["flywheel".to_string(), "switchyard".to_string()],
+        parks: BTreeMap::from([
+            ("stopped".to_string(), "switchyard".to_string()),
+            ("job_failed".to_string(), "switchyard".to_string()),
+        ]),
+        ..ParkRouting::default()
+    };
+    assert_eq!(routing.taker("stopped", None), "flywheel");
+    // Another reason is still routed.
+    assert_eq!(routing.taker("job_failed", None), "switchyard");
+
+    let mut world = World::new("taker");
+    let plain = std::mem::replace(
+        &mut world.store,
+        Store::in_memory(world.clock.clone()).unwrap(),
+    );
+    world.store = plain.with_routing(routing);
+    let ticket = world.ticket();
+    yard::dispatcher::park_here(&world.store, ticket, ParkReason::Stopped, "by hand".into())
+        .unwrap();
+    let parks = world.store.parks().unwrap();
+    assert_eq!(parks.len(), 1, "{parks:?}");
+    assert_eq!(parks[0].taker, "flywheel");
+}
