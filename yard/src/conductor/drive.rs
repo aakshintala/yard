@@ -135,6 +135,11 @@ impl<E: Into<ConductorError>> From<E> for Halt {
     }
 }
 
+/// Whether the PR body's Decisions lists `decision`: a role's or the owner's.
+fn pr_lists(decision: &crate::store::Decision) -> bool {
+    matches!(decision.kind, DecisionKind::Role | DecisionKind::Owner)
+}
+
 fn need<'a, T>(fact: &'a Option<T>, name: &'static str) -> Result<&'a T, Halt> {
     fact.as_ref()
         .ok_or(Halt::Error(ConductorError::Missing(name)))
@@ -1224,8 +1229,14 @@ impl Conductor<'_> {
         }
         for decision in &settled {
             let doc = decision.doc.as_deref().map(|doc| format!(" ({doc})"));
+            // An owner decision says so: a role must not read it as its own.
+            let who = if decision.kind == DecisionKind::Owner {
+                " (owner)"
+            } else {
+                ""
+            };
             let line = format!(
-                "- {}: {}{}\n",
+                "- {}{who}: {}{}\n",
                 decision.name(),
                 decision.text,
                 doc.unwrap_or_default()
@@ -1236,7 +1247,8 @@ impl Conductor<'_> {
     }
 
     /// The PR body: the ticket's body, then `note`, then the ticket's role
-    /// decisions under "Decisions", each with its id and who made it.
+    /// and owner decisions under "Decisions", each with its id and who made
+    /// it.
     fn pr_body(&self, ticket: &Ticket, note: Option<&str>) -> Result<String, StoreError> {
         let mut body = ticket.body.clone();
         if let Some(note) = note {
@@ -1245,13 +1257,16 @@ impl Conductor<'_> {
         let decisions = self.store.decisions(ticket.id)?;
         let roles: Vec<_> = decisions
             .iter()
-            .filter(|decision| decision.kind == DecisionKind::Role)
+            .filter(|decision| pr_lists(decision))
             .collect();
         if !roles.is_empty() {
             body.push_str("\n\n## Decisions\n");
         }
         for decision in roles {
-            let by = decision.decided_by.as_deref().unwrap_or("a role");
+            let by = match decision.kind {
+                DecisionKind::Owner => "owner",
+                _ => decision.decided_by.as_deref().unwrap_or("a role"),
+            };
             body.push_str(&format!(
                 "\n- {} ({by}): {}",
                 decision.name(),
@@ -1261,10 +1276,11 @@ impl Conductor<'_> {
         Ok(body)
     }
 
-    /// Whether the ticket has a role decision, which its PR body lists.
+    /// Whether the ticket has a role or owner decision, which its PR body
+    /// lists.
     fn has_role_decisions(&self, ticket: TicketId) -> Result<bool, StoreError> {
         let decisions = self.store.decisions(ticket)?;
-        Ok(decisions.iter().any(|d| d.kind == DecisionKind::Role))
+        Ok(decisions.iter().any(pr_lists))
     }
 
     /// Whether the worktree's head is a commit other than `head`, the one

@@ -23,6 +23,17 @@ const BACKFILLED: &str = "parked before parks had takers";
 /// The same line once the taker has been set from the config.
 const ROUTED: &str = "parked before parks had takers; taker set from the config";
 
+/// The index of `events`' last stop when nothing released it since.
+fn open_stop(events: &[EventRow]) -> Option<usize> {
+    let stop = events
+        .iter()
+        .rposition(|event| stop_reason(&event.name, &event.payload).is_some())?;
+    let released = events[stop + 1..]
+        .iter()
+        .any(|event| crate::dispatcher::RELEASES.contains(&event.name.as_str()));
+    (!released).then_some(stop)
+}
+
 /// Whether a record only annotates what the ticket last did: a move changes
 /// who takes a park, and a retraction (`decision.retracted`) withdraws an
 /// owner answer; neither is the ticket doing anything.
@@ -189,7 +200,7 @@ impl Store {
     }
 
     /// The ticket's open `park` topic: its root.
-    fn open_park(&self, ticket: TicketId) -> Result<Option<Post>, StoreError> {
+    pub(crate) fn open_park(&self, ticket: TicketId) -> Result<Option<Post>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -407,20 +418,10 @@ impl Store {
                 ),
             });
         }
-        let tx = self.transaction()?;
+        let tx = self.join()?;
         guard().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let events = self.events(ticket)?;
-        let stop = events
-            .iter()
-            .rposition(|event| stop_reason(&event.name, &event.payload).is_some());
-        let parked = stop.filter(|stop| {
-            !events[stop + 1..].iter().any(|event| {
-                matches!(
-                    event.name.as_str(),
-                    crate::dispatcher::UNPARKED | "close.requested"
-                )
-            })
-        });
+        let parked = open_stop(&events);
         let (Some(stop), Some(root)) = (parked, self.open_park(ticket)?) else {
             return Err(StoreError::Refused {
                 ticket,
@@ -445,8 +446,18 @@ impl Store {
         let body = self.park_body(&stop, &reason, count, Some(root.id))?;
         let body = format!("{body}\nmoved by {by}: {why}");
         self.yardd_post(Some(ticket), to, PostKind::Park, None, &body)?;
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(row)
+    }
+
+    /// Whether `ticket` is parked: its last stop has no release after it, and
+    /// its park topic is open. A `tier.set` or `park.moved` after the park
+    /// leaves it parked. The check `yard park move` makes.
+    pub fn parked(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        let events = self.events(ticket)?;
+        Ok(open_stop(&events).is_some() && self.open_park(ticket)?.is_some())
     }
 
     /// Every parked ticket: one per open `park` topic, with the reason and

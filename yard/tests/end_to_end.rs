@@ -3449,7 +3449,7 @@ fn a_question_pass_with_questions_parks_and_the_answers_reach_the_build() {
     assert!(
         build
             .brief
-            .contains(&format!("## Amendments\n\n- D-1-1: {answer}"))
+            .contains(&format!("## Amendments\n\n- D-1-1 (owner): {answer}"))
     );
     let review = started.iter().find(|s| s.kind == JobKind::Review).unwrap();
     assert!(review.brief.contains(answer));
@@ -6509,6 +6509,7 @@ fn a_retracted_owner_answer_is_absent_from_the_next_brief() {
         .store
         .record_answer(
             ticket,
+            yard::store::DecisionKind::Role,
             "surveyor",
             answer,
             |_| Ok(Vec::new()),
