@@ -9,15 +9,19 @@ function elsewhere(page, origin) {
   if (!LOOPBACK.test(here.hostname) || LOOPBACK.test(there.hostname)) return null;
   return new URL(here.pathname + here.search + here.hash, there).href;
 }
-/* The console's origin, once read. A failed read is not remembered: the next ask reads again. */
-let known;
-async function consoleOrigin() {
-  if (known === undefined) {
-    const r = await fetch(new URL("auth/origin", location.href), { headers: { Accept: "application/json" } });
-    if (!r.ok) return null;
-    known = (await r.json()).origin || null;
-  }
-  return known;
+/* The console's origin, once read. Asks that overlap share one read, so a late failure cannot hide an earlier
+   success. A failed read is not remembered: the next ask reads again. */
+let known, reading;
+function consoleOrigin() {
+  if (known !== undefined) return Promise.resolve(known);
+  return reading || (reading = (async () => {
+    try {
+      const r = await fetch(new URL("auth/origin", location.href), { headers: { Accept: "application/json" } });
+      if (!r.ok) return null;
+      known = (await r.json()).origin || null;
+      return known;
+    } finally { reading = undefined; }
+  })());
 }
 /* The URL to send the reader to, worked out from the page as it is now (the view and topic open at this moment),
    or null: this page works as it did, or the origin is not known yet. */

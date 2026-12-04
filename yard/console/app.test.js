@@ -1042,6 +1042,23 @@ test("the origin notice appears once a read that failed for longer than a minute
   assert.equal(timers.length, 0);
 });
 
+test("a sign-in read that overlaps the initial origin read cannot hide the notice", async () => {
+  const notice = { hidden: true, textContent: "", children: [], append(c) { this.children.push(c); } };
+  const timers = [], calls = [];
+  const ctx = vm.createContext({
+    URL, location: { href: "http://localhost:7878/" }, setTimeout: (f, ms) => timers.push([f, ms]),
+    document: { querySelector: () => notice, createElement: () => ({}) },
+    fetch: () => new Promise((resolve, reject) => calls.push({ resolve, reject }))
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "origin.js"), "utf8"), ctx);   // initial read pending
+  const signIn = vm.runInContext("originTarget()", ctx);                                // sign-in starts another
+  const ok = { ok: true, json: async () => ({ origin: "https://box.tail.ts.net" }) };
+  if (calls.length > 1) { calls[1].resolve(ok); assert.equal(await signIn, "https://box.tail.ts.net/"); calls[0].reject(new Error("late failure")); }
+  else { calls[0].resolve(ok); assert.equal(await signIn, "https://box.tail.ts.net/"); }
+  await tick(); await tick();
+  assert.equal(notice.hidden, false);
+});
+
 test("Escape with the sign-in dialog open leaves the open thread alone", async () => {
   const page = await at("#needs/topic/10");
   assert.ok(page.run("state.open"));
