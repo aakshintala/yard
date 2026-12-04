@@ -25,9 +25,9 @@ use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
 use crate::ports::job_runner::{JobKind, JobRunner, JobState};
 use crate::service::server::{self, Request};
 use crate::store::{
-    Commitment, CommitmentState, Effective, EventRow, NewPost, NewReach, NewTicket, NewWork,
-    OwnerSaid, Post, PostFilter, PostKind, QuestionBody, ReachKind, Spent, Store, StoreError,
-    Ticket, TicketEdit, TicketKind, Topic, UNKNOWN_FILER, WorkKind,
+    Commitment, CommitmentState, Effective, EventRow, Hold, Moved, NewPost, NewReach, NewTicket,
+    NewWork, OwnerSaid, Post, PostFilter, PostKind, QuestionBody, ReachKind, Spent, Store,
+    StoreError, Ticket, TicketEdit, TicketKind, Topic, UNKNOWN_FILER, WorkKind, format_at,
 };
 use crate::types::{BadTicketId, FindingId, IssueNumber, Priority, TicketId, Tier, Timestamp};
 
@@ -627,8 +627,50 @@ pub enum TicketCommand {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
     },
-    /// Print every ticket.
-    List,
+    /// Print every ticket, or those that carry every `--label` and the
+    /// `--milestone`. Exact matches.
+    List {
+        /// A label the ticket carries. Repeat for several: all must match.
+        #[arg(long)]
+        label: Vec<String>,
+        #[arg(long)]
+        milestone: Option<String>,
+    },
+    /// Add a label to a ticket, or take it off with --remove.
+    Label {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        label: String,
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Set a ticket's milestone, or clear it with --clear.
+    Milestone {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        #[arg(required_unless_present = "clear", conflicts_with = "clear")]
+        milestone: Option<String>,
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Hold a ticket off the ready list until a condition that ends by
+    /// itself. --clear alone removes every hold; with a kind, that one.
+    Hold {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// Until 00:00 UTC of this day, YYYY-MM-DD; replaces any date hold.
+        /// With --clear, no day.
+        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        until: Option<String>,
+        /// Until a sighting comment lands on the ticket's issue.
+        #[arg(long)]
+        sighting: bool,
+        /// Until this issue of the repo closes. Repeat for several.
+        #[arg(long)]
+        issue: Vec<i64>,
+        #[arg(long)]
+        clear: bool,
+    },
     /// Print the ready list: open tickets with no open blocker and no live claim.
     Ready,
     /// Ask for a ticket to close with no merge, and drop any claim on it.
@@ -749,6 +791,10 @@ pub struct NewArgs {
     /// A ticket that must close first. Repeat for several.
     #[arg(long = "blocked-by", value_parser = parse_ticket)]
     pub blocked_by: Vec<TicketId>,
+    /// Diagnose before the build, whatever the kind.
+    #[arg(long)]
+    #[serde(default)]
+    pub diagnose_first: bool,
     /// Who files it, recorded as the ticket's filer. Checked against the
     /// caller's token: it must be the caller's own name. Default: the caller.
     #[arg(long)]
@@ -2345,20 +2391,22 @@ fn ticket_command(
     match command {
         TicketCommand::New(new) => {
             let body = read_body(new.body_file.as_deref(), stdin)?.unwrap_or_default();
+            let fields = NewTicket {
+                github_issue: new.github_issue.map(IssueNumber),
+                repo: new.repo.clone(),
+                title: new.title.clone(),
+                body,
+                kind: new.kind,
+                internal: new.internal,
+                blocked_by: new.blocked_by.clone(),
+                tier: new.tier.unwrap_or_default(),
+            };
+            let moved = Moved {
+                diagnose_first: new.diagnose_first,
+                ..Moved::default()
+            };
             let ticket = store.atomically(|| {
-                let ticket = store.new_ticket_by(
-                    new.by.as_deref(),
-                    &NewTicket {
-                        github_issue: new.github_issue.map(IssueNumber),
-                        repo: new.repo.clone(),
-                        title: new.title.clone(),
-                        body,
-                        kind: new.kind,
-                        internal: new.internal,
-                        blocked_by: new.blocked_by.clone(),
-                        tier: new.tier.unwrap_or_default(),
-                    },
-                )?;
+                let ticket = store.new_ticket_moved_by(new.by.as_deref(), &fields, &moved)?;
                 let Some(level) = new.priority else {
                     return Ok::<_, StoreError>(ticket);
                 };
@@ -2370,7 +2418,36 @@ fn ticket_command(
             Output::new(ticket, text)
         }
         TicketCommand::Show { ticket } => show(store, *ticket),
-        TicketCommand::List => tickets(store.list_tickets()?),
+        TicketCommand::List { label, milestone } => {
+            tickets(store.list_tickets_where(label, milestone.as_deref())?)
+        }
+        TicketCommand::Label {
+            ticket,
+            label,
+            remove,
+        } => {
+            if label.trim().is_empty() {
+                return Err(CliError::Usage("the label is blank".to_string()));
+            }
+            store.label(*ticket, label, *remove)?;
+            show(store, *ticket)
+        }
+        TicketCommand::Milestone {
+            ticket, milestone, ..
+        } => {
+            store.set_milestone(*ticket, milestone.as_deref())?;
+            show(store, *ticket)
+        }
+        TicketCommand::Hold {
+            ticket,
+            until,
+            sighting,
+            issue,
+            clear,
+        } => {
+            hold(store, *ticket, until.as_deref(), *sighting, issue, *clear)?;
+            show(store, *ticket)
+        }
         TicketCommand::Ready => ready(store.ready_ordered()?),
         TicketCommand::Close { ticket, note, by } => {
             let event = Event::CloseRequested {
@@ -2556,6 +2633,76 @@ fn waiting_on(wait: &Wait) -> String {
     }
 }
 
+/// `yard ticket hold`: set the named holds, or with `clear` remove them, or
+/// every hold when none is named. A hold is set only on a ticket that is
+/// not running.
+fn hold(
+    store: &Store,
+    ticket: TicketId,
+    until: Option<&str>,
+    sighting: bool,
+    issues: &[i64],
+    clear: bool,
+) -> Result<(), CliError> {
+    let usage = |text: &str| Err(CliError::Usage(text.to_string()));
+    let mut holds = Vec::new();
+    match until {
+        None => {}
+        Some("") if clear => holds.push(Hold::Date {
+            until: Timestamp(0),
+        }),
+        Some(day) => match crate::store::parse_day(day) {
+            Some(until) if !clear => holds.push(Hold::Date { until }),
+            Some(_) => return usage("--clear --until takes no day"),
+            None => return usage(&format!("\"{day}\" is not a day: write YYYY-MM-DD")),
+        },
+    }
+    if sighting {
+        holds.push(Hold::Sighting);
+    }
+    for issue in issues {
+        if *issue <= 0 {
+            return usage(&format!("#{issue} is not an issue number"));
+        }
+        holds.push(Hold::Issue {
+            issue: IssueNumber(*issue),
+        });
+    }
+    if clear {
+        if holds.is_empty() {
+            store.clear_hold(ticket, None)?;
+        }
+        for hold in &holds {
+            store.clear_hold(ticket, Some(hold))?;
+        }
+        return Ok(());
+    }
+    if holds.is_empty() {
+        return usage("name a hold: --until <YYYY-MM-DD>, --sighting or --issue <n>; or --clear");
+    }
+    for hold in &holds {
+        match store.hold(ticket, hold) {
+            // Checked by the store in the transaction that inserts the hold.
+            Err(StoreError::AlreadyClaimed { holder, .. }) => {
+                return usage(&format!(
+                    "{ticket} is running (claimed by {holder}): hold it once it stops"
+                ));
+            }
+            other => other?,
+        }
+    }
+    Ok(())
+}
+
+/// A hold as `yard ticket show` prints it.
+fn hold_line(hold: &Hold) -> String {
+    match hold {
+        Hold::Date { until } => format!("until {} UTC", &format_at(*until)[..10]),
+        Hold::Sighting => "until the next sighting on its issue".to_string(),
+        Hold::Issue { issue } => format!("until issue #{issue} closes"),
+    }
+}
+
 fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     let ticket = store.ticket(id)?;
     let blockers = store.open_blockers(id)?;
@@ -2583,6 +2730,25 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     if !blockers.is_empty() {
         text += &format!("\nblocked by: {}", ids(&blockers));
     }
+    if !ticket.labels.is_empty() {
+        text += &format!("\nlabels: {}", ticket.labels.join(", "));
+    }
+    if let Some(milestone) = &ticket.milestone {
+        text += &format!("\nmilestone: {milestone}");
+    }
+    if let Some(branch) = &ticket.branch {
+        text += &format!("\nbranch: {branch}");
+    }
+    if ticket.rounds_before > 0 {
+        text += &format!("\nrounds before yard: {}", ticket.rounds_before);
+    }
+    if ticket.diagnose_first {
+        text += "\ndiagnose first";
+    }
+    let holds = store.holds(id)?;
+    for hold in &holds {
+        text += &format!("\nheld {}", hold_line(hold));
+    }
     let spent = Spent::of(&store.jobs(id)?);
     if spent.jobs > 0 {
         text += &format!("\nspent: {}", spent.line());
@@ -2593,6 +2759,7 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     let mut value = serde_json::to_value(ticket)?;
     value["effective_tier"] = json!(effective);
     value["blocked_by"] = json!(blockers);
+    value["holds"] = json!(holds);
     value["spent"] = json!(spent);
     value["priority_effective"] = json!(priority.level);
     value["priority_from"] = json!(priority.from);
@@ -3973,6 +4140,88 @@ mod tests {
     }
 
     #[test]
+    fn labels_milestones_holds_and_diagnose_first_are_set_shown_and_filtered() {
+        let world = World::new("move");
+        let first = world.new_ticket("First", &["--diagnose-first"]);
+        assert_eq!(first["diagnose_first"], true);
+        world.new_ticket("Second", &[]);
+        let ids = |args: &[&str]| {
+            let listed = world.value(&[&["ticket", "list"], args].concat());
+            let listed = listed.as_array().unwrap().iter();
+            listed
+                .map(|t| t["id"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+
+        world.value(&["ticket", "label", "t-1", "area:tui"]);
+        world.value(&["ticket", "label", "t-1", "bug"]);
+        world.value(&["ticket", "label", "t-2", "area:tui"]);
+        world.value(&["ticket", "milestone", "t-2", "v0.0.1"]);
+        assert_eq!(ids(&["--label", "area:tui"]), ["t-1", "t-2"]);
+        assert_eq!(ids(&["--label", "area:tui", "--label", "bug"]), ["t-1"]);
+        assert_eq!(ids(&["--label", "area:*"]), Vec::<String>::new());
+        assert_eq!(
+            ids(&["--label", "area:tui", "--milestone", "v0.0.1"]),
+            ["t-2"]
+        );
+        world.value(&["ticket", "label", "t-1", "bug", "--remove"]);
+        assert_eq!(ids(&["--label", "bug"]), Vec::<String>::new());
+        world.value(&["ticket", "milestone", "t-2", "--clear"]);
+        assert_eq!(ids(&["--milestone", "v0.0.1"]), Vec::<String>::new());
+
+        let ready = || ids(&[]).len() - world.value(&["ticket", "ready"]).as_array().unwrap().len();
+        world.value(&[
+            "ticket",
+            "hold",
+            "t-1",
+            "--until",
+            "2026-12-25",
+            "--issue",
+            "41",
+        ]);
+        world.value(&["ticket", "hold", "t-1", "--sighting"]);
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap().text;
+        for line in [
+            "\nlabels: area:tui",
+            "\ndiagnose first",
+            "\nheld until 2026-12-25 UTC",
+            "\nheld until the next sighting on its issue",
+            "\nheld until issue #41 closes",
+        ] {
+            assert!(shown.contains(line), "{line}: {shown}");
+        }
+        assert_eq!(ready(), 1);
+        let held = world.value(&["ticket", "show", "t-1", "--json"]);
+        assert_eq!(
+            held["holds"],
+            json!([
+                {"kind": "date", "until": crate::store::parse_day("2026-12-25").unwrap().0},
+                {"kind": "sighting"},
+                {"kind": "issue", "issue": 41},
+            ])
+        );
+        world.value(&["ticket", "hold", "t-1", "--clear", "--until"]);
+        world.value(&["ticket", "hold", "t-1", "--clear", "--issue", "41"]);
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap().text;
+        assert!(!shown.contains("held until 2026"), "{shown}");
+        assert!(shown.contains("held until the next sighting"), "{shown}");
+        assert_eq!(ready(), 1);
+        world.value(&["ticket", "hold", "t-1", "--clear"]);
+        assert_eq!(ready(), 0);
+
+        for bad in [
+            &["ticket", "hold", "t-1"][..],
+            &["ticket", "hold", "t-1", "--until", "2026-02-30"],
+            &["ticket", "hold", "t-1", "--until"],
+        ] {
+            assert!(
+                matches!(world.yard(bad), Err(CliError::Usage(_))),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
     fn ticket_new_show_list_and_ready_print_tickets() {
         let world = World::new("new");
         let first = world.new_ticket("First", &[]);
@@ -3995,6 +4244,11 @@ mod tests {
                 "priority_by": null,
                 "priority_why": null,
                 "priority_at": null,
+                "labels": [],
+                "milestone": null,
+                "branch": null,
+                "rounds_before": 0,
+                "diagnose_first": false,
             })
         );
         let body = world.dir.join("body.md");

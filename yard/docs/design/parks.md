@@ -67,6 +67,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `head_moved` | flywheel | Someone pushed to the lane's branch |
 | `round_limit` | flywheel | A brake |
 | `no_progress` | flywheel | A brake |
+| `branch_missing` (move.md section 4) | flywheel | The ticket's branch is gone from the remote. `seen` names it; the taker pushes it back and unparks, or closes the ticket |
 | `spend.stopped` | flywheel | A brake: the ticket's cost passed three times the upper median cost of its repo's merged tickets. A job with no cost recorded counts at the median cost of the repo's jobs of its step and the tier it ran under, else of its step, else $0; the payload's `estimated_jobs` and `jobs_at_zero` count those jobs (models.md section 3). The record is `spend.stopped`, not `parked`; it gets a taker and a topic the same way |
 | `stopped` (console-api.md, the stop-lane button) | flywheel | Someone stopped the job by hand; `seen` names who |
 | `ci_missing` | switchyard | CI did not start: tooling. `seen` says why, below |

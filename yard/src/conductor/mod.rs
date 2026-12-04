@@ -18,6 +18,6 @@ pub use adopt::adopt;
 pub use drive::{Conductor, ConductorError, Config, Report, run_outcome};
 pub use event::Event;
 pub use measure::{Full, Measured, measure};
-pub use position::{Derived, Facts, MergeRepair, Position, place, position};
+pub use position::{Derived, Facts, MergeRepair, Position, Shape, place, position};
 pub use rounds::{ALERT_AT, Rounds, STOP_AT};
 pub use step::{Outcome, ParkReason, ParkReport, Step, Wait};
