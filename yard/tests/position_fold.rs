@@ -774,7 +774,12 @@ impl World {
             };
             let run = (!self.rng.chance(5)).then_some(RunAttempt { run, attempt });
             let name = format!("check-{checks}", checks = checks.len());
-            checks.push(Check { name, state, run });
+            checks.push(Check {
+                name,
+                state,
+                run,
+                queued: false,
+            });
         }
         Some(PrRead::Ready(PrSnapshot {
             head: pushed,
@@ -1426,6 +1431,7 @@ fn green(head: &str) -> PrRead {
             name: "ci".to_string(),
             state: CheckState::Passed,
             run: None,
+            queued: false,
         }],
         conflicting: false,
         behind: false,

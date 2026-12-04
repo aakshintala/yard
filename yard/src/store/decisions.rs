@@ -71,6 +71,8 @@ pub struct Decision {
     pub ratified_by: Option<String>,
     /// When it was ratified.
     pub ratified_at: Option<Timestamp>,
+    /// When it was recorded.
+    pub at: Timestamp,
     /// The role that recorded an owner answer given in its session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recorded_by: Option<String>,
@@ -258,6 +260,7 @@ impl Store {
             decided_by: decided_by.map(str::to_string),
             ratified_by: ratified_by.map(str::to_string),
             ratified_at,
+            at: now,
             recorded_by: None,
             said_at: None,
             retracted_at: None,

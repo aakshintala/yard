@@ -1061,7 +1061,7 @@ test("the ticket page keeps Answer the question, Stop this lane, the review, the
   page = await at("#needs/t/t-33");
   assert.match(page.el("#thread").innerHTML, /<h3>Review<\/h3>/);
   page = await at("#needs/t/t-38");
-  assert.match(page.el("#thread").innerHTML, /decided, not yet ratified|decided/);
+  assert.match(page.el("#thread").innerHTML, /flywheel, ratified by surveyor, /);   // who decided, as the decision row writes it
 });
 
 test("a post with no headline shows its first line and keeps the rest behind the detail", async () => {
@@ -1157,6 +1157,120 @@ test("the switch and other controls with no border keep the focus outline", () =
   assert.ok(rule, "a field focus rule exists");
   assert.doesNotMatch(rule, /(^|,\s*)input:focus/);
   assert.match(rule, /checkbox/);
+});
+
+/* The data-part sections of a ticket page, in the order of the parsed tree (the page's own parser, below): the kids of the
+   page's .screen, or of the root when the markup is ticketView's own. */
+const sectionsOf = html => { const r = parseHtml(html), s = r.kids.find(n => n.attrs.class === "screen"); return (s || r).kids.filter(n => n.attrs["data-part"]); };
+const parts = html => sectionsOf(html).map(n => n.attrs["data-part"]);
+
+test("a ticket page leads with its problem and outcome and ends with its steps, closed unless parked", async () => {
+  const page = boot({ fixtures: true, fetch: down, wide: true });
+  await tick();
+  /* Through renderOpen, the path the app takes: what the test reads is what was mounted in the thread column. */
+  const view = (t, open, closed) => {
+    const id = JSON.stringify(t.id);
+    page.el("#thread").innerHTML = "";
+    page.run(`state.open = { kind: "t", id: ${id} };
+      data["tickets/" + ${id}] = ${JSON.stringify(t)};
+      data["topics?state=open&ticket=" + ${id}] = ${JSON.stringify(open)};
+      data["topics?state=closed&ticket=" + ${id}] = ${JSON.stringify(closed)};
+      renderOpen(true)`);
+    return page.el("#thread").innerHTML;
+  };
+  const before = (html, ...marks) => marks.slice(1).forEach((m, i) => assert.ok(html.indexOf(marks[i]) >= 0 && html.indexOf(marks[i]) < html.indexOf(m), `${marks[i]} before ${m}`));
+  const t44 = fixture("tickets/t-44.json");
+  const html = view(t44, { topics: [] }, { topics: closedTopics(1, { ticket: "t-44" }), next_before: null });
+  assert.deepEqual(parts(html), ["problem", "after", "done-when", "review", "decisions", "topics", "steps"]);
+  assert.match(html, /<details class="card" data-part="steps"><summary>/);   // in flight: closed
+  const spent = view({ ...t44, spend: fixture("tickets/t-33.json").spend }, { topics: [] }, { topics: [], next_before: null });
+  assert.deepEqual(parts(spent), ["problem", "after", "done-when", "review", "spend", "decisions", "steps"]);   // Spend, when a job gave any, after Review
+  before(html, `class="qtitle">${page.run(`esc(${JSON.stringify(t44.title)})`)}<`, `class="pos`, 'data-part="problem"');   // title, then position, then Problem
+  const t49 = fixture("tickets/t-49.json");
+  const parked = view(t49, { topics: [] }, { topics: [], next_before: null });
+  assert.deepEqual(parts(parked), ["intro", "review", "decisions", "steps"]);
+  assert.match(parked, /data-part="steps" open>/);
+  before(parked, `class="qtitle">${page.run(`esc(${JSON.stringify(t49.title)})`)}<`, `class="pos`, "Parked</h3>", 'data-part="intro"');   // the park before what it is for
+});
+
+/* A small parser for the page's own markup: the tree of tags with their attributes, so a test reads the order and nesting the browser would build. */
+function parseHtml(html) {
+  const root = { tag: "#root", attrs: {}, kids: [] }, stack = [root];
+  const VOID = new Set(["br", "hr", "img", "input", "path", "circle", "rect"]);
+  for (const m of html.matchAll(/<(\/?)([a-z0-9]+)((?:\s+[a-z-]+(?:="[^"]*")?)*)\s*(\/?)>/g)) {
+    const [, closing, tag, raw, selfClosing] = m;
+    if (closing) { while (stack.length > 1 && stack.pop().tag !== tag); continue; }
+    const attrs = {};
+    for (const a of raw.matchAll(/([a-z-]+)(?:="([^"]*)")?/g)) attrs[a[1]] = a[2] ?? "";
+    const node = { tag, attrs, kids: [] };
+    stack.at(-1).kids.push(node);
+    if (!VOID.has(tag) && !selfClosing) stack.push(node);
+  }
+  return root;
+}
+
+test("the ticket page drawn into the thread column has its sections in order, and Steps open only while parked", async () => {
+  const sections = async id => {
+    const page = await at(`#needs/t/${id}`);
+    const parts = sectionsOf(page.el("#thread").innerHTML);
+    return { order: parts.map(n => n.attrs["data-part"]), steps: parts.find(n => n.attrs["data-part"] === "steps") };
+  };
+  const flight = await sections("t-44");
+  assert.deepEqual(flight.order, ["problem", "after", "done-when", "review", "decisions", "steps"]);
+  assert.equal(flight.steps.tag, "details");
+  assert.equal("open" in flight.steps.attrs, false);
+  const parked = await sections("t-49");
+  assert.deepEqual(parked.order, ["intro", "review", "decisions", "topics", "steps"]);
+  assert.equal(parked.steps.tag, "details");
+  assert.equal("open" in parked.steps.attrs, true);
+});
+
+test("a ticket with no topic shows no Threads section", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  page.run(`state.open = { kind: "t", id: "t-41" }`);
+  const html = page.run(`ticketView(${JSON.stringify(fixture("tickets/t-41.json"))}, [{ topics: [] }, { topics: [], next_before: null }])`);
+  assert.doesNotMatch(html, /data-part="topics"|Threads</);
+});
+
+test("a ticket without Problem or After this shows its intro, or says it does not say what it is for", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  page.run(`state.open = { kind: "t", id: "t-56" }`);
+  const view = t => page.run(`ticketView(${JSON.stringify(t)}, [{ topics: [] }, { topics: [], next_before: null }])`);
+  const t56 = fixture("tickets/t-56.json");
+  assert.match(view(t56), /Pane titles drift after a rename/);
+  assert.match(view({ ...t56, intro: null }), /This ticket does not say what it is for/);
+});
+
+test("the review reads as a sentence, and a ticket not reviewed says so", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const r = { tier: "deep", tier_words: "thorough", reviewers: ["GPT-6.1 Terra"], round: 2, findings_open: 1, findings_closed: 2 };
+  assert.equal(page.run(`reviewSentence(${JSON.stringify(r)})`), "Reviewed by GPT-6.1 Terra (thorough): 3 findings, 2 fixed, 1 open. Round 2.");
+  assert.equal(page.run("reviewSentence(null)"), "Not reviewed yet.");
+});
+
+test("a decision row puts its text first, then who and when; a replaced one waits behind Show replaced", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  page.run(`state.open = { kind: "t", id: "t-44" }`);
+  const html = page.run(`ticketView(${JSON.stringify(fixture("tickets/t-44.json"))}, [{ topics: [] }, { topics: [], next_before: null }])`);
+  const [live, hidden] = html.split('<details class="replaced">');
+  assert.match(live, /<div class="dtext">Replay sends events oldest first, one batch per 500 events\.<\/div>\s*<div class="meta">flywheel, ratified by switchyard, /);
+  assert.match(live, /D-44-3/);
+  assert.doesNotMatch(live, /one batch per 200 events/);
+  assert.match(hidden, /<summary>Show replaced \(1\)<\/summary>[\s\S]*one batch per 200 events[\s\S]*replaced by D-44-3/);
+});
+
+/* Activity has no screen since Console 18; GET /api/activity stays served, and its fixtures follow the quieter feed. */
+test("System spans both right columns as a set of cards; the activity fixture has no CI rows and ?all=1 has them", async () => {
+  const page = await at("#system");
+  assert.equal(page.el("#app").dataset.view, "pane");
+  assert.match(page.el("#thread").innerHTML, /^<div class="screen">(<p class="held">[^<]*<\/p>)?<h2>System<\/h2>(<p class="lede">[^<]*<\/p>)?<div class="sysgrid">/);
+  const act = fixture("activity.json"), all = fixture("activity-all.json");
+  assert.ok(!act.items.some(a => a.kind === "ci"));
+  assert.ok(act.items.some(a => a.kind === "main"));
+  assert.ok(all.items.some(a => a.kind === "ci"));
 });
 
 test("System lists each passkey with its kind in words and offers another", () => {

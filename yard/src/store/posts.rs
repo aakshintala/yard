@@ -519,6 +519,41 @@ pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
 }
 
 impl Store {
+    /// Write `body` as an alert from `yardd` to `owner` unless an earlier
+    /// one's body holds `key`, so a condition alerts once across restarts.
+    /// Returns whether it wrote.
+    pub fn alert_owner_once(
+        &self,
+        ticket: Option<TicketId>,
+        key: &str,
+        body: &str,
+    ) -> Result<bool, StoreError> {
+        // The check and the write are one transaction: two passes at the
+        // same key cannot both see no alert.
+        let tx = self.join()?;
+        let sent: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = 'yardd'
+             AND addressee = 'owner' AND kind = 'alert' AND instr(body, ?1) > 0)",
+            [key],
+            |row| row.get(0),
+        )?;
+        if sent {
+            return Ok(false);
+        }
+        self.new_post(&NewPost {
+            sender: "yardd".to_string(),
+            addressee: Some("owner".to_string()),
+            kind: PostKind::Alert,
+            ticket,
+            reply_to: None,
+            body: body.to_string(),
+        })?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(true)
+    }
+
     /// Write a post and return it with its id: [`Store::new_post_with`]
     /// with no tags, no copies and no reach.
     pub fn new_post(&self, new: &NewPost) -> Result<Post, StoreError> {
@@ -1408,6 +1443,52 @@ mod tests {
             after: 0,
             kind: None,
             open_questions: false,
+        }
+    }
+
+    #[test]
+    fn passes_racing_for_one_key_write_one_owner_alert() {
+        use crate::ports::clock::SystemClock;
+        use std::sync::Arc;
+        let path = std::env::temp_dir().join(format!("yard-alert-race-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let ticket = {
+            let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
+            store
+                .new_ticket(&crate::store::NewTicket {
+                    github_issue: None,
+                    repo: "example/yard".to_string(),
+                    title: "t".to_string(),
+                    body: "b".to_string(),
+                    kind: crate::store::TicketKind::Task,
+                    internal: false,
+                    blocked_by: Vec::new(),
+                    tier: crate::types::Tier::Normal,
+                })
+                .unwrap()
+                .id
+        };
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let (path, barrier) = (path.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
+                    barrier.wait();
+                    store
+                        .alert_owner_once(Some(ticket), "head abc", "red head abc")
+                        .unwrap()
+                })
+            })
+            .collect();
+        let wrote = threads
+            .into_iter()
+            .map(|thread| thread.join().unwrap())
+            .filter(|wrote| *wrote)
+            .count();
+        assert_eq!(wrote, 1);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
         }
     }
 

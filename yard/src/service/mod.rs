@@ -345,6 +345,7 @@ pub fn run_pass(
             deep_paths,
             ci_start,
             required_checks,
+            waits: config.waits,
             environment_hints,
             merge,
         },

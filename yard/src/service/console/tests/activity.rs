@@ -246,12 +246,6 @@ fn activity_merges_todays_events_and_posts_newest_first() {
                 "t-38 parked on a merge conflict. Lane agent started."
             ),
             row(
-                1_796_219_340_000,
-                "yardd",
-                "ci",
-                "t-41 pushed; CI starts (fiber)"
-            ),
-            row(
                 1_796_216_700_000,
                 "yardd",
                 "button",
@@ -269,11 +263,16 @@ fn activity_merges_todays_events_and_posts_newest_first() {
                 "park",
                 "t-49 parked: waiting on answers to its questions (fiber)"
             ),
-            row(1_796_208_180_000, "yardd", "ci", "Main on yard green again"),
+            row(
+                1_796_208_180_000,
+                "yardd",
+                "main",
+                "Main on yard green again"
+            ),
             row(
                 1_796_207_460_000,
                 "yardd",
-                "ci",
+                "main",
                 "Main on yard red; launches and merges held"
             ),
             row(
@@ -313,10 +312,23 @@ fn activity_merges_todays_events_and_posts_newest_first() {
         decision["post"]["decision"],
         json!({"id": "D-39-1", "ratified_by": "flywheel", "ratified_at": 1_796_200_260_000_i64})
     );
-    let report = &reply["items"][13]["post"];
+    let report = &reply["items"][12]["post"];
     assert_eq!(
         report["lines"],
         json!(["Nightly backup pushed 03:00", "Store 41 MB"])
     );
     assert_eq!(report["decision"], Value::Null);
+
+    // `?all=1` brings back the push.
+    let all = json_of(&world, "/api/activity?all=1");
+    let ci: Vec<&Value> = all["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["kind"] == "ci")
+        .collect();
+    assert_eq!(ci.len(), 1);
+    assert_eq!(ci[0]["text"], "t-41 pushed; CI starts (fiber)");
+    assert_eq!(all["items"].as_array().unwrap().len(), 14);
+    rebuilt("activity-all.json", &all);
 }
