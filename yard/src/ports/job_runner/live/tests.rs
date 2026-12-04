@@ -3142,3 +3142,44 @@ fn a_blocked_form_gives_a_blocked_output_and_a_plain_blocked_line_none() {
     );
     assert_eq!(runner.result(&job).unwrap().output, JobOutput::None);
 }
+
+/// An `environment` result carries the reading of the host that ran the job,
+/// taken where the result is read (a worker reads its own); a `denied` one
+/// carries none.
+#[test]
+fn an_environment_result_carries_the_reading_of_the_host_that_ran_it() {
+    for (line, reading) in [
+        ("STATUS: BLOCKED environment: cargo killed: signal 9", true),
+        (
+            "STATUS: BLOCKED denied: git push | cwd: /lane | refused by: no",
+            false,
+        ),
+    ] {
+        let setup = Setup::new("blocked-reading");
+        let runner = setup.runner();
+        setup.record("BLOCKED", "");
+        let record = serde_json::json!({
+            "status": "BLOCKED",
+            "result": {"status": "BLOCKED", "text": format!("Stopped.\n{line}")},
+        });
+        fs::write(setup.bin("record.json"), record.to_string()).unwrap();
+        let job = runner
+            .start("t-3-build-1-1", &setup.spec(JobKind::Build))
+            .unwrap();
+        assert_eq!(
+            runner.wait_for(&job, MINUTE).unwrap(),
+            Some(JobState::Failed)
+        );
+        let JobOutput::Blocked(blocked) = runner.result(&job).unwrap().output else {
+            panic!("expected a blocked output");
+        };
+        match reading {
+            true => {
+                let read = blocked.reading.unwrap();
+                assert!(read.starts_with("available memory"), "{read}");
+                assert!(read.contains("free disk"), "{read}");
+            }
+            false => assert_eq!(blocked.reading, None),
+        }
+    }
+}

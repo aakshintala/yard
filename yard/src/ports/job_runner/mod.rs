@@ -3,6 +3,7 @@
 
 pub mod fake;
 pub mod live;
+pub mod reading;
 pub mod remote;
 pub mod supervise;
 
@@ -301,6 +302,12 @@ pub struct Blocked {
     pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+    /// For an `environment` block: memory, swap and disk as the host that
+    /// ran the job read them when it ended. Set by the runner that ran the
+    /// job, so a worker's reading is the worker's; absent from one that
+    /// predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<String>,
 }
 
 /// The marker before a `denied` line's directory.
@@ -333,6 +340,7 @@ impl Blocked {
                 command: None,
                 cwd: None,
                 refused: None,
+                reading: None,
             });
         }
         let text = rest.strip_prefix("denied:")?.trim();
@@ -354,6 +362,7 @@ impl Blocked {
             command: (!command.is_empty()).then(|| command.to_string()),
             cwd: part(cwd_at, CWD_MARK, refused_at).filter(|cwd| !cwd.is_empty()),
             refused: part(refused_at, REFUSED_MARK, cwd_at).filter(|r| !r.is_empty()),
+            reading: None,
         })
     }
 }

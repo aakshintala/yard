@@ -552,9 +552,9 @@ fn a_pr_with_no_check_parks_as_ci_missing_once_the_window_has_run_out() {
     assert_eq!(last.payload["reason"], "ci_missing");
 }
 
-/// parks.md section 2: when every workflow filters its trigger by path, the
-/// `ci_missing` park says the changed paths were ignored; when one does not,
-/// it says no run was created.
+/// parks.md section 2: the `ci_missing` park says the changed paths were
+/// ignored only when the workflows' filters drop every one of them; a path a
+/// filter lets through, or a workflow with no filter, is "no run was created".
 #[test]
 fn a_ci_missing_park_says_whether_the_workflows_ignored_every_changed_path() {
     let filtered = "on:\n  pull_request:\n    paths-ignore:\n      - 'docs/**'\n";
@@ -562,14 +562,26 @@ fn a_ci_missing_park_says_whether_the_workflows_ignored_every_changed_path() {
     let cases = [
         (
             vec![filtered, filtered],
+            vec!["docs/a.md"],
             "every changed path is ignored by the workflows",
         ),
-        (vec![filtered, bare], "no workflow run was created for c1"),
+        (
+            vec![filtered, bare],
+            vec!["docs/a.md"],
+            "no workflow run was created for c1",
+        ),
+        // A path the filter does not ignore: a run was due.
+        (
+            vec![filtered, filtered],
+            vec!["docs/a.md", "src/lib.rs"],
+            "no workflow run was created for c1",
+        ),
     ];
-    for (workflows, cause) in cases {
+    for (workflows, changed, cause) in cases {
         let world = World::new();
         let ticket = no_checks_at_the_pushed_head(&world);
         world.git.set_workflows(&workflows);
+        world.git.set_changed_paths(&changed);
         world.clock.advance(CI_START + Duration::from_secs(90));
         let Outcome::Park(report) = world.run(ticket).outcome else {
             panic!("expected a park");
@@ -6239,13 +6251,8 @@ fn a_build_whose_done_event_was_lost_after_its_commit_is_recorded_with_that_comm
 
     lose_claim_after(&world, ticket, JobKind::Build);
     assert!(!world.record(ticket).contains(&"build.done".to_string()));
-    // The lost pass stops at its first write after the job, the wip save's
-    // event, so the build's commit is made here, as a pass that lost the
-    // claim later, between its commit and its done event, would have.
-    world
-        .git
-        .commit(&world.worktree(ticket), "t-1: work")
-        .unwrap();
+    // The lost pass committed the build's work and stopped at its next write,
+    // the wip save's event, before `build.done`.
     // The commit is in the worktree: the next build job has nothing to add.
     world.git.leave_unchanged();
     world.run(ticket);
@@ -8265,12 +8272,16 @@ fn a_blocked_job_of_each_kind_parks_to_switchyard_and_starts_no_fix() {
                 command: None,
                 cwd: None,
                 refused: None,
+                reading: Some("available memory 12 MB (read by the worker)".to_string()),
             },
             ParkReason::Environment,
             "environment",
             vec![
                 "cargo test killed: signal 9",
-                "host reading: available memory",
+                "host reading: available memory 12 MB (read by the worker)",
+                "job: ",
+                "model: ",
+                "head: ",
                 "log: ",
             ],
         ),
@@ -8281,6 +8292,7 @@ fn a_blocked_job_of_each_kind_parks_to_switchyard_and_starts_no_fix() {
                 command: Some("git push".to_string()),
                 cwd: Some("/lane".to_string()),
                 refused: Some("no pushes".to_string()),
+                reading: None,
             },
             ParkReason::Denied,
             "denied",
@@ -8288,6 +8300,8 @@ fn a_blocked_job_of_each_kind_parks_to_switchyard_and_starts_no_fix() {
                 "command: git push",
                 "cwd: /lane",
                 "refused: no pushes",
+                "model: ",
+                "head: ",
                 "log: ",
             ],
         ),
@@ -8349,6 +8363,25 @@ fn every_job_is_followed_by_a_wip_save_and_the_branch_is_pushed_once() {
     assert_eq!(after, (1..=jobs as i64).map(Some).collect::<Vec<_>>());
     assert!(saves.iter().all(|e| e.payload["commit"].is_string()));
     assert_eq!(world.git.pushed(), [sha("c1")]);
+}
+
+/// A build that succeeded is saved after the conductor commits what it left,
+/// so the saved commit is the one `build.done` records, not the head before.
+#[test]
+fn a_successful_builds_save_is_the_commit_build_done_records() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    assert_eq!(world.run(ticket), done());
+
+    let events = world.store.events(ticket).unwrap();
+    let built = events.iter().find(|e| e.name == "build.done").unwrap();
+    let build = built.payload["job"].as_i64().unwrap();
+    let saved = events
+        .iter()
+        .find(|e| e.name == "wip.saved" && e.payload["after_job"].as_i64() == Some(build))
+        .unwrap();
+    assert_eq!(saved.payload["commit"], built.payload["commit"]);
 }
 
 /// A save that fails is recorded as `wip.failed` with its error and fails

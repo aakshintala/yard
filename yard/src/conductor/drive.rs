@@ -680,7 +680,11 @@ impl Conductor<'_> {
             Some(worktree) => self.git.workflows(worktree).map_err(|e| e.to_string()),
             None => Err("the ticket has no worktree recorded".to_string()),
         };
-        let cause = ci_missing_cause(commit, workflows);
+        let changed = match &facts.worktree {
+            Some(worktree) => self.git.changed_paths(worktree).map_err(|e| e.to_string()),
+            None => Err("the ticket has no worktree recorded".to_string()),
+        };
+        let cause = ci_missing_cause(commit, workflows, changed);
         let mut parked = None;
         self.store.append_held_if(self.held(ticket), |rows| {
             let Some(mut report) = ci_missing_report(rows, now, commit, window) else {
@@ -1069,6 +1073,7 @@ impl Conductor<'_> {
                         self.git.commit(worktree, &message)?
                     }
                     false if !self.git.ahead_of_main(worktree)? => {
+                        self.save_wip(ticket.id, job)?;
                         return Err(Halt::Park(ParkReport {
                             step,
                             reason: ParkReason::NothingBuilt,
@@ -1078,6 +1083,7 @@ impl Conductor<'_> {
                     }
                     false => self.git.current_head(worktree)?,
                 };
+                self.save_wip(ticket.id, job)?;
                 Event::Built { job, commit }
             }
             Step::Check => {
@@ -1461,6 +1467,7 @@ impl Conductor<'_> {
                     }
                     false => self.git.current_head(worktree)?,
                 };
+                self.save_wip(ticket.id, job)?;
                 let unclaimed = claims::unclaimed(&read_report(&result.log), &sent);
                 Event::Fixed {
                     job,
@@ -2002,6 +2009,7 @@ impl Conductor<'_> {
             }
             false => self.git.current_head(worktree)?,
         };
+        self.save_wip(ticket.id, job)?;
         if commit == failure.commit {
             // The job is spent: it ends with the park, so a pass that dies
             // first adopts it again. The park carries the failed check's log,
@@ -2717,11 +2725,24 @@ impl Conductor<'_> {
             }
         };
         let result = self.jobs.result(&handle)?;
-        self.save_wip(spec.ticket, job)?;
         // A job `yard job stop` stopped parks, with no retry or check repair,
         // also when it ended well before the stop reached it.
         let stopped = Facts::fold(&self.events(spec.ticket)?).stopped;
-        if let Some((_, by)) = stopped.into_iter().find(|(stopped, _)| *stopped == job) {
+        let stopped = stopped.into_iter().find(|(stopped, _)| *stopped == job);
+        // A build or fix that succeeded is saved once the conductor has
+        // committed what it left, so the saved head is the one `build.done`
+        // or `fix.done` records. A job that did not succeed, or was stopped
+        // or blocked, never reaches that commit: its dirty files are saved
+        // now.
+        let commits_after = state == JobState::Succeeded
+            && stopped.is_none()
+            && !matches!(result.output, JobOutput::Blocked(_))
+            && spec.conflict.is_none()
+            && matches!(kind, JobKind::Build | JobKind::Fix);
+        if !commits_after {
+            self.save_wip(spec.ticket, job)?;
+        }
+        if let Some((_, by)) = stopped {
             let spent = (result.tokens, result.usage);
             self.store
                 .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
@@ -2742,7 +2763,34 @@ impl Conductor<'_> {
                 BlockedKind::Environment => ParkReason::Environment,
                 BlockedKind::Denied => ParkReason::Denied,
             };
-            let seen = blocked_seen(&self.config.host, kind, job, spec, blocked, &result.log);
+            // What yard recorded of the job, for the taker to find it by.
+            let row = self
+                .store
+                .jobs(spec.ticket)?
+                .into_iter()
+                .find(|row| row.id == job);
+            let model = row.map_or_else(
+                || "not recorded".to_string(),
+                |row| match row.model {
+                    Some(model) => format!(
+                        "{model} (family {}, provider {})",
+                        row.family.as_deref().unwrap_or("unknown"),
+                        row.provider.as_deref().unwrap_or("unknown")
+                    ),
+                    None => "none (no model ran)".to_string(),
+                },
+            );
+            let head = Facts::fold(&self.events(spec.ticket)?)
+                .worktree
+                .and_then(|worktree| self.git.current_head(&worktree).ok())
+                .map_or_else(|| "unknown".to_string(), |head| head.0);
+            let about = Evidence {
+                host: &self.config.host,
+                job,
+                model,
+                head,
+            };
+            let seen = blocked_seen(&about, kind, spec, blocked, &result.log);
             return Err(Halt::Park(ParkReport {
                 step,
                 reason,
@@ -2912,9 +2960,8 @@ const NO_BLOCK_SEEN: usize = 2000;
 /// what yard knows of it. An `environment` park adds a reading of the host,
 /// taken now: a build killed for memory prints no error of its own.
 fn blocked_seen(
-    host: &str,
+    about: &Evidence,
     kind: JobKind,
-    job: JobId,
     spec: &JobSpec,
     blocked: &Blocked,
     log: &str,
@@ -2938,86 +2985,29 @@ fn blocked_seen(
     };
     let worktree = spec.worktree.display();
     seen.push_str(&format!(
-        "host: {host}\njob: {}\nworktree: {worktree}\nlog: {log}",
-        job.0
+        "host: {}\njob: {}\nmodel: {}\nhead: {}\nworktree: {worktree}\nlog: {log}",
+        about.host, about.job.0, about.model, about.head
     ));
     if blocked.kind == BlockedKind::Environment {
-        seen.push_str(&format!("\nhost reading: {}", host_reading(&spec.worktree)));
+        // Taken by the host that ran the job: yardd's own is another machine
+        // when a worker ran it.
+        let reading = blocked
+            .reading
+            .as_deref()
+            .unwrap_or("not read: the host that ran the job gave none");
+        seen.push_str(&format!("\nhost reading: {reading}"));
     }
     seen
 }
 
-/// Available memory, free swap and free disk on the filesystem of `path`,
-/// read on this host now. A part that cannot be read says so; a `path` not
-/// on this host (a job a worker ran) gives no disk reading.
-fn host_reading(path: &Path) -> String {
-    let run = |program: &str, args: &[&str]| {
-        std::process::Command::new(program)
-            .args(args)
-            .output()
-            .ok()
-            .filter(|out| out.status.success())
-            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
-    };
-    let meminfo = std::fs::read_to_string("/proc/meminfo").ok();
-    let field = |name: &str| {
-        meminfo.as_deref().and_then(|info| {
-            info.lines()
-                .find_map(|line| line.strip_prefix(name))
-                .map(|rest| rest.trim().to_string())
-        })
-    };
-    let (memory, swap) = match &meminfo {
-        Some(_) => (field("MemAvailable:"), field("SwapFree:")),
-        // macOS: free plus inactive pages, and the swap line of sysctl.
-        None => {
-            let memory = run("vm_stat", &[]).and_then(|stat| {
-                let pages = |name: &str| -> Option<u64> {
-                    stat.lines()
-                        .find_map(|line| line.strip_prefix(name))
-                        .and_then(|n| n.trim().trim_end_matches('.').parse().ok())
-                };
-                let size: u64 = stat
-                    .split("page size of ")
-                    .nth(1)
-                    .and_then(|rest| rest.split_whitespace().next())
-                    .and_then(|n| n.parse().ok())?;
-                let free = pages("Pages free:")? + pages("Pages inactive:")?;
-                Some(format!("{} MB", free * size / (1024 * 1024)))
-            });
-            let swap = run("sysctl", &["-n", "vm.swapusage"]).and_then(|usage| {
-                usage
-                    .split("free = ")
-                    .nth(1)
-                    .and_then(|rest| rest.split_whitespace().next())
-                    .map(str::to_string)
-            });
-            (memory, swap)
-        }
-    };
-    let disk = match path.exists() {
-        false => Some(format!("not read: {} is not on this host", path.display())),
-        true => path
-            .to_str()
-            .and_then(|path| run("df", &["-Pk", path]))
-            .and_then(|df| {
-                let available = df
-                    .lines()
-                    .nth(1)?
-                    .split_whitespace()
-                    .nth(3)?
-                    .parse::<u64>()
-                    .ok()?;
-                Some(format!("{} MB", available / 1024))
-            }),
-    };
-    let shown = |part: Option<String>| part.unwrap_or_else(|| "unknown".to_string());
-    format!(
-        "available memory {}, free swap {}, free disk {}",
-        shown(memory),
-        shown(swap),
-        shown(disk)
-    )
+/// What yard knows of a job that parks blocked, beside what the job said.
+struct Evidence<'a> {
+    host: &'a str,
+    job: JobId,
+    /// The model the job's row records, with its family and provider.
+    model: String,
+    /// The worktree's head when the job ended.
+    head: String,
 }
 
 /// The last `bytes` bytes of `text` at most, starting on a char boundary.
@@ -3372,23 +3362,29 @@ fn unusable(step: Step, kind: JobKind, result: JobResult) -> Halt {
     })
 }
 
-/// Why no check started on `commit` (parks.md section 2): every workflow
-/// filters its trigger by path, so the branch's paths were most likely all
-/// ignored; or one does not, so GitHub should have created a run.
-fn ci_missing_cause(commit: &CommitSha, workflows: Result<Vec<String>, String>) -> String {
-    let filtered = |text: &String| {
-        text.lines().any(|line| {
-            let line = line.trim_start();
-            line.starts_with("paths:") || line.starts_with("paths-ignore:")
-        })
-    };
-    match workflows {
-        Ok(texts) if !texts.is_empty() && texts.iter().all(filtered) => {
-            "every changed path is ignored by the workflows".to_string()
+/// Why no check started on `commit` (parks.md section 2): the workflows'
+/// path filters drop every path the branch changes (and no workflow lets one
+/// through), or GitHub should have created a run and did not. The first is
+/// said only when each workflow's filter is read and compared with the
+/// changed paths; a file that is not understood counts as one that may run.
+fn ci_missing_cause(
+    commit: &CommitSha,
+    workflows: Result<Vec<String>, String>,
+    changed: Result<Vec<String>, String>,
+) -> String {
+    use super::path_filter::{Verdict, verdict};
+    match (workflows, changed) {
+        (Ok(texts), Ok(changed)) => {
+            let verdicts: Vec<Verdict> = texts.iter().map(|text| verdict(text, &changed)).collect();
+            let ignored =
+                verdicts.contains(&Verdict::Ignored) && verdicts.iter().all(|v| *v != Verdict::May);
+            match ignored {
+                true => "every changed path is ignored by the workflows".to_string(),
+                false => format!("no workflow run was created for {}", commit.0),
+            }
         }
-        Ok(_) => format!("no workflow run was created for {}", commit.0),
-        Err(error) => format!(
-            "no workflow run was created for {} (the workflows were not read: {error})",
+        (Err(error), _) | (_, Err(error)) => format!(
+            "no workflow run was created for {} (the workflows or the changed paths were not read: {error})",
             commit.0
         ),
     }

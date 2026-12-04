@@ -47,10 +47,11 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::reading::host_reading;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
-    Blocked, CheckEnd, CheckFailure, Description, JobHandle, JobKind, JobModel, JobOutput,
-    JobResult, JobRunner, JobSpec, JobState, Pick, Usage,
+    Blocked, BlockedKind, CheckEnd, CheckFailure, Description, JobHandle, JobKind, JobModel,
+    JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick, Usage,
 };
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
@@ -1908,7 +1909,14 @@ impl JobRunner for LiveJobRunner {
             JobState::Failed if timed_out.is_none() => record
                 .and_then(text)
                 .and_then(Blocked::parse)
-                .map(JobOutput::Blocked)
+                .map(|mut blocked| {
+                    // Read here, on the host that ran the job: a worker's
+                    // result is read by the worker, not by yardd.
+                    if blocked.kind == BlockedKind::Environment {
+                        blocked.reading = Some(host_reading(&self.config.worktrees));
+                    }
+                    JobOutput::Blocked(blocked)
+                })
                 .or_else(|| {
                     no_block(kind, record, &sent).map(|error| JobOutput::NoBlock { error })
                 }),

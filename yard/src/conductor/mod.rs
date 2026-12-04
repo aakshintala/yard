@@ -10,6 +10,7 @@ mod describe;
 mod drive;
 mod event;
 mod measure;
+mod path_filter;
 mod position;
 mod rounds;
 mod step;
