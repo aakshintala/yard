@@ -1309,7 +1309,13 @@ fn any_event(rng: &mut Rng) -> Event {
             by: by.clone(),
             note: "adopted".to_string(),
         },
-        41 => Event::JobStopped { job, by },
+        41 => Event::JobStopped {
+            job,
+            by,
+            why: None,
+            head: None,
+            uncommitted: Vec::new(),
+        },
         44 => Event::MergeResolved {
             commit,
             conflicted: vec!["a".to_string()],

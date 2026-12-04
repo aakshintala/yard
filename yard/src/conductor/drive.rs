@@ -138,6 +138,9 @@ pub fn run_outcome(result: &Result<Report, ConductorError>) -> &'static str {
     }
 }
 
+/// The reason a close's own stop of a job records.
+pub const CLOSE_STOP: &str = "ticket closed";
+
 /// Why a step did not finish: a park or a wait is an outcome, an error is not.
 enum Halt {
     Park(ParkReport),
@@ -1546,10 +1549,7 @@ impl Conductor<'_> {
                 };
                 Event::Merged { pr, commit }
             }
-            Step::AfterMerge => {
-                self.after_merge(ticket, facts)?;
-                return Ok(());
-            }
+            Step::AfterMerge => return self.after_merge(ticket, facts),
         };
         Ok(self.append(ticket.id, &event)?)
     }
@@ -2255,9 +2255,15 @@ impl Conductor<'_> {
     /// record does not show. Posting the note is idempotent by its marker, so
     /// a pass that died between the post and its event posts nothing twice.
     /// An internal ticket, or one with no issue, publishes nothing.
-    fn after_merge(&self, ticket: &Ticket, facts: &Facts) -> Result<(), ConductorError> {
+    ///
+    /// A close with no merge first saves the worktree as it stands, under
+    /// `refs/yard/closed/<ticket>` on the remote, before anything is closed
+    /// or removed, and saves it again on a retry while the worktree is there. When the save fails the ticket parks `job_failed` for the
+    /// closer with git's error and nothing else happens: a second close runs
+    /// it again, and an unpark ends the request (the ticket's step runs).
+    fn after_merge(&self, ticket: &Ticket, facts: &Facts) -> Result<(), Halt> {
         if facts.close_reason.is_some() {
-            self.stop_jobs(ticket.id)?;
+            self.stop_jobs(ticket, facts)?;
         }
         let github = self.github.for_ticket(ticket.id);
         // The record names the PR once its open is recorded. A crash between
@@ -2286,6 +2292,18 @@ impl Conductor<'_> {
             Some(pr) if !facts.merged => Some(github.fetch_pr(&ticket.repo, pr)?),
             _ => None,
         };
+        // The work is saved before the PR is closed or anything is removed,
+        // and again on every try until the worktree is gone, so what a job
+        // or a role left in it between two tries is in the ref. A PR merged
+        // outside yardd has its work on main: nothing to save.
+        let merged_by_hand = seen.as_ref().map(|seen| seen.state) == Some(PrState::Merged);
+        if facts.close_reason.is_some()
+            && !facts.merged
+            && !merged_by_hand
+            && !facts.worktree_removed
+        {
+            self.save_closed(ticket, facts)?;
+        }
         if let (Some(reason), Some(pr)) = (&facts.close_reason, pr)
             && seen.as_ref().map(|seen| seen.state) == Some(PrState::Open)
         {
@@ -2364,13 +2382,73 @@ impl Conductor<'_> {
         Ok(())
     }
 
+    /// Save the closed ticket's worktree under its ref and record it; park
+    /// for the closer when the commit or the push fails. A host that is down
+    /// is a wait, as anywhere else.
+    fn save_closed(&self, ticket: &Ticket, facts: &Facts) -> Result<(), Halt> {
+        let reference = crate::ports::git::closed_ref(ticket.id);
+        let error = match self.git.save_closed(&ticket.repo, ticket.id) {
+            Ok(Some(commit)) => {
+                self.append(ticket.id, &Event::CloseSaved { reference, commit })?;
+                return Ok(());
+            }
+            Ok(None) => return Ok(()),
+            Err(error @ PortError::HostDown { .. }) => return Err(error.into()),
+            Err(error) => error,
+        };
+        let mut report = ParkReport {
+            step: Step::AfterMerge,
+            reason: ParkReason::JobFailed,
+            seen: format!(
+                "the close could not save the worktree to {reference}, so nothing was closed \
+                 or removed: {error}. another `yard ticket close` tries again; `yard unpark` drops the close"
+            ),
+            logs: Vec::new(),
+        };
+        let (name, mut payload) = self.parked_row(&mut report)?;
+        if let (Some(closer), serde_json::Value::Object(map)) = (&facts.closed_by, &mut payload) {
+            map.insert("for".to_string(), serde_json::Value::String(closer.clone()));
+        }
+        self.store
+            .append_held(self.held(ticket.id), &name, &payload)?;
+        Err(Halt::Parked(report))
+    }
+
     /// Stop every job of the ticket that has not ended and record it ended,
     /// before the abandon path removes anything. A close request drops the
     /// claim while a job may still run in the worktree. The pass lock keeps
     /// the old holder's pass on this host from running beside this one, so no
     /// job starts while these are stopped.
-    fn stop_jobs(&self, ticket: TicketId) -> Result<(), ConductorError> {
-        for job in self.store.unfinished_jobs(ticket)? {
+    ///
+    /// Each stop is recorded as `job.stopped` with the reason `ticket closed`
+    /// and the worktree's head and uncommitted paths read before it; no
+    /// report goes out, since the ticket is closing.
+    fn stop_jobs(&self, closing: &Ticket, facts: &Facts) -> Result<(), ConductorError> {
+        let ticket = closing.id;
+        let jobs = self.store.unfinished_jobs(ticket)?;
+        let state = match jobs.is_empty() {
+            true => None,
+            false => self.git.state(&closing.repo, ticket)?,
+        };
+        for job in jobs {
+            // Recorded first: a pass that dies between the stop and the
+            // record would leave a job that is no longer unfinished, and
+            // nothing to retry the record from. One already recorded (by
+            // `yard job stop`, or by a pass that died before the stop took)
+            // is not recorded twice.
+            if !facts.stopped.iter().any(|(stopped, _)| *stopped == job.id) {
+                let stopped = Event::JobStopped {
+                    job: job.id,
+                    by: facts.closed_by.clone().unwrap_or_default(),
+                    why: Some(CLOSE_STOP.to_string()),
+                    head: state.as_ref().map(|state| state.head.clone()),
+                    uncommitted: state
+                        .as_ref()
+                        .map(|state| state.uncommitted.clone())
+                        .unwrap_or_default(),
+                };
+                self.append(ticket, &stopped)?;
+            }
             self.jobs.stop(&job.key)?;
             let handle = match job.handle {
                 Some(handle) => Some(JobHandle(handle)),
@@ -2524,7 +2602,7 @@ impl Conductor<'_> {
     /// adopted: it checked that commit, not this one, so it is stopped, ended
     /// as discarded, and a fresh check starts.
     ///
-    /// A job that `job.stopped` names parks at `step` with `job_failed`,
+    /// A job that `job.stopped` names parks at `step` with `stopped`,
     /// however it ended and whatever `retry` says.
     ///
     /// With `retry`, a failed job that never reached a model, of a kind not
@@ -2721,7 +2799,7 @@ impl Conductor<'_> {
                 .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
             return Err(Halt::Park(ParkReport {
                 step,
-                reason: ParkReason::JobFailed,
+                reason: ParkReason::Stopped,
                 seen: format!("the {kind} job was stopped by {by}"),
                 logs: vec![result.log],
             }));

@@ -384,7 +384,7 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::BranchMissing => "the ticket's branch is gone from the remote",
         ParkReason::MergeRefused => "GitHub kept refusing the merge",
         ParkReason::FindingStuck => "a finding two verifies left open",
-        ParkReason::Stopped => "the owner stopped it",
+        ParkReason::Stopped => "its job was stopped by hand",
     }
 }
 
@@ -580,6 +580,8 @@ fn step_text(event: &Event) -> Option<String> {
         Event::MergeRefused { count, .. } => format!("GitHub refused the merge ({count})"),
         Event::CloseRequested { reason, by } => format!("Close asked by {by}: {reason}"),
         Event::AfterMerge { .. } => "Closed".to_string(),
+        Event::CloseSaved { reference, .. } => format!("Work saved to {reference}"),
+        Event::CloseSavedDeleted { reference } => format!("Saved work {reference} deleted"),
         Event::TierRaised { to, .. } => format!("Review tier raised to {to}"),
         Event::Parked(report) => format!("Parked: {}", park_reason(report.reason)),
         Event::RoundsAcknowledged { by } => format!("Rounds acknowledged by {by}"),

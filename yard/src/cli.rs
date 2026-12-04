@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use crate::conductor::{self, Conductor, ConductorError, Event, Outcome, ParkReason, Report, Wait};
 use crate::config::{Config, ConfigError};
 use crate::ports::clock::{Clock, SystemClock};
-use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
+use crate::ports::git::{Git, WorktreeState};
 use crate::ports::github::live::{
     self as live_github, AppConfig, LiveGitHub, TokenCache, TokenSource,
 };
@@ -29,7 +29,9 @@ use crate::store::{
     NewWork, OwnerSaid, Post, PostFilter, PostKind, QuestionBody, ReachKind, Spent, Store,
     StoreError, Ticket, TicketEdit, TicketKind, Topic, UNKNOWN_FILER, WorkKind, format_at,
 };
-use crate::types::{BadTicketId, FindingId, IssueNumber, Priority, TicketId, Tier, Timestamp};
+use crate::types::{
+    BadTicketId, FindingId, IssueNumber, JobId, Priority, TicketId, Tier, Timestamp,
+};
 
 pub mod doctor;
 mod lessons;
@@ -374,8 +376,30 @@ pub enum Command {
         #[arg(long)]
         by: Option<String>,
     },
-    /// Let yardd launch passes again.
-    Resume,
+    /// Let yardd launch passes again. A pause the owner set is the owner's
+    /// to lift; a role's resume of it is refused. A red main's hold is not
+    /// a pause: it ends when main is green.
+    Resume {
+        /// Why, when the pause is another name's: required then, and sent
+        /// to that name when it is a role.
+        #[arg(long)]
+        why: Option<String>,
+    },
+    /// Set a host's lane and build caps while yardd runs. A cap never takes
+    /// effect above the host's ceiling: its worker's `capacity`, or for a
+    /// host in this process its `[hosts.<name>]` lanes and builds. Prints the
+    /// effective caps beside the asked ones when they differ.
+    Caps {
+        /// The configured host.
+        #[arg(long)]
+        host: String,
+        /// Lanes at once. Default: the host's cap now.
+        #[arg(long)]
+        lanes: Option<u32>,
+        /// Builds at once. Default: the host's cap now.
+        #[arg(long)]
+        builds: Option<u32>,
+    },
     /// Print yardd's state: paused, red mains, running passes, build slots.
     /// With `--role`, set that role's status for the console instead.
     Status {
@@ -441,6 +465,17 @@ pub enum Command {
         #[command(subcommand)]
         command: JobCommand,
     },
+    /// The console's restart buttons, from the CLI: a role's session, or
+    /// every connected worker. yardd only.
+    Restart {
+        #[command(subcommand)]
+        command: RestartCommand,
+    },
+    /// The console's stop-lane button, from the CLI. yardd only.
+    Lane {
+        #[command(subcommand)]
+        command: LaneCommand,
+    },
     /// A 1-hour token of the agents App for one repo, limited to what the
     /// caller may do. Prints the token; `--json` prints `{token,
     /// expires_at}`. yardd only.
@@ -490,7 +525,9 @@ pub enum DecisionCommand {
 #[serde(rename_all = "snake_case")]
 pub enum JobCommand {
     /// Stop every job of the ticket that has not ended. Its pass then parks
-    /// the ticket with `job_failed`; `yard unpark` lets it run again.
+    /// the ticket `stopped` for flywheel, who gets a `report` with the
+    /// reason; `yard unpark` lets it run again. `job cancel` is the same.
+    #[command(visible_alias = "cancel")]
     Stop {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
@@ -498,6 +535,40 @@ pub enum JobCommand {
         /// Default: the caller.
         #[arg(long)]
         by: Option<String>,
+        /// Why: recorded on `job.stopped` and sent to flywheel.
+        #[arg(long)]
+        why: String,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestartCommand {
+    /// Cancel a role's running session; the next tag, note or commitment
+    /// starts a fresh one. Nothing runs through yardd until roles.md R5, so
+    /// it says the role has nothing running.
+    Role { role: String },
+    /// Send `restart` to the worker of every connected host: each re-execs
+    /// itself and its jobs keep running.
+    Workers,
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaneCommand {
+    /// Park a ticket that holds a live claim with `stopped` for flywheel,
+    /// then cancel its running job, if one runs. A ticket waiting on CI can
+    /// be stopped; `yard job stop` needs a job.
+    Stop {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// Who stops it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+        /// Why: recorded on `job.stopped` and sent to flywheel.
+        #[arg(long)]
+        why: String,
     },
 }
 
@@ -1386,6 +1457,8 @@ pub fn execute_store_guarded(
         Command::Session { command } => lessons::session_command(command, store),
         Command::Activation { command } => activation_command(command, store, config),
         Command::Job { .. } => Err(CliError::NeedsService("job stop")),
+        Command::Restart { .. } => Err(CliError::NeedsService("restart")),
+        Command::Lane { .. } => Err(CliError::NeedsService("lane stop")),
         Command::Claim {
             ticket,
             holder,
@@ -1404,7 +1477,8 @@ pub fn execute_store_guarded(
         Command::Run { .. } => Err(CliError::NeedsService("run")),
         Command::Adopt { .. } => Err(CliError::NeedsService("adopt")),
         Command::Pause { .. } => Err(CliError::NeedsService("pause")),
-        Command::Resume => Err(CliError::NeedsService("resume")),
+        Command::Resume { .. } => Err(CliError::NeedsService("resume")),
+        Command::Caps { .. } => Err(CliError::NeedsService("caps")),
         Command::Status {
             role: Some(role),
             doing,
@@ -1988,6 +2062,9 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         | Command::Job {
             command: JobCommand::Stop { by, .. },
         }
+        | Command::Lane {
+            command: LaneCommand::Stop { by, .. },
+        }
         | Command::Ticket {
             command:
                 TicketCommand::Close { by, .. }
@@ -2011,6 +2088,81 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
     }
 }
 
+/// Who a `yard job stop` reports to: the role a `stopped` park is for.
+const STOP_REPORT_TO: &str = "flywheel";
+
+/// Tell flywheel, who takes the `stopped` park, that `by` stopped `jobs` of
+/// `ticket` and why; nothing when no job was stopped or flywheel stopped it.
+pub fn report_stop(
+    store: &Store,
+    ticket: TicketId,
+    by: &str,
+    why: &str,
+    jobs: &[JobId],
+) -> Result<(), StoreError> {
+    if jobs.is_empty() || by == STOP_REPORT_TO {
+        return Ok(());
+    }
+    let jobs: Vec<String> = jobs.iter().map(ToString::to_string).collect();
+    store.new_post(&NewPost {
+        sender: by.to_string(),
+        addressee: Some(STOP_REPORT_TO.to_string()),
+        kind: PostKind::Report,
+        ticket: Some(ticket),
+        reply_to: None,
+        body: format!(
+            "{by} stopped {ticket}'s job {}: {why}. It parks `stopped` for you.",
+            jobs.join(", ")
+        ),
+    })?;
+    Ok(())
+}
+
+/// The reason a stop gives, trimmed; blank is a usage error.
+pub fn stop_why(why: &str) -> Result<&str, CliError> {
+    match why.trim() {
+        "" => Err(CliError::Usage(
+            "give --why: why the job is stopped".to_string(),
+        )),
+        why => Ok(why),
+    }
+}
+
+/// Record `job.stopped` for every job of `ticket` that has not ended, with
+/// `why` and what the worktree held (read before anything stops), and report
+/// it to flywheel. For a stop that parks the ticket itself (`yard lane stop`
+/// and the console's Stop): the jobs are stopped by the caller afterwards.
+/// Returns the jobs recorded.
+pub fn record_lane_stop(
+    store: &Store,
+    ticket: TicketId,
+    by: &str,
+    why: &str,
+    state: Option<&WorktreeState>,
+) -> Result<Vec<JobId>, StoreError> {
+    let mut recorded = Vec::new();
+    for job in store.unfinished_jobs(ticket)? {
+        let began = store.now();
+        let wrote = store.append_unless_ended_before(ticket, job.id, began, || {
+            let event = Event::JobStopped {
+                job: job.id,
+                by: by.to_string(),
+                why: Some(why.to_string()),
+                head: state.map(|state| state.head.clone()),
+                uncommitted: state
+                    .map(|state| state.uncommitted.clone())
+                    .unwrap_or_default(),
+            };
+            Ok(event.to_row()?)
+        })?;
+        if wrote {
+            recorded.push(job.id);
+        }
+    }
+    report_stop(store, ticket, by, why, &recorded)?;
+    Ok(recorded)
+}
+
 /// `yard job stop`: for each job of `ticket` that has not ended, `stop` it
 /// by key and, once that succeeds, append `job.stopped`. The check that the
 /// job has not ended and the append are one transaction. A job whose stop
@@ -2020,13 +2172,21 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
 /// jobs unfinished in the record. A job that ended before its stop began
 /// gets no event: the output names it and the command fails. One that ended
 /// after the stop began is taken as ended by it, and is recorded.
+///
+/// `why` is required. `state` is what the worktree held, read before any
+/// stop: each `job.stopped` records it with `why`. Once a stop is recorded
+/// flywheel gets a `report` from `by` with the reason (the ticket parks
+/// `stopped` for flywheel, parks.md), unless `by` is flywheel.
 pub fn stop_jobs(
     store: &Store,
     ticket: TicketId,
     by: &Option<String>,
+    why: &str,
+    state: Option<WorktreeState>,
     stop: &dyn Fn(&str) -> Result<(), ConductorError>,
 ) -> Result<Output, CliError> {
     let by = named(by)?;
+    let why = stop_why(why)?;
     let jobs = store.unfinished_jobs(ticket)?;
     if jobs.is_empty() {
         return Err(CliError::Service(format!("{ticket} has no job running")));
@@ -2045,6 +2205,12 @@ pub fn stop_jobs(
             let event = Event::JobStopped {
                 job: job.id,
                 by: by.to_string(),
+                why: Some(why.to_string()),
+                head: state.as_ref().map(|state| state.head.clone()),
+                uncommitted: state
+                    .as_ref()
+                    .map(|state| state.uncommitted.clone())
+                    .unwrap_or_default(),
             };
             Ok(event.to_row()?)
         })?;
@@ -2072,6 +2238,8 @@ pub fn stop_jobs(
             ended = true;
         }
     }
+    let stopped_ids: Vec<JobId> = stopped.iter().map(|job| job.id).collect();
+    report_stop(store, ticket, by, why, &stopped_ids)?;
     if let Some(error) = failed {
         if lines.is_empty() {
             return Err(error.into());
@@ -2686,6 +2854,15 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
         .map(Event::from_row)
         .collect::<Result<Vec<_>, _>>()?;
     let effective = conductor::Facts::fold(&events).tier(ticket.tier);
+    // Where a close saved the unmerged work, until yardd deletes the ref.
+    let mut saved = None;
+    for event in &events {
+        match event {
+            Event::CloseSaved { reference, commit } => saved = Some((reference, commit)),
+            Event::CloseSavedDeleted { .. } => saved = None,
+            _ => {}
+        }
+    }
     text += &format!("\ntier: {effective}");
     if effective != ticket.tier {
         text += &format!(" (set {}, raised by the conductor)", ticket.tier);
@@ -2726,10 +2903,17 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     if spent.jobs > 0 {
         text += &format!("\nspent: {}", spent.line());
     }
+    if let Some((reference, commit)) = saved {
+        text += &format!("\nsaved work: {reference} at {commit}");
+    }
     if !ticket.body.is_empty() {
         text += &format!("\n\n{}", ticket.body);
     }
     let mut value = serde_json::to_value(ticket)?;
+    value["saved_work"] = match saved {
+        Some((reference, commit)) => json!({ "ref": reference, "commit": commit }),
+        None => Value::Null,
+    };
     value["effective_tier"] = json!(effective);
     value["blocked_by"] = json!(blockers);
     value["holds"] = json!(holds);
@@ -4136,6 +4320,39 @@ mod tests {
             Some("owner")
         );
         assert!(parse_priority("high").is_err());
+    }
+
+    #[test]
+    fn show_prints_the_ref_a_close_saved_until_it_is_deleted() {
+        use crate::types::CommitSha;
+        let world = World::new("saved-ref");
+        world.new_ticket("Typo", &["--by", "surveyor"]);
+        let append = |event: Event| {
+            let (name, payload) = event.to_row().unwrap();
+            world
+                .store
+                .append_event(TicketId(1), &name, &payload)
+                .unwrap();
+        };
+        append(Event::CloseSaved {
+            reference: "refs/yard/closed/t-1".to_string(),
+            commit: CommitSha("abc123".to_string()),
+        });
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+        assert!(
+            shown
+                .text
+                .contains("\nsaved work: refs/yard/closed/t-1 at abc123"),
+            "{}",
+            shown.text
+        );
+        assert_eq!(shown.value["saved_work"]["ref"], "refs/yard/closed/t-1");
+        append(Event::CloseSavedDeleted {
+            reference: "refs/yard/closed/t-1".to_string(),
+        });
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+        assert!(!shown.text.contains("saved work"), "{}", shown.text);
+        assert_eq!(shown.value["saved_work"], Value::Null);
     }
 
     #[test]
