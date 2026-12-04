@@ -1546,10 +1546,22 @@ pub fn execute_store_guarded(
             Output::new(works, text)
         }
         Command::Topic {
-            command: TopicCommand::Place {
-                topic, work, by, ..
-            },
+            command:
+                TopicCommand::Place {
+                    topic,
+                    work,
+                    general,
+                    by,
+                },
         } => {
+            // The socket skips clap's `required_unless_present` and
+            // `conflicts_with`, so check the destination here.
+            if work.is_some() == *general {
+                return Err(CliError::Usage(format!(
+                    "place needs exactly one of work and general: work is {}, general is {general}",
+                    if work.is_some() { "set" } else { "unset" }
+                )));
+            }
             let event = store.place_topic(*topic, work.as_deref(), named(by)?)?;
             let text = event.body.clone();
             Output::new(event, text)
@@ -5075,6 +5087,51 @@ esac
             );
         }
         assert!(world.store.works().unwrap().is_empty());
+    }
+
+    #[test]
+    fn topic_place_over_the_socket_refuses_a_destination_that_is_not_exactly_one() {
+        let world = World::new("place-socket");
+        let env = Env {
+            store: &world.store,
+            config: &world.config,
+            github: &world.github,
+            jobs: &world.jobs,
+            git: &world.git,
+        };
+        let root = world
+            .store
+            .new_post(&board_post("surveyor", "flywheel", "hi"))
+            .unwrap()
+            .id;
+        world
+            .store
+            .open_work(&NewWork {
+                slug: "console".into(),
+                name: "Console".into(),
+                scope: "The console".into(),
+                keeper: None,
+                by: "surveyor".into(),
+            })
+            .unwrap();
+        for (work, general) in [(None, false), (Some("console".to_string()), true)] {
+            let command = Command::Topic {
+                command: TopicCommand::Place {
+                    topic: root,
+                    work,
+                    general,
+                    by: Some("surveyor".into()),
+                },
+            };
+            let error = execute(&command, &env, &mut "".as_bytes())
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("work") && error.contains("general"),
+                "{error}"
+            );
+        }
+        assert_eq!(world.store.works().unwrap()[0].open, 0);
     }
 
     fn board_post(sender: &str, addressee: &str, body: &str) -> NewPost {
