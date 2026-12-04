@@ -718,7 +718,7 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
             Step::WaitCi | Step::Merge
                 if facts.fix_owed == Some(ParkReason::CiFailed) && ci_failing(pr) =>
             {
-                rounds = Rounds::starting(facts.fixes + 1, facts.acknowledged);
+                rounds = shape.starting(facts);
                 Position::Run(Step::Fix)
             }
             Step::WaitCi => judge_ci(facts, pr),
@@ -1579,6 +1579,41 @@ mod tests {
         assert_eq!(facts.fix_owed, None);
         assert_eq!(facts.fix_base, Some(sha("c1")));
         assert_eq!(at(&events, Some(&failed)), Position::Run(Step::Check));
+    }
+
+    #[test]
+    fn a_ci_fix_on_an_imported_ticket_counts_the_rounds_before_yard() {
+        let mut events = vec![
+            claimed(),
+            asked(&[]),
+            Event::Built {
+                job: JobId(1),
+                commit: sha("c1"),
+            },
+            Event::PrOpened { pr: PrNumber(5) },
+        ];
+        events.extend(shipped("c1"));
+        events.pop();
+        events.push(parked(Step::WaitCi, ParkReason::CiFailed));
+        events.push(unparked(Some("D-1-1")));
+        let failed = pr_read("c1", PrState::Open, &[CheckState::Failed]);
+        let shape = |rounds_before| Shape {
+            kind: TicketKind::Task,
+            diagnose_first: false,
+            rounds_before,
+        };
+
+        let derived = position(shape(3), &events, Some(&failed));
+        assert_eq!(derived.position, Position::Run(Step::Fix));
+        assert_eq!(derived.rounds, Rounds::starting(4, false));
+        assert!(derived.rounds.alert);
+
+        // Five rounds before: the fix is round 6, past the limit, and the
+        // ruling buys it.
+        let derived = position(shape(5), &events, Some(&failed));
+        assert_eq!(derived.position, Position::Run(Step::Fix));
+        assert_eq!(derived.rounds.round, 6);
+        assert!(derived.rounds.alert);
     }
 
     #[test]
