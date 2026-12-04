@@ -31,35 +31,35 @@ Rejected: one token per host shared by its lanes (a lane could then post as any 
 |---|---|---|---|---|---|---|---|---|
 | `ticket show`, `list`, `ready`, `events`, `status` | yes | yes | yes | yes | yes | yes | yes | yes |
 | `ticket new` | | yes | yes | yes | yes | yes | yes (flake and host tickets) | |
-| `ticket close` | | yes | yes | | | | held (after merge only) | |
-| `ticket tier` | | yes | yes | yes | | | | |
-| `ticket block`, `unblock` | | yes | yes | yes | | | | |
+| `ticket close` | | yes | yes | yes | yes | | held (after merge only) | |
+| `ticket tier` | | yes | yes | yes | yes | | | |
+| `ticket block`, `unblock` | | yes | yes | yes | yes | | | |
 | `ticket mark` | | yes | yes | yes | yes | | | |
 | `note` (parks.md) | | yes | yes | yes | yes | | | |
-| `park move` | yes, with passkey | yes | the park's taker | the park's taker | the park's taker | | | |
-| `unpark --ruling`, `--body`, `--ci-job`, `--waive-proof` | | yes | the park's taker | the park's taker | the park's taker | | | |
-| `unpark --model` (models.md) | | yes | | yes | yes | | | |
-| `job cancel` | | yes | | yes | yes | | | |
-| `caps` (repos.md) | | yes | | yes | lower only | | | |
-| `cache clear` (repos.md) | | yes | | yes | yes | | | |
+| `park move` | yes, with passkey | yes | yes | yes | yes | | | |
+| `unpark --ruling`, `--body`, `--ci-job`, `--waive-proof` | | yes | yes | yes | yes | | | |
+| `unpark --model` (models.md) | | yes | yes | yes | yes | | | |
+| `job cancel` | | yes | yes | yes | yes | | | |
+| `caps` (repos.md) | | yes | yes | yes | yes | | | |
+| `cache clear` (repos.md) | | yes | yes | yes | yes | | | |
 | `slot run` (repos.md) | | | | | | own, on its host | held | |
 | `commitment add`, `done`, `drop`, `list` (roles.md) | | yes | own role | own role | own role | | | |
 | `lesson add`, `rescope`, `retire` (roles.md) | | | own role | own role | own role | | | |
 | `miss` (roles.md) | yes | yes | yes | yes | yes | | | |
 | `claim` | | yes | | | | | holder `run@<host>` only | |
-| `run` | | yes | | yes | | own | held | |
+| `run` | | yes | yes | yes | yes | own | held | |
 | `ack` | | yes | yes | yes | yes | | | |
 | `unpark` | yes | yes | yes | yes | yes | own, park reason in {`job_failed`, `merge_conflict`, `ci_failed`, `head_moved`, `pass_failed`} | | |
 | `unpark --note` (role decision) | | yes | yes | yes | yes | | | |
 | `answer` (role decision) | | yes | yes | yes | yes | | | |
-| `settle` | | yes | yes | | | | | |
+| `settle` | | yes | yes | yes | yes | | | |
 | Owner answer (decision kind `owner`) | yes, with passkey | | | | | | | |
-| `pause`, `resume` | yes, with passkey | yes | | yes | | | | |
+| `pause`, `resume` | yes, with passkey | yes | yes | yes | yes | | | |
 | `post`, `read`, `wait` (board, stage 2) | note or answer, with passkey | yes | yes | yes | yes | `read` and `wait` only | | |
 | Ratify a team decision (stage 2) | | | yes, not its own | yes, not its own | yes, not its own | | | |
 | Append conductor events | | yes | | | | | held, not `review.done` or `verify.done` | `review.done`, `verify.done` for tickets yardd sent it |
 | `gh-token` (agents App installation token) | | yes | | | | own repo, `contents` read | any configured repo, conductor permission set | repo of a ticket yardd sent it, `contents` read |
-| Console buttons: restart a role, restart workers, stop a lane | yes, with passkey | yes (CLI equivalent) | | | | | | |
+| Restart a role, restart workers, stop a lane | yes, with passkey (console buttons) | yes (CLI) | yes (CLI) | yes (CLI) | yes (CLI) | | | |
 | `token issue`, `list`, `revoke`; `owner enroll`; `review trust-on` | | yes | | | | | | |
 | Post the `yard/review` status | Nobody asks for it: `yardd` posts it from records whose actor is `worker:review` (section 5) |||||||
 
@@ -67,25 +67,23 @@ Commands this design adds (`token`, `gh-token`, `credential`, `owner`, `review t
 
 The unpark list leaves out `round_limit`, `spend.stopped`, `questions` and `surveyor`: those are brakes or role decisions, and a lane lifting them would defeat them.
 
-Roles come from `[roles.<name>]` in the config, so the table's three role columns are read as one permission set, `role`, plus grants:
-- Every configured role gets a token with identity `role:<name>`.
-- The shared set is every row where all three role columns say yes.
-- A row where the three columns differ is a grant, named by its command: `close`, `tier`, `block`, `run`, `pause`, `settle`, and so on for each such row. `[roles.<name>] may` lists a role's grants.
-- `surveyor`, `flywheel` and `switchyard` hold by default the grants their columns show, so the table stays true for them with no `may` line.
-- `own role` in a cell means the role acts on its own rows only: a role cannot add another role's commitment or change another's lessons. It is part of the shared set and is not a grant.
-- `the park's taker` means the role named in the park's `for` (parks.md section 2). It is checked against the park, not granted by `may`.
-- `lower only`: the role that tends the host may reduce a cap when the host is short of memory or disk; raising one is the scheduler's call. `unpark --model` is the one row whose grant is not named by its command: it is the `models` grant of models.md section 3. Flywheel and switchyard hold it by default, because each runs tickets, and `may = ["models"]` gives it to another role.
+Roles are team mates who run the factory. A role may do everything except what is kept for the owner, so the three role columns are one permission set, `role`, and every configured role holds all of it:
+- Every configured role gets a token with identity `role:<name>`, and a role named only in the config (such as `coordinator`) holds what `surveyor` holds.
+- No command is split between roles. Which role is asked first is a separate thing: a park names its taker (parks.md section 2), a stream has its keeper, a new thread goes to the triage role. Those say who is expected to act, and any role may act.
+- What a role does not hold is what is kept for the owner: issuing and revoking tokens, enrolling a passkey, `review trust-on`, the App keys, a token that can push workflow files (below), a role's `max_tokens_per_day`, the config file, a role's charter, and changing a guard. A setting the owner made by hand (a priority set in the console, a thread the owner started) is changed only by the owner; a role that wants it changed asks.
+- `own role` in a cell means the role acts on its own rows only: a role's commitments and lessons are its own memory, and another role asks it by a post. It is not a permission kept from anyone.
+- Lanes, workers and the review worker are not roles. Their columns are unchanged.
 - No row releases a claim by hand. A ticket's claim is a lease: when its holder dies the lease runs out and the next claim replaces it (contracts.md, Store). Per-ticket file claims are cut (spec section 6), so there is none to leak.
 - A post sent with `--direct` carries the sender's own identity from its token, as every post does; the flag changes delivery, not the sender, so it needs no row.
 - A lane posts nothing to the board. It asks through its job's result, which parks (parks.md section 3), so the board's refusal of a sender `lane:t-<n>` is the intended rule and the `post` row's Lane cell is read as `read` and `wait` only.
-- `workflows` is one more grant, which no column shows: a `gh-token` that carries the `workflows` permission (section 5). Switchyard holds it by default.
+- `workflows` is the one grant: a `gh-token` that carries the `workflows` permission (section 5). It is a wider credential, so who holds it is the owner's to set, in `[roles.<name>] may`. Switchyard holds it by default. Any other name in `may` or `may_not` fails the config load.
 
-A role named only in the config (such as `coordinator`) has the shared set and no grant until its section lists one. An unknown grant fails the config load.
+Rejected: keeping the grants `close`, `tier`, `block`, `run`, `pause`, `settle`, `models`, `cancel`, `caps`, `caps_lower` and `cache`, which gave each command to the one or two roles whose work it usually is. In use the split made a role with the problem in front of it wait for another role to run one command, and three designs told a role to run a command its grant refused. Every use is recorded with its actor, which is what bounds it.
 
 Settled by D-55-1:
 1. Records, `--by` and the board carry the bare role name; `role:<name>` is the token's identity only. A token row that carries a bare built-in name is read as `role:<name>`; nothing is reissued.
-2. `may` adds to a built-in's defaults and `may_not = [...]` takes a default away. A `may` line never removes a grant by leaving it out.
-3. The grant names are `close`, `tier`, `block`, `run`, `pause`, `settle`, `models`, `workflows`, `cancel` (`job cancel`), `caps`, `caps_lower` and `cache` (`cache clear`). Defaults: surveyor `close`, `tier`, `block`, `settle`; flywheel `tier`, `block`, `run`, `pause`, `models`, `cancel`, `caps`, `cache`; switchyard `models`, `workflows`, `cancel`, `caps_lower`, `cache`. Any other name is a config error. A grant whose command is not built yet loads and is checked by nothing.
+2. `may` adds to a built-in's defaults and `may_not = [...]` takes a default away. A `may` line never removes a grant by leaving it out. (Since section 1's change, `workflows` is the only grant.)
+3. Superseded by section 1 for every grant but `workflows`: the grant names were `close`, `tier`, `block`, `run`, `pause`, `settle`, `models`, `workflows`, `cancel` (`job cancel`), `caps`, `caps_lower` and `cache` (`cache clear`). Defaults: surveyor `close`, `tier`, `block`, `settle`; flywheel `tier`, `block`, `run`, `pause`, `models`, `cancel`, `caps`, `cache`; switchyard `models`, `workflows`, `cancel`, `caps_lower`, `cache`. Any other name is a config error. A grant whose command is not built yet loads and is checked by nothing.
 4. `token issue` for `role:<name>` is refused when `<name>` is not a built-in and the config has no `[roles.<name>]`. A live token whose role has left the config is refused as `unauthorized`. The config file is admin's, so adding a grant is the owner's step. Rejected: `rights = "<existing role>"`, which copies a column whose meaning is one role's name. Rejected: a full permission list per role in config; a list of every row invites a role section that silently lacks `post`.
 
 ## 2. Tokens
@@ -493,3 +491,20 @@ Done when:
 - [ ] Tests: a `pre-push` hook, a `core.fsmonitor` command, a `credential.helper` and a `url.<base>.insteadOf` planted in the worktree's git config do not run with, or receive, a token that can write, and the push still lands on the ticket's branch on the configured remote; a hook planted through a worktree into the clone's git directory does not run when a branch is deleted; a bundle that holds a ref other than the expected commit is refused.
 
 Depends on: 4, 5.
+
+### 17. Every role holds every role command
+
+Depends on: 10.
+
+The other designs name commands that were one role's or admin's. This ticket opens each to every role and rewrites the lines that say otherwise.
+
+Done when:
+- [ ] A role token is accepted for every row of section 1's table whose role columns say yes, whatever the role's name; `Grant` keeps `workflows` only, and any other name in `may` or `may_not` fails the config load with a message naming this change.
+- [ ] `park move` and `unpark --ruling`, `--body`, `--ci-job`, `--waive-proof` are accepted from a role that is not the park's taker; the record carries the actor. The taker is still who the park is for.
+- [ ] `yard caps` raises and lowers for any role; `caps_lower` is gone.
+- [ ] A role may run the CLI forms of restart a role, restart workers and stop a lane (console-api.md), `yard activation start` (roles.md), `yard session record` (roles.md), `yard import github` (move.md), `yard ticket edit` on any ticket (descriptions.md), `yard work open --stream` and `yard topic place` (console-api.md).
+- [ ] Still refused for a role, each with a test: `token issue`, `list` and `revoke`; `owner enroll`; `review trust-on`; a `gh-token` with `workflows` without the grant; another role's `lesson` and `commitment` rows; closing a thread the owner started; changing a priority the owner set (order.md); appending `review.done` or `verify.done`.
+- [ ] A lane token and a worker token are refused everything they were refused before; a test runs the table's Lane and Worker columns unchanged.
+- [ ] Tests: a role named only in the config settles, closes a ticket, pauses, raises a cap, cancels a job and moves another role's park.
+- [ ] The lines that give one of these commands to one role, or refuse it to a role, are rewritten to match section 1 in contracts.md, spec.md, parks.md, models.md, repos.md, worker.md, roles.md, move.md, descriptions.md, review-rounds.md and console-api.md. Lines that say who is asked first (a park's taker, the triage role, a stream's keeper) stay.
+- [ ] parks.md's `denied` row says a change to a guard is the owner's: the taker asks the owner and does not edit the guard itself.
