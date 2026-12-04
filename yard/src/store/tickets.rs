@@ -56,6 +56,13 @@ pub struct Ticket {
     /// When the ticket's current unbroken `urgent` stretch began; `None`
     /// when it is not `urgent`.
     pub priority_at: Option<Timestamp>,
+    /// The ticket is marked as the fix for its repo's red main
+    /// (`docs/design/order.md`, section 4). Cleared when it closes.
+    pub fixes_main: bool,
+    /// Who set the mark, why and when; `None` when it is not marked.
+    pub fixes_main_by: Option<String>,
+    pub fixes_main_why: Option<String>,
+    pub fixes_main_at: Option<Timestamp>,
 }
 
 /// The longest `why` a priority takes, in bytes.
@@ -74,6 +81,11 @@ pub struct Effective {
     /// The ticket whose level or time is the one in effect, when that is
     /// not the ticket's own.
     pub from: Option<TicketId>,
+    /// When the ticket's own `fixes_main` mark was set, while the mark is in
+    /// effect: the ticket is marked and its repo's main is red. Such a
+    /// ticket sorts ahead of every other urgent one (`docs/design/order.md`,
+    /// section 4). `None` otherwise.
+    pub fixes_main_at: Option<Timestamp>,
 }
 
 /// The filer of a ticket filed before `filed_by`, or with no caller named.
@@ -93,7 +105,8 @@ pub struct NewTicket {
 }
 
 const COLUMNS: &str = "id, github_issue, repo, title, body, state, kind, internal, created_at, \
-     tier, filed_by, priority, priority_by, priority_why, priority_at";
+     tier, filed_by, priority, priority_by, priority_why, priority_at, fixes_main_by, \
+     fixes_main_why, fixes_main_at";
 
 fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {
     Ok(Ticket {
@@ -114,6 +127,10 @@ fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {
         priority_by: row.get(12)?,
         priority_why: row.get(13)?,
         priority_at: row.get::<_, Option<i64>>(14)?.map(Timestamp),
+        fixes_main: row.get::<_, Option<i64>>(17)?.is_some(),
+        fixes_main_by: row.get(15)?,
+        fixes_main_why: row.get(16)?,
+        fixes_main_at: row.get::<_, Option<i64>>(17)?.map(Timestamp),
     })
 }
 
@@ -286,24 +303,148 @@ impl Store {
         Ok(row)
     }
 
+    /// Set or clear the mark that a ticket is the fix for its repo's red
+    /// main, and append `ticket.fixes_main` {`by`, `set`, `why`}, in one
+    /// transaction (`docs/design/order.md`, section 4). Refused: a `by`
+    /// naming a lane, a `why` of more than one line or over
+    /// [`PRIORITY_WHY_MAX`] bytes, setting with no `why`, and a closed
+    /// ticket. Setting it again replaces who, why and when.
+    pub fn set_fixes_main(
+        &self,
+        id: TicketId,
+        set: bool,
+        by: &str,
+        why: Option<&str>,
+    ) -> Result<EventRow, StoreError> {
+        let refuse = |reason: String| StoreError::Refused { ticket: id, reason };
+        if by.starts_with("lane:") {
+            return Err(refuse(format!("{by} may not mark a ticket as fixing main")));
+        }
+        if let Some(reason) = why.and_then(bad_why) {
+            return Err(refuse(reason));
+        }
+        let why = why.map(str::trim).filter(|why| !why.is_empty());
+        if set && why.is_none() {
+            return Err(refuse(
+                "marking a ticket as fixing main needs --why: one line on what it fixes"
+                    .to_string(),
+            ));
+        }
+        let tx = self.join()?;
+        if self.ticket(id)?.state == TicketState::Closed {
+            return Err(StoreError::Closed(id));
+        }
+        let (mark_by, mark_why, at) = match set {
+            true => (Some(by), why, Some(self.now().0)),
+            false => (None, None, None),
+        };
+        self.conn.execute(
+            "UPDATE tickets SET fixes_main_by = ?1, fixes_main_why = ?2, fixes_main_at = ?3
+             WHERE id = ?4",
+            params![mark_by, mark_why, at, id.0],
+        )?;
+        let row = self.append_event(
+            id,
+            "ticket.fixes_main",
+            &serde_json::json!({ "by": by, "set": set, "why": why }),
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(row)
+    }
+
+    /// The repos whose main the store last recorded red.
+    pub fn red_mains(&self) -> Result<BTreeSet<String>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT repo FROM main_states m
+             WHERE state = 'red' AND seq = (SELECT max(seq) FROM main_states WHERE repo = m.repo)",
+        )?;
+        let repos = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(repos)
+    }
+
+    /// Record that `id`, marked as the fix for its repo's red main, started
+    /// or merged in spite of the red main: append `main.hold_passed`
+    /// {`ticket`, `step`}, and at the first such pass under the mark send
+    /// the owner a `report` naming the step (`docs/design/order.md`,
+    /// section 4). `step` is `start` or `merge`.
+    pub fn record_hold_passed(&self, id: TicketId, step: &str) -> Result<EventRow, StoreError> {
+        let tx = self.join()?;
+        let ticket = self.ticket(id)?;
+        let events = self.events(id)?;
+        // A pass since the mark was last set has had its report.
+        let reported = events
+            .iter()
+            .rev()
+            .take_while(|event| event.name != "ticket.fixes_main")
+            .any(|event| event.name == "main.hold_passed");
+        let row = self.append_event(
+            id,
+            "main.hold_passed",
+            &serde_json::json!({ "ticket": id, "step": step }),
+        )?;
+        if !reported {
+            let event = match step {
+                "merge" => "merged",
+                _ => "started",
+            };
+            let by = ticket.fixes_main_by.as_deref().unwrap_or(UNKNOWN_FILER);
+            let why = ticket.fixes_main_why.as_deref().unwrap_or("");
+            self.new_post(&super::NewPost {
+                sender: super::commitments::YARDD.to_string(),
+                addressee: Some(OWNER.to_string()),
+                kind: super::PostKind::Report,
+                ticket: Some(id),
+                reply_to: None,
+                body: format!("{id} {event} while main is red, as its fix (marked by {by}: {why})"),
+            })?;
+        }
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(row)
+    }
+
     /// The [`Effective`] priority of every open ticket.
     pub fn effective_priorities(&self) -> Result<BTreeMap<TicketId, Effective>, StoreError> {
         let open = text(&TicketState::Open)?;
+        let red = self.red_mains()?;
         let mut own: BTreeMap<TicketId, (Priority, Option<Timestamp>)> = BTreeMap::new();
+        // The tickets whose `fixes_main` mark is in effect, with its time.
+        let mut fixing: BTreeMap<TicketId, Timestamp> = BTreeMap::new();
         {
-            let mut statement = self
-                .conn
-                .prepare("SELECT id, priority, priority_at FROM tickets WHERE state = ?1")?;
+            let mut statement = self.conn.prepare(
+                "SELECT id, priority, priority_at, repo, fixes_main_at FROM tickets
+                 WHERE state = ?1",
+            )?;
             let rows = statement.query_map([&open], |row| {
                 Ok((
                     TicketId(row.get(0)?),
                     parsed::<Priority>(row, 1)?,
                     row.get::<_, Option<i64>>(2)?.map(Timestamp),
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<i64>>(4)?.map(Timestamp),
                 ))
             })?;
             for row in rows {
-                let (id, level, at) = row?;
-                own.insert(id, (level, at.filter(|_| level == Priority::Urgent)));
+                let (id, level, at, repo, mark) = row?;
+                let at = at.filter(|_| level == Priority::Urgent);
+                // While its repo's main is red a marked ticket is urgent
+                // from the time it was marked, or earlier when it was
+                // already urgent (section 4).
+                match mark.filter(|_| red.contains(&repo)) {
+                    Some(mark) => {
+                        fixing.insert(id, mark);
+                        let at = at.map_or(mark, |at| at.min(mark));
+                        own.insert(id, (Priority::Urgent, Some(at)));
+                    }
+                    None => {
+                        own.insert(id, (level, at));
+                    }
+                }
             }
         }
         // Each open ticket's open dependents: the tickets it blocks.
@@ -349,6 +490,7 @@ impl Store {
                     level: other_level,
                     urgent_at: best.and_then(|(_, at, _)| at),
                     from: Some(other),
+                    fixes_main_at: None,
                 },
                 Some((Priority::Urgent, Some(other_at), other))
                     if level == Priority::Urgent && at.is_none_or(|at| other_at < at) =>
@@ -357,12 +499,14 @@ impl Store {
                         level,
                         urgent_at: Some(other_at),
                         from: Some(other),
+                        fixes_main_at: fixing.get(&id).copied(),
                     }
                 }
                 _ => Effective {
                     level,
                     urgent_at: at,
                     from: None,
+                    fixes_main_at: fixing.get(&id).copied(),
                 },
             };
             effective.insert(id, found);
@@ -380,6 +524,7 @@ impl Store {
             level: ticket.priority,
             urgent_at: ticket.priority_at,
             from: None,
+            fixes_main_at: None,
         })
     }
 
@@ -422,8 +567,9 @@ impl Store {
 
     /// The ready list with each ticket's [`Effective`] priority, in the
     /// order the dispatcher starts them (`docs/design/order.md`, section
-    /// 3): effective priority, then among `urgent` tickets the time
-    /// `urgent` was set, earliest first, then id.
+    /// 3): effective priority, then among `urgent` tickets those whose
+    /// `fixes_main` mark is in effect, by the time each was marked (section
+    /// 4), then the time `urgent` was set, earliest first, then id.
     pub fn ready_ordered(&self) -> Result<Vec<(Ticket, Effective)>, StoreError> {
         let effective = self.effective_priorities()?;
         let mut ready: Vec<(Ticket, Effective)> = self
@@ -434,11 +580,20 @@ impl Store {
                     level: ticket.priority,
                     urgent_at: ticket.priority_at,
                     from: None,
+                    fixes_main_at: None,
                 });
                 (ticket, found)
             })
             .collect();
-        ready.sort_by_key(|(ticket, effective)| (effective.level, effective.urgent_at, ticket.id));
+        ready.sort_by_key(|(ticket, effective)| {
+            (
+                effective.level,
+                effective.fixes_main_at.is_none(),
+                effective.fixes_main_at,
+                effective.urgent_at,
+                ticket.id,
+            )
+        });
         Ok(ready)
     }
 
@@ -605,6 +760,12 @@ impl Store {
         if changed == 0 {
             return Err(StoreError::NoTicket(id));
         }
+        // The `fixes_main` mark ends with the ticket (order.md, section 4).
+        tx.execute(
+            "UPDATE tickets SET fixes_main_by = NULL, fixes_main_why = NULL, fixes_main_at = NULL
+             WHERE id = ?1",
+            [id.0],
+        )?;
         // A ticket that ends parked (a settled round-limit park merges with
         // no `unparked`) has no park left to take.
         self.close_park(id, "closed: the ticket closed")?;

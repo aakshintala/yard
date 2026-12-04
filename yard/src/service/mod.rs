@@ -302,6 +302,7 @@ pub fn run_pass(
         github: &redacted,
         shared,
         wait: Duration::from_secs(config.service.wait_secs),
+        pass: Some((ports.store, ticket)),
     };
     let jobs = Gated {
         jobs: ports.jobs,

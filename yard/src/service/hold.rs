@@ -7,16 +7,39 @@ use crate::ports::PortError;
 use crate::ports::github::{
     BaseCi, FailedLog, GitHub, IssueClose, OpenPr, PrSnapshot, Rerun, Reruns, ReviewStatus,
 };
+use crate::store::Store;
 use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId};
 
 /// A GitHub port that refuses to merge into a repo whose main is red. The
 /// refusal is a [`PortError::RateLimited`] for `wait`, which the conductor
 /// turns into a wait at the merge step, so the ticket keeps its place and
 /// merges on a later pass once main is green.
+///
+/// The merge of `pass`'s ticket goes through when the ticket is marked as
+/// the fix for its repo's red main, and is recorded with
+/// [`Store::record_hold_passed`] (`docs/design/order.md`, section 4).
 pub struct HoldMerges<'a> {
     pub github: &'a dyn GitHub,
     pub shared: &'a Shared,
     pub wait: Duration,
+    /// The store and the ticket of the pass this port serves.
+    pub pass: Option<(&'a Store, TicketId)>,
+}
+
+impl HoldMerges<'_> {
+    /// The pass's ticket, when it is marked as fixing main. A store that
+    /// cannot be read holds the merge.
+    fn fix(&self) -> Option<(&Store, TicketId)> {
+        let (store, ticket) = self.pass?;
+        match store.ticket(ticket) {
+            Ok(found) if found.fixes_main => Some((store, ticket)),
+            Ok(_) => None,
+            Err(error) => {
+                eprintln!("yardd: reading {ticket}'s fixes-main mark: {error}");
+                None
+            }
+        }
+    }
 }
 
 impl GitHub for HoldMerges<'_> {
@@ -46,6 +69,14 @@ impl GitHub for HoldMerges<'_> {
     }
 
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
+        let red = self.shared.lock().red.contains(repo);
+        if red && let Some((store, ticket)) = self.fix() {
+            let merged = self.github.merge(repo, pr, head)?;
+            if let Err(error) = store.record_hold_passed(ticket, "merge") {
+                eprintln!("yardd: recording {ticket}'s merge on a red main: {error}");
+            }
+            return Ok(merged);
+        }
         let mut state = self.shared.lock();
         if state.red.contains(repo) {
             state.held.entry(repo.to_string()).or_default().insert(pr);
@@ -122,6 +153,7 @@ mod tests {
             github: &fake,
             shared: &shared,
             wait: Duration::from_secs(60),
+            pass: None,
         };
         let pr = hold
             .open_pr(&OpenPr {

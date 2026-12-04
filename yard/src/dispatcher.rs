@@ -692,7 +692,10 @@ pub fn admit(
             return Ok(Err(format!("a sweep keeps {} to itself", ticket.repo)));
         }
     }
-    if !held.contains(&id) {
+    // A ticket marked as the fix for its repo's red main starts in spite of
+    // it (`docs/design/order.md`, section 4).
+    let held_by_red = !held.contains(&id) && !ticket.fixes_main;
+    if held_by_red {
         // Checked again under the final lock; here, so the brake below does
         // not stop a ticket that could not start anyway.
         if shared.lock().red.contains(&ticket.repo) {
@@ -716,11 +719,20 @@ pub fn admit(
     if let Some(refused) = refused(&state, config, shared, Some(&host), id) {
         return Ok(Err(refused));
     }
-    if !held.contains(&id) && state.red.contains(&ticket.repo) {
+    let red = state.red.contains(&ticket.repo);
+    if held_by_red && red {
         return Ok(Err(format!("main of {} is red", ticket.repo)));
     }
     state.running.insert(id);
     state.on_host.insert(id, host.clone());
+    drop(state);
+    if red && !held.contains(&id) {
+        // The record is the owner's notice; a failed write does not undo
+        // the start.
+        if let Err(error) = store.record_hold_passed(id, "start") {
+            eprintln!("yardd: recording {id}'s start on a red main: {error}");
+        }
+    }
     Ok(Ok(host))
 }
 
