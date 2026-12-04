@@ -1,0 +1,90 @@
+{
+  "needs_you": 4,
+  "merged_today": 31,
+  "works": [
+    {
+      "slug": "eval",
+      "name": "Eval",
+      "kind": "work",
+      "scope": "Running the eval against 22 small repos.",
+      "keeper": null,
+      "open": 1,
+      "needs_you": 1,
+      "waiting": true
+    },
+    {
+      "slug": "identities",
+      "name": "Identities",
+      "kind": "work",
+      "scope": "Who the owner is to yard: passkeys, sign-in and recorded answers.",
+      "keeper": null,
+      "open": 2,
+      "needs_you": 1,
+      "waiting": false
+    },
+    {
+      "slug": "fiber-cutover",
+      "name": "Fiber cutover",
+      "kind": "work",
+      "scope": "Moving fiber's merges and workers from the Mac to the box.",
+      "keeper": null,
+      "open": 1,
+      "needs_you": 0,
+      "waiting": false
+    },
+    {
+      "slug": "release-notes",
+      "name": "Release notes",
+      "kind": "work",
+      "scope": "Notes for each fiber release, written from what merged.",
+      "keeper": null,
+      "open": 0,
+      "needs_you": 0,
+      "waiting": false
+    },
+    {
+      "slug": "flaky-tests",
+      "name": "Flaky tests",
+      "kind": "stream",
+      "scope": "One thread for each flaky test, by its test id.",
+      "keeper": "switchyard",
+      "open": 3,
+      "needs_you": 0,
+      "waiting": true
+    }
+  ],
+  "general": {
+    "open": 2,
+    "needs_you": 1
+  },
+  "direct": [
+    {
+      "role": "surveyor",
+      "needs_you": 0,
+      "reading": false
+    },
+    {
+      "role": "flywheel",
+      "needs_you": 0,
+      "reading": false
+    },
+    {
+      "role": "switchyard",
+      "needs_you": 0,
+      "reading": false
+    },
+    {
+      "role": "coordinator",
+      "needs_you": 1,
+      "reading": false
+    },
+    {
+      "role": "design",
+      "needs_you": 0,
+      "reading": false
+    }
+  ],
+  "system": {
+    "state": "running"
+  }
+}

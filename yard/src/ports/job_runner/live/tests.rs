@@ -1025,6 +1025,46 @@ fn the_check_does_not_inherit_the_runners_environment() {
     }
 }
 
+/// A check runs with a cleared environment, yet git in the lane's worktree
+/// still reaches `yard credential` with the client config.
+#[test]
+fn a_check_reaches_the_credential_helper_with_its_config() {
+    let setup = Setup::new("check-credential");
+    let lane = setup.repo();
+    let config = setup.root.join("yard.toml");
+    let mut git = LiveGit::new(setup.root.join("clones"), setup.root.join("worktrees"));
+    git.credential_config = Some(config.clone());
+    crate::ports::git::Git::worktree(&git, "example/widgets", TicketId(3)).unwrap();
+    // A `yard` that answers only when given a config, as the real one does.
+    let yard = setup.bin("yard");
+    fs::write(
+        &yard,
+        "#!/bin/sh\ncat >/dev/null\n[ \"$1\" = --config ] || { echo 'no config' >&2; exit 2; }\n\
+         echo \"config=$2\" >&2\nprintf 'username=x-access-token\\npassword=tok\\n'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&yard, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut live = setup.config();
+    live.check = "printf 'protocol=https\\nhost=github.com\\npath=example/widgets.git\\n\\n' \
+                  | GIT_TERMINAL_PROMPT=0 git credential fill"
+        .to_string();
+    let runner = LiveJobRunner::new(live);
+    let spec = JobSpec {
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start("t-3-check-1-1", &spec).unwrap();
+    let state = runner.wait(&job).unwrap();
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    assert_eq!(state, JobState::Succeeded, "{log}");
+    assert!(log.contains("password=tok"), "{log}");
+    assert!(
+        log.contains(&format!("config={}", config.display())),
+        "{log}"
+    );
+}
+
 /// `delegate watch` exits 1 on a timeout, and that alone does not mean the
 /// job runs: its state decides.
 #[test]
@@ -1925,6 +1965,153 @@ fn a_review_that_ends_with_concerns_succeeded() {
             JobState::Failed,
             "{status}"
         );
+    }
+}
+
+/// A questions job that asks ends `NEEDS_CONTEXT`: with one block holding at
+/// least one question it succeeded and its questions are used, so the ticket
+/// parks `questions`. No block, two, or an empty list fail (`job_failed`).
+#[test]
+fn a_questions_job_that_ends_needing_context_with_its_questions_succeeded() {
+    let one = "```yard-questions\n{\"questions\": [\"Refuse or drop?\"]}\n```\n";
+    let setup = Setup::new("questions-context");
+    let mut config = setup.config();
+    let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
+    config
+        .models
+        .insert((JobKind::Questions, Tier::Normal), reviewer);
+    let runner = LiveJobRunner::new(config);
+    setup.record("NEEDS_CONTEXT", one);
+    let key = "t-3-questions-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Questions)).unwrap();
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let JobOutput::Questions { questions, .. } = runner.result(&job).unwrap().output else {
+        panic!("expected questions");
+    };
+    assert_eq!(questions, ["Refuse or drop?"]);
+
+    let record = |status: &str, text: &str| serde_json::json!({ "status": status, "result": { "text": format!("{text}\nSTATUS: {status}") } });
+    let empty = "```yard-questions\n{\"questions\": []}\n```\n";
+    let two = format!("{one}{one}");
+    for (status, text, state) in [
+        ("NEEDS_CONTEXT", one, JobState::Succeeded),
+        ("NEEDS_CONTEXT", "I lack context.\n", JobState::Failed),
+        ("NEEDS_CONTEXT", two.as_str(), JobState::Failed),
+        ("NEEDS_CONTEXT", empty, JobState::Failed),
+        ("DONE", empty, JobState::Succeeded),
+        ("BLOCKED", one, JobState::Failed),
+        ("ERROR", one, JobState::Failed),
+    ] {
+        assert_eq!(
+            record_state(JobKind::Questions, Some(&record(status, text)), &[]),
+            state,
+            "{status}: {text}"
+        );
+    }
+    // A failed one gives no output and no `no_block` retry: it parks
+    // `job_failed` at once.
+    assert_eq!(
+        no_block(
+            JobKind::Questions,
+            Some(&record("NEEDS_CONTEXT", "none\n")),
+            &[]
+        ),
+        None
+    );
+    // Every other kind is unchanged: a review that needs context fails.
+    let review = "```yard-review\n{\"findings\": []}\n```\n";
+    assert_eq!(
+        record_state(JobKind::Review, Some(&record("NEEDS_CONTEXT", review)), &[]),
+        JobState::Failed
+    );
+}
+
+/// The conductor over the live runner and a record the harness wrote: a
+/// questions job ending `NEEDS_CONTEXT` with one block holding a question
+/// parks `questions` with that question; with no block, two, or an empty
+/// list it parks `job_failed`. `BLOCKED` parks `job_failed` whatever it holds.
+#[test]
+fn a_questions_job_ending_needing_context_parks_by_what_it_wrote() {
+    use crate::conductor::{Conductor, Config, Outcome, ParkReason, Step};
+    use crate::ports::clock::fake::FakeClock;
+    use crate::ports::git::fake::FakeGit;
+    use crate::ports::github::fake::FakeGitHub;
+    use crate::store::{NewTicket, Store};
+    use crate::types::Timestamp;
+    use std::sync::Arc;
+
+    let one = "```yard-questions\n{\"questions\": [\"Refuse or drop?\"]}\n```\n";
+    let two = format!("{one}{one}");
+    let empty = "```yard-questions\n{\"questions\": []}\n```\n";
+    let cases = [
+        ("NEEDS_CONTEXT", one, Some(ParkReason::Questions)),
+        ("NEEDS_CONTEXT", "I lack context.\n", None),
+        ("NEEDS_CONTEXT", two.as_str(), None),
+        ("NEEDS_CONTEXT", empty, None),
+        ("BLOCKED", one, None),
+    ];
+    for (n, (status, text, parks)) in cases.into_iter().enumerate() {
+        let setup = Setup::new(&format!("questions-park-{n}"));
+        let mut config = setup.config();
+        let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
+        config
+            .models
+            .insert((JobKind::Questions, Tier::Normal), reviewer);
+        let runner = LiveJobRunner::new(config);
+        setup.record(status, text);
+
+        let store = Store::in_memory(Arc::new(FakeClock::new(Timestamp(1_000)))).unwrap();
+        let ticket = store
+            .new_ticket(&NewTicket {
+                github_issue: None,
+                repo: "example/widgets".to_string(),
+                title: "Add the widget".to_string(),
+                body: "It should hold three items.".to_string(),
+                kind: TicketKind::Task,
+                internal: false,
+                blocked_by: Vec::new(),
+                tier: Tier::Normal,
+            })
+            .unwrap()
+            .id;
+        let (github, git) = (FakeGitHub::new(), FakeGit::new());
+        let conductor = Conductor {
+            store: &store,
+            github: &github,
+            jobs: &runner,
+            git: &git,
+            config: Config {
+                holder: "lane-a".to_string(),
+                host: "test-host".to_string(),
+                lease: Duration::from_secs(600),
+                passes: setup.root.join("passes"),
+                deep_paths: Vec::new(),
+                ci_start: Duration::from_secs(900),
+                required_checks: Vec::new(),
+                environment_hints: Vec::new(),
+            },
+        };
+        let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
+            panic!("{status}: {text}: expected a park");
+        };
+        let events = store.events(ticket).unwrap();
+        let record: Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
+        assert_eq!(report.step, Step::Questions, "{status}: {text}");
+        match parks {
+            Some(reason) => {
+                assert_eq!(report.reason, reason, "{status}: {text}");
+                assert!(report.seen.contains("Refuse or drop?"), "{}", report.seen);
+                assert!(record.contains(&"questions.done"), "{record:?}");
+            }
+            None => {
+                assert_eq!(report.reason, ParkReason::JobFailed, "{status}: {text}");
+                assert!(!record.contains(&"questions.done"), "{record:?}");
+            }
+        }
     }
 }
 

@@ -31,6 +31,13 @@ pub struct LiveGit {
     pub main: String,
     /// The longest any one git command may run.
     pub timeout: Duration,
+    /// The yard config the worktrees' credential helper reads. A check runs
+    /// with a clean environment, so the helper is given the path on its
+    /// command line. Defaults to `$YARD_CONFIG`.
+    pub credential_config: Option<PathBuf>,
+    /// The `yard` binary the helper runs, by absolute path: a check's `PATH`
+    /// need not hold yard's directory. `None` runs `yard` by name.
+    pub yard: Option<PathBuf>,
 }
 
 impl LiveGit {
@@ -41,7 +48,56 @@ impl LiveGit {
             worktrees: worktrees.into(),
             main: "main".to_string(),
             timeout: Duration::from_secs(600),
+            credential_config: std::env::var_os("YARD_CONFIG")
+                .filter(|path| !path.is_empty())
+                .and_then(|path| std::path::absolute(path).ok()),
+            yard: None,
         }
+    }
+
+    /// The git credential helper for GitHub in a lane's worktree.
+    fn credential_helper(&self) -> String {
+        let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
+        let yard = self.yard.as_deref().map_or("yard".to_string(), quote);
+        match &self.credential_config {
+            Some(config) => format!("!{yard} --config {} credential", quote(config)),
+            None => format!("!{yard} credential"),
+        }
+    }
+
+    /// Make git ask yardd for each GitHub token, so a lane holds none that
+    /// outlives it (identities.md, section 5). The settings are the
+    /// worktree's own: the clone's config is every lane's. Run on every
+    /// launch, for a worktree made by an older yard or cut short, and
+    /// repeatable. `extensions.worktreeConfig` is the clone's, so it is
+    /// written under the clone's lock; the rest is the worktree's alone.
+    fn set_credentials(&self, relative: &Path, clone: &Path, path: &Path) -> Result<(), PortError> {
+        let extension = ["config", "--get", "extensions.worktreeConfig"];
+        if self.git(clone, &extension).unwrap_or_default() != "true" {
+            let _clone = self.lock_clone(relative)?;
+            self.git(clone, &["config", "extensions.worktreeConfig", "true"])?;
+        }
+        self.set_worktree_credentials(path)
+    }
+
+    fn set_worktree_credentials(&self, path: &Path) -> Result<(), PortError> {
+        let helper = self.credential_helper();
+        // The empty value drops any helper set before this one.
+        for (key, values) in [
+            (CREDENTIAL_HELPER, vec!["", helper.as_str()]),
+            (USE_HTTP_PATH, vec!["true"]),
+        ] {
+            // Exit 5: nothing to unset.
+            let unset = ["config", "--worktree", "--unset-all", key];
+            let unset = self.run(path, &unset)?;
+            if !unset.success && unset.code != Some(5) {
+                return Err(unset.failure(&["config", "--unset-all", key]));
+            }
+            for value in values {
+                self.git(path, &["config", "--worktree", "--add", key, value])?;
+            }
+        }
+        Ok(())
     }
 
     /// Where the ticket's worktree is and the branch it is on: a function of
@@ -426,6 +482,11 @@ fn real(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// The git config key of the credential helper for GitHub.
+const CREDENTIAL_HELPER: &str = "credential.https://github.com.helper";
+/// Makes git send the repo path to the helper.
+const USE_HTTP_PATH: &str = "credential.https://github.com.useHttpPath";
+
 impl Git for LiveGit {
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
         let relative = repo_path(repo)?;
@@ -440,6 +501,7 @@ impl Git for LiveGit {
                     path.display()
                 )));
             }
+            self.set_credentials(&relative, &clone, &path)?;
             return Ok(Worktree { path, branch });
         }
 
@@ -469,6 +531,9 @@ impl Git for LiveGit {
             ]);
         }
         self.git(&clone, &add)?;
+        // The lock is held: set the clone's extension here, the rest in the worktree.
+        self.git(&clone, &["config", "extensions.worktreeConfig", "true"])?;
+        self.set_worktree_credentials(&path)?;
         Ok(Worktree { path, branch })
     }
 
@@ -1008,6 +1073,122 @@ mod tests {
             sandbox.remote_head("main")
         );
         assert!(path.join("README").exists());
+    }
+
+    #[test]
+    fn a_fresh_worktree_asks_yard_for_github_credentials_and_its_clone_does_not() {
+        let mut sandbox = Sandbox::new();
+        sandbox.git.credential_config = None;
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let helpers = |dir: &Path| {
+            sandbox.run(
+                dir,
+                &[
+                    "config",
+                    "-z",
+                    "--get-all",
+                    "credential.https://github.com.helper",
+                ],
+            )
+        };
+        // The empty helper first, which drops any set before it.
+        assert_eq!(helpers(&worktree.path), "\0!yard credential\0");
+        assert_eq!(
+            sandbox.run(
+                &worktree.path,
+                &[
+                    "config",
+                    "--get",
+                    "credential.https://github.com.useHttpPath"
+                ]
+            ),
+            "true"
+        );
+        let clone = sandbox.git.clones.join(REPO);
+        let listed = sandbox.run(&clone, &["config", "--local", "--list"]);
+        assert!(!listed.contains("credential."), "{listed}");
+    }
+
+    #[test]
+    fn git_reaches_the_helper_with_its_config_from_a_clean_environment() {
+        let mut sandbox = Sandbox::new();
+        let config = sandbox.root.join("yard.toml");
+        sandbox.git.credential_config = Some(config.clone());
+        // A `yard` that records its arguments and answers like the helper.
+        let bin = sandbox.root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let args = sandbox.root.join("args");
+        let script = bin.join("yard");
+        sandbox.git.yard = Some(script.clone());
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$@\" >{}\nprintf 'username=x-access-token\\npassword=tok\\n'\n",
+                args.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        // The environment of a check: no `YARD_CONFIG`, no `$HOME` config.
+        let mut fill = std::process::Command::new("git")
+            .args(["credential", "fill"])
+            .current_dir(&worktree.path)
+            .env_clear()
+            // yard's own directory is not on the check's `PATH`.
+            .env("PATH", "/usr/bin:/bin")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(
+            &mut fill.stdin.take().unwrap(),
+            b"protocol=https\nhost=github.com\npath=example/widgets.git\n\n",
+        )
+        .unwrap();
+        let out = fill.wait_with_output().unwrap();
+        let out = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.contains("password=tok"), "{out}");
+        assert_eq!(
+            fs::read_to_string(&args).unwrap(),
+            format!("--config\n{}\ncredential\nget\n", config.display())
+        );
+    }
+
+    #[test]
+    fn the_credential_helper_is_given_its_config_and_is_set_again_on_a_reused_worktree() {
+        let mut sandbox = Sandbox::new();
+        sandbox.git.credential_config = Some(PathBuf::from("/etc/it's/yard.toml"));
+        sandbox.git.yard = Some(PathBuf::from("/opt/yard bin/yard"));
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let get = |key: &str| sandbox.run(&worktree.path, &["config", "-z", "--get-all", key]);
+        let helper = "credential.https://github.com.helper";
+        let path = "credential.https://github.com.usehttppath";
+        let expected = "\0!'/opt/yard bin/yard' --config '/etc/it'\\''s/yard.toml' credential\0";
+        assert_eq!(get(helper), expected);
+
+        // A worktree made before the settings existed, or cut short after
+        // `worktree add`: no settings, and a helper from elsewhere.
+        for key in [helper, path] {
+            sandbox.run(
+                &worktree.path,
+                &["config", "--worktree", "--unset-all", key],
+            );
+        }
+        sandbox.run(
+            &worktree.path,
+            &["config", "--worktree", "--add", helper, "store"],
+        );
+        sandbox.git.worktree(REPO, TICKET).unwrap();
+        assert_eq!(get(helper), expected);
+        assert_eq!(get(path), "true\0");
+        // Again: no helper twice.
+        sandbox.git.worktree(REPO, TICKET).unwrap();
+        assert_eq!(get(helper), expected);
     }
 
     #[test]

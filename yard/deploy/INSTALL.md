@@ -49,13 +49,15 @@ Jobs and the check run with `[jobs] path` as their `PATH`. systemd's default `PA
 
 ## 5. GitHub Apps
 
-Two Apps (spec 4.6): one the agents act through, and the reviewer, which only posts the review status. Note each App's id, and store each private key so only `yard` can read it. Group `yard` holds the lane users, so the keys must not be group-readable: a lane that could read them could act as either App, and approve its own work. `yard doctor` fails a key file any other user can read.
+Two Apps (spec 4.6): one the agents act through, and the reviewer, which only posts the review status. Note each App's id, and store each private key where only root can read it. The unit's `LoadCredential=` lines copy them, at each start, to a directory only the running `yardd` can read (`docs/design/identities.md`, section 5): a shell as `yard` cannot read the source files, and lanes and checks get GitHub tokens from `yard gh-token`, never a key.
 
 ```sh
-sudo install -d -o yard -g yard -m 0700 /etc/yard/keys
-sudo install -o yard -g yard -m 0400 <agents-key> /etc/yard/keys/agents.pem
-sudo install -o yard -g yard -m 0400 <reviewer-key> /etc/yard/keys/reviewer.pem
+sudo install -d -o root -g root -m 0700 /etc/yard/credentials
+sudo install -o root -g root -m 0400 <agents-key> /etc/yard/credentials/agents.pem
+sudo install -o root -g root -m 0400 <reviewer-key> /etc/yard/credentials/reviewer.pem
 ```
+
+yardd will not start when a key is missing. `yard doctor` asks the running `yardd` which keys it loaded.
 
 ## 6. Clone, push credential and git identity
 
@@ -89,8 +91,8 @@ Edit it. Set at least:
 | `clones` | `/var/lib/yard/clones` |
 | `worktrees` | `/var/lib/yard/worktrees` |
 | `[repos."owner/name"]` | One table per repo, replacing the example's |
-| `[github.agents]` `app_id`, `key_path` | The agents App's id, `/etc/yard/keys/agents.pem` |
-| `[github.reviewer]` `app_id`, `key_path` | The reviewer App's id, `/etc/yard/keys/reviewer.pem` |
+| `[github.agents]` `app_id`, `key_credential` | The agents App's id, `"agents.pem"` |
+| `[github.reviewer]` `app_id`, `key_credential` | The reviewer App's id, `"reviewer.pem"` |
 | `[jobs] state` | `/var/lib/yard/jobs` |
 | `[jobs] briefs` | `/usr/local/share/yard/briefs` |
 | `[jobs] check_tmp` | `/var/lib/yard/tmp` |
@@ -104,7 +106,7 @@ Lane users read the same file (group `yard`), so their `yard` command finds the 
 ## 8. Start and check
 
 ```sh
-sudo install -m 644 deploy/yardd.service /etc/systemd/system/
+sudo install -m 644 deploy/systemd/yardd.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now yardd
 sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor
@@ -126,7 +128,7 @@ sudo systemctl stop yardd
 sudo install -m 755 target/release/yard target/release/yardd /usr/local/bin/
 sudo install -d -m 755 /usr/local/share/yard/briefs
 sudo install -m 644 briefs/*.md /usr/local/share/yard/briefs/
-sudo install -m 644 deploy/yardd.service /etc/systemd/system/
+sudo install -m 644 deploy/systemd/yardd.service /etc/systemd/system/
 sudo systemctl daemon-reload
 ```
 
@@ -136,6 +138,8 @@ If your config still has the old example's relative `briefs = "briefs"`, yardd w
 sudo systemctl start yardd
 sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor
 ```
+
+An install from before the keys moved has them in `/etc/yard/keys`: move them to `/etc/yard/credentials` as in section 5, and set `key_credential` in place of `key_path`, before installing the new unit, which will not start without them.
 
 A stop kills running passes; the next start reruns them. Install the unit file too: a new build may ship unit settings, such as `OOMPolicy=continue`, that an installed copy lacks.
 
