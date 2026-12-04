@@ -51,6 +51,7 @@ pub fn one(store: &Store, roles: &[&str], name: &str) -> Result<Option<Value>, S
         let changed = store.lessons_changed_since(name, week)?;
         map.insert("lessons_changed_7d".to_string(), json!(changed));
         map.insert("commitments".to_string(), commitments(store, name)?);
+        map.insert("repo_decisions".to_string(), repo_decisions(store, name)?);
     }
     Ok(Some(value))
 }
@@ -95,6 +96,29 @@ fn commitments(store: &Store, name: &str) -> Result<Value, StoreError> {
         })
         .collect();
     Ok(json!(commitments))
+}
+
+/// The role's live `repo` decisions, whose document change has not
+/// merged, oldest first.
+fn repo_decisions(store: &Store, name: &str) -> Result<Value, StoreError> {
+    let decisions: Vec<Value> = store
+        .repo_decisions(None, Some(name))?
+        .iter()
+        .filter(|decision| decision.state.live())
+        .map(|decision| {
+            let reach = decision.post.decision.as_ref();
+            json!({
+                "id": format!("P-{}", decision.post.id),
+                "repo": reach.and_then(|reach| reach.repo.as_deref()),
+                "doc": reach.and_then(|reach| reach.doc.as_deref()),
+                "doc_ticket": reach.and_then(|reach| reach.doc_ticket.map(|t| t.to_string())),
+                "state": decision.state,
+                "text": decision.post.body,
+                "at": decision.post.at.0,
+            })
+        })
+        .collect();
+    Ok(json!(decisions))
 }
 
 /// A post as a role sheet and activity show it.

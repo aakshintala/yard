@@ -369,6 +369,7 @@ impl Store {
             topic,
             tags: Vec::new(),
             cc: Vec::new(),
+            decision: None,
             headline: Some(super::posts::fit_headline(headline)),
         })?;
         self.fire_on_post(&post)?;
