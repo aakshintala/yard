@@ -240,6 +240,7 @@ The owner often answers a role in that role's own session, not on the console. U
 | Item | Rule |
 |---|---|
 | The record | A decision of kind `owner_session`: `yard answer --owner-said <text>` on a question, or `yard decision record --owner-said <text>` with a subject. `text` is the owner's words, quoted, with nothing added and kept as given, spaces included. A `--said-at` that is not a real calendar date is refused |
+| The owner's note on a console unpark | An `owner` decision in the owner's own words, recorded by the console unpark write (console-api.md) at its tier, in a signed-in session; no role records it, so it is not one of the answers listed for the owner to check. A role's `yard unpark --note` stays a `role` decision, and `--owner-said` stays the only way a role records the owner |
 | Who may write it | A role, with its own token, for what the owner said in that role's session. The decision carries the role as `recorded_by`. A lane, a worker and admin cannot |
 | What may not be written | An answer another role or session relayed. The role that heard it records it; nobody else can. Yard cannot check where words were heard, so this is a standing rule in every role's charter, and `recorded_by` says who answers for the record |
 | What it counts for | Everything an owner answer counts for, keep-list items included. It is shown everywhere as "owner, in session, recorded by <role>", never as a signed answer, and `yard read --decisions` gives the kind |

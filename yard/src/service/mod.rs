@@ -34,6 +34,7 @@ use crate::dispatcher::{self, Dispatcher};
 use crate::ports::PortError;
 use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::git::Git;
+use crate::ports::git::live::LiveGit;
 use crate::ports::git::remote::RemoteGit;
 use crate::ports::github::live::TokenCache;
 use crate::ports::github::{BaseCi, GitHub};
@@ -59,11 +60,16 @@ pub struct Shared {
     /// Held across one admission's store reads, so admissions do not race
     /// each other while `state` stays free for everyone else.
     admission: Mutex<()>,
-    pub slots: BuildSlots,
+    /// One `BuildSlots` per host, made on first use with the cap
+    /// [`Shared::new`] was given; the dispatcher sets each host's cap.
+    slots: Mutex<HashMap<String, Arc<BuildSlots>>>,
+    first_cap: u32,
+    /// Held while a host's caps are read and set on its slots.
+    caps: Mutex<()>,
+    /// The workers' connections, by host.
+    pub workers: Arc<Workers>,
     /// `yard wait` requests being answered now.
     pub waits: AtomicUsize,
-    /// The workers' connections, so admission can see a host's is down.
-    pub workers: Arc<Workers>,
 }
 
 /// The longest reason a pause may carry, in bytes.
@@ -125,6 +131,18 @@ pub struct State {
     /// starts meanwhile.
     #[serde(skip)]
     pub unlisted: BTreeSet<TicketId>,
+    /// The host each running pass runs on. An entry outlives its pass; only
+    /// a ticket in `running` is read.
+    #[serde(skip)]
+    pub on_host: HashMap<TicketId, String>,
+    /// Ready tickets whose repo no connected host lists, and tickets placed
+    /// on a host not in `[hosts]`, as the last tick found them, with the
+    /// repo and why.
+    #[serde(skip)]
+    pub unplaced: std::collections::BTreeMap<TicketId, (String, String)>,
+    /// Tickets logged as unplaced in this run of yardd: each is logged once.
+    #[serde(skip)]
+    pub unplaced_logged: BTreeSet<TicketId>,
     /// The Apps whose key yardd found at startup: `agents`, `reviewer`.
     /// `yard doctor` reads them from the status.
     pub keys: Vec<String>,
@@ -139,14 +157,42 @@ impl Shared {
         Shared {
             state: Mutex::new(State::default()),
             admission: Mutex::new(()),
-            slots: BuildSlots::new(build_cap),
-            waits: AtomicUsize::new(0),
+            slots: Mutex::new(HashMap::new()),
+            first_cap: build_cap,
+            caps: Mutex::new(()),
             workers: Arc::new(Workers::default()),
+            waits: AtomicUsize::new(0),
         }
     }
 
     pub fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The build slots of `host`.
+    pub fn slots(&self, host: &str) -> Arc<BuildSlots> {
+        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        slots
+            .entry(host.to_string())
+            .or_insert_with(|| Arc::new(BuildSlots::new(self.first_cap)))
+            .clone()
+    }
+
+    /// The host a pass over `id` runs on: the one `admit` let it in on, else
+    /// `[service] host`.
+    pub fn host_of(&self, id: TicketId, config: &Config) -> String {
+        let state = self.lock();
+        match state.running.contains(&id) {
+            true => state.on_host.get(&id).cloned(),
+            false => None,
+        }
+        .unwrap_or_else(|| config.service.host.clone())
+    }
+
+    /// The lock [`dispatcher::apply_caps`] holds from reading a host's caps
+    /// to setting them.
+    pub fn caps_guard(&self) -> MutexGuard<'_, ()> {
+        self.caps.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The lock one admission holds from its first check to its insert.
@@ -213,10 +259,13 @@ pub fn run_pass(
     ports: Ports<'_>,
     config: &Config,
     shared: &Shared,
+    host: &str,
     ticket: TicketId,
 ) -> Result<Report, ConductorError> {
-    let host = &config.service.host;
+    let host = &host.to_string();
     let held_by = holder(host);
+    let slots = shared.slots(host);
+    let apply_caps = || dispatcher::apply_caps(ports.store, config, shared, host).map(drop);
     let github = HoldMerges {
         github: ports.github,
         shared,
@@ -224,7 +273,8 @@ pub fn run_pass(
     };
     let jobs = Gated {
         jobs: ports.jobs,
-        slots: &shared.slots,
+        slots: &slots,
+        apply_caps: &apply_caps,
         store: ports.store,
         holder: &held_by,
         lease: config.lease(),
@@ -297,7 +347,7 @@ pub fn reserve_unfinished(
     shared: &Shared,
     jobs: &dyn JobRunner,
 ) -> Result<(), ServiceError> {
-    let slots = &shared.slots;
+    let slots = &shared.slots(host);
     for job in store.unfinished_jobs_on(host)? {
         let ended = if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
             STOPPED
@@ -350,13 +400,14 @@ pub fn stop_jobs(
     keys: Option<&[String]>,
 ) -> Result<(), ServiceError> {
     let wanted = |key: &String| keys.is_none_or(|keys| keys.contains(key));
+    let slots = shared.slots(host);
     let mut seen = Vec::new();
     for job in store.unfinished_jobs_on(host)? {
         if job.ticket != ticket || !wanted(&job.key) {
             continue;
         }
         seen.push(job.key.clone());
-        match shared.slots.stop(jobs, &job.key) {
+        match slots.stop(jobs, &job.key) {
             Ok(()) => {
                 store.end_job_unfenced(&job.key, STOPPED)?;
                 shared.lock().unstopped.remove(&job.key);
@@ -372,7 +423,7 @@ pub fn stop_jobs(
         .iter()
         .filter(|key| !seen.contains(key))
     {
-        shared.slots.free_key(key);
+        slots.free_key(key);
         shared.lock().unstopped.remove(key);
     }
     Ok(())
@@ -395,12 +446,9 @@ impl Lanes for LiveLanes {
         let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
-        let host = &self.config.service.host;
-        let remote = self
-            .config
-            .hosts
-            .get(host)
-            .is_some_and(|host| host.worker_token.is_some());
+        let host = &shared.host_of(ticket, &self.config);
+        known(&self.config, host)?;
+        let remote = self.config.remote(host);
         let github = live.github;
         let (remote_jobs, remote_git);
         let (jobs, git): (&dyn JobRunner, &dyn Git) = match remote {
@@ -425,7 +473,7 @@ impl Lanes for LiveLanes {
             jobs,
             git,
         };
-        run_pass(ports, &self.config, shared, ticket)
+        run_pass(ports, &self.config, shared, host, ticket)
     }
 
     fn stop_jobs(
@@ -436,8 +484,11 @@ impl Lanes for LiveLanes {
     ) -> Result<(), ServiceError> {
         let store = Store::open(&self.config.database, Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
-        let jobs = self.jobs(live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?.jobs);
-        let host = &self.config.service.host;
+        let host = &ticket_host(&store, &self.config, ticket)?;
+        let jobs = self.jobs(
+            host,
+            live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?.jobs,
+        )?;
         stop_jobs(&store, host, shared, &*jobs, ticket, keys)
     }
 
@@ -455,35 +506,70 @@ impl Lanes for LiveLanes {
         let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
-        crate::conductor::adopt(&store, &live.git, &live.github, ticket, by, note)
+        // The worktree is on the ticket's host: read it through that host's
+        // worker when the host has one.
+        let host = ticket_host(&store, &self.config, ticket)?;
+        let git = self.git(&host, live.git)?;
+        crate::conductor::adopt(&store, &*git, &live.github, ticket, by, note)
     }
 
     fn stop_job(&self, ticket: TicketId, key: &str) -> Result<(), ConductorError> {
         let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
-        Ok(self.jobs(live.jobs).stop(key)?)
+        let host = &ticket_host(&store, &self.config, ticket)?;
+        Ok(self.jobs(host, live.jobs)?.stop(key)?)
+    }
+}
+
+/// The host a ticket's jobs run on: the one its `placed` names, else
+/// `[service] host`.
+pub fn ticket_host(store: &Store, config: &Config, ticket: TicketId) -> Result<String, StoreError> {
+    let events = store.events(ticket)?;
+    Ok(dispatcher::placed(&events)
+        .unwrap_or(&config.service.host)
+        .to_string())
+}
+
+/// A host not in `[hosts]` is down, never this process: a ticket placed on
+/// one waits, and nothing of it runs or stops here.
+fn known(config: &Config, host: &str) -> Result<(), PortError> {
+    match config.hosts.contains_key(host) {
+        true => Ok(()),
+        false => Err(PortError::HostDown {
+            host: host.to_string(),
+        }),
     }
 }
 
 impl LiveLanes {
-    /// The host's job runner: its worker's when it has a `worker_token`,
+    /// `host`'s git: its worker's when it has a `worker_token`, since its
+    /// worktrees are on its machine, otherwise `live`, in this process.
+    fn git(&self, host: &str, live: LiveGit) -> Result<Box<dyn Git>, PortError> {
+        known(&self.config, host)?;
+        Ok(match self.config.remote(host) {
+            true => Box::new(RemoteGit {
+                workers: self.workers.clone(),
+                host: host.to_string(),
+                main: live.main,
+            }),
+            false => Box::new(live),
+        })
+    }
+
+    /// `host`'s job runner: its worker's when it has a `worker_token`,
     /// otherwise `live`, in this process.
-    fn jobs(&self, live: LiveJobRunner) -> Box<dyn JobRunner> {
-        let host = &self.config.service.host;
-        let remote = self
-            .config
-            .hosts
-            .get(host)
-            .is_some_and(|host| host.worker_token.is_some());
-        match remote {
+    fn jobs(&self, host: &str, live: LiveJobRunner) -> Result<Box<dyn JobRunner>, PortError> {
+        known(&self.config, host)?;
+        let host = &host.to_string();
+        Ok(match self.config.remote(host) {
             true => Box::new(RemoteJobRunner {
                 workers: self.workers.clone(),
                 host: host.clone(),
                 policy: live,
             }),
             false => Box::new(live),
-        }
+        })
     }
 }
 
@@ -684,14 +770,15 @@ pub fn main() -> Result<(), ServiceError> {
     let store = Store::open_configured(&config, clock.clone())?;
     // A host whose jobs run in a worker is reserved once its worker first
     // registers; until then nothing launches there. Startup never waits on it.
-    let host = &config.service.host;
-    match config.hosts.get(host).and_then(|h| h.worker_token.as_ref()) {
-        Some(_) => {
-            shared.lock().awaiting.insert(host.clone());
-        }
-        None => {
-            let live = live_ports(&config, &yard, None, &TokenCache::default())?;
-            reserve_unfinished(&store, host, &shared, &live.jobs)?;
+    for host in config.hosts.keys() {
+        match config.remote(host) {
+            true => {
+                shared.lock().awaiting.insert(host.clone());
+            }
+            false => {
+                let live = live_ports(&config, &yard, None, &TokenCache::default())?;
+                reserve_unfinished(&store, host, &shared, &live.jobs)?;
+            }
         }
     }
     drop(store);
@@ -710,7 +797,7 @@ pub fn main() -> Result<(), ServiceError> {
             config: config.clone(),
             yard,
             shared: shared.clone(),
-            workers,
+
             silence: workers::SILENCE,
         };
         std::thread::spawn(move || workers.serve(tcp));
@@ -812,6 +899,148 @@ mod tests {
         assert_eq!(socket.as_os_str().len(), longest);
         let _listener = bind(&socket).unwrap();
         std::os::unix::net::UnixStream::connect(&socket).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adopt_reads_a_remote_hosts_worktree_through_its_worker() {
+        use crate::ports::git::Worktree;
+        let dir = temp_dir("adopt-git");
+        let text = crate::config::testing::text("yard.db")
+            .replacen(
+                "builds = 1\n",
+                "builds = 1\nworker_token = \"keys/lane.token\"\n",
+                1,
+            )
+            .replacen(
+                "[service]\n",
+                "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
+                1,
+            );
+        let config = Config::parse(&text, &dir).unwrap();
+        let host = config.service.host.clone();
+        assert!(config.remote(&host));
+        let lanes = LiveLanes {
+            config,
+            yard: PathBuf::from("yard"),
+            workers: Arc::new(Workers::default()),
+            tokens: TokenCache::default(),
+        };
+        // No worker is connected, and no such path exists here: the call
+        // goes to the worker (and finds the host down), it does not read
+        // yardd's own disk.
+        let worktree = Worktree {
+            path: dir.join("not-on-this-machine"),
+            branch: "yard/t-1".to_string(),
+        };
+        let git = lanes.git(&host, LiveGit::new(&dir, &dir)).unwrap();
+        let error = git.current_head(&worktree).unwrap_err();
+        assert!(matches!(error, PortError::HostDown { .. }), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_ticket_placed_on_a_host_gone_from_the_config_is_stopped_and_adopted_nowhere() {
+        let dir = temp_dir("gone-host");
+        let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+        let id = crate::store::testing::ticket(&store, "t", &[]).id;
+        let payload = serde_json::json!({"host": "gone-host"});
+        store
+            .append_event(id, dispatcher::PLACED, &payload)
+            .unwrap();
+        let lanes = LiveLanes {
+            config,
+            yard: PathBuf::from("yard"),
+            workers: Arc::new(Workers::default()),
+            tokens: TokenCache::default(),
+        };
+        let down = |error: &PortError| matches!(error, PortError::HostDown { host } if host == "gone-host");
+        // None of them falls back to this process's job runner or git.
+        let shared = Shared::new(1);
+        match lanes.stop_jobs(id, None, &shared) {
+            Err(ServiceError::Port(error)) if down(&error) => {}
+            other => panic!("stop_jobs: {other:?}"),
+        }
+        match lanes.stop_job(id, &format!("{id}-build-1-1")) {
+            Err(ConductorError::Port(error)) if down(&error) => {}
+            other => panic!("stop_job: {other:?}"),
+        }
+        match lanes.adopt(id, "flywheel", "fixed by hand") {
+            Err(ConductorError::Port(error)) if down(&error) => {}
+            other => panic!("adopt: {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adopting_a_ticket_placed_on_a_remote_host_reads_its_worktree_through_that_hosts_worker() {
+        use crate::conductor::{Event, ParkReason, ParkReport, Step};
+        use crate::ports::git::Worktree;
+        use crate::types::{CommitSha, PrNumber};
+        let dir = temp_dir("adopt-placed");
+        // yardd's own host runs in this process; far-host has a worker.
+        let text = crate::config::testing::text("yard.db")
+            .replacen(
+                "\n[github]\n",
+                "\n[hosts.far-host]\nlanes = 1\nbuilds = 1\nworker_token = \"keys/far.token\"\n\n[github]\n",
+                1,
+            )
+            .replacen(
+                "[service]\n",
+                "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
+                1,
+            );
+        let config = Config::parse(&text, &dir).unwrap();
+        assert!(!config.remote(&config.service.host));
+        assert!(config.remote("far-host"));
+        let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+        let id = crate::store::testing::ticket(&store, "t", &[]).id;
+        // The worktree's path is on far-host's machine, not this one.
+        let worktree = Worktree {
+            path: dir.join("on-far-host"),
+            branch: format!("yard/{id}"),
+        };
+        let record = [
+            Event::Other {
+                name: dispatcher::PLACED.to_string(),
+                payload: serde_json::json!({"host": "far-host"}),
+            },
+            Event::Claimed {
+                holder: holder("far-host"),
+                worktree,
+            },
+            Event::Pushed {
+                commit: CommitSha("c1".to_string()),
+            },
+            Event::PrOpened { pr: PrNumber(1) },
+            Event::Parked(ParkReport {
+                step: Step::WaitCi,
+                reason: ParkReason::HeadMoved,
+                seen: "the PR shows c2".to_string(),
+                logs: Vec::new(),
+            }),
+        ];
+        for event in record {
+            let (name, payload) = event.to_row().unwrap();
+            store.append_event(id, &name, &payload).unwrap();
+        }
+        let lanes = LiveLanes {
+            config,
+            yard: PathBuf::from("yard"),
+            workers: Arc::new(Workers::default()),
+            tokens: TokenCache::default(),
+        };
+        // far-host's worker is not connected: the adoption's first read goes
+        // to it and finds the host down. It does not read the path here.
+        let error = lanes.adopt(id, "flywheel", "fixed by hand").unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                ConductorError::Port(PortError::HostDown { host }) if host == "far-host"
+            ),
+            "{error}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
