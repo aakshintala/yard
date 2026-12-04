@@ -707,7 +707,7 @@ A thread is the unit that keeps one session. Every activation belongs to one thr
 | The role's standing thread with the owner (below) | That thread |
 | `improve` | Each run is its own thread |
 
-Table `threads`: `id`, `role`, `kind` (`ticket`, `topic`, `post`, `dm`, `improve`), `key`, `job` (the harness session, or NULL before the first activation), `fixed_hash`, `last_ended_at`, `compactions`, `reset_at`, `reset_why`. `activations` gains `thread_id`. Activations of one thread run one at a time (section 5).
+Table `threads`: `id`, `role`, `kind` (`ticket`, `topic`, `post`, `dm`, `improve`), `key`, `job` (the harness session, or NULL before the first activation), `fixed_hash`, `shown_seq` (the store sequence number the session's last prompt was built at), `last_ended_at`, `compactions`, `reset_at`, `reset_why`. `activations` gains `thread_id`. Activations of one thread run one at a time (section 5).
 
 - The thread's first activation starts a session with the full brief (section 6).
 - Every later activation resumes that session, however long ago the last one ended. Its prompt is the boundary prompt below.
@@ -731,10 +731,17 @@ State reaches a live session only at a boundary. Nothing is pushed while an acti
 | Boundary | What the session gets |
 |---|---|
 | The thread's first activation | The full brief (section 6) |
-| A later activation | The boundary prompt: the fixed part when it changed; what is new on the thread (the posts since, the park, the fired commitment); headlines since `last_ended_at`; the factory now (section 3, part 8); the ask |
+| A later activation | The boundary prompt: the fixed part when it changed; what is new on the thread (the posts since, the park, the fired commitment); what changed since `shown_seq` (below); the factory now (section 3, part 8); the ask |
 | After a compaction | The brief again without the subject, part 6 (After a compaction, below) |
 
-The decision guard (section 5) covers the race a boundary cannot: `seen_at` is set when a boundary prompt is built, as it is when a brief is.
+What changed since `shown_seq`, in a boundary prompt:
+- Headlines (below) of what the role's other sessions wrote.
+- Each decision, by any role, that part 7 of a brief built now would carry and that was recorded after `shown_seq`, whole, within `decisions_max_bytes`, with the part's left-out line.
+- Each lesson matching the subject that was added, rescoped or retired after `shown_seq`, within `lessons_matched_max_bytes`.
+
+`shown_seq` is the cursor. Every prompt `yardd` builds for a thread, whether a brief, a boundary prompt or a restore, reads the store at one sequence number and stores it. The next prompt starts from it, so a write made while an activation was running is in the next prompt and none is skipped.
+
+The decision guard (section 5) covers the race a boundary cannot: `seen_at` is set when a boundary prompt is built, as it is when a brief is, and that prompt has shown every decision the guard would have named.
 
 Rejected: pushing every sibling write into every live session as it happens. It interrupts work with news that is mostly unrelated and pays for it on every turn. Rejected: pull only, with no index. A session does not look for a decision it does not know was made.
 
@@ -743,6 +750,7 @@ Rejected: pushing every sibling write into every live session as it happens. It 
 A headline is one line for one write by another session of the same role: its kind, id, ticket or topic, age, and the first 150 bytes of its text. Writes that get a headline: a decision, a journal line, a commitment added, done or dropped, a lesson added, rescoped or retired, and a topic opened. A reply does not.
 
 - Order: writes on the thread's ticket first, then on tickets joined to it by a blocker edge, then in the same repo, then the rest; newest first within each.
+- In a boundary prompt: every such write after the thread's `shown_seq`.
 - Budget: `headlines_max_bytes` (default 3,000). Whole lines to the budget, then "<n> writes left out; `yard read --by <role> --since <time>`".
 - In a full brief, the headlines are the newest writes to the budget, journal lines left out because the journal part carries them.
 - The detail is pulled: `yard read --post <id>`, `yard journal show <id>`, `yard commitment show <id>`, `yard lesson show <id>`.
@@ -803,7 +811,7 @@ Whatever is not in a session's context can be looked up, and the brief says wher
 | Session logs | Every command a session ran and every message it read, word for word | The harness's own log files. `yard thread show <id>` prints the path of each session log of the thread; a journal line's `session` names its log |
 
 - `yard search <words> [--kind post|decision|journal|lesson|commitment] [--role <r>] [--ticket <id>] [--since <n>h|d]`: full-text search (SQLite FTS5) over the text of those records, newest first, 50 rows unless `--limit`.
-- `yard query "<select>"`: one read-only `SELECT` over the tables `yard query --schema` lists: `posts`, `topics`, `decisions`, `events`, `tickets`, `commitments`, `lessons`, `journal`, `activations`, `threads`, `misses`. It runs on a read-only connection whose authorizer refuses every other statement and table; `tokens` and the identity tables are never listed. At most 500 rows and 5 seconds. Only a role's or the owner's token may run it; a lane's is refused. A role's query sees only its own rows of `journal`.
+- `yard query "<select>"`: one read-only `SELECT` over the tables `yard query --schema` lists: `posts`, `topics`, `decisions`, `events`, `tickets`, `commitments`, `lessons`, `journal`, `activations`, `threads`, `misses`. It runs on a read-only connection whose authorizer refuses every other statement and table; `tokens` and the identity tables are never listed. At most 500 rows and 5 seconds. Only a role's or the owner's token may run it; a lane's is refused. An authorizer allows or refuses a table and cannot filter rows, so a role's query reads the journal only through the view `journal_own`, which `yardd` defines on that connection as the caller's rows; a read of `journal` that does not come through the view is refused. `yard search` filters journal lines the same way.
 - Session logs stay where the harness writes them, readable by the role's Unix user and no other role's or lane's. How long the harness keeps them is a setting of the role's account, raised at install; `yard` copies nothing.
 
 Reason: text stored word for word and searched by the session at the time of the question keeps what a summary written beforehand loses. The store already is such a log. What a role lacked was a free way to query it.
@@ -821,7 +829,7 @@ Rejected, for now: an archive that copies session logs into a database of its ow
 
 `yardd` writes the hook settings into the directory an activation runs in, a directory it owns for the role. It changes no setting of the role's account.
 
-A harness that cannot do the middle two gets the `restore` text at the head of the next boundary prompt instead, when the job's log shows a compaction since the last one.
+No session of a role runs on after a compaction without its state put back. On a harness that cannot do the middle two, a session is therefore never compacted on purpose: a thread whose last turn read more than half of `compact_window_tokens` is not resumed, and its next activation starts fresh from a full brief. An activation whose log shows a compaction that `restore` did not record is stopped with end reason `compacted`, its thread is reset, and the subject is started again fresh. If the test below fails on Claude Code, this is the rule there until it passes.
 
 UNVERIFIED, to be tested before R16 is built: that both hooks run in the mode `delegate` starts a session in; that settings in the working directory are honoured there without a prompt; and that an automatic compaction on resume behaves as one mid-session does.
 
@@ -1038,11 +1046,11 @@ Depends on: R5.
 
 Done when:
 - [ ] A migration adds `threads` and `activations.thread_id`; each activation gets its thread by the table of section 10; activations of one thread run one at a time.
-- [ ] A thread's later activation resumes its session through `delegate resume` with the boundary prompt of section 10: the fixed part when `fixed_hash` changed, what is new on the thread, headlines since `last_ended_at`, the factory now, the ask. `seen_at` is set when it is built.
+- [ ] A thread's later activation resumes its session through `delegate resume` with the boundary prompt of section 10: the fixed part when `fixed_hash` changed, what is new on the thread, what changed since `shown_seq` (headlines, decisions of part 7 by any role, matched lessons), the factory now, the ask. `seen_at` is set when it is built. Every prompt stores the sequence number it read the store at as `shown_seq`.
 - [ ] Headlines follow section 10: the kinds listed, the order, 150 bytes each, `headlines_max_bytes` (default 3000), and the left-out line. A full brief carries them without journal lines. `yard read --by <role> --since <time>` lists what the line names.
 - [ ] A session starts again from a full brief only when resume fails, the role's `model` changed, or after `yard thread reset`; `resumes` is set either way.
 - [ ] `yard thread list [--role <r>]` and `yard thread show <id>` exist; `show` prints the thread's activations and the path of each session log.
-- [ ] Tests: a decision by another session of the role on a joined ticket is the first headline of the next boundary prompt; a reply is not a headline; a changed charter reaches a resumed session whole and once; a thread reset starts fresh with the returning-subject block.
+- [ ] Tests: a decision by another session of the role on a joined ticket is the first headline of the next boundary prompt; a write made while the thread's activation was running is in its next boundary prompt; a `repo` decision by another role recorded while the thread was idle is in it whole; a reply is not a headline; a changed charter reaches a resumed session whole and once; a thread reset starts fresh with the returning-subject block.
 
 Depends on: R7, R14.
 
@@ -1052,7 +1060,7 @@ Done when:
 - [ ] `[roles.<name>]` gains `compact_window_tokens` (default 150000); `yardd` passes it to the harness on every activation job.
 - [ ] `yard activation compact-note` prints the summary instruction of section 10; `yard activation restore` prints the brief as built now without part 6, with the fixed part between its two lines, and records the compaction.
 - [ ] `yardd` writes the harness's hook settings into the role's activation directory so that both commands run at a compaction; it changes no account setting.
-- [ ] When the job's log shows a compaction that `restore` did not record, the next boundary prompt starts with the `restore` text.
+- [ ] An activation whose log shows a compaction that `restore` did not record is stopped with end reason `compacted`, its thread is reset and the subject starts again fresh. With `[roles] compaction_hooks = false`, a thread whose last turn read more than half the window is not resumed.
 - [ ] No `yard` command or brief text asks a session to compact itself.
 - [ ] `yard activation cost` reports, per day, compactions per thread, and wakes after the cache lifetime with the cache-write tokens of each.
 - [ ] Tests, with a stub harness: `restore` output equals a fresh brief of the same store without part 6; a commitment added after the session started is in it; the fixed part is byte-identical to the one in the first brief; a compaction is counted once.
@@ -1077,7 +1085,7 @@ Done when:
 - [ ] `yard search` exists with the filters of section 10, over an FTS5 index of posts, decisions, journal lines, lessons and commitments that is updated in the same transaction as each write; a migration builds it for existing rows.
 - [ ] `yard query "<select>"` runs one `SELECT` on a read-only connection with an authorizer that allows only the listed tables; any other statement, a second statement, `tokens` or an identity table is refused with the reason. 500 rows and 5 seconds are enforced.
 - [ ] `yard query --schema` prints the listed tables and their columns.
-- [ ] A lane token is refused both commands; a role's query returns no other role's journal lines.
+- [ ] A lane token is refused both commands. A role's query reads journal lines only through the view `journal_own`, defined on its connection as the caller's rows; `SELECT` on `journal` itself is refused, and a test shows a join or subquery cannot reach another role's lines.
 - [ ] `briefs/activation.md` names the three layers of section 10 and one example of each command.
 - [ ] `yard activation cost` reports, per day, the searches and queries a role ran and how many returned no rows.
 - [ ] Tests: an `INSERT`, a `PRAGMA`, an `ATTACH` and a read of `tokens` are each refused; a search finds a journal line by a word in its text; a query past 5 seconds is stopped.
