@@ -7044,3 +7044,58 @@ fn the_third_and_sixth_repair_on_a_ticket_each_report_to_the_taker_of_merge_conf
         );
     }
 }
+
+#[test]
+fn a_third_repair_whose_report_cannot_be_made_is_not_recorded_and_reports_once_retried() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    let reports = || {
+        world
+            .store
+            .read_posts(&PostFilter {
+                addressee: "flywheel",
+                after: 0,
+                kind: Some(PostKind::Report),
+                open_questions: false,
+            })
+            .unwrap()
+            .len()
+    };
+    for n in 1..=2 {
+        conflict_against(&world, n);
+        world.run(ticket);
+        let head = world.git.current_head(&world.worktree(ticket)).unwrap();
+        conflict_on(&world, &head.0);
+    }
+    conflict_against(&world, 3);
+    world.git.fail_next_diff_stat();
+    let _ = world.conductor("lane-a").run(ticket);
+    assert_eq!(times(&world, ticket, "merge.repaired"), 2);
+    assert_eq!(reports(), 0);
+    // The worker is back, the job's commit is in the worktree: the repair is
+    // judged again and reports with it.
+    world.git.leave_unchanged();
+    world.run(ticket);
+    assert_eq!(times(&world, ticket, "merge.repaired"), 3);
+    assert_eq!(reports(), 1);
+}
+
+#[test]
+fn a_conflict_against_the_same_main_after_an_unpark_gets_a_new_repair_job() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    world.git.set_repair(FakeRepair::NoCommit);
+    let Outcome::Park(_) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+
+    unpark(&world, ticket);
+    world.git.set_repair(FakeRepair::Merged);
+    conflict_in_widget(&world);
+    let report = world.run(ticket);
+    assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 2);
+    assert_eq!(times(&world, ticket, "merge.repaired"), 1);
+}

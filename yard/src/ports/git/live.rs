@@ -525,11 +525,94 @@ fn line_changes(diff: &str) -> LineChanges {
     changes
 }
 
-/// A conflict-marker line, as git writes them into a conflicted file.
-fn marker(line: &str) -> bool {
-    ["<<<<<<<", "=======", ">>>>>>>", "|||||||"]
-        .iter()
-        .any(|marker| line.starts_with(marker))
+/// A conflict-marker line of `kind` (one of `<`, `|`, `=`, `>`), as git
+/// writes it: seven of the character, then a space and a label, or nothing.
+/// The `=` marker has no label.
+fn marker(line: &str, kind: char) -> bool {
+    let rest = line.trim_start_matches(kind);
+    line.len() - rest.len() == 7 && (rest.is_empty() || (kind != '=' && rest.starts_with(' ')))
+}
+
+/// Where a removed line of a conflicted file stands among the conflict
+/// regions git's own merge left in it: the markers are the removed lines
+/// from `<<<<<<<` to `>>>>>>>`; a line that looks like one outside a region
+/// is the file's own. A removed line of exactly seven `=` inside a region
+/// cannot be told from the separator, and is taken for it.
+#[derive(Default)]
+struct Markers {
+    inside: bool,
+}
+
+impl Markers {
+    /// Whether the removed `line` is a conflict marker.
+    fn removed(&mut self, line: &str) -> bool {
+        match self.inside {
+            false if marker(line, '<') => {
+                self.inside = true;
+                true
+            }
+            true if marker(line, '>') => {
+                self.inside = false;
+                true
+            }
+            true => marker(line, '|') || marker(line, '='),
+            false => false,
+        }
+    }
+}
+
+/// The path of a `diff --git` header's `names` (what follows the keyword):
+/// git quotes a path with non-ASCII characters, tabs, newlines, quotes or
+/// backslashes in C style, each half separately. With no rename both halves
+/// are the path.
+fn header_path(names: &str) -> Option<String> {
+    if let Some(quoted) = names.strip_prefix('"') {
+        let (path, _) = unquote(quoted)?;
+        return Some(path.strip_prefix("a/")?.to_string());
+    }
+    let names = names.strip_prefix("a/")?;
+    names
+        .get(..names.len().saturating_sub(3) / 2)
+        .map(str::to_string)
+}
+
+/// The text of a C-style quoted string whose opening quote is already
+/// consumed, and what follows its closing quote.
+fn unquote(text: &str) -> Option<(String, &str)> {
+    let mut bytes = Vec::new();
+    let raw = text.as_bytes();
+    let mut at = 0;
+    while let Some(&byte) = raw.get(at) {
+        at += 1;
+        match byte {
+            b'"' => {
+                let path = String::from_utf8_lossy(&bytes).into_owned();
+                return Some((path, text.get(at..)?));
+            }
+            b'\\' => {
+                let escaped = *raw.get(at)?;
+                at += 1;
+                bytes.push(match escaped {
+                    b'a' => 7,
+                    b'b' => 8,
+                    b'f' => 12,
+                    b'n' => b'\n',
+                    b'r' => b'\r',
+                    b't' => b'\t',
+                    b'v' => 11,
+                    b'0'..=b'3' => {
+                        let digits = raw.get(at..at + 2)?;
+                        at += 2;
+                        let octal = [escaped, digits[0], digits[1]];
+                        u8::from_str_radix(std::str::from_utf8(&octal).ok()?, 8).ok()?
+                    }
+                    other => other,
+                });
+            }
+            other => bytes.push(other),
+        }
+    }
+    None
 }
 
 impl LiveGit {
@@ -540,7 +623,11 @@ impl LiveGit {
         worktree: &Worktree,
         commit: &CommitSha,
     ) -> Result<Vec<Remerged>, PortError> {
+        // The conflict style the user set is no business of the measure: the
+        // `diff3` base section is not a line the resolution dropped.
         let args = [
+            "-c",
+            "merge.conflictStyle=merge",
             "show",
             "--remerge-diff",
             "--format=",
@@ -551,18 +638,15 @@ impl LiveGit {
         ];
         let shown = self.git(&worktree.path, &args)?;
         let mut files: Vec<Remerged> = Vec::new();
+        let mut markers = Markers::default();
         let mut in_hunk = false;
         for line in shown.lines() {
-            if let Some(names) = line.strip_prefix("diff --git a/") {
-                // `<path> b/<path>`: with no rename both halves are the path.
-                let path = names
-                    .get(..names.len().saturating_sub(3) / 2)
-                    .unwrap_or(names)
-                    .to_string();
+            if let Some(names) = line.strip_prefix("diff --git ") {
                 files.push(Remerged {
-                    path,
+                    path: header_path(names).unwrap_or_else(|| names.to_string()),
                     ..Remerged::default()
                 });
+                markers = Markers::default();
                 in_hunk = false;
                 continue;
             }
@@ -574,10 +658,13 @@ impl LiveGit {
                     file.conflicted = true;
                 }
                 in_hunk = line.starts_with("@@ ");
-            } else if let Some(text) = line.strip_prefix('+') {
-                file.added += u32::from(!marker(text));
+            } else if line.starts_with("@@ ") {
+                // A later hunk of the file: its markers are the same regions.
+            } else if line.starts_with('+') {
+                file.added += 1;
             } else if let Some(text) = line.strip_prefix('-') {
-                file.removed += u32::from(!marker(text));
+                let is_marker = file.conflicted && markers.removed(text);
+                file.removed += u32::from(!is_marker);
             }
         }
         Ok(files)
@@ -653,7 +740,7 @@ impl LiveGit {
             let lost: Vec<usize> = lost.removed.iter().map(|(at, _)| *at).collect();
             let range = format!("{base}..{}", side.0);
             for (at, line) in &made.added {
-                if line.trim().is_empty() || !lost.contains(at) {
+                if !lost.contains(at) {
                     continue;
                 }
                 let main = match main {
@@ -668,11 +755,11 @@ impl LiveGit {
                 });
             }
             for (at, line) in &made.removed {
-                if line.trim().is_empty() || deleted.contains(at) {
+                if deleted.contains(at) {
                     continue;
                 }
                 let main = match main {
-                    true => Some(self.deleted_by(worktree, &range, line, file)?),
+                    true => Some(self.deleted_by(worktree, &base, &side.0, *at, file)?),
                     false => None,
                 };
                 undone.push(Undone {
@@ -704,20 +791,51 @@ impl LiveGit {
             .to_string())
     }
 
-    /// The subject of the newest commit in `range` that changed how often
-    /// `line` occurs in `file`: the one that deleted it.
+    /// The subject of the commit between `base` and `side` that deleted line
+    /// `at` of `file`'s version at `base`: the first commit after the last
+    /// one that still held that line, found by a reverse blame.
     fn deleted_by(
         &self,
         worktree: &Worktree,
-        range: &str,
-        line: &str,
+        base: &str,
+        side: &str,
+        at: usize,
         file: &str,
     ) -> Result<String, PortError> {
-        let spec = format!(":(literal){file}");
-        let pickaxe = format!("-S{line}");
-        let args = ["log", "--format=%s", &pickaxe, range, "--", &spec];
-        let log = self.git(&worktree.path, &args)?;
-        Ok(log.lines().next().unwrap_or("a commit on main").to_string())
+        let fallback = "a commit on main".to_string();
+        let (path, range, lines) = (
+            &worktree.path,
+            format!("{base}..{side}"),
+            format!("{at},{at}"),
+        );
+        let args = [
+            "blame",
+            "--reverse",
+            "--porcelain",
+            "-L",
+            &lines,
+            &range,
+            "--",
+            file,
+        ];
+        let blame = self.git(path, &args)?;
+        let Some(last) = blame.split_whitespace().next() else {
+            return Ok(fallback);
+        };
+        let after = format!("{last}..{side}");
+        let args = [
+            "rev-list",
+            "--reverse",
+            "--topo-order",
+            "--ancestry-path",
+            &after,
+        ];
+        let walked = self.git(path, &args)?;
+        let Some(first) = walked.lines().next() else {
+            return Ok(fallback);
+        };
+        let subject = self.git(path, &["show", "--no-patch", "--format=%s", first])?;
+        Ok(subject.lines().next().map_or(fallback, str::to_string))
     }
 }
 
@@ -1207,6 +1325,7 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
 
+    use super::header_path;
     use super::{LiveGit, NOTHING_TO_COMMIT};
     use crate::ports::PortError;
     use crate::ports::git::{Git, MergeMain, Resolution, Undone, Worktree};
@@ -1779,24 +1898,55 @@ mod tests {
         resolved: &[u8],
         extra: &[(&str, &str)],
     ) -> Resolution {
+        resolved_in(
+            "file",
+            &[],
+            base,
+            mine,
+            &[theirs],
+            &[subject],
+            resolved,
+            extra,
+        )
+    }
+
+    /// [`resolved_as`] for the file `name`, with `config` set in the repo
+    /// and one commit on main per entry of `theirs`, each with the subject
+    /// at the same place in `subjects`.
+    #[allow(clippy::too_many_arguments)]
+    fn resolved_in(
+        name: &str,
+        config: &[(&str, &str)],
+        base: &[u8],
+        mine: &[u8],
+        theirs: &[&[u8]],
+        subjects: &[&str],
+        resolved: &[u8],
+        extra: &[(&str, &str)],
+    ) -> Resolution {
         let sandbox = Sandbox::new();
         let seed = sandbox.checkout("base");
-        fs::write(seed.join("file"), base).unwrap();
+        fs::write(seed.join(name), base).unwrap();
         sandbox.write(&seed, "work", "one\n");
         sandbox.run(&seed, &["add", "--all"]);
         sandbox.run(&seed, &["commit", "--quiet", "-m", "base"]);
         sandbox.run(&seed, &["push", "--quiet", "origin", "main"]);
         let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
-        fs::write(worktree.path.join("file"), mine).unwrap();
+        for (key, value) in config {
+            sandbox.run(&worktree.path, &["config", key, value]);
+        }
+        fs::write(worktree.path.join(name), mine).unwrap();
         sandbox.git.commit(&worktree, "t-7: work").unwrap();
         let other = sandbox.checkout("other");
-        fs::write(other.join("file"), theirs).unwrap();
-        sandbox.run(&other, &["commit", "--quiet", "-am", subject]);
+        for (text, subject) in theirs.iter().zip(subjects) {
+            fs::write(other.join(name), text).unwrap();
+            sandbox.run(&other, &["commit", "--quiet", "-am", subject]);
+        }
         sandbox.run(&other, &["push", "--quiet", "origin", "main"]);
         let MergeMain::Conflict { .. } = sandbox.git.merge_main(&worktree).unwrap() else {
             panic!("expected a conflict");
         };
-        fs::write(worktree.path.join("file"), resolved).unwrap();
+        fs::write(worktree.path.join(name), resolved).unwrap();
         for (file, text) in extra {
             sandbox.write(&worktree.path, file, text);
         }
@@ -1876,6 +2026,128 @@ mod tests {
                 ("file".to_string(), true, 0, 0),
                 ("work".to_string(), false, 1, 1)
             ]
+        );
+    }
+
+    #[test]
+    fn a_conflicted_file_with_a_quoted_name_is_measured_by_its_own_path() {
+        let (mine, theirs) = (lines("mine", 5), lines("theirs", 5));
+        let more = format!("{mine}{theirs}{}", lines("new", 101));
+        let resolution = resolved_in(
+            "caf\u{e9}.rs",
+            &[],
+            b"base\n",
+            mine.as_bytes(),
+            &[theirs.as_bytes()],
+            &["main moves"],
+            more.as_bytes(),
+            &[],
+        );
+        assert_eq!(resolution.conflicted, ["caf\u{e9}.rs"]);
+        assert_eq!(
+            counts(&resolution),
+            [("caf\u{e9}.rs".to_string(), true, 101, 0)]
+        );
+    }
+
+    #[test]
+    fn header_paths_are_unquoted() {
+        assert_eq!(
+            header_path("\"a/caf\\303\\251.rs\" \"b/caf\\303\\251.rs\"").as_deref(),
+            Some("caf\u{e9}.rs")
+        );
+        assert_eq!(
+            header_path("\"a/a\\tb\\\"c\" \"b/a\\tb\\\"c\"").as_deref(),
+            Some("a\tb\"c")
+        );
+        assert_eq!(header_path("a/x y b/x y").as_deref(), Some("x y"));
+    }
+
+    #[test]
+    fn lines_that_look_like_markers_outside_a_conflict_region_are_counted() {
+        // 101 separator lines the resolution drops from the file's own text.
+        let rule = "=========\n".repeat(100) + "======= note\n";
+        let (mine, theirs) = (format!("{rule}mine\n"), "theirs\n".to_string());
+        let resolution = resolved_as(
+            format!("{rule}base\n").as_bytes(),
+            mine.as_bytes(),
+            theirs.as_bytes(),
+            "main moves",
+            b"mine\n",
+            &[],
+        );
+        // The 101 rule lines and main's `theirs`.
+        assert_eq!(counts(&resolution), [("file".to_string(), true, 0, 102)]);
+    }
+
+    #[test]
+    fn the_diff3_base_section_is_not_a_dropped_line() {
+        let (base, mine, theirs) = (lines("base", 50), lines("mine", 50), lines("theirs", 50));
+        let both = format!("{mine}{theirs}");
+        let resolution = resolved_in(
+            "file",
+            &[("merge.conflictStyle", "diff3")],
+            base.as_bytes(),
+            mine.as_bytes(),
+            &[theirs.as_bytes()],
+            &["main moves"],
+            both.as_bytes(),
+            &[],
+        );
+        assert_eq!(counts(&resolution), [("file".to_string(), true, 0, 0)]);
+    }
+
+    #[test]
+    fn a_dropped_or_restored_blank_line_is_undone() {
+        let resolution = resolved_as(
+            b"a\nb\nc\n",
+            b"a\nB\nc\n",
+            b"a\n\nc\n",
+            "main writes a blank",
+            b"a\nB\nc\n",
+            &[],
+        );
+        assert_eq!(
+            resolution.undone,
+            [undone("file", false, Some("main writes a blank"), "")]
+        );
+        let resolution = resolved_as(
+            b"a\n\nc\nd\n",
+            b"a\n\nC\nd\n",
+            b"a\nT\nc\nd\n",
+            "main drops the blank",
+            b"a\n\nC\nT\nd\n",
+            &[],
+        );
+        assert!(
+            resolution
+                .undone
+                .contains(&undone("file", true, Some("main drops the blank"), "")),
+            "{:?}",
+            resolution.undone
+        );
+    }
+
+    #[test]
+    fn a_restored_line_names_the_commit_that_deleted_it_not_the_last_to_change_its_count() {
+        // Main deletes the first `x`, then the second; the resolution brings
+        // back only the first.
+        let resolution = resolved_in(
+            "file",
+            &[],
+            b"a\nx\nb\nx\nc\n",
+            b"a\nX\nb\nx\nc\n",
+            &[b"a\nb\nx\nc\n", b"a\nb\nc\n"],
+            &["main drops the first x", "main drops the second x"],
+            b"a\nx\nb\nc\n",
+            &[],
+        );
+        assert!(
+            resolution
+                .undone
+                .contains(&undone("file", true, Some("main drops the first x"), "x")),
+            "{:?}",
+            resolution.undone
         );
     }
 

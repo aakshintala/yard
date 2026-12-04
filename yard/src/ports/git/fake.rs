@@ -25,6 +25,7 @@ pub struct FakeGit {
     /// The next `merge_main` fails, as a pass that dies after its worktree
     /// is made.
     fail_merge: Cell<bool>,
+    fail_diff_stat: Cell<bool>,
     /// How many times `worktree` was called.
     worktrees: Cell<u32>,
     /// The tickets with a worktree now, and how many were made in all: a
@@ -91,6 +92,7 @@ impl FakeGit {
             removed: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
             fail_merge: Cell::new(false),
+            fail_diff_stat: Cell::new(false),
             worktrees: Cell::new(0),
             existing: RefCell::new(Vec::new()),
             made: Cell::new(0),
@@ -208,6 +210,11 @@ impl FakeGit {
 
     pub fn fail_next_merge_main(&self) {
         self.fail_merge.set(true);
+    }
+
+    /// The next `diff_stat` fails, as when the worker is gone.
+    pub fn fail_next_diff_stat(&self) {
+        self.fail_diff_stat.set(true);
     }
 
     /// How many times `worktree` was called: each returns the ticket's one
@@ -368,6 +375,12 @@ impl Git for FakeGit {
     }
 
     fn diff_stat(&self, _worktree: &Worktree) -> Result<String, PortError> {
+        if self.fail_diff_stat.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "diff_stat failed".to_string(),
+            });
+        }
         Ok(self.diff_stat.borrow().clone())
     }
 

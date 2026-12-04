@@ -488,7 +488,27 @@ impl Conductor<'_> {
         commit: &CommitSha,
     ) -> Result<(), ConductorError> {
         let resolved = self.merge_resolved(worktree, commit)?;
-        self.append_merge_resolved(ticket, event, resolved)
+        self.append_merge_resolved(ticket, event, resolved, None)
+    }
+
+    /// Record that merging `main` conflicted in `files`, with the ticket's
+    /// newest job, so the repair adopts only a job started after it.
+    fn start_merge_repair(
+        &self,
+        ticket: TicketId,
+        main: CommitSha,
+        files: Vec<String>,
+    ) -> Result<(), ConductorError> {
+        let after_job = self.store.jobs(ticket)?.last().map(|job| job.id);
+        self.append(
+            ticket,
+            &Event::MergeRepairStarted {
+                main,
+                files,
+                after_job,
+            },
+        )?;
+        Ok(())
     }
 
     /// [`Conductor::append_merge`] with the `merge.resolved` already worked
@@ -498,12 +518,18 @@ impl Conductor<'_> {
         ticket: TicketId,
         event: Event,
         resolved: Option<Event>,
+        report: Option<NewPost>,
     ) -> Result<(), ConductorError> {
         let mut rows = vec![row(&event)?];
         if let Some(resolved) = resolved {
             rows.push(row(&resolved)?);
         }
-        self.store.append_held_all(self.held(ticket), &rows)?;
+        match report {
+            Some(post) => self
+                .store
+                .append_held_all_posting(self.held(ticket), &rows, &post)?,
+            None => self.store.append_held_all(self.held(ticket), &rows)?,
+        }
         Ok(())
     }
 
@@ -870,8 +896,7 @@ impl Conductor<'_> {
                     // A conflict goes to the merge repair, as at the CI wait:
                     // the merge stays in progress for its job.
                     MergeMain::Conflict { main, paths } => {
-                        let files = paths;
-                        self.append(ticket.id, &Event::MergeRepairStarted { main, files })?;
+                        self.start_merge_repair(ticket.id, main, paths)?;
                         return Ok(());
                     }
                     MergeMain::UpToDate => {}
@@ -973,8 +998,7 @@ impl Conductor<'_> {
                         return Ok(());
                     }
                     MergeMain::Conflict { main, paths } => {
-                        let files = paths;
-                        self.append(ticket.id, &Event::MergeRepairStarted { main, files })?;
+                        self.start_merge_repair(ticket.id, main, paths)?;
                         return Ok(());
                     }
                     MergeMain::UpToDate if behind => {
@@ -1681,6 +1705,7 @@ impl Conductor<'_> {
             .jobs(ticket.id)?
             .into_iter()
             .rev()
+            .take_while(|job| pending.after_job.is_none_or(|after| job.id > after))
             .find(|job| job.kind == JobKind::Fix && job.commit.as_ref() == Some(main));
         let finished = match newest {
             Some(job) if job.state.is_some() => {
@@ -1769,10 +1794,13 @@ impl Conductor<'_> {
                     main: main.clone(),
                     files: pending.files.clone(),
                 };
-                self.append_merge_resolved(ticket.id, event, resolved)?;
-                if repairs.len().is_multiple_of(REPAIRS_REPORTED) {
-                    self.report_repairs(ticket, worktree, &repairs)?;
-                }
+                // The report lands in the transaction that records the repair,
+                // so a failure before it leaves the repair to judge again.
+                let report = match repairs.len().is_multiple_of(REPAIRS_REPORTED) {
+                    true => Some(self.repairs_report(ticket, worktree, &repairs)?),
+                    false => None,
+                };
+                self.append_merge_resolved(ticket.id, event, resolved, report)?;
                 return Ok(());
             }
         };
@@ -1789,16 +1817,16 @@ impl Conductor<'_> {
         }))
     }
 
-    /// A ticket's every [`REPAIRS_REPORTED`]th repaired merge: a `report` to
+    /// A ticket's every [`REPAIRS_REPORTED`]th repaired merge: the `report` to
     /// the role that takes `merge_conflict` parks, with the count, the size
     /// of the branch's diff against main and the files each repair met. It
     /// stops nothing: whether to split the branch is that role's call.
-    fn report_repairs(
+    fn repairs_report(
         &self,
         ticket: &Ticket,
         worktree: &Worktree,
         repairs: &[Repaired],
-    ) -> Result<(), ConductorError> {
+    ) -> Result<NewPost, ConductorError> {
         let stat = self.git.diff_stat(worktree)?;
         let mut body = format!(
             "{} has had {} conflicts with main repaired. Its diff against main: {stat}. The \
@@ -1817,15 +1845,14 @@ impl Conductor<'_> {
         body.push_str(
             "\n\nNothing is stopped. A wide branch that keeps conflicting may be one to split.",
         );
-        self.store.new_post(&NewPost {
+        Ok(NewPost {
             sender: REPORT_SENDER.to_string(),
             addressee: Some(self.store.park_taker("merge_conflict", ticket.id)?),
             kind: PostKind::Report,
             ticket: Some(ticket.id),
             reply_to: None,
             body,
-        })?;
-        Ok(())
+        })
     }
 
     /// The local check failed. When every test it names fails on the base
@@ -2642,7 +2669,11 @@ fn undone_section(ticket: &Ticket, resolution: &Resolution) -> String {
                 Some(subject) => format!("main's commit \"{subject}\""),
                 None => format!("this ticket ({})", ticket.id),
             };
-            text.push_str(&format!("  - {what} {by}: `{}`\n", undone.line));
+            let line = match undone.line.trim().is_empty() {
+                true => format!("(a blank line, {:?})", undone.line),
+                false => format!("`{}`", undone.line),
+            };
+            text.push_str(&format!("  - {what} {by}: {line}\n"));
         }
     }
     text

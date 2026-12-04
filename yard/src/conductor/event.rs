@@ -100,7 +100,15 @@ pub enum Event {
     /// the merge step or before a rerun. The merge is left in progress in
     /// the worktree and a fix job is sent to finish it, every time.
     #[serde(rename = "merge.repair_started")]
-    MergeRepairStarted { main: CommitSha, files: Vec<String> },
+    MergeRepairStarted {
+        main: CommitSha,
+        files: Vec<String>,
+        /// The ticket's newest job when the repair started: only a fix job
+        /// after it belongs to this repair, so an earlier attempt on the
+        /// same main, parked and unparked, is not adopted.
+        #[serde(default)]
+        after_job: Option<JobId>,
+    },
     /// The fix job `job` finished the merge of `main`: `commit`, a merge
     /// commit of the head before and `main` with no marker left in `files`,
     /// is the new head. The reviews before it still count: the review of

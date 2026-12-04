@@ -167,6 +167,9 @@ pub struct MergeRepair {
     pub files: Vec<String>,
     /// The fix job, once it finished the merge.
     pub job: Option<JobId>,
+    /// The ticket's newest job when the repair started; see
+    /// [`Event::MergeRepairStarted`].
+    pub after_job: Option<JobId>,
 }
 
 /// A merge of main a fix job finished (`merge.repaired`).
@@ -344,11 +347,16 @@ impl Facts {
                     facts.head_job = None;
                     facts.check_failed = None;
                 }
-                Event::MergeRepairStarted { main, files } => {
+                Event::MergeRepairStarted {
+                    main,
+                    files,
+                    after_job,
+                } => {
                     facts.merge_repair = Some(MergeRepair {
                         main: main.clone(),
                         files: files.clone(),
                         job: None,
+                        after_job: *after_job,
                     });
                 }
                 // A model wrote this merge: its `merge.resolved` sends the
@@ -367,6 +375,7 @@ impl Facts {
                         main: main.clone(),
                         files: files.clone(),
                         job: Some(*job),
+                        after_job: None,
                     });
                     facts.repairs.push(Repaired {
                         main: main.clone(),
@@ -1855,6 +1864,7 @@ mod tests {
             Event::MergeRepairStarted {
                 main: sha("main1"),
                 files: files.clone(),
+                after_job: None,
             },
             Event::MergeRepaired {
                 job: JobId(8),
@@ -1984,6 +1994,7 @@ mod tests {
         events.push(Event::MergeRepairStarted {
             main: sha("main1"),
             files: vec!["src/lib.rs".to_string()],
+            after_job: None,
         });
         events.push(Event::Parked(ParkReport {
             step: Step::WaitCi,
