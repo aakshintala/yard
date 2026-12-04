@@ -65,6 +65,7 @@ Rejected: letting quota fall through to a cheaper tier. A deep ticket built on t
 | `quota_key` | Optional. A limit inside the provider that applies to this model alone, when the provider has one |
 | `weight` | Optional, default 1. What a token on this entry costs against a token on the list's cheapest, for the spend brake (section 3) |
 | `display` | Optional. The model's name as a reader should see it. Used by the console only |
+| `harness` | Optional. The program the job's model runs in, where a ticket may need to avoid one (`not-harness:<name>`, move.md). Read by that mark only |
 
 An entry is a model at an effort, so one model at two efforts is two entries, written `<model>:<effort>` wherever an entry is named. Two entries on one provider run out together, so quota never moves a job from one to the other; the second is there for a role to choose (section 3).
 

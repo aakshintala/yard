@@ -24,6 +24,8 @@ use crate::ports::job_runner::live::{
 pub struct Check {
     pub name: String,
     pub problem: Option<String>,
+    /// What a check that passed could not see for itself.
+    pub note: Option<String>,
 }
 
 impl Check {
@@ -31,6 +33,7 @@ impl Check {
         Check {
             name: name.into(),
             problem: result.err(),
+            note: None,
         }
     }
 }
@@ -100,15 +103,18 @@ pub fn start_checks(config: &Config) -> Vec<Check> {
 /// `PATH`.
 pub fn all_checks(config: &Config) -> Vec<Check> {
     let mut checks = start_checks(config);
-    for (table, app) in [
-        ("[github.agents]", &config.github.agents),
-        ("[github.reviewer]", &config.github.reviewer),
+    let loaded = || yardd_keys(config);
+    for (name, app) in [
+        ("agents", &config.github.agents),
+        ("reviewer", &config.github.reviewer),
     ] {
-        checks.push(Check::new(
-            format!("{table} key_path"),
-            key_file(&app.key_path),
-        ));
+        checks.push(key_check(name, app, &loaded));
     }
+    let signed = config.console.as_ref().is_some_and(|c| c.signed_writes);
+    checks.push(Check::new(
+        format!("[console] signed_writes = {signed}"),
+        Ok(()),
+    ));
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.timeout = Duration::from_secs(30);
     let path = jobs_path(config);
@@ -257,6 +263,52 @@ fn executable(program: &Path, path: &OsString) -> Result<(), String> {
 /// Whether an App key file is a regular file this process can open and no
 /// other user can read or write. Opened, never read: yardd reads it only to
 /// sign.
+/// The check of one App's key. A `key_path` is checked here. A
+/// `key_credential` is readable only by `yardd`'s unit, so `yardd` is asked
+/// which keys it loaded; `loaded` answers that, or why it cannot.
+fn key_check(
+    name: &str,
+    app: &crate::config::App,
+    loaded: &dyn Fn() -> Result<Vec<String>, String>,
+) -> Check {
+    let table = format!("[github.{name}]");
+    if let Some(path) = &app.key_path {
+        return Check::new(format!("{table} key_path"), key_file(path));
+    }
+    let check = format!("{table} key_credential");
+    match loaded() {
+        Ok(keys) if keys.iter().any(|key| key == name) => Check::new(check, Ok(())),
+        Ok(_) => Check::new(
+            check,
+            Err("yardd says it did not load this key".to_string()),
+        ),
+        Err(why) => Check {
+            note: Some(format!(
+                "cannot check: {why}; systemd loads the key for yardd, which refuses to \
+                 start without it"
+            )),
+            ..Check::new(check, Ok(()))
+        },
+    }
+}
+
+/// The App keys the running `yardd` loaded, from its status.
+fn yardd_keys(config: &Config) -> Result<Vec<String>, String> {
+    let request = crate::service::server::Request {
+        command: crate::cli::Command::Status {
+            role: None,
+            doing: None,
+            waiting: Vec::new(),
+        },
+        stdin: String::new(),
+        token: None,
+    };
+    let output = crate::service::server::ask(&config.service.socket, &request)
+        .map_err(|_| "yardd is not answering".to_string())?;
+    serde_json::from_value(output.value["keys"].clone())
+        .map_err(|error| format!("yardd's status names no keys: {error}"))
+}
+
 fn key_file(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let shown = |error: std::io::Error| format!("{}: {error}", path.display());
@@ -364,7 +416,10 @@ pub fn cli(args: impl IntoIterator<Item = OsString>) -> u8 {
     let checks = all_checks(&config);
     for check in &checks {
         let _ = match &check.problem {
-            None => writeln!(out, "ok   {}", check.name),
+            None => match &check.note {
+                None => writeln!(out, "ok   {}", check.name),
+                Some(note) => writeln!(out, "ok   {}: {note}", check.name),
+            },
             Some(problem) => writeln!(out, "FAIL {}: {problem}", check.name),
         };
     }

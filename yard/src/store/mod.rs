@@ -13,6 +13,7 @@ mod filings;
 mod github_calls;
 mod lessons;
 mod owner;
+mod owner_said;
 mod parks;
 mod posts;
 mod reviews;
@@ -38,7 +39,7 @@ use crate::types::{TicketId, Timestamp};
 
 pub use claims::{Claim, Held};
 pub use commitments::{Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD};
-pub use decisions::{Decision, DecisionKind};
+pub use decisions::{Decision, DecisionKind, round_limit_acknowledgement};
 pub use events::EventRow;
 pub use experiment::{Miss, MissKind, SessionDay};
 pub use github_calls::GithubCall;
@@ -46,7 +47,10 @@ pub use lessons::{
     Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject, SubjectKind, render_always,
 };
 pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerAnswer, OwnerCredential, Session};
-pub use parks::{PARK_MOVED, Park, ParkRouting, last_record};
+pub use owner_said::{
+    DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
+};
+pub use parks::{PARK_MOVED, Park, ParkRouting, is_annotation, last_record};
 pub use posts::{NewPost, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic};
 pub use reviews::{Cause, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
@@ -106,6 +110,9 @@ pub enum StoreError {
     },
     #[error("{reason}")]
     Refused { ticket: TicketId, reason: String },
+    /// An owner answer recorded in session, or its retraction, refused.
+    #[error("{0}")]
+    OwnerSaid(String),
     #[error(
         "\"{0}\" is not a name: use lowercase letters, digits and hyphens, starting with a letter"
     )]
@@ -236,6 +243,8 @@ pub struct Store {
     ending: std::cell::RefCell<Option<runs::JobEnd>>,
     /// Who takes each park: from config in `yardd` and the CLI.
     routing: ParkRouting,
+    /// Each repo's `environment_hints`, added to the park of its tickets.
+    hints: std::collections::BTreeMap<String, Vec<crate::config::EnvironmentHint>>,
 }
 
 impl Store {
@@ -283,7 +292,8 @@ impl Store {
         clock: Arc<dyn Clock>,
     ) -> Result<Store, StoreError> {
         let store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?
-            .with_routing(config.park_routing());
+            .with_routing(config.park_routing())
+            .with_environment_hints(config);
         store.route_backfilled()?;
         Ok(store)
     }
@@ -311,6 +321,7 @@ impl Store {
             clock,
             ending: Default::default(),
             routing: ParkRouting::default(),
+            hints: Default::default(),
         };
         store.migrate()?;
         Ok(store)
@@ -741,6 +752,7 @@ mod tests {
             clock: Arc::new(SystemClock),
             ending: Default::default(),
             routing: Default::default(),
+            hints: Default::default(),
         };
         store
             .conn
@@ -1059,6 +1071,7 @@ mod tests {
             clock: Arc::new(SystemClock),
             ending: Default::default(),
             routing: Default::default(),
+            hints: Default::default(),
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),
