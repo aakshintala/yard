@@ -8,7 +8,7 @@
 use crate::config::{ASK_MAX_BYTES, PREAMBLE_MAX_BYTES, Role};
 use crate::store::{
     ALWAYS_HEADING, Commitment, CommitmentState, Decision, DecisionKind, EarlierActivation, Lesson,
-    Matched, Post, RepoDecision, Store, StoreError, Subject, SubjectKind, Trigger, always_part_len,
+    Matched, Post, RepoDecision, Store, StoreError, Subject, SubjectKind, always_part_len,
     render_always,
 };
 use crate::types::{TicketId, Timestamp};
@@ -161,20 +161,7 @@ fn about(store: &Store, subject: Subject) -> Result<About, BriefError> {
         SubjectKind::Park => (Some(park_event(store, id)?.ticket), None, None),
         SubjectKind::Due => {
             let commitment = store.commitment(id)?;
-            // A commitment on a topic or a kind of post names no ticket. A
-            // topic's own ticket comes first, even when the closing answer
-            // names another; for a kind of post, the post that fired it is
-            // about the one the matching post was.
-            let fired = commitment
-                .fired_post
-                .map(|post| store.post(post).map(|post| post.ticket))
-                .transpose()?
-                .flatten();
-            let topic = match Trigger::parse(&commitment.trigger) {
-                Ok(Trigger::TopicClosed(root)) => store.topic(root)?.root.ticket,
-                _ => None,
-            };
-            (commitment.ticket.or(topic).or(fired), None, None)
+            (store.commitment_ticket(&commitment)?, None, None)
         }
         SubjectKind::Improve => return Err(BriefError::Improve),
     };
@@ -2698,6 +2685,13 @@ mod tests {
         let b = ticket(&store, "other", &[]).id;
         decide(&store, Some(a), "RULE ON A", NewReach::default());
         decide(&store, Some(b), "RULE ON B", NewReach::default());
+        let repo_rule_a = NewReach {
+            repos: vec![REPO.to_string()],
+            ..repo_rule(REPO)
+        };
+        decide(&store, Some(a), "REPO RULE", repo_rule_a);
+        lesson(&store, &[&format!("ticket:{a}")], "LESSON ON A");
+        lesson(&store, &[&format!("ticket:{b}")], "LESSON ON B");
         let root = write(&store, PostKind::Question, Some(a), "A topic?");
         let on_topic = store
             .add_commitment(ROLE, &format!("topic:{}:closed", root.id), "follow up", 30)
@@ -2711,11 +2705,42 @@ mod tests {
             body: "Done.".to_string(),
         };
         store.new_post(&answer).unwrap();
-        assert!(store.commitment(on_topic.id).unwrap().fired_post.is_some());
+        let fired = store.commitment(on_topic.id).unwrap();
+        assert!(fired.fired_post.is_some());
+        assert_eq!(fired.ticket, None);
         let built = brief(&store, &format!("due:{}", on_topic.id));
         let decisions = part(&built, "Decisions");
         assert!(decisions.contains("RULE ON A"), "{decisions}");
+        assert!(decisions.contains("REPO RULE"), "{decisions}");
         assert!(!decisions.contains("RULE ON B"), "{decisions}");
+        let text = built.text();
+        assert!(text.contains("LESSON ON A"), "{text}");
+        assert!(!text.contains("LESSON ON B"), "{text}");
+    }
+
+    #[test]
+    fn a_post_commitment_fired_by_a_ticketed_post_takes_that_posts_ticket() {
+        let (store, _clock) = store();
+        let a = ticket(&store, "subject", &[]).id;
+        let b = ticket(&store, "other", &[]).id;
+        decide(&store, Some(a), "RULE ON A", NewReach::default());
+        decide(&store, Some(b), "RULE ON B", NewReach::default());
+        lesson(&store, &[&format!("ticket:{a}")], "LESSON ON A");
+        lesson(&store, &[&format!("ticket:{b}")], "LESSON ON B");
+        let on_post = store
+            .add_commitment(ROLE, "post:note", "answer the note", 30)
+            .unwrap();
+        write(&store, PostKind::Note, Some(a), "A note.");
+        let fired = store.commitment(on_post.id).unwrap();
+        assert!(fired.fired_post.is_some());
+        assert_eq!(fired.ticket, None);
+        let built = brief(&store, &format!("due:{}", on_post.id));
+        let decisions = part(&built, "Decisions");
+        assert!(decisions.contains("RULE ON A"), "{decisions}");
+        assert!(!decisions.contains("RULE ON B"), "{decisions}");
+        let text = built.text();
+        assert!(text.contains("LESSON ON A"), "{text}");
+        assert!(!text.contains("LESSON ON B"), "{text}");
     }
 
     #[test]

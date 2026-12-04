@@ -722,7 +722,7 @@ impl Store {
             (SubjectKind::Due, Some(id)) => {
                 let commitment = self.commitment(id)?;
                 let text = format!("{}\n{}", commitment.trigger, commitment.text);
-                (commitment.ticket, text)
+                (self.commitment_ticket(&commitment)?, text)
             }
             (SubjectKind::Improve, _) => (None, String::new()),
             (_, None) => return Err(StoreError::BadSubject(subject.to_string())),

@@ -453,6 +453,28 @@ impl Store {
             .ok_or(StoreError::NoCommitment(id))
     }
 
+    /// The ticket a commitment is about: the one in its row, else the
+    /// ticket of the topic root for a `topic:<id>:closed` trigger (even when
+    /// the closing answer names another), else the ticket of the post that
+    /// fired it.
+    pub fn commitment_ticket(
+        &self,
+        commitment: &Commitment,
+    ) -> Result<Option<TicketId>, StoreError> {
+        if commitment.ticket.is_some() {
+            return Ok(commitment.ticket);
+        }
+        if let Ok(Trigger::TopicClosed(root)) = Trigger::parse(&commitment.trigger)
+            && let Some(ticket) = self.topic(root)?.root.ticket
+        {
+            return Ok(Some(ticket));
+        }
+        match commitment.fired_post {
+            Some(post) => Ok(self.post(post)?.ticket),
+            None => Ok(None),
+        }
+    }
+
     /// Commitments, oldest first: of `role` when given, in `states`.
     pub fn commitments(
         &self,
