@@ -205,8 +205,8 @@ pub enum IssueClose {
 pub trait GitHub {
     /// Open a PR for the branch. Idempotent by repo and branch: when the
     /// branch already has an open PR, an adapter returns that PR and opens
-    /// nothing but its body, which it sets to the request's: a PR opened by
-    /// hand, or before the caller recorded it, may hold an older one.
+    /// nothing but its title and body, which it sets to the request's: a PR
+    /// opened by hand, or before the caller recorded it, may hold older ones.
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError>;
 
     /// The PR whose head is `branch`: the open one when there is one, else the

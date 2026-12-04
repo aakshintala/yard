@@ -308,6 +308,7 @@ impl GitHub for FakeGitHub {
             prs.push(FakeGitHub::snapshot(&request.head, self.opens_with.get()));
         } else {
             self.bodies.borrow_mut().push((pr, request.body.clone()));
+            self.titles.borrow_mut().push((pr, request.title.clone()));
         }
         Ok(pr)
     }

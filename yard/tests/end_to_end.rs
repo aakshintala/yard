@@ -8214,6 +8214,31 @@ fn an_edit_while_the_pr_opens_reaches_its_title() {
     );
 }
 
+/// A title edit made while an earlier pass opened the PR, which died before
+/// `open_pr.done`: the edit is the ticket's revision when the retry starts, and
+/// `open_pr` sets only the body on the PR it finds. The title is set anyway.
+#[test]
+fn a_retry_of_the_pr_step_sets_the_edited_title_on_the_pr_it_finds() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    let pr = world.github.open_pr(&open_pr(&worktree, "c1")).unwrap();
+    let edit = yard::store::TicketEdit {
+        at: Some(1),
+        title: Some("The widget holds four items"),
+        body: None,
+        by: "surveyor",
+        running: true,
+    };
+    world.store.edit_ticket(ticket, &edit).unwrap();
+
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(
+        world.github.titles(),
+        [(pr, "The widget holds four items".to_string())]
+    );
+}
+
 /// A check has no model to pick, so its start is `job.started`: the check's
 /// brief is built again from an edit that landed before it.
 #[test]

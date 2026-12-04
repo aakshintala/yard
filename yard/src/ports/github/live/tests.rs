@@ -458,6 +458,8 @@ fn open_pr_returns_the_branch_s_open_pr_and_sets_its_body() {
     assert_eq!(stub.sent().len(), 4);
     assert_eq!(stub.sent()[3].line, "PATCH /repos/example/widgets/pulls/7");
     assert!(stub.sent()[3].body.contains(&open_pr_request().body));
+    let sent: Value = serde_json::from_str(&stub.sent()[3].body).unwrap();
+    assert_eq!(sent["title"], open_pr_request().title);
     assert_eq!(jwt_claims(&stub.sent()[0].authorization)["iss"], "101");
 }
 
@@ -468,7 +470,7 @@ fn set_pr_title_patches_the_pull_with_the_title() {
         token(1),
         reply("PATCH /repos/example/widgets/pulls/7", 200, "{}"),
     ]);
-    let h = harness(&stub, "existing");
+    let h = harness(&stub, "set-title");
 
     h.github
         .set_pr_title(REPO, PrNumber(7), "A new title")
