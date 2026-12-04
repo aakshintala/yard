@@ -1156,9 +1156,8 @@ impl Store {
             topic: None,
             tags: Vec::new(),
             cc: Vec::new(),
+            headline: Some(line.to_string()),
         })?;
-        self.conn
-            .execute("UPDATE posts SET headline = body WHERE id = ?1", [post.id])?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
