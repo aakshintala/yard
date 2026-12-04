@@ -242,6 +242,8 @@ pub struct Store {
     ending: std::cell::RefCell<Option<runs::JobEnd>>,
     /// Who takes each park: from config in `yardd` and the CLI.
     routing: ParkRouting,
+    /// Each repo's `environment_hints`, added to the park of its tickets.
+    hints: std::collections::BTreeMap<String, Vec<crate::config::EnvironmentHint>>,
 }
 
 impl Store {
@@ -289,7 +291,8 @@ impl Store {
         clock: Arc<dyn Clock>,
     ) -> Result<Store, StoreError> {
         let store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?
-            .with_routing(config.park_routing());
+            .with_routing(config.park_routing())
+            .with_environment_hints(config);
         store.route_backfilled()?;
         Ok(store)
     }
@@ -317,6 +320,7 @@ impl Store {
             clock,
             ending: Default::default(),
             routing: ParkRouting::default(),
+            hints: Default::default(),
         };
         store.migrate()?;
         Ok(store)
@@ -747,6 +751,7 @@ mod tests {
             clock: Arc::new(SystemClock),
             ending: Default::default(),
             routing: Default::default(),
+            hints: Default::default(),
         };
         store
             .conn
@@ -1065,6 +1070,7 @@ mod tests {
             clock: Arc::new(SystemClock),
             ending: Default::default(),
             routing: Default::default(),
+            hints: Default::default(),
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),

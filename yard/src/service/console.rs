@@ -51,12 +51,21 @@ const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self' 'u
 const INDEX: &str = include_str!("../../console/index.html");
 const APP_JS: &str = include_str!("../../console/app.js");
 const APP_CSS: &str = include_str!("../../console/app.css");
+/// How far back `recorded_answers` on `GET /api/system` reaches, by when
+/// each answer was recorded, and how many it lists at most.
+const RECORDED_ANSWERS_DAYS: i64 = 30;
+const RECORDED_ANSWERS_MAX: i64 = 200;
+
 /// A write route only the tests have: it answers with the passkey's label.
 #[cfg(test)]
 const TEST_WRITE: &str = "/api/test/write";
 
 const ENROL: &str = include_str!("../../console/enrol.html");
 const ENROL_JS: &str = include_str!("../../console/enrol.js");
+/// The typeface, served from here so the page loads nothing from another origin.
+const FONT_REGULAR: &[u8] =
+    include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Regular.woff2");
+const FONT_BOLD: &[u8] = include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Bold.woff2");
 
 pub struct Console {
     pub config: Config,
@@ -116,7 +125,7 @@ impl Answer {
 
     /// A console page or file: the browser revalidates it, so a rebuilt yardd's script
     /// reaches an open browser.
-    fn asset(content_type: &'static str, body: &'static str) -> Answer {
+    fn asset(content_type: &'static str, body: impl Into<Vec<u8>>) -> Answer {
         Answer {
             revalidate: true,
             ..Answer::new(200, content_type, body)
@@ -384,6 +393,10 @@ impl Console {
             "/app.css" => Answer::asset("text/css; charset=utf-8", APP_CSS),
             "/enrol" => Answer::asset("text/html; charset=utf-8", ENROL),
             "/enrol.js" => Answer::asset("text/javascript; charset=utf-8", ENROL_JS),
+            "/fonts/AtkinsonHyperlegibleNext-Regular.woff2" => {
+                Answer::asset("font/woff2", FONT_REGULAR)
+            }
+            "/fonts/AtkinsonHyperlegibleNext-Bold.woff2" => Answer::asset("font/woff2", FONT_BOLD),
             "/api/system" => match self.system() {
                 Ok(value) => Answer::json(200, &value),
                 Err(error) => {
@@ -651,6 +664,22 @@ impl Console {
                 json!({ "repo": name, "state": state, "note": null })
             })
             .collect();
+        let since = Timestamp(self.clock.now().0 - RECORDED_ANSWERS_DAYS * 86_400_000);
+        let recorded_answers: Vec<Value> = store
+            .recorded_answers(since, RECORDED_ANSWERS_MAX)?
+            .into_iter()
+            .map(|(decision, recorded_at)| {
+                json!({
+                    "decision": decision.name(),
+                    "text": decision.text,
+                    "role": decision.recorded_by,
+                    "said_at": decision.said_at.map(|at| at.0),
+                    "recorded_at": recorded_at.0,
+                    "topic": decision.topic,
+                    "retracted": decision.retracted_at.is_some(),
+                })
+            })
+            .collect();
         Ok(json!({
             "hosts": hosts,
             "launching": {
@@ -666,6 +695,7 @@ impl Console {
                 "nightly_at": null,
                 "nightly_ok": null,
             },
+            "recorded_answers": recorded_answers,
         }))
     }
 }

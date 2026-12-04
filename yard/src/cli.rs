@@ -941,6 +941,7 @@ pub fn live_ports(
         deep_paths: Vec::new(),
         ci_start_minutes: crate::config::DEFAULT_CI_START_MINUTES,
         required_checks: Vec::new(),
+        environment_hints: Vec::new(),
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
@@ -1277,7 +1278,14 @@ pub fn execute_store_guarded(
                 crate::store::round_limit_acknowledgement(rows, by)
                     .map_err(|error| error.to_string())
             };
-            let decision = store.record_answer(*ticket, by, note, before, unparked)?;
+            let decision = store.record_answer(
+                *ticket,
+                crate::store::DecisionKind::Role,
+                by,
+                note,
+                before,
+                unparked,
+            )?;
             let text = format!("{} recorded; {ticket} may run again", decision.name());
             Output::new(decision, text)
         }
@@ -1365,7 +1373,14 @@ pub fn execute_store_guarded(
                     before,
                     events,
                 )?,
-                None => store.record_answer(*ticket, by, answer.trim(), before, events)?,
+                None => store.record_answer(
+                    *ticket,
+                    crate::store::DecisionKind::Role,
+                    by,
+                    answer.trim(),
+                    before,
+                    events,
+                )?,
             };
             let text = format!("{} recorded; {ticket} may run again", decision.name());
             Output::new(decision, text)
@@ -1467,7 +1482,7 @@ fn owner_said_at(
 }
 
 /// The longest note `yard unpark --note` takes, in characters.
-const NOTE_MAX: usize = 2_000;
+pub(crate) const NOTE_MAX: usize = 2_000;
 
 /// What `yard adopt` prints: the rows it appended.
 pub(crate) fn adopted(rows: &[EventRow]) -> Result<Output, CliError> {
@@ -1931,18 +1946,21 @@ fn run_pass(
     if !hosts.contains_key(host) {
         return Err(CliError::UnknownHost(host.to_string()));
     }
-    let (deep_paths, ci_start, required_checks) = match env.config.repos.get(&repo) {
-        Some(repo) => (
-            repo.deep_paths.clone(),
-            repo.ci_start(),
-            repo.required_checks.clone(),
-        ),
-        None => (
-            Vec::new(),
-            crate::config::Repo::default_ci_start(),
-            Vec::new(),
-        ),
-    };
+    let (deep_paths, ci_start, required_checks, environment_hints) =
+        match env.config.repos.get(&repo) {
+            Some(repo) => (
+                repo.deep_paths.clone(),
+                repo.ci_start(),
+                repo.required_checks.clone(),
+                repo.environment_hints.clone(),
+            ),
+            None => (
+                Vec::new(),
+                crate::config::Repo::default_ci_start(),
+                Vec::new(),
+                Vec::new(),
+            ),
+        };
     let conductor = Conductor {
         store: env.store,
         github: env.github,
@@ -1956,6 +1974,7 @@ fn run_pass(
             deep_paths,
             ci_start,
             required_checks,
+            environment_hints,
         },
     };
     outcome(&conductor.run(ticket)?)
@@ -2794,6 +2813,49 @@ mod tests {
                 .contains(&format!("## Decisions\n\n- D-1-1 (flywheel): {NOTE}")),
             "{}",
             bodies[0].1
+        );
+    }
+
+    /// An owner's note (the console's unpark) is listed in the PR's
+    /// Decisions as `owner`, and refreshes an open PR's body at the push.
+    #[test]
+    fn an_owner_note_reaches_an_open_pr_body_as_owner() {
+        use crate::store::DecisionKind;
+
+        let world = parked_on_failed("owner-note-open", JobKind::Review);
+        let owner = Some("owner");
+        let store = &world.store;
+        store
+            .record_decision(TicketId(1), DecisionKind::Owner, NOTE, None, owner, None)
+            .unwrap();
+        store.unpark(TicketId(1), "owner", || Ok(())).unwrap();
+        let review = JobOutput::Review {
+            findings: vec![("off by one".to_string(), Cause::Implementation)],
+        };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        let bodies = world.github.bodies();
+        assert!(!bodies.is_empty(), "an owner note alone refreshes the body");
+        assert!(
+            bodies[0]
+                .1
+                .contains(&format!("## Decisions\n\n- D-1-1 (owner): {NOTE}")),
+            "{}",
+            bodies[0].1
+        );
+        let builds: Vec<_> = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Review)
+            .collect();
+        let brief = &builds.last().unwrap().brief;
+        assert!(
+            brief.contains(&format!("- D-1-1 (owner): {NOTE}")),
+            "{brief}"
         );
     }
 

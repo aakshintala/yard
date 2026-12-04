@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Screenshots of the console on its fixtures and of docs/design/console-sketch.html,
+# at 1440, 900 and 390 wide, for a reviewer to compare side by side. Not run by CI.
+#   bash console/shots.sh [out-dir]     (default: a new temp directory)
+# Uses headless Chrome or Chromium when one is installed, and says so when none is.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+root="$(cd "$here/.." && pwd)"
+out="${1:-$(mktemp -d "${TMPDIR:-/tmp}/console-shots.XXXXXX")}"
+mkdir -p "$out"
+
+chrome=""
+for c in "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+         "/Applications/Chromium.app/Contents/MacOS/Chromium" \
+         google-chrome google-chrome-stable chromium chromium-browser; do
+  if [ -x "$c" ] || command -v "$c" >/dev/null 2>&1; then chrome="$c"; break; fi
+done
+if [ -z "$chrome" ]; then
+  echo "shots.sh: no headless Chrome or Chromium found, so no screenshots were taken"
+  exit 0
+fi
+
+# A local static server for console/ and docs/, so the page loads its fixtures and fonts from its own origin.
+# Headless Chrome's window is never narrower than 500 px, so frame.html shows each page in a frame of the exact size.
+site="$(mktemp -d "${TMPDIR:-/tmp}/console-shots-site.XXXXXX")"
+ln -s "$here" "$site/console"
+ln -s "$root/docs" "$site/docs"
+cat > "$site/frame.html" <<'HTML'
+<!doctype html><style>body { margin: 0; } iframe { border: 0; display: block; }</style><iframe id="f"></iframe>
+<script>
+const q = new URLSearchParams(location.search), f = document.getElementById("f");
+f.style.width = q.get("w") + "px"; f.style.height = q.get("h") + "px"; f.src = q.get("src");
+</script>
+HTML
+port="$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+python3 -I -m http.server "$port" --bind 127.0.0.1 --directory "$site" >/dev/null 2>&1 &
+server=$!
+profile="$(mktemp -d "${TMPDIR:-/tmp}/console-shots-profile.XXXXXX")"
+trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; rm -rf "$profile" "$site"' EXIT
+for _ in $(seq 50); do
+  curl -sf "http://127.0.0.1:$port/console/index.html" >/dev/null && break
+  sleep 0.1
+done
+
+shot() {   # name path width height
+  src="$(python3 -I -c 'import sys, urllib.parse as u; print(u.quote(sys.argv[1], safe=""))' "$2")"
+  frame="http://127.0.0.1:$port/frame.html?w=$3&h=$4&src=$src"
+  "$chrome" --headless=new --disable-gpu --hide-scrollbars --no-first-run --user-data-dir="$profile" \
+    --window-size="$3,$4" --virtual-time-budget=3000 --screenshot="$out/$1-$3.png" "$frame" >/dev/null 2>&1
+}
+for size in 1440x900 900x900 390x844; do
+  w="${size%x*}" h="${size#*x}"
+  shot console "/console/index.html?fixtures=1#needs/topic/10" "$w" "$h"
+  shot sketch "/docs/design/console-sketch.html" "$w" "$h"
+done
+echo "shots.sh: wrote $(ls "$out"/*.png | wc -l | tr -d ' ') screenshots to $out"

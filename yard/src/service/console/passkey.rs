@@ -190,25 +190,39 @@ impl Admitted {
         store: &Store,
         write: impl FnOnce() -> Result<(Value, Option<i64>), Refusal>,
     ) -> Result<Value, Refusal> {
-        store.atomically(|| {
-            if store.session(&self.session_hash)?.is_none() {
-                return Err(sign_in("sign in with your passkey"));
-            }
-            match &self.one_use {
-                Some(OneUse::Signed(signature)) => signature.consume(store, assertion_required)?,
-                Some(OneUse::Challenge { id, action_hash })
-                    if !store.consume_bare_challenge(id, action_hash, &self.session_hash)? =>
-                {
-                    return Err(challenge_required(SPENT));
+        // A refusal that commits (a 409 `confirm`) keeps the challenge
+        // consumed and writes nothing else.
+        store
+            .atomically(|| {
+                if store.session(&self.session_hash)?.is_none() {
+                    return Err(sign_in("sign in with your passkey"));
                 }
-                Some(OneUse::Challenge { .. }) | None => {}
-            }
-            let (value, post) = write()?;
-            if let Some(post) = post {
-                store.record_owner_write(post, &self.label, self.signed())?;
-            }
-            Ok(value)
-        })
+                match &self.one_use {
+                    Some(OneUse::Signed(signature)) => {
+                        signature.consume(store, assertion_required)?
+                    }
+                    Some(OneUse::Challenge { id, action_hash })
+                        if !store.consume_bare_challenge(
+                            id,
+                            action_hash,
+                            &self.session_hash,
+                        )? =>
+                    {
+                        return Err(challenge_required(SPENT));
+                    }
+                    Some(OneUse::Challenge { .. }) | None => {}
+                }
+                let (value, post) = match write() {
+                    Ok(done) => done,
+                    Err(refusal) if refusal.commits() => return Ok(Err(refusal)),
+                    Err(refusal) => return Err(refusal),
+                };
+                if let Some(post) = post {
+                    store.record_owner_write(post, &self.label, self.signed())?;
+                }
+                Ok(Ok(value))
+            })
+            .and_then(|done| done)
     }
 }
 
@@ -256,6 +270,7 @@ impl Console {
             Some(Target::Reply(_) | Target::Close(_) | Target::Note(_) | Target::Retract(_)) => {
                 return Ok(false);
             }
+            Some(Target::Unpark(_) | Target::ParkMove(_)) => return Ok(true),
             Some(Target::Answer(id)) => id,
             None => return Ok(true),
         };

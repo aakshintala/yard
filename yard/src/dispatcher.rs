@@ -826,7 +826,7 @@ fn park_failed(
         seen: format!("{MAX_ERRORS} passes in a row ended in an error; the last: {error}"),
         logs: Vec::new(),
     };
-    let (name, payload) = Event::Parked(report).to_row()?;
+    let (name, payload) = Event::Parked(store.hinted(&ticket.repo, report)).to_row()?;
     store.append_event(id, &name, &payload)?;
     Ok(())
 }
@@ -1067,6 +1067,42 @@ mod tests {
         assert_eq!(watching.running.lock().unwrap().last(), Some(&true));
         assert!(!shared.lock().running.contains(&id));
         assert!(!shared.lock().errors.contains_key(&id));
+    }
+
+    #[test]
+    fn a_pass_failed_park_gets_the_hints_its_text_matches() {
+        let mut config = config("pass-failed-hint");
+        config
+            .repos
+            .get_mut("example/widgets")
+            .unwrap()
+            .environment_hints = vec![
+            crate::config::EnvironmentHint {
+                pattern: "cannot lock ref".to_string(),
+                hint: "clear the stale lock file".to_string(),
+            },
+            crate::config::EnvironmentHint {
+                pattern: "no such text".to_string(),
+                hint: "not added".to_string(),
+            },
+        ];
+        let shared = Shared::new(1);
+        let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+            1_000_000,
+        )));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+
+        fail_out(&config, &shared, &clock, id);
+
+        let park = store.events(id).unwrap().pop().unwrap();
+        assert_eq!(park.name, "parked");
+        let seen = park.payload["seen"].as_str().unwrap();
+        assert!(
+            seen.ends_with("cannot lock ref\nclear the stale lock file"),
+            "{seen}"
+        );
+        assert!(!seen.contains("not added"), "{seen}");
     }
 
     #[test]
