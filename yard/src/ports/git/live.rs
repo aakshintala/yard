@@ -525,9 +525,11 @@ fn line_changes(diff: &str) -> LineChanges {
     changes
 }
 
-/// A conflict-marker line of `kind` (one of `<`, `|`, `=`, `>`), as git
-/// writes it: seven of the character, then a space and a label, or nothing.
-/// The `=` marker has no label.
+/// A conflict-marker line of `kind` (one of `<`, `=`, `>`), as git writes it
+/// with `merge.conflictStyle=merge`, which yard pins for every merge and
+/// remerge diff it runs: seven of the character, then a space and a label, or
+/// nothing. The `=` marker has no label. There is no `|` base marker: a
+/// `|||||||` line is the file's own content.
 fn marker(line: &str, kind: char) -> bool {
     let rest = line.trim_start_matches(kind);
     line.len() - rest.len() == 7 && (rest.is_empty() || (kind != '=' && rest.starts_with(' ')))
@@ -562,8 +564,7 @@ impl Markers {
                 self.separated = true;
                 true
             }
-            true => marker(line, '|'),
-            false => false,
+            _ => false,
         }
     }
 }
@@ -932,7 +933,15 @@ impl Git for LiveGit {
         }
         let before = self.head(path)?;
         let main = format!("refs/remotes/{REMOTE}/{}", self.main);
-        let args = ["merge", "--no-edit", main.as_str()];
+        // The style is pinned: a `diff3` base section would write `|||||||`
+        // lines the repair's measure does not know.
+        let args = [
+            "-c",
+            "merge.conflictStyle=merge",
+            "merge",
+            "--no-edit",
+            main.as_str(),
+        ];
         let merge = self.run(path, &args)?;
         if !merge.success {
             // `-z`: paths as stored, with no quoting of non-ASCII names, and
@@ -2102,6 +2111,48 @@ mod tests {
         );
         // The 101 rules and main's `theirs`.
         assert_eq!(counts(&resolution), [("file".to_string(), true, 0, 102)]);
+    }
+
+    #[test]
+    fn removed_lines_of_seven_pipes_are_the_files_own_and_counted() {
+        // 101 `|||||||` content lines the branch wrote, which the resolution
+        // drops, whatever conflict style the user set.
+        let mine = "|||||||\n".repeat(101) + "mine\n";
+        for style in ["merge", "diff3", "zdiff3"] {
+            let resolution = resolved_in(
+                "file",
+                &[("merge.conflictStyle", style)],
+                b"base\n",
+                mine.as_bytes(),
+                &[b"theirs\n"],
+                &["main moves"],
+                b"mine\n",
+                &[],
+            );
+            // The 101 pipe lines and main's `theirs`.
+            assert_eq!(
+                counts(&resolution),
+                [("file".to_string(), true, 0, 102)],
+                "{style}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_user_zdiff3_style_does_not_change_the_count() {
+        let (base, mine, theirs) = (lines("base", 50), lines("mine", 50), lines("theirs", 50));
+        let both = format!("{mine}{theirs}");
+        let resolution = resolved_in(
+            "file",
+            &[("merge.conflictStyle", "zdiff3")],
+            base.as_bytes(),
+            mine.as_bytes(),
+            &[theirs.as_bytes()],
+            &["main moves"],
+            both.as_bytes(),
+            &[],
+        );
+        assert_eq!(counts(&resolution), [("file".to_string(), true, 0, 0)]);
     }
 
     #[test]
