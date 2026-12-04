@@ -516,6 +516,17 @@ impl Store {
         Ok(value)
     }
 
+    /// [`Store::atomically`], or inside the caller's transaction when one is
+    /// open, which then commits or rolls back `f`'s work with its own.
+    pub fn joined<T, E: From<StoreError>>(&self, f: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        let tx = self.join()?;
+        let value = f()?;
+        if let Some(tx) = tx {
+            tx.commit().map_err(StoreError::from)?;
+        }
+        Ok(value)
+    }
+
     /// The store's clock: the one time source a pass reads, so tests control it.
     pub fn now(&self) -> Timestamp {
         self.clock.now()

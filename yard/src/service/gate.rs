@@ -610,6 +610,7 @@ mod tests {
 
     fn spec(kind: JobKind) -> JobSpec {
         JobSpec {
+            token: None,
             ticket: crate::types::TicketId(1),
             ticket_kind: crate::store::TicketKind::Task,
             kind,

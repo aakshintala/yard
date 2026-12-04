@@ -85,6 +85,22 @@ pub struct JobSpec {
     /// section (move.md section 9); empty when the repo's config names
     /// none. The conductor fills it as the job starts.
     pub docs: String,
+    /// The lane token the job runs with, as `YARD_TOKEN` and nowhere else.
+    /// Minted by yardd as the job starts, under the ticket's live claim;
+    /// `None` until then.
+    pub token: Option<LaneToken>,
+}
+
+/// A lane token, on its way to a job's environment. Its `Debug` never
+/// shows the value, so a logged spec or order leaks nothing.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct LaneToken(pub String);
+
+impl fmt::Debug for LaneToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LaneToken(..)")
+    }
 }
 
 /// A merge of main left in progress with conflicts, as the job sent to

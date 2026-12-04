@@ -608,10 +608,10 @@ impl Server {
             ))
         })?;
         record_lane_stop(&store, id, by, why, state.as_ref())?;
-        dispatcher::park_here(
+        dispatcher::park_stopped(
             &store,
             id,
-            ParkReason::Stopped,
+            by,
             format!("{by} stopped the lane with `yard lane stop`: {why}"),
         )?;
         let stopped = self.lanes.stop_jobs(id, None, &self.shared);

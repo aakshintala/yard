@@ -135,10 +135,11 @@ Settled by D-55-1:
 
 ### A lane's token: launch to close
 
-1. At launch `yardd` mints one lane token for `lane:t-123`, records `ticket_id` and the claim's `gen`, and sends it to the worker inside the launch order.
-2. The worker hands it to the runner (section 3), which puts it in each job's and the lane agent's environment as `YARD_TOKEN` and nowhere else. Neither writes it to disk.
-3. A lane token is valid only while `claims` holds a live claim on its ticket with the same `gen`. So every way a lane ends kills it with no separate step to forget: `after_merge.done` and `yard ticket close` release the claim, `stop lane` releases it, and an expired lease or a new claim kills it, because a new claim always has a new `gen`.
-4. A lane agent started for a park gets a fresh lane token under the same claim. The parked ticket keeps its claim (contracts: Service), so the token stays valid until the lease runs out or the lane ends.
+1. At each job's launch `yardd` mints a lane token for `lane:t-123`, records `ticket_id` and the `gen` of the conductor's live claim, and sends it to the worker inside the launch order.
+2. The worker hands it to the runner (section 3), which puts it in the job's environment as `YARD_TOKEN` and nowhere else. Neither writes it to disk: the order file in the job dir is written without it.
+3. A lane token is valid only while `claims` holds a live claim on its ticket with the same `gen`. So every way a lane ends kills it with no separate step to forget: `after_merge.done` and `yard ticket close` release the claim, and an expired lease or a new claim kills it, because a new claim always has a new `gen`.
+4. `yard lane stop`, and the console's Stop, park the ticket with reason `stopped` and keep the claim, and revoke the lane's tokens in the same transaction (D-159-1). A request with a revoked token is refused at once, whatever the lease says: stop is the control for a lane that misbehaves, and a cancelled job's process, or one it spawned, can still hold its token. Rejected: leaving the token valid until the lease runs out.
+5. A job started after a park, an unpark of a stop included, gets a fresh lane token under the same claim. The parked ticket keeps its claim (contracts: Service), so the token stays valid until the lease runs out or the lane ends.
 
 ### `--by`, `--holder` and `--from` stop being trusted text
 
@@ -373,6 +374,7 @@ Done when:
 - Token check: a lane token is valid only while `claims` has a live claim on `ticket_id` with the same `gen`.
 - Tests: the token dies at `after_merge.done`, at `yard ticket close`, at lease expiry, and when a new claim replaces the old one, including one taken in the same millisecond as the release; a lane agent for a park gets a new token that works while the park keeps the claim.
 - `yard token list` shows lane tokens with their ticket.
+- D-159-1: `yard lane stop` parks with reason `stopped`, keeps the claim and revokes the lane's tokens in the same transaction; the lane started after the unpark gets a fresh token. Test: after `yard lane stop`, a write with the stopped lane's token is refused before the lease ends, and the lane started after unpark writes with its new token.
 
 Depends on: 2.
 

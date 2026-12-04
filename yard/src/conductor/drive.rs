@@ -23,11 +23,13 @@ use crate::ports::github::{
     BaseCi, Check, CheckState, FailedLog, GitHub, IssueClose, OpenPr, PrRead, PrSnapshot, PrState,
     PrWait, Rerun, Reruns, ReviewStatus,
 };
+use crate::ports::job_runner::LaneToken;
 use crate::ports::job_runner::live::unusable as no_entry;
 use crate::ports::job_runner::{
     Blocked, BlockedKind, CheckEnd, CheckFailure, Description, JobHandle, JobKind, JobOutput,
     JobResult, JobRunner, JobSpec, JobState, MergeConflict, Usage,
 };
+use crate::service::actor;
 use crate::store::{
     Causes, DecisionKind, EventRow, Finding, Held, Job, NewPost, NewTicket, PostKind, ReviewKind,
     Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED, WIP_SAVED,
@@ -161,6 +163,17 @@ impl<E: Into<ConductorError>> From<E> for Halt {
 
 /// The wait a rate limit from `port` is: GitHub's, which can be an outage,
 /// or `yardd`'s own hold of the call.
+/// A new lane token for a job of `ticket`, stored under `holder`'s live
+/// claim on it. The store keeps only its hash; the job gets the token.
+fn lane_token(store: &Store, ticket: TicketId, holder: &str) -> Result<LaneToken, ConductorError> {
+    let token = actor::generate(actor::Kind::Lane).map_err(|_| PortError::Failed {
+        port: "job_runner",
+        message: "no random bytes for a lane token".to_string(),
+    })?;
+    store.issue_lane_token(ticket, holder, &actor::hash(&token))?;
+    Ok(LaneToken(token))
+}
+
 fn limited(port: &str, wait: Duration) -> Wait {
     match port {
         "github" => Wait::RateLimited(wait),
@@ -1089,6 +1102,7 @@ impl Conductor<'_> {
         // since this pass started, and a step may launch more than one job.
         let job_on = |kind, worktree: &Worktree, brief, findings, on: Option<&CommitSha>| {
             let spec = JobSpec {
+                token: None,
                 ticket: ticket.id,
                 ticket_kind: ticket.kind,
                 kind,
@@ -1283,6 +1297,7 @@ impl Conductor<'_> {
                 }
                 let commit = commit.clone();
                 let spec = JobSpec {
+                    token: None,
                     ticket: ticket.id,
                     ticket_kind: ticket.kind,
                     kind: JobKind::Check,
@@ -1573,6 +1588,7 @@ impl Conductor<'_> {
                             sections.push(resolution_section(ticket, resolved, &resolution));
                         }
                         let spec = JobSpec {
+                            token: None,
                             ticket: ticket.id,
                             ticket_kind: ticket.kind,
                             kind: JobKind::Review,
@@ -2204,6 +2220,7 @@ impl Conductor<'_> {
             _ => (with_diagnosis(brief, facts), Vec::new()),
         };
         let spec = JobSpec {
+            token: None,
             ticket: ticket.id,
             ticket_kind: ticket.kind,
             kind,
@@ -2304,6 +2321,7 @@ impl Conductor<'_> {
             Some(done) => (done.id, done.state, done.log.unwrap_or_default()),
             None => {
                 let spec = JobSpec {
+                    token: None,
                     ticket: ticket.id,
                     ticket_kind: ticket.kind,
                     kind: JobKind::Fix,
@@ -3232,7 +3250,14 @@ impl Conductor<'_> {
     /// Start `job`, or, when it is the `no_block` retry of a job the runner
     /// can resume, resume that job's session with [`NO_BLOCK_ASK`]. A resume
     /// that cannot start falls back to a fresh start: still the one retry.
+    /// Each start carries a lane token minted for it under this conductor's
+    /// live claim, so a job after a park or a stop runs with a fresh one.
     fn start_or_resume(&self, spec: &JobSpec, job: &Job) -> Result<JobHandle, Halt> {
+        let token = lane_token(self.store, spec.ticket, &self.config.holder)?;
+        let spec = &JobSpec {
+            token: Some(token),
+            ..spec.clone()
+        };
         let from = self
             .store
             .jobs(spec.ticket)?

@@ -175,6 +175,7 @@ fn check_order(lane: &Path) -> Order {
         job_timeout_ms: None,
         resume: None,
         start_within_secs: Some(60),
+        token: None,
     }
 }
 
@@ -1667,6 +1668,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
     assert!(error.to_string().contains("is not a job file"), "{error}");
 
     let spec = JobSpec {
+        token: None,
         ticket: TicketId(1),
         ticket_kind: crate::store::TicketKind::Task,
         kind: JobKind::Build,
@@ -2005,6 +2007,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             retry: Duration::from_secs(60),
         };
         let spec = crate::ports::job_runner::JobSpec {
+            token: None,
             ticket,
             ticket_kind: TicketKind::Task,
             kind: JobKind::Check,

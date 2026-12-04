@@ -2352,6 +2352,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
     let build = world.store.new_job(here, a, JobKind::Build).unwrap();
     let jobs = world.lanes.jobs.lock().unwrap();
     let spec = JobSpec {
+        token: None,
         ticket: a,
         ticket_kind: TicketKind::Task,
         kind: JobKind::Build,
@@ -2509,6 +2510,7 @@ impl World {
         let run = self.store.start_run(ticket, "lane-host").unwrap();
         let build = self.store.new_job(run, ticket, JobKind::Build).unwrap();
         let spec = JobSpec {
+            token: None,
             ticket,
             ticket_kind: TicketKind::Task,
             kind: JobKind::Build,
@@ -6306,4 +6308,90 @@ fn a_lane_token_is_refused_placing_a_thread_and_a_non_keeper_role_places_it() {
         panic!("a role places")
     };
     assert_eq!(placed.text, "Moved from Flakes to Console by switchyard");
+}
+
+/// A lane token minted under `holder`'s claim on `ticket`, as the conductor
+/// mints one at a job's start.
+fn claimed_lane_token(world: &World, ticket: TicketId, holder: &str, token: &str) -> String {
+    let hash = yard::service::actor::hash(token);
+    world.store.issue_lane_token(ticket, holder, &hash).unwrap();
+    token.to_string()
+}
+
+/// D-159-1: `yard lane stop` keeps the claim and revokes the lane's tokens
+/// at once, whatever the lease says; the lane started after the unpark
+/// writes with a fresh token.
+#[test]
+fn a_stopped_lanes_token_is_refused_before_its_lease_ends_and_the_next_lane_gets_a_new_one() {
+    let world = enforcing_with("on-stop-token", "\n[roles.coordinator]\n");
+    let role = role_token(&world, "coordinator");
+    let a = world.ticket("a", TicketKind::Task);
+    let holder = "run@lane-host";
+    world
+        .store
+        .claim(a, holder, Duration::from_secs(3600))
+        .unwrap();
+    let old = claimed_lane_token(&world, a, holder, "yard_lane_old");
+    let new = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
+    let write = |token: &str| ask_as(&world, &new, own() + 3, Some(token));
+    let as_role = |args: &[&str]| ask_as(&world, args, role_uid(), Some(&role));
+    assert!(matches!(write(&old), Response::Ok(_)));
+
+    let stopped = as_role(&["lane", "stop", "t-1", "--why", "misbehaving"]);
+    assert!(matches!(stopped, Response::Ok(_)), "{stopped:?}");
+    assert!(world.store.is_claimed(a).unwrap());
+    assert_eq!(refusal(write(&old)), "unauthorized");
+
+    let unparked = as_role(&["unpark", "t-1", "--note", "try again"]);
+    assert!(matches!(unparked, Response::Ok(_)), "{unparked:?}");
+    let fresh = claimed_lane_token(&world, a, holder, "yard_lane_fresh");
+    assert!(matches!(write(&fresh), Response::Ok(_)));
+    assert_eq!(refusal(write(&old)), "unauthorized");
+}
+
+/// `yard ticket close` drops the claim, and the lane's token with it; `yard
+/// token list` shows a live lane token with its ticket.
+#[test]
+fn a_lane_token_is_listed_with_its_ticket_and_dies_at_ticket_close() {
+    let world = enforcing_with("on-close-token", "\n[roles.coordinator]\n");
+    let role = role_token(&world, "coordinator");
+    let a = world.ticket("a", TicketKind::Task);
+    let holder = "run@lane-host";
+    world
+        .store
+        .claim(a, holder, Duration::from_secs(3600))
+        .unwrap();
+    let lane = claimed_lane_token(&world, a, holder, "yard_lane_close");
+    let new = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
+    assert!(matches!(
+        ask_as(&world, &new, own() + 3, Some(&lane)),
+        Response::Ok(_)
+    ));
+
+    let Response::Ok(list) = ask_as(&world, &["token", "list"], own(), None) else {
+        panic!("token list refused admin");
+    };
+    let line = list
+        .text
+        .lines()
+        .find(|line| line.contains("lane:t-1"))
+        .unwrap_or_else(|| panic!("{}", list.text));
+    assert_eq!(line.split('\t').nth(2), Some("t-1"), "{line}");
+    assert!(!list.text.contains("yard_lane_close"));
+
+    let closed = ask_as(
+        &world,
+        &["ticket", "close", "t-1", "--note", "not wanted"],
+        role_uid(),
+        Some(&role),
+    );
+    assert!(matches!(closed, Response::Ok(_)), "{closed:?}");
+    assert_eq!(
+        refusal(ask_as(&world, &new, own() + 3, Some(&lane))),
+        "unauthorized"
+    );
+    let Response::Ok(list) = ask_as(&world, &["token", "list"], own(), None) else {
+        panic!("token list refused admin");
+    };
+    assert!(!list.text.contains("lane:t-1"), "{}", list.text);
 }

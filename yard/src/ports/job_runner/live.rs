@@ -51,7 +51,7 @@ use super::reading::host_reading;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
     Blocked, BlockedKind, CheckEnd, CheckFailure, Description, JobHandle, JobKind, JobModel,
-    JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick, Usage,
+    JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick, Usage,
 };
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
@@ -221,6 +221,10 @@ pub struct Order {
     /// no limit.
     #[serde(default)]
     pub start_within_secs: Option<u64>,
+    /// The lane token the job runs with: put in its environment as
+    /// `YARD_TOKEN` and never written to the job dir.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<LaneToken>,
 }
 
 /// How long an order `yardd` sends stays valid.
@@ -871,6 +875,7 @@ impl LiveJobRunner {
             job_timeout_ms: None,
             resume: None,
             start_within_secs: Some(START_WITHIN_SECS),
+            token: spec.token.clone(),
         };
         if spec.kind == JobKind::Check {
             order.check = Some(self.check_order());
@@ -927,6 +932,8 @@ impl LiveJobRunner {
         // from it to process the result are the ones the job ran with.
         let recorded = read(&dir.join(ORDER))?;
         let recorded: Option<Order> = recorded.and_then(|text| serde_json::from_str(&text).ok());
+        // The token is not on disk: it comes with this launch.
+        let token = order.token.clone();
         let order = recorded.as_ref().unwrap_or(order);
         let kind = self.kind(key)?;
         let command = match (kind, &order.check) {
@@ -938,6 +945,11 @@ impl LiveJobRunner {
                 return Err(failed(format!("the order for check {key} has no check")));
             }
             _ => self.model_command(kind, &dir, order)?,
+        };
+        let mut command = command;
+        match &token {
+            Some(token) => command.env("YARD_TOKEN", &token.0),
+            None => command.env_remove("YARD_TOKEN"),
         };
         self.spawn_supervisor(&dir, command)?;
         Ok(JobHandle(key.to_string()))
@@ -1073,6 +1085,11 @@ fn fill_inputs(temp: &Path, order: &Order) -> Result<(), PortError> {
     )
     .map_err(io_failed(&sent_path))?;
     let order_path = temp.join(ORDER);
+    // The token goes to the job's environment only, never to disk.
+    let order = &Order {
+        token: None,
+        ..order.clone()
+    };
     let text = serde_json::to_string(order).map_err(|e| failed(format!("an order: {e}")))?;
     fs::write(&order_path, text).map_err(io_failed(&order_path))?;
     if order.kind == JobKind::Check {
