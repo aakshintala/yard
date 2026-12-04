@@ -37,6 +37,7 @@ use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
 use crate::ports::git::remote::RemoteGit;
 use crate::ports::github::live::TokenCache;
+use crate::ports::github::redact::{Redacting, Redactor};
 use crate::ports::github::{BaseCi, GitHub};
 use crate::ports::job_runner::live::LiveJobRunner;
 use crate::ports::job_runner::remote::{RemoteJobRunner, Workers};
@@ -70,6 +71,9 @@ pub struct Shared {
     pub workers: Arc<Workers>,
     /// `yard wait` requests being answered now.
     pub waits: AtomicUsize,
+    /// The GitHub tokens, kept across passes and main reads, and the values
+    /// `yard gh-token` hands out, so redaction sees them.
+    pub tokens: TokenCache,
 }
 
 /// The longest reason a pause may carry, in bytes.
@@ -166,6 +170,7 @@ impl Shared {
             caps: Mutex::new(()),
             workers: Arc::new(Workers::default()),
             waits: AtomicUsize::new(0),
+            tokens: TokenCache::default(),
         }
     }
 
@@ -270,8 +275,15 @@ pub fn run_pass(
     let held_by = holder(host);
     let slots = shared.slots(host);
     let apply_caps = || dispatcher::apply_caps(ports.store, config, shared, host).map(drop);
-    let github = HoldMerges {
+    let store = ports.store;
+    let issued = move |word: &str| !matches!(store.token_by_hash(&actor::hash(word)), Ok(None));
+    let redactor = Redactor::from_config(config, Box::new(issued));
+    let redacted = Redacting {
         github: ports.github,
+        redactor: &redactor,
+    };
+    let github = HoldMerges {
+        github: &redacted,
         shared,
         wait: Duration::from_secs(config.service.wait_secs),
     };
@@ -812,7 +824,7 @@ pub fn main() -> Result<(), ServiceError> {
         config: config.clone(),
         yard: yard.clone(),
         workers: workers.clone(),
-        tokens: TokenCache::default(),
+        tokens: shared.tokens.clone(),
     });
     let listener = bind(&config.service.socket)?;
     if let Some(addr) = config.service.worker_listen {

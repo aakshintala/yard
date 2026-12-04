@@ -134,6 +134,10 @@ impl FakeJobRunner {
             .get_mut(&spec.kind)
             .and_then(VecDeque::pop_front)
             .unwrap_or_else(|| (JobState::Succeeded, default_output(spec.kind), None));
+        // A build or fix job's report is read for the PR body, so it is a file, empty
+        // unless scripted, as the live runner's always is.
+        let text =
+            text.or_else(|| matches!(spec.kind, JobKind::Build | JobKind::Fix).then(String::new));
         let log = match text {
             Some(text) => Some(write_text(&text)?),
             None => None,
