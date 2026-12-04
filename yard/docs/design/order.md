@@ -56,7 +56,7 @@ What the order does not touch:
 - A hold (move.md section 3) and a blocker keep a ticket off the ready list. Priority orders the list; it puts nothing on it.
 - Placement. A ticket still starts only on a connected host that serves its repo and has a free lane (worker.md section 6). The first ticket in order that can be placed on a host with a free lane takes it; a ticket that cannot be placed does not keep those behind it from starting.
 
-There is no ageing: a `low` ticket can wait as long as higher work keeps arriving. System shows it (section 6).
+There is no ageing: a `low` ticket, or a `normal` one with no milestone, can wait as long as work ahead of it keeps arriving. System shows it (section 6).
 
 Rejected: ordering build slots, model quota and merges by priority. None of them delayed a ticket in the build-out (builds peaked at two of three; no quota wait was seen), and taking a slot from a ticket one step from done to feed an urgent arrival leaves two tickets unfinished. Rejected: merging narrow branches before a wide one, so that a wide change does not send every open branch through a conflict. It is a real cost; conductor-holes.md section 4 pays it by repairing each conflict, and holding a finished ticket back from merging would need a measure of "wide" nobody has.
 
@@ -81,17 +81,18 @@ With move.md's import, a ticket's priority comes from its issue's labels and mil
 ```toml
 [repos."<owner>/<name>".import]
 low_labels = ["after-0.1.0", "future-candidate"]
-low_milestones = ["v0.0.2"]
 fixes_main_labels = ["red-main"]
 ```
 
-An issue with a `low_labels` label or a `low_milestones` milestone is imported `low`. An issue with a `fixes_main_labels` label is imported with the mark of section 4. Everything else is `normal`. No label imports as `urgent`: a kind label such as `bug` would put a third of the open tickets on the top level. Priority is not published to the issue.
+An issue with a `low_labels` label is imported `low`. An issue with a `fixes_main_labels` label is imported with the mark of section 4. Everything else is `normal`. No label imports as `urgent`: a kind label such as `bug` would put a third of the open tickets on the top level. Priority is not published to the issue.
+
+Rejected: importing a later milestone's tickets as `low`. The milestone key of section 3 already starts them after the current release's. A stored `low` would go stale the day that release ships, and would put the next release behind every `normal` ticket with no milestone.
 
 ## 6. What the owner sees
 
 - A ticket's row and its detail show `urgent` or `low` when its own or its effective priority is not `normal`, with who set it and why, or the ticket it inherits from.
 - The ticket's detail has a priority control with the three levels; `urgent` asks for one line of why.
-- System lists the urgent tickets: ticket, title, who set it, why, since when. It has one line when any `low` ticket has been ready for more than 14 days: "<n> low tickets have waited over 14 days", linking to them.
+- System lists the urgent tickets: ticket, title, who set it, why, since when. It has one line when any ticket has been ready and not started for more than 14 days: "<n> tickets have waited over 14 days to start", linking to them.
 - A ticket marked as fixing main shows "fixes main" on its row, and the red-main thread names it.
 
 ## Contract changes
@@ -103,9 +104,9 @@ An issue with a `low_labels` label or a `low_milestones` milestone is imported `
 | contracts.md Service | A red main does not hold the start or the merge of a ticket marked `fixes_main` in that repo |
 | contracts.md Events | New `ticket.priority` {`level`, `by`, `why`}, `ticket.fixes_main` {`by`, `set`}, `main.hold_passed` {`ticket`} |
 | contracts.md CLI | `yard ticket new --priority`, `--why`, `--fixes-main`; `yard ticket priority`; `yard ticket fixes-main`; `yard ticket ready` prints effective priority |
-| contracts.md Configuration | `[repos."<owner>/<name>"] milestones`; `[repos."<owner>/<name>".import] low_labels`, `low_milestones`, `fixes_main_labels` |
+| contracts.md Configuration | `[repos."<owner>/<name>"] milestones`; `[repos."<owner>/<name>".import] low_labels`, `fixes_main_labels` |
 | identities.md section 1 | New grant `priority`; surveyor and flywheel hold it by default |
-| console-api.md | `priority`, `priority_effective`, `priority_by`, `priority_why`, `priority_from` and `fixes_main` on a ticket; `POST /api/tickets/{id}/priority`; `urgent[]` and `low_waiting` on `GET /api/system` |
+| console-api.md | `priority`, `priority_effective`, `priority_by`, `priority_why`, `priority_from` and `fixes_main` on a ticket; `POST /api/tickets/{id}/priority`; `urgent[]` and `waited_long` on `GET /api/system` |
 
 ## Tickets
 
@@ -142,7 +143,7 @@ Blocked by O1.
 
 Blocked by O1 and move.md ticket V2.
 
-- [ ] `low_labels`, `low_milestones` and `fixes_main_labels` are read; the import sets `low` and the mark as section 5 says, and the dry run prints each ticket's priority and mark.
+- [ ] `low_labels` and `fixes_main_labels` are read; the import sets `low` and the mark as section 5 says, and the dry run prints each ticket's priority and mark.
 - [ ] A second run does not change a priority a role or the owner has set since.
 - [ ] Priority is not written to the issue.
 
@@ -153,4 +154,4 @@ Blocked by O1 and console-api.md ticket 15.
 - [ ] A ticket in the console's reads carries `priority`, `priority_effective`, `priority_by`, `priority_why`, `priority_from` (a ticket id or null) and `fixes_main`, and console-api.md's tables and fixtures hold them.
 - [ ] `POST /api/tickets/{id}/priority` with `{"level": "...", "why": "..."}` is a session write that sets the level as `owner`; `urgent` without `why` is 400; an unknown ticket is 404.
 - [ ] The ticket's detail has the control; rows show `urgent` and `low` as section 6 says.
-- [ ] `GET /api/system` gains `urgent[]` (`ticket`, `title`, `by`, `why`, `since`) and `low_waiting` (integer: `low` tickets ready for over 14 days), and System shows both.
+- [ ] `GET /api/system` gains `urgent[]` (`ticket`, `title`, `by`, `why`, `since`) and `waited_long` (integer: tickets ready and not started for over 14 days, whatever their level), and System shows both.
