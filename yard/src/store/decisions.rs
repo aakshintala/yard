@@ -16,7 +16,8 @@ pub enum DecisionKind {
     /// A team decision; it counts once a second role ratifies it.
     Team,
     /// A role's answer to the question pass, its ruling on findings held
-    /// for it, or its note on an unpark. Settled when recorded.
+    /// for it, or its note on an unpark. Settled when recorded. The owner's
+    /// note on a console unpark is `Owner`.
     Role,
     /// An owner answer given in a role's session and recorded by that role
     /// (`docs/design/identities.md`, section 4a). It counts as an owner
@@ -123,27 +124,30 @@ impl Store {
     /// Record `by`'s decision on `ticket` and append events, in one
     /// transaction: `yard answer` records the answer with
     /// `questions.answered` and `unparked`, and `yard unpark --note` the
-    /// note with `unparked` naming it. `before` reads the ticket's record
+    /// note with `unparked` naming it, both of kind `role`; the console's
+    /// unpark with a note records it as `owner`. `before` reads the ticket's record
     /// inside the transaction and returns the events to append first (a
     /// round-limit unpark's acknowledgement); when it refuses, nothing is
     /// written. `events` makes the events that follow of the decision.
     pub fn record_answer(
         &self,
         ticket: TicketId,
+        kind: DecisionKind,
         by: &str,
         sentence: &str,
         before: impl FnOnce(&[EventRow]) -> Result<Vec<(String, Value)>, String>,
         events: impl FnOnce(&Decision) -> Vec<(String, Value)>,
     ) -> Result<Decision, StoreError> {
-        let tx = self.transaction()?;
+        let tx = self.join()?;
         let before = before(&self.events(ticket)?)
             .map_err(|reason| StoreError::Refused { ticket, reason })?;
-        let decision =
-            self.insert_decision(ticket, DecisionKind::Role, sentence, None, Some(by), None)?;
+        let decision = self.insert_decision(ticket, kind, sentence, None, Some(by), None)?;
         for (name, payload) in before.into_iter().chain(events(&decision)) {
             self.append_event(ticket, &name, &payload)?;
         }
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(decision)
     }
 
@@ -162,7 +166,7 @@ impl Store {
         by: &str,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<EventRow, StoreError> {
-        let tx = self.transaction()?;
+        let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = self.events(ticket)?;
         let acknowledged = round_limit_acknowledgement(&rows, by)?;
@@ -207,7 +211,9 @@ impl Store {
             self.append_event(ticket, name, payload)?;
         }
         let row = self.append_event(ticket, "unparked", &payload)?;
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(row)
     }
 

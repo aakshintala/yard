@@ -181,7 +181,10 @@ fn a_wait_whose_claim_lapsed_and_was_taken_ends_the_pass_with_claim_lost() {
         lost,
         Err(ConductorError::Store(StoreError::ClaimLost { holder, .. })) if holder == "lane-a"
     ));
-    assert_eq!(world.names(ticket), ["claim.done", "questions.done"]);
+    assert_eq!(
+        world.names(ticket),
+        ["placed", "claim.done", "questions.done"]
+    );
     // The pass stopped at the slice whose renewal failed, not after the job
     // ended: the build job is still unfinished, and lane A committed nothing
     // in the worktree lane B now holds.

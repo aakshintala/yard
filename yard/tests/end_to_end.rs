@@ -107,9 +107,12 @@ impl World {
     }
 
     /// The names in the ticket's record, oldest first.
+    /// The ticket's record, less its `placed`, which says where it runs,
+    /// not how far it got. The first test checks it.
     fn record(&self, ticket: TicketId) -> Vec<String> {
         let events = self.store.events(ticket).unwrap();
-        events.into_iter().map(|event| event.name).collect()
+        let names = events.into_iter().map(|event| event.name);
+        names.filter(|name| name != "placed").collect()
     }
 
     fn job_kinds(&self) -> Vec<JobKind> {
@@ -184,12 +187,45 @@ fn done() -> Report {
 }
 
 #[test]
+fn a_pass_on_another_host_than_the_one_a_ticket_is_placed_on_touches_no_disk() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    // An earlier pass, on another host, died before `claim.done`.
+    let payload = serde_json::json!({"host": "other-host"});
+    world
+        .store
+        .append_event(ticket, "placed", &payload)
+        .unwrap();
+
+    let error = world.conductor("lane-a").run(ticket).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("placed on other-host, not test-host"),
+        "{error}"
+    );
+    let names: Vec<String> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .map(|event| event.name)
+        .collect();
+    assert_eq!(names, ["placed"]);
+    assert_eq!(world.git.worktree_calls(), 0);
+}
+
+#[test]
 fn a_ticket_runs_from_claim_to_after_merge_with_each_step_in_the_record_once() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let dependant = world.ticket(TicketKind::Task, &[ticket]);
 
     assert_eq!(world.run(ticket), done());
+    // The host goes in the record before the worktree is made.
+    let events = world.store.events(ticket).unwrap();
+    assert_eq!(events[0].name, "placed");
+    assert_eq!(events[1].name, "claim.done");
 
     let record = [
         "claim.done",
@@ -3791,7 +3827,7 @@ fn a_question_pass_with_questions_parks_and_the_answers_reach_the_build() {
     assert!(
         build
             .brief
-            .contains(&format!("## Amendments\n\n- D-1-1: {answer}"))
+            .contains(&format!("## Amendments\n\n- D-1-1 (owner): {answer}"))
     );
     let review = started.iter().find(|s| s.kind == JobKind::Review).unwrap();
     assert!(review.brief.contains(answer));
@@ -6852,6 +6888,7 @@ fn a_retracted_owner_answer_is_absent_from_the_next_brief() {
         .store
         .record_answer(
             ticket,
+            yard::store::DecisionKind::Role,
             "surveyor",
             answer,
             |_| Ok(Vec::new()),
