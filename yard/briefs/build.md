@@ -8,4 +8,15 @@ Read the repo's own docs first: its README, contributing or workflow docs, and a
 
 {{brief}}
 
+Before the `STATUS:` line, give two blocks for the PR's description, each at most 5 lines, in plain words a reader who has not seen the code follows. Name no host, user name, token or path outside the repo:
+
+```
+CHANGED:
+- one change per line: what a user of it sees or can do now
+CHECK:
+- a command to run, and the result to expect: `cargo test widget` passes 3 tests
+```
+
+`CHECK:` lines are each a command with the result to expect, or a thing to look at with what it should show. "Run the tests" is not one.
+
 End with one line: `STATUS: DONE` when the change is in place and its tests pass, `STATUS: BLOCKED` with the reason when it is not.

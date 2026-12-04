@@ -1,0 +1,534 @@
+//! The one redaction pass every free-text field yard sends to GitHub goes
+//! through (descriptions.md, section 4): PR titles and bodies, issue
+//! comments, resolution notes and close reasons, whoever wrote them. It
+//! works on values yardd knows, and on the shape of a home path.
+
+use std::path::{Path, PathBuf};
+
+use super::{
+    BaseCi, FailedLog, GitHub, IssueClose, OpenPr, PrSnapshot, Rerun, Reruns, ReviewStatus,
+};
+use crate::config::Config;
+use crate::ports::PortError;
+use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId};
+
+/// What [`Redactor::redact`] removes.
+pub struct Redactor<'a> {
+    /// Secret values: loaded tokens and the App keys' text.
+    secrets: Vec<String>,
+    /// Whether a `yard_<kind>_<code>` word is a token yardd issued.
+    issued: Box<dyn Fn(&str) -> bool + 'a>,
+    /// The worktrees' root: a path inside a worktree loses everything up to
+    /// the repo's root.
+    worktrees: Option<String>,
+    /// Configured host names and addresses, lowercase, of 4 or more characters.
+    hosts: Vec<String>,
+}
+
+impl<'a> Redactor<'a> {
+    pub fn new(
+        secrets: Vec<String>,
+        issued: Box<dyn Fn(&str) -> bool + 'a>,
+        worktrees: Option<&Path>,
+        hosts: Vec<String>,
+    ) -> Redactor<'a> {
+        let mut secrets: Vec<String> = secrets
+            .into_iter()
+            .map(|secret| secret.trim().to_string())
+            .filter(|secret| secret.len() >= 8)
+            .collect();
+        // The longest first, so a key's whole text goes before its lines.
+        secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+        let hosts = hosts
+            .into_iter()
+            .map(|host| host.to_ascii_lowercase())
+            .filter(|host| host.chars().count() >= 4)
+            .collect();
+        Redactor {
+            secrets,
+            issued,
+            worktrees: worktrees.map(|root| root.display().to_string()),
+            hosts,
+        }
+    }
+
+    /// The redactor for yardd's config: the token files it loads, the App
+    /// keys, `YARD_TOKEN`, the configured hosts and the console's origin.
+    /// `issued` says whether a word is a token yardd issued.
+    pub fn from_config(config: &Config, issued: Box<dyn Fn(&str) -> bool + 'a>) -> Redactor<'a> {
+        let mut files: Vec<&PathBuf> = Vec::new();
+        files.extend(config.github.agents.key_path.as_ref());
+        files.extend(config.github.reviewer.key_path.as_ref());
+        files.extend(config.client.token_file.as_ref());
+        files.extend(
+            config
+                .hosts
+                .values()
+                .filter_map(|host| host.worker_token.as_ref()),
+        );
+        let mut secrets: Vec<String> = Vec::new();
+        for text in files
+            .iter()
+            .filter_map(|file| std::fs::read_to_string(file).ok())
+        {
+            secrets.extend(
+                text.lines()
+                    .map(str::trim)
+                    .filter(|line| line.len() >= 16 && !line.starts_with("-----"))
+                    .map(str::to_string),
+            );
+            secrets.push(text);
+        }
+        secrets.extend(std::env::var("YARD_TOKEN").ok());
+        let mut hosts: Vec<String> = config.hosts.keys().cloned().collect();
+        hosts.push(config.service.host.clone());
+        hosts.extend(config.service.worker_listen.map(|at| at.ip().to_string()));
+        if let Some(console) = &config.console {
+            hosts.push(origin_host(console.origin.as_deref().unwrap_or_default()));
+            hosts.extend(console.rp_id.clone());
+        }
+        Redactor::new(secrets, issued, Some(&config.worktrees), hosts)
+    }
+
+    /// `text` with every secret, worktree root, home path and host name
+    /// replaced.
+    pub fn redact(&self, text: &str) -> String {
+        self.redact_with(text, &[])
+    }
+
+    /// [`Redactor::redact`], and also every value in `held`: secrets that
+    /// exist only while yardd runs, such as GitHub installation tokens.
+    pub fn redact_with(&self, text: &str, held: &[String]) -> String {
+        let mut text = text.to_string();
+        let mut held: Vec<&String> = held.iter().filter(|secret| secret.len() >= 8).collect();
+        held.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+        for secret in held.into_iter().chain(&self.secrets) {
+            text = text.replace(secret.as_str(), "[redacted]");
+        }
+        let text = self.words(
+            &text,
+            |c| c.is_ascii_alphanumeric() || c == '_',
+            |word| self.issued_tokens(word),
+        );
+        let text = match &self.worktrees {
+            Some(root) => inside_worktree(&text, root),
+            None => text,
+        };
+        let text = worker_worktrees(&text);
+        let text = home_paths(&text);
+        let text = mask_hosts(&text, &self.hosts);
+        let host_char = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.';
+        self.words(&text, host_char, |word| {
+            let name = word.trim_end_matches('.');
+            name.to_ascii_lowercase()
+                .ends_with(".ts.net")
+                .then(|| format!("[host]{}", &word[name.len()..]))
+        })
+    }
+
+    /// `word` with each issued yard token in it replaced: a token may sit
+    /// inside a longer run of letters, digits and underscores.
+    fn issued_tokens(&self, word: &str) -> Option<String> {
+        let mut out = String::new();
+        let mut from = 0;
+        let mut at = 0;
+        while let Some(found) = word[at..].find("yard_") {
+            let start = at + found;
+            // `yard_<kind>_` and a 52-character code, or all the rest.
+            let fixed = word[start + 5..]
+                .find('_')
+                .map(|kind| start + 5 + kind + 1 + TOKEN_CODE)
+                .filter(|end| *end <= word.len() && word.is_char_boundary(*end));
+            let end = [fixed, Some(word.len())]
+                .into_iter()
+                .flatten()
+                .find(|end| (self.issued)(&word[start..*end]));
+            match end {
+                Some(end) => {
+                    out.push_str(&word[from..start]);
+                    out.push_str("[redacted]");
+                    from = end;
+                    at = end;
+                }
+                None => at = start + 5,
+            }
+        }
+        (from > 0).then(|| out + &word[from..])
+    }
+
+    /// `text` with each run of `part` characters that `swap` answers for
+    /// replaced by its answer.
+    fn words(
+        &self,
+        text: &str,
+        part: impl Fn(char) -> bool,
+        swap: impl Fn(&str) -> Option<String>,
+    ) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while !rest.is_empty() {
+            let end = rest.find(|c: char| !part(c)).unwrap_or(rest.len());
+            if end == 0 {
+                let c = rest.chars().next().unwrap_or_default();
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+                continue;
+            }
+            let word = &rest[..end];
+            out.push_str(&swap(word).unwrap_or_else(|| word.to_string()));
+            rest = &rest[end..];
+        }
+        out
+    }
+}
+
+/// The length of the code in a `yard_<kind>_<code>` token: 32 bytes in base32.
+const TOKEN_CODE: usize = 52;
+
+/// The host in a console origin such as `https://box.example:8443/x` or
+/// `http://[::1]:8080`.
+fn origin_host(origin: &str) -> String {
+    let rest = origin.split_once("://").map_or(origin, |(_, rest)| rest);
+    let authority = rest.split('/').next().unwrap_or_default();
+    let authority = authority.rsplit('@').next().unwrap_or_default();
+    match authority.strip_prefix('[') {
+        Some(inside) => inside.split(']').next().unwrap_or_default().to_string(),
+        None => authority.split(':').next().unwrap_or_default().to_string(),
+    }
+}
+
+/// `text` with each host in `hosts` (lowercase) replaced by `[host]`, where
+/// it stands whole: not inside a longer run of letters, digits, `-` and `.`,
+/// though a sentence's closing dots may follow it. An IPv6 address is matched
+/// whole, colons and all.
+fn mask_hosts(text: &str, hosts: &[String]) -> String {
+    let lower = text.to_ascii_lowercase();
+    let inner = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        let before = text[..at].chars().last();
+        let hit = hosts
+            .iter()
+            .filter(|host| lower[at..].starts_with(host.as_str()))
+            .filter(|_| !before.is_some_and(|c| inner(c) || c == '.'))
+            .filter(|host| {
+                let after = text[at + host.len()..].trim_start_matches('.');
+                !after.starts_with(inner)
+            })
+            .max_by_key(|host| host.len());
+        match hit {
+            Some(host) => {
+                out.push_str("[host]");
+                at += host.len();
+            }
+            None => {
+                let c = text[at..].chars().next().unwrap_or_default();
+                out.push(c);
+                at += c.len_utf8();
+            }
+        }
+    }
+    out
+}
+
+/// `text` with each `<root>/<owner>/<repo>/<ticket>/` cut, so a path inside
+/// a worktree reads from the repo's root, and a worktree's own path is `.`.
+fn inside_worktree(text: &str, root: &str) -> String {
+    let root = root.trim_end_matches('/');
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(root) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + root.len()..];
+        let path_end = after.find(char::is_whitespace).unwrap_or(after.len());
+        let parts: Vec<&str> = after[..path_end].splitn(5, '/').collect();
+        match parts.as_slice() {
+            ["", _, _, _, inner] => {
+                out.push_str(inner);
+                rest = &after[path_end..];
+            }
+            ["", _, _, ticket] if !ticket.is_empty() => {
+                out.push('.');
+                rest = &after[path_end..];
+            }
+            _ => {
+                out.push_str("[path]");
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `text` with each path inside a worktree of any root cut to read from the
+/// repo's root. A worker's `worktrees` root is its own, so yardd cannot know
+/// it, but the layout is fixed: a path with at least a root, an owner and a
+/// repo before a `t-<n>` segment is `<root>/<owner>/<repo>/t-<n>/<inner>`.
+fn worker_worktrees(text: &str) -> String {
+    let path_char = |c: char| !(c.is_whitespace() || "`'\"(),;<>[]".contains(c));
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut prev: Option<char> = None;
+    while let Some(c) = rest.chars().next() {
+        let starts = c == '/'
+            && !prev
+                .is_some_and(|p| p.is_alphanumeric() || matches!(p, '_' | '-' | '.' | ':' | '/'));
+        if starts {
+            let end = rest.find(|c: char| !path_char(c)).unwrap_or(rest.len());
+            let end = rest[..end].trim_end_matches(['.', ':']).len();
+            let segments: Vec<&str> = rest[..end].split('/').collect();
+            let ticket = segments
+                .iter()
+                .enumerate()
+                .skip(4)
+                .position(|(_, segment)| {
+                    segment
+                        .strip_prefix("t-")
+                        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+                });
+            if let Some(at) = ticket.map(|at| at + 4) {
+                match segments.get(at + 1..) {
+                    Some([]) | None => out.push('.'),
+                    Some(inner) => out.push_str(&inner.join("/")),
+                }
+                rest = &rest[end..];
+                prev = out.chars().last();
+                continue;
+            }
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+        prev = Some(c);
+    }
+    out
+}
+
+/// `text` with each `/Users/<x>` and `/home/<x>` prefix replaced by `~`.
+fn home_paths(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        let found = ["/Users/", "/home/"]
+            .iter()
+            .filter_map(|prefix| rest.find(prefix).map(|at| (at, prefix.len())))
+            .min();
+        let Some((at, length)) = found else {
+            out.push_str(rest);
+            return out;
+        };
+        let before = rest[..at].chars().last();
+        let bounded = !before.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        let after = &rest[at + length..];
+        let name = after
+            .find(|c: char| c == '/' || c.is_whitespace() || "`'\"),;:".contains(c))
+            .unwrap_or(after.len());
+        match bounded && name > 0 {
+            true => {
+                out.push_str(&rest[..at]);
+                out.push('~');
+                rest = &after[name..];
+            }
+            false => {
+                out.push_str(&rest[..at + length]);
+                rest = after;
+            }
+        }
+    }
+}
+
+/// A [`GitHub`] whose every free-text field is redacted before it is sent.
+pub struct Redacting<'a> {
+    pub github: &'a dyn GitHub,
+    pub redactor: &'a Redactor<'a>,
+}
+
+impl Redacting<'_> {
+    /// `text` redacted, with the tokens the GitHub adapter holds now.
+    fn clean(&self, text: &str) -> String {
+        self.redactor.redact_with(text, &self.github.held_tokens())
+    }
+}
+
+impl GitHub for Redacting<'_> {
+    fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
+        let request = OpenPr {
+            title: self.clean(&request.title),
+            body: self.clean(&request.body),
+            ..request.clone()
+        };
+        self.github.open_pr(&request)
+    }
+
+    fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {
+        self.github.find_pr(repo, branch)
+    }
+
+    fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
+        self.github.fetch_pr(repo, pr)
+    }
+
+    fn post_status(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        status: ReviewStatus,
+    ) -> Result<(), PortError> {
+        self.github.post_status(repo, commit, status)
+    }
+
+    fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
+        self.github.set_pr_body(repo, pr, &self.clean(body))
+    }
+
+    fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
+        self.github.merge(repo, pr, head)
+    }
+
+    fn post_resolution(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<(), PortError> {
+        let body = self.clean(body);
+        self.github.post_resolution(repo, issue, marker, &body)
+    }
+
+    fn close_issue(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        how: IssueClose,
+    ) -> Result<(), PortError> {
+        self.github.close_issue(repo, issue, how)
+    }
+
+    fn close_pr(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<(), PortError> {
+        self.github.close_pr(repo, pr, marker, &self.clean(body))
+    }
+
+    fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
+        self.github.rerun_failed(repo, commit)
+    }
+
+    fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
+        self.github.past_reruns(repo, commit)
+    }
+
+    fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
+        self.github.failed_logs(repo, commit)
+    }
+
+    fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
+        self.github.base_ci(repo)
+    }
+
+    fn set_ticket(&self, ticket: Option<TicketId>) {
+        self.github.set_ticket(ticket);
+    }
+
+    fn held_tokens(&self) -> Vec<String> {
+        self.github.held_tokens()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOKEN: &str = "yard_role_abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrst";
+
+    fn redactor() -> Redactor<'static> {
+        Redactor::new(
+            vec!["ghs_loadedsecretvalue".to_string()],
+            Box::new(|word| word == TOKEN),
+            Some(Path::new("/Users/someone/yard-run/worktrees")),
+            vec!["lane-host".to_string(), "box".to_string()],
+        )
+    }
+
+    #[test]
+    fn known_values_and_home_paths_are_replaced() {
+        let text = format!(
+            "Token {TOKEN} and ghs_loadedsecretvalue. Edited \
+             /Users/someone/yard-run/worktrees/acme/app/t-3/src/a.rs and \
+             /home/stranger/notes.txt; ran on LANE-HOST. and node.tail1234.ts.net."
+        );
+        assert_eq!(
+            redactor().redact(&text),
+            "Token [redacted] and [redacted]. Edited src/a.rs and ~/notes.txt; ran on \
+             [host]. and [host]."
+        );
+    }
+
+    #[test]
+    fn an_issued_token_inside_a_longer_word_is_replaced() {
+        let text = format!(
+            "prefixyard_worker_{}x and {TOKEN}.",
+            &TOKEN["yard_role_".len()..]
+        );
+        let issued = "yard_worker_abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrst";
+        let redactor = Redactor::new(
+            Vec::new(),
+            Box::new(move |word| word == issued || word == TOKEN),
+            None,
+            Vec::new(),
+        );
+        assert_eq!(redactor.redact(&text), "prefix[redacted]x and [redacted].");
+        assert_eq!(redactor.redact(&format!("a_{issued}")), "a_[redacted]");
+    }
+
+    #[test]
+    fn ipv6_hosts_and_origins_are_replaced() {
+        let redactor = Redactor::new(
+            Vec::new(),
+            Box::new(|_| false),
+            None,
+            vec![
+                "fd7a:115c:a1e0::1".to_string(),
+                origin_host("http://[fd00::abcd]:8080/x"),
+                origin_host("https://Box.Example:8443/y"),
+            ],
+        );
+        assert_eq!(origin_host("http://[::1]:8080"), "::1");
+        assert_eq!(redactor.redact("at fd00::ABCD ok"), "at [host] ok");
+        assert_eq!(
+            redactor.redact(
+                "bound [fd7a:115c:a1e0::1]:9000, FD7A:115C:A1E0::1. and http://box.example:8443"
+            ),
+            "bound [[host]]:9000, [host]. and http://[host]:8443"
+        );
+        assert_eq!(
+            redactor.redact("a fd7a:115c:a1e0::10 b"),
+            "a fd7a:115c:a1e0::10 b"
+        );
+    }
+
+    #[test]
+    fn a_path_in_another_hosts_worktree_root_is_cut_to_the_repo() {
+        let redactor = redactor();
+        assert_eq!(
+            redactor.redact(
+                "Edited /opt/worker/worktrees/acme/app/t-3/src/a.rs:4:2, (/srv/w/o/r/t-12/x/y.rs) \
+                 and /srv/w/o/r/t-9 ok. Not /acme/app/t-3/src or https://h.example/o/r/t-3/x."
+            ),
+            "Edited src/a.rs:4:2, (x/y.rs) and . ok. Not /acme/app/t-3/src or https://h.example/o/r/t-3/x."
+        );
+    }
+
+    #[test]
+    fn ordinary_words_and_short_or_partial_names_pass() {
+        let text = "yard merged acme/yard on the box; lane-hosting, /root/x, \
+                    yard_role_unknown and /srv/home/x stay.";
+        assert_eq!(redactor().redact(text), text);
+    }
+}

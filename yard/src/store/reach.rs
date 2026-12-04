@@ -285,7 +285,7 @@ impl Store {
             internal: false,
             blocked_by: Vec::new(),
             tier: Tier::default(),
-        })?;
+        }, super::YARDD)?;
         self.conn.execute(
             "UPDATE posts SET doc_ticket = ?2 WHERE id = ?1",
             params![id, ticket.id.0],

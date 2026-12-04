@@ -39,8 +39,8 @@ def check_all(root, doc):
             errors.append(f"{sec.splitlines()[0]}: no Fixture line")
             continue
         paths, types = [], {}
-        for cell, typ, meaning in re.findall(r"^\| (`[^|]+`) \| ([^|]*) \|((?:\\\||[^|])*)", sec, flags=re.M):
-            if NOT_BUILT_RE.search(meaning):
+        for cell, typ, rest in re.findall(r"^\| (`[^|]+`) \| ([^|]*) \|(.*)$", sec, flags=re.M):
+            if NOT_BUILT_RE.search(rest):  # the mark may sit in Meaning or in Source
                 continue  # named ahead of its code: the ticket that builds it removes the mark
             for p in re.findall(r"[a-z0-9_\[\].]+", cell.replace("`", "")):
                 paths.append(p)

@@ -18,4 +18,15 @@ End with one line per finding, then `STATUS: DONE`:
 - `F-<id>: FIXED <file>:<line> <test name>`, or `no test: <why>` in place of the test name, for a fix or a proposed doc line.
 - `F-<id>: NOT FIXED <why>` for anything else, a refutation included: give its evidence.
 
+After the finding lines and before `STATUS: DONE`, give two blocks for the PR's description, each at most 5 lines, for the branch as it now stands (they replace the build's), in plain words a reader who has not seen the code follows. Name no host, user name, token or path outside the repo:
+
+```
+CHANGED:
+- one change per line: what a user of it sees or can do now
+CHECK:
+- a command to run, and the result to expect: `cargo test widget` passes 3 tests
+```
+
+`CHECK:` lines are each a command with the result to expect, or a thing to look at with what it should show. "Run the tests" is not one.
+
 Before you write a `FIXED` line, read the finding again and check the code at the line you name: it must show the finding closed. A finding with no line, or a `NOT FIXED` line, is shown to the verify first.

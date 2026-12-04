@@ -3,6 +3,7 @@
 
 pub mod fake;
 pub mod live;
+pub mod redact;
 
 use serde::{Deserialize, Serialize};
 
@@ -200,7 +201,8 @@ pub enum IssueClose {
 pub trait GitHub {
     /// Open a PR for the branch. Idempotent by repo and branch: when the
     /// branch already has an open PR, an adapter returns that PR and opens
-    /// nothing, so a caller that lost the number can ask again.
+    /// nothing but its body, which it sets to the request's: a PR opened by
+    /// hand, or before the caller recorded it, may hold an older one.
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError>;
 
     /// The PR whose head is `branch`: the open one when there is one, else the
@@ -282,6 +284,12 @@ pub trait GitHub {
     /// calls per ticket. `None` clears it. Only [`ForTicket`] calls this; an
     /// adapter with no call log keeps the default.
     fn set_ticket(&self, _ticket: Option<TicketId>) {}
+
+    /// The credentials this adapter holds now, which no text sent to GitHub
+    /// may contain. Only a live adapter holds any.
+    fn held_tokens(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 impl dyn GitHub + '_ {

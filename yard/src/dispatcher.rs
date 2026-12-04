@@ -38,9 +38,9 @@ use crate::conductor::{
 use crate::config::Config;
 use crate::ports::clock::Clock;
 use crate::ports::github::BaseCi;
-use crate::service::{Lanes, Shared, State, holder};
+use crate::service::{Lanes, ServiceError, Shared, State, holder};
 use crate::store::{
-    Caps, EventRow, RepoSpends, Store, StoreError, Ticket, TicketKind, TicketState, Weighted,
+    BrakeSpend, Caps, EventRow, RepoSpends, Store, StoreError, Ticket, TicketKind, TicketState,
 };
 use crate::types::{TicketId, Timestamp};
 
@@ -1055,16 +1055,25 @@ fn no_model_notice(
 fn stop_jobs(lanes: &dyn Lanes, shared: &Shared, id: TicketId, keys: Option<&[String]>) {
     let stopped = lanes.stop_jobs(id, keys, shared);
     let mut state = shared.lock();
-    if let Err(error) = &stopped {
+    if keys.is_none() {
+        note_stop(&mut state, id, &stopped);
+    } else if let Err(error) = &stopped {
         eprintln!("yardd: stopping {id}'s jobs: {error}");
     }
-    if keys.is_none() {
-        match stopped {
-            Ok(()) => state.unlisted.remove(&id),
-            Err(_) => state.unlisted.insert(id),
-        };
-    }
     state.running.remove(&id);
+}
+
+/// Record the result of a stop of all of `id`'s jobs: a stop that failed
+/// before the jobs were listed leaves the ticket in `unlisted`, for the next
+/// tick to try again, and one that got through takes it out.
+pub fn note_stop(state: &mut State, id: TicketId, stopped: &Result<(), ServiceError>) {
+    match stopped {
+        Ok(()) => state.unlisted.remove(&id),
+        Err(error) => {
+            eprintln!("yardd: stopping {id}'s jobs: {error}");
+            state.unlisted.insert(id)
+        }
+    };
 }
 
 /// Errors that neither count toward [`MAX_ERRORS`] nor reset the count:
@@ -1122,6 +1131,18 @@ fn park_failed(
     error: &str,
 ) -> Result<(), StoreError> {
     let store = Store::open_configured(config, clock.clone())?;
+    let seen = format!("{MAX_ERRORS} passes in a row ended in an error; the last: {error}");
+    park_here(&store, id, ParkReason::PassFailed, seen)
+}
+
+/// Park the ticket with `reason`, at the step its record puts it at, from
+/// outside a pass: appended by `yardd`, which holds no claim.
+pub fn park_here(
+    store: &Store,
+    id: TicketId,
+    reason: ParkReason,
+    seen: String,
+) -> Result<(), StoreError> {
     let ticket = store.ticket(id)?;
     // An unreadable event is no reason not to park: it may be the error.
     let events: Vec<Event> = store
@@ -1136,8 +1157,8 @@ fn park_failed(
     };
     let report = ParkReport {
         step,
-        reason: ParkReason::PassFailed,
-        seen: format!("{MAX_ERRORS} passes in a row ended in an error; the last: {error}"),
+        reason,
+        seen,
         logs: Vec::new(),
     };
     let (name, payload) = Event::Parked(store.hinted(&ticket.repo, report)).to_row()?;
@@ -1148,16 +1169,13 @@ fn park_failed(
 /// What each repo's tickets spent, as one pass reads it.
 pub type Medians = HashMap<String, RepoSpends>;
 
-/// The spend brake: stop the ticket when its spend passes [`SPEND_FACTOR`]
-/// times the median of its repo's merged tickets, by appending
-/// [`SPEND_STOPPED`]. Spend is cost when the ticket and every merged ticket
-/// in the median have one, estimated or not, and weighted tokens otherwise;
-/// the payload's `measure` says which. Weighted tokens count each job's
-/// tokens times its entry's weight, and a job that reported none at its
-/// kind's estimate ([`Weighted`]), on both sides. Checked at launch and
-/// before each job starts. Wall time is not spend and is not braked on. Once
-/// a role unparks a ticket the brake stopped, it does not stop that ticket
-/// again.
+/// The spend brake: stop the ticket when its cost passes [`SPEND_FACTOR`]
+/// times the upper median cost of its repo's merged tickets, by appending
+/// [`SPEND_STOPPED`]. Cost is each model job's recorded cost, and a started
+/// job with none at the median of its step and tier, else of its step, else
+/// $0 ([`BrakeSpend`]), on both sides. Checked at launch and before each job
+/// starts. Wall time is not spend and is not braked on. Once a role unparks
+/// a ticket the brake stopped, it does not stop that ticket again.
 pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<bool, StoreError> {
     if store
         .events(ticket)?
@@ -1171,41 +1189,25 @@ pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<b
         medians.insert(repo.clone(), store.repo_spends(&repo)?);
     }
     let spends = &medians[&repo];
-    let spent = |id: &TicketId| spends.tickets.get(id).copied().unwrap_or_default();
-    let merged: Vec<Weighted> = spends.merged.iter().map(spent).collect();
-    let Some(median) = median(&merged) else {
+    let Some(median) = median(&spends.merged) else {
         return Ok(false);
     };
-    let spend = spent(&ticket);
-    let cost = store.spend(ticket)?;
-    let payload = match (cost.cost_usd, median_cost(&spends.merged_costs)) {
-        (Some(cost_usd), Some(median_cost)) => {
-            if cost_usd <= SPEND_FACTOR as f64 * median_cost {
-                return Ok(false);
-            }
-            json!({
-                "measure": "cost",
-                "tokens": spend.tokens,
-                "median_tokens": median.tokens,
-                "cost_usd": cost_usd,
-                "median_cost_usd": median_cost,
-                "estimated_share": cost.estimated_usd / cost_usd,
-            })
-        }
-        _ => {
-            if median.weighted <= 0 || spend.weighted <= SPEND_FACTOR * median.weighted {
-                return Ok(false);
-            }
-            json!({
-                "measure": "tokens",
-                "tokens": spend.tokens,
-                "median_tokens": median.tokens,
-                "weighted_tokens": spend.weighted,
-                "median_weighted_tokens": median.weighted,
-                "estimated_jobs": spend.estimated,
-            })
-        }
-    };
+    let spend = store.brake_spend(ticket, &spends.medians)?;
+    // A cost of zero is a cost, so a median of $0 stops a ticket that spent
+    // anything.
+    if spend.cost_usd <= SPEND_FACTOR as f64 * median.cost_usd {
+        return Ok(false);
+    }
+    let payload = json!({
+        "measure": "cost",
+        "tokens": spend.tokens,
+        "median_tokens": median.tokens,
+        "cost_usd": spend.cost_usd,
+        "median_cost_usd": median.cost_usd,
+        "estimated_share": spend.runner_estimated_usd / spend.cost_usd,
+        "estimated_jobs": spend.estimated_jobs,
+        "jobs_at_zero": spend.zero_jobs,
+    });
     store.append_event(ticket, SPEND_STOPPED, &payload)?;
     Ok(true)
 }
@@ -1219,33 +1221,21 @@ fn sweep_conflict<'a>(ticket: &Ticket, in_flight: impl Iterator<Item = &'a Ticke
         .any(|other| ticket.kind == TicketKind::Sweep || other.kind == TicketKind::Sweep)
 }
 
-/// The upper median spend of merged tickets, measure by measure; `None`
-/// with fewer than [`MIN_MERGED`].
-fn median(spends: &[Weighted]) -> Option<Weighted> {
+/// The upper median tokens and cost of merged tickets, measure by measure;
+/// `None` with fewer than [`MIN_MERGED`].
+fn median(spends: &[BrakeSpend]) -> Option<BrakeSpend> {
     if spends.len() < MIN_MERGED {
         return None;
     }
-    let middle = |measure: fn(&Weighted) -> i64| {
-        let mut values: Vec<i64> = spends.iter().map(measure).collect();
-        values.sort_unstable();
-        values[values.len() / 2]
-    };
-    Some(Weighted {
-        tokens: middle(|spend| spend.tokens),
-        weighted: middle(|spend| spend.weighted),
-        estimated: middle(|spend| spend.estimated),
-    })
-}
-
-/// The upper median cost of merged tickets; `None` with fewer than
-/// [`MIN_MERGED`], or unless every one has a cost.
-fn median_cost(costs: &[Option<f64>]) -> Option<f64> {
-    if costs.len() < MIN_MERGED {
-        return None;
-    }
-    let mut costs = costs.iter().copied().collect::<Option<Vec<f64>>>()?;
+    let mut tokens: Vec<i64> = spends.iter().map(|spend| spend.tokens).collect();
+    tokens.sort_unstable();
+    let mut costs: Vec<f64> = spends.iter().map(|spend| spend.cost_usd).collect();
     costs.sort_unstable_by(f64::total_cmp);
-    Some(costs[costs.len() / 2])
+    Some(BrakeSpend {
+        tokens: tokens[tokens.len() / 2],
+        cost_usd: costs[costs.len() / 2],
+        ..BrakeSpend::default()
+    })
 }
 
 #[cfg(test)]
@@ -2434,18 +2424,23 @@ mod tests {
         assert!(!running.is_finished());
     }
 
-    fn spend(tokens: i64, weighted: i64) -> Weighted {
-        Weighted {
+    fn spend(tokens: i64, cost_usd: f64) -> BrakeSpend {
+        BrakeSpend {
             tokens,
-            weighted,
-            estimated: 0,
+            cost_usd,
+            ..BrakeSpend::default()
         }
     }
 
     #[test]
     fn the_median_needs_three_merged_tickets() {
-        assert_eq!(median(&[spend(1, 1), spend(2, 2)]), None);
-        let spends = [spend(30, 1), spend(10, 9), spend(20, 5), spend(99, 2)];
-        assert_eq!(median(&spends), Some(spend(30, 5)));
+        assert_eq!(median(&[spend(1, 1.0), spend(2, 2.0)]), None);
+        let spends = [
+            spend(30, 1.0),
+            spend(10, 9.0),
+            spend(20, 5.0),
+            spend(99, 2.0),
+        ];
+        assert_eq!(median(&spends), Some(spend(30, 5.0)));
     }
 }

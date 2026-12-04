@@ -7,6 +7,7 @@ mod brief_facts;
 mod claims;
 mod commitments;
 mod decisions;
+mod descriptions;
 mod events;
 mod experiment;
 mod filings;
@@ -19,6 +20,7 @@ mod posts;
 mod reach;
 mod reviews;
 mod roles;
+mod rounds;
 mod runs;
 mod service;
 mod slots;
@@ -62,10 +64,11 @@ pub use posts::{
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use reviews::{Cause, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
+pub use rounds::RoundsReport;
 pub use runs::{Job, Run, Spent, TokenSum};
-pub use service::{MainChange, RepoSpends, Spend, UnfinishedJob, Weighted};
+pub use service::{BrakeSpend, JobCostMedians, MainChange, RepoSpends, Spend, UnfinishedJob};
 pub use slots::Caps;
-pub use tickets::{NewTicket, Ticket, TicketKind, TicketState};
+pub use tickets::{NewTicket, Ticket, TicketKind, TicketState, UNKNOWN_FILER};
 pub use tokens::{NewToken, Revoke, Token};
 
 /// Every migration as `(name, sql)`, in name order: each file in
@@ -122,7 +125,7 @@ pub enum StoreError {
     #[error("{0}")]
     OwnerSaid(String),
     #[error(
-        "\"{0}\" is not a name: use lowercase letters, digits and hyphens, starting with a letter"
+        "\"{0}\" is not a name: use lowercase letters, digits, hyphens and underscores, starting with a letter"
     )]
     BadName(String),
     #[error("all names everyone, so it cannot be a sender")]
@@ -169,6 +172,8 @@ pub enum StoreError {
     DueByPost,
     #[error("only yardd writes a post of kind park, when a ticket parks")]
     ParkByPost,
+    #[error("only the console writes a post of kind action, when the owner presses a button")]
+    ActionByPost,
     /// A board rule of threads with several members refused the post.
     #[error("{0}")]
     Board(String),
