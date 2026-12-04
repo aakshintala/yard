@@ -1561,7 +1561,28 @@ fn a_backup_whose_name_is_taken_after_a_step_back_is_still_written() {
 fn a_peer_that_never_reads_its_answer_is_closed_after_the_timeout() {
     use std::io::{Read, Write};
     let world = World::new("unread-answer");
-    let body = "x".repeat(8 << 20);
+    // The answer must overflow the socket buffers many times over, so yardd's
+    // write blocks on a peer that does not read however large this host's
+    // buffers are. A new pair gets the sizes an accepted connection gets.
+    let (probe, _) = std::os::unix::net::UnixStream::pair().unwrap();
+    let buffer = |option| {
+        let mut size: libc::c_int = 0;
+        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: an int-sized option read into an int, on a socket `probe` keeps open.
+        let got = unsafe {
+            libc::getsockopt(
+                std::os::fd::AsRawFd::as_raw_fd(&probe),
+                libc::SOL_SOCKET,
+                option,
+                (&mut size as *mut libc::c_int).cast(),
+                &mut len,
+            )
+        };
+        assert_eq!(got, 0, "{}", std::io::Error::last_os_error());
+        usize::try_from(size).unwrap()
+    };
+    let buffered = buffer(libc::SO_SNDBUF) + buffer(libc::SO_RCVBUF);
+    let body = "x".repeat((8 << 20).max(16 * buffered));
     let id = world.store.new_ticket(&NewTicket {
         github_issue: None,
         repo: "example/widgets".to_string(),
@@ -1594,7 +1615,7 @@ fn a_peer_that_never_reads_its_answer_is_closed_after_the_timeout() {
     client
         .write_all(format!("{}\n", serde_json::to_string(&request).unwrap()).as_bytes())
         .unwrap();
-    // Wait without reading until yardd closes its end, however long the 8 MiB
+    // Wait without reading until yardd closes its end, however long the
     // answer takes to build. The answer cannot fit in the socket's buffers, so
     // only giving up on it closes the connection. Watch for the hang-up and
     // send nothing more: Linux resets the connection, and the read below
@@ -1621,10 +1642,18 @@ fn a_peer_that_never_reads_its_answer_is_closed_after_the_timeout() {
         std::thread::sleep(Duration::from_millis(50));
     }
 
-    // yardd gave up on the answer: what it had written ends early.
+    // yardd gave up on the answer: what it had written ends early. The whole
+    // answer holds the body more than once, so measure against the answer.
     let mut answer = Vec::new();
     client.read_to_end(&mut answer).unwrap();
-    assert!(answer.len() < body.len(), "{} bytes", answer.len());
+    let mut whole = serde_json::to_vec(&world.server().answer(&request)).unwrap();
+    whole.push(b'\n');
+    assert!(
+        answer.len() < whole.len(),
+        "{} of {} bytes",
+        answer.len(),
+        whole.len()
+    );
 }
 
 #[test]
