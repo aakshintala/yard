@@ -421,7 +421,7 @@ An activation starts with no file read, and a ruling can need the PR's diff, two
 Two things in `delegate` come first, in its own repo:
 
 - A job record keeps no environment and no parent today. `delegate` gains a tag: `DELEGATE_TAG` in the caller's environment is stored on the job record, copied to a resumed job, and `delegate list --tag <tag>` prints the ids that carry it. The activation's job runs with `DELEGATE_TAG=activation:<id>`; `yardd` lists by that tag to sum tokens and to cancel, one id at a time.
-- The environment reaches a job on every route but `fiber/*`, whose jobs run in a hub that does not get it. There `YARD_DELEGATED` would not arrive and the write refusal would not hold. So an activation's delegated job on a `fiber/*` route is refused by `delegate` when `YARD_ACTIVATION` is set, until Fiber carries an environment per turn.
+- The environment reaches a job on every route but `fiber/*`, whose jobs run in a hub that does not get it. There `YARD_DELEGATED` would not arrive and the write refusal would not hold. `delegate` knows nothing of yard, so the switch is its own: with `DELEGATE_NO_FIBER=1` in the environment, `delegate run` and `delegate resume` refuse a `fiber/*` route with exit 2, naming the reason. `yardd` sets it beside `DELEGATE_TAG` on every activation, until Fiber carries an environment per turn.
 
 Rejected: no delegation, as the first brief text said. One context then reads everything, which is the cost this design removes, and thirty minutes is not enough for a wide read. Rejected: a delegated job writing to the store under the role's token. A ruling would then be made by a job nobody asked.
 
@@ -843,7 +843,7 @@ Done when:
 - [ ] `briefs/activation.md` drops "Do not delegate further" and says: delegate wide reads and test runs; a delegated job does not delegate (the one line that sets the depth) and does not write to the store; every write is the activation's own.
 - [ ] A job an activation starts has `YARD_ACTIVATION` and `YARD_DELEGATED=1` and no `YARD_TOKEN`. With `YARD_DELEGATED` set the CLI refuses every write and allows reads; tests show a write refused with a valid token file present for the user, and a read allowed.
 - [ ] `activations` gains `delegated_jobs` and `delegated_tokens`, filled at the end from the job records carrying the activation's id; `max_tokens_per_day` counts them. The `delegate` tag and `delegate list --tag` land first.
-- [ ] With `YARD_ACTIVATION` set, `delegate run` on a `fiber/*` route is refused, naming the reason.
+- [ ] `yardd` starts every activation with `DELEGATE_TAG=activation:<id>` and `DELEGATE_NO_FIBER=1`; `delegate` refusing a `fiber/*` route under that switch lands first, in its own repo.
 - [ ] At an activation's end `yardd` stops its jobs still running; a test on the fake runner shows it.
 - [ ] `yard activation cost` reports delegated tokens beside the activation's own.
 
