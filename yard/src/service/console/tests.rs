@@ -33,6 +33,8 @@ struct Stops(
     std::sync::atomic::AtomicBool,
     /// The tickets whose stop ran while a Stop held their fence.
     std::sync::Mutex<Vec<TicketId>>,
+    /// What every worktree holds, as the stop reads it.
+    std::sync::Mutex<Option<crate::ports::git::WorktreeState>>,
 );
 
 impl Stops {
@@ -75,6 +77,13 @@ impl Lanes for Stops {
             true => Err(crate::service::ServiceError::UnknownHost("down".into())),
             false => Ok(()),
         }
+    }
+
+    fn worktree_state(
+        &self,
+        _: TicketId,
+    ) -> Result<Option<crate::ports::git::WorktreeState>, crate::conductor::ConductorError> {
+        Ok(self.4.lock().unwrap().clone())
     }
 
     fn adopt(
@@ -162,7 +171,9 @@ fn world_from(
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
-    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let store = Store::open(&config.database, clock.clone())
+        .unwrap()
+        .with_routing(config.park_routing());
     let shared = Arc::new(Shared::new(1));
     let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = listener.local_addr().unwrap();

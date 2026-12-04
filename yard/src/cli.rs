@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use crate::conductor::{self, Conductor, ConductorError, Event, Outcome, ParkReason, Report, Wait};
 use crate::config::{Config, ConfigError};
 use crate::ports::clock::{Clock, SystemClock};
-use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
+use crate::ports::git::{Git, WorktreeState};
 use crate::ports::github::live::{
     self as live_github, AppConfig, LiveGitHub, TokenCache, TokenSource,
 };
@@ -29,7 +29,9 @@ use crate::store::{
     NewWork, OwnerSaid, Post, PostFilter, PostKind, QuestionBody, ReachKind, Spent, Store,
     StoreError, Ticket, TicketEdit, TicketKind, Topic, UNKNOWN_FILER, WorkKind, format_at,
 };
-use crate::types::{BadTicketId, FindingId, IssueNumber, Priority, TicketId, Tier, Timestamp};
+use crate::types::{
+    BadTicketId, FindingId, IssueNumber, JobId, Priority, TicketId, Tier, Timestamp,
+};
 
 pub mod doctor;
 mod lessons;
@@ -269,6 +271,12 @@ pub enum Command {
         /// owner's posts carry none: both refuse it.
         #[arg(long)]
         headline: Option<String>,
+        /// A reply that asks nothing: addressed to `all`, it makes no one
+        /// owe and starts no one. Only a role's `--kind reply`, with no
+        /// `--tag`, not to a question, and not while a question to the
+        /// writer in the topic is unanswered.
+        #[arg(long)]
+        quiet: bool,
     },
     /// Print the posts for a name, or for `all`, oldest first: one tab-separated
     /// line each. With `--id`, print one post's body unescaped instead.
@@ -374,8 +382,30 @@ pub enum Command {
         #[arg(long)]
         by: Option<String>,
     },
-    /// Let yardd launch passes again.
-    Resume,
+    /// Let yardd launch passes again. A pause the owner set is the owner's
+    /// to lift; a role's resume of it is refused. A red main's hold is not
+    /// a pause: it ends when main is green.
+    Resume {
+        /// Why, when the pause is another name's: required then, and sent
+        /// to that name when it is a role.
+        #[arg(long)]
+        why: Option<String>,
+    },
+    /// Set a host's lane and build caps while yardd runs. A cap never takes
+    /// effect above the host's ceiling: its worker's `capacity`, or for a
+    /// host in this process its `[hosts.<name>]` lanes and builds. Prints the
+    /// effective caps beside the asked ones when they differ.
+    Caps {
+        /// The configured host.
+        #[arg(long)]
+        host: String,
+        /// Lanes at once. Default: the host's cap now.
+        #[arg(long)]
+        lanes: Option<u32>,
+        /// Builds at once. Default: the host's cap now.
+        #[arg(long)]
+        builds: Option<u32>,
+    },
     /// Print yardd's state: paused, red mains, running passes, build slots.
     /// With `--role`, set that role's status for the console instead.
     Status {
@@ -441,6 +471,22 @@ pub enum Command {
         #[command(subcommand)]
         command: JobCommand,
     },
+    /// Give up a lane host that will not return. yardd only.
+    Host {
+        #[command(subcommand)]
+        command: HostCommand,
+    },
+    /// The console's restart buttons, from the CLI: a role's session, or
+    /// every connected worker. yardd only.
+    Restart {
+        #[command(subcommand)]
+        command: RestartCommand,
+    },
+    /// The console's stop-lane button, from the CLI. yardd only.
+    Lane {
+        #[command(subcommand)]
+        command: LaneCommand,
+    },
     /// A 1-hour token of the agents App for one repo, limited to what the
     /// caller may do. Prints the token; `--json` prints `{token,
     /// expires_at}`. yardd only.
@@ -490,11 +536,64 @@ pub enum DecisionCommand {
 #[serde(rename_all = "snake_case")]
 pub enum JobCommand {
     /// Stop every job of the ticket that has not ended. Its pass then parks
-    /// the ticket with `job_failed`; `yard unpark` lets it run again.
+    /// the ticket `stopped` for flywheel, who gets a `report` with the
+    /// reason; `yard unpark` lets it run again. `job cancel` is the same.
+    #[command(visible_alias = "cancel")]
     Stop {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
         /// Who stops it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+        /// Why: recorded on `job.stopped` and sent to flywheel.
+        #[arg(long)]
+        why: String,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestartCommand {
+    /// Cancel a role's running session; the next tag, note or commitment
+    /// starts a fresh one. Nothing runs through yardd until roles.md R5, so
+    /// it says the role has nothing running.
+    Role { role: String },
+    /// Send `restart` to the worker of every connected host: each re-execs
+    /// itself and its jobs keep running.
+    Workers,
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaneCommand {
+    /// Park a ticket that holds a live claim with `stopped` for flywheel,
+    /// then cancel its running job, if one runs. A ticket waiting on CI can
+    /// be stopped; `yard job stop` needs a job.
+    Stop {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// Who stops it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+        /// Why: recorded on `job.stopped` and sent to flywheel.
+        #[arg(long)]
+        why: String,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostCommand {
+    /// Park every open ticket placed on the host with `host_lost`, and run
+    /// their later git calls on this box's clone. Refused while the host's
+    /// worker is connected, and until its lease has ended: `worker_lease_secs`
+    /// plus 60 s after the last heartbeat yardd answered, or after yardd
+    /// started.
+    Forget {
+        host: String,
+        /// Who forgets it. Checked against the caller's token: it must be the caller's own name.
         /// Default: the caller.
         #[arg(long)]
         by: Option<String>,
@@ -721,6 +820,24 @@ pub enum TicketCommand {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Mark a ticket as the fix for its repo's red main, or clear the mark.
+    /// While main is red a marked ticket is urgent, starts, and merges in
+    /// spite of the hold; while main is green the mark adds nothing. The
+    /// mark is cleared when the ticket closes.
+    FixesMain {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// Clear the mark instead of setting it.
+        #[arg(long)]
+        clear: bool,
+        /// Why, one line of at most 200 bytes. Required when setting.
+        #[arg(long)]
+        why: Option<String>,
+        /// The role setting it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
     /// Make a ticket wait on another. Refuses a cycle.
     Block {
         #[arg(value_parser = parse_ticket)]
@@ -739,6 +856,7 @@ pub enum TicketCommand {
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
+#[command(group(clap::ArgGroup::new("why_for").args(["priority", "fixes_main"]).multiple(true)))]
 pub struct NewArgs {
     /// The repository the ticket's change lands in, as owner/name.
     #[arg(long)]
@@ -757,9 +875,14 @@ pub struct NewArgs {
     /// urgent, normal or low. Default normal, set by nobody.
     #[arg(long, value_parser = parse_priority)]
     pub priority: Option<Priority>,
-    /// Why the priority, one line of at most 200 bytes. Required for urgent.
-    #[arg(long, requires = "priority")]
+    /// Why the priority or the mark, one line of at most 200 bytes.
+    /// Required for urgent and for --fixes-main.
+    #[arg(long, requires = "why_for")]
     pub why: Option<String>,
+    /// Mark the ticket as the fix for its repo's red main.
+    #[arg(long)]
+    #[serde(default)]
+    pub fixes_main: bool,
     /// Never publish this ticket to GitHub.
     #[arg(long)]
     pub internal: bool,
@@ -1124,6 +1247,10 @@ pub struct Output {
     /// Print `text` exactly, with no newline added: a body from `read --id`.
     #[serde(default)]
     pub raw: bool,
+    /// Lines for stderr beside a success, such as a post that started no
+    /// one. They change neither `text` nor the exit code.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 impl Output {
@@ -1133,6 +1260,7 @@ impl Output {
             text,
             code: 0,
             raw: false,
+            notes: Vec::new(),
         })
     }
 
@@ -1230,6 +1358,7 @@ pub fn credential(
         text: String::new(),
         code: 0,
         raw: true,
+        notes: Vec::new(),
     };
     if action != "get" {
         return Ok(nothing);
@@ -1406,6 +1535,7 @@ pub fn live_ports(
         check_env: config.jobs.check_env.clone(),
         check_timeout: config.check_timeout(),
         job_timeout: Some(config.job_timeout()),
+        lease: None,
     });
     Ok(LivePorts { git, github, jobs })
 }
@@ -1519,6 +1649,9 @@ pub fn execute_store_guarded(
         Command::Session { command } => lessons::session_command(command, store),
         Command::Activation { command } => activation_command(command, store, config),
         Command::Job { .. } => Err(CliError::NeedsService("job stop")),
+        Command::Host { .. } => Err(CliError::NeedsService("host forget")),
+        Command::Restart { .. } => Err(CliError::NeedsService("restart")),
+        Command::Lane { .. } => Err(CliError::NeedsService("lane stop")),
         Command::Claim {
             ticket,
             holder,
@@ -1537,7 +1670,8 @@ pub fn execute_store_guarded(
         Command::Run { .. } => Err(CliError::NeedsService("run")),
         Command::Adopt { .. } => Err(CliError::NeedsService("adopt")),
         Command::Pause { .. } => Err(CliError::NeedsService("pause")),
-        Command::Resume => Err(CliError::NeedsService("resume")),
+        Command::Resume { .. } => Err(CliError::NeedsService("resume")),
+        Command::Caps { .. } => Err(CliError::NeedsService("caps")),
         Command::Status {
             role: Some(role),
             doing,
@@ -1577,6 +1711,7 @@ pub fn execute_store_guarded(
             work,
             key,
             headline,
+            quiet,
         } => {
             let body = match (text, text_file.as_deref()) {
                 (Some(text), _) => text.clone(),
@@ -1613,16 +1748,32 @@ pub fn execute_store_guarded(
                 reply_to: *reply_to,
                 body,
             };
-            let post = store.new_post_with(
+            let post = store.write_post(
                 &new,
                 tags,
                 cc,
                 headline.as_deref(),
                 (work.as_deref(), key.as_deref()),
                 asked.as_ref(),
+                *quiet,
             )?;
+            let notes = store
+                .post_activations(&post)
+                .into_iter()
+                .filter_map(|activation| match activation {
+                    crate::store::PostActivation::Unbudgeted(role) => Some(format!(
+                        "{role} was not started: it has activations on and no \
+                         max_tokens_per_day in [roles.{role}]; it reads this post when \
+                         something else starts it"
+                    )),
+                    crate::store::PostActivation::Starts(_) => None,
+                })
+                .collect();
             let text = post.id.to_string();
-            Output::new(post, text)
+            Ok(Output {
+                notes,
+                ..Output::new(post, text)?
+            })
         }
         Command::Read {
             for_name,
@@ -2019,6 +2170,7 @@ pub fn execute_store_guarded(
             let event = Event::FindingsSettled {
                 findings: findings.clone(),
                 by: by.to_string(),
+                cause: Some(crate::store::Cause::Disputed),
             };
             let settled = event.to_row()?;
             let settle = event;
@@ -2168,12 +2320,19 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         | Command::Job {
             command: JobCommand::Stop { by, .. },
         }
+        | Command::Host {
+            command: HostCommand::Forget { by, .. },
+        }
+        | Command::Lane {
+            command: LaneCommand::Stop { by, .. },
+        }
         | Command::Ticket {
             command:
                 TicketCommand::Close { by, .. }
                 | TicketCommand::Tier { by, .. }
                 | TicketCommand::Edit { by, .. }
-                | TicketCommand::Priority { by, .. },
+                | TicketCommand::Priority { by, .. }
+                | TicketCommand::FixesMain { by, .. },
         }
         | Command::Park {
             command: ParkCommand::Move { by, .. },
@@ -2197,6 +2356,81 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
     }
 }
 
+/// Who a `yard job stop` reports to: the role a `stopped` park is for.
+const STOP_REPORT_TO: &str = "flywheel";
+
+/// Tell flywheel, who takes the `stopped` park, that `by` stopped `jobs` of
+/// `ticket` and why; nothing when no job was stopped or flywheel stopped it.
+pub fn report_stop(
+    store: &Store,
+    ticket: TicketId,
+    by: &str,
+    why: &str,
+    jobs: &[JobId],
+) -> Result<(), StoreError> {
+    if jobs.is_empty() || by == STOP_REPORT_TO {
+        return Ok(());
+    }
+    let jobs: Vec<String> = jobs.iter().map(ToString::to_string).collect();
+    store.new_post(&NewPost {
+        sender: by.to_string(),
+        addressee: Some(STOP_REPORT_TO.to_string()),
+        kind: PostKind::Report,
+        ticket: Some(ticket),
+        reply_to: None,
+        body: format!(
+            "{by} stopped {ticket}'s job {}: {why}. It parks `stopped` for you.",
+            jobs.join(", ")
+        ),
+    })?;
+    Ok(())
+}
+
+/// The reason a stop gives, trimmed; blank is a usage error.
+pub fn stop_why(why: &str) -> Result<&str, CliError> {
+    match why.trim() {
+        "" => Err(CliError::Usage(
+            "give --why: why the job is stopped".to_string(),
+        )),
+        why => Ok(why),
+    }
+}
+
+/// Record `job.stopped` for every job of `ticket` that has not ended, with
+/// `why` and what the worktree held (read before anything stops), and report
+/// it to flywheel. For a stop that parks the ticket itself (`yard lane stop`
+/// and the console's Stop): the jobs are stopped by the caller afterwards.
+/// Returns the jobs recorded.
+pub fn record_lane_stop(
+    store: &Store,
+    ticket: TicketId,
+    by: &str,
+    why: &str,
+    state: Option<&WorktreeState>,
+) -> Result<Vec<JobId>, StoreError> {
+    let mut recorded = Vec::new();
+    for job in store.unfinished_jobs(ticket)? {
+        let began = store.now();
+        let wrote = store.append_unless_ended_before(ticket, job.id, began, || {
+            let event = Event::JobStopped {
+                job: job.id,
+                by: by.to_string(),
+                why: Some(why.to_string()),
+                head: state.map(|state| state.head.clone()),
+                uncommitted: state
+                    .map(|state| state.uncommitted.clone())
+                    .unwrap_or_default(),
+            };
+            Ok(event.to_row()?)
+        })?;
+        if wrote {
+            recorded.push(job.id);
+        }
+    }
+    report_stop(store, ticket, by, why, &recorded)?;
+    Ok(recorded)
+}
+
 /// `yard job stop`: for each job of `ticket` that has not ended, `stop` it
 /// by key and, once that succeeds, append `job.stopped`. The check that the
 /// job has not ended and the append are one transaction. A job whose stop
@@ -2206,13 +2440,21 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
 /// jobs unfinished in the record. A job that ended before its stop began
 /// gets no event: the output names it and the command fails. One that ended
 /// after the stop began is taken as ended by it, and is recorded.
+///
+/// `why` is required. `state` is what the worktree held, read before any
+/// stop: each `job.stopped` records it with `why`. Once a stop is recorded
+/// flywheel gets a `report` from `by` with the reason (the ticket parks
+/// `stopped` for flywheel, parks.md), unless `by` is flywheel.
 pub fn stop_jobs(
     store: &Store,
     ticket: TicketId,
     by: &Option<String>,
+    why: &str,
+    state: Option<WorktreeState>,
     stop: &dyn Fn(&str) -> Result<(), ConductorError>,
 ) -> Result<Output, CliError> {
     let by = named(by)?;
+    let why = stop_why(why)?;
     let jobs = store.unfinished_jobs(ticket)?;
     if jobs.is_empty() {
         return Err(CliError::Service(format!("{ticket} has no job running")));
@@ -2231,6 +2473,12 @@ pub fn stop_jobs(
             let event = Event::JobStopped {
                 job: job.id,
                 by: by.to_string(),
+                why: Some(why.to_string()),
+                head: state.as_ref().map(|state| state.head.clone()),
+                uncommitted: state
+                    .as_ref()
+                    .map(|state| state.uncommitted.clone())
+                    .unwrap_or_default(),
             };
             Ok(event.to_row()?)
         })?;
@@ -2258,6 +2506,8 @@ pub fn stop_jobs(
             ended = true;
         }
     }
+    let stopped_ids: Vec<JobId> = stopped.iter().map(|job| job.id).collect();
+    report_stop(store, ticket, by, why, &stopped_ids)?;
     if let Some(error) = failed {
         if lines.is_empty() {
             return Err(error.into());
@@ -2566,11 +2816,13 @@ fn ticket_command(
             };
             let ticket = store.atomically(|| {
                 let ticket = store.new_ticket_moved_by(new.by.as_deref(), &fields, &moved)?;
-                let Some(level) = new.priority else {
-                    return Ok::<_, StoreError>(ticket);
-                };
                 let by = new.by.as_deref().unwrap_or(UNKNOWN_FILER);
-                store.set_priority(ticket.id, level, by, new.why.as_deref())?;
+                if let Some(level) = new.priority {
+                    store.set_priority(ticket.id, level, by, new.why.as_deref())?;
+                }
+                if new.fixes_main {
+                    store.set_fixes_main(ticket.id, true, by, new.why.as_deref())?;
+                }
                 store.ticket(ticket.id)
             })?;
             let text = ticket_line(&ticket);
@@ -2659,6 +2911,20 @@ fn ticket_command(
             let by = named(by)?;
             let row = store.set_priority(*ticket, *level, by, why.as_deref())?;
             let text = format!("{ticket} priority set to {level} by {by}");
+            Output::new(row, text)
+        }
+        TicketCommand::FixesMain {
+            ticket,
+            clear,
+            why,
+            by,
+        } => {
+            let by = named(by)?;
+            let row = store.set_fixes_main(*ticket, !*clear, by, why.as_deref())?;
+            let text = match clear {
+                true => format!("{ticket} is no longer marked as fixing main, by {by}"),
+                false => format!("{ticket} marked as fixing main by {by}"),
+            };
             Output::new(row, text)
         }
         TicketCommand::Block { ticket, by } => {
@@ -2771,6 +3037,7 @@ pub(crate) fn outcome(report: &Report) -> Result<Output, CliError> {
         text: alerts.collect::<String>() + &text,
         code,
         raw: false,
+        notes: Vec::new(),
     })
 }
 
@@ -2872,6 +3139,15 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
         .map(Event::from_row)
         .collect::<Result<Vec<_>, _>>()?;
     let effective = conductor::Facts::fold(&events).tier(ticket.tier);
+    // Where a close saved the unmerged work, until yardd deletes the ref.
+    let mut saved = None;
+    for event in &events {
+        match event {
+            Event::CloseSaved { reference, commit } => saved = Some((reference, commit)),
+            Event::CloseSavedDeleted { .. } => saved = None,
+            _ => {}
+        }
+    }
     text += &format!("\ntier: {effective}");
     if effective != ticket.tier {
         text += &format!(" (set {}, raised by the conductor)", ticket.tier);
@@ -2912,10 +3188,17 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     if spent.jobs > 0 {
         text += &format!("\nspent: {}", spent.line());
     }
+    if let Some((reference, commit)) = saved {
+        text += &format!("\nsaved work: {reference} at {commit}");
+    }
     if !ticket.body.is_empty() {
         text += &format!("\n\n{}", ticket.body);
     }
     let mut value = serde_json::to_value(ticket)?;
+    value["saved_work"] = match saved {
+        Some((reference, commit)) => json!({ "ref": reference, "commit": commit }),
+        None => Value::Null,
+    };
     value["effective_tier"] = json!(effective);
     value["blocked_by"] = json!(blockers);
     value["holds"] = json!(holds);
@@ -4324,6 +4607,119 @@ mod tests {
         assert!(parse_priority("high").is_err());
     }
 
+    /// Order O3 (`docs/design/order.md`, section 4).
+    #[test]
+    fn a_role_or_the_owner_marks_a_ticket_as_fixing_main_and_a_lane_may_not() {
+        let world = World::new("fixes-main");
+        let refused = |args: &[&str]| world.yard(args).unwrap_err().to_string();
+        let new = |more: &[&str]| {
+            let mut args = vec![
+                "ticket",
+                "new",
+                "--repo",
+                "example/widgets",
+                "--title",
+                "fix",
+            ];
+            args.extend(more);
+            world.yard(&args)
+        };
+        let error = new(&["--by", "surveyor", "--fixes-main"]).unwrap_err();
+        assert!(error.to_string().contains("needs --why"), "{error}");
+        assert_eq!(world.store.list_tickets().unwrap(), Vec::new());
+        let error = new(&["--by", "lane:t-1", "--fixes-main", "--why", "w"]).unwrap_err();
+        assert!(error.to_string().contains("lane:t-1 may not"), "{error}");
+        // --why with neither --priority nor --fixes-main says nothing.
+        let args = [
+            "yard", "ticket", "new", "--repo", "o/r", "--title", "t", "--why", "w",
+        ];
+        assert!(Cli::try_parse_from(args).is_err());
+
+        let fix = new(&["--by", "surveyor", "--fixes-main", "--why", "test x fails"])
+            .unwrap()
+            .value;
+        assert_eq!(fix["fixes_main"], true);
+        assert_eq!(fix["fixes_main_by"], "surveyor");
+        assert_eq!(fix["fixes_main_why"], "test x fails");
+        assert_eq!(fix["priority"], "normal");
+        let events = world.store.events(TicketId(1)).unwrap();
+        assert_eq!(events[0].name, "ticket.fixes_main");
+        assert_eq!(
+            events[0].payload,
+            json!({"by": "surveyor", "set": true, "why": "test x fails"})
+        );
+
+        new(&["--by", "flywheel"]).unwrap();
+        let mark = ["ticket", "fixes-main", "t-2", "--by", "flywheel"];
+        assert!(refused(&mark).contains("needs --why"));
+        let error = refused(&[
+            "ticket",
+            "fixes-main",
+            "t-2",
+            "--by",
+            "lane:t-2",
+            "--why",
+            "w",
+        ]);
+        assert!(error.contains("lane:t-2 may not"), "{error}");
+        let error = refused(&["ticket", "fixes-main", "t-2", "--by", "lane:t-2", "--clear"]);
+        assert!(error.contains("lane:t-2 may not"), "{error}");
+        assert!(world.store.events(TicketId(2)).unwrap().is_empty());
+
+        let row = world.value(&[&mark[..], &["--why", "the base is broken"]].concat());
+        assert_eq!(row["name"], "ticket.fixes_main");
+        assert!(world.store.ticket(TicketId(2)).unwrap().fixes_main);
+        let row = world.value(&["ticket", "fixes-main", "t-2", "--by", "owner", "--clear"]);
+        assert_eq!(
+            row["payload"],
+            json!({"by": "owner", "set": false, "why": null})
+        );
+        let cleared = world.store.ticket(TicketId(2)).unwrap();
+        assert!(!cleared.fixes_main);
+        assert_eq!(cleared.fixes_main_by, None);
+
+        // The mark is gone once the ticket closes.
+        world.store.close_ticket(TicketId(1)).unwrap();
+        let closed = world.store.ticket(TicketId(1)).unwrap();
+        assert!(!closed.fixes_main);
+        assert_eq!(closed.fixes_main_at, None);
+        let error = refused(&["ticket", "fixes-main", "t-1", "--by", "owner", "--why", "w"]);
+        assert!(error.contains("closed"), "{error}");
+    }
+
+    #[test]
+    fn show_prints_the_ref_a_close_saved_until_it_is_deleted() {
+        use crate::types::CommitSha;
+        let world = World::new("saved-ref");
+        world.new_ticket("Typo", &["--by", "surveyor"]);
+        let append = |event: Event| {
+            let (name, payload) = event.to_row().unwrap();
+            world
+                .store
+                .append_event(TicketId(1), &name, &payload)
+                .unwrap();
+        };
+        append(Event::CloseSaved {
+            reference: "refs/yard/closed/t-1".to_string(),
+            commit: CommitSha("abc123".to_string()),
+        });
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+        assert!(
+            shown
+                .text
+                .contains("\nsaved work: refs/yard/closed/t-1 at abc123"),
+            "{}",
+            shown.text
+        );
+        assert_eq!(shown.value["saved_work"]["ref"], "refs/yard/closed/t-1");
+        append(Event::CloseSavedDeleted {
+            reference: "refs/yard/closed/t-1".to_string(),
+        });
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+        assert!(!shown.text.contains("saved work"), "{}", shown.text);
+        assert_eq!(shown.value["saved_work"], Value::Null);
+    }
+
     #[test]
     fn show_puts_the_filer_after_the_whole_tier_line() {
         let world = World::new("raised-filer");
@@ -4453,6 +4849,10 @@ mod tests {
                 "priority_by": null,
                 "priority_why": null,
                 "priority_at": null,
+                "fixes_main": false,
+                "fixes_main_by": null,
+                "fixes_main_why": null,
+                "fixes_main_at": null,
                 "labels": [],
                 "milestone": null,
                 "branch": null,
@@ -5643,6 +6043,7 @@ esac
             tags: Vec::new(),
             cc: Vec::new(),
             headline: None,
+            quiet: false,
         };
         let line = post_line(&post);
         let fields: Vec<&str> = line.split('\t').collect();
@@ -6180,6 +6581,56 @@ esac
                 .text
                 .contains("L-1\tflywheel\tquirk\ttool:gh\tP-1\t-\tretired")
         );
+    }
+
+    #[test]
+    fn a_post_to_a_role_with_no_budget_says_so_on_stderr_and_succeeds_and_quiet_asks_no_one() {
+        let mut world = World::new("unbudgeted");
+        world
+            .config
+            .roles
+            .get_or_insert_default()
+            .insert("flywheel".to_string(), crate::config::Role::default());
+        let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+        world.store = Store::open(&world.config.database, clock)
+            .unwrap()
+            .with_routing(world.config.park_routing());
+        let note = ["--kind", "note", "--text", "look"];
+        let roles = world
+            .yard(
+                &[
+                    &["post", "--from", "surveyor", "--to", "flywheel"][..],
+                    &note,
+                ]
+                .concat(),
+            )
+            .unwrap();
+        assert_eq!(roles.code, 0);
+        assert_eq!(roles.text, "1");
+        assert_eq!(roles.notes.len(), 1, "{:?}", roles.notes);
+        assert!(roles.notes[0].starts_with("flywheel was not started"));
+        assert!(roles.notes[0].contains("max_tokens_per_day"));
+        let owners = world
+            .yard(&[&["post", "--from", "owner", "--to", "flywheel"][..], &note].concat())
+            .unwrap();
+        assert!(owners.notes.is_empty());
+        let reply = ["post", "--kind", "reply", "--reply-to", "1", "--text", "ok"];
+        let quiet = world
+            .yard(&[&reply[..], &["--from", "flywheel", "--quiet"]].concat())
+            .unwrap();
+        assert_eq!(quiet.value["addressee"], "all");
+        assert_eq!(quiet.value["quiet"], true);
+        assert!(quiet.notes.is_empty());
+        let refused = world
+            .yard(
+                &[
+                    &["post", "--from", "surveyor", "--to", "flywheel", "--quiet"][..],
+                    &note,
+                ]
+                .concat(),
+            )
+            .unwrap_err();
+        assert!(refused.to_string().contains("--quiet"), "{refused}");
     }
 
     #[test]
@@ -6780,6 +7231,23 @@ mod brief_posts {
         assert!(checked >= 1);
         let activation = std::fs::read_to_string(dir.join("activation.md")).unwrap();
         assert_eq!(post_lines(&activation).len(), 1);
+    }
+
+    #[test]
+    fn the_activation_preamble_says_when_to_post_quiet_and_what_a_reply_must_ask() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/activation.md");
+        let activation = std::fs::read_to_string(path).unwrap();
+        let replies = activation.split("## Replies\n\n").nth(1).unwrap();
+        let lines: Vec<&str> = replies
+            .lines()
+            .take_while(|line| !line.is_empty())
+            .collect();
+        assert_eq!(lines.len(), 3, "{lines:#?}");
+        assert!(lines[0].starts_with("Do not acknowledge.") && lines[0].contains("`--quiet`"));
+        assert!(
+            lines[1].contains("starts the role it goes to") && lines[1].contains("one question")
+        );
+        assert!(lines[2].starts_with("A reply that gives what someone asked for is never quiet"));
     }
 
     #[test]

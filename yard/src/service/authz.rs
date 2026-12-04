@@ -6,7 +6,7 @@ use crate::cli::{
     Command, CommitmentCommand, LessonCommand, TicketCommand, TokenCommand, WorkCommand,
 };
 use crate::conductor::{Event, ParkReason};
-use crate::config::{Config, Grant};
+use crate::config::Config;
 use crate::store::{PostKind, Store, StoreError};
 use crate::types::TicketId;
 
@@ -62,8 +62,8 @@ const LANE_UNPARKS: [ParkReason; 6] = [
     ParkReason::MergeRefused,
 ];
 
-/// A column of the table. The three role columns are one, `Role`: the
-/// shared set, plus the grants the config gives the role.
+/// A column of the table. The three role columns are one, `Role`: every
+/// configured role holds every role command (identities.md ticket 17).
 enum Who<'a> {
     Owner,
     Admin,
@@ -111,14 +111,11 @@ pub fn authorize(
     let Some(who) = who(actor) else {
         return refuse("ask yardd for anything: it has no valid token");
     };
-    let grants = match who {
-        Who::Role(role) => match config.grants(role) {
-            Some(grants) => grants,
-            None => return refuse("ask yardd for anything: no role of that name is configured"),
-        },
-        _ => Default::default(),
-    };
-    let granted = |grant: Grant| grants.contains(&grant);
+    if let Who::Role(role) = who
+        && config.grants(role).is_none()
+    {
+        return refuse("ask yardd for anything: no role of that name is configured");
+    }
     let check = |fact: Result<bool, StoreError>, why: &str| match fact {
         Ok(true) => Ok(()),
         Ok(false) => refuse(why),
@@ -142,6 +139,7 @@ pub fn authorize(
             TicketCommand::New(new) => match who {
                 Owner | ReviewWorker => refuse("create a ticket"),
                 Lane(_) if new.priority.is_some() => refuse("set a ticket's priority"),
+                Lane(_) if new.fixes_main => refuse("mark a ticket as fixing main"),
                 Worker(_) => refuse(
                     "create a ticket: yardd files flake and host tickets itself, in the \
                      conductor's pass",
@@ -150,7 +148,7 @@ pub fn authorize(
             },
             TicketCommand::Close { ticket, .. } => match who {
                 Admin => Ok(()),
-                _ if granted(Grant::Close) => Ok(()),
+                _ if role => Ok(()),
                 Worker(host) => {
                     let after_merge =
                         held(host, *ticket).and_then(|held| Ok(held && facts.merged(*ticket)?));
@@ -163,7 +161,7 @@ pub fn authorize(
             },
             TicketCommand::Tier { .. } => match who {
                 Admin => Ok(()),
-                _ if granted(Grant::Tier) => Ok(()),
+                _ if role => Ok(()),
                 _ => refuse("set a ticket's tier"),
             },
             // Any role edits any open ticket, whoever filed it: the event
@@ -180,15 +178,22 @@ pub fn authorize(
                 _ if role => Ok(()),
                 _ => refuse("set a ticket's priority"),
             },
+            // Any role or the owner sets or clears the mark (order.md,
+            // section 4).
+            TicketCommand::FixesMain { .. } => match who {
+                Owner | Admin => Ok(()),
+                _ if role => Ok(()),
+                _ => refuse("mark a ticket as fixing main"),
+            },
             TicketCommand::Block { .. } | TicketCommand::Unblock { .. } => match who {
                 Admin => Ok(()),
-                _ if granted(Grant::Block) => Ok(()),
+                _ if role => Ok(()),
                 _ => refuse("block or unblock a ticket"),
             },
             // Labels and milestone are ticket attributes, set as a tier is.
             TicketCommand::Label { .. } | TicketCommand::Milestone { .. } => match who {
                 Admin => Ok(()),
-                _ if granted(Grant::Tier) => Ok(()),
+                _ if role => Ok(()),
                 _ => refuse("set a ticket's labels or milestone"),
             },
             // move.md section 3: a role can set a hold on any ticket that is
@@ -210,7 +215,7 @@ pub fn authorize(
         Command::Run { ticket, holder, .. } => match who {
             Admin => Ok(()),
             _ if holder.is_some() => refuse("name a holder: --holder is admin only"),
-            _ if granted(Grant::Run) => Ok(()),
+            _ if role => Ok(()),
             Lane(own) if own == *ticket => Ok(()),
             Lane(_) => refuse("run a ticket other than its own"),
             Worker(host) => check(held(host, *ticket), "run a ticket its host does not hold"),
@@ -269,18 +274,33 @@ pub fn authorize(
         },
         Command::Settle { .. } => match who {
             Admin => Ok(()),
-            _ if granted(Grant::Settle) => Ok(()),
-            _ => refuse("settle findings: only a role granted settle rules"),
+            _ if role => Ok(()),
+            _ => refuse("settle findings: only a role or admin rules"),
         },
-        // The CLI equivalent of the console's "stop a lane" button.
         Command::Job { .. } => match who {
             Owner | Admin => Ok(()),
+            _ if role => Ok(()),
             _ => refuse("stop a ticket's jobs"),
         },
-        Command::Pause { .. } | Command::Resume => match who {
+        // A host failed, not a change: switchyard takes the park, and any
+        // role may give the host up once its lease has ended.
+        Command::Host { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("forget a host"),
+        },
+        // The CLI forms of the console's restart and stop-lane buttons.
+        Command::Restart { .. } | Command::Lane { .. } => match who {
             Owner | Admin => Ok(()),
-            _ if granted(Grant::Pause) => Ok(()),
-            _ => refuse("pause or resume launching"),
+            _ if role => Ok(()),
+            _ => refuse("restart a role or the workers, or stop a lane"),
+        },
+        // A role's resume of a pause the owner set is refused by the
+        // resume itself, which knows who paused.
+        Command::Pause { .. } | Command::Resume { .. } | Command::Caps { .. } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("pause or resume launching or set a host's caps"),
         },
         Command::Work {
             command: WorkCommand::List,
@@ -342,7 +362,8 @@ pub fn authorize(
         },
         Command::Session { .. } => match who {
             Admin => Ok(()),
-            _ => refuse("record a session's usage: only admin does"),
+            _ if role => Ok(()),
+            _ => refuse("record a session's usage: only a role or admin does"),
         },
         Command::Token { command } => match (command, who) {
             // Rotate acts on the token the request carries, whoever holds it.
@@ -418,6 +439,21 @@ pub fn sets_priority(command: &Command) -> bool {
     }
 }
 
+/// Whether `command` sets or clears a ticket's `fixes_main` mark: `ticket
+/// fixes-main`, or `ticket new --fixes-main`. A lane is refused it under
+/// every `enforce` value (`docs/design/order.md`, section 4).
+pub fn marks_fixes_main(command: &Command) -> bool {
+    match command {
+        Command::Ticket {
+            command: TicketCommand::FixesMain { .. },
+        } => true,
+        Command::Ticket {
+            command: TicketCommand::New(new),
+        } => new.fixes_main,
+        _ => false,
+    }
+}
+
 /// Whether the design added `command`: its row holds under every `enforce`
 /// value. Every other command had a `warn` period.
 pub fn always_applied(command: &Command) -> bool {
@@ -426,6 +462,10 @@ pub fn always_applied(command: &Command) -> bool {
         Command::Token { .. }
             | Command::Owner { .. }
             | Command::Job { .. }
+            | Command::Host { .. }
+            | Command::Restart { .. }
+            | Command::Lane { .. }
+            | Command::Caps { .. }
             | Command::Decision { .. }
             | Command::Answer {
                 owner_said: Some(_),
@@ -596,9 +636,9 @@ mod tests {
         row(
             &["ticket", "close", "t-1", "--note", "split"],
             &facts,
-            "-yy---y--",
+            "-yyyy-y--",
         );
-        row(&["ticket", "tier", "t-1", "deep"], &facts, "-yyy-----");
+        row(&["ticket", "tier", "t-1", "deep"], &facts, "-yyyy----");
         // Order O1: any role sets any level; a lane sets none, at creation
         // or after.
         for level in ["urgent", "normal", "low"] {
@@ -619,18 +659,43 @@ mod tests {
             &facts,
             "-yyyy----",
         );
+        // Order O3: the same for the fixes-main mark.
+        row(
+            &["ticket", "fixes-main", "t-1", "--why", "w"],
+            &facts,
+            "yyyyy----",
+        );
+        row(
+            &["ticket", "fixes-main", "t-1", "--clear"],
+            &facts,
+            "yyyyy----",
+        );
+        row(
+            &[
+                "ticket",
+                "new",
+                "--repo",
+                "o/r",
+                "--title",
+                "T",
+                "--fixes-main",
+                "--why",
+                "w",
+            ],
+            &facts,
+            "-yyyy----",
+        );
         row(
             &["ticket", "block", "t-1", "--by", "t-2"],
             &facts,
-            "-yyy-----",
+            "-yyyy----",
         );
         row(
             &["ticket", "unblock", "t-1", "--by", "t-2"],
             &facts,
-            "-yyy-----",
+            "-yyyy----",
         );
-        // A role may set a hold, switchyard included; labels and milestone
-        // stay with surveyor and flywheel.
+        // A role may set a hold, labels and a milestone, switchyard included.
         row(
             &["ticket", "hold", "t-1", "--until", "2026-12-25"],
             &facts,
@@ -640,18 +705,34 @@ mod tests {
         row(
             &["ticket", "milestone", "t-1", "--clear"],
             &facts,
-            "-yyy-----",
+            "-yyyy----",
         );
         row(&["claim", "t-1", "--lease-secs", "60"], &facts, "-y----y--");
-        row(&["run", "t-1"], &facts, "-y-y-yy--");
+        row(&["run", "t-1"], &facts, "-yyyyyy--");
         row(&["ack", "t-1"], &facts, "-yyyy----");
         row(&["unpark", "t-1"], &facts, "yyyyyy---");
         row(&["answer", "t-1", "--text", "A"], &facts, "-yyyy----");
-        row(&["settle", "t-1", "3", "--text", "R"], &facts, "-yy------");
-        row(&["pause"], &facts, "yy-y-----");
-        row(&["resume"], &facts, "yy-y-----");
-        row(&["job", "stop", "t-1"], &facts, "yy-------");
-        assert!(always_applied(&command(&["job", "stop", "t-1"])));
+        row(&["settle", "t-1", "3", "--text", "R"], &facts, "-yyyy----");
+        row(&["pause"], &facts, "yyyyy----");
+        row(&["resume"], &facts, "yyyyy----");
+        row(&["resume", "--why", "W"], &facts, "yyyyy----");
+        row(
+            &["caps", "--host", "lane-host", "--lanes", "3"],
+            &facts,
+            "yyyyy----",
+        );
+        row(&["job", "stop", "t-1", "--why", "W"], &facts, "yyyyy----");
+        row(&["job", "cancel", "t-1", "--why", "W"], &facts, "yyyyy----");
+        assert!(always_applied(&command(&[
+            "job", "stop", "t-1", "--why", "W"
+        ])));
+        assert!(always_applied(&command(&[
+            "caps",
+            "--host",
+            "lane-host",
+            "--lanes",
+            "1"
+        ])));
         row(
             &[
                 "post", "--from", "x", "--to", "all", "--kind", "note", "--text", "T",
@@ -764,7 +845,7 @@ mod tests {
                 "1",
             ],
             &facts,
-            "-y-------",
+            "-yyyy----",
         );
     }
 
@@ -824,7 +905,7 @@ mod tests {
     #[test]
     fn a_lane_acts_only_on_its_own_ticket() {
         let facts = holding();
-        row(&["run", "t-2"], &facts, "-y-y--y--");
+        row(&["run", "t-2"], &facts, "-yyyy-y--");
         row(&["unpark", "t-2"], &facts, "yyyyy----");
     }
 
@@ -973,9 +1054,10 @@ mod tests {
         Config::parse(&text, std::path::Path::new("")).unwrap()
     }
 
-    /// What `actor` may do of each row a grant names, as `y` and `-`, in the
-    /// order close, tier, block, unblock, run, pause, resume, settle.
-    fn granted_rows(actor: &str, config: &Config) -> String {
+    /// What `actor` may do of each row a grant used to name, as `y` and `-`,
+    /// in the order close, tier, block, unblock, run, pause, resume, settle,
+    /// caps, job stop.
+    fn role_rows(actor: &str, config: &Config) -> String {
         let actor = Actor::Identity(actor.to_string());
         [
             &["ticket", "close", "t-1", "--note", "split"][..],
@@ -984,8 +1066,10 @@ mod tests {
             &["ticket", "unblock", "t-1", "--by", "t-2"],
             &["run", "t-1"],
             &["pause"],
-            &["resume"],
+            &["resume", "--why", "W"],
             &["settle", "t-1", "3", "--text", "R"],
+            &["caps", "--host", "lane-host", "--builds", "9"],
+            &["job", "stop", "t-1", "--why", "W"],
         ]
         .iter()
         .map(
@@ -998,7 +1082,7 @@ mod tests {
     }
 
     #[test]
-    fn a_role_named_only_in_the_config_has_the_shared_set_and_no_grant() {
+    fn a_role_named_only_in_the_config_holds_every_role_command() {
         let config = config_with("\n[roles.coordinator]\n");
         let coordinator = Actor::Identity("role:coordinator".to_string());
         for args in [
@@ -1015,31 +1099,43 @@ mod tests {
                 "{args:?}"
             );
         }
-        //                                                         ctbbrprs
-        assert_eq!(granted_rows("role:coordinator", &config), "--------");
-        let config = config_with("\n[roles.coordinator]\nmay = [\"settle\", \"run\"]\n");
-        assert_eq!(granted_rows("role:coordinator", &config), "----y--y");
+        //                                                     ctbbrprscj
+        assert_eq!(role_rows("role:coordinator", &config), "yyyyyyyyyy");
+        // A name with no table is no role, and holds none of it.
+        assert_eq!(role_rows("role:stranger", &config), "----------");
     }
 
     #[test]
-    fn the_built_in_roles_keep_their_columns_with_no_may_line() {
-        // A `[roles]` table without them leaves the built-ins their columns.
-        for config in [config(), config_with("\n[roles.coordinator]\n")] {
-            //                                                       ctbbrprs
-            assert_eq!(granted_rows("role:surveyor", &config), "yyyy---y");
-            assert_eq!(granted_rows("role:flywheel", &config), "-yyyyyy-");
-            assert_eq!(granted_rows("role:switchyard", &config), "--------");
+    fn every_built_in_role_holds_every_role_command_whatever_the_grants() {
+        for config in [
+            config(),
+            config_with("\n[roles.coordinator]\n"),
+            config_with(
+                "\n[roles.flywheel]\nmay = [\"workflows\"]\n\n[roles.switchyard]\nmay_not = [\"workflows\"]\n",
+            ),
+        ] {
+            for role in ["role:surveyor", "role:flywheel", "role:switchyard"] {
+                assert_eq!(role_rows(role, &config), "yyyyyyyyyy", "{role}");
+            }
         }
     }
 
     #[test]
-    fn may_adds_to_a_built_ins_defaults_and_may_not_takes_one_away() {
-        let config = config_with(
-            "\n[roles.flywheel]\nmay = [\"settle\"]\n\n[roles.surveyor]\nmay_not = [\"close\"]\n",
+    fn a_role_is_still_refused_the_owners_and_admins_commands() {
+        let facts = holding();
+        row(&["token", "list"], &facts, "-y-------");
+        row(&["token", "revoke", "--all"], &facts, "-y-------");
+        row(
+            &["token", "issue", "--identity", "surveyor"],
+            &facts,
+            "-y-------",
         );
-        //                                                       ctbbrprs
-        assert_eq!(granted_rows("role:flywheel", &config), "-yyyyyyy");
-        assert_eq!(granted_rows("role:surveyor", &config), "-yyy---y");
+        row(
+            &["owner", "enroll", "--label", "phone"],
+            &facts,
+            "-y-------",
+        );
+        row(&["owner", "revoke", "1"], &facts, "-y-------");
     }
 
     #[test]

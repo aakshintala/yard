@@ -128,6 +128,7 @@ impl Setup {
             check_tmp: self.root.join("tmp"),
             check_timeout: Duration::from_secs(30),
             job_timeout: None,
+            lease: None,
         }
     }
 

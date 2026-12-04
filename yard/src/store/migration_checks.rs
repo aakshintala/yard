@@ -420,19 +420,22 @@ const SEEDS: &[(&str, &str)] = &[
              VALUES ((SELECT MIN(id) FROM tickets), last_insert_rowid());",
     ),
     (
-        // `until` is set exactly when `kind` is `date`; `issue` is above 0
-        // exactly when it is `issue`.
+        // `kind` decides `issue` and `until`: a `sighting` hold sets neither.
         "holds",
-        "INSERT INTO tickets (repo, title, body, state, kind, internal, created_at)
-             VALUES ('x', 'x', 'x', 'x', 'x', 0, 1);
-         INSERT INTO holds (ticket_id, kind, issue, until, set_at)
-             VALUES (last_insert_rowid(), 'date', 0, 1, 1);",
+        "INSERT INTO holds (ticket_id, kind, issue, set_at)
+             VALUES ((SELECT MIN(id) FROM tickets), 'sighting', 0, 1);",
     ),
     (
         // Only a stream has a `keeper`.
         "works",
         "INSERT INTO works (slug, name, kind, scope, opened_by, at, last_at)
              VALUES ('x', 'x', 'work', 'x', 'x', 1, 1);",
+    ),
+    (
+        // `issue` is 0 unless the kind is `issue`.
+        "holds",
+        "INSERT INTO holds (ticket_id, kind, issue, until, set_at)
+             VALUES ((SELECT MIN(id) FROM tickets), 'sighting', 0, NULL, 1);",
     ),
 ];
 

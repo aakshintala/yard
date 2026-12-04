@@ -175,8 +175,9 @@ pub struct Role {
     #[serde(default = "default_activations")]
     pub activations: bool,
     /// The tokens the role's activations may spend in a day. A role's tag
-    /// of an activating role without one is refused, so two roles cannot
-    /// start each other without a bound.
+    /// of an activating role without one is refused, and a role's post to
+    /// one starts nothing, so two roles cannot start each other without a
+    /// bound.
     #[serde(default)]
     pub max_tokens_per_day: Option<u64>,
     /// Triggers that start a `due` activation with no commitment
@@ -241,46 +242,53 @@ impl Default for Role {
     }
 }
 
-/// A row of the permission table that not every role holds, named by its
-/// command (identities.md section 1). An unknown name fails the config
-/// load. A grant whose command is not built yet loads and checks nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// A wider credential not every role holds (identities.md section 1).
+/// Every other row of the table is every role's: since identities.md
+/// ticket 17, `workflows` is the one grant, and any other name fails the
+/// config load.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Grant {
-    /// `ticket close`.
-    Close,
-    /// `ticket tier`.
-    Tier,
-    /// `ticket block` and `unblock`.
-    Block,
-    /// `run`.
-    Run,
-    /// `pause` and `resume`.
-    Pause,
-    /// `settle`.
-    Settle,
-    /// `unpark --model` (models.md section 3).
-    Models,
     /// A `gh-token` carrying `workflows` (section 5).
     Workflows,
-    /// `job cancel`.
-    Cancel,
-    /// `caps`, raising or lowering.
-    Caps,
-    /// `caps`, lowering only.
-    CapsLower,
-    /// `cache clear`.
-    Cache,
+}
+
+/// The grants identities.md ticket 17 removed: their commands are every
+/// role's now.
+const REMOVED_GRANTS: [&str; 11] = [
+    "close",
+    "tier",
+    "block",
+    "run",
+    "pause",
+    "settle",
+    "models",
+    "cancel",
+    "caps",
+    "caps_lower",
+    "cache",
+];
+
+impl<'de> Deserialize<'de> for Grant {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Grant, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        match name.as_str() {
+            "workflows" => Ok(Grant::Workflows),
+            removed if REMOVED_GRANTS.contains(&removed) => Err(serde::de::Error::custom(format!(
+                "grant `{removed}` is gone: every role holds every role command since \
+                 identities.md ticket 17, and `workflows` is the one grant left"
+            ))),
+            other => Err(serde::de::Error::custom(format!(
+                "unknown grant `{other}`: `workflows` is the one grant (identities.md ticket 17)"
+            ))),
+        }
+    }
 }
 
 impl Grant {
-    /// What a built-in role holds with no `may` line: its column's grants.
+    /// What a built-in role holds with no `may` line.
     pub fn defaults(role: &str) -> &'static [Grant] {
-        use Grant::*;
         match role {
-            "surveyor" => &[Close, Tier, Block, Settle],
-            "flywheel" => &[Tier, Block, Run, Pause, Models, Cancel, Caps, Cache],
-            "switchyard" => &[Models, Workflows, Cancel, CapsLower, Cache],
+            "switchyard" => &[Grant::Workflows],
             _ => &[],
         }
     }
@@ -615,6 +623,38 @@ pub struct Service {
     /// Absent, no listener runs and every host runs its jobs in `yardd`.
     #[serde(default)]
     pub worker_listen: Option<std::net::SocketAddr>,
+    /// How long a worker's jobs may outlive its last heartbeat ack, in
+    /// seconds: the lease `registered` gives it. At least 120, so a live
+    /// connection, dropped after 45 s of silence, never outlasts it.
+    #[serde(
+        default = "default_worker_lease_secs",
+        deserialize_with = "at_least_two_minutes"
+    )]
+    pub worker_lease_secs: u64,
+    /// How long a host's worker may be gone before `yard status` shows the
+    /// host as down and yardd logs an alert, in seconds.
+    #[serde(default = "default_host_alert_secs")]
+    pub host_alert_secs: u64,
+}
+
+fn default_worker_lease_secs() -> u64 {
+    7200
+}
+
+fn default_host_alert_secs() -> u64 {
+    3600
+}
+
+fn at_least_two_minutes<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u64, D::Error> {
+    use serde::de::Error;
+    match u64::deserialize(deserializer)? {
+        secs if secs < 120 => Err(D::Error::custom(format!(
+            "worker_lease_secs must be at least 120; it is {secs}"
+        ))),
+        secs => Ok(secs),
+    }
 }
 
 fn default_tick_secs() -> u64 {
@@ -1207,6 +1247,20 @@ impl Config {
         }
         crate::store::ParkRouting {
             unbudgeted: self.unbudgeted_roles(),
+            budgeted: self
+                .roles
+                .iter()
+                .flatten()
+                .filter(|(_, role)| role.max_tokens_per_day.is_some())
+                .map(|(name, _)| name.clone())
+                .collect(),
+            starting: self
+                .roles
+                .iter()
+                .flatten()
+                .filter(|(_, role)| role.activations)
+                .map(|(name, _)| name.clone())
+                .collect(),
             triage: self.triage().to_string(),
             roles,
             parks,
@@ -1248,7 +1302,8 @@ impl Config {
     }
 
     /// The roles with a `[roles.<name>]` table, `activations` on and no
-    /// `max_tokens_per_day`: a role's tag of one is refused.
+    /// `max_tokens_per_day`: a role's tag of one is refused, and a role's
+    /// post to one starts no activation.
     pub fn unbudgeted_roles(&self) -> Vec<String> {
         let tables = self.roles.iter().flatten();
         tables
@@ -1265,7 +1320,8 @@ impl Config {
             .map(|name| {
                 format!(
                     "role {name} has activations on and no max_tokens_per_day: \
-                     a role's tag of it is refused until [roles.{name}] sets one"
+                     a role's tag of it is refused and a role's post to it starts \
+                     nothing until [roles.{name}] sets one"
                 )
             })
             .collect()
@@ -1617,6 +1673,10 @@ mod tests {
         assert_eq!((service.tick_secs, service.wait_secs), (30, 60));
         assert_eq!(service.backup_dir, PathBuf::from("etc/backups"));
         assert_eq!((service.backup_secs, service.backup_keep), (3_600, 24));
+        assert_eq!(
+            (service.worker_lease_secs, service.host_alert_secs),
+            (7_200, 3_600)
+        );
 
         let absolute = Config::parse(&testing::text("/var/yard.db"), Path::new("etc")).unwrap();
         assert_eq!(absolute.database, PathBuf::from("/var/yard.db"));
@@ -2011,9 +2071,17 @@ mod tests {
         assert!(config.role("reviewer").activations);
         assert_eq!(config.role("builder").max_tokens_per_day, Some(500_000));
         assert_eq!(config.park_routing().unbudgeted, ["reviewer"]);
+        let mut activating = config.park_routing().starting;
+        activating.sort();
+        assert_eq!(activating, ["builder", "reviewer"]);
         let warnings = config.warnings();
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("reviewer") && warnings[0].contains("max_tokens_per_day"));
+        assert!(
+            warnings[0].contains("post to it starts nothing"),
+            "{}",
+            warnings[0]
+        );
     }
 
     #[test]
@@ -2157,7 +2225,7 @@ mod tests {
     }
 
     #[test]
-    fn a_roles_grants_are_its_columns_defaults_with_may_added_and_may_not_taken() {
+    fn workflows_is_the_one_grant_switchyards_by_default() {
         use Grant::*;
         let full = testing::text("yard.db");
         let config = Config::parse(&full, Path::new("")).unwrap();
@@ -2166,53 +2234,52 @@ mod tests {
                 .grants(name)
                 .map(|grants| grants.into_iter().collect())
         };
-        assert_eq!(
-            grants(&config, "surveyor"),
-            Some(vec![Close, Tier, Block, Settle])
-        );
-        assert_eq!(
-            grants(&config, "flywheel"),
-            Some(vec![Tier, Block, Run, Pause, Models, Cancel, Caps, Cache])
-        );
-        assert_eq!(
-            grants(&config, "switchyard"),
-            Some(vec![Models, Workflows, Cancel, CapsLower, Cache])
-        );
+        assert_eq!(grants(&config, "surveyor"), Some(vec![]));
+        assert_eq!(grants(&config, "flywheel"), Some(vec![]));
+        assert_eq!(grants(&config, "switchyard"), Some(vec![Workflows]));
         assert_eq!(grants(&config, "coordinator"), None);
-        let tables = "\n[roles.coordinator]\nmay = [\"settle\", \"caps_lower\"]\n\n\
-                      [roles.flywheel]\nmay = [\"close\"]\nmay_not = [\"pause\", \"run\"]\n";
+        let tables = "\n[roles.coordinator]\nmay = [\"workflows\"]\n\n\
+                      [roles.switchyard]\nmay_not = [\"workflows\"]\n";
         let config = Config::parse(&(full.clone() + tables), Path::new("")).unwrap();
-        assert_eq!(
-            grants(&config, "coordinator"),
-            Some(vec![Settle, CapsLower])
-        );
-        assert_eq!(
-            grants(&config, "flywheel"),
-            Some(vec![Close, Tier, Block, Models, Cancel, Caps, Cache])
-        );
-        // The built-ins stay roles when `[roles]` leaves them out.
-        assert_eq!(grants(&config, "surveyor").map(|g| g.len()), Some(4));
-        // A `may` line that leaves a default out does not remove it.
-        let text = full.clone() + "\n[roles.surveyor]\nmay = [\"run\"]\n";
-        let config = Config::parse(&text, Path::new("")).unwrap();
-        assert_eq!(
-            grants(&config, "surveyor"),
-            Some(vec![Close, Tier, Block, Run, Settle])
-        );
+        assert_eq!(grants(&config, "coordinator"), Some(vec![Workflows]));
+        assert_eq!(grants(&config, "switchyard"), Some(vec![]));
     }
 
     #[test]
-    fn an_unknown_grant_fails_the_load() {
+    fn a_removed_or_unknown_grant_fails_the_load_naming_ticket_17() {
         let full = testing::text("yard.db");
+        for name in [
+            "close",
+            "tier",
+            "block",
+            "run",
+            "pause",
+            "settle",
+            "models",
+            "cancel",
+            "caps",
+            "caps_lower",
+            "cache",
+        ] {
+            for key in ["may", "may_not"] {
+                let text = format!("{full}\n[roles.coordinator]\n{key} = [\"{name}\"]\n");
+                let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+                assert!(
+                    error.contains(&format!("grant `{name}` is gone"))
+                        && error.contains("identities.md ticket 17"),
+                    "{key} {name}: {error}"
+                );
+            }
+        }
         for line in [
             "may = [\"merge\"]",
             "may_not = [\"rule\"]",
-            "may = [\"Settle\"]",
+            "may = [\"Workflows\"]",
         ] {
             let text = format!("{full}\n[roles.coordinator]\n{line}\n");
-            let error = Config::parse(&text, Path::new("")).unwrap_err();
+            let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
             assert!(
-                error.to_string().contains("unknown variant"),
+                error.contains("unknown grant") && error.contains("ticket 17"),
                 "{line}: {error}"
             );
         }
@@ -2492,6 +2559,20 @@ mod tests {
             );
         let config = Config::parse(&worker, Path::new("etc")).unwrap();
         assert_eq!(config.identity.enforce, Enforce::On);
+    }
+
+    #[test]
+    fn a_worker_lease_under_two_minutes_is_refused() {
+        let text = testing::text("yard.db").replacen(
+            "worker_lease_secs = 7200\n",
+            "worker_lease_secs = 119\n",
+            1,
+        );
+        let error = Config::parse(&text, Path::new("etc")).unwrap_err();
+        assert!(error.to_string().contains("at least 120"), "{error}");
+        let text = text.replacen("= 119", "= 120", 1);
+        let config = Config::parse(&text, Path::new("etc")).unwrap();
+        assert_eq!(config.service.worker_lease_secs, 120);
     }
 
     #[test]

@@ -100,6 +100,8 @@ fn a_reply_is_refused_with_the_status_the_table_names() {
         r#"{}"#,
         r#"["hi"]"#,
         r#"{"text": "hi", "extra": 1}"#,
+        // The owner's reply is never quiet (console-api.md ticket 21).
+        r#"{"text": "hi", "quiet": true}"#,
         "not json",
     ] {
         assert_eq!(refused(world.addr, &phone, &path, body), "400", "{body}");
@@ -484,7 +486,10 @@ fn a_session_alone_cannot_answer_a_keep_list_question_or_press_a_button() {
         (path.as_str(), r#"{"option": "A"}"#),
         ("/api/actions/pause", "{}"),
         ("/api/actions/resume", "{}"),
-        ("/api/actions/stop-lane", r#"{"ticket": "t-1"}"#),
+        (
+            "/api/actions/stop-lane",
+            r#"{"ticket": "t-1", "why": "stuck"}"#,
+        ),
     ] {
         let answer = request(world.addr, s, "POST", path, body, None);
         assert_eq!(status(&answer), "401", "{path}: {answer}");
@@ -938,12 +943,31 @@ fn stop_lane_parks_a_running_ticket_stopped_and_stops_its_jobs() {
     let mine = crate::service::holder(&world.config.service.host);
     world.store.claim(running, &mine, lease).unwrap();
     world.store.close_ticket(closed).unwrap();
+    let run = world.store.start_run(running, "test-host").unwrap();
+    let job = world
+        .store
+        .new_job(run, running, crate::ports::job_runner::JobKind::Build)
+        .unwrap();
+    *world.lanes.4.lock().unwrap() = Some(crate::ports::git::WorktreeState {
+        head: crate::types::CommitSha("abc123".to_string()),
+        uncommitted: vec!["src/new.rs".to_string()],
+    });
+    // A stop with no reason, or a blank one, is refused and writes nothing.
+    for body in [
+        json!({"ticket": running.to_string()}),
+        json!({"ticket": running.to_string(), "why": "  "}),
+    ] {
+        let (code, value) = press(&world, &phone, "/api/actions/stop-lane", &body.to_string());
+        assert_eq!(code, "400", "{value}");
+    }
+    assert!(world.lanes.stopped().is_empty());
+    assert_eq!(world.store.events(running).unwrap().len(), 0);
     let stop = |id: String| {
         press(
             &world,
             &phone,
             "/api/actions/stop-lane",
-            &json!({"ticket": id}).to_string(),
+            &json!({"ticket": id, "why": "wrong approach"}).to_string(),
         )
     };
 
@@ -953,6 +977,33 @@ fn stop_lane_parks_a_running_ticket_stopped_and_stops_its_jobs() {
     let last = events.last().unwrap();
     assert_eq!(last.name, "parked");
     assert_eq!(last.payload["reason"], "stopped", "{:?}", last.payload);
+    // The same record `yard job stop` writes: the reason, the head and the
+    // uncommitted paths, and a report to flywheel, who takes the park.
+    let stopped = events
+        .iter()
+        .find(|event| event.name == "job.stopped")
+        .expect("job.stopped");
+    assert_eq!(stopped.payload["job"], job.id.0);
+    assert_eq!(stopped.payload["by"], "owner");
+    assert_eq!(stopped.payload["why"], "wrong approach");
+    assert_eq!(stopped.payload["head"], "abc123");
+    assert_eq!(stopped.payload["uncommitted"], json!(["src/new.rs"]));
+    let reports = world
+        .store
+        .read_posts(&crate::store::PostFilter {
+            addressee: "flywheel",
+            after: 0,
+            kind: Some(crate::store::PostKind::Report),
+            open_questions: false,
+        })
+        .unwrap();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_eq!(reports[0].sender, "owner");
+    assert!(
+        reports[0].body.contains("wrong approach"),
+        "{:?}",
+        reports[0]
+    );
     assert_eq!(world.lanes.stopped(), [running]);
     let posts = actions(&world);
     assert_eq!(posts.len(), 1);
@@ -1198,7 +1249,7 @@ fn stop(world: &World, phone: &Authenticator, id: crate::types::TicketId) -> (St
         world,
         phone,
         "/api/actions/stop-lane",
-        &json!({"ticket": id.to_string()}).to_string(),
+        &json!({"ticket": id.to_string(), "why": "wrong approach"}).to_string(),
     )
 }
 
@@ -1309,7 +1360,7 @@ fn a_pass_that_began_before_a_stop_cannot_start_a_job_or_write_after_it() {
         .store
         .append_held(held, "tier.set", &json!({}))
         .expect("a write before the stop lands");
-    let body = json!({"ticket": ticket.to_string()}).to_string();
+    let body = json!({"ticket": ticket.to_string(), "why": "wrong approach"}).to_string();
     let (code, value) = press(&world, &phone, "/api/actions/stop-lane", &body);
     assert_eq!(code, "200", "{value}");
     let job = world
@@ -1470,7 +1521,7 @@ fn widget(world: &World, title: &str) -> TicketId {
 /// The session, body and spent-on-use challenge of a Stop of `id`, asked
 /// for now so a press from another thread needs nothing of the world.
 fn stop_press(world: &World, phone: &Authenticator, id: TicketId) -> (String, String, String) {
-    let body = json!({"ticket": id.to_string()}).to_string();
+    let body = json!({"ticket": id.to_string(), "why": "wrong approach"}).to_string();
     let challenge = bare_challenge(world, phone, "/api/actions/stop-lane", &body);
     (phone.session.clone(), body, challenge)
 }

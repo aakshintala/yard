@@ -735,8 +735,10 @@ function systemHtml(d) {
   const banner = on ? "" : `<div class="banner" role="status"><div><p><b>Yard is paused.</b> ${pausedBy(l)}</p><p class="q">New work waits. Work already running finishes.</p></div>
     <button type="button" class="new" data-action="resume">Resume yard</button></div>`;
   const heldLine = held > 0 ? `<p class="held">${held === 1 ? "1 ticket is" : `${held} tickets are`} waiting on someone and still holding a worker.</p>` : "";
+  // A role with no daily budget that posts to it did not start (console-api.md ticket 21): one line each, at the top.
+  const trouble = (d.trouble || []).map(t => `<p class="held">${esc(nameOf(t.role))} has no daily budget: ${plural(t.count, "post", "posts")} to it since ${hm(t.since)} started nothing.</p>`).join("");
   const lede = on ? "Everything is running. Trouble shows up as a thread under Needs you; this page is for when you want to look." : "Paused. Trouble still shows up as a thread under Needs you.";
-  return `${banner}${heldLine}<h2>System</h2><p class="lede">${lede}</p><div class="sysgrid">${cards.join("")}</div>`;
+  return `${banner}${heldLine}${trouble}<h2>System</h2><p class="lede">${lede}</p><div class="sysgrid">${cards.join("")}</div>`;
 }
 const TONE = { normal: "", warn: "amber", bad: "red", good: "green" };
 const tagFor = k => ({ decision: "green", alert: "red", report: "plain" }[k] || "plain");
@@ -872,6 +874,7 @@ function moveSheet(id) {
 /* Restart a role, restart the workers and stop a lane ask first, as before the rewrite; pause and resume are one press. */
 const picker = items => `<fieldset class="pick"><legend class="q">Pick one</legend>${items.map(([v, meta, on], i) =>
   `<label class="choice"><input type="radio" name="pick" value="${esc(v)}" ${on || (i === 0 && !items.some(x => x[2])) ? "checked" : ""}>${esc(v)} <span class="meta">${esc(meta)}</span></label>`).join("")}</fieldset>`;
+const stopWhy = () => { const t = $("#sl-why"); return t ? t.value.replace(/\s+/g, " ").trim() : ""; };
 async function sheetForAction(k, lane) {
   const need = { "restart-role": "roles", "stop-lane": "tickets" }[k];
   if (need && !data[need]) await load(need);
@@ -881,13 +884,17 @@ async function sheetForAction(k, lane) {
       + (need === "roles" ? picker(data.roles.roles.map(r => [r.name, r.doing || ""])) : "")],
     "restart-workers": ["Restart yardd's workers", `<p>The worker process on each connected lane host restarts itself. Running jobs keep running: they outlive the worker, which picks them up again when it reconnects. A host that is not connected is named in the answer. The store is not touched.</p>`],
     "stop-lane": ["Stop a lane", `<p>The lane's current job is cancelled and the ticket is parked with the reason "stopped by you". Its worktree and PR stay.</p>`
-      + (need === "tickets" ? picker(data.tickets.tickets.filter(t => t.group === "flight" || t.group === "parked").map(t => [t.id, t.position, t.id === lane])) : "")]
+      + (need === "tickets" ? picker(data.tickets.tickets.filter(t => t.group === "flight" || t.group === "parked").map(t => [t.id, t.position, t.id === lane])) : "")
+      + `<div class="field"><label for="sl-why">Why are you stopping it? <span class="note">Flywheel is told, and the ticket's record keeps it.</span></label><textarea id="sl-why" rows="2"></textarea></div>`]
   }[k];
   if (!H) return;
   openSheet(`<h3 id="sheet-title">${H[0]}</h3>${H[1]}`, v => {
-    const body = k === "restart-role" ? { role: v } : k === "stop-lane" ? { ticket: v } : {};
+    const body = k === "restart-role" ? { role: v } : k === "stop-lane" ? { ticket: v, why: stopWhy() } : {};
     return send(`actions/${k}`, body, `${H[0]}${v ? " " + v : ""}: recorded on the board`, true);
-  }, "Confirm");
+  }, "Confirm", false, k !== "stop-lane" ? null : () => {
+    if (stopWhy()) return true;
+    $("#sl-why").focus(); toast("Say why you are stopping it"); return false;
+  });
 }
 /* Pause asks why: roles see the reason, and Resume shows it again. One line, at most 200 bytes, as yardd takes it. */
 const reasonOf = () => { const t = $("#pz-why"); return t ? t.value.replace(/\s+/g, " ").trim() : ""; };
