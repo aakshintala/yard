@@ -1025,6 +1025,32 @@ test("All threads lists archived topics and threads the owner is not in, and the
   assert.doesNotMatch(mine.el("#thread").innerHTML, /adds you/);
 });
 
+test("All threads lists a topic of a finished piece of work that the default lists leave out, and a thread the owner is not in stays read-only until they write", async () => {
+  // "gone-work" is in no nav row: a piece of work with no open thread and over 7 days old is not current.
+  const finished = { ...fixture("threads.json").topics.find(t => t.id === 80), id: 81, title: "Old migration note", work: "gone-work", closed_post: 83 };
+  const withFinished = async (url, opt) => {
+    if (!String(url).endsWith("fixtures/threads.json")) return fromFixtures(url, opt);
+    const body = fixture("threads.json");
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ...body, topics: [...body.topics, finished] }) };
+  };
+  const all = boot({ fixtures: true, fetch: withFinished, hash: "#all", wide: true });
+  await settle();
+  assert.match(all.el("#list").innerHTML, /data-row="81"/, "the finished work's topic is listed");
+  for (const view of ["#needs", "#general"]) {
+    const page = boot({ fixtures: true, fetch: withFinished, hash: view, wide: true });
+    await settle();
+    assert.doesNotMatch(page.el("#list").innerHTML, /data-row="81"/, `${view} leaves it out`);
+  }
+  const posts = [];
+  const page = await liveAt("#all/topic/50", posts);
+  assert.match(page.el("#thread").innerHTML, /Write in this thread, which adds you to it/);
+  assert.equal(posts.length, 0, "opening a thread the owner is not in writes nothing");
+  assert.ok(!fixture("threads/50.json").members.includes("owner"), "still not a member until the write");
+  box(page, 50, "I'm here");
+  await page.click({ dataset: { send: "50" }, disabled: false });
+  assert.deepEqual(posts.map(p => p[0]), ["api/topics/50/reply"], "the first write goes out");
+});
+
 test("the ticket page keeps Answer the question, Stop this lane, the review, the ready note and who decided", async () => {
   let page = await at("#needs/t/t-49");
   let html = page.el("#thread").innerHTML;
