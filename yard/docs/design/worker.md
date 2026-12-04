@@ -227,32 +227,39 @@ The rule: pin the tools a job runs, and never pin what a role or `yardd` uses to
 
 | | What | How it reaches a job |
 |---|---|---|
-| Pinned | Everything in the tools' repo that a job itself runs or reads | A directory per version, fixed for the job at its start |
-| Never pinned | The `yard` binary, which must equal `yardd`'s version (section 2); the runner; tokens, leases, stops and holds; the choice of model, which `yardd` makes at each launch | Read live, so a tightening binds a running job at once |
+| Pinned | What a job itself runs or reads from the tools' repo, and the `delegate` program | A directory per version, fixed for the job at its start |
+| Never pinned | The `yard` binary, which must equal `yardd`'s version (section 2); the runner; tokens, leases, stops and holds; the choice of model, which `yardd` makes at each launch; a guard a harness runs as a hook; anything that installs permissions or settings; a store that jobs share, such as file claims | Read live, so a tightening binds a running job at once |
 
-Nothing that checks or stops a job is read from the tools directory.
+- Nothing that checks or stops a job is read from a job's pinned version. A guard hook in the lane user's harness settings is named under `<tools>/current/`, which always points at the newest version.
+- A pinned tool that reads state jobs share keeps that state's format readable by every version still installed, since jobs on two versions read it at once.
 
-Config: `yard.toml` gains `[tools] repo` (`owner/name`, a configured repo) and `notify` (roles, default all); `worker.toml` gains `tools`, a directory the worker's user owns and the lane's user can read and not write.
+Config: `yard.toml` gains `[tools] repo` (`owner/name`, a configured repo), `notify` (roles, default all) and `forbid` (strings, default none); `worker.toml` gains `tools`, a directory the worker's user owns and the lane's user can read and not write.
+
+A version is a commit of the tools' repo with the `delegate` program of that moment: its name is `<12-hex sha>-<8 hex of the program's hash>`.
 
 | Step | What happens |
 |---|---|
-| A version is installed | The worker fetches the tools' repo at a commit and writes its tree to `<tools>/<sha>/`, then moves the link `<tools>/current`. A version directory is never changed after it is written. The worker runs nothing from the tree |
-| A job starts | The runner resolves `current` once, puts `<tools>/<sha>/bin` first on the job's `PATH`, sets `YARD_TOOLS=<tools>/<sha>`, and reports the sha; `yardd` records it on the job. Every process of the job inherits both |
-| A job goes on | A later turn, a resume and a check of the same job use the recorded version. When that directory is gone, the job takes `current`, and the conductor appends `tools.changed` {`from`, `to`} |
-| A version is removed | By the worker, when no pending or running job on the host names it and it is not `current`, at each job's end and at the worker's start. The newest three are kept regardless. A job cannot remove one |
+| A version is installed | The worker checks the commit out of its clone of the tools' repo with git, so file modes are kept, into a staging directory under `<tools>`, copies in the program `worker.toml`'s `delegate` names as `bin/delegate`, and renames the directory to `<tools>/<version>/`. A version directory is whole or absent, and is never changed once it is there. Then the worker moves the link `<tools>/current`. It runs nothing from the tree. An install is refused, as `tools_failed`, when a file under the tree's `bin/` holds one of the `forbid` strings: a script that calls its siblings by a path in a home directory leaves the pin at its first such call |
+| A job starts | The runner resolves `current` once, makes the link `<state>/<job>/tools` to that version in a directory the lane's user cannot write, puts `<state>/<job>/tools/bin` first on the job's `PATH`, sets `YARD_TOOLS` to the link and `PYTHONDONTWRITEBYTECODE=1`, points the harness's skills directory at `$YARD_TOOLS/skills`, and reports the version; `yardd` records it on the job. Every process of the job inherits these |
+| A job goes on | A later turn, a resume and a check of the same job read through the same link. When its version is gone, the worker installs that commit again; when it cannot, the job fails and the ticket parks `job_failed` with `seen` naming the version. A job is never moved to another version without a role's command |
+| A role moves a job | `yard job retool <id> [--to <version>]`, by a role or the owner, moves the job's link to `current` or the version named, and the conductor appends `tools.changed` {`from`, `to`, `by`}. The job's next call of a tool gets it. It is how a running lane takes a fix it is waiting on without being stopped |
+| A version is removed | By the worker, when no pending or running job on the host names it and it is not `current`, at each job's end and at the worker's start. That gate is the rule; the newest three are also kept regardless. A job cannot remove one |
 
-A brief names a tool by its name on `PATH`, or under `$YARD_TOOLS`, never by a path in a home directory; a skill a lane needs is under `$YARD_TOOLS` or inlined in the brief. A built program such as `delegate` is pinned only once its build output is in the tree at that commit; until then `worker.toml`'s `delegate` key names the one copy, and the job's record carries its version.
+A brief names a tool by its name on `PATH`, or under `$YARD_TOOLS`, never by a path in a home directory.
 
 How a version gets there. No role session is needed, and no role logs in to a lane host.
 
-- On `merge.done` of a ticket in `[tools] repo`, or on `yard tools deploy <sha>` by a role for a merge made outside yard, `yardd` checks that the commit is on the repo's base branch and sends each connected worker `tools` {`sha`}. A commit that is not on the base branch is refused.
-- The worker installs it and answers `tools_ok` {`sha`}, or `tools_failed` with the reason, which is an alert to the roles in `notify`. `register` carries the worker's `current`, and `yardd` sends `tools` to a worker that is behind.
-- When the connected workers have answered, `yardd` appends `tools.deployed` {`sha`, `hosts`} and writes one `note` post to the roles in `notify`: the merged pull request's title, the text under the heading `## For running work` in its body when it has one, and, per host, how many jobs are still running on an older version. That post replaces the message the deploying role sent by hand.
+- On `merge.done` of a ticket in `[tools] repo`, in that transaction, or on `yard tools deploy <sha>` by a role for a merge made outside yard or for a new `delegate` program, `yardd` appends `tools.wanted` {`sha`, `n`}, where `n` counts up. A commit that is not on the repo's base branch is refused.
+- `yardd` sends each connected worker `tools` {`sha`, `n`} for the newest `tools.wanted`, then, at its own start and at each `register`, to any worker whose `register` shows it behind. So a crash between the merge and the send loses nothing.
+- A worker installs one version at a time and moves `current` only to a higher `n`. It answers `tools_ok` {`version`, `n`}, or `tools_failed` with the reason, which is an alert to the roles in `notify`.
+- When every connected worker has answered, or 5 minutes after the send, `yardd` appends `tools.deployed` {`sha`, `n`, `hosts`} and writes one `note` post to the roles in `notify`. It holds: the merged pull request's title; the text under the heading `## For running work` in its body, or the line "no `## For running work` section"; whether the `delegate` program changed; each host that has not answered; and, per host, each job still on an older version as job id, ticket and version, the first 30 and then a count. That post replaces the message the deploying role sent by hand.
 - Jobs started after a host's `tools_ok` use the new version. Nothing running is touched, so a deploy waits for nothing.
+
+`## For running work` is the tools' repo's own rule, checked there: a pull request that changes what a brief must say, or anything a job reads out of a role's post, says so under that heading. Jobs on two versions read one ticket's posts, so the role that writes them needs to know to write what both accept until the older jobs end. yard quotes the section and requires nothing of it.
 
 A change that alters what the next job sees is a major decision, ratified before it merges (roles.md section 2b), so the affected role has changed its briefs by the time a job starts on the new version.
 
-Rejected: holding a deploy until no lane is between two steps. With twelve lanes there may be no such moment, and a forced cutoff brings the fault back. Rejected: a notice with no pin, which reports the fault and does not prevent it. Rejected: giving the scripts of today's factory a pinned path. Eighty-six places name their checkout by its full path and the harness's allow rules name tools by path, so a pinned copy would need a widened rule; yard's runner sets the path for a job instead, and those scripts go at the cutover.
+Rejected: holding a deploy until no lane is between two steps. With twelve lanes there may be no such moment, and a forced cutoff brings the fault back. Rejected: a notice with no pin, which reports the fault and does not prevent it. Rejected: a pin with no `retool`, which leaves stopping a lane, and losing its session, as the only way to give it a fix. Rejected: giving the scripts of today's factory a pinned path. Eighty-six places name their checkout by its full path and the harness's allow rules name tools by path, so a pinned copy would need a widened rule; yard's runner sets the path for a job instead, and those scripts go at the cutover.
 
 ## Tickets
 
@@ -346,14 +353,15 @@ Done when:
 Depends on: W5, W6.
 
 Done when:
-- `[tools] repo` and `notify` and `worker.toml`'s `tools` exist; a `tools` directory the lane's user can write fails the worker's start, naming it.
-- `tools`, `tools_ok` and `tools_failed` exist; the worker writes `<tools>/<sha>/` from the repo at that commit, moves `current`, and never rewrites an existing version; `register` carries `current` and a worker behind is sent `tools`.
-- `yardd` sends `tools` on `merge.done` in `[tools] repo` and on `yard tools deploy <sha>`; a commit not on the base branch is refused.
-- The runner starts each job with `<tools>/<sha>/bin` first on `PATH` and `YARD_TOOLS` set, and the sha is on the job's record; a resume and a check of the job use it; a missing version gives `tools.changed`.
+- `[tools] repo`, `notify` and `forbid` and `worker.toml`'s `tools` exist; a `tools` directory the lane's user can write fails the worker's start, naming it.
+- `tools`, `tools_ok` and `tools_failed` exist. The worker stages a version, copies in `delegate`, renames it into place and then moves `current`; it keeps file modes, never rewrites a version, installs one at a time and moves `current` only to a higher `n`; a tree with a `forbid` string under `bin/` is refused.
+- `tools.wanted` is appended in the transaction of `merge.done` in `[tools] repo` and by `yard tools deploy <sha>`; a commit not on the base branch is refused; `yardd` sends the newest to connected workers, at its start, and to a worker whose `register` is behind.
+- The runner starts each job with the link, `PATH`, `YARD_TOOLS`, `PYTHONDONTWRITEBYTECODE` and the harness's skills directory of section 9, for each harness a lane uses, and the version is on the job's record; a resume and a check of the job read through the link.
+- A job whose version is gone gets it installed again, or fails with `job_failed` naming the version; no job changes version but by `yard job retool`, which only a role or the owner may run and which appends `tools.changed`.
 - The worker removes a version no pending or running job names, never `current` and never the newest three.
-- `tools.deployed` is appended once the connected workers answer, with one `note` to the roles in `notify` holding the pull request's title, its `## For running work` text and the count of jobs per host on an older version. `tools_failed` is an alert.
+- `tools.deployed` and its note follow section 9: the title, the `## For running work` text or the line saying there is none, whether `delegate` changed, hosts not answered after 5 minutes, and the jobs on an older version by id, ticket and version. `tools_failed` is an alert.
 - `yard job show` prints a job's tools version.
-- Tests: a job started before a deploy runs a script from its own version after the deploy, and a job started after runs the new one; a worker that registers behind is brought up to date; a version in use is not removed; a deploy of a commit off the base branch is refused; the note counts the jobs still on the old version.
+- Tests: a job started before a deploy runs a script from its own version after it, and a job started after runs the new one; a skill's text edited by a deploy does not reach a running job; a worker killed mid-install leaves no version directory; two deploys answered out of order leave `current` at the later; `yardd` killed after `merge.done` sends the version at its next start; a worker that registers behind is brought up to date; a version in use is not removed; a deploy of a commit off the base branch is refused; `retool` moves a running job and a lane's token is refused it; the note names the jobs on the old version and a host that did not answer.
 
 ## Owner's steps
 
