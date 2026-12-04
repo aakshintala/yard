@@ -504,3 +504,42 @@ fn with_no_roles_table_the_three_defaults_are_the_roles() {
         [json!("surveyor"), json!("flywheel"), json!("switchyard")]
     );
 }
+
+/// A post from `sender` to `to` (a note), or a reply into `reply_to`.
+fn board_post(world: &World, sender: &str, to: Option<&str>, reply_to: Option<i64>) -> i64 {
+    let kind = match reply_to {
+        Some(_) => PostKind::Reply,
+        None => PostKind::Note,
+    };
+    world
+        .store
+        .new_post(&NewPost {
+            sender: sender.to_string(),
+            addressee: to.map(String::from),
+            kind,
+            ticket: None,
+            reply_to,
+            body: "look".to_string(),
+        })
+        .unwrap()
+        .id
+}
+
+#[test]
+fn trouble_names_a_role_with_no_budget_whose_posts_started_nothing_until_it_writes() {
+    let world = world_config("roles-trouble", "\n[roles.flywheel]\n");
+    assert_eq!(json_of(&world, "/api/system")["trouble"], json!([]));
+    let first = board_post(&world, "surveyor", Some("flywheel"), None);
+    let at = world.store.post(first).unwrap().at.0;
+    world.clock.advance(Duration::from_millis(10));
+    let second = board_post(&world, "switchyard", Some("flywheel"), None);
+    // The owner's post started flywheel: it does not count.
+    board_post(&world, "owner", Some("flywheel"), None);
+    assert_eq!(
+        json_of(&world, "/api/system")["trouble"],
+        json!([{ "role": "flywheel", "count": 2, "since": at }])
+    );
+    board_post(&world, "flywheel", None, Some(first));
+    board_post(&world, "flywheel", None, Some(second));
+    assert_eq!(json_of(&world, "/api/system")["trouble"], json!([]));
+}

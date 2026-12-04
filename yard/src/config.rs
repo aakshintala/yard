@@ -175,8 +175,9 @@ pub struct Role {
     #[serde(default = "default_activations")]
     pub activations: bool,
     /// The tokens the role's activations may spend in a day. A role's tag
-    /// of an activating role without one is refused, so two roles cannot
-    /// start each other without a bound.
+    /// of an activating role without one is refused, and a role's post to
+    /// one starts nothing, so two roles cannot start each other without a
+    /// bound.
     #[serde(default)]
     pub max_tokens_per_day: Option<u64>,
 }
@@ -1173,6 +1174,20 @@ impl Config {
         }
         crate::store::ParkRouting {
             unbudgeted: self.unbudgeted_roles(),
+            budgeted: self
+                .roles
+                .iter()
+                .flatten()
+                .filter(|(_, role)| role.max_tokens_per_day.is_some())
+                .map(|(name, _)| name.clone())
+                .collect(),
+            activating: self
+                .roles
+                .iter()
+                .flatten()
+                .filter(|(_, role)| role.activations)
+                .map(|(name, _)| name.clone())
+                .collect(),
             triage: self.triage().to_string(),
             roles,
             parks,
@@ -1182,7 +1197,8 @@ impl Config {
     }
 
     /// The roles with a `[roles.<name>]` table, `activations` on and no
-    /// `max_tokens_per_day`: a role's tag of one is refused.
+    /// `max_tokens_per_day`: a role's tag of one is refused, and a role's
+    /// post to one starts no activation.
     pub fn unbudgeted_roles(&self) -> Vec<String> {
         let tables = self.roles.iter().flatten();
         tables
@@ -1199,7 +1215,8 @@ impl Config {
             .map(|name| {
                 format!(
                     "role {name} has activations on and no max_tokens_per_day: \
-                     a role's tag of it is refused until [roles.{name}] sets one"
+                     a role's tag of it is refused and a role's post to it starts \
+                     nothing until [roles.{name}] sets one"
                 )
             })
             .collect()
@@ -1911,9 +1928,17 @@ mod tests {
         assert!(config.role("reviewer").activations);
         assert_eq!(config.role("builder").max_tokens_per_day, Some(500_000));
         assert_eq!(config.park_routing().unbudgeted, ["reviewer"]);
+        let mut activating = config.park_routing().activating;
+        activating.sort();
+        assert_eq!(activating, ["builder", "reviewer"]);
         let warnings = config.warnings();
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("reviewer") && warnings[0].contains("max_tokens_per_day"));
+        assert!(
+            warnings[0].contains("post to it starts nothing"),
+            "{}",
+            warnings[0]
+        );
     }
 
     #[test]

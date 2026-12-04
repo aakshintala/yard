@@ -464,6 +464,7 @@ impl Server {
                     text,
                     code: 0,
                     raw: false,
+                    notes: Vec::new(),
                 })
             }
             Command::Status { role: None, .. } => self.status(),
@@ -515,6 +516,7 @@ impl Server {
                     text,
                     code: 0,
                     raw: false,
+                    notes: Vec::new(),
                 })
             }
             Command::Lane {
@@ -602,6 +604,7 @@ impl Server {
             text,
             code: 0,
             raw: false,
+            notes: Vec::new(),
         })
     }
 
@@ -612,6 +615,7 @@ impl Server {
             text,
             code: 0,
             raw: false,
+            notes: Vec::new(),
         })
     }
 }
@@ -640,6 +644,7 @@ pub fn gh_token(
         text: issued.token,
         code: 0,
         raw: false,
+        notes: Vec::new(),
     })
 }
 

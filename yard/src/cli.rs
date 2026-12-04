@@ -25,9 +25,9 @@ use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
 use crate::ports::job_runner::{JobKind, JobRunner, JobState};
 use crate::service::server::{self, Request};
 use crate::store::{
-    Commitment, CommitmentState, Effective, EventRow, Hold, Moved, NewPost, NewReach, NewTicket,
-    NewWork, OwnerSaid, Post, PostFilter, PostKind, QuestionBody, ReachKind, Spent, Store,
-    StoreError, Ticket, TicketEdit, TicketKind, Topic, UNKNOWN_FILER, WorkKind, format_at,
+    Activation, Commitment, CommitmentState, Effective, EventRow, Hold, Moved, NewPost, NewReach,
+    NewTicket, NewWork, OwnerSaid, Post, PostFilter, PostKind, QuestionBody, ReachKind, Spent,
+    Store, StoreError, Ticket, TicketEdit, TicketKind, Topic, UNKNOWN_FILER, WorkKind, format_at,
 };
 use crate::types::{
     BadTicketId, FindingId, IssueNumber, JobId, Priority, TicketId, Tier, Timestamp,
@@ -271,6 +271,12 @@ pub enum Command {
         /// owner's posts carry none: both refuse it.
         #[arg(long)]
         headline: Option<String>,
+        /// A reply that asks nothing: addressed to `all`, it makes no one
+        /// owe and starts no one. Only a role's `--kind reply`, with no
+        /// `--tag`, not to a question, and not while a question to the
+        /// writer in the topic is unanswered.
+        #[arg(long)]
+        quiet: bool,
     },
     /// Print the posts for a name, or for `all`, oldest first: one tab-separated
     /// line each. With `--id`, print one post's body unescaped instead.
@@ -1086,6 +1092,10 @@ pub struct Output {
     /// Print `text` exactly, with no newline added: a body from `read --id`.
     #[serde(default)]
     pub raw: bool,
+    /// Lines for stderr beside a success, such as a post that started no
+    /// one. They change neither `text` nor the exit code.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 impl Output {
@@ -1095,6 +1105,7 @@ impl Output {
             text,
             code: 0,
             raw: false,
+            notes: Vec::new(),
         })
     }
 
@@ -1192,6 +1203,7 @@ pub fn credential(
         text: String::new(),
         code: 0,
         raw: true,
+        notes: Vec::new(),
     };
     if action != "get" {
         return Ok(nothing);
@@ -1542,6 +1554,7 @@ pub fn execute_store_guarded(
             work,
             key,
             headline,
+            quiet,
         } => {
             let body = match (text, text_file.as_deref()) {
                 (Some(text), _) => text.clone(),
@@ -1578,16 +1591,32 @@ pub fn execute_store_guarded(
                 reply_to: *reply_to,
                 body,
             };
-            let post = store.new_post_with(
+            let post = store.write_post(
                 &new,
                 tags,
                 cc,
                 headline.as_deref(),
                 (work.as_deref(), key.as_deref()),
                 asked.as_ref(),
+                *quiet,
             )?;
+            let notes = store
+                .activations(&post)
+                .into_iter()
+                .filter_map(|activation| match activation {
+                    Activation::Unbudgeted(role) => Some(format!(
+                        "{role} was not started: it has activations on and no \
+                         max_tokens_per_day in [roles.{role}]; it reads this post when \
+                         something else starts it"
+                    )),
+                    Activation::Starts(_) => None,
+                })
+                .collect();
             let text = post.id.to_string();
-            Output::new(post, text)
+            Ok(Output {
+                notes,
+                ..Output::new(post, text)?
+            })
         }
         Command::Read {
             for_name,
@@ -2795,6 +2824,7 @@ pub(crate) fn outcome(report: &Report) -> Result<Output, CliError> {
         text: alerts.collect::<String>() + &text,
         code,
         raw: false,
+        notes: Vec::new(),
     })
 }
 
@@ -5731,6 +5761,7 @@ esac
             tags: Vec::new(),
             cc: Vec::new(),
             headline: None,
+            quiet: false,
         };
         let line = post_line(&post);
         let fields: Vec<&str> = line.split('\t').collect();
@@ -6268,6 +6299,56 @@ esac
                 .text
                 .contains("L-1\tflywheel\tquirk\ttool:gh\tP-1\t-\tretired")
         );
+    }
+
+    #[test]
+    fn a_post_to_a_role_with_no_budget_says_so_on_stderr_and_succeeds_and_quiet_asks_no_one() {
+        let mut world = World::new("unbudgeted");
+        world
+            .config
+            .roles
+            .get_or_insert_default()
+            .insert("flywheel".to_string(), crate::config::Role::default());
+        let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+        world.store = Store::open(&world.config.database, clock)
+            .unwrap()
+            .with_routing(world.config.park_routing());
+        let note = ["--kind", "note", "--text", "look"];
+        let roles = world
+            .yard(
+                &[
+                    &["post", "--from", "surveyor", "--to", "flywheel"][..],
+                    &note,
+                ]
+                .concat(),
+            )
+            .unwrap();
+        assert_eq!(roles.code, 0);
+        assert_eq!(roles.text, "1");
+        assert_eq!(roles.notes.len(), 1, "{:?}", roles.notes);
+        assert!(roles.notes[0].starts_with("flywheel was not started"));
+        assert!(roles.notes[0].contains("max_tokens_per_day"));
+        let owners = world
+            .yard(&[&["post", "--from", "owner", "--to", "flywheel"][..], &note].concat())
+            .unwrap();
+        assert!(owners.notes.is_empty());
+        let reply = ["post", "--kind", "reply", "--reply-to", "1", "--text", "ok"];
+        let quiet = world
+            .yard(&[&reply[..], &["--from", "flywheel", "--quiet"]].concat())
+            .unwrap();
+        assert_eq!(quiet.value["addressee"], "all");
+        assert_eq!(quiet.value["quiet"], true);
+        assert!(quiet.notes.is_empty());
+        let refused = world
+            .yard(
+                &[
+                    &["post", "--from", "surveyor", "--to", "flywheel", "--quiet"][..],
+                    &note,
+                ]
+                .concat(),
+            )
+            .unwrap_err();
+        assert!(refused.to_string().contains("--quiet"), "{refused}");
     }
 
     #[test]
@@ -6868,6 +6949,23 @@ mod brief_posts {
         assert!(checked >= 1);
         let activation = std::fs::read_to_string(dir.join("activation.md")).unwrap();
         assert_eq!(post_lines(&activation).len(), 1);
+    }
+
+    #[test]
+    fn the_activation_preamble_says_when_to_post_quiet_and_what_a_reply_must_ask() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/activation.md");
+        let activation = std::fs::read_to_string(path).unwrap();
+        let replies = activation.split("## Replies\n\n").nth(1).unwrap();
+        let lines: Vec<&str> = replies
+            .lines()
+            .take_while(|line| !line.is_empty())
+            .collect();
+        assert_eq!(lines.len(), 3, "{lines:#?}");
+        assert!(lines[0].starts_with("Do not acknowledge.") && lines[0].contains("`--quiet`"));
+        assert!(
+            lines[1].contains("starts the role it goes to") && lines[1].contains("one question")
+        );
+        assert!(lines[2].starts_with("A reply that gives what someone asked for is never quiet"));
     }
 
     #[test]
