@@ -651,7 +651,7 @@ impl Store {
     /// (`yard post --quiet`, console-api.md ticket 21): addressed to `all`
     /// whatever the member count, it makes no one owe and starts no
     /// activation. Only a configured role may write one, only as a `reply`,
-    /// with no tag, not to a question, and not while the topic holds an
+    /// with no tag or copy, not to a question, and not while the topic holds an
     /// unanswered question addressed to the writer.
     #[allow(clippy::too_many_arguments)]
     pub fn write_post(
@@ -666,7 +666,7 @@ impl Store {
     ) -> Result<Post, StoreError> {
         check_sender(&new.sender)?;
         if quiet {
-            self.check_quiet(new, tags)?;
+            self.check_quiet(new, tags, cc)?;
         }
         let headline =
             post_headline(&new.sender, new.kind, &new.body, headline).map_err(StoreError::Board)?;
@@ -875,8 +875,9 @@ impl Store {
     }
 
     /// The rules of `--quiet` that need no topic: only a configured role,
-    /// only on a reply, and never with a tag.
-    fn check_quiet(&self, new: &NewPost, tags: &[String]) -> Result<(), StoreError> {
+    /// only on a reply, and never with a tag or a copy: a copy adds a member,
+    /// and a member count above two would take `all`'s owing away.
+    fn check_quiet(&self, new: &NewPost, tags: &[String], cc: &[String]) -> Result<(), StoreError> {
         if new.kind != PostKind::Reply {
             return Err(StoreError::Board(format!(
                 "--quiet is valid only with --kind reply, not on a {}",
@@ -886,6 +887,11 @@ impl Store {
         if !tags.is_empty() {
             return Err(StoreError::Board(
                 "--quiet asks no one, so it takes no --tag".into(),
+            ));
+        }
+        if !cc.is_empty() {
+            return Err(StoreError::Board(
+                "--quiet changes no one's owing, so it takes no --cc: a copy adds a member".into(),
             ));
         }
         if !self.routing.roles.contains(&new.sender) {
@@ -3869,5 +3875,76 @@ mod quiet_tests {
             ..routing()
         };
         assert!(store.with_routing(budgeted).unstarted().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_quiet_reply_with_a_copy_is_refused_so_the_owing_of_all_stays() {
+        let (store, _) = store();
+        let store = store.with_routing(routing());
+        // The author alone in a topic for `all`: `all` owes. A copy would
+        // make two more members and take that away.
+        let root = store.new_post(&note("surveyor", "all")).unwrap().id;
+        assert_eq!(store.topic(root).unwrap().owes.as_deref(), Some("all"));
+        refused(
+            store.write_post(
+                &reply("surveyor", root),
+                &[],
+                &names(&["switchyard", "flywheel"]),
+                None,
+                (None, None),
+                None,
+                true,
+            ),
+            "--cc",
+        );
+        assert_eq!(store.topic(root).unwrap().owes.as_deref(), Some("all"));
+        assert_eq!(store.members(root).unwrap(), names(&["surveyor"]));
+    }
+
+    #[test]
+    fn a_role_with_activations_off_keeps_its_unstarted_posts_until_it_gets_a_budget() {
+        let (store, _) = store();
+        let store = store.with_routing(routing());
+        store.new_post(&note("surveyor", "flywheel")).unwrap();
+        assert_eq!(store.unstarted().unwrap().len(), 1);
+        // flywheel's activations go off: no budget was given, so nothing is
+        // forgotten, and it is left out while it does not activate.
+        let off = ParkRouting {
+            activating: names(&["surveyor", "switchyard"]),
+            unbudgeted: Vec::new(),
+            ..routing()
+        };
+        let store = store.with_routing(off);
+        assert!(store.unstarted().unwrap().is_empty());
+        // Back on with no budget: the post still counts.
+        let store = store.with_routing(routing());
+        assert_eq!(store.unstarted().unwrap()[0].count, 1);
+    }
+
+    #[test]
+    fn a_failed_forgetting_is_an_error_not_a_budget_that_forgot() {
+        let dir = std::env::temp_dir().join(format!("yard-forget-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("yard.db");
+        let _ = std::fs::remove_file(&path);
+        let clock =
+            std::sync::Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&path, clock.clone())
+            .unwrap()
+            .with_routing(routing());
+        store.new_post(&note("surveyor", "flywheel")).unwrap();
+        // Another connection holds the write lock.
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        store.conn.busy_timeout(Duration::ZERO).unwrap();
+        let budgeted = ParkRouting {
+            unbudgeted: Vec::new(),
+            ..routing()
+        };
+        assert!(store.try_with_routing(budgeted).is_err());
+        other.execute_batch("ROLLBACK").unwrap();
+        // The entry is still there for the store that did not forget it.
+        let store = Store::open(&path, clock).unwrap().with_routing(routing());
+        assert_eq!(store.unstarted().unwrap().len(), 1);
     }
 }

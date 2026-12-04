@@ -337,7 +337,7 @@ impl Store {
         clock: Arc<dyn Clock>,
     ) -> Result<Store, StoreError> {
         let store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?
-            .with_routing(config.park_routing())
+            .try_with_routing(config.park_routing())?
             .with_environment_hints(config)
             .with_redactor(crate::ports::github::redact::Known::from_config(config));
         store.route_backfilled()?;

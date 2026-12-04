@@ -136,21 +136,49 @@ fn stop_reason(name: &str, payload: &Value) -> Option<String> {
 
 impl Store {
     /// The store with `routing` as who takes each park. A store opened
-    /// without it uses the default roles.
+    /// without it uses the default roles. Panics when the store cannot be
+    /// written: production opens through [`Store::try_with_routing`].
     ///
     /// A role that has a budget under `routing` has no posts that started
     /// nothing: those it had are forgotten, so removing the budget later
     /// does not bring them back (console-api.md, ticket 21).
-    pub fn with_routing(mut self, routing: ParkRouting) -> Store {
+    #[allow(clippy::expect_used)]
+    pub fn with_routing(self, routing: ParkRouting) -> Store {
+        self.try_with_routing(routing)
+            .expect("the unstarted posts of a budgeted role are forgotten")
+    }
+
+    /// [`Store::with_routing`], failing when a budgeted role's entries
+    /// cannot be forgotten (a lock held past the busy timeout while there are
+    /// some): a swallowed failure would let them reappear when
+    /// the budget is removed again. A role with `activations` off is left
+    /// alone: it has no budget to forget its entries for, and `unstarted`
+    /// does not read it.
+    pub fn try_with_routing(mut self, routing: ParkRouting) -> Result<Store, StoreError> {
         self.routing = routing;
-        // Best effort: `unstarted` reads only roles with no budget, so a
-        // failed delete costs only the case of a budget removed again.
-        let _ = self.conn.execute(
-            "DELETE FROM unstarted_posts
-             WHERE role NOT IN (SELECT value FROM json_each(?1))",
-            [serde_json::to_string(&self.routing.unbudgeted).unwrap_or_default()],
-        );
-        self
+        let budgeted: Vec<&String> = self
+            .routing
+            .activating
+            .iter()
+            .filter(|role| !self.routing.unbudgeted.contains(role))
+            .collect();
+        let budgeted = serde_json::to_string(&budgeted).unwrap_or_default();
+        // A read first: a store opened while another connection holds the
+        // write lock still opens when there is nothing to forget.
+        let any: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM unstarted_posts
+                            WHERE role IN (SELECT value FROM json_each(?1)))",
+            [&budgeted],
+            |row| row.get(0),
+        )?;
+        if any {
+            self.conn.execute(
+                "DELETE FROM unstarted_posts
+                 WHERE role IN (SELECT value FROM json_each(?1))",
+                [&budgeted],
+            )?;
+        }
+        Ok(self)
     }
 
     /// The store with each repo's `environment_hints` from `config`.
