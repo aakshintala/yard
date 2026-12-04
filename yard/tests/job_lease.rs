@@ -190,6 +190,7 @@ fn a_wait_whose_claim_lapsed_and_was_taken_ends_the_pass_with_claim_lost() {
             "placed",
             "claim.done",
             "job.started",
+            "wip.saved",
             "questions.done",
             "job.started"
         ]

@@ -23,10 +23,10 @@ use super::owner::owner_command;
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    CliError, Command, CommitmentCommand, DecisionCommand, HostCommand, JobCommand, LaneCommand,
-    LessonCommand, Output, Pace, ParkCommand, RestartCommand, SessionCommand, TicketCommand,
-    TopicCommand, WorkCommand, adopted, execute_store_guarded, named, outcome, record_lane_stop,
-    set_by, stop_jobs, stop_why, wait_output,
+    CliError, Command, CommitmentCommand, DecisionCommand, HostCommand, ImportCommand, JobCommand,
+    LaneCommand, LessonCommand, Output, Pace, ParkCommand, RestartCommand, SessionCommand,
+    TicketCommand, TopicCommand, WorkCommand, adopted, execute_store_guarded, named, outcome,
+    record_lane_stop, set_by, stop_jobs, stop_why, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -361,6 +361,17 @@ impl Server {
             }
             Command::Adopt { ticket, by, note } => {
                 adopted(&self.lanes.adopt(*ticket, named(by)?, note)?)
+            }
+            Command::Import { command } => {
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let github = crate::cli::live_github(&self.config, "main", &self.shared.tokens)?;
+                crate::cli::import_command(
+                    command,
+                    &store,
+                    &self.config,
+                    &github,
+                    &mut request.stdin.as_bytes(),
+                )
             }
             Command::Pause { reason, by } => {
                 let reason = super::pause_reason(reason.as_deref()).map_err(CliError::Usage)?;
@@ -963,6 +974,12 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "note_file"),
+        Command::Import {
+            command: ImportCommand::Github { parks, .. },
+        } => parks
+            .as_ref()
+            .filter(|path| path.as_os_str() != "-")
+            .map(|_| "parks"),
         Command::Claim { .. }
         | Command::Decision { .. }
         | Command::Settle { .. }
@@ -971,6 +988,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Ack { .. }
         | Command::Adopt { .. }
         | Command::Park { .. }
+        | Command::Note { .. }
         | Command::Pause { .. }
         | Command::Resume { .. }
         | Command::Caps { .. }
@@ -1038,6 +1056,9 @@ fn claimed_name(command: &Command) -> Option<&str> {
         Command::Ack { by, .. }
         | Command::Unpark { by, .. }
         | Command::Adopt { by, .. }
+        | Command::Import {
+            command: ImportCommand::Github { by, .. },
+        }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
         | Command::Decision {
@@ -1064,6 +1085,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Park {
             command: ParkCommand::Move { by, .. },
         }
+        | Command::Note { by, .. }
         | Command::Work {
             command: WorkCommand::Open { by, .. },
         }
@@ -1368,6 +1390,77 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A lane or a caller with no token is refused an import under `off` and
+    /// `warn`; a role and admin are admitted.
+    #[test]
+    fn the_import_refuses_a_lane_and_a_stranger_under_off_and_warn() {
+        use crate::conductor::ConductorError;
+        use crate::ports::github::BaseCi;
+        struct NoLanes;
+        impl Lanes for NoLanes {
+            fn pass(
+                &self,
+                _: crate::types::TicketId,
+                _: &Shared,
+            ) -> Result<crate::conductor::Report, ConductorError> {
+                unreachable!("no pass")
+            }
+            fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+                Ok(BaseCi::Green)
+            }
+            fn adopt(
+                &self,
+                _: crate::types::TicketId,
+                _: &str,
+                _: &str,
+            ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+                unreachable!("no adoption")
+            }
+        }
+        let command = crate::cli::Cli::try_parse_from([
+            "yard",
+            "--config",
+            "c",
+            "import",
+            "github",
+            "example/widgets",
+            "--dry-run",
+        ])
+        .unwrap()
+        .command;
+        for enforce in ["off", "warn"] {
+            let text = crate::config::testing::text("yard.db").replacen(
+                "enforce = \"off\"",
+                &format!("enforce = \"{enforce}\""),
+                1,
+            );
+            let config = Config::parse(&text, std::path::Path::new("")).unwrap();
+            let server = Server {
+                config,
+                clock: Arc::new(crate::ports::clock::fake::FakeClock::new(
+                    crate::types::Timestamp(0),
+                )),
+                lanes: Arc::new(NoLanes),
+                shared: Arc::new(Shared::new(1)),
+                request_timeout: Duration::from_secs(1),
+                response_timeout: Duration::from_secs(1),
+            };
+            let caller = |actor| actor::Caller {
+                actor,
+                token: actor::Presented::None,
+            };
+            let identity = |name: &str| caller(actor::Actor::Identity(name.to_string()));
+            assert!(server.admit(&command, &identity("lane:t-1")).is_err());
+            assert!(
+                server
+                    .admit(&command, &caller(actor::Actor::Uid(501)))
+                    .is_err()
+            );
+            assert!(server.admit(&command, &identity("role:surveyor")).is_ok());
+            assert!(server.admit(&command, &caller(actor::Actor::Admin)).is_ok());
+        }
     }
 
     #[test]

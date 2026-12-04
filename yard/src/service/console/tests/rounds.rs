@@ -79,6 +79,7 @@ fn the_rounds_report_counts_missing_part_notes_per_filer_over_its_window() {
                 {"filer": "surveyor", "notes": 2},
                 {"filer": "owner", "notes": 1},
             ],
+            "park_moves": [],
         })
     );
     // A wider window takes in the old ticket's note.
@@ -93,6 +94,7 @@ fn the_rounds_report_counts_missing_part_notes_per_filer_over_its_window() {
                 {"filer": "flywheel", "notes": 1},
                 {"filer": "owner", "notes": 1},
             ],
+            "park_moves": [],
         })
     );
     for bad in ["days=0", "days=91", "days=x"] {

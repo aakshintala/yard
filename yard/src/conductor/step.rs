@@ -133,6 +133,14 @@ pub enum ParkReason {
     /// The owner pressed Stop on the console: the ticket's job was
     /// cancelled and a role decides what follows.
     Stopped,
+    /// Written by `yard import github` (move.md section 3): a role says what
+    /// the ticket waits on, or that it is ready, before it starts.
+    Imported,
+    /// The job said the host or a tool stopped it, not the change
+    /// (`docs/design/parks.md`, section 2). No fix round, no check.
+    Environment,
+    /// The job said a permission guard refused a command it needs.
+    Denied,
     /// `yard host forget` gave up the host the ticket was placed on: its
     /// worktree went with the host, not with the change.
     HostLost,
