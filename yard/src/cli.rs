@@ -1510,6 +1510,7 @@ pub fn live_ports(
         ci_start_minutes: crate::config::DEFAULT_CI_START_MINUTES,
         required_checks: Vec::new(),
         environment_hints: Vec::new(),
+        docs: Default::default(),
         merge_full_review_lines: crate::config::DEFAULT_MERGE_FULL_REVIEW_LINES,
         merge_uncounted: Vec::new(),
         merge_always_full: Vec::new(),
@@ -2960,13 +2961,14 @@ fn run_pass(
     if !hosts.contains_key(host) {
         return Err(CliError::UnknownHost(host.to_string()));
     }
-    let (deep_paths, ci_start, required_checks, environment_hints, merge) =
+    let (deep_paths, ci_start, required_checks, environment_hints, docs, merge) =
         match env.config.repos.get(&repo) {
             Some(repo) => (
                 repo.deep_paths.clone(),
                 repo.ci_start(),
                 repo.required_checks.clone(),
                 repo.environment_hints.clone(),
+                repo.docs.clone(),
                 repo.merge_measure(),
             ),
             None => (
@@ -2974,6 +2976,7 @@ fn run_pass(
                 crate::config::Repo::default_ci_start(),
                 Vec::new(),
                 Vec::new(),
+                crate::config::Docs::default(),
                 crate::config::MergeMeasure::default(),
             ),
         };
@@ -3004,6 +3007,7 @@ fn run_pass(
             required_checks,
             waits: env.config.waits,
             environment_hints,
+            docs,
             merge,
         },
     };
@@ -3051,6 +3055,7 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::MergeRefused(message) => format!("GitHub refused the merge: {message}"),
         Wait::ChecksPending => "checks are still running".to_string(),
         Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
+        Wait::Held(wait) => format!("yardd held the call, for {}s", wait.as_secs()),
         Wait::HostDown(host) => format!("the worker for {host} is not connected"),
         Wait::PassRunning => "another pass over the ticket is running on this host".to_string(),
         Wait::Rerun => "CI was asked to rerun the failed jobs".to_string(),
@@ -3513,6 +3518,8 @@ mod tests {
                 new: findings.clone(),
                 surveyor: Vec::new(),
                 preexisting: Vec::new(),
+                causes: Vec::new(),
+                elsewhere: Vec::new(),
             };
             world
                 .jobs
@@ -3544,6 +3551,8 @@ mod tests {
                 new: Vec::new(),
                 surveyor: Vec::new(),
                 preexisting: Vec::new(),
+                causes: Vec::new(),
+                elsewhere: Vec::new(),
             };
             world
                 .jobs
@@ -3785,6 +3794,8 @@ mod tests {
                 new: Vec::new(),
                 surveyor: Vec::new(),
                 preexisting: Vec::new(),
+                causes: Vec::new(),
+                elsewhere: Vec::new(),
             };
             world
                 .jobs
@@ -3832,6 +3843,8 @@ mod tests {
                 new: Vec::new(),
                 surveyor: Vec::new(),
                 preexisting: Vec::new(),
+                causes: Vec::new(),
+                elsewhere: Vec::new(),
             };
             world
                 .jobs
@@ -3889,6 +3902,8 @@ mod tests {
                 new,
                 surveyor: Vec::new(),
                 preexisting: Vec::new(),
+                causes: Vec::new(),
+                elsewhere: Vec::new(),
             };
             world
                 .jobs
@@ -3951,6 +3966,8 @@ mod tests {
             new: Vec::new(),
             surveyor: Vec::new(),
             preexisting: Vec::new(),
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
         };
         world
             .jobs
@@ -3979,6 +3996,8 @@ mod tests {
                 new: vec!["off by one".to_string()],
                 surveyor: Vec::new(),
                 preexisting: Vec::new(),
+                causes: Vec::new(),
+                elsewhere: Vec::new(),
             };
             world
                 .jobs
@@ -3989,6 +4008,8 @@ mod tests {
             new: Vec::new(),
             surveyor: Vec::new(),
             preexisting: Vec::new(),
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
         };
         world
             .jobs

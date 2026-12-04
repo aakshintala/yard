@@ -432,6 +432,12 @@ const SEEDS: &[(&str, &str)] = &[
              VALUES ('x', 'x', 'work', 'x', 'x', 1, 1);",
     ),
     (
+        // An ended activation has an `end_reason`, and a queued one has none.
+        "activations",
+        "INSERT INTO activations (role, subject_kind, state, queued_at)
+             VALUES ('x', 'topic', 'queued', 1);",
+    ),
+    (
         // `issue` is 0 unless the kind is `issue`.
         "holds",
         "INSERT INTO holds (ticket_id, kind, issue, until, set_at)

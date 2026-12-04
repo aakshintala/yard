@@ -624,6 +624,7 @@ mod tests {
             conflict: None,
             merge_review: None,
             activation: None,
+            docs: String::new(),
         }
     }
 

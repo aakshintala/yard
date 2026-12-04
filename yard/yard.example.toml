@@ -52,6 +52,18 @@ merge_uncounted = ["Cargo.lock"]
 # resets the reviews, such as docs that state invariants. Default none.
 # merge_always_full = ["docs/contracts.md"]
 
+# Optional: the repo docs every model job's brief names, by file name, never
+# their text, in this order: `always`, the job kind's `by_step` list, the
+# lists of the labels the ticket carries, then, for a fix, review or verify,
+# the lists of the `by_path` prefixes the branch's diff touches (`*` matches
+# one directory), then `rule`. A file not at the base head is left out.
+# [repos."example/widgets".docs]
+# always = ["AGENTS.md", "docs/workflow.md"]
+# by_step = { build = ["docs/code-quality.md"] }
+# by_label = { "area:tui" = ["docs/tui.md"] }
+# by_path = { "Cargo.toml" = ["docs/dependencies.md"], "crates/*/tests/" = ["docs/testing.md"] }
+# rule = "When code and a doc disagree, the doc wins."
+
 # One table per host lanes run on.
 [hosts.lane-host]
 # Lanes that may run at once.
@@ -284,10 +296,11 @@ worker_token_days = 30
 # may = ["workflows"]
 # may_not = []
 
-# How long a wait lasts before yardd tells the owner (docs/design/parks.md,
-# section 1). A CI outage alerts after alert_after_minutes; a ticket that has
-# waited ci_minutes on one head's checks alerts as a queued job. Each ends
-# with a note to the owner when it clears.
+# How long a wait lasts before yardd tells the role that can act
+# (docs/design/parks.md, section 1). A GitHub outage, a host that is down and
+# a red main alert after alert_after_minutes; a ticket that has waited
+# ci_minutes on one head's checks alerts switchyard, and the owner too when a
+# required job is queued. Each ends with a note when it clears.
 [waits]
 alert_after_minutes = 30
 ci_minutes = 60

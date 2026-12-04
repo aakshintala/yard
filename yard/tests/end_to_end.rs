@@ -96,6 +96,7 @@ impl World {
                 required_checks: Vec::new(),
                 waits: Default::default(),
                 environment_hints: Vec::new(),
+                docs: Default::default(),
                 merge: Default::default(),
             },
         }
@@ -415,6 +416,64 @@ fn a_review_finding_is_fixed_and_verified_before_the_merge() {
     assert_eq!(outcomes, [Some("wait"), Some("done")]);
 }
 
+/// Each job is named the repo docs its step, the ticket's labels and, for a
+/// fix, review or verify, the branch's diff call for (move.md section 9).
+#[test]
+fn each_job_is_named_the_repo_docs_its_step_labels_and_diff_call_for() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.store.label(ticket, "area:tui", false).unwrap();
+    let review = JobOutput::Review {
+        findings: vec![("The widget drops an item.".to_string(), Cause::TestGap)],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    world
+        .git
+        .set_changed_paths(&["crates/app/tests/screens.rs"]);
+    // A named file main does not have is left out.
+    world.git.set_not_on_main(&["docs/gone.md"]);
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.docs = toml::from_str(
+        r#"
+        always = ["AGENTS.md", "docs/gone.md"]
+        by_step = { build = ["docs/code-quality.md"] }
+        by_label = { "area:tui" = ["docs/tui.md"], "area:cli" = ["docs/cli.md"] }
+        by_path = { "crates/*/tests/" = ["docs/testing.md"], "Cargo.toml" = ["docs/deps.md"] }
+        rule = "When code and a doc disagree, the doc wins."
+        "#,
+    )
+    .unwrap();
+    conductor.run(ticket).unwrap();
+    let caught_up = FakeGitHub::snapshot(&sha("c2"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), caught_up).unwrap();
+    assert_eq!(conductor.run(ticket).unwrap(), done());
+
+    let started = world.jobs.started();
+    let docs = |kind: JobKind| {
+        let spec = started.iter().find(|spec| spec.kind == kind).unwrap();
+        spec.docs.clone()
+    };
+    let section = |files: &[&str]| {
+        let list: String = files.iter().map(|file| format!("- `{file}`\n")).collect();
+        format!(
+            "## Repo docs\n\nRead these files of the repo before you start:\n\n{list}\n\
+             When code and a doc disagree, the doc wins.\n"
+        )
+    };
+    assert_eq!(
+        docs(JobKind::Build),
+        section(&["AGENTS.md", "docs/code-quality.md", "docs/tui.md"])
+    );
+    for kind in [JobKind::Review, JobKind::Fix, JobKind::Verify] {
+        let named = section(&["AGENTS.md", "docs/tui.md", "docs/testing.md"]);
+        assert_eq!(docs(kind), named, "{kind}");
+    }
+    // The check runs no model and reads no brief.
+    assert_eq!(docs(JobKind::Check), "");
+}
+
 #[test]
 fn a_pr_read_with_a_stale_head_or_no_checks_is_a_wait() {
     let world = World::new();
@@ -584,6 +643,7 @@ fn a_required_check_github_has_not_created_yet_is_pending_until_it_passes() {
         state: CheckState::Passed,
         run: None,
         queued: false,
+        platform: None,
     });
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
     assert_eq!(conductor.run(ticket).unwrap(), done());
@@ -915,6 +975,8 @@ fn rounds_alert_from_round_4_and_round_6_waits_for_an_acknowledgement() {
             new: vec!["The widget drops its fifth item.".to_string()],
             surveyor: Vec::new(),
             preexisting: Vec::new(),
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
         };
         world
             .jobs
@@ -981,6 +1043,8 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
             new: vec!["Still off by one.".to_string()],
             surveyor: Vec::new(),
             preexisting: Vec::new(),
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
         };
         world
             .jobs
@@ -1021,6 +1085,7 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
         after_read: &settle,
         before_open: &|| {},
         refusals: Cell::new(0),
+        runs_down: Cell::new(false),
     };
     let conductor = Conductor {
         github: &github,
@@ -1069,6 +1134,8 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
             new: Vec::new(),
             surveyor: Vec::new(),
             preexisting: Vec::new(),
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
         };
         world
             .jobs
@@ -1103,6 +1170,7 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
         after_read: &settle,
         before_open: &|| {},
         refusals: Cell::new(0),
+        runs_down: Cell::new(false),
     };
     let conductor = Conductor {
         github: &github,
@@ -1391,6 +1459,8 @@ struct Limited<'a> {
     on_read: Cell<bool>,
     /// Merges GitHub refuses with a 405 before it lets one through.
     refusals: Cell<u32>,
+    /// Reading the runs of the pending checks fails, as on a GitHub error.
+    runs_down: Cell<bool>,
     /// Called after each read of the PR: something that lands between the
     /// pass reading the record and placing the ticket.
     after_read: &'a dyn Fn(),
@@ -1413,6 +1483,16 @@ fn limited(on: &Cell<bool>) -> Result<(), PortError> {
 }
 
 impl GitHub for Limited<'_> {
+    fn pending_runs(&self, _repo: &str, _reference: &str) -> Result<Vec<Check>, PortError> {
+        match self.runs_down.get() {
+            true => Err(PortError::Failed {
+                port: "github",
+                message: "500 reading the runs".to_string(),
+            }),
+            false => Ok(Vec::new()),
+        }
+    }
+
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
         limited(&self.on_open)?;
         (self.before_open)();
@@ -1519,6 +1599,7 @@ fn a_refused_merge_ends_the_pass_as_a_wait_and_the_next_pass_merges() {
         on_open: Cell::new(false),
         on_read: Cell::new(false),
         refusals: Cell::new(1),
+        runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &|| {},
     };
@@ -1561,6 +1642,7 @@ fn a_rate_limited_call_ends_the_pass_as_a_wait_and_the_next_pass_goes_on() {
             on_open: Cell::new(on_open),
             on_read: Cell::new(!on_open),
             refusals: Cell::new(0),
+            runs_down: Cell::new(false),
             after_read: &|| {},
             before_open: &|| {},
         };
@@ -1604,6 +1686,7 @@ fn a_behind_read_after_a_refusal_neither_parks_on_a_stale_read_nor_on_the_confli
             on_open: Cell::new(false),
             on_read: Cell::new(false),
             refusals: Cell::new(1),
+            runs_down: Cell::new(false),
             after_read: &|| {},
             before_open: &|| {},
         };
@@ -1657,6 +1740,7 @@ fn a_behind_read_after_a_refusal_with_a_failed_check_reruns_and_does_not_merge()
         on_open: Cell::new(false),
         on_read: Cell::new(false),
         refusals: Cell::new(1),
+        runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &|| {},
     };
@@ -2492,6 +2576,7 @@ fn abandoned_mid_build(world: &World) -> (TicketId, String) {
         conflict: None,
         merge_review: None,
         activation: None,
+        docs: String::new(),
     };
     let handle = world.jobs.start(&job.key, &spec).unwrap();
     world.store.set_job_handle(job.id, &handle.0).unwrap();
@@ -2682,6 +2767,7 @@ fn an_optional_check_red_after_its_rerun_leaves_the_owner_no_alert() {
         state: CheckState::Failed,
         run: Some(RunAttempt { run: 7, attempt: 2 }),
         queued: false,
+        platform: None,
     });
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
     world.append(
@@ -2760,6 +2846,7 @@ fn a_required_check_not_yet_rerun_leaves_the_owner_no_alert_though_an_optional_o
         state: CheckState::Failed,
         run: None,
         queued: false,
+        platform: None,
     });
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
     let Outcome::Park(report) = conductor_with(&world, &world.github, &["ci"])
@@ -2786,6 +2873,7 @@ fn a_required_check_not_yet_rerun_leaves_the_owner_no_alert_though_an_optional_o
         state: CheckState::Failed,
         run: None,
         queued: false,
+        platform: None,
     });
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
     conductor_with(&world, &world.github, &["ci"])
@@ -2932,6 +3020,98 @@ fn a_new_head_starts_the_queue_clock_again() {
     assert_eq!(owner_alerts(&world).len(), 1);
 }
 
+/// parks.md P2: the queue clock times a wait. A step of the ticket's own
+/// after the sighting (here a rerun of the same head) ends the stretch even
+/// when no pass saw the check leave the queue; a check queued after it is a
+/// new wait, timed from its own first sighting, not from the earlier one.
+#[test]
+fn a_step_after_a_queue_sighting_starts_the_queue_clock_again() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    world.clock.advance(Duration::from_secs(61 * 60));
+    world.append(
+        ticket,
+        &Event::RerunRequested {
+            commit: sha("c1"),
+            tests: Vec::new(),
+            runs: Vec::new(),
+        },
+    );
+    world.run(ticket);
+    assert_eq!(owner_alerts(&world), Vec::<String>::new());
+    world.clock.advance(Duration::from_secs(59 * 60));
+    world.run(ticket);
+    assert_eq!(owner_alerts(&world), Vec::<String>::new());
+    world.clock.advance(Duration::from_secs(2 * 60));
+    world.run(ticket);
+    let alerts = owner_alerts(&world);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains("61 minutes on CI"), "{alerts:?}");
+}
+
+/// parks.md P2: a record that is no step (a tier set) does not postpone the
+/// head's checks alert: set at minute 59, it leaves the clock at the push.
+#[test]
+fn a_tier_set_during_the_checks_wait_does_not_postpone_its_alert() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    let mut running = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Pending, 1);
+    running.checks[0].queued = false;
+    world.run(ticket);
+    world.github.set_pr(PrNumber(1), running).unwrap();
+    world.clock.advance(Duration::from_secs(59 * 60));
+    world.run(ticket);
+    assert!(world.store.open_conditions().unwrap().is_empty());
+    world
+        .store
+        .append_event(ticket, "tier.set", &serde_json::json!({"tier": "high"}))
+        .unwrap();
+    world.clock.advance(Duration::from_secs(2 * 60));
+    world.run(ticket);
+    let open = world.store.open_conditions().unwrap();
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0].name, format!("ci:{REPO}"));
+}
+
+/// parks.md P2: the one `ci:<repo>` alert names the stuck runs, so a read of
+/// them that fails is tried again next pass, and the alert is posted once,
+/// with them, when it works.
+#[test]
+fn a_failed_read_of_the_stuck_runs_delays_the_ci_alert_instead_of_posting_it_bare() {
+    use yard::store::PostKind::Alert;
+
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    let limited = Limited {
+        inner: &world.github,
+        on_open: Cell::new(false),
+        on_read: Cell::new(false),
+        refusals: Cell::new(0),
+        runs_down: Cell::new(true),
+        after_read: &|| {},
+        before_open: &|| {},
+    };
+    world.clock.advance(Duration::from_secs(61 * 60));
+    conductor_with(&world, &limited, &[]).run(ticket).unwrap();
+    conductor_with(&world, &limited, &[]).run(ticket).unwrap();
+    assert_eq!(world.store.open_conditions().unwrap().len(), 2);
+    assert_eq!(
+        yardd_posts(&world, "switchyard", Alert),
+        Vec::<String>::new()
+    );
+    limited.runs_down.set(false);
+    conductor_with(&world, &limited, &[]).run(ticket).unwrap();
+    conductor_with(&world, &limited, &[]).run(ticket).unwrap();
+    let alerts = yardd_posts(&world, "switchyard", Alert);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains("still to finish: ci"), "{alerts:?}");
+}
+
 /// The hold is the head's: a ticket that pushed a new head lets it go even
 /// while GitHub still reports the old one and the pass reads no checks.
 #[test]
@@ -2979,6 +3159,7 @@ fn an_unread_pass_keeps_the_queued_condition_open_so_it_alerts_and_clears_once()
         on_open: Cell::new(false),
         on_read: Cell::new(true),
         refusals: Cell::new(0),
+        runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &|| {},
     };
@@ -3002,6 +3183,7 @@ fn an_outage_alerts_the_owner_after_the_window_not_before_and_a_note_clears_it()
         on_open: Cell::new(false),
         on_read: Cell::new(true),
         refusals: Cell::new(0),
+        runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &|| {},
     };
@@ -3044,6 +3226,7 @@ fn an_outage_that_clears_inside_the_window_never_reaches_the_owner() {
         on_open: Cell::new(false),
         on_read: Cell::new(true),
         refusals: Cell::new(0),
+        runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &|| {},
     };
@@ -3052,6 +3235,234 @@ fn an_outage_that_clears_inside_the_window_never_reaches_the_owner() {
     world.run(ticket);
     assert_eq!(owner_alerts(&world), Vec::<String>::new());
     assert_eq!(owner_notes(&world), Vec::<String>::new());
+}
+
+/// `yardd`'s posts of `kind` to `to`, oldest first.
+fn yardd_posts(world: &World, to: &str, kind: yard::store::PostKind) -> Vec<String> {
+    world
+        .store
+        .read_posts(&yard::store::PostFilter {
+            addressee: to,
+            after: 0,
+            kind: Some(kind),
+            open_questions: false,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|post| post.sender == "yardd" && post.addressee == to)
+        .map(|post| post.body)
+        .collect()
+}
+
+/// Every post `yardd` wrote to a role or the owner about a wait condition.
+fn condition_posts(world: &World) -> Vec<String> {
+    use yard::store::PostKind::{Alert, Note};
+    ["switchyard", "flywheel", "owner"]
+        .into_iter()
+        .flat_map(|to| [Alert, Note].map(|kind| yardd_posts(world, to, kind)))
+        .flatten()
+        .filter(|body| body.starts_with("Wait "))
+        .collect()
+}
+
+/// parks.md P2: twenty tickets waiting on a GitHub outage for an hour give
+/// one `github` alert (switchyard's, flywheel's as well) and the owner's
+/// `github:<repo>` alert, and park none; the outage's end gives one note.
+#[test]
+fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
+    use yard::store::PostKind::{Alert, Note};
+
+    let world = World::new();
+    world.github.open_with(CheckState::Pending);
+    let tickets: Vec<TicketId> = (0..20)
+        .map(|_| world.ticket(TicketKind::Task, &[]))
+        .collect();
+    for ticket in &tickets {
+        world.run(*ticket);
+    }
+    let limited = Limited {
+        inner: &world.github,
+        on_open: Cell::new(false),
+        on_read: Cell::new(true),
+        refusals: Cell::new(0),
+        runs_down: Cell::new(false),
+        after_read: &|| {},
+        before_open: &|| {},
+    };
+    for _ in 0..4 {
+        for ticket in &tickets {
+            let outcome = conductor_with(&world, &limited, &[])
+                .run(*ticket)
+                .unwrap()
+                .outcome;
+            assert!(
+                matches!(
+                    outcome,
+                    Outcome::Wait {
+                        on: Wait::RateLimited(_),
+                        ..
+                    }
+                ),
+                "{outcome:?}"
+            );
+        }
+        world.clock.advance(Duration::from_secs(20 * 60));
+    }
+    for ticket in &tickets {
+        assert!(!world.record(*ticket).contains(&"parked".to_string()));
+    }
+    let to = |role: &str, kind| yardd_posts(&world, role, kind);
+    let alerts = to("switchyard", Alert);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].starts_with("Wait github: "), "{alerts:?}");
+    assert!(alerts[0].contains("20 tickets"), "{alerts:?}");
+    assert_eq!(to("flywheel", Alert), alerts);
+    let owner = to("owner", Alert);
+    assert_eq!(owner.len(), 1, "{owner:?}");
+    assert!(owner[0].contains(&format!("github:{REPO}")), "{owner:?}");
+    let open = world.store.open_conditions().unwrap();
+    let github = open.iter().find(|open| open.name == "github").unwrap();
+    assert_eq!(github.tickets.len(), 20);
+
+    // GitHub answers again. Checks still run, short of the CI limit.
+    for ticket in &tickets {
+        let mut conductor = world.conductor("lane-a");
+        conductor.config.waits.ci_minutes = 24 * 60;
+        conductor.run(*ticket).unwrap();
+    }
+    for role in ["switchyard", "flywheel", "owner"] {
+        let notes = to(role, Note);
+        assert_eq!(notes.len(), 1, "{role}: {notes:?}");
+        assert!(notes[0].contains("GitHub outage"), "{notes:?}");
+        assert_eq!(to(role, Alert).len(), 1, "{role}");
+    }
+    assert!(world.store.open_conditions().unwrap().is_empty());
+}
+
+/// parks.md section 1: a pass that waited on an outage and gets past it closes
+/// the outage; the tickets still in backoff do not hold it open and delay its
+/// clearing note.
+#[test]
+fn one_ticket_getting_past_an_outage_clears_it_for_the_others() {
+    use yard::store::PostKind::Note;
+
+    let world = World::new();
+    world.github.open_with(CheckState::Pending);
+    let tickets: Vec<TicketId> = (0..2)
+        .map(|_| world.ticket(TicketKind::Task, &[]))
+        .collect();
+    for ticket in &tickets {
+        world.run(*ticket);
+    }
+    let limited = Limited {
+        inner: &world.github,
+        on_open: Cell::new(false),
+        on_read: Cell::new(true),
+        refusals: Cell::new(0),
+        runs_down: Cell::new(false),
+        after_read: &|| {},
+        before_open: &|| {},
+    };
+    for ticket in &tickets {
+        conductor_with(&world, &limited, &[]).run(*ticket).unwrap();
+    }
+    world.clock.advance(Duration::from_secs(40 * 60));
+    conductor_with(&world, &limited, &[])
+        .run(tickets[0])
+        .unwrap();
+    assert_eq!(world.store.open_conditions().unwrap().len(), 2);
+    // GitHub answers one ticket's pass; the other has not run again.
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.waits.ci_minutes = 24 * 60;
+    conductor.run(tickets[0]).unwrap();
+    assert!(world.store.open_conditions().unwrap().is_empty());
+    for role in ["switchyard", "flywheel", "owner"] {
+        assert_eq!(yardd_posts(&world, role, Note).len(), 1, "{role}");
+    }
+}
+
+/// parks.md P2: an outage of ten minutes, inside `alert_after_minutes`,
+/// writes no post to anyone, neither alert nor note.
+#[test]
+fn an_outage_of_ten_minutes_posts_nothing() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    let limited = Limited {
+        inner: &world.github,
+        on_open: Cell::new(false),
+        on_read: Cell::new(true),
+        refusals: Cell::new(0),
+        runs_down: Cell::new(false),
+        after_read: &|| {},
+        before_open: &|| {},
+    };
+    conductor_with(&world, &limited, &[]).run(ticket).unwrap();
+    world.clock.advance(Duration::from_secs(5 * 60));
+    conductor_with(&world, &limited, &[]).run(ticket).unwrap();
+    world.clock.advance(Duration::from_secs(5 * 60));
+    world.run(ticket);
+    assert_eq!(condition_posts(&world), Vec::<String>::new());
+    assert!(world.store.open_conditions().unwrap().is_empty());
+}
+
+/// parks.md P2: a ticket that has waited 61 minutes on one head's checks
+/// opens `ci:<repo>`, alerting switchyard as it opens with the runs still to
+/// finish; at 59 minutes nothing is open. The checks passing closes it with
+/// one note.
+#[test]
+fn a_ticket_waiting_61_minutes_on_its_heads_checks_opens_ci_repo_with_its_alert() {
+    use yard::store::PostKind::{Alert, Note};
+
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    let pending = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::ChecksPending,
+    };
+    assert_eq!(world.run(ticket).outcome, pending);
+    // The job runs: pending, not queued, so no queued-job alert either way.
+    let mut running = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Pending, 1);
+    running.checks[0].queued = false;
+    world.github.set_pr(PrNumber(1), running).unwrap();
+    world.clock.advance(Duration::from_secs(59 * 60));
+    assert_eq!(world.run(ticket).outcome, pending);
+    assert!(world.store.open_conditions().unwrap().is_empty());
+    assert_eq!(condition_posts(&world), Vec::<String>::new());
+
+    world.clock.advance(Duration::from_secs(2 * 60));
+    assert_eq!(world.run(ticket).outcome, pending);
+    assert_eq!(world.run(ticket).outcome, pending);
+    let open = world.store.open_conditions().unwrap();
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0].name, format!("ci:{REPO}"));
+    assert_eq!(open[0].role, "switchyard");
+    assert_eq!(open[0].tickets, [ticket]);
+    let alerts = yardd_posts(&world, "switchyard", Alert);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains("61 minutes"), "{alerts:?}");
+    // The snapshot's pending check has no run, as on the live adapter: the
+    // run and platform come from the extra read.
+    assert!(
+        alerts[0].contains("ci (run 1 on ubuntu-latest)"),
+        "{alerts:?}"
+    );
+    assert_eq!(owner_alerts(&world), Vec::<String>::new());
+
+    world
+        .github
+        .set_pr(
+            PrNumber(1),
+            FakeGitHub::snapshot_at(&sha("c1"), CheckState::Passed, 1),
+        )
+        .unwrap();
+    world.run(ticket);
+    let notes = yardd_posts(&world, "switchyard", Note);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("CI wait"), "{notes:?}");
+    assert!(world.store.open_conditions().unwrap().is_empty());
 }
 
 #[test]
@@ -4166,6 +4577,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
         conflict: None,
         merge_review: None,
         activation: None,
+        docs: String::new(),
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
     world.store.set_job_handle(left.id, &handle.0).unwrap();
@@ -4367,6 +4779,8 @@ fn a_behaviour_finding_blocks_and_the_scoped_verify_may_add_one_from_the_fix_dif
         new: vec!["src/widget.rs:12: the fix leaks the handle".to_string()],
         surveyor: Vec::new(),
         preexisting: Vec::new(),
+        causes: Vec::new(),
+        elsewhere: Vec::new(),
     };
     world
         .jobs
@@ -4410,6 +4824,8 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
         new: Vec::new(),
         surveyor: vec![FindingId(1)],
         preexisting: Vec::new(),
+        causes: Vec::new(),
+        elsewhere: Vec::new(),
     };
     world
         .jobs
@@ -4466,6 +4882,8 @@ fn a_finding_held_for_surveyor_is_not_sent_to_the_next_fix() {
         new: Vec::new(),
         surveyor: vec![FindingId(1)],
         preexisting: Vec::new(),
+        causes: Vec::new(),
+        elsewhere: Vec::new(),
     };
     world
         .jobs
@@ -4516,6 +4934,8 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         new: Vec::new(),
         surveyor: vec![a],
         preexisting: Vec::new(),
+        causes: Vec::new(),
+        elsewhere: Vec::new(),
     };
     world
         .jobs
@@ -4535,6 +4955,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         conflict: None,
         merge_review: None,
         activation: None,
+        docs: String::new(),
     };
     assert_eq!(spec.findings.len(), 2);
     let handle = world.jobs.start(&job.key, &spec).unwrap();
@@ -4909,6 +5330,8 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
         new: Vec::new(),
         surveyor: Vec::new(),
         preexisting: vec![FindingId(1)],
+        causes: Vec::new(),
+        elsewhere: Vec::new(),
     };
     world
         .jobs
@@ -5901,6 +6324,7 @@ fn run_with_deep_paths(world: &World, ticket: TicketId, deep_paths: &[&str]) -> 
             required_checks: Vec::new(),
             waits: Default::default(),
             environment_hints: Vec::new(),
+            docs: Default::default(),
             merge: Default::default(),
         },
     };
@@ -6137,6 +6561,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
         conflict: None,
         merge_review: None,
         activation: None,
+        docs: String::new(),
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
     world.store.set_job_handle(stale.id, &handle.0).unwrap();
@@ -6420,6 +6845,8 @@ fn a_refusal_retried_on_one_commit_is_retried_again_on_a_later_commit() {
         new: vec!["src/widget.rs:12: the fix leaks the handle".to_string()],
         surveyor: Vec::new(),
         preexisting: Vec::new(),
+        causes: Vec::new(),
+        elsewhere: Vec::new(),
     };
     world
         .jobs
@@ -7029,6 +7456,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
         conflict: None,
         merge_review: None,
         activation: None,
+        docs: String::new(),
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
     world.store.set_job_handle(left.id, &handle.0).unwrap();
@@ -7206,6 +7634,7 @@ fn a_rate_limited_pr_read_after_the_unpark_does_not_block_recording_the_new_head
         on_open: Cell::new(false),
         on_read: Cell::new(true),
         refusals: Cell::new(0),
+        runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &|| {},
     };
@@ -8856,6 +9285,7 @@ fn an_edit_while_the_pr_opens_reaches_its_title() {
         on_open: Cell::new(false),
         on_read: Cell::new(false),
         refusals: Cell::new(0),
+        runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &edit,
     };

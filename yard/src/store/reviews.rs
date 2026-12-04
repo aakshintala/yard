@@ -56,7 +56,19 @@ pub enum Cause {
 impl Cause {
     /// The causes a review may give a finding.
     pub const REVIEW: [Cause; 3] = [Cause::Implementation, Cause::SpecGap, Cause::TestGap];
+    /// The causes a verify may change a finding's cause to in its `causes`.
+    /// It gives `older` by listing the finding in `preexisting`, and
+    /// `regression` to each finding it adds.
+    pub const VERIFY: [Cause; 4] = [
+        Cause::Implementation,
+        Cause::SpecGap,
+        Cause::TestGap,
+        Cause::Environment,
+    ];
 }
+
+/// The causes a verify set, by finding id: what `verify.done` carries.
+pub type Causes = std::collections::BTreeMap<FindingId, Cause>;
 
 impl std::fmt::Display for Cause {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -74,11 +86,17 @@ pub struct Verdict<'a> {
     pub open: &'a [FindingId],
     /// Of `open`, those held for surveyor.
     pub surveyor: &'a [FindingId],
-    /// New P1 findings the fix diff itself introduced.
+    /// New P1 findings on lines the fix diff added or changed: each takes
+    /// the cause `regression`.
     pub new: &'a [String],
-    /// Findings about behaviour this change did not introduce: each closes
-    /// and gets a ticket of its own.
+    /// Findings about behaviour this change did not introduce: each closes,
+    /// takes the cause `older` and gets a ticket of its own.
     pub preexisting: &'a [(FindingId, NewTicket)],
+    /// Findings whose cause the verify changed, with the new cause.
+    pub causes: &'a [(FindingId, Cause)],
+    /// Defects the verify saw in code the fix did not touch: each is filed
+    /// as a ticket, once per text across every record.
+    pub elsewhere: &'a [(String, NewTicket)],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -205,17 +223,25 @@ impl Store {
     ///
     /// Settlement is final: a finding the store already shows closed (surveyor
     /// settled it while the verify ran) is dropped from `verdict`'s open,
-    /// surveyor and pre-existing lists. Then: close every finding the verify
-    /// was sent that it left out of `open`; add one open finding per entry of
-    /// `new` (defects the fix diff introduced, under a `verify` review of the
-    /// job); file one ticket per pre-existing finding, once across every
-    /// record, appending `finding.filed`; and append the event `event` builds
-    /// from the open ids (new ones last) and the surveyor ids.
+    /// surveyor, pre-existing and causes lists. Then: close every finding the
+    /// verify was sent that it left out of `open`; set each cause the verify
+    /// changed; file one ticket per pre-existing finding, once across every
+    /// record, appending `finding.filed`, and give it the cause `older`; add
+    /// one open finding per entry of `new` (defects on lines the fix diff
+    /// changed, under a `verify` review of the job) with the cause
+    /// `regression`; file one ticket per `elsewhere` text no record has
+    /// filed yet, appending `sighting.filed`; and append the event `event`
+    /// builds from the open ids (new ones last), the surveyor ids and every
+    /// cause this verify set.
     pub fn record_verify(
         &self,
         held: Held<'_>,
         verdict: Verdict<'_>,
-        event: impl FnOnce(&[FindingId], &[FindingId]) -> Result<(String, Value), serde_json::Error>,
+        event: impl FnOnce(
+            &[FindingId],
+            &[FindingId],
+            &Causes,
+        ) -> Result<(String, Value), serde_json::Error>,
     ) -> Result<Vec<FindingId>, StoreError> {
         let state = text(&FindingState::Closed)?;
         let open = text(&FindingState::Open)?;
@@ -226,19 +252,21 @@ impl Store {
             sent,
             new,
             preexisting,
+            elsewhere,
             ..
         } = verdict;
+        let set_cause = |finding: FindingId, cause: Cause| -> Result<(), StoreError> {
+            self.conn.execute(
+                "UPDATE findings SET cause = ?2 WHERE id = ?1",
+                params![finding.0, text(&cause)?],
+            )?;
+            Ok(())
+        };
         self.while_held(held, || {
-            let still: Vec<FindingId> = self
-                .open_findings(held.ticket)?
-                .into_iter()
-                .map(|finding| finding.id)
-                .collect();
+            let still: Vec<Finding> = self.open_findings(held.ticket)?;
+            let is_open = |id: &FindingId| still.iter().any(|finding| finding.id == *id);
             let live = |ids: &[FindingId]| -> Vec<FindingId> {
-                ids.iter()
-                    .copied()
-                    .filter(|id| still.contains(id))
-                    .collect()
+                ids.iter().copied().filter(is_open).collect()
             };
             let mut kept = live(verdict.open);
             let surveyor = live(verdict.surveyor);
@@ -248,11 +276,25 @@ impl Store {
                     params![finding.0, state],
                 )?;
             }
+            let mut causes = Causes::new();
+            for (id, cause) in verdict.causes {
+                let changed = still
+                    .iter()
+                    .any(|finding| finding.id == *id && finding.cause != *cause);
+                if changed {
+                    set_cause(*id, *cause)?;
+                    causes.insert(*id, *cause);
+                }
+            }
             let file: Vec<(i64, NewTicket)> = preexisting
                 .iter()
-                .filter(|(id, _)| still.contains(id) && !kept.contains(id))
+                .filter(|(id, _)| is_open(id) && !kept.contains(id))
                 .map(|(id, ticket)| (id.0, ticket.clone()))
                 .collect();
+            for (id, _) in &file {
+                set_cause(FindingId(*id), Cause::Older)?;
+                causes.insert(FindingId(*id), Cause::Older);
+            }
             self.file_each(held.ticket, "finding.filed", "finding", &file)?;
             let mut ids = Vec::with_capacity(new.len());
             if !new.is_empty() {
@@ -262,18 +304,21 @@ impl Store {
                     params![held.ticket.0, kind, commit.0, job.0, self.now().0],
                     |row| row.get(0),
                 )?;
+                let regression = text(&Cause::Regression)?;
                 for body in new {
                     let id = self.conn.query_row(
-                        "INSERT INTO findings (review_id, body, state) VALUES (?1, ?2, ?3)
-                         RETURNING id",
-                        params![review, body, open],
+                        "INSERT INTO findings (review_id, body, state, cause)
+                         VALUES (?1, ?2, ?3, ?4) RETURNING id",
+                        params![review, body, open, regression],
                         |row| row.get(0),
                     )?;
                     ids.push(FindingId(id));
+                    causes.insert(FindingId(id), Cause::Regression);
                 }
             }
+            self.file_each(held.ticket, "sighting.filed", "text", elsewhere)?;
             kept.extend_from_slice(&ids);
-            let (name, payload) = event(&kept, &surveyor)?;
+            let (name, payload) = event(&kept, &surveyor, &causes)?;
             self.append_event(held.ticket, &name, &payload)?;
             Ok(ids)
         })
@@ -456,6 +501,8 @@ mod tests {
             surveyor: &[],
             new: &new,
             preexisting: &[],
+            causes: &[],
+            elsewhere: &[],
         };
         let added = store.record_verify(held(id), verdict, verified).unwrap();
         let open = store.open_findings(id).unwrap();
@@ -478,7 +525,11 @@ mod tests {
         let events = store.events(id).unwrap();
         assert_eq!(
             events[1].payload,
-            json!({"open": [findings[1], added[0]], "surveyor": []})
+            json!({
+                "open": [findings[1], added[0]],
+                "surveyor": [],
+                "causes": {added[0].to_string(): "regression"},
+            })
         );
 
         // Surveyor settles the new one; a finding that is not open is refused
@@ -492,9 +543,8 @@ mod tests {
         assert_eq!(store.events(id).unwrap().len(), 3);
     }
 
-    /// Each finding keeps the cause its review gave it; a finding with no
-    /// cause, as a verify's new finding has until verifies give causes,
-    /// reads as `implementation`.
+    /// Each finding keeps the cause its review gave it; a verify's new
+    /// finding takes `regression`.
     #[test]
     fn a_review_records_each_findings_cause() {
         let (store, _) = store();
@@ -547,6 +597,8 @@ mod tests {
             surveyor: &[],
             new: &new,
             preexisting: &[],
+            causes: &[],
+            elsewhere: &[],
         };
         let added = store.record_verify(held(id), verdict, verified).unwrap();
         let stored: Option<String> = store
@@ -557,9 +609,194 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(stored, None);
+        assert_eq!(stored.as_deref(), Some("regression"));
         let open = store.open_findings(id).unwrap();
-        assert_eq!(open[2].cause, Cause::Implementation);
+        assert_eq!(open[2].cause, Cause::Regression);
+    }
+
+    /// A finding recorded before the column has no cause and reads as
+    /// `implementation`.
+    #[test]
+    fn a_finding_with_no_cause_reads_as_implementation() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Review).unwrap().id;
+        store.claim(id, "lane-a", LEASE).unwrap();
+        let (_, findings) = store
+            .record_review(
+                held(id),
+                ReviewKind::Code,
+                &CommitSha("c1".to_string()),
+                job,
+                &[("a.rs:1: wrong".to_string(), Cause::TestGap)],
+                reviewed,
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE findings SET cause = NULL WHERE id = ?1",
+                params![findings[0].0],
+            )
+            .unwrap();
+        assert_eq!(
+            store.open_findings(id).unwrap()[0].cause,
+            Cause::Implementation
+        );
+    }
+
+    /// The stored cause of each of `ids`, as the column holds it.
+    fn stored_causes(store: &Store, ids: &[FindingId]) -> Vec<Option<String>> {
+        ids.iter()
+            .map(|id| {
+                store
+                    .conn
+                    .query_row(
+                        "SELECT cause FROM findings WHERE id = ?1",
+                        params![id.0],
+                        |row| row.get(0),
+                    )
+                    .unwrap()
+            })
+            .collect()
+    }
+
+    /// A verify that changes one finding's cause and leaves another's records
+    /// only the change; a pre-existing finding takes `older` and a new one
+    /// `regression`, in the column and in `verify.done`. A cause for a finding
+    /// settled while the verify ran is dropped, and so is one that names the
+    /// cause the finding already has.
+    #[test]
+    fn a_verify_records_each_cause_it_sets_and_only_those() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Review).unwrap().id;
+        let commit = CommitSha("c1".to_string());
+        let bodies = causeless(&["changed", "stands", "older", "settled", "same"]);
+        store.claim(id, "lane-a", LEASE).unwrap();
+        let (_, findings) = store
+            .record_review(held(id), ReviewKind::Code, &commit, job, &bodies, reviewed)
+            .unwrap();
+        let [changed, stands, older, settled, same] = findings[..] else {
+            panic!("five findings")
+        };
+        store
+            .settle_findings(id, &[settled], "findings.settled", &json!({}))
+            .unwrap();
+
+        let new = ["a.rs:9: the fix leaks a handle".to_string()];
+        let filed = [(older, new_ticket("Pre-existing: older", &[]))];
+        let causes = [
+            (changed, Cause::TestGap),
+            (settled, Cause::Environment),
+            (same, Cause::Implementation),
+        ];
+        let open = [changed, stands, same];
+        let verdict = Verdict {
+            commit: &commit,
+            job,
+            sent: &findings,
+            open: &open,
+            surveyor: &[],
+            new: &new,
+            preexisting: &filed,
+            causes: &causes,
+            elsewhere: &[],
+        };
+        let added = store.record_verify(held(id), verdict, verified).unwrap();
+
+        let column = stored_causes(&store, &[changed, stands, older, settled, same, added[0]]);
+        let word = |w: &str| Some(w.to_string());
+        assert_eq!(
+            column,
+            [
+                word("test_gap"),
+                word("implementation"),
+                word("older"),
+                word("disputed"),
+                word("implementation"),
+                word("regression"),
+            ]
+        );
+        let done = store.events(id).unwrap().pop().unwrap();
+        assert_eq!(done.name, "verify.done");
+        assert_eq!(
+            done.payload["causes"],
+            json!({
+                changed.to_string(): "test_gap",
+                older.to_string(): "older",
+                added[0].to_string(): "regression",
+            })
+        );
+
+        // A verify that sets no cause writes no `causes`.
+        let verdict = Verdict {
+            commit: &commit,
+            job,
+            sent: &open,
+            open: &open,
+            surveyor: &[],
+            new: &[],
+            preexisting: &[],
+            causes: &[],
+            elsewhere: &[],
+        };
+        store.record_verify(held(id), verdict, verified).unwrap();
+        let done = store.events(id).unwrap().pop().unwrap();
+        assert_eq!(done.payload.get("causes"), None);
+    }
+
+    /// A defect a verify saw elsewhere is filed as a ticket with
+    /// `sighting.filed`, once per text across every record.
+    #[test]
+    fn the_same_defect_seen_elsewhere_in_two_verifies_files_one_ticket() {
+        let (store, _) = store();
+        let one = ticket(&store, "one", &[]).id;
+        let two = ticket(&store, "two", &[]).id;
+        let run = store.start_run(one, "test-host").unwrap();
+        let job = store.new_job(run, one, JobKind::Verify).unwrap().id;
+        let commit = CommitSha("c1".to_string());
+        store.claim(one, "lane-a", LEASE).unwrap();
+        store.claim(two, "lane-a", LEASE).unwrap();
+        let text = "src/b.rs:4: drops the last line";
+        let elsewhere = [(text.to_string(), new_ticket("Seen elsewhere: b", &[]))];
+        let verdict = Verdict {
+            commit: &commit,
+            job,
+            sent: &[],
+            open: &[],
+            surveyor: &[],
+            new: &[],
+            preexisting: &[],
+            causes: &[],
+            elsewhere: &elsewhere,
+        };
+        store.record_verify(held(one), verdict, verified).unwrap();
+        store.record_verify(held(two), verdict, verified).unwrap();
+        store.record_verify(held(one), verdict, verified).unwrap();
+
+        assert_eq!(store.list_tickets().unwrap().len(), 3);
+        let names = |ticket| -> Vec<String> {
+            store
+                .events(ticket)
+                .unwrap()
+                .into_iter()
+                .map(|e| e.name)
+                .collect()
+        };
+        assert_eq!(names(one), ["sighting.filed", "verify.done", "verify.done"]);
+        assert_eq!(names(two), ["verify.done"]);
+        let filed = &store.events(one).unwrap()[0].payload;
+        assert_eq!(filed["text"], text);
+        let sighting = store
+            .list_tickets()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.title == "Seen elsewhere: b")
+            .unwrap();
+        assert_eq!(filed["ticket"], json!(sighting.id));
     }
 
     /// The column refuses a word that is not a cause.
@@ -600,8 +837,15 @@ mod tests {
         assert!(set("mixed").is_err());
     }
 
-    fn verified(open: &[FindingId], surveyor: &[FindingId]) -> serde_json::Result<(String, Value)> {
-        let payload = json!({"open": open, "surveyor": surveyor});
+    fn verified(
+        open: &[FindingId],
+        surveyor: &[FindingId],
+        causes: &Causes,
+    ) -> serde_json::Result<(String, Value)> {
+        let mut payload = json!({"open": open, "surveyor": surveyor});
+        if !causes.is_empty() {
+            payload["causes"] = json!(causes);
+        }
         Ok(("verify.done".to_string(), payload))
     }
 
@@ -634,6 +878,8 @@ mod tests {
             surveyor: &[a],
             new: &[],
             preexisting: &filed,
+            causes: &[],
+            elsewhere: &[],
         };
         store.record_verify(held(id), verdict, verified).unwrap();
 
@@ -705,6 +951,8 @@ mod tests {
             surveyor: &findings[1..2],
             new: &[],
             preexisting: &filed,
+            causes: &[],
+            elsewhere: &[],
         };
         store.record_verify(held(id), verdict, verified).unwrap();
 
@@ -754,6 +1002,8 @@ mod tests {
             surveyor: &[],
             new: &[],
             preexisting: &filed,
+            causes: &[],
+            elsewhere: &[],
         };
         store.record_verify(held(id), verdict, verified).unwrap();
 
@@ -799,6 +1049,8 @@ mod tests {
             surveyor: &[],
             new: &[],
             preexisting: &filed,
+            causes: &[],
+            elsewhere: &[],
         };
         store.record_verify(held(id), verdict, verified).unwrap();
 
@@ -859,6 +1111,8 @@ mod tests {
             surveyor: &[],
             new: &new,
             preexisting: &[],
+            causes: &[],
+            elsewhere: &[],
         };
         let verify = store.record_verify(held(id), verdict, verified);
         assert!(matches!(verify, Err(StoreError::ClaimLost { .. })));

@@ -145,6 +145,7 @@ impl World {
                 required_checks: Vec::new(),
                 waits: Default::default(),
                 environment_hints: Vec::new(),
+                docs: Default::default(),
                 merge: Default::default(),
             },
         };

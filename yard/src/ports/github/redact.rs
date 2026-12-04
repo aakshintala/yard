@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use super::{
-    BaseCi, FailedLog, GitHub, IssueClose, OpenPr, PrSnapshot, Rerun, Reruns, ReviewStatus,
+    BaseCi, Check, FailedLog, GitHub, IssueClose, OpenPr, PrSnapshot, Rerun, Reruns, ReviewStatus,
 };
 use crate::config::Config;
 use crate::ports::PortError;
@@ -465,6 +465,14 @@ impl GitHub for Redacting<'_> {
 
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
         self.github.base_ci(repo)
+    }
+
+    fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
+        self.github.base_failed(repo)
+    }
+
+    fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
+        self.github.pending_runs(repo, reference)
     }
 
     fn set_ticket(&self, ticket: Option<TicketId>) {

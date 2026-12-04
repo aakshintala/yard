@@ -1572,6 +1572,7 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
         conflict: None,
         merge_review: None,
         activation: None,
+        docs: String::new(),
     };
 
     let building = std::thread::spawn(move || {

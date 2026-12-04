@@ -239,6 +239,7 @@ impl Setup {
             conflict: None,
             merge_review: None,
             activation: None,
+            docs: String::new(),
         }
     }
 }
@@ -564,10 +565,29 @@ fn a_verify_job_lists_the_findings_in_its_prompt_and_returns_the_open_ids() {
             new: vec![],
             surveyor: vec![],
             preexisting: vec![],
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
         }
     );
     let prompt = fs::read_to_string(setup.root.join("state/t-3-verify-1-1/prompt.md")).unwrap();
     assert!(prompt.contains("- [7] (test_gap) The widget drops its fourth item.\n"));
+}
+
+#[test]
+fn a_finding_that_quotes_a_placeholder_reaches_the_job_as_written() {
+    let setup = Setup::new("quoted-placeholder");
+    let runner = setup.runner();
+    let mut spec = setup.spec(JobKind::Verify);
+    spec.findings[0].body = "The brief shows `{{docs}}` and `{{ticket}}` unfilled.".to_string();
+    spec.docs = "## Repo docs\n\n- `AGENTS.md`\n".to_string();
+    let prompt = runner.prepare(&spec).unwrap().prompt.unwrap();
+    assert!(
+        prompt.contains("- [7] (test_gap) The brief shows `{{docs}}` and `{{ticket}}` unfilled.\n"),
+        "{prompt}"
+    );
+    spec.docs = String::new();
+    let prompt = runner.prepare(&spec).unwrap().prompt.unwrap();
+    assert!(prompt.contains("shows `{{docs}}` and"), "{prompt}");
 }
 
 #[test]
@@ -856,6 +876,40 @@ fn each_model_job_kind_has_a_brief_and_the_examples_in_them_parse() {
     }
 }
 
+/// Every brief that carries the ticket names the repo docs: `{{docs}}` is
+/// filled with the section the conductor built, and left empty when there
+/// is none.
+#[test]
+fn every_brief_with_the_ticket_fills_the_docs_section() {
+    let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    for entry in fs::read_dir(&briefs).unwrap() {
+        let path = entry.unwrap().path();
+        let brief = fs::read_to_string(&path).unwrap();
+        if brief.contains("{{brief}}") {
+            assert!(brief.contains("{{docs}}"), "{}", path.display());
+        }
+    }
+
+    let setup = Setup::new("docs");
+    let runner = LiveJobRunner::new(setup.config());
+    let docs = "## Repo docs\n\nRead these files of the repo before you start:\n\n- `AGENTS.md`\n";
+    let spec = JobSpec {
+        docs: docs.to_string(),
+        ..setup.spec(JobKind::Build)
+    };
+    let prompt = runner.prepare(&spec).unwrap().prompt.unwrap();
+    assert!(prompt.contains(&format!("{docs}\n## Ticket\n")), "{prompt}");
+    let prompt = runner
+        .prepare(&setup.spec(JobKind::Build))
+        .unwrap()
+        .prompt
+        .unwrap();
+    assert!(
+        !prompt.contains("{{") && !prompt.contains("Repo docs"),
+        "{prompt}"
+    );
+}
+
 /// The question pass runs after every claim and usually finds nothing, so its
 /// brief, as `prepare` assembles it, stays short around the ticket: under 360
 /// words for a `task`, which gets the two more checks and the description
@@ -920,7 +974,11 @@ fn the_merge_brief_is_short_and_names_main_and_the_files() {
         assert!(brief.contains(placeholder), "{placeholder}");
     }
     assert!(brief.contains("Do not delegate further."));
-    let words = brief.replace("{{brief}}", "").split_whitespace().count();
+    let words = brief
+        .replace("{{brief}}", "")
+        .replace("{{docs}}", "")
+        .split_whitespace()
+        .count();
     assert!(words < 120, "{words} words");
 }
 
@@ -958,6 +1016,8 @@ fn every_block_kind_reads_a_status_line_with_no_trailing_newline() {
                 new: vec![],
                 surveyor: vec![],
                 preexisting: vec![],
+                causes: Vec::new(),
+                elsewhere: Vec::new(),
             },
         ),
     ] {
@@ -1479,6 +1539,8 @@ fn an_existing_job_dirs_inputs_are_never_rewritten() {
             new: vec![],
             surveyor: vec![],
             preexisting: vec![],
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
         }
     );
     // No temp dir is left beside the job dirs.
@@ -1654,6 +1716,8 @@ fn only_a_single_block_at_the_end_of_the_output_is_accepted() {
         new: vec![],
         surveyor: vec![],
         preexisting: vec![],
+        causes: Vec::new(),
+        elsewhere: Vec::new(),
     });
 
     assert_eq!(
@@ -1756,6 +1820,8 @@ fn a_verify_adds_findings_and_holds_undecided_ones_for_surveyor() {
             new: vec!["a.rs:3: leaks".to_string()],
             surveyor: vec![FindingId(7)],
             preexisting: vec![],
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
         })
     );
     assert_eq!(
@@ -1915,6 +1981,8 @@ fn a_verify_names_preexisting_findings_it_was_sent_and_closes() {
             new: vec![],
             surveyor: vec![],
             preexisting: vec![FindingId(7)],
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
         })
     );
     assert_eq!(
@@ -1925,6 +1993,48 @@ fn a_verify_names_preexisting_findings_it_was_sent_and_closes() {
         verify("```yard-verify\n{\"open\": [7], \"preexisting\": [7]}\n```"),
         None
     );
+}
+
+/// A verify may change the cause of a finding it was sent and name defects
+/// seen elsewhere; both fields may be left out. A cause for a finding it was
+/// not sent, a cause a verify may not give, or a cause on a pre-existing
+/// finding fails the parse.
+#[test]
+fn a_verify_changes_causes_of_findings_it_was_sent_and_names_defects_elsewhere() {
+    let sent = [FindingId(7), FindingId(8)];
+    let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
+    assert_eq!(
+        verify(
+            "```yard-verify\n{\"open\": [7, 8], \"causes\": {\"8\": \"test_gap\", \"7\": \
+             \"environment\"}, \"elsewhere\": [\"src/a.rs:3: leaks\"]}\n```"
+        ),
+        Some(JobOutput::Verify {
+            open: vec![FindingId(7), FindingId(8)],
+            new: vec![],
+            surveyor: vec![],
+            preexisting: vec![],
+            causes: vec![
+                (FindingId(7), Cause::Environment),
+                (FindingId(8), Cause::TestGap)
+            ],
+            elsewhere: vec!["src/a.rs:3: leaks".to_string()],
+        })
+    );
+    let refused = [
+        "{\"open\": [], \"causes\": {\"9\": \"test_gap\"}}",
+        "{\"open\": [], \"causes\": {\"7\": \"regression\"}}",
+        "{\"open\": [], \"causes\": {\"7\": \"older\"}}",
+        "{\"open\": [], \"causes\": {\"7\": \"disputed\"}}",
+        "{\"open\": [], \"causes\": {\"7\": \"mixed\"}}",
+        "{\"open\": [8], \"preexisting\": [7], \"causes\": {\"7\": \"test_gap\"}}",
+    ];
+    for block in refused {
+        assert_eq!(
+            verify(&format!("```yard-verify\n{block}\n```")),
+            None,
+            "{block}"
+        );
+    }
 }
 
 /// A review or verify job never runs on the family that writes the change.
@@ -2167,6 +2277,7 @@ fn a_questions_job_ending_needing_context_parks_by_what_it_wrote() {
                 required_checks: Vec::new(),
                 waits: Default::default(),
                 environment_hints: Vec::new(),
+                docs: Default::default(),
                 merge: Default::default(),
             },
         };

@@ -114,6 +114,10 @@ pub struct JobSpec {
     pub merge_review: Option<String>,
     /// For an activation: its id and model. `None` for every other job.
     pub activation: Option<ActivationJob>,
+    /// The repo docs the job is named to read, as the brief's `{{docs}}`
+    /// section (move.md section 9); empty when the repo's config names
+    /// none. The conductor fills it as the job starts.
+    pub docs: String,
 }
 
 /// A merge of main left in progress with conflicts, as the job sent to
@@ -255,8 +259,8 @@ pub enum JobOutput {
     Review {
         findings: Vec<(String, Cause)>,
     },
-    /// A verify: the findings that are still open; new findings the fix
-    /// diff itself introduced; of the open ones, the `UNDECIDED` ones whose
+    /// A verify: the findings that are still open; new findings on lines
+    /// the fix diff changed; of the open ones, the `UNDECIDED` ones whose
     /// proposed doc line changes what a user sees, for surveyor; and the
     /// findings about behaviour this change did not introduce, which close
     /// and are filed as tickets of their own.
@@ -265,6 +269,13 @@ pub enum JobOutput {
         new: Vec<String>,
         surveyor: Vec<FindingId>,
         preexisting: Vec<FindingId>,
+        /// Findings whose cause the verify changed, with the new cause.
+        #[serde(default)]
+        causes: Vec<(FindingId, Cause)>,
+        /// Defects seen in code the fix did not touch, each to be filed as a
+        /// ticket.
+        #[serde(default)]
+        elsewhere: Vec<String>,
     },
     /// A question pass: one entry per question no doc answers, and its
     /// `DESCRIPTION:` line: which of the ticket's two opening parts it found

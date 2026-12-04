@@ -148,6 +148,10 @@ pub enum GitCall {
     DiffStat {
         worktree: Worktree,
     },
+    OnMain {
+        worktree: Worktree,
+        paths: Vec<String>,
+    },
     AheadOfMain {
         worktree: Worktree,
     },
@@ -194,6 +198,7 @@ impl GitCall {
             | GitCall::Resolution { worktree, .. }
             | GitCall::ChangedPaths { worktree }
             | GitCall::DiffStat { worktree }
+            | GitCall::OnMain { worktree, .. }
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }

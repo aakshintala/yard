@@ -197,6 +197,8 @@ fn default_output(kind: JobKind) -> JobOutput {
             new: Vec::new(),
             surveyor: Vec::new(),
             preexisting: Vec::new(),
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
         },
         JobKind::Questions => JobOutput::Questions {
             questions: Vec::new(),

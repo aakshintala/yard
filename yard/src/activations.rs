@@ -200,6 +200,7 @@ fn start(
         repair: None,
         conflict: None,
         merge_review: None,
+        docs: String::new(),
         activation: Some(ActivationJob {
             id: row.id,
             model: name,
