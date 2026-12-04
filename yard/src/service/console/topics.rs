@@ -277,12 +277,10 @@ fn note_alerts(store: &Store, open: &[Topic]) -> Vec<Value> {
 pub fn list(store: &Store, query: &Query) -> Result<Value, StoreError> {
     let keep = |topic: &Topic| {
         with_owner(topic)
-            && query.role.as_ref().is_none_or(|role| {
-                topic
-                    .others(OWNER)
-                    .split(',')
-                    .any(|name| name == role.as_str())
-            })
+            && query
+                .role
+                .as_ref()
+                .is_none_or(|role| topic.members.iter().any(|name| name == role))
             && query
                 .ticket
                 .is_none_or(|ticket| ticket.is_some() && topic.root.ticket == ticket)

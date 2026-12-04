@@ -189,10 +189,18 @@ impl Topic {
 
     /// The members other than `name`, comma-separated in join order. In a
     /// topic for `all` only its author and those who have written count,
-    /// not names merely tagged or copied in; `all` while none but its author
-    /// has written.
+    /// not names merely tagged or copied in; for every viewer it is `all`
+    /// while nobody but its author has written.
     pub fn others(&self, name: &str) -> String {
-        let for_all = self.root.addressee == "all";
+        if self.root.addressee != "all" {
+            let others: Vec<&str> = self
+                .members
+                .iter()
+                .map(String::as_str)
+                .filter(|member| *member != name)
+                .collect();
+            return others.join(",");
+        }
         let wrote = |member: &str| {
             member == self.root.sender
                 || self
@@ -200,15 +208,19 @@ impl Topic {
                     .iter()
                     .any(|post| post.kind != PostKind::Event && post.sender == member)
         };
-        let others: Vec<&str> = self
+        let writers: Vec<&str> = self
             .members
             .iter()
             .map(String::as_str)
-            .filter(|member| *member != name && (!for_all || wrote(member)))
+            .filter(|member| wrote(member))
             .collect();
-        match others.is_empty() && for_all {
+        match writers.iter().all(|writer| *writer == self.root.sender) {
             true => "all".to_string(),
-            false => others.join(","),
+            false => writers
+                .into_iter()
+                .filter(|writer| *writer != name)
+                .collect::<Vec<_>>()
+                .join(","),
         }
     }
 
@@ -2328,6 +2340,7 @@ mod thread_tests {
             .id;
         let topic = store.topic(root).unwrap();
         assert_eq!(topic.others("surveyor"), "all");
+        assert_eq!(topic.others("owner"), "all");
         clock.advance(Duration::from_millis(1));
         store.new_post(&reply("lane-t-1", root)).unwrap();
         assert_eq!(store.topic(root).unwrap().others("surveyor"), "lane-t-1");

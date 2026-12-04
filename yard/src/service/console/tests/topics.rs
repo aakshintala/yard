@@ -480,6 +480,25 @@ fn the_role_filter_matches_any_member_of_a_topic_with_several_roles() {
 }
 
 #[test]
+fn the_role_filter_keeps_an_all_topic_for_the_roles_copied_in() {
+    let world = world("topics-role-filter-all", Duration::from_secs(5));
+    let root = world
+        .store
+        .new_post_tagged(
+            &post("owner", "all", PostKind::Note, "Everyone."),
+            &[],
+            &["surveyor".to_string(), "flywheel".to_string()],
+        )
+        .unwrap()
+        .id;
+    let filtered =
+        |role: &str| ids(&json_of(&world, &format!("/api/topics?role={role}"))["topics"]);
+    assert_eq!(filtered("surveyor"), [root]);
+    assert_eq!(filtered("flywheel"), [root]);
+    assert!(filtered("switchyard").is_empty());
+}
+
+#[test]
 fn a_round_alert_follows_the_round_that_is_starting() {
     let world = world("topics-rounds", Duration::from_secs(5));
     let t1 = ticket(&world, "example/yard", "Two rounds done", "", None);
