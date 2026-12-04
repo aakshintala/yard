@@ -45,6 +45,8 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         // Roots yard.toml does not name: git runs in the worker.
         clones: dir.join("worker/clones"),
         worktrees: dir.join("worker/worktrees"),
+        lanes: None,
+        builds: None,
     }
 }
 
@@ -185,7 +187,10 @@ fn worker_toml_requires_every_key_refuses_unknown_ones_and_reads_paths_against_t
     let beside = example.replacen("delegate = \"delegate\"", "delegate = \"./delegate\"", 1);
     let config = WorkerConfig::parse(&beside, Path::new("/etc/yard")).unwrap();
     assert_eq!(config.delegate, PathBuf::from("/etc/yard/./delegate"));
-    let unknown = format!("{example}\nlanes = 2\n");
+    let ceilings = format!("{example}\nlanes = 2\nbuilds = 1\n");
+    let config = WorkerConfig::parse(&ceilings, Path::new("")).unwrap();
+    assert_eq!((config.lanes, config.builds), (Some(2), Some(1)));
+    let unknown = format!("{example}\nlane_cap = 2\n");
     let error = WorkerConfig::parse(&unknown, Path::new("")).unwrap_err();
     assert!(error.to_string().contains("unknown field"), "{error}");
     let missing = example.replacen("check_tmp = ", "# check_tmp = ", 1);
@@ -210,7 +215,7 @@ fn listen_with(dir: &Path, shared: Arc<Shared>, silence: Duration) -> (Config, S
         config: config.clone(),
         yard: yard_binary(),
         shared,
-        workers: Arc::new(Workers::default()),
+
         silence,
     };
     std::thread::spawn(move || listener.serve(tcp));
@@ -577,16 +582,17 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
         &NoLanes,
         &shared,
         ticket,
+        None,
         &mut Default::default(),
     );
     let refused = admit.unwrap();
     assert!(refused.unwrap_err().contains("has not registered"));
-    assert_eq!(shared.slots.in_use(), 0);
+    assert_eq!(shared.slots("lane-host").in_use(), 0);
 
     let worker = Arc::new(Worker::new(worker).unwrap());
     std::thread::spawn(move || worker.connect_once());
     wait_until("the reserve", || shared.lock().awaiting.is_empty());
-    assert_eq!(shared.slots.in_use(), 1);
+    assert_eq!(shared.slots("lane-host").in_use(), 1);
     let unfinished = store.unfinished_jobs_on("lane-host").unwrap();
     assert_eq!(unfinished.len(), 1, "{unfinished:?}");
     let _ = fs::remove_dir_all(&dir);
@@ -698,7 +704,7 @@ impl Lane {
             config: config.clone(),
             yard: yard_binary(),
             shared: shared.clone(),
-            workers: workers.clone(),
+
             silence: crate::service::workers::SILENCE,
         };
         std::thread::spawn(move || listener.serve(tcp));
@@ -761,7 +767,7 @@ impl Lane {
             jobs: &self.jobs,
             git: &self.git,
         };
-        let _ = run_pass(ports, &self.config, &self.shared, self.ticket);
+        let _ = run_pass(ports, &self.config, &self.shared, "lane-host", self.ticket);
     }
 
     fn events(&self) -> Vec<crate::store::EventRow> {
@@ -868,6 +874,7 @@ fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
     let names = lane.names();
     let through = names.iter().position(|name| name == "push.done");
     let expected = [
+        "placed",
         "claim.done",
         "job.model_picked",
         "questions.done",
@@ -1473,6 +1480,13 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
             replies.write_all(reply.line().as_bytes()).unwrap();
         }
     });
+    // A worker sends its `capacity` first; a connection without one launches
+    // nothing.
+    connection.receive(Message::Capacity {
+        lanes: None,
+        builds: None,
+        repos: Vec::new(),
+    });
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection));
     let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT).live();
@@ -1605,7 +1619,7 @@ impl crate::service::Lanes for DroppingLanes {
             jobs: &DropAtBuild(&remote),
             git: &git,
         };
-        run_pass(ports, &self.config, shared, ticket)
+        run_pass(ports, &self.config, shared, "lane-host", ticket)
     }
 
     fn main_ci(
@@ -1661,6 +1675,7 @@ fn a_ticket_whose_worker_drops_at_its_build_waits_and_does_not_park() {
         &lanes,
         &lane.shared,
         lane.ticket,
+        None,
         &mut Default::default(),
     )
     .unwrap();
@@ -1668,6 +1683,210 @@ fn a_ticket_whose_worker_drops_at_its_build_waits_and_does_not_park() {
         refused.as_ref().unwrap_err().contains("not connected"),
         "{refused:?}"
     );
+}
+
+/// A worker for lane-host as a test drives it: registered through yardd's
+/// listener at `addr`, it answers `find` with nothing and `launch` with a
+/// start, and counts the launches. It sends `capacity` only when told.
+struct ScriptedWorker {
+    stream: TcpStream,
+    launches: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl ScriptedWorker {
+    fn register(dir: &Path, addr: &str) -> ScriptedWorker {
+        let (stream, answer) = register(dir, addr);
+        assert!(matches!(answer, Message::Registered { .. }), "{answer:?}");
+        let launches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (counted, mut replies) = (launches.clone(), stream.try_clone().unwrap());
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        // `register` read `registered` through a reader of its own; yardd
+        // sends nothing more before the test's first call.
+        std::thread::spawn(move || {
+            while let Ok(Some(message)) = read(&mut reader) {
+                let reply = match message {
+                    Message::Find { id, .. } => Message::Reply {
+                        id,
+                        ok: serde_json::Value::Null,
+                    },
+                    Message::Launch { id, key, .. } => {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        Message::Started {
+                            id,
+                            handle: key.clone(),
+                            key,
+                        }
+                    }
+                    _ => continue,
+                };
+                let _ = replies.write_all(reply.line().as_bytes());
+            }
+        });
+        ScriptedWorker { stream, launches }
+    }
+
+    fn capacity(&mut self, builds: Option<u32>) {
+        let capacity = Message::Capacity {
+            lanes: None,
+            builds,
+            repos: Vec::new(),
+        };
+        self.stream.write_all(capacity.line().as_bytes()).unwrap();
+    }
+
+    fn launches(&self) -> usize {
+        self.launches.load(Ordering::SeqCst)
+    }
+}
+
+/// A runner that connects lane-host's worker, by `connect`, as the first
+/// start begins: after the start took its build slot, before it launches.
+struct ConnectAtStart<'a> {
+    jobs: &'a RemoteJobRunner,
+    connect: std::cell::RefCell<Option<Box<dyn FnOnce() + 'a>>>,
+}
+
+impl JobRunner for ConnectAtStart<'_> {
+    fn start(
+        &self,
+        key: &str,
+        spec: &crate::ports::job_runner::JobSpec,
+    ) -> Result<JobHandle, PortError> {
+        if let Some(connect) = self.connect.borrow_mut().take() {
+            connect();
+        }
+        self.jobs.start(key, spec)
+    }
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.jobs.find(key)
+    }
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.jobs.stop(key)
+    }
+    fn wait(&self, job: &JobHandle) -> Result<crate::ports::job_runner::JobState, PortError> {
+        self.jobs.wait(job)
+    }
+    fn result(&self, job: &JobHandle) -> Result<crate::ports::job_runner::JobResult, PortError> {
+        self.jobs.result(job)
+    }
+}
+
+/// lane-host's worker, whose ceiling is `builds = 0`, connects for the
+/// first time, or reconnects, while a pass is between jobs: the pass took
+/// its build slot on the caps of the moment before, which allow one. No
+/// build launches before the worker's `capacity` arrives, nor after.
+#[test]
+fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
+    use crate::service::gate::Gated;
+
+    for reconnect in [false, true] {
+        let dir = temp_dir(&format!("connect-at-start-{reconnect}"));
+        let shared = Arc::new(Shared::new(1));
+        let (config, addr) = listen(&dir, shared.clone());
+        let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+        let ticket = store
+            .new_ticket(&NewTicket {
+                github_issue: None,
+                repo: "example/widgets".to_string(),
+                title: "Add the widget".to_string(),
+                body: String::new(),
+                kind: TicketKind::Task,
+                internal: false,
+                blocked_by: Vec::new(),
+                tier: Tier::Normal,
+            })
+            .unwrap()
+            .id;
+        let lease = Duration::from_secs(3600);
+        store.claim(ticket, "run@h", lease).unwrap();
+        let earlier = reconnect.then(|| {
+            // The earlier connection had no builds ceiling.
+            let mut worker = ScriptedWorker::register(&dir, &addr);
+            worker.capacity(None);
+            wait_until("the earlier capacity", || {
+                shared
+                    .workers
+                    .get("lane-host")
+                    .is_some_and(|c| c.capacity().is_some())
+            });
+            worker
+        });
+        let worker: std::cell::RefCell<Option<ScriptedWorker>> = Default::default();
+        let remote = RemoteJobRunner {
+            workers: shared.workers.clone(),
+            host: "lane-host".to_string(),
+            policy: LiveJobRunner::new(worker_config(&dir, &addr, RIGHT).live()),
+        };
+        let jobs = ConnectAtStart {
+            jobs: &remote,
+            connect: std::cell::RefCell::new(Some(Box::new(|| {
+                if let Some(earlier) = earlier {
+                    let gone = shared.workers.get("lane-host").unwrap();
+                    earlier.stream.shutdown(std::net::Shutdown::Both).unwrap();
+                    wait_until("the earlier connection to drop", || !gone.alive());
+                    wait_until("lane-host to be down", || {
+                        shared.workers.get("lane-host").is_none()
+                    });
+                }
+                let next = ScriptedWorker::register(&dir, &addr);
+                wait_until("the connection", || {
+                    shared.workers.get("lane-host").is_some()
+                });
+                *worker.borrow_mut() = Some(next);
+            }))),
+        };
+        let slots = shared.slots("lane-host");
+        let apply_caps =
+            || crate::dispatcher::apply_caps(&store, &config, &shared, "lane-host").map(drop);
+        let gate = Gated {
+            jobs: &jobs,
+            slots: &slots,
+            apply_caps: &apply_caps,
+            store: &store,
+            holder: "run@h",
+            lease,
+            queue: Duration::from_millis(1),
+            retry: Duration::from_secs(60),
+        };
+        let spec = crate::ports::job_runner::JobSpec {
+            ticket,
+            ticket_kind: TicketKind::Task,
+            kind: JobKind::Check,
+            worktree: dir.join("lane"),
+            brief: String::new(),
+            findings: Vec::new(),
+            authors: Vec::new(),
+            builder: None,
+            tier: Tier::Normal,
+            repair: None,
+            conflict: None,
+            merge_review: None,
+        };
+        let case = format!("reconnect: {reconnect}");
+        let before = gate.start("t-1-check-1000-1", &spec);
+        assert!(
+            matches!(&before, Err(PortError::HostDown { .. })),
+            "{case}: {before:?}"
+        );
+        let mut worker = worker.borrow_mut().take().unwrap();
+        assert_eq!(worker.launches(), 0, "{case}");
+        assert_eq!(slots.in_use(), 0, "{case}");
+
+        worker.capacity(Some(0));
+        wait_until("the capacity", || {
+            shared
+                .workers
+                .get("lane-host")
+                .is_some_and(|c| c.capacity().is_some())
+        });
+        let after = gate.start("t-1-check-1000-2", &spec);
+        assert!(
+            matches!(&after, Err(PortError::RateLimited { .. })),
+            "{case}: {after:?}"
+        );
+        assert_eq!(worker.launches(), 0, "{case}");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 #[test]
@@ -1739,6 +1958,119 @@ fn a_tombstone_syncs_every_directory_above_it_even_one_the_ticket_lock_made() {
         [state.join("closed"), state.clone(), dir.clone()]
     );
     assert_eq!(synced.last().map(PathBuf::as_path), Some(Path::new("/")));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn capacity_follows_registered_and_a_reread_sends_the_new_ceiling() {
+    let dir = temp_dir("capacity");
+    let shared = Arc::new(Shared::new(1));
+    let (_, addr) = listen(&dir, shared.clone());
+    let mut config = worker_config(&dir, &addr, RIGHT);
+    config.lanes = Some(1);
+    fs::create_dir_all(config.clones.join("example/widgets/.git")).unwrap();
+    fs::create_dir_all(config.clones.join("example/gadgets/.git")).unwrap();
+    // An empty dir and a non-git dir are not clones, so not served.
+    fs::create_dir_all(config.clones.join("example/empty")).unwrap();
+    fs::create_dir_all(config.clones.join("example/leftover/src")).unwrap();
+    // The file a `SIGHUP` rereads: the same config with another ceiling.
+    let file = dir.join("worker.toml");
+    let text = |lanes: u32| {
+        format!(
+            "yardd = {:?}\nhost = \"lane-host\"\ntoken_file = {:?}\nyard = {:?}\ndelegate = {:?}\n\
+             state = {:?}\ncheck_tmp = {:?}\nclones = {:?}\nworktrees = {:?}\nlanes = {lanes}\n",
+            config.yardd,
+            config.token_file,
+            config.yard,
+            config.delegate,
+            config.state,
+            config.check_tmp,
+            config.clones,
+            config.worktrees,
+        )
+    };
+    let mut worker = Worker::new(config.clone()).unwrap();
+    worker.path = Some(file.clone());
+    let worker = Arc::new(worker);
+    let serving = worker.clone();
+    std::thread::spawn(move || serving.connect_once());
+    let capacity = || shared.workers.get("lane-host").and_then(|c| c.capacity());
+    wait_until("the capacity", || capacity().is_some());
+    let sent = capacity().unwrap();
+    assert_eq!((sent.lanes, sent.builds), (Some(1), None));
+    assert_eq!(sent.repos, ["example/gadgets", "example/widgets"]);
+
+    fs::write(&file, text(3)).unwrap();
+    worker.hup.store(true, Ordering::SeqCst);
+    wait_until("the new capacity", || {
+        capacity().is_some_and(|c| c.lanes == Some(3))
+    });
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_sighup_while_disconnected_is_applied_before_the_next_connection_sends_capacity() {
+    let dir = temp_dir("hup-offline");
+    let mut config = worker_config(&dir, "unused", RIGHT);
+    config.lanes = Some(1);
+    let file = dir.join("worker.toml");
+    fs::write(
+        &file,
+        format!(
+            "yardd = \"unused\"\nhost = \"lane-host\"\ntoken_file = {:?}\nyard = {:?}\n\
+             delegate = {:?}\nstate = {:?}\ncheck_tmp = {:?}\nclones = {:?}\n\
+             worktrees = {:?}\nlanes = 3\nbuilds = 0\n",
+            config.token_file,
+            config.yard,
+            config.delegate,
+            config.state,
+            config.check_tmp,
+            config.clones,
+            config.worktrees,
+        ),
+    )
+    .unwrap();
+    // One connection, dropped; a `SIGHUP` while none is live; a reconnect.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    config.yardd = listener.local_addr().unwrap().to_string();
+    let mut worker = Worker::new(config).unwrap();
+    worker.path = Some(file.clone());
+    let worker = Arc::new(worker);
+    let connect = || {
+        let serving = worker.clone();
+        std::thread::spawn(move || serving.connect_once().unwrap())
+    };
+    let thread = connect();
+    FakeYardd::accept(&listener).drop_connection();
+    thread.join().unwrap();
+    worker.hup.store(true, Ordering::SeqCst);
+    let thread = connect();
+    let mut yardd = FakeYardd::accept(&listener);
+    // The reconnect's first frame carries the reread ceiling.
+    let first = read(&mut yardd.reader).unwrap().unwrap();
+    assert!(
+        matches!(
+            first,
+            Message::Capacity {
+                lanes: Some(3),
+                builds: Some(0),
+                ..
+            }
+        ),
+        "{first:?}"
+    );
+    yardd.drop_connection();
+    thread.join().unwrap();
+
+    // yardd applies a lowered builds ceiling to its slots at once, not at
+    // the next tick.
+    let shared = Arc::new(Shared::new(1));
+    let (_, addr) = listen(&dir, shared.clone());
+    let mut config = worker.config.clone();
+    (config.yardd, config.builds) = (addr, Some(0));
+    let worker = Arc::new(Worker::new(config).unwrap());
+    std::thread::spawn(move || worker.connect_once());
+    wait_until("the slot cap", || shared.slots("lane-host").cap() == 0);
     let _ = fs::remove_dir_all(&dir);
 }
 

@@ -248,6 +248,14 @@ pub enum Message {
         lease_secs: u64,
         stop: Vec<String>,
     },
+    /// worker: this host's own ceiling, after `registered` and again after
+    /// the worker rereads its config (`SIGHUP`). `None` is no ceiling;
+    /// `repos` are the `owner/name` clones present.
+    Capacity {
+        lanes: Option<u32>,
+        builds: Option<u32>,
+        repos: Vec<String>,
+    },
     /// yardd: the worker is not accepted, and the connection closes.
     Refused {
         reason: String,
@@ -494,6 +502,16 @@ mod tests {
     #[test]
     fn heartbeat_round_trips() {
         round_trip(Message::Heartbeat { seq: 7, running: 2 }, "heartbeat");
+    }
+
+    #[test]
+    fn capacity_round_trips() {
+        let message = Message::Capacity {
+            lanes: Some(2),
+            builds: None,
+            repos: vec!["owner/name".to_string()],
+        };
+        round_trip(message, "capacity");
     }
 
     #[test]

@@ -171,6 +171,10 @@ impl BuildSlots {
 pub struct Gated<'a> {
     pub jobs: &'a dyn JobRunner,
     pub slots: &'a BuildSlots,
+    /// Set `slots`' cap to the host's caps now, the ones `yard status`
+    /// reads, before each slot is taken: a ceiling lowered, or a worker that
+    /// connected, since the last tick or the pass's start holds at once.
+    pub apply_caps: &'a dyn Fn() -> Result<(), StoreError>,
     pub store: &'a Store,
     /// The holder and lease the pass's conductor writes under.
     pub holder: &'a str,
@@ -297,6 +301,7 @@ impl Gated<'_> {
         if !takes_a_slot(spec.kind) {
             return go();
         }
+        (self.apply_caps)().map_err(|error| failed(format!("reading the build cap: {error}")))?;
         if !self.slots.take(key, self.queue) {
             return Err(PortError::RateLimited {
                 port: "yardd",
@@ -455,6 +460,7 @@ mod tests {
         Gated {
             jobs,
             slots,
+            apply_caps: &|| Ok(()),
             store,
             holder: HOLDER,
             lease: LEASE,

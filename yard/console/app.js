@@ -140,7 +140,16 @@ async function passkey(publicKey) {
   if (typeof PublicKeyCredential === "undefined" || !PublicKeyCredential.parseRequestOptionsFromJSON) throw new Error("this browser has no passkeys here: open the console over https");
   return (await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(publicKey) })).toJSON();
 }
+/* Passkeys work only at the console's own address. On a loopback page whose origin is another host, say so in
+   a sheet of its own, which stands over any thread or confirm sheet, and try nothing the browser would refuse. */
 async function signIn() {
+  const target = typeof originTarget === "undefined" ? null : await originTarget();
+  if (target) {
+    const s = $("#signin");
+    $("#signin-body").innerHTML = `Passkeys work only at the console's own address: <a href="${esc(target)}">${esc(new URL(target).origin)}</a>. Open it there and sign in. Text you have not sent stays in this page: copy it first.`;
+    if (!s.open) s.showModal();
+    throw new Error("passkeys work only at the console's own address");
+  }
   let [r, j] = await postJSON("auth/login/options", {});
   if (!r.ok) throw new Error(why(j, r));
   [r, j] = await postJSON("auth/login", { credential: await passkey(j.publicKey) });
@@ -696,6 +705,7 @@ function resetComposer(open) {
 window.addEventListener("hashchange", () => applyRoute(parseRoute(location.hash)));
 
 /* ---------- System, the ticket page and the role sheet (reached by links) ---------- */
+const PASSKEY_KIND = { built_in: "Built into this kind of device", separate: "Separate key or another device", unknown: "Not recorded" };
 function systemHtml(d) {
   const on = d.launching.on, mainTag = { green: "green", red: "red", running: "amber" };
   return `<div class="sysgrid">
@@ -704,6 +714,8 @@ function systemHtml(d) {
     <div><h3>Launching</h3><p>${on ? "On." : `Paused${d.launching.paused_by === "owner" ? " by you" : ""}.`}</p></div>
     <div><h3>Subscriptions</h3>${d.quota.length ? d.quota.map(q => `<p>${esc(q.name)}: ${Number(q.left)}% left. ${esc(q.reset)}</p>`).join("") : "<p>Not known.</p>"}</div>
     <div><h3>Store</h3><p>${d.backup.last_at ? `Last backup ${hm(d.backup.last_at)} to ${esc(d.backup.target)}.` : "No backup yet."}</p></div>
+    <div><h3>Passkeys</h3>${(d.passkeys || []).length ? `<dl>${d.passkeys.map(k => `<dt>${esc(k.label)}<br><span class="note">${PASSKEY_KIND[k.kind] || PASSKEY_KIND.unknown}</span></dt><dd>${k.last_used_at ? `used ${hm(k.last_used_at)}` : "not used yet"}</dd>`).join("")}</dl>
+      <a class="btn" href="enrol">Add another passkey</a>` : `<p>None registered. Run <code>yard owner enroll</code> on the yardd host, then open <a href="enrol">Register a passkey</a>.</p>`}</div>
     <div><h3>Controls</h3><div class="linkrow">${[["pause", "Pause launching"], ["resume", "Resume launching"], ["restart-role", "Restart a role"], ["restart-workers", "Restart yardd's workers"], ["stop-lane", "Stop a lane"]].map(([k, l]) =>
       `<button type="button" class="new${k === "stop-lane" || k === "restart-workers" ? " danger" : ""}" data-action="${k}" ${(k === "pause" && !on) || (k === "resume" && on) ? "disabled" : ""}>${l}</button>`).join("")}</div></div></div>`;
 }
@@ -1062,7 +1074,7 @@ const isField = el => !!el && (el.tagName === "TEXTAREA" || el.tagName === "SELE
 let gAt = 0;
 document.addEventListener("keydown", e => {
   const a = document.activeElement;
-  const act = keyAction(e, { typing: isField(a), composer: !!a && a.id === "reply-text", sheet: $("#sheet").open, g: Date.now() - gAt < 1500, touch: touch() });
+  const act = keyAction(e, { typing: isField(a), composer: !!a && a.id === "reply-text", sheet: $("#sheet").open || $("#signin").open, g: Date.now() - gAt < 1500, touch: touch() });
   gAt = 0;
   if (!act) return;
   if (act === "g") { gAt = Date.now(); return; }
