@@ -164,6 +164,13 @@ pub fn authorize(
                 _ if granted(Grant::Tier) => Ok(()),
                 _ => refuse("set a ticket's tier"),
             },
+            // Any role edits any open ticket, whoever filed it: the event
+            // keeps the text it replaced (descriptions.md D3, D-88-1).
+            TicketCommand::Edit { .. } => match who {
+                Admin => Ok(()),
+                _ if role => Ok(()),
+                _ => refuse("edit a ticket: only a role or admin may"),
+            },
             // Any role sets any level; a level the owner set is the owner's
             // (`Store::set_priority`).
             TicketCommand::Priority { .. } => match who {
@@ -411,6 +418,9 @@ pub fn always_applied(command: &Command) -> bool {
             }
             | Command::GhToken { .. }
             | Command::Credential { .. }
+            | Command::Ticket {
+                command: TicketCommand::Edit { .. }
+            }
             | Command::Topic { .. }
             | Command::Work {
                 command: WorkCommand::Open { .. }
@@ -534,6 +544,9 @@ mod tests {
         assert!(always_applied(&command(&answer)));
         assert!(always_applied(&command(&record)));
         assert!(!always_applied(&command(&["answer", "t-1", "--text", "x"])));
+        assert!(always_applied(&command(&[
+            "ticket", "edit", "t-1", "--at", "1", "--title", "x"
+        ])));
     }
 
     #[test]
@@ -761,6 +774,23 @@ mod tests {
         let lane = Actor::Identity("lane:t-1".to_string());
         assert_eq!(authorize(&lane, &rotate, &holding(), &config()), Ok(()));
         assert!(authorize(&Actor::Uid(501), &rotate, &holding(), &config()).is_err());
+    }
+
+    /// Descriptions D3, D-88-1: every role and admin edits any open ticket,
+    /// whoever filed it; a lane, a worker and the console owner do not.
+    #[test]
+    fn a_role_or_admin_edits_a_ticket_and_a_lane_does_not() {
+        let facts = holding();
+        row(
+            &["ticket", "edit", "t-1", "--at", "1", "--title", "T"],
+            &facts,
+            "-yyyy----",
+        );
+        row(
+            &["ticket", "edit", "t-1", "--at", "1", "--body-file", "-"],
+            &facts,
+            "-yyyy----",
+        );
     }
 
     #[test]
