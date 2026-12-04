@@ -62,6 +62,7 @@ const TEST_WRITE: &str = "/api/test/write";
 
 const ENROL: &str = include_str!("../../console/enrol.html");
 const ENROL_JS: &str = include_str!("../../console/enrol.js");
+const ORIGIN_JS: &str = include_str!("../../console/origin.js");
 /// The typeface, served from here so the page loads nothing from another origin.
 const FONT_REGULAR: &[u8] =
     include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Regular.woff2");
@@ -393,6 +394,7 @@ impl Console {
             "/app.css" => Answer::asset("text/css; charset=utf-8", APP_CSS),
             "/enrol" => Answer::asset("text/html; charset=utf-8", ENROL),
             "/enrol.js" => Answer::asset("text/javascript; charset=utf-8", ENROL_JS),
+            "/origin.js" => Answer::asset("text/javascript; charset=utf-8", ORIGIN_JS),
             "/fonts/AtkinsonHyperlegibleNext-Regular.woff2" => {
                 Answer::asset("font/woff2", FONT_REGULAR)
             }
@@ -652,6 +654,20 @@ impl Console {
                 json!({ "repo": name, "state": state, "note": null })
             })
             .collect();
+        // Newest first by creation time; the id breaks a tie, so a clock that stepped back does not reorder them.
+        let mut credentials = store.owner_credentials()?;
+        credentials.sort_by_key(|c| std::cmp::Reverse((c.created_at.0, c.id)));
+        let passkeys: Vec<Value> = credentials
+            .iter()
+            .map(|credential| {
+                json!({
+                    "label": credential.label,
+                    "kind": passkey::kind(&credential.passkey),
+                    "created_at": credential.created_at.0,
+                    "last_used_at": credential.last_used_at.map(|at| at.0),
+                })
+            })
+            .collect();
         let since = Timestamp(self.clock.now().0 - RECORDED_ANSWERS_DAYS * 86_400_000);
         let recorded_answers: Vec<Value> = store
             .recorded_answers(since, RECORDED_ANSWERS_MAX)?
@@ -683,6 +699,7 @@ impl Console {
                 "nightly_at": null,
                 "nightly_ok": null,
             },
+            "passkeys": passkeys,
             "recorded_answers": recorded_answers,
         }))
     }

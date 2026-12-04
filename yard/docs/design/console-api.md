@@ -242,6 +242,10 @@ Fixture: `fixtures/system.json`.
 | `backup.target` | string | Where copies go, in words (no path) | configuration |
 | `backup.nightly_at` | ms or null | Last nightly push | not stored yet |
 | `backup.nightly_ok` | bool or null | Whether it worked | not stored yet |
+| `passkeys[].label` | string | The passkey's label | owner_credentials.label; live passkeys only, newest first |
+| `passkeys[].kind` | `built_in`, `separate`, `unknown` | Built into the device it was made on, or a separate key or another device | the transports stored in owner_credentials.passkey at enrolment: `built_in` when they include `internal`, `separate` for any others (a phone used through the hybrid flow included), `unknown` when it holds none |
+| `passkeys[].created_at` | ms | When it was registered | owner_credentials.created_at |
+| `passkeys[].last_used_at` | ms or null | When it last signed | owner_credentials.last_used_at |
 | `recorded_answers[].decision` | string | The answer's decision, by its name, as the retract endpoint takes it (`D-<ticket>-<n>` or `D-P<topic>-<n>`). The list holds each answer a role recorded in the owner's name in the last 30 days by `recorded_at`, retracted ones included, newest recorded first, at most 200 (identities.md section 4a) | decisions |
 | `recorded_answers[].text` | string | The owner's words, quoted | decisions.text |
 | `recorded_answers[].role` | string | The role that recorded it | decisions.recorded_by |
@@ -251,6 +255,8 @@ Fixture: `fixtures/system.json`.
 | `recorded_answers[].retracted` | bool | The owner retracted it | decisions.retracted_at |
 
 Until quota is stored, `quota` is `[]` and the app shows "Not known".
+
+System shows each passkey with its kind in words: "Built into this kind of device", "Separate key or another device" or "Not recorded". Whenever one is live it offers "Add another passkey", which opens `/enrol`. Enrolling stays an act on the host: no endpoint issues an enrolment code to a session, at any tier, so a stolen session cookie cannot become a passkey (D-104-1).
 
 ## Write endpoints
 
@@ -305,7 +311,7 @@ A browser offers WebAuthn only in a secure context: an `https` page, or `http://
 tailscale serve --bg --https=443 http://127.0.0.1:7878
 ```
 
-The console's origin is then `https://<host>.<tailnet>.ts.net`, reachable only from the owner's tailnet. `[console] rp_id` is that host name and `[console] origin` is that URL. `yardd` refuses to start when `origin` is neither `https` nor `http://localhost`, or when `rp_id` is not its host or a parent domain of it. `origin` is also what #115 checks `Host` and `Origin` against. Without `rp_id` the console serves reads and refuses every write. For tests and work on the box itself, `rp_id = "localhost"` and `origin = "http://localhost:<port>"` work with no certificate. Rejected: TLS inside `yardd`, which would need a certificate, its renewal and a TLS dependency for what `tailscale serve` already does.
+The console's origin is then `https://<host>.<tailnet>.ts.net`, reachable only from the owner's tailnet. `[console] rp_id` is that host name and `[console] origin` is that URL. `yardd` refuses to start when `origin` is neither `https` nor `http://localhost`, or when `rp_id` is not its host or a parent domain of it. `origin` is also what #115 checks `Host` and `Origin` against. Without `rp_id` the console serves reads and refuses every write. `GET /auth/origin` answers `{"origin": "<[console] origin or null>"}` with no session, behind the same `Host` check as everything else (421 otherwise). When a page is opened on `localhost` or a loopback address and the origin names another host, the enrol page and the console say that passkeys work only at the console's own address, and link to it, at the view open when the link is shown; a draft is kept per origin, so the sign-in sheet tells the owner to copy unsent text first; there is no notice when the origin is itself localhost or unset. For tests and work on the box itself, `rp_id = "localhost"` and `origin = "http://localhost:<port>"` work with no certificate. Rejected: TLS inside `yardd`, which would need a certificate, its renewal and a TLS dependency for what `tailscale serve` already does.
 
 ### Enrol
 
@@ -783,9 +789,10 @@ Depends on 18, and like it is built against fixtures. Done when:
 ### 20. Sign-in page fixes
 
 Done when:
-- [ ] The page opened on `localhost` says passkeys work only at the console's own address and links to it.
-- [ ] A signed-in owner with one passkey is offered "Add another passkey" on System.
-- [ ] Each credential's row records whether its authenticator is built in or a separate key, and System shows it.
+- [ ] System offers "Add another passkey" to a signed-in owner; it opens `/enrol`, which names the command to run on the host. No endpoint issues an enrolment code to a session.
+- [ ] `GET /api/system` gains `passkeys[]`: `label`, `kind`, `created_at` and `last_used_at`, for live credentials only, newest first. The offer shows whenever one is live.
+- [ ] `kind` is `built_in` when the stored transports include `internal`, `separate` for any other transports (a phone used through the hybrid flow included), and `unknown` when the row holds none. No column and no backfill. The screen says "Built into this kind of device", "Separate key or another device" or "Not recorded".
+- [ ] The notice shows on the enrol page and on the sign-in sheet when the page's host is `localhost` or a loopback address and `[console] origin` is set to another host. It links to the origin, read from `GET /auth/origin` (`{"origin": "<[console] origin or null>"}`, under `/auth/`, behind the same `Host` check as everything else, 421 otherwise). There is no notice when the origin is itself localhost or unset.
 
 ### 21. A reply that asks nothing
 
