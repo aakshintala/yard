@@ -4349,7 +4349,6 @@ fn entry(model: &str, family: &str) -> yard::ports::job_runner::live::Model {
         effort: None,
         family: family.to_string(),
         provider: format!("p-{family}"),
-        weight: 1,
     }
 }
 

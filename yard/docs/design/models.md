@@ -63,7 +63,6 @@ Rejected: letting quota fall through to a cheaper tier. A deep ticket built on t
 | `model`, `effort`, `family` | As today |
 | `provider` | The subscription the model draws on: the name the quota reading uses. Optional in every config. Two entries that draw on one subscription should name it, or each learns the limit separately. An entry with none gets the provider `model:<model>`, so a limit it hits is still marked, against that model alone, and later jobs on it wait rather than fail in turn |
 | `quota_key` | Optional. A limit inside the provider that applies to this model alone, when the provider has one |
-| `weight` | Optional, default 1. What a token on this entry costs against a token on the list's cheapest, for the spend brake (section 3) |
 | `display` | Optional. The model's name as a reader should see it. Used by the console only |
 | `harness` | Optional. The program the job's model runs in, where a ticket may need to avoid one (`not-harness:<name>`, move.md). Read by that mark only |
 
@@ -131,9 +130,9 @@ A job that fails for any other reason parks `job_failed`, as today. Quota moves 
 
 Rejected: one rung up by itself after a failed job. The evidence behind #2 was that a stronger model seldom fixes what stopped a weaker one, and the automatic step hides the cause from the role that takes the park. With the move as a command, the role reads why the job failed first, and section 5 counts how often its choice merged.
 
-The spend brake and a list. The brake stops a ticket that has used more than three times the upper median of the tokens its repo's merged tickets used (spec section 4.4, contracts.md). The multiple does not change here; only what is counted does. With one model per step a token meant one thing. With a list it does not: a ticket moved to a stronger entry uses fewer, dearer tokens, and one moved to a cheaper entry trips the brake on tokens that cost little. So the brake counts weighted tokens: each job's tokens times its entry's `weight`, on both sides of the comparison. `spend.stopped` carries `weighted_tokens` and `median_weighted_tokens` beside the raw counts. With every weight at 1, which is every config that sets none, nothing changes.
+The spend brake and a list. The brake stops a ticket whose cost is more than three times the upper median of the cost of its repo's merged tickets (spec section 4.4, contracts.md). The multiple does not change here; only what is counted does. With one model per step a token meant one thing. With a list it does not: a ticket moved to a stronger entry uses fewer, dearer tokens, and one moved to a cheaper entry would trip a token brake on tokens that cost little. So the brake counts cost: each job's recorded cost, estimated by the runner or not, on both sides of the comparison. The price list's cost is what a token on an entry costs, so an entry carries no weight of its own. `spend.stopped` always has `measure` `cost` and carries `cost_usd` and `median_cost_usd` beside the raw token counts.
 
-Jobs that report no tokens. Some harnesses report no count, and on one busy day about half the job records had none. The brake would see zero for them and never fire. So a job with no count is counted at the upper median of the jobs of its step in that repo that did report, times its entry's weight, on both sides of the comparison. `spend.stopped` carries `estimated_jobs`, how many of the ticket's jobs were counted that way. A step none of whose jobs ever reported counts as zero, and `yard status` shows `jobs_without_tokens` per step so that is seen.
+Jobs with no cost recorded. Some harnesses report no usage, and on one busy day about half the job records had none. The brake would see zero for them and never fire. So a started job with no cost is counted at the upper median cost of the repo's jobs of its step and of the tier it ran under, as recorded on the job's row, on both sides of the comparison. With no costed job of that step and tier, it is counted at the median of its step across tiers; with none of its step either, at $0. A later raise of the ticket's tier does not change an earlier job's estimate. `spend.stopped` carries `estimated_jobs`, how many of the ticket's jobs were counted at a median, and `jobs_at_zero`, how many were counted at $0, so an undercount is seen. `estimated_share` stays the part of the cost the runner itself estimated. `yard status` shows `jobs_without_cost` per step (ended jobs with no cost, however counted) and `jobs_at_zero` per step (started jobs with no cost, running ones too, that the brake counts at $0).
 
 Rejected: wall minutes or a job count as the fallback measure. Wall time is not spend (contracts.md), and the round limit already stops a ticket on job count.
 
@@ -180,7 +179,7 @@ Checked: the lane hosts each serve a quota feed locally and log in to the same s
 | Where | Change |
 |---|---|
 | contracts.md Config | `[models]` entries are lists; `provider`, `quota_key`; `[quota]` `feed`, `refresh_secs`, `max_age_minutes`, `backoff_minutes`, `limit_patterns`; `[quota.providers.<name>] min_left`, `limit_patterns` |
-| contracts.md Events | New `job.model_picked` (`job`, `model`, `provider`, `skipped[]` of `model` and `why`); `job.retried` `rule` gains `quota`; `unparked` gains `model`; `spend.stopped` gains `weighted_tokens`, `median_weighted_tokens`, `estimated_jobs` |
+| contracts.md Events | New `job.model_picked` (`job`, `model`, `provider`, `skipped[]` of `model` and `why`); `job.retried` `rule` gains `quota`; `unparked` gains `model`; `spend.stopped` gains `estimated_jobs` and `jobs_at_zero` |
 | identities.md, `may` | New grant `models` |
 | contracts.md Conductor | A job failed on a limit is started on the next entry; no entry is a wait, not a park |
 | parks.md section 1 | Wait condition `quota:<step>`, alert to flywheel |
@@ -198,8 +197,8 @@ Done when:
 - [ ] Tests: a `small` ticket builds on the small list and a `deep` one on the deep list; a ticket raised to `deep` after its build runs its fix on the deep list. (D-56-1: the depleted-tier test moved to M2, which has the readings it needs; in M1 a list the family rules leave empty is a wait that names the step and says no entry is usable.)
 - [ ] Every `[models]` key and a role's `model` take a list or a single table; `provider` and `quota_key` load; a review list with no family outside the author lists fails config load.
 - [ ] A job takes the first entry the family rules allow, and a fix prefers the build's family; `job.model_picked` is appended and the job's row records `provider`.
-- [ ] An entry's `weight` loads, and the spend brake compares weighted tokens; jobs recorded before this ticket count at weight 1.
-- [ ] Tests: a ticket whose jobs ran on an entry of weight 3 is stopped at a third of the raw tokens; with no weights the brake stops where it did; a ticket whose jobs report no tokens is stopped on the estimate, and `spend.stopped` gives `estimated_jobs`. A single-table config behaves as today; a review skips an entry of the build's family and takes the next; a fix takes the build's family when it is second on the list.
+- [ ] The spend brake compares cost, and a job with no cost counts at the median of its step and tier, then of its step, then $0.
+- [ ] Tests: a ticket whose jobs record no cost is stopped on the estimate of their step and tier, and `spend.stopped` gives `estimated_jobs` and `jobs_at_zero`. A single-table config behaves as today; a review skips an entry of the build's family and takes the next; a fix takes the build's family when it is second on the list.
 
 ### M2. Readings from jobs, and the quota wait
 

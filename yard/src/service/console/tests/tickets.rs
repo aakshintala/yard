@@ -247,6 +247,7 @@ fn a_reviewer_is_named_by_its_review_entry_whatever_an_earlier_entry_says() {
         .set_job_model(
             job.id,
             &crate::ports::job_runner::JobModel::of("model-b", "family-b"),
+            crate::types::Tier::Normal,
         )
         .unwrap();
     append(
@@ -306,6 +307,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
         .set_job_model(
             job.id,
             &crate::ports::job_runner::JobModel::of("a-model", "codex"),
+            crate::types::Tier::Normal,
         )
         .unwrap();
     at(&world, 1_796_205_300_000);

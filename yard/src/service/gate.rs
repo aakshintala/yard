@@ -379,7 +379,6 @@ mod tests {
                 model,
                 family,
                 provider,
-                weight: 1,
             });
             Some(Pick {
                 chosen,

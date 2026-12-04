@@ -300,7 +300,6 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         effort: None,
         family: "example".to_string(),
         provider: "model:example/builder".to_string(),
-        weight: 1,
     };
     let mut models = HashMap::new();
     for tier in Tier::ALL {

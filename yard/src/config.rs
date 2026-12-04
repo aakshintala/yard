@@ -807,10 +807,6 @@ pub struct Model {
     /// A limit inside the provider that applies to this model alone.
     #[serde(default)]
     pub quota_key: Option<String>,
-    /// What a token on this entry costs against a token on the list's
-    /// cheapest, for the spend brake. At least 1.
-    #[serde(default = "default_weight", deserialize_with = "at_least_one_weight")]
-    pub weight: u32,
     /// The model's name as a reader should see it. Used by the console only.
     #[serde(default)]
     pub display: Option<String>,
@@ -852,18 +848,6 @@ fn harness_name<'de, D: serde::Deserializer<'de>>(
         false => Err(D::Error::custom(format!(
             "harness {name:?}: a harness name is [a-z][a-z0-9-]*"
         ))),
-    }
-}
-
-fn default_weight() -> u32 {
-    1
-}
-
-fn at_least_one_weight<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
-    use serde::de::Error;
-    match u32::deserialize(deserializer)? {
-        0 => Err(D::Error::custom("weight must be at least 1")),
-        weight => Ok(weight),
     }
 }
 
@@ -1425,6 +1409,9 @@ mod tests {
         behaviour = { model = \"model-b\", family = \"family-b\" }\n\
         verify = { model = \"model-b\", family = \"family-b\" }\n";
 
+    /// The key the step test's second questions entry ends on.
+    const WEEKLY: &str = "quota_key = \"weekly\"";
+
     #[test]
     fn a_step_loads_as_one_table_a_list_or_a_table_of_the_three_tiers() {
         let body = format!(
@@ -1432,7 +1419,7 @@ mod tests {
              diagnose = {{ model = \"model-a\", family = \"family-a\" }}\n\
              questions = [{{ model = \"q1\", family = \"family-a\" }}, \
                           {{ model = \"q2\", family = \"family-c\", provider = \"p2\", \
-                            quota_key = \"weekly\", weight = 3 }}]\n\
+                            quota_key = \"weekly\" }}]\n\
              fix = {{ model = \"model-a\", family = \"family-a\" }}\n\
              [models.build]\n\
              small = {{ model = \"s\", family = \"family-a\" }}\n\
@@ -1452,23 +1439,19 @@ mod tests {
         assert_eq!(names(models.build.get(Tier::Deep)), ["d"]);
         let first = &models.questions.get(Tier::Normal)[0];
         assert_eq!(
-            (first.provider(), first.quota_key.as_deref(), first.weight),
-            ("model:q1".to_string(), None, 1)
+            (first.provider(), first.quota_key.as_deref()),
+            ("model:q1".to_string(), None)
         );
         let second = &models.questions.get(Tier::Normal)[1];
         assert_eq!(
-            (
-                second.provider(),
-                second.quota_key.as_deref(),
-                second.weight
-            ),
-            ("p2".to_string(), Some("weekly"), 3)
+            (second.provider(), second.quota_key.as_deref()),
+            ("p2".to_string(), Some("weekly"))
         );
 
         assert_eq!(first.harness, None);
 
         // `harness` is a name, [a-z][a-z0-9-]*.
-        let named = body.replacen("weight = 3", "weight = 3, harness = \"code-2\"", 1);
+        let named = body.replacen(WEEKLY, &format!("{WEEKLY}, harness = \"code-2\""), 1);
         let config = Config::parse(&with_models(&named), Path::new("")).unwrap();
         assert_eq!(
             config.models.questions.get(Tier::Normal)[1]
@@ -1477,12 +1460,21 @@ mod tests {
             Some("code-2")
         );
         for bad in ["", "2code", "Code", "code_2", "-code"] {
-            let bad = body.replacen("weight = 3", &format!("weight = 3, harness = {bad:?}"), 1);
+            let bad = body.replacen(WEEKLY, &format!("{WEEKLY}, harness = {bad:?}"), 1);
             let error = Config::parse(&with_models(&bad), Path::new("")).unwrap_err();
             assert!(error.to_string().contains("[a-z][a-z0-9-]*"), "{error}");
         }
 
-        // A table missing a tier, an empty list, a zero weight: each fails.
+        // An old config's `weight`, which the price list's cost replaced,
+        // fails naming the key.
+        let weighted = body.replacen(WEEKLY, &format!("{WEEKLY}, weight = 3"), 1);
+        let error = Config::parse(&with_models(&weighted), Path::new("")).unwrap_err();
+        assert!(
+            error.to_string().contains("unknown field `weight`"),
+            "{error}"
+        );
+
+        // A table missing a tier, an empty list: each fails.
         for bad in [
             body.replacen("deep = [{ model = \"d\", family = \"family-a\" }]\n", "", 1),
             body.replacen(
@@ -1490,7 +1482,6 @@ mod tests {
                 "deep = []",
                 1,
             ),
-            body.replacen("weight = 3", "weight = 0", 1),
             body.replacen("deep = [", "other = [", 1),
         ] {
             assert!(
@@ -1632,7 +1623,7 @@ mod tests {
         assert_eq!(names(&config), [["role-model"]; 3]);
         let list = full.clone()
             + "\n[roles.flywheel]\nmodel = [{ model = \"m1\", family = \"family-a\" }, \
-               { model = \"m2\", family = \"family-b\", weight = 2 }]\n";
+               { model = \"m2\", family = \"family-b\" }]\n";
         let config = Config::parse(&list, Path::new("")).unwrap();
         assert_eq!(names(&config), [["m1", "m2"]; 3]);
         let tiers = full.clone()

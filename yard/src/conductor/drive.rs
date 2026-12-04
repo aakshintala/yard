@@ -2314,7 +2314,7 @@ impl Conductor<'_> {
                 .end_unstarted_job(self.held(spec.ticket), &job.key, &log)?;
             return Err(Halt::Wait(step, Wait::NoModel(why)));
         };
-        self.store.set_job_model(job.id, &model)?;
+        self.store.set_job_model(job.id, &model, spec.tier)?;
         let event = Event::JobModelPicked {
             job: job.id,
             model: model.model,

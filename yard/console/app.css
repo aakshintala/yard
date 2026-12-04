@@ -193,6 +193,16 @@ textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus
 .sysgrid dt { margin: 0; } .sysgrid dd { margin: 0; font-weight: 700; text-align: right; }
 .sysgrid dd.bad { background: var(--lamp); border-radius: 4px; padding: 0 6px; }
 .sysgrid p { margin: 0; }
+.sysgrid .big { font-size: 44px; font-weight: 700; line-height: 1; margin: 2px 0 6px; }
+.sysgrid .wide { grid-column: 1 / -1; }
+.sysgrid .mnote { margin-top: 8px; color: var(--quiet); }
+.sysgrid ul { list-style: none; margin: 10px 0 0; padding: 0; }
+.sysgrid li { padding: 8px 0; border-top: 1px solid var(--rule); }
+.sysgrid li p { color: var(--quiet); margin: 2px 0 6px; }
+.screen .lede { color: var(--quiet); margin: 0 0 26px; max-width: 60ch; }
+.banner { background: var(--ballast); border-radius: 10px; padding: 14px 16px; margin: 0 0 14px; max-width: 980px; display: flex; gap: 12px 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.banner p { margin: 0; } .banner .q { color: var(--quiet); }
+.held { margin: 0 0 26px; max-width: 980px; font-weight: 700; }
 .list { border: 1px solid var(--rule); border-radius: 10px; overflow: hidden; background: #fff; }
 .row { display: block; padding: 10px 14px; border-top: 1px solid var(--rule); color: inherit; text-decoration: none; }
 .row:first-child { border-top: 0; }
