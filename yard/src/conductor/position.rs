@@ -637,6 +637,7 @@ impl Facts {
                 | Event::FlakeFiled { .. }
                 | Event::HostFiled { .. }
                 | Event::FindingFiled { .. }
+                | Event::SightingFiled { .. }
                 | Event::Other { .. }
                 | Event::Unknown => {}
             }
@@ -1156,6 +1157,7 @@ mod tests {
             commit: sha(&commit),
             open: ids(open),
             surveyor: ids(surveyor),
+            causes: Default::default(),
         });
         events
     }
@@ -1290,6 +1292,7 @@ mod tests {
             commit: sha("c2"),
             open: Vec::new(),
             surveyor: Vec::new(),
+            causes: Default::default(),
         });
         let green = pr_read("c2", PrState::Open, &[CheckState::Passed]);
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
@@ -2169,6 +2172,7 @@ mod tests {
             commit: sha("f1"),
             open: Vec::new(),
             surveyor: Vec::new(),
+            causes: Default::default(),
         });
         events.push(Event::MainMergedBeforeRerun { commit: sha("m1") });
         events.push(Event::CheckFailed {
@@ -2315,6 +2319,7 @@ mod tests {
             commit: sha("c2"),
             open: vec![FindingId(2)],
             surveyor: vec![FindingId(2)],
+            causes: Default::default(),
         });
         let Position::Park(report) = at(&events, None) else {
             panic!("expected a park");
@@ -2367,6 +2372,7 @@ mod tests {
             commit: sha("c2"),
             open: vec![FindingId(1)],
             surveyor: vec![FindingId(1)],
+            causes: Default::default(),
         });
         let facts = Facts::fold(&events);
         assert_eq!(facts.open_findings, Vec::new());

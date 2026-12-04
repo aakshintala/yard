@@ -29,8 +29,8 @@ use crate::ports::job_runner::{
     JobSpec, JobState, MergeConflict, Usage,
 };
 use crate::store::{
-    DecisionKind, EventRow, Finding, Held, Job, NewPost, NewTicket, PostKind, ReviewKind, Store,
-    StoreError, Ticket, TicketKind, Verdict,
+    Causes, DecisionKind, EventRow, Finding, Held, Job, NewPost, NewTicket, PostKind, ReviewKind,
+    Store, StoreError, Ticket, TicketKind, Verdict,
 };
 use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
 
@@ -1656,7 +1656,7 @@ impl Conductor<'_> {
                     ),
                     false => format!(
                         "`git diff {base}..{commit}`: judge the findings against it, and add \
-                         only a new P1 that this diff itself introduces."
+                         only a new P1 on a line this diff added or changed."
                     ),
                 };
                 let report = match &facts.fix_report {
@@ -1684,6 +1684,8 @@ impl Conductor<'_> {
                     new,
                     surveyor,
                     preexisting,
+                    causes,
+                    elsewhere,
                 } = result.output
                 else {
                     return Err(unusable(step, JobKind::Verify, result));
@@ -1694,10 +1696,17 @@ impl Conductor<'_> {
                     .filter(|finding| preexisting.contains(&finding.id))
                     .map(|finding| (finding.id, preexisting_ticket(ticket, finding)))
                     .collect();
+                let elsewhere: Vec<_> = elsewhere
+                    .into_iter()
+                    .map(|text| {
+                        let new = sighting_ticket(ticket, &text);
+                        (text, new)
+                    })
+                    .collect();
                 // Closing, filing, the new findings and `verify.done` go in
                 // together, so the record never shows a verify without what it
                 // closed, filed and added.
-                let event = |open: &[FindingId], surveyor: &[FindingId]| {
+                let event = |open: &[FindingId], surveyor: &[FindingId], causes: &Causes| {
                     let (open, surveyor) = (open.to_vec(), surveyor.to_vec());
                     let commit = commit.clone();
                     Event::Verified {
@@ -1705,6 +1714,7 @@ impl Conductor<'_> {
                         commit,
                         open,
                         surveyor,
+                        causes: causes.clone(),
                     }
                     .to_row()
                 };
@@ -1716,6 +1726,8 @@ impl Conductor<'_> {
                     surveyor: &surveyor,
                     new: &new,
                     preexisting: &preexisting,
+                    causes: &causes,
+                    elsewhere: &elsewhere,
                 };
                 self.store
                     .record_verify(self.held(ticket.id), verdict, event)?;
@@ -3642,6 +3654,16 @@ fn preexisting_ticket(from: &Ticket, finding: &Finding) -> NewTicket {
         from.id, finding.id, finding.body
     );
     filed(from, format!("Pre-existing: {first}"), body)
+}
+
+/// The ticket for a defect a verify saw in code the fix did not touch.
+fn sighting_ticket(from: &Ticket, text: &str) -> NewTicket {
+    let first = text.lines().next().unwrap_or_default();
+    let body = format!(
+        "A scoped verify of {} saw this in code its fix did not touch:\n\n{text}",
+        from.id
+    );
+    filed(from, format!("Seen elsewhere: {first}"), body)
 }
 
 /// The park for a ticket whose `branch` is gone from the remote: it never

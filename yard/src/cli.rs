@@ -3341,6 +3341,8 @@ mod tests {
                 new: findings.clone(),
                 surveyor: Vec::new(),
                 preexisting: Vec::new(),
+                causes: Vec::new(),
+                elsewhere: Vec::new(),
             };
             world
                 .jobs
@@ -3372,6 +3374,8 @@ mod tests {
                 new: Vec::new(),
                 surveyor: Vec::new(),
                 preexisting: Vec::new(),
+                causes: Vec::new(),
+                elsewhere: Vec::new(),
             };
             world
                 .jobs
@@ -3613,6 +3617,8 @@ mod tests {
                 new: Vec::new(),
                 surveyor: Vec::new(),
                 preexisting: Vec::new(),
+                causes: Vec::new(),
+                elsewhere: Vec::new(),
             };
             world
                 .jobs
@@ -3660,6 +3666,8 @@ mod tests {
                 new: Vec::new(),
                 surveyor: Vec::new(),
                 preexisting: Vec::new(),
+                causes: Vec::new(),
+                elsewhere: Vec::new(),
             };
             world
                 .jobs
@@ -3717,6 +3725,8 @@ mod tests {
                 new,
                 surveyor: Vec::new(),
                 preexisting: Vec::new(),
+                causes: Vec::new(),
+                elsewhere: Vec::new(),
             };
             world
                 .jobs
@@ -3779,6 +3789,8 @@ mod tests {
             new: Vec::new(),
             surveyor: Vec::new(),
             preexisting: Vec::new(),
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
         };
         world
             .jobs
@@ -3807,6 +3819,8 @@ mod tests {
                 new: vec!["off by one".to_string()],
                 surveyor: Vec::new(),
                 preexisting: Vec::new(),
+                causes: Vec::new(),
+                elsewhere: Vec::new(),
             };
             world
                 .jobs
@@ -3817,6 +3831,8 @@ mod tests {
             new: Vec::new(),
             surveyor: Vec::new(),
             preexisting: Vec::new(),
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
         };
         world
             .jobs

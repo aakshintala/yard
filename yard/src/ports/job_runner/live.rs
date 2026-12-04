@@ -104,8 +104,9 @@ pub const RECORD_FIELDS: [&str; 8] = [
 /// `{"findings": [{"text": "...", "cause": "implementation"}, ...]}`.
 pub const REVIEW_BLOCK: &str = "yard-review";
 /// The fenced block a verify job ends with: `{"open": [<finding id>, ...]}`,
-/// and optionally `"new": ["..."]`, `"surveyor": [<finding id>, ...]` and
-/// `"preexisting": [<finding id>, ...]`.
+/// and optionally `"new": ["..."]`, `"surveyor": [<finding id>, ...]`,
+/// `"preexisting": [<finding id>, ...]`, `"causes": {"<finding id>": "<cause>"}`
+/// and `"elsewhere": ["..."]`.
 pub const VERIFY_BLOCK: &str = "yard-verify";
 /// The fenced block a question pass ends with: `{"questions": ["...", ...]}`.
 pub const QUESTIONS_BLOCK: &str = "yard-questions";
@@ -1522,6 +1523,10 @@ struct VerifyBlock {
     surveyor: Vec<i64>,
     #[serde(default)]
     preexisting: Vec<i64>,
+    #[serde(default)]
+    causes: std::collections::BTreeMap<i64, Cause>,
+    #[serde(default)]
+    elsewhere: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -1589,18 +1594,40 @@ fn parse(kind: JobKind, text: &str, sent: &[FindingId]) -> Result<JobOutput, Unp
             let surveyor: Vec<FindingId> = parsed.surveyor.into_iter().map(FindingId).collect();
             let preexisting: Vec<FindingId> =
                 parsed.preexisting.into_iter().map(FindingId).collect();
-            let known = open.iter().chain(&preexisting).all(|id| sent.contains(id));
+            let causes: Vec<(FindingId, Cause)> = parsed
+                .causes
+                .into_iter()
+                .map(|(id, cause)| (FindingId(id), cause))
+                .collect();
+            if let Some((_, cause)) = causes
+                .iter()
+                .find(|(_, cause)| !Cause::VERIFY.contains(cause))
+            {
+                return Err(Unparsed::NoBlock(format!(
+                    "the `{VERIFY_BLOCK}` block gives a cause a verify may not give: {cause}"
+                )));
+            }
+            let known = open
+                .iter()
+                .chain(&preexisting)
+                .chain(causes.iter().map(|(id, _)| id))
+                .all(|id| sent.contains(id));
             let once = distinct(&open) && distinct(&surveyor) && distinct(&preexisting);
             // A finding held for surveyor stays open until surveyor settles it.
             let held = surveyor.iter().all(|id| open.contains(id));
-            // A pre-existing finding closes here, so it cannot stay open too.
-            let apart = !preexisting.iter().any(|id| open.contains(id));
+            // A pre-existing finding closes here, so it cannot stay open too,
+            // and its cause is `older`, so it takes no other.
+            let apart = !preexisting
+                .iter()
+                .any(|id| open.contains(id) || causes.iter().any(|(named, _)| named == id));
             match known && once && held && apart {
                 true => Ok(JobOutput::Verify {
                     open,
                     new: parsed.new,
                     surveyor,
                     preexisting,
+                    causes,
+                    elsewhere: parsed.elsewhere,
                 }),
                 false => Err(Unparsed::Invalid),
             }
