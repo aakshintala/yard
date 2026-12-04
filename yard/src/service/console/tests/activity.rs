@@ -174,6 +174,7 @@ fn activity_merges_todays_events_and_posts_newest_first() {
             Event::Unparked {
                 by: "flywheel".to_string(),
                 ruling: None,
+                findings: Vec::new(),
             },
         ],
     );

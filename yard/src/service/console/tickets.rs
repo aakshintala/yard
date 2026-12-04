@@ -386,12 +386,16 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::FindingStuck => "a finding two verifies left open",
         ParkReason::Stopped => "its job was stopped by hand",
         ParkReason::HostLost => "its host was forgotten",
+        ParkReason::SpecGap => "waiting on a ruling the ticket does not settle",
     }
 }
 
 /// An edge wait: the ticket waits on a role or the owner, not on a repair.
 fn edge(reason: ParkReason) -> bool {
-    matches!(reason, ParkReason::Questions | ParkReason::Surveyor)
+    matches!(
+        reason,
+        ParkReason::Questions | ParkReason::Surveyor | ParkReason::SpecGap
+    )
 }
 
 fn position(read: &Read) -> (String, &'static str) {

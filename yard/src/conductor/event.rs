@@ -360,13 +360,17 @@ pub enum Event {
     RoundsAcknowledged { by: String },
     /// A role let a parked ticket go on (`yard unpark`, `yard answer`).
     /// `ruling` names the role decision that came with it: the unpark's own
-    /// note, or a decision recorded since the park it releases.
+    /// ruling, or a decision recorded since the park it releases.
+    /// `findings` are the open `spec_gap` findings a ruling answers: none
+    /// parks the ticket again.
     #[serde(rename = "unparked")]
     Unparked {
         #[serde(default)]
         by: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ruling: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        findings: Vec<FindingId>,
     },
     /// A name this build does not know, with its stored payload.
     #[serde(skip)]
@@ -492,6 +496,7 @@ mod tests {
             Event::Unparked {
                 by: "flywheel".to_string(),
                 ruling: None,
+                findings: Vec::new(),
             }
         );
         let bare = Event::from_row(&row("unparked", json!({}))).unwrap();
@@ -499,7 +504,8 @@ mod tests {
             bare,
             Event::Unparked {
                 by: String::new(),
-                ruling: None
+                ruling: None,
+                findings: Vec::new(),
             }
         );
     }

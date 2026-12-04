@@ -956,10 +956,10 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "text_file"),
-        Command::Unpark { note_file, .. } => note_file
+        Command::Unpark { ruling_file, .. } => ruling_file
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
-            .map(|_| "note_file"),
+            .map(|_| "ruling_file"),
         Command::Claim { .. }
         | Command::Decision { .. }
         | Command::Settle { .. }
