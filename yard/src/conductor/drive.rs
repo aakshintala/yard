@@ -469,9 +469,15 @@ impl Conductor<'_> {
                 let mut since = self.store.condition_hold(&queued, ticket.id)?;
                 // A hold that opened before this head was pushed belongs to
                 // an earlier head: this head's first sighting is now.
-                if self.pushed_at(ticket.id)?.is_some_and(|pushed| pushed > since) {
-                    self.store
-                        .condition_release(&queued, ticket.id, cleared("The queued CI job"))?;
+                if self
+                    .pushed_at(ticket.id)?
+                    .is_some_and(|pushed| pushed > since)
+                {
+                    self.store.condition_release(
+                        &queued,
+                        ticket.id,
+                        cleared("The queued CI job"),
+                    )?;
                     since = self.store.condition_hold(&queued, ticket.id)?;
                 }
                 if minutes(since) >= u64::from(waits.ci_minutes) {

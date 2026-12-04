@@ -2110,9 +2110,14 @@ mod tests {
         );
         let config = Config::parse(&with_models(&body), Path::new("/")).unwrap();
         assert_eq!(
-            config.models.display(JobKind::Review, Tier::Normal, "b:high"),
+            config
+                .models
+                .display(JobKind::Review, Tier::Normal, "b:high"),
             Some("Model B")
         );
-        assert_eq!(config.models.display(JobKind::Review, Tier::Normal, "b"), None);
+        assert_eq!(
+            config.models.display(JobKind::Review, Tier::Normal, "b"),
+            None
+        );
     }
 }

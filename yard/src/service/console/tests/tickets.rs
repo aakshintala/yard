@@ -275,7 +275,13 @@ fn a_reviewer_takes_no_display_from_another_tiers_entry() {
         "[models.review.deep]\nmodel = \"model-b\"\ndisplay = \"Deep Reviewer\"\n",
     );
     assert!(text.contains("Deep Reviewer"));
-    let world = world_from("review-tier-display", Duration::from_secs(5), None, None, &text);
+    let world = world_from(
+        "review-tier-display",
+        Duration::from_secs(5),
+        None,
+        None,
+        &text,
+    );
     let id = ticket_n(&world, 1, "example/yard", "Reviewed", "Why.\n", Some(1));
     to_ci(&world, id, 7);
     let run = world.store.start_run(id, "box").unwrap();
