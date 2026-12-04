@@ -282,6 +282,13 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("stop a ticket's jobs"),
         },
+        // A host failed, not a change: switchyard takes the park, and any
+        // role may give the host up once its lease has ended.
+        Command::Host { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("forget a host"),
+        },
         // The CLI forms of the console's restart and stop-lane buttons.
         Command::Restart { .. } | Command::Lane { .. } => match who {
             Owner | Admin => Ok(()),
@@ -455,6 +462,7 @@ pub fn always_applied(command: &Command) -> bool {
         Command::Token { .. }
             | Command::Owner { .. }
             | Command::Job { .. }
+            | Command::Host { .. }
             | Command::Restart { .. }
             | Command::Lane { .. }
             | Command::Caps { .. }

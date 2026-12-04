@@ -11,6 +11,7 @@ pub mod authz;
 pub mod console;
 pub mod gate;
 pub mod hold;
+pub mod hosts;
 mod lines;
 pub mod owner;
 pub mod server;
@@ -44,6 +45,7 @@ use crate::ports::job_runner::remote::{RemoteJobRunner, Workers};
 use crate::ports::job_runner::{JobHandle, JobRunner, Usage};
 use crate::store::{EventRow, Store, StoreError, UnfinishedJob};
 use crate::types::TicketId;
+use crate::worker::protocol::{JobDirState, JobEntry};
 
 use gate::{BuildSlots, Gated, Starts};
 use hold::HoldMerges;
@@ -143,6 +145,11 @@ pub struct State {
     /// launches there.
     #[serde(skip)]
     pub awaiting: BTreeSet<String>,
+    /// Each host `yardd` alerted on as down past `host_alert_secs`, with
+    /// the `down_since` it alerted for, so each time it goes down alerts
+    /// once.
+    #[serde(skip)]
+    pub down_alerted: HashMap<String, i64>,
     /// The jobs whose stop failed, by key, with their tickets: each keeps
     /// its build slot and is stopped again on every tick until it stops,
     /// whatever the ticket's state. No pass over the ticket starts meanwhile.
@@ -410,17 +417,28 @@ fn held_by_claims(store: &Store, holder: &str, ticket: TicketId) -> Result<bool,
 /// build slot, and it goes into `unstopped`, so the dispatcher stops
 /// it again on every tick until it stops. An error from `find` still ends
 /// the call: a live job must never go without its slot.
+///
+/// For a worker host, `listed` is the job dirs its `register` named: a job
+/// is found when it is listed and not `pending`, without a call per job.
 pub fn reserve_unfinished(
     store: &Store,
     host: &str,
     shared: &Shared,
     jobs: &dyn JobRunner,
+    listed: Option<&[JobEntry]>,
 ) -> Result<(), ServiceError> {
     let slots = &shared.slots(host);
+    let find = |key: &str| match listed {
+        Some(listed) => Ok(listed
+            .iter()
+            .any(|entry| entry.key == key && entry.state != JobDirState::Pending)
+            .then(|| JobHandle(key.to_string()))),
+        None => jobs.find(key),
+    };
     for job in store.unfinished_jobs_on(host)? {
         let ended = if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
             STOPPED
-        } else if let Some(handle) = jobs.find(&job.key)? {
+        } else if let Some(handle) = find(&job.key)? {
             if gate::takes_a_slot(job.kind) {
                 slots.reserve(&job.key, Some(&handle));
             }
@@ -543,7 +561,10 @@ impl Lanes for LiveLanes {
         let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
         let host = &shared.host_of(ticket, &self.config);
         known(&self.config, host)?;
-        let remote = self.config.remote(host);
+        // A ticket `yard host forget` took from its host runs here, on the
+        // box's own clone, where its worktree is not.
+        let forgotten = dispatcher::forgotten(&store.events(ticket)?).is_some();
+        let remote = self.config.remote(host) && !forgotten;
         let github = live.github;
         let (remote_jobs, remote_git);
         let (jobs, git): (&dyn JobRunner, &dyn Git) = match remote {
@@ -605,7 +626,10 @@ impl Lanes for LiveLanes {
         // The worktree is on the ticket's host: read it through that host's
         // worker when the host has one.
         let host = ticket_host(&store, &self.config, ticket)?;
-        let git = self.git(&host, live.git)?;
+        let git: Box<dyn Git> = match dispatcher::forgotten(&store.events(ticket)?) {
+            Some(_) => Box::new(live.git),
+            None => self.git(&host, live.git)?,
+        };
         crate::conductor::adopt(&store, &*git, &live.github, ticket, by, note)
     }
 
@@ -893,7 +917,7 @@ pub fn main() -> Result<(), ServiceError> {
             }
             false => {
                 let live = live_ports(&config, &yard, None, &TokenCache::default())?;
-                reserve_unfinished(&store, host, &shared, &live.jobs)?;
+                reserve_unfinished(&store, host, &shared, &live.jobs, None)?;
             }
         }
     }

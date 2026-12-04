@@ -471,6 +471,11 @@ pub enum Command {
         #[command(subcommand)]
         command: JobCommand,
     },
+    /// Give up a lane host that will not return. yardd only.
+    Host {
+        #[command(subcommand)]
+        command: HostCommand,
+    },
     /// The console's restart buttons, from the CLI: a role's session, or
     /// every connected worker. yardd only.
     Restart {
@@ -575,6 +580,23 @@ pub enum LaneCommand {
         /// Why: recorded on `job.stopped` and sent to flywheel.
         #[arg(long)]
         why: String,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostCommand {
+    /// Park every open ticket placed on the host with `host_lost`, and run
+    /// their later git calls on this box's clone. Refused while the host's
+    /// worker is connected, and until its lease has ended: `worker_lease_secs`
+    /// plus 60 s after the last heartbeat yardd answered, or after yardd
+    /// started.
+    Forget {
+        host: String,
+        /// Who forgets it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
     },
 }
 
@@ -1380,6 +1402,7 @@ pub fn live_ports(
         check_env: config.jobs.check_env.clone(),
         check_timeout: config.check_timeout(),
         job_timeout: Some(config.job_timeout()),
+        lease: None,
     });
     Ok(LivePorts { git, github, jobs })
 }
@@ -1493,6 +1516,7 @@ pub fn execute_store_guarded(
         Command::Session { command } => lessons::session_command(command, store),
         Command::Activation { command } => activation_command(command, store, config),
         Command::Job { .. } => Err(CliError::NeedsService("job stop")),
+        Command::Host { .. } => Err(CliError::NeedsService("host forget")),
         Command::Restart { .. } => Err(CliError::NeedsService("restart")),
         Command::Lane { .. } => Err(CliError::NeedsService("lane stop")),
         Command::Claim {
@@ -2115,6 +2139,9 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         }
         | Command::Job {
             command: JobCommand::Stop { by, .. },
+        }
+        | Command::Host {
+            command: HostCommand::Forget { by, .. },
         }
         | Command::Lane {
             command: LaneCommand::Stop { by, .. },
