@@ -419,6 +419,7 @@ mod tests {
             Ok(JobResult {
                 log: String::new(),
                 tokens: None,
+                usage: Default::default(),
                 output: JobOutput::None,
             })
         }
