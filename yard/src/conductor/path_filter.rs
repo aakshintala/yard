@@ -158,31 +158,25 @@ fn patterns(inner: &[(usize, &str)], n: usize, top: usize) -> Option<Vec<String>
     Some(found)
 }
 
-/// The items of a flow list's text between its brackets: split at commas
-/// outside quotes. `None` for a quote left open.
+/// The items of a flow list's text between its brackets, split at commas.
+/// `None` for a quote that holds a comma or is left open: such a list is
+/// not understood, and the workflow may run.
 fn split_flow(flow: &str) -> Option<Vec<String>> {
-    let mut items = Vec::new();
-    let mut item = String::new();
     let mut quote = None;
     for c in flow.chars() {
         match (c, quote) {
             ('\'' | '"', None) => quote = Some(c),
             (c, Some(open)) if c == open => quote = None,
-            (',', None) => items.push(std::mem::take(&mut item)),
+            (',', Some(_)) => return None,
             _ => {}
-        }
-        if !(quote.is_none() && c == ',') {
-            item.push(c);
         }
     }
     if quote.is_some() {
         return None;
     }
-    items.push(item);
     Some(
-        items
-            .iter()
-            .map(|item| unquote(item))
+        flow.split(',')
+            .map(unquote)
             .filter(|p| !p.is_empty())
             .collect(),
     )
@@ -301,10 +295,10 @@ mod tests {
     }
 
     #[test]
-    fn a_comma_inside_a_quoted_flow_pattern_is_part_of_it() {
+    fn a_quoted_flow_pattern_with_a_comma_is_not_understood() {
         let text = "on:\n  push:\n    paths: ['src/a,b/**']\n";
         assert_eq!(verdict(text, &paths(&["src/a,b/file.rs"])), Verdict::May);
-        assert_eq!(verdict(text, &paths(&["src/a/file.rs"])), Verdict::Ignored);
+        assert_eq!(verdict(text, &paths(&["src/a/file.rs"])), Verdict::May);
         // An open quote is not understood: the workflow may run.
         let broken = "on:\n  push:\n    paths: ['src/a,b/**, docs]\n";
         assert_eq!(verdict(broken, &paths(&["x"])), Verdict::May);

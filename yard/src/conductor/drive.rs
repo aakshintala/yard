@@ -2184,7 +2184,7 @@ impl Conductor<'_> {
                                 ParkReason::Environment | ParkReason::Denied
                             ) =>
                         {
-                            self.git.reset(worktree, head)?;
+                            self.reset_when_saved(worktree, head)?;
                             return Err(Halt::Park(report));
                         }
                         ran => ran?,
@@ -2254,7 +2254,7 @@ impl Conductor<'_> {
             }
         };
         let why = failed.unwrap_or_default();
-        self.git.reset(worktree, head)?;
+        self.reset_when_saved(worktree, head)?;
         Err(Halt::Park(ParkReport {
             step: next_step(Shape::from(ticket), facts),
             reason: ParkReason::MergeConflict,
@@ -2264,6 +2264,19 @@ impl Conductor<'_> {
             ),
             logs: vec![log],
         }))
+    }
+
+    /// Put the worktree back at `head`, but only once what the job left in it
+    /// is on `refs/yard/wip/`: the job's own save may have failed (a push the
+    /// remote refused), and `reset --hard` would then discard the repair's
+    /// tracked work with no copy. The save is tried again here; when it fails
+    /// again the worktree stays as the job left it, and the `wip.failed` the
+    /// job's save recorded tells the taker so.
+    fn reset_when_saved(&self, worktree: &Worktree, head: &CommitSha) -> Result<(), PortError> {
+        match self.git.save_wip(worktree) {
+            Ok(_) => self.git.reset(worktree, head),
+            Err(_) => Ok(()),
+        }
     }
 
     /// A ticket's every [`REPAIRS_REPORTED`]th repaired merge: the `report` to

@@ -19,8 +19,9 @@ pub struct FakeGit {
     pushed: RefCell<Vec<CommitSha>>,
     /// Every commit saved to the wip ref, oldest first.
     saved: RefCell<Vec<CommitSha>>,
-    /// The next `save_wip` fails, as a push the remote refuses.
-    fail_wip: Cell<bool>,
+    /// How many of the next `save_wip` calls fail, as a push the remote
+    /// refuses.
+    fail_wip: Cell<u32>,
     fail_commit: Cell<bool>,
     merge_main: RefCell<MergeMain>,
     /// Each merge of main, with the commit it merged onto.
@@ -113,7 +114,7 @@ impl FakeGit {
             parents: RefCell::new(HashMap::new()),
             pushed: RefCell::new(Vec::new()),
             saved: RefCell::new(Vec::new()),
-            fail_wip: Cell::new(false),
+            fail_wip: Cell::new(0),
             fail_commit: Cell::new(false),
             merge_main: RefCell::new(MergeMain::UpToDate),
             main_merges: RefCell::new(HashMap::new()),
@@ -158,7 +159,12 @@ impl FakeGit {
 
     /// Make the next `save_wip` fail.
     pub fn fail_next_wip_save(&self) {
-        self.fail_wip.set(true);
+        self.fail_wip.set(1);
+    }
+
+    /// Make the next `count` calls of `save_wip` fail.
+    pub fn fail_next_wip_saves(&self, count: u32) {
+        self.fail_wip.set(count);
     }
 
     /// Make the next `commit` fail, as a hook that refuses it.
@@ -556,7 +562,8 @@ impl Git for FakeGit {
     /// The head, or the base before the first commit: a fake has no
     /// uncommitted files to save over it. The branch is not pushed.
     fn save_wip(&self, _worktree: &Worktree) -> Result<CommitSha, PortError> {
-        if self.fail_wip.replace(false) {
+        if self.fail_wip.get() > 0 {
+            self.fail_wip.set(self.fail_wip.get() - 1);
             return Err(PortError::Failed {
                 port: "git",
                 message: "refusing to allow a GitHub App to create or update workflow".into(),

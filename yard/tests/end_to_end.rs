@@ -8919,6 +8919,39 @@ fn a_blocked_merge_repair_gets_a_new_job_after_the_unpark() {
     }
 }
 
+/// A blocked merge repair whose work could not be saved to the wip ref is not
+/// reset: `reset --hard` would discard it with no copy.
+#[test]
+fn a_blocked_merge_repair_whose_save_failed_is_not_reset() {
+    use yard::ports::job_runner::{Blocked, BlockedKind};
+    let world = World::new();
+    let ticket = ci_failed_after_main_moved(&world);
+    conflict_against(&world, 1);
+    let blocked = Blocked {
+        kind: BlockedKind::Denied,
+        text: "git push | cwd: /lane | refused by: no pushes".to_string(),
+        command: Some("git push".to_string()),
+        cwd: Some("/lane".to_string()),
+        refused: Some("no pushes".to_string()),
+        reading: None,
+    };
+    world
+        .jobs
+        .script(JobKind::Fix, JobState::Failed, JobOutput::Blocked(blocked));
+    world.git.fail_next_wip_saves(2);
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::Denied);
+    assert!(
+        world.git.merging(),
+        "the worktree was reset with no saved copy"
+    );
+    let events = world.store.events(ticket).unwrap();
+    let failed = events.iter().filter(|e| e.name == "wip.failed").count();
+    assert_eq!(failed, 1);
+}
+
 /// The fake job runner, with `pick` running `before` first: it runs after
 /// the pass built the job's brief and before the job's start is recorded.
 struct EditAtPick<'a> {
