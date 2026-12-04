@@ -23,16 +23,17 @@ use super::owner::owner_command;
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    CliError, Command, CommitmentCommand, DecisionCommand, JobCommand, LessonCommand, Output, Pace,
-    ParkCommand, SessionCommand, TicketCommand, TopicCommand, WorkCommand, adopted,
-    execute_store_guarded, named, outcome, set_by, stop_jobs, wait_output,
+    CliError, Command, CommitmentCommand, DecisionCommand, JobCommand, LaneCommand, LessonCommand,
+    Output, Pace, ParkCommand, RestartCommand, SessionCommand, TicketCommand, TopicCommand,
+    WorkCommand, adopted, execute_store_guarded, named, outcome, record_lane_stop, set_by,
+    stop_jobs, stop_why, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
 use crate::dispatcher::{self, admit, held_and_running, lanes_in_use, parked, pass};
 use crate::ports::clock::Clock;
 use crate::ports::github::live::{GhToken, TokenCache};
-use crate::store::{Store, StoreError};
+use crate::store::{Store, StoreError, TicketState};
 use crate::types::TicketId;
 
 /// The longest request line, newline included. A ticket body is the largest
@@ -260,6 +261,12 @@ impl Server {
                 "{name} may not set a ticket's priority"
             )));
         }
+        // Nor marks a ticket as fixing main (order.md, section 4).
+        if name.starts_with("lane:") && authz::marks_fixes_main(command) {
+            return Err(CliError::Service(format!(
+                "{name} may not mark a ticket as fixing main"
+            )));
+        }
         let refusals = [
             authz::authorize(&caller.actor, command, &StoreFacts(self), &self.config).err(),
             claimed_name(command)
@@ -362,6 +369,17 @@ impl Server {
                 // console's button holds it: a pause that changes nothing
                 // writes no post.
                 let mut state = self.shared.lock();
+                // Whose pause it is stays theirs: a second `pause` from
+                // another name would otherwise take it over, and a bare
+                // `resume` then lifts what the owner or another role set.
+                if state.paused
+                    && let Some(holder) = state.paused_by.as_deref().filter(|by| *by != actor)
+                {
+                    return Err(CliError::Service(format!(
+                        "launching is already paused by {holder}: `yard resume --why <text>` \
+                         lifts a role's pause first, and only the owner lifts the owner's"
+                    )));
+                }
                 let same = state.paused
                     && state.pause_reason == reason
                     && state.paused_by.as_deref() == Some(actor.as_str());
@@ -376,23 +394,132 @@ impl Server {
                 drop(state);
                 self.status()
             }
-            Command::Resume => {
+            Command::Resume { why } => {
+                let name = caller.actor.name();
+                let role = matches!(&caller.actor, actor::Actor::Identity(identity)
+                    if actor::role_of(identity).is_some());
+                let why = why.as_deref().map(str::trim).filter(|why| !why.is_empty());
+                // The check and the change under one lock, as for a pause.
                 let mut state = self.shared.lock();
+                if state.paused {
+                    let paused_by = state.paused_by.clone().unwrap_or_default();
+                    let line = resume_line(&name, &paused_by, role, why)?;
+                    let store = Store::open_configured(&self.config, self.clock.clone())?;
+                    store.action_post(&name, None, &line)?;
+                    if paused_by != name && self.config.role_names().contains(&paused_by.as_str()) {
+                        store.new_post(&crate::store::NewPost {
+                            sender: name.clone(),
+                            addressee: Some(paused_by.clone()),
+                            kind: crate::store::PostKind::Report,
+                            ticket: None,
+                            reply_to: None,
+                            body: format!(
+                                "{name} resumed the launching you paused: {}",
+                                why.unwrap_or_default()
+                            ),
+                        })?;
+                    }
+                }
                 state.paused = false;
                 state.pause_reason = None;
                 state.paused_by = None;
                 drop(state);
                 self.status()
             }
+            Command::Caps {
+                host: on,
+                lanes,
+                builds,
+            } => {
+                let Some(configured) = self.config.hosts.get(on) else {
+                    return Err(CliError::Service(format!(
+                        "host {on} is not in yardd's [hosts]"
+                    )));
+                };
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let set = store.caps(on)?.unwrap_or(crate::store::Caps {
+                    lanes: configured.lanes,
+                    builds: configured.builds,
+                });
+                let asked = crate::store::Caps {
+                    lanes: lanes.unwrap_or(set.lanes),
+                    builds: builds.unwrap_or(set.builds),
+                };
+                store.set_caps(on, asked)?;
+                let effective = dispatcher::apply_caps(&store, &self.config, &self.shared, on)?;
+                let mut text = format!("{on}: lanes {}, builds {}", asked.lanes, asked.builds);
+                if effective != asked {
+                    text.push_str(&format!(
+                        "; in effect lanes {}, builds {}: the host's ceiling",
+                        effective.lanes, effective.builds
+                    ));
+                }
+                let value = json!({
+                    "host": on,
+                    "asked": { "lanes": asked.lanes, "builds": asked.builds },
+                    "effective": { "lanes": effective.lanes, "builds": effective.builds },
+                });
+                Ok(Output {
+                    value,
+                    text,
+                    code: 0,
+                    raw: false,
+                })
+            }
             Command::Status { role: None, .. } => self.status(),
             Command::Job {
-                command: JobCommand::Stop { ticket, by },
+                command: JobCommand::Stop { ticket, by, why },
             } => {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
-                stop_jobs(&store, *ticket, by, &|key| {
+                // What the worktree held, read before anything is stopped. A
+                // ticket with no worktree has nothing to read; one whose
+                // worktree cannot be read is not stopped, since the stop
+                // would be recorded without what it must record.
+                let state = self.lanes.worktree_state(*ticket).map_err(|error| {
+                    CliError::Service(format!(
+                        "{ticket}'s worktree could not be read, so no job was stopped: {error}"
+                    ))
+                })?;
+                stop_jobs(&store, *ticket, by, why, state, &|key| {
                     self.lanes.stop_job(*ticket, key)
                 })
             }
+            Command::Restart {
+                command: RestartCommand::Role { role },
+            } => {
+                if !self.config.role_names().contains(&role.as_str()) {
+                    return Err(CliError::Service(format!("no role is named {role}")));
+                }
+                // debt: no role activation runs through yardd's job runner
+                // until roles.md R5's runner; then this cancels the role's
+                // running one. Upgrade with R5, as the console's button.
+                Err(CliError::Service(format!("{role} has nothing running")))
+            }
+            Command::Restart {
+                command: RestartCommand::Workers,
+            } => {
+                let (up, down) = super::workers_up(&self.config, &self.shared);
+                let missed = super::restart_workers(&self.shared, &up);
+                let reached: Vec<String> = up
+                    .iter()
+                    .filter(|host| !missed.contains(host))
+                    .cloned()
+                    .collect();
+                let text = super::restart_text(&reached, &down, &missed);
+                if !reached.is_empty() {
+                    let store = Store::open_configured(&self.config, self.clock.clone())?;
+                    store.action_post(&caller.actor.name(), None, &text)?;
+                }
+                Ok(Output {
+                    value: json!({ "restarted": reached, "not_reached": missed, "down": down }),
+                    text,
+                    code: 0,
+                    raw: false,
+                })
+            }
+            Command::Lane {
+                command: LaneCommand::Stop { ticket, by, why },
+            } => self.stop_lane(*ticket, named(by)?, why),
             Command::Wait {
                 for_name,
                 after,
@@ -422,6 +549,60 @@ impl Server {
                 execute_store_guarded(command, &store, &self.config, stdin, &guard)
             }
         }
+    }
+
+    /// `yard lane stop`: the console's stop-lane press for a caller that
+    /// holds no passkey. Parks a claimed, unparked ticket `stopped`, under
+    /// the same fence, then cancels its running jobs through the job runner.
+    /// A ticket waiting on CI can be stopped.
+    fn stop_lane(&self, id: TicketId, by: &str, why: &str) -> Result<Output, CliError> {
+        let why = stop_why(why)?;
+        // Held from before the park until the scan below is done: a job
+        // start already past its read of the record has its job started
+        // first, and one after reads the park and starts nothing.
+        let fence = self.shared.starts.stop(id);
+        let store = Store::open_configured(&self.config, self.clock.clone())?;
+        if store.ticket(id)?.state == TicketState::Closed {
+            return Err(CliError::Service(format!("{id} is closed")));
+        }
+        if !store.is_claimed(id)? {
+            return Err(CliError::Service(format!("{id} is not running")));
+        }
+        if store.parks()?.iter().any(|park| park.ticket == id) {
+            return Err(CliError::Service(format!("{id} is already parked")));
+        }
+        // What the worktree held, read before anything is stopped, as for
+        // `yard job stop`: a worktree that cannot be read stops nothing.
+        let state = self.lanes.worktree_state(id).map_err(|error| {
+            CliError::Service(format!(
+                "{id}'s worktree could not be read, so nothing was stopped: {error}"
+            ))
+        })?;
+        record_lane_stop(&store, id, by, why, state.as_ref())?;
+        dispatcher::park_here(
+            &store,
+            id,
+            ParkReason::Stopped,
+            format!("{by} stopped the lane with `yard lane stop`: {why}"),
+        )?;
+        let stopped = self.lanes.stop_jobs(id, None, &self.shared);
+        let pending = {
+            let mut state = self.shared.lock();
+            dispatcher::note_stop(&mut state, id, &stopped);
+            state.unstopped.values().any(|ticket| *ticket == id)
+        };
+        drop(fence);
+        store.action_post(by, Some(id), &format!("Stopped {id}"))?;
+        let mut text = format!("Stopped {id}; it is parked");
+        if stopped.is_err() || pending {
+            text.push_str(". Its job did not stop yet, and yardd tries again");
+        }
+        Ok(Output {
+            value: json!({ "ticket": id.to_string(), "parked": "stopped", "job_pending": pending }),
+            text,
+            code: 0,
+            raw: false,
+        })
     }
 
     fn status(&self) -> Result<Output, CliError> {
@@ -704,6 +885,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             | TicketCommand::Close { .. }
             | TicketCommand::Tier { .. }
             | TicketCommand::Priority { .. }
+            | TicketCommand::FixesMain { .. }
             | TicketCommand::Block { .. }
             | TicketCommand::Unblock { .. } => None,
         },
@@ -725,7 +907,8 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Park { .. }
         | Command::Note { .. }
         | Command::Pause { .. }
-        | Command::Resume
+        | Command::Resume { .. }
+        | Command::Caps { .. }
         | Command::Status { .. }
         | Command::Read { .. }
         | Command::Close { .. }
@@ -740,8 +923,32 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Session { .. }
         | Command::Activation { .. }
         | Command::Job { .. }
+        | Command::Restart { .. }
+        | Command::Lane { .. }
         | Command::GhToken { .. }
         | Command::Credential { .. } => None,
+    }
+}
+
+/// The line a resume posts, or why it is refused: a role may not lift the
+/// owner's pause, and lifting another name's pause needs a reason.
+fn resume_line(
+    name: &str,
+    paused_by: &str,
+    role: bool,
+    why: Option<&str>,
+) -> Result<String, CliError> {
+    if role && paused_by == "owner" {
+        return Err(CliError::Service(
+            "the owner paused launching: a role does not lift it; ask the owner".to_string(),
+        ));
+    }
+    match why {
+        Some(why) => Ok(format!("Resumed launching: {why}")),
+        None if paused_by.is_empty() || paused_by == name => Ok("Resumed launching".to_string()),
+        None => Err(CliError::Usage(format!(
+            "{paused_by} paused launching: give --why, which is sent to them"
+        ))),
     }
 }
 
@@ -774,12 +981,16 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Job {
             command: JobCommand::Stop { by, .. },
         }
+        | Command::Lane {
+            command: LaneCommand::Stop { by, .. },
+        }
         | Command::Ticket {
             command:
                 TicketCommand::Close { by, .. }
                 | TicketCommand::Tier { by, .. }
                 | TicketCommand::Edit { by, .. }
-                | TicketCommand::Priority { by, .. },
+                | TicketCommand::Priority { by, .. }
+                | TicketCommand::FixesMain { by, .. },
         }
         | Command::Park {
             command: ParkCommand::Move { by, .. },

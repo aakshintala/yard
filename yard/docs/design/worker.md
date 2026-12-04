@@ -115,7 +115,7 @@ A ticket's host is recorded before anything touches its disk: the Claim step app
 
 ## 6. Lane cap and build slots per host
 
-Both caps already exist per host: `[hosts.<name>] lanes` and `builds` in the config, and the `slots` table that flywheel sets. What changes is that the dispatcher reads them for every host instead of only `[service] host`.
+Both caps already exist per host: `[hosts.<name>] lanes` and `builds` in the config, and the `slots` table that a role sets with `yard caps`, never above the worker's `capacity`. What changes is that the dispatcher reads them for every host instead of only `[service] host`.
 
 - Effective cap for a host = the lower of flywheel's cap (`slots`, else config) and the worker's `capacity`. The host's ceiling lets whoever runs it lower the load without touching `yardd`.
 - A connected worker that has not yet sent its first `capacity` has zero lanes and zero builds: nothing starts or builds on the configured limits, which its ceiling may be below. Until yardd has read that `capacity`, a launch on the connection fails as on a down host and the pass waits, so a build slot taken on the caps of a moment before (the host down, or an earlier connection) starts nothing over the new ceiling.
@@ -248,7 +248,7 @@ Depends on: W1.
 Done when:
 - The `git` message and `RemoteGit` (in `src/ports/git/remote.rs`) cover all ten `Git` methods; `PortError` kinds survive the trip.
 - `yardd` uses `RemoteGit` for a worker host. The W1 rule that `clones` and `worktrees` match is removed.
-- `git` calls take the ticket's lock and do nothing if their connection has dropped; `remove_worktree` writes the `closed/<ticket>` tombstone and later calls for that ticket, but the two cleanup calls, fail, as does a `launch` for it at the moment of start. A test sends `push` after `remove_worktree` and `delete_branch` and the branch stays gone.
+- `git` calls take the ticket's lock and do nothing if their connection has dropped; `remove_worktree` writes the `closed/<ticket>` tombstone and later calls for that ticket, but the cleanup calls (`remove_worktree`, `delete_branch`, `save_closed`, `delete_closed`), fail, as does a `launch` for it at the moment of start. A test sends `push` after `remove_worktree` and `delete_branch` and the branch stays gone. `save_closed` after the tombstone saves nothing and succeeds, so a close that died between the removal and its event finishes; a test sends it.
 - The W1 end-to-end test runs a ticket from claim through `push.done`, with the worker's roots in a temp dir that `yardd`'s config does not name.
 
 ### W4. Caps and placement per host

@@ -88,6 +88,23 @@ impl Lanes for FakeLanes {
         Ok(self.jobs.lock().unwrap().stop(key)?)
     }
 
+    fn delete_closed(&self, ticket: TicketId) -> Result<(), ConductorError> {
+        use yard::ports::git::Git;
+        Ok(self
+            .git
+            .lock()
+            .unwrap()
+            .delete_closed("example/widgets", ticket)?)
+    }
+
+    fn worktree_state(
+        &self,
+        ticket: TicketId,
+    ) -> Result<Option<yard::ports::git::WorktreeState>, ConductorError> {
+        use yard::ports::git::Git;
+        Ok(self.git.lock().unwrap().state("example/widgets", ticket)?)
+    }
+
     fn adopt(
         &self,
         ticket: TicketId,
@@ -263,7 +280,9 @@ const WAIT: Duration = Duration::from_secs(61);
 
 #[test]
 fn passes_launch_up_to_the_lane_cap_and_waits_run_again_later() {
-    let mut world = World::new("cap");
+    // The host may run three; a role lowers it to two first.
+    let mut world = World::with("cap", |text| text.replace("lanes = 2", "lanes = 3"));
+    world.ask(&["caps", "--host", "lane-host", "--lanes", "2"]);
     world.pending_ci();
     let [a, b, c] = ["a", "b", "c"].map(|title| world.ticket(title, TicketKind::Task));
 
@@ -275,13 +294,44 @@ fn passes_launch_up_to_the_lane_cap_and_waits_run_again_later() {
     world.clock.advance(WAIT);
     assert_eq!(world.tick(), [a, b]);
 
-    // Flywheel raises the cap in the store; the third starts.
-    let caps = Caps {
-        lanes: 3,
-        builds: 1,
-    };
-    world.store.set_caps("lane-host", caps).unwrap();
+    // A role raises the cap back; the third starts.
+    let raised = world.ask(&["caps", "--host", "lane-host", "--lanes", "3"]);
+    assert_eq!(raised.text, "lane-host: lanes 3, builds 1");
     assert_eq!(world.tick(), [c]);
+}
+
+/// Identities ticket 17: a cap over an in-process host's configured
+/// `lanes` and `builds` is kept as asked but never takes effect above them.
+#[test]
+fn a_cap_over_an_in_process_hosts_config_takes_effect_at_the_config() {
+    let mut world = World::new("cap-bound");
+    world.pending_ci();
+    let [a, b, _c] = ["a", "b", "c"].map(|title| world.ticket(title, TicketKind::Task));
+
+    let raised = world.ask(&[
+        "caps",
+        "--host",
+        "lane-host",
+        "--lanes",
+        "9",
+        "--builds",
+        "7",
+    ]);
+
+    assert_eq!(
+        raised.text,
+        "lane-host: lanes 9, builds 7; in effect lanes 2, builds 1: the host's ceiling"
+    );
+    assert_eq!(
+        world.store.caps("lane-host").unwrap(),
+        Some(Caps {
+            lanes: 9,
+            builds: 7
+        })
+    );
+    assert_eq!(world.tick(), [a, b]);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [a, b]);
 }
 
 /// A held ticket whose last record is a park takes no lane; unparked, it
@@ -504,7 +554,7 @@ fn job_stop_records_the_stop_then_stops_the_tickets_running_job() {
     let run = world.store.start_run(a, "lane-host").unwrap();
     let job = world.store.new_job(run, a, JobKind::Build).unwrap();
 
-    let stopped = world.ask(&["job", "stop", "t-1"]);
+    let stopped = world.ask(&["job", "stop", "t-1", "--why", "testing"]);
 
     assert!(
         stopped.text.starts_with("stopped build job"),
@@ -517,6 +567,79 @@ fn job_stop_records_the_stop_then_stops_the_tickets_running_job() {
     assert_eq!(last.payload["job"], job.id.0);
     assert_eq!(last.payload["by"], "admin");
     assert_eq!(world.lanes.jobs.lock().unwrap().stopped(), [job.key]);
+}
+
+/// `yard lane stop` is a stop like `yard job stop`: it records `job.stopped`
+/// with the reason and the worktree's head, and reports to flywheel.
+#[test]
+fn a_lane_stop_records_the_stop_and_reports_it_to_flywheel() {
+    use yard::store::{PostFilter, PostKind};
+
+    let world = World::new("lane-stop-records");
+    let a = world.ticket("a", TicketKind::Task);
+    world
+        .store
+        .claim(a, "run@lane-host", Duration::from_secs(3600))
+        .unwrap();
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    let job = world.store.new_job(run, a, JobKind::Build).unwrap();
+
+    world.ask(&["lane", "stop", "t-1", "--why", "wrong approach"]);
+
+    let events = world.store.events(a).unwrap();
+    let names: Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
+    assert_eq!(names, ["job.stopped", "parked"]);
+    assert_eq!(events[0].payload["job"], job.id.0);
+    assert_eq!(events[0].payload["by"], "admin");
+    assert_eq!(events[0].payload["why"], "wrong approach");
+    let reports = world
+        .store
+        .read_posts(&PostFilter {
+            addressee: "flywheel",
+            after: 0,
+            kind: Some(PostKind::Report),
+            open_questions: false,
+        })
+        .unwrap();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert!(reports[0].body.contains("wrong approach"));
+}
+
+/// Identities ticket 17: yardd deletes the ref a close saved unmerged work
+/// to 30 days after the close, not after the save: a save comes first and a
+/// later step of the close can take days.
+#[test]
+fn yardd_deletes_a_closes_saved_work_30_days_after_the_close_not_the_save() {
+    let mut world = World::new("saved-work");
+    let a = world.ticket("a", TicketKind::Task);
+    let day = |days: u64| Duration::from_secs(days * 24 * 60 * 60);
+    let saved = json!({"reference": "refs/yard/closed/t-1", "commit": "abc123"});
+    world.store.append_event(a, "close.saved", &saved).unwrap();
+
+    // The close finishes on day 29.
+    world.clock.advance(day(29));
+    world
+        .store
+        .append_event(a, "after_merge.done", &json!({"unblocked": []}))
+        .unwrap();
+    world.store.close_ticket(a).unwrap();
+
+    // Day 31 is 31 days after the save and 2 after the close: kept.
+    world.clock.advance(day(2));
+    world.tick();
+    assert_eq!(world.last_event(a), "after_merge.done");
+
+    // 30 days after the close.
+    world.clock.advance(day(28) + WAIT);
+    world.tick();
+    assert_eq!(world.last_event(a), "close.saved_deleted");
+    world.clock.advance(WAIT);
+    world.tick();
+    let deletions = world.store.events(a).unwrap();
+    let deletions = deletions
+        .iter()
+        .filter(|event| event.name == "close.saved_deleted");
+    assert_eq!(deletions.count(), 1);
 }
 
 #[test]
@@ -814,7 +937,7 @@ fn a_cli_pause_reports_its_by_or_admin_as_who_paused() {
     let world = World::new("pause-by");
     world.ask(&["pause", "--by", "flywheel"]);
     assert_eq!(world.shared.lock().paused_by.as_deref(), Some("flywheel"));
-    world.ask(&["resume"]);
+    world.ask(&["resume", "--why", "the box is back"]);
     assert_eq!(world.shared.lock().paused_by, None);
     world.ask(&["pause"]);
     assert_eq!(world.shared.lock().paused_by.as_deref(), Some("admin"));
@@ -838,9 +961,22 @@ fn a_cli_pause_writes_an_action_post_from_its_actor_and_a_repeat_writes_none() {
             "Paused launching: maintenance".to_string()
         )]
     );
-    world.ask(&["pause", "--reason", "maintenance"]);
-    assert_eq!(lines().len(), 2, "another actor is a change");
-    assert_eq!(lines()[1].0, "admin");
+    // Another actor does not take the pause over: it is refused, writes no
+    // post and leaves the pause flywheel's.
+    let cli =
+        Cli::try_parse_from(["yard", "--config", "c", "pause", "--reason", "maintenance"]).unwrap();
+    let request = Request {
+        command: cli.command,
+        stdin: String::new(),
+        token: None,
+    };
+    let response = world.server().answer(&request);
+    assert!(
+        matches!(&response, Response::Error(error) if error.contains("already paused by flywheel")),
+        "{response:?}"
+    );
+    assert_eq!(lines().len(), 1);
+    assert_eq!(world.shared.lock().paused_by.as_deref(), Some("flywheel"));
 }
 
 #[test]
@@ -880,6 +1016,242 @@ fn red_main_stops_new_launches_and_holds_merges() {
     world.clock.advance(WAIT);
     assert_eq!(world.tick(), [a, b]);
     assert_eq!(world.last_event(a), "after_merge.done");
+}
+
+/// Order O3 (`docs/design/order.md`, section 4): mark `ticket` as the fix
+/// for its repo's red main.
+fn mark_fixes_main(world: &World, ticket: TicketId, why: &str) {
+    let ticket = ticket.to_string();
+    let args = [
+        "ticket",
+        "fixes-main",
+        &ticket,
+        "--by",
+        "surveyor",
+        "--why",
+        why,
+    ];
+    world.ask(&args);
+}
+
+/// The `main.hold_passed` steps recorded on `ticket`, oldest first.
+fn hold_passed(world: &World, ticket: TicketId) -> Vec<String> {
+    let events = world.store.events(ticket).unwrap();
+    events
+        .iter()
+        .filter(|event| event.name == "main.hold_passed")
+        .map(|event| event.payload["step"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The bodies of `yardd`'s reports to the owner.
+fn reports(world: &World) -> Vec<String> {
+    let mut posts = world.store.posts_since(Timestamp(0)).unwrap();
+    posts.retain(|post| post.kind == yard::store::PostKind::Report && post.sender == "yardd");
+    posts.into_iter().map(|post| post.body).collect()
+}
+
+#[test]
+fn on_a_red_main_a_marked_ticket_starts_and_merges_and_an_unmarked_urgent_one_does_neither() {
+    let mut world = World::new("fixes-main");
+    world.pending_ci();
+    // In flight before main turns red: it waits at its merge.
+    let flying = world.ticket("in flight", TicketKind::Task);
+    set_priority(&world, flying, "urgent", Some("checks fail on it"));
+    assert_eq!(world.tick(), [flying]);
+
+    world.lanes.green.store(false, Ordering::SeqCst);
+    let urgent = world.ticket("urgent", TicketKind::Task);
+    set_priority(&world, urgent, "urgent", Some("a reviewer is broken"));
+    let fix = world.ticket("fix", TicketKind::Task);
+    mark_fixes_main(&world, fix, "test x fails on main");
+    world.pr_green_at_pushed_head();
+    world.clock.advance(WAIT);
+    // The marked ticket starts; the unmarked urgent one does not.
+    assert_eq!(world.tick(), [flying, fix]);
+    assert_eq!(world.last_event(flying), "review.done");
+    assert!(world.store.events(urgent).unwrap().len() == 1);
+    assert_eq!(hold_passed(&world, fix), ["start"]);
+    assert_eq!(
+        reports(&world),
+        [format!(
+            "{fix} started while main is red, as its fix (marked by surveyor: test x fails on main)"
+        )]
+    );
+
+    // The fix's checks pass: it merges through the hold; the other waits.
+    {
+        let head = world.lanes.git.lock().unwrap().pushed().last().cloned();
+        let passed = FakeGitHub::snapshot(&head.unwrap(), CheckState::Passed);
+        let github = world.lanes.github.lock().unwrap();
+        github.set_pr(yard::types::PrNumber(2), passed).unwrap();
+    }
+    world.clock.advance(WAIT);
+    let launched = world.tick();
+    assert!(
+        launched.contains(&fix) && !launched.contains(&urgent),
+        "{launched:?}"
+    );
+    assert_eq!(world.last_event(fix), "after_merge.done");
+    assert_eq!(world.last_event(flying), "review.done");
+    assert_eq!(hold_passed(&world, fix), ["start", "merge"]);
+    assert_eq!(reports(&world).len(), 1, "one report per mark");
+    // The mark is gone once the ticket closes.
+    let closed = world.store.ticket(fix).unwrap();
+    assert_eq!(closed.state, yard::store::TicketState::Closed);
+    assert!(!closed.fixes_main);
+
+    world.lanes.green.store(true, Ordering::SeqCst);
+    world.clock.advance(WAIT);
+    let launched = world.tick();
+    assert!(
+        launched.contains(&flying) && launched.contains(&urgent),
+        "{launched:?}"
+    );
+    assert_eq!(world.last_event(flying), "after_merge.done");
+}
+
+#[test]
+fn a_merge_first_under_the_mark_is_reported_as_merged() {
+    let mut world = World::new("fixes-merge");
+    world.pending_ci();
+    let fix = world.ticket("fix", TicketKind::Task);
+    assert_eq!(world.tick(), [fix]);
+    world.lanes.green.store(false, Ordering::SeqCst);
+    mark_fixes_main(&world, fix, "the base is broken");
+    world.pr_green_at_pushed_head();
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [fix]);
+    assert_eq!(world.last_event(fix), "after_merge.done");
+    assert_eq!(hold_passed(&world, fix), ["merge"]);
+    assert_eq!(
+        reports(&world),
+        [format!(
+            "{fix} merged while main is red, as its fix (marked by surveyor: the base is broken)"
+        )]
+    );
+}
+
+/// Make every write of a `main.hold_passed` record fail, as a busy database
+/// does, or let them through again.
+fn fail_hold_records(world: &World, fail: bool) {
+    let db = rusqlite::Connection::open(&world.config().database).unwrap();
+    let sql = match fail {
+        true => {
+            "CREATE TRIGGER no_hold_passed BEFORE INSERT ON events
+             WHEN NEW.name = 'main.hold_passed'
+             BEGIN SELECT RAISE(ABORT, 'database is busy'); END;"
+        }
+        false => "DROP TRIGGER no_hold_passed;",
+    };
+    db.execute_batch(sql).unwrap();
+}
+
+#[test]
+fn a_merge_whose_record_cannot_be_written_is_held_not_made_unrecorded() {
+    let mut world = World::new("fixes-merge-record");
+    world.pending_ci();
+    let fix = world.ticket("fix", TicketKind::Task);
+    assert_eq!(world.tick(), [fix]);
+    world.lanes.green.store(false, Ordering::SeqCst);
+    mark_fixes_main(&world, fix, "the base is broken");
+    world.pr_green_at_pushed_head();
+    fail_hold_records(&world, true);
+    world.clock.advance(WAIT);
+    world.tick();
+    // GitHub was not asked to merge, and the owner was told nothing.
+    assert_ne!(world.last_event(fix), "after_merge.done");
+    assert!(hold_passed(&world, fix).is_empty());
+    assert!(reports(&world).is_empty());
+
+    fail_hold_records(&world, false);
+    world.clock.advance(WAIT);
+    world.tick();
+    assert_eq!(world.last_event(fix), "after_merge.done");
+    assert_eq!(hold_passed(&world, fix), ["merge"]);
+    assert_eq!(reports(&world).len(), 1);
+}
+
+#[test]
+fn a_start_whose_record_cannot_be_written_is_tried_again_and_told_once_it_is() {
+    let mut world = World::new("fixes-start-record");
+    world.pending_ci();
+    world.lanes.green.store(false, Ordering::SeqCst);
+    let fix = world.ticket("fix", TicketKind::Task);
+    mark_fixes_main(&world, fix, "the base is broken");
+    let before = world.store.events(fix).unwrap().len();
+    fail_hold_records(&world, true);
+    world.tick();
+    // The pass failed before it did anything: no claim, no report.
+    assert!(hold_passed(&world, fix).is_empty());
+    assert!(reports(&world).is_empty());
+    assert_eq!(world.store.events(fix).unwrap().len(), before);
+
+    fail_hold_records(&world, false);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [fix]);
+    assert_eq!(hold_passed(&world, fix), ["start"]);
+    assert_eq!(reports(&world).len(), 1);
+}
+
+#[test]
+fn a_marked_ticket_is_urgent_first_only_while_main_is_red() {
+    let mut world = World::new("fixes-order");
+    world.pending_ci();
+    let ready = |world: &World| -> Vec<(TicketId, String)> {
+        let ordered = world.store.ready_ordered().unwrap();
+        ordered
+            .into_iter()
+            .map(|(ticket, effective)| (ticket.id, effective.level.to_string()))
+            .collect()
+    };
+    let [old, urgent, fix, later] =
+        ["old", "urgent", "fix", "later"].map(|title| world.ticket(title, TicketKind::Task));
+    let blocker = world.ticket("blocker", TicketKind::Task);
+    world.store.block(old, blocker).unwrap();
+    set_priority(&world, urgent, "urgent", Some("set first"));
+    world.clock.advance(Duration::from_secs(1));
+    mark_fixes_main(&world, later, "marked first");
+    world.clock.advance(Duration::from_secs(1));
+    mark_fixes_main(&world, fix, "marked second");
+    world.store.block(fix, blocker).unwrap();
+    world.store.unblock(old, blocker).unwrap();
+
+    // Green: the mark adds nothing.
+    let normal = |id| (id, "normal".to_string());
+    assert_eq!(
+        ready(&world),
+        [
+            (urgent, "urgent".to_string()),
+            normal(old),
+            normal(later),
+            normal(blocker)
+        ]
+    );
+
+    // Red: the marked tickets lead, by the time each was marked, ahead of
+    // the older urgent one; the blocker of a marked ticket inherits urgent.
+    world.store.record_main("example/widgets", true).unwrap();
+    let first = |id| (id, "urgent".to_string());
+    assert_eq!(
+        ready(&world),
+        [first(later), first(urgent), first(blocker), normal(old)]
+    );
+    let effective = world.store.effective_priority(blocker).unwrap();
+    assert_eq!(effective.from, Some(fix));
+
+    // Green again: back to its own level.
+    world.store.record_main("example/widgets", false).unwrap();
+    assert_eq!(ready(&world)[0], first(urgent));
+
+    // Paused, a marked ticket does not start on a red main.
+    world.lanes.green.store(false, Ordering::SeqCst);
+    world.ask(&["pause"]);
+    assert_eq!(world.tick(), []);
+    world.ask(&["resume"]);
+    // The blocker of the marked ticket is held as any other ticket.
+    let launched = world.tick();
+    assert_eq!(launched, [later]);
 }
 
 /// Order O1 (`docs/design/order.md`, section 3).
@@ -3404,7 +3776,7 @@ fn under_on_by_must_be_the_caller_and_an_absent_one_is_the_caller() {
 
 /// `yard settle` with no `--by`, through a real surveyor park.
 #[test]
-fn under_on_settle_is_surveyors_and_carries_its_name() {
+fn under_on_settle_is_any_roles_and_carries_its_name() {
     let mut world = enforcing("on-settle", "on");
     let a = world.ticket("a", TicketKind::Task);
     {
@@ -3437,20 +3809,16 @@ fn under_on_settle_is_surveyors_and_carries_its_name() {
     assert_eq!(events.last().unwrap().payload["reason"], "surveyor");
 
     let args = ["settle", "t-1", "1", "--text", "It refuses."];
-    for role in ["flywheel", "switchyard"] {
-        let token = role_token(&world, role);
-        let error = refusal(ask_as(&world, &args, role_uid(), Some(&token)));
-        assert!(error.contains("may not settle findings"), "{error}");
-    }
     let lane = lane_token(&world, a);
     let error = refusal(ask_as(&world, &args, own() + 3, Some(&lane)));
     assert!(error.contains("may not settle findings"), "{error}");
     assert_eq!(world.last_event(a), "parked");
 
-    let surveyor = role_token(&world, "surveyor");
-    let settled = ask_as(&world, &args, role_uid(), Some(&surveyor));
+    // Any role settles, not only the surveyor the park went to.
+    let switchyard = role_token(&world, "switchyard");
+    let settled = ask_as(&world, &args, role_uid(), Some(&switchyard));
     assert!(matches!(settled, Response::Ok(_)), "{settled:?}");
-    assert_eq!(last_by(&world, a), ("unparked".into(), "surveyor".into()));
+    assert_eq!(last_by(&world, a), ("unparked".into(), "switchyard".into()));
 }
 
 /// [`enforcing`] under `on`, with `tables` added to the config.
@@ -3474,44 +3842,12 @@ fn enforcing_with(name: &str, tables: &str) -> World {
     connect_worker(world)
 }
 
+/// Identities ticket 17: a role named only in the config holds every role
+/// command. It settles, closes, pauses, raises a cap, cancels a job and
+/// moves another role's park.
 #[test]
-fn a_role_named_only_in_the_config_posts_and_is_refused_settle_and_close() {
-    let world = enforcing_with("on-config-role", "\n[roles.coordinator]\n");
-    let a = world.ticket("a", TicketKind::Task);
-    let token = role_token(&world, "coordinator");
-    assert!(token.starts_with("yard_role_"));
-    let post = [
-        "post",
-        "--from",
-        "coordinator",
-        "--to",
-        "all",
-        "--kind",
-        "note",
-        "--text",
-        "Hello.",
-    ];
-    let posted = ask_as(&world, &post, role_uid(), Some(&token));
-    let Response::Ok(posted) = posted else {
-        panic!("{posted:?}")
-    };
-    // Records carry the bare name; the token's identity is `role:<name>`.
-    assert_eq!(posted.value["sender"], "coordinator");
-    let settle = ["settle", "t-1", "1", "--text", "R"];
-    let error = refusal(ask_as(&world, &settle, role_uid(), Some(&token)));
-    assert!(error.contains("may not settle findings"), "{error}");
-    let close = ["ticket", "close", "t-1", "--note", "split"];
-    let error = refusal(ask_as(&world, &close, role_uid(), Some(&token)));
-    assert!(error.contains("may not close a ticket"), "{error}");
-    assert!(world.store.events(a).unwrap().is_empty());
-}
-
-#[test]
-fn a_role_granted_settle_by_the_config_settles() {
-    let mut world = enforcing_with(
-        "on-config-role-settle",
-        "\n[roles.coordinator]\nmay = [\"settle\"]\n",
-    );
+fn a_role_named_only_in_the_config_holds_every_role_command() {
+    let mut world = enforcing_with("on-config-role", "\n[roles.coordinator]\n");
     let a = world.ticket("a", TicketKind::Task);
     {
         let jobs = world.lanes.jobs.lock().unwrap();
@@ -3541,16 +3877,345 @@ fn a_role_granted_settle_by_the_config_settles() {
     }
     assert_eq!(world.last_event(a), "parked");
     let token = role_token(&world, "coordinator");
-    let close = ["ticket", "close", "t-1", "--note", "split"];
-    let error = refusal(ask_as(&world, &close, role_uid(), Some(&token)));
-    assert!(error.contains("may not close a ticket"), "{error}");
-    let settle = ["settle", "t-1", "1", "--text", "It refuses."];
-    let settled = ask_as(&world, &settle, role_uid(), Some(&token));
-    assert!(matches!(settled, Response::Ok(_)), "{settled:?}");
+    assert!(token.starts_with("yard_role_"));
+    let ok = |args: &[&str]| match ask_as(&world, args, role_uid(), Some(&token)) {
+        Response::Ok(output) => output,
+        Response::Error(error) => panic!("{args:?}: {error}"),
+    };
+
+    // It posts, as before; records carry the bare name.
+    let posted = ok(&[
+        "post",
+        "--from",
+        "coordinator",
+        "--to",
+        "all",
+        "--kind",
+        "note",
+        "--text",
+        "Hello.",
+    ]);
+    assert_eq!(posted.value["sender"], "coordinator");
+
+    // It settles the park that went to surveyor.
+    ok(&["settle", "t-1", "1", "--text", "It refuses."]);
     assert_eq!(
         last_by(&world, a),
         ("unparked".into(), "coordinator".into())
     );
+
+    // It moves flywheel's park to switchyard.
+    let b = world.ticket("b", TicketKind::Task);
+    park(&world, b, "job_failed");
+    ok(&[
+        "park",
+        "move",
+        "t-2",
+        "--to",
+        "switchyard",
+        "--why",
+        "a runner is down",
+    ]);
+    let moved = world.store.events(b).unwrap();
+    let moved = moved.last().unwrap();
+    assert_eq!(moved.name, "park.moved");
+    assert_eq!(moved.payload["by"], "coordinator");
+
+    // It closes a ticket.
+    ok(&["ticket", "close", "t-2", "--note", "split"]);
+    assert_eq!(
+        last_by(&world, b),
+        ("close.requested".into(), "coordinator".into())
+    );
+
+    // It cancels a running job.
+    let c = world.ticket("c", TicketKind::Task);
+    let run = world.store.start_run(c, "lane-host").unwrap();
+    let job = world.store.new_job(run, c, JobKind::Build).unwrap();
+    ok(&["job", "cancel", "t-3", "--why", "the wrong approach"]);
+    let stopped = world.store.events(c).unwrap();
+    let stopped = stopped.last().unwrap();
+    assert_eq!(stopped.name, "job.stopped");
+    assert_eq!(stopped.payload["job"], job.id.0);
+    assert_eq!(stopped.payload["by"], "coordinator");
+    assert_eq!(stopped.payload["why"], "the wrong approach");
+
+    // It raises a cap.
+    ok(&["caps", "--host", "lane-host", "--lanes", "5"]);
+    assert_eq!(
+        world.store.caps("lane-host").unwrap(),
+        Some(Caps {
+            lanes: 5,
+            builds: 1
+        })
+    );
+
+    // It pauses, and resumes its own pause with no reason.
+    ok(&["pause", "--reason", "maintenance"]);
+    assert_eq!(
+        world.shared.lock().paused_by.as_deref(),
+        Some("coordinator")
+    );
+    ok(&["resume"]);
+    assert!(!world.shared.lock().paused);
+}
+
+/// Identities ticket 17, ruling 2: a role lifts any pause but the owner's.
+/// Lifting another name's pause needs `--why`, is recorded with it, and is
+/// reported to the pauser when the pauser is a role.
+#[test]
+fn a_role_resumes_another_names_pause_with_a_reason_but_not_the_owners() {
+    use yard::store::{PostFilter, PostKind};
+
+    let world = enforcing_with("on-resume", "\n[roles.coordinator]\n");
+    let token = role_token(&world, "coordinator");
+    let as_role = |args: &[&str]| ask_as(&world, args, role_uid(), Some(&token));
+    let pause = |by: &str| {
+        let mut state = world.shared.lock();
+        state.paused = true;
+        state.pause_reason = Some("maintenance".to_string());
+        state.paused_by = Some(by.to_string());
+    };
+
+    pause("owner");
+    let error = refusal(as_role(&["resume", "--why", "it is late"]));
+    assert!(error.contains("ask the owner"), "{error}");
+    assert!(world.shared.lock().paused);
+
+    pause("flywheel");
+    let error = refusal(as_role(&["resume"]));
+    assert!(error.contains("--why"), "{error}");
+    assert!(world.shared.lock().paused);
+    let resumed = as_role(&["resume", "--why", "the box is back"]);
+    assert!(matches!(resumed, Response::Ok(_)), "{resumed:?}");
+    assert!(!world.shared.lock().paused);
+    let reports = world
+        .store
+        .read_posts(&PostFilter {
+            addressee: "flywheel",
+            after: 0,
+            kind: Some(PostKind::Report),
+            open_questions: false,
+        })
+        .unwrap();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_eq!(reports[0].sender, "coordinator");
+    assert!(
+        reports[0].body.contains("the box is back"),
+        "{}",
+        reports[0].body
+    );
+    let mut actions = world.store.posts_since(Timestamp(0)).unwrap();
+    actions.retain(|post| post.kind == PostKind::Action);
+    let last = actions.last().unwrap();
+    assert_eq!(
+        (last.sender.as_str(), last.body.as_str()),
+        ("coordinator", "Resumed launching: the box is back")
+    );
+
+    // admin's pause: lifted with a reason, and no report, admin being no role.
+    pause("admin");
+    let resumed = as_role(&["resume", "--why", "done"]);
+    assert!(matches!(resumed, Response::Ok(_)), "{resumed:?}");
+    let reports = world
+        .store
+        .read_posts(&PostFilter {
+            addressee: "admin",
+            after: 0,
+            kind: Some(PostKind::Report),
+            open_questions: false,
+        })
+        .unwrap();
+    assert!(reports.is_empty(), "{reports:?}");
+}
+
+/// A second `pause` does not take a pause over: the owner's, or another
+/// role's, stays theirs, so a bare `resume` cannot lift it afterwards.
+#[test]
+fn a_role_cannot_take_over_a_pause_another_name_set_by_pausing_again() {
+    let world = enforcing_with("on-pause-takeover", "\n[roles.coordinator]\n");
+    let token = role_token(&world, "coordinator");
+    let as_role = |args: &[&str]| ask_as(&world, args, role_uid(), Some(&token));
+    let pause = |by: &str| {
+        let mut state = world.shared.lock();
+        state.paused = true;
+        state.pause_reason = Some("maintenance".to_string());
+        state.paused_by = Some(by.to_string());
+    };
+
+    pause("owner");
+    let error = refusal(as_role(&["pause", "--reason", "mine now"]));
+    assert!(error.contains("already paused by owner"), "{error}");
+    {
+        let state = world.shared.lock();
+        assert_eq!(state.paused_by.as_deref(), Some("owner"));
+        assert_eq!(state.pause_reason.as_deref(), Some("maintenance"));
+    }
+    let error = refusal(as_role(&["resume"]));
+    assert!(error.contains("ask the owner"), "{error}");
+    assert!(world.shared.lock().paused);
+
+    // Another role's pause: a second role's pause leaves it theirs, and the
+    // bare resume still needs a reason.
+    pause("flywheel");
+    let error = refusal(as_role(&["pause"]));
+    assert!(error.contains("already paused by flywheel"), "{error}");
+    assert_eq!(world.shared.lock().paused_by.as_deref(), Some("flywheel"));
+    let error = refusal(as_role(&["resume"]));
+    assert!(error.contains("--why"), "{error}");
+    assert!(world.shared.lock().paused);
+
+    // One's own pause is changed freely.
+    pause("coordinator");
+    let again = as_role(&["pause", "--reason", "longer"]);
+    assert!(matches!(again, Response::Ok(_)), "{again:?}");
+    assert_eq!(world.shared.lock().pause_reason.as_deref(), Some("longer"));
+}
+
+/// A worktree that cannot be read is not an absent one: `yard job stop`
+/// stops nothing and records nothing, rather than a stop with no evidence.
+#[test]
+fn a_job_stop_whose_worktree_cannot_be_read_stops_nothing() {
+    let world = enforcing_with("on-unreadable-worktree", "\n[roles.coordinator]\n");
+    let token = role_token(&world, "coordinator");
+    let a = world.ticket("a", TicketKind::Task);
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    world.store.new_job(run, a, JobKind::Build).unwrap();
+    let args = ["job", "stop", "t-1", "--why", "wrong approach"];
+
+    world.lanes.git.lock().unwrap().fail_next_state();
+    let error = refusal(ask_as(&world, &args, role_uid(), Some(&token)));
+    assert!(error.contains("could not be read"), "{error}");
+    assert!(error.contains("not a git repository"), "{error}");
+    assert_eq!(world.store.unfinished_jobs(a).unwrap().len(), 1);
+    assert!(world.store.events(a).unwrap().is_empty());
+    assert!(world.lanes.jobs.lock().unwrap().stopped().is_empty());
+
+    // A ticket with no worktree is no failure: the stop is recorded with no
+    // head and no paths.
+    let stopped = ask_as(&world, &args, role_uid(), Some(&token));
+    assert!(matches!(stopped, Response::Ok(_)), "{stopped:?}");
+    assert_eq!(world.last_event(a), "job.stopped");
+}
+
+/// A role stops a lane and restarts the workers from the CLI, as the console's
+/// buttons do; a lane may not.
+#[test]
+fn a_role_stops_a_lane_and_restarts_workers_and_a_lane_may_not() {
+    let world = enforcing_with("on-lane-stop", "\n[roles.coordinator]\n");
+    let token = role_token(&world, "coordinator");
+    let a = world.ticket("a", TicketKind::Task);
+    let b = world.ticket("b", TicketKind::Task);
+    let as_role = |args: &[&str]| ask_as(&world, args, role_uid(), Some(&token));
+    let ok = |args: &[&str]| match as_role(args) {
+        Response::Ok(output) => output,
+        Response::Error(error) => panic!("{args:?}: {error}"),
+    };
+    world
+        .store
+        .claim(a, "run@lane-host", Duration::from_secs(3600))
+        .unwrap();
+
+    // A ticket with no live claim is not a lane.
+    let error = refusal(as_role(&["lane", "stop", "t-2", "--why", "stuck"]));
+    assert!(error.contains("not running"), "{error}");
+
+    // A stop gives its reason.
+    let error = refusal(as_role(&["lane", "stop", "t-1", "--why", "  "]));
+    assert!(error.contains("--why"), "{error}");
+    assert!(world.store.events(a).unwrap().is_empty());
+
+    // A ticket waiting on CI, with no job, is stopped: it parks `stopped`.
+    let stopped = ok(&["lane", "stop", "t-1", "--why", "stuck"]);
+    assert_eq!(stopped.text, "Stopped t-1; it is parked");
+    let events = world.store.events(a).unwrap();
+    let parked = events.last().unwrap();
+    assert_eq!(parked.name, "parked");
+    assert_eq!(parked.payload["reason"], "stopped");
+    assert!(
+        parked.payload["seen"]
+            .as_str()
+            .unwrap()
+            .contains("coordinator"),
+        "{parked:?}"
+    );
+    let actions: Vec<_> = world
+        .store
+        .posts_since(Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .filter(|post| post.kind == yard::store::PostKind::Action)
+        .map(|post| (post.sender, post.body))
+        .collect();
+    assert_eq!(
+        actions,
+        [("coordinator".to_string(), "Stopped t-1".to_string())]
+    );
+    let error = refusal(as_role(&["lane", "stop", "t-1", "--why", "stuck"]));
+    assert!(error.contains("already parked"), "{error}");
+
+    // The workers: the one this world's lane host runs is sent `restart`.
+    let restarted = ok(&["restart", "workers"]);
+    assert_eq!(restarted.text, "Restarted the workers on lane-host");
+    // A role that is not in the config, and a role with nothing running.
+    let error = refusal(as_role(&["restart", "role", "nobody"]));
+    assert!(error.contains("no role is named nobody"), "{error}");
+    let error = refusal(as_role(&["restart", "role", "coordinator"]));
+    assert!(error.contains("nothing running"), "{error}");
+
+    // A lane is refused all three.
+    let lane = lane_token(&world, b);
+    for args in [
+        &["lane", "stop", "t-2", "--why", "stuck"][..],
+        &["restart", "workers"],
+        &["restart", "role", "coordinator"],
+    ] {
+        let error = refusal(ask_as(&world, args, own() + 3, Some(&lane)));
+        assert!(error.contains("may not"), "{args:?}: {error}");
+    }
+}
+
+/// Identities ticket 17: what stays refused to a role holding every role
+/// command: tokens, the owner's passkeys and another role's rows.
+#[test]
+fn a_role_is_still_refused_tokens_passkeys_and_another_roles_rows() {
+    let world = enforcing_with("on-still-refused", "\n[roles.coordinator]\n");
+    let token = role_token(&world, "coordinator");
+    let refused = |args: &[&str]| refusal(ask_as(&world, args, role_uid(), Some(&token)));
+    for args in [
+        &["token", "issue", "--identity", "surveyor"][..],
+        &["token", "list"],
+        &["token", "revoke", "--all"],
+        &["owner", "enroll", "--label", "phone"],
+    ] {
+        refused(args);
+    }
+    let error = refused(&[
+        "lesson",
+        "add",
+        "--role",
+        "flywheel",
+        "--kind",
+        "fact",
+        "--scope",
+        "always",
+        "--evidence",
+        "P-1",
+        "--text",
+        "x",
+    ]);
+    assert!(error.contains("flywheel"), "{error}");
+    let error = refused(&[
+        "commitment",
+        "add",
+        "--role",
+        "flywheel",
+        "--when",
+        "ticket:1:closed",
+        "--then",
+        "T",
+    ]);
+    assert!(error.contains("flywheel"), "{error}");
 }
 
 #[test]
@@ -4843,6 +5508,81 @@ fn a_connected_worker_that_has_sent_no_capacity_has_no_caps_until_it_does() {
             lanes: 1,
             builds: 1
         }
+    );
+}
+
+/// Identities ticket 17: a cap over a worker's `capacity` is kept as asked
+/// but takes effect at the capacity, and `yard caps` prints both.
+#[test]
+fn a_cap_over_a_workers_capacity_takes_effect_at_the_capacity() {
+    use yard::ports::job_runner::remote::Connection;
+    use yard::worker::protocol::Message;
+    let mut world = two_hosts("cap-over-capacity", |text| text);
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _peer = std::net::TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let connection = Arc::new(Connection::new("far-host", tcp.accept().unwrap().0));
+    connection.receive(Message::Capacity {
+        lanes: Some(2),
+        builds: Some(3),
+        repos: vec!["example/widgets".to_string()],
+    });
+    assert!(world.shared.workers.insert(connection));
+
+    let raised = world.ask(&[
+        "caps", "--host", "far-host", "--lanes", "9", "--builds", "9",
+    ]);
+
+    assert_eq!(
+        raised.text,
+        "far-host: lanes 9, builds 9; in effect lanes 2, builds 3: the host's ceiling"
+    );
+    assert_eq!(
+        world.store.caps("far-host").unwrap(),
+        Some(Caps {
+            lanes: 9,
+            builds: 9
+        })
+    );
+    assert_eq!(world.shared.slots("far-host").cap(), 3);
+    // Work placed on the host: three tickets, and the host runs two.
+    world.pending_ci();
+    let placed = json!({"host": "far-host"});
+    let tickets = ["a", "b", "c"].map(|title| {
+        let id = world.ticket(title, TicketKind::Task);
+        world.store.append_event(id, "placed", &placed).unwrap();
+        id
+    });
+    let started = world.tick();
+    assert_eq!(
+        started,
+        tickets[..2],
+        "the host runs more than its capacity"
+    );
+    assert_eq!(
+        world.store.held_by("run@far-host").unwrap(),
+        tickets[..2],
+        "a third lane started on the host"
+    );
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), tickets[..2]);
+    // Lowered under the capacity, the asked cap is the one in effect.
+    let lowered = world.ask(&["caps", "--host", "far-host", "--lanes", "1"]);
+    assert_eq!(
+        lowered.text,
+        "far-host: lanes 1, builds 9; in effect lanes 1, builds 3: the host's ceiling"
+    );
+    let unknown = world.server().answer(&Request {
+        command: Cli::try_parse_from([
+            "yard", "--config", "c", "caps", "--host", "nowhere", "--lanes", "1",
+        ])
+        .unwrap()
+        .command,
+        stdin: String::new(),
+        token: None,
+    });
+    assert!(
+        matches!(unknown, Response::Error(ref error) if error.contains("nowhere")),
+        "{unknown:?}"
     );
 }
 

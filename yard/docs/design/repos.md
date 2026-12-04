@@ -138,12 +138,12 @@ Rejected: reading the required checks from the ruleset alone. A repo may require
 
 | Cap | Where set | Meaning |
 |---|---|---|
-| Host | `[hosts.<name>] lanes`, `builds`; the worker's `capacity`; flywheel through `yard caps` | Everything on the host, as today |
+| Host | `[hosts.<name>] lanes`, `builds`; the worker's `capacity`; any role through `yard caps` | Everything on the host, as today |
 | Repo on a host | `[repos.<name>] lanes`, `builds` | This repo's most on any one host. A repo with no value may use the whole host |
 
 The dispatcher places a ticket only when both the host's cap and the repo's have room. A small repo sharing a host with a large one sets nothing; the large one's ceiling is what keeps a slot free for the small one.
 
-`yard caps --host <h> --lanes <n> --builds <n>` changes a host's caps while the service runs (#184, D25); it is flywheel's and admin's.
+`yard caps --host <h> --lanes <n> --builds <n>` changes a host's caps while the service runs (#184, D25); any role or admin raises or lowers them. A cap never takes effect above the host's ceiling: its worker's `capacity`, or for a host that runs in process its `[hosts.<name>] lanes` and `builds`. `yard caps` prints the effective cap beside the one asked for when they differ (identities.md ticket 17).
 
 Guards stop a full host from taking more work. The worker reports the numbers in each heartbeat:
 

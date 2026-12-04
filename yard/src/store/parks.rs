@@ -55,14 +55,15 @@ fn open_stop(events: &[EventRow]) -> Option<usize> {
 
 /// Whether a record only annotates what the ticket last did: a move changes
 /// who takes a park, a retraction (`decision.retracted`) withdraws an owner
-/// answer, an edit (`ticket.edited`) changes the ticket's text, and a wip
-/// save records where a job's work is kept; none is the ticket doing
-/// anything.
+/// answer, an edit (`ticket.edited`) changes the ticket's text, a mark
+/// (`ticket.fixes_main`) says it fixes a red main, and a wip save records
+/// where a job's work is kept; none is the ticket doing anything.
 pub fn is_annotation(name: &str) -> bool {
     [
         PARK_MOVED,
         super::DECISION_RETRACTED,
         super::TICKET_EDITED,
+        super::TICKET_FIXES_MAIN,
         WIP_SAVED,
         WIP_FAILED,
     ]
@@ -70,7 +71,8 @@ pub fn is_annotation(name: &str) -> bool {
 }
 
 /// The last record of a ticket that is not `park.moved`,
-/// `decision.retracted` or `ticket.edited`, so a check that the last record is a given park
+/// `decision.retracted`, `ticket.edited` or `ticket.fixes_main`, so a check
+/// that the last record is a given park
 /// looks past them.
 pub fn last_record(rows: &[EventRow]) -> Option<&EventRow> {
     rows.iter().rev().find(|row| !is_annotation(&row.name))
@@ -114,7 +116,11 @@ impl ParkRouting {
     /// The taker of a park with `reason` on a ticket `filed_by` filed: the
     /// role whose `parks` list holds the reason, else section 2's table.
     pub fn taker(&self, reason: &str, filed_by: Option<&str>) -> String {
-        if let Some(role) = self.parks.get(reason) {
+        // A stop by hand is flywheel's whatever a config routes: the report
+        // that comes with it goes there too (identities.md ticket 17).
+        if reason != "stopped"
+            && let Some(role) = self.parks.get(reason)
+        {
             return role.clone();
         }
         let taker = match reason {
@@ -340,9 +346,13 @@ impl Store {
             }
             _ => None,
         };
-        let taker = match &kept {
-            Some((root, _)) => root.addressee.clone(),
-            None => self
+        // A park its writer addressed (a close that could not save the
+        // work parks for the closer) keeps that taker.
+        let named = payload["for"].as_str().map(str::to_string);
+        let taker = match (&kept, named) {
+            (Some((root, _)), _) => root.addressee.clone(),
+            (None, Some(named)) => named,
+            (None, None) => self
                 .routing
                 .taker(&reason, self.filed_by(ticket)?.as_deref()),
         };
@@ -1080,6 +1090,20 @@ mod tests {
             .unwrap();
         let events = store.events(id).unwrap();
         assert_eq!(events.last().unwrap().name, PARK_MOVED);
+        assert_eq!(last_record(&events).unwrap().name, "parked");
+    }
+
+    #[test]
+    fn the_last_record_looks_past_a_fixes_main_mark() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        park(&store, id, "questions", "q");
+        store
+            .set_fixes_main(id, true, "surveyor", Some("main is red"))
+            .unwrap();
+        store.set_fixes_main(id, false, "surveyor", None).unwrap();
+        let events = store.events(id).unwrap();
+        assert_eq!(events.last().unwrap().name, "ticket.fixes_main");
         assert_eq!(last_record(&events).unwrap().name, "parked");
     }
 

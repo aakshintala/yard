@@ -170,6 +170,15 @@ pub enum GitCall {
         #[serde(default)]
         imported: Option<String>,
     },
+    State {
+        repo: String,
+    },
+    SaveClosed {
+        repo: String,
+    },
+    DeleteClosed {
+        repo: String,
+    },
 }
 
 impl GitCall {
@@ -198,15 +207,25 @@ impl GitCall {
             GitCall::Worktree { .. }
             | GitCall::WorktreeOn { .. }
             | GitCall::RemoveWorktree { .. }
-            | GitCall::DeleteBranch { .. } => None,
+            | GitCall::DeleteBranch { .. }
+            | GitCall::State { .. }
+            | GitCall::SaveClosed { .. }
+            | GitCall::DeleteClosed { .. } => None,
         }
     }
 
-    /// Whether the call is one of the two a closed ticket still takes.
+    /// Whether the call is one of those a closed ticket still takes: the
+    /// removals, deleting its saved ref 30 days on, and the save a close
+    /// retries. A close that died after the worktree went but before it
+    /// recorded that retries the save, which finds no worktree and does
+    /// nothing; it never makes one.
     pub fn cleanup(&self) -> bool {
         matches!(
             self,
-            GitCall::RemoveWorktree { .. } | GitCall::DeleteBranch { .. }
+            GitCall::RemoveWorktree { .. }
+                | GitCall::DeleteBranch { .. }
+                | GitCall::SaveClosed { .. }
+                | GitCall::DeleteClosed { .. }
         )
     }
 }
