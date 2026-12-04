@@ -528,6 +528,7 @@ pub fn status(
         .map(|(ticket, (repo, why))| json!({"ticket": ticket, "repo": repo, "why": why}))
         .collect();
     let costless = store.jobs_without_cost()?;
+    let at_zero = store.jobs_at_zero()?;
     let value = json!({
         "host": config.service.host,
         "paused": state.paused,
@@ -547,6 +548,7 @@ pub fn status(
         "unplaced": unplaced,
         "keys": state.keys,
         "jobs_without_cost": costless,
+        "jobs_at_zero": at_zero,
     });
     let mut text = match (state.paused, &state.pause_reason) {
         (true, Some(reason)) => format!("launching: paused: {reason}"),
@@ -570,6 +572,9 @@ pub fn status(
     }
     for (step, count) in &costless {
         text += &format!("\njobs_without_cost: {step}\t{count}");
+    }
+    for (step, count) in &at_zero {
+        text += &format!("\njobs_at_zero: {step}\t{count}");
     }
     let now = store.now();
     for park in &parks {

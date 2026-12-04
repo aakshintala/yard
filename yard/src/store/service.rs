@@ -54,6 +54,29 @@ pub struct JobCostMedians {
 }
 
 impl JobCostMedians {
+    fn from_rows(rows: &[CostRow]) -> Self {
+        let mut by_tier: HashMap<(String, String), Vec<f64>> = HashMap::new();
+        let mut by_step: HashMap<String, Vec<f64>> = HashMap::new();
+        for row in rows {
+            let Some(cost) = row.cost_usd else { continue };
+            by_step.entry(row.kind.clone()).or_default().push(cost);
+            if let Some(tier) = &row.tier {
+                let key = (row.kind.clone(), tier.clone());
+                by_tier.entry(key).or_default().push(cost);
+            }
+        }
+        JobCostMedians {
+            by_tier: by_tier
+                .into_iter()
+                .map(|(k, v)| (k, upper_median(v)))
+                .collect(),
+            by_step: by_step
+                .into_iter()
+                .map(|(k, v)| (k, upper_median(v)))
+                .collect(),
+        }
+    }
+
     /// What a job of `kind` run under `tier` with no cost counts as: the
     /// median of its step and tier, else of its step across tiers, else
     /// `None`, which counts as $0.
@@ -222,26 +245,7 @@ impl Store {
     /// each of its merged tickets spent by [`BrakeSpend`].
     pub fn repo_spends(&self, repo: &str) -> Result<RepoSpends, StoreError> {
         let rows = self.cost_rows("tickets.repo = ?1", &repo)?;
-        let mut by_tier: HashMap<(String, String), Vec<f64>> = HashMap::new();
-        let mut by_step: HashMap<String, Vec<f64>> = HashMap::new();
-        for row in &rows {
-            let Some(cost) = row.cost_usd else { continue };
-            by_step.entry(row.kind.clone()).or_default().push(cost);
-            if let Some(tier) = &row.tier {
-                let key = (row.kind.clone(), tier.clone());
-                by_tier.entry(key).or_default().push(cost);
-            }
-        }
-        let medians = JobCostMedians {
-            by_tier: by_tier
-                .into_iter()
-                .map(|(k, v)| (k, upper_median(v)))
-                .collect(),
-            by_step: by_step
-                .into_iter()
-                .map(|(k, v)| (k, upper_median(v)))
-                .collect(),
-        };
+        let medians = JobCostMedians::from_rows(&rows);
         let mut merged = self.conn.prepare(
             "SELECT id FROM tickets WHERE repo = ?1 AND EXISTS (
                  SELECT 1 FROM events
@@ -284,6 +288,34 @@ impl Store {
         let counts = statement
             .query_map([check], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?;
+        Ok(counts)
+    }
+
+    /// How many started jobs with no cost, ended or running, the brake counts
+    /// as $0, by step: those whose repo has no costed job of their step to
+    /// take a median from. Unlike [`Store::jobs_without_cost`], a job counted
+    /// at a median is left out.
+    pub fn jobs_at_zero(&self) -> Result<std::collections::BTreeMap<String, i64>, StoreError> {
+        let check = super::text(&JobKind::Check)?;
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT tickets.repo FROM jobs
+             JOIN runs ON runs.id = jobs.run_id
+             JOIN tickets ON tickets.id = runs.ticket_id
+             WHERE jobs.kind != ?1 AND jobs.handle IS NOT NULL AND jobs.cost_usd IS NULL",
+        )?;
+        let repos: Vec<String> = statement
+            .query_map([check], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut counts = std::collections::BTreeMap::new();
+        for repo in repos {
+            let rows = self.cost_rows("tickets.repo = ?1", &repo)?;
+            let medians = JobCostMedians::from_rows(&rows);
+            for row in rows.iter().filter(|r| r.started && r.cost_usd.is_none()) {
+                if medians.of(&row.kind, row.tier.as_deref()).is_none() {
+                    *counts.entry(row.kind.clone()).or_insert(0) += 1;
+                }
+            }
+        }
         Ok(counts)
     }
 

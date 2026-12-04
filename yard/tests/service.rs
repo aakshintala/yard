@@ -1074,17 +1074,25 @@ fn a_job_with_no_cost_falls_back_to_its_step_then_to_zero() {
 }
 
 /// A job with no cost is counted at a median, or as $0 when its step has
-/// none, so `yard status` shows how many jobs of each step recorded no cost.
+/// none, so `yard status` shows how many jobs of each step recorded no cost,
+/// and how many of them the brake counts as $0.
 #[test]
 fn status_shows_the_jobs_without_cost_per_step() {
     let world = World::new("status-costless");
-    assert_eq!(world.ask(&["status"]).value["jobs_without_cost"], json!({}));
+    let empty = world.ask(&["status"]);
+    assert_eq!(empty.value["jobs_without_cost"], json!({}));
+    assert_eq!(empty.value["jobs_at_zero"], json!({}));
     let ticket = world.ticket("silent", TicketKind::Task);
     spent_on(&world.store, ticket, JobKind::Build, None, None);
     spent_on(&world.store, ticket, JobKind::Build, None, None);
     spent_on(&world.store, ticket, JobKind::Build, None, Some(1.0));
-    // A job never started is not one that recorded no cost.
+    // No diagnose job has a cost: this one is counted as $0.
+    spent_on(&world.store, ticket, JobKind::Diagnose, None, None);
+    // A started job that has not ended counts as $0 too, and the brake sees it.
     let run = world.store.start_run(ticket, "lane-host").unwrap();
+    let running = world.store.new_job(run, ticket, JobKind::Diagnose).unwrap();
+    world.store.set_job_handle(running.id, "job").unwrap();
+    // A job never started is not one that recorded no cost.
     let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
     world
         .store
@@ -1093,12 +1101,84 @@ fn status_shows_the_jobs_without_cost_per_step() {
     world.store.end_run(run, "done").unwrap();
 
     let status = world.ask(&["status"]);
-    assert_eq!(status.value["jobs_without_cost"], json!({"build": 2}));
+    assert_eq!(
+        status.value["jobs_without_cost"],
+        json!({"build": 2, "diagnose": 1})
+    );
+    // The two builds have a costed build to take a median from; both
+    // diagnoses have none.
+    assert_eq!(status.value["jobs_at_zero"], json!({"diagnose": 2}));
     assert!(
         status.text.contains("jobs_without_cost: build\t2"),
         "{}",
         status.text
     );
+    assert!(
+        status.text.contains("jobs_at_zero: diagnose\t2"),
+        "{}",
+        status.text
+    );
+    assert!(
+        !status.text.contains("jobs_at_zero: build"),
+        "{}",
+        status.text
+    );
+}
+
+/// The merged tickets' side is counted the same way: their uncosted jobs
+/// take the median of their step, so a candidate at $2.50 is not past three
+/// times a $1 median.
+#[test]
+fn merged_tickets_estimate_their_jobs_with_no_cost() {
+    let world = World::new("brake-merged-estimate");
+    // The costed builds the median is taken over: five at $1 on a ticket not
+    // merged, enough that the candidates below do not move it.
+    let sample = world.ticket("sample", TicketKind::Task);
+    for _ in 0..5 {
+        spent_on(
+            &world.store,
+            sample,
+            JobKind::Build,
+            Some(Tier::Normal),
+            Some(1.0),
+        );
+    }
+    // Three merged tickets whose build recorded no cost: each is $1.
+    for title in ["m1", "m2", "m3"] {
+        let merged = world.ticket(title, TicketKind::Task);
+        spent_on(
+            &world.store,
+            merged,
+            JobKind::Build,
+            Some(Tier::Normal),
+            None,
+        );
+        let merge = json!({"pr": 1, "commit": "m"});
+        world
+            .store
+            .append_event(merged, "merge.done", &merge)
+            .unwrap();
+    }
+    let within = world.ticket("within", TicketKind::Task);
+    spent_on(
+        &world.store,
+        within,
+        JobKind::Build,
+        Some(Tier::Normal),
+        Some(2.5),
+    );
+    assert_eq!(braked(&world, within), None);
+
+    let past = world.ticket("past", TicketKind::Task);
+    spent_on(
+        &world.store,
+        past,
+        JobKind::Build,
+        Some(Tier::Normal),
+        Some(3.5),
+    );
+    let stop = braked(&world, past).unwrap();
+    assert_eq!(stop["median_cost_usd"], 1.0);
 }
 
 #[test]
