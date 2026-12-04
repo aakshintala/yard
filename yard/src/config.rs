@@ -30,6 +30,10 @@ pub struct Config {
     pub repos: BTreeMap<String, Repo>,
     /// The hosts lanes run on, by name.
     pub hosts: BTreeMap<String, Host>,
+    /// The `[hosts.<name>]` names in the order the file gives them: ties in
+    /// placement go to the earlier.
+    #[serde(skip)]
+    pub host_order: Vec<String>,
     pub github: GitHub,
     pub jobs: Jobs,
     pub models: Models,
@@ -796,6 +800,23 @@ const RESERVED_NAMES: [&str; 3] = ["owner", "admin", "all"];
 pub const DEFAULT_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
 
 impl Config {
+    /// The hosts in the order the config file lists them.
+    pub fn host_order(&self) -> Vec<&String> {
+        let mut hosts: Vec<&String> = self.hosts.keys().collect();
+        hosts.sort_by_key(|host| self.host_order.iter().position(|h| h == *host));
+        hosts
+    }
+
+    /// Whether `host`'s jobs and git run in its worker: it has a
+    /// `worker_token`.
+    pub fn remote(&self, host: &str) -> bool {
+        self.hosts
+            .get(host)
+            .is_some_and(|host| host.worker_token.is_some())
+    }
+}
+
+impl Config {
     /// The roles: the keys of `[roles]` in the order the file gives them,
     /// then the [`DEFAULT_ROLES`] it leaves out, which stay roles. The names
     /// `yard status --role` takes and the console lists; the order is the
@@ -893,7 +914,8 @@ impl Config {
     /// Parse config text, reading relative paths against `base`.
     pub fn parse(text: &str, base: &Path) -> Result<Config, toml::de::Error> {
         let mut config: Config = toml::from_str(text)?;
-        config.role_order = role_order(text)?;
+        config.host_order = table_order(text, "hosts")?;
+        config.role_order = table_order(text, "roles")?;
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;
         for path in [
@@ -1012,15 +1034,25 @@ impl Config {
     }
 }
 
-/// The keys of `[roles]`, in the order the file gives them.
-fn role_order(text: &str) -> Result<Vec<String>, toml::de::Error> {
+/// The keys of `[hosts]` or `[roles]`, in the order the file gives them.
+/// Read as key spans, so a comment on a header or any valid TOML spelling of
+/// the key does not change the order.
+fn table_order(text: &str, table: &str) -> Result<Vec<String>, toml::de::Error> {
+    type Keys = BTreeMap<toml::Spanned<String>, serde::de::IgnoredAny>;
     #[derive(Deserialize)]
-    struct Roles {
+    struct Tables {
         #[serde(default)]
-        roles: BTreeMap<toml::Spanned<String>, serde::de::IgnoredAny>,
+        hosts: Keys,
+        #[serde(default)]
+        roles: Keys,
     }
-    let roles: Roles = toml::from_str(text)?;
-    let mut keys: Vec<_> = roles.roles.into_keys().collect();
+    let tables: Tables = toml::from_str(text)?;
+    let mut keys: Vec<_> = match table {
+        "hosts" => tables.hosts,
+        _ => tables.roles,
+    }
+    .into_keys()
+    .collect();
     keys.sort_by_key(|key| key.span().start);
     Ok(keys.into_iter().map(toml::Spanned::into_inner).collect())
 }
@@ -1042,6 +1074,23 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_order_follows_the_file_whatever_a_header_carries_after_it() {
+        let text = testing::text("yard.db").replacen(
+            "\n[github]\n",
+            "\n[hosts.zed] # primary\nlanes = 1\nbuilds = 1\n\n\
+             [hosts.\"far-host\"]   # remote worker\nlanes = 1\nbuilds = 1\n\n[github]\n",
+            1,
+        );
+        let config = Config::parse(&text, Path::new("etc")).unwrap();
+        let order: Vec<&str> = config
+            .host_order()
+            .into_iter()
+            .map(|h| h.as_str())
+            .collect();
+        assert_eq!(order, ["lane-host", "zed", "far-host"]);
+    }
 
     #[test]
     fn a_full_config_parses_and_relative_paths_follow_the_file() {

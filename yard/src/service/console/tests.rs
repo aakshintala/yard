@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use super::*;
 use crate::ports::clock::fake::FakeClock;
+use crate::service::holder;
 use crate::store::{NewTicket, TicketKind};
 use crate::types::Tier;
 
@@ -160,6 +161,7 @@ fn the_page_and_its_files_are_served_with_their_types() {
         ("/", "text/html; charset=utf-8", INDEX),
         ("/app.js", "text/javascript; charset=utf-8", APP_JS),
         ("/app.css", "text/css; charset=utf-8", APP_CSS),
+        ("/origin.js", "text/javascript; charset=utf-8", ORIGIN_JS),
     ] {
         let answer = get(world.addr, path);
         assert_eq!(status(&answer), "200", "{path}");
@@ -179,6 +181,39 @@ fn the_page_and_its_files_are_served_with_their_types() {
     );
     assert_eq!(body(&head), "");
     assert_eq!(status(&get(world.addr, "/fixtures/system.json")), "404");
+    // Both pages load the notice that sends a loopback reader to the origin.
+    for page in [INDEX, ENROL] {
+        assert!(page.contains(r#"<script src="origin.js"></script>"#));
+        assert!(page.contains(r#"id="origin-notice""#));
+    }
+}
+
+#[test]
+fn the_typeface_is_served_by_yardd() {
+    let world = world("fonts", Duration::from_secs(5));
+    for (path, bytes) in [
+        (
+            "/fonts/AtkinsonHyperlegibleNext-Regular.woff2",
+            FONT_REGULAR,
+        ),
+        ("/fonts/AtkinsonHyperlegibleNext-Bold.woff2", FONT_BOLD),
+    ] {
+        let head = send(
+            world.addr,
+            format!("HEAD {path} HTTP/1.1\r\n\r\n").as_bytes(),
+        );
+        assert_eq!(status(&head), "200", "{path}");
+        assert_eq!(header(&head, "content-type"), Some("font/woff2"));
+        assert_eq!(
+            header(&head, "content-length"),
+            Some(bytes.len().to_string().as_str())
+        );
+    }
+    // The stylesheet names only these files, by a path on this origin.
+    for url in APP_CSS.split("url(").skip(1) {
+        let url = url.split(')').next().unwrap().trim_matches(['"', '\'']);
+        assert!(url.starts_with("fonts/"), "{url}");
+    }
 }
 
 #[test]
@@ -243,7 +278,7 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
         .store
         .claim(ticket, &holder("lane-host"), Duration::from_secs(60))
         .unwrap();
-    world.shared.slots.reserve("build-1", None);
+    world.shared.slots("lane-host").reserve("build-1", None);
     {
         let mut state = world.shared.lock();
         state.paused = true;
@@ -758,8 +793,34 @@ fn a_client_that_sends_slowly_is_dropped_at_its_deadline() {
 }
 
 mod activity;
+mod parks;
 mod passkey;
 mod roles;
 mod tickets;
 mod topics;
 mod writes;
+
+/// The system table's caps are the ones the dispatcher enforces: a worker's
+/// ceiling lowers them, and a worker that has sent no `capacity` has none.
+#[test]
+fn api_system_applies_the_workers_ceiling_to_the_caps() {
+    use crate::ports::job_runner::remote::Connection;
+    use crate::worker::protocol::Message;
+    let world = world("system-ceiling", Duration::from_secs(5));
+    let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _peer = TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let connection = Arc::new(Connection::new("lane-host", tcp.accept().unwrap().0));
+    assert!(world.shared.workers.insert(connection.clone()));
+    let caps = || {
+        let value: Value = serde_json::from_str(body(&get(world.addr, "/api/system"))).unwrap();
+        let host = &value["hosts"][0];
+        (host["lanes"].clone(), host["builds"].clone())
+    };
+    assert_eq!(caps(), (json!(0), json!(0)));
+    connection.receive(Message::Capacity {
+        lanes: Some(1),
+        builds: Some(0),
+        repos: Vec::new(),
+    });
+    assert_eq!(caps(), (json!(1), json!(0)));
+}

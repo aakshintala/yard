@@ -47,6 +47,18 @@ pub struct Connection {
     /// Jobs the worker said ended, by key.
     finished: Mutex<HashMap<String, Ended>>,
     changed: Condvar,
+    /// The host's own ceiling from its latest `capacity`; `None` until one
+    /// arrives.
+    capacity: Mutex<Option<Capacity>>,
+}
+
+/// A worker's `capacity`: its ceilings (`None` is none) and the repos it
+/// has clones of.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Capacity {
+    pub lanes: Option<u32>,
+    pub builds: Option<u32>,
+    pub repos: Vec<String>,
 }
 
 impl Connection {
@@ -59,7 +71,16 @@ impl Connection {
             pending: Mutex::new(HashMap::new()),
             finished: Mutex::new(HashMap::new()),
             changed: Condvar::new(),
+            capacity: Mutex::new(None),
         }
+    }
+
+    /// The host's latest `capacity`, if it sent one.
+    pub fn capacity(&self) -> Option<Capacity> {
+        self.capacity
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     pub fn alive(&self) -> bool {
@@ -129,6 +150,19 @@ impl Connection {
                 self.changed.notify_all();
                 return;
             }
+            Message::Capacity {
+                lanes,
+                builds,
+                repos,
+            } => {
+                let capacity = Capacity {
+                    lanes: *lanes,
+                    builds: *builds,
+                    repos: repos.clone(),
+                };
+                *self.capacity.lock().unwrap_or_else(PoisonError::into_inner) = Some(capacity);
+                return;
+            }
             _ => return,
         };
         if let Some(sent) = self.lock_pending().remove(&id) {
@@ -186,6 +220,9 @@ impl Connection {
 #[derive(Default)]
 pub struct Workers {
     by_host: Mutex<HashMap<String, Arc<Connection>>>,
+    /// When each host's last connection dropped, in ms since the epoch;
+    /// cleared when one connects.
+    down: Mutex<HashMap<String, i64>>,
     /// Signalled when a connection is inserted.
     connected: Condvar,
 }
@@ -193,6 +230,19 @@ pub struct Workers {
 impl Workers {
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Arc<Connection>>> {
         self.by_host.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lock_down(&self) -> MutexGuard<'_, HashMap<String, i64>> {
+        self.down.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// When `host`'s worker last disconnected, in ms since the epoch; `None`
+    /// while connected or if it never connected in this run of yardd.
+    pub fn down_since(&self, host: &str) -> Option<i64> {
+        match self.get(host) {
+            Some(_) => None,
+            None => self.lock_down().get(host).copied(),
+        }
     }
 
     pub fn get(&self, host: &str) -> Option<Arc<Connection>> {
@@ -205,6 +255,7 @@ impl Workers {
         if by_host.get(&connection.host).is_some_and(|c| c.alive()) {
             return false;
         }
+        self.lock_down().remove(&connection.host);
         by_host.insert(connection.host.clone(), connection);
         self.connected.notify_all();
         true
@@ -240,6 +291,10 @@ impl Workers {
             .is_some_and(|held| Arc::ptr_eq(held, connection))
         {
             by_host.remove(&connection.host);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_millis() as i64);
+            self.lock_down().insert(connection.host.clone(), now);
         }
     }
 }
@@ -260,6 +315,23 @@ impl RemoteJobRunner {
                 host: self.host.clone(),
             })
     }
+
+    /// The connection to launch a job on. Until yardd has read this
+    /// connection's first `capacity`, the host's own ceiling is unknown: a
+    /// build slot taken on the caps of a moment before (the host down, or
+    /// an earlier connection) may be over it. So the host launches nothing
+    /// and fails as a down host does, and the pass waits and asks again on
+    /// the caps the `capacity` sets. A worker sends `capacity` as its first
+    /// line after `registered`, so the wait is short.
+    fn ready(&self) -> Result<Arc<Connection>, PortError> {
+        let connection = self.connection()?;
+        match connection.capacity() {
+            Some(_) => Ok(connection),
+            None => Err(PortError::HostDown {
+                host: self.host.clone(),
+            }),
+        }
+    }
 }
 
 impl JobRunner for RemoteJobRunner {
@@ -268,7 +340,7 @@ impl JobRunner for RemoteJobRunner {
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
-        let connection = self.connection()?;
+        let connection = self.ready()?;
         if let Some(handle) = self.find(key)? {
             return Ok(handle);
         }
@@ -294,7 +366,7 @@ impl JobRunner for RemoteJobRunner {
         spec: &JobSpec,
         prompt: &str,
     ) -> Result<JobHandle, PortError> {
-        let connection = self.connection()?;
+        let connection = self.ready()?;
         if let Some(handle) = self.find(key)? {
             return Ok(handle);
         }

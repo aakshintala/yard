@@ -14,7 +14,7 @@ use super::position::{
 };
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::{EnvironmentHint, touches_deep};
-use crate::dispatcher::UNPARKED;
+use crate::dispatcher::{PLACED, UNPARKED, placed};
 use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Resolution, Worktree};
 use crate::ports::github::{
@@ -99,6 +99,12 @@ pub enum ConductorError {
         path: String,
         source: std::io::Error,
     },
+    #[error("ticket {ticket} is placed on {placed}, not {host}: a lapsed claim does not move it")]
+    PlacedElsewhere {
+        ticket: TicketId,
+        placed: String,
+        host: String,
+    },
 }
 
 impl ConductorError {
@@ -139,6 +145,11 @@ impl<E: Into<ConductorError>> From<E> for Halt {
     fn from(error: E) -> Halt {
         Halt::Error(error.into())
     }
+}
+
+/// Whether the PR body's Decisions lists `decision`: a role's or the owner's.
+fn pr_lists(decision: &crate::store::Decision) -> bool {
+    matches!(decision.kind, DecisionKind::Role | DecisionKind::Owner)
 }
 
 fn need<'a, T>(fact: &'a Option<T>, name: &'static str) -> Result<&'a T, Halt> {
@@ -568,6 +579,26 @@ impl Conductor<'_> {
         let brief = self.brief(ticket)?;
         let event = match step {
             Step::Claim => {
+                // The host goes in the record before anything touches its
+                // disk, so a pass that dies here runs again on this host
+                // and finds the worktree it made.
+                let host = &self.config.host;
+                let events = self.store.events(ticket.id)?;
+                match placed(&events) {
+                    Some(placed) if placed != host => {
+                        return Err(Halt::Error(ConductorError::PlacedElsewhere {
+                            ticket: ticket.id,
+                            placed: placed.to_string(),
+                            host: host.clone(),
+                        }));
+                    }
+                    Some(_) => {}
+                    None => {
+                        let payload = serde_json::json!({ "host": host });
+                        self.store
+                            .append_held(self.held(ticket.id), PLACED, &payload)?;
+                    }
+                }
                 let worktree = self.git.worktree(&ticket.repo, ticket.id)?;
                 if let MergeMain::Conflict { paths, .. } = self.git.merge_main(&worktree)? {
                     self.git.abort_merge(&worktree)?;
@@ -1227,8 +1258,14 @@ impl Conductor<'_> {
         }
         for decision in &settled {
             let doc = decision.doc.as_deref().map(|doc| format!(" ({doc})"));
+            // An owner decision says so: a role must not read it as its own.
+            let who = if decision.kind == DecisionKind::Owner {
+                " (owner)"
+            } else {
+                ""
+            };
             let line = format!(
-                "- {}: {}{}\n",
+                "- {}{who}: {}{}\n",
                 decision.name(),
                 decision.text,
                 doc.unwrap_or_default()
@@ -1240,8 +1277,8 @@ impl Conductor<'_> {
 
     /// The PR body (descriptions.md, section 4): the link line, the
     /// ticket's problem and outcome, the latest `CHANGED:` and `CHECK:`
-    /// blocks a build or fix job gave, the ticket's Done when, its role
-    /// decisions, each with its id and who made it, then `note`.
+    /// blocks a build or fix job gave, the ticket's Done when, its role and
+    /// owner decisions, each with its id and who made it, then `note`.
     fn pr_body(&self, ticket: &Ticket, note: Option<&str>) -> Result<String, ConductorError> {
         let jobs = self.store.jobs(ticket.id)?;
         let reports = jobs
@@ -1253,9 +1290,12 @@ impl Conductor<'_> {
         let decisions = self.store.decisions(ticket.id)?;
         let decisions = decisions
             .iter()
-            .filter(|decision| decision.kind == DecisionKind::Role)
+            .filter(|decision| pr_lists(decision))
             .map(|decision| {
-                let by = decision.decided_by.as_deref().unwrap_or("a role");
+                let by = match decision.kind {
+                    DecisionKind::Owner => "owner",
+                    _ => decision.decided_by.as_deref().unwrap_or("a role"),
+                };
                 format!("- {} ({by}): {}", decision.name(), decision.text)
             })
             .collect();
@@ -1273,10 +1313,11 @@ impl Conductor<'_> {
         }))
     }
 
-    /// Whether the ticket has a role decision, which its PR body lists.
+    /// Whether the ticket has a role or owner decision, which its PR body
+    /// lists.
     fn has_role_decisions(&self, ticket: TicketId) -> Result<bool, StoreError> {
         let decisions = self.store.decisions(ticket)?;
-        Ok(decisions.iter().any(|d| d.kind == DecisionKind::Role))
+        Ok(decisions.iter().any(pr_lists))
     }
 
     /// Whether the worktree's head is a commit other than `head`, the one

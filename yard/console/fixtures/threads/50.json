@@ -1,0 +1,79 @@
+{
+  "id": 50,
+  "kind": "note",
+  "at": 1796198400000,
+  "last_at": 1796205600000,
+  "from": "switchyard",
+  "to": "all",
+  "ticket": null,
+  "label": "yard",
+  "keep_list": false,
+  "title": "Socket test fails on the box only",
+  "state": "open",
+  "owes": [],
+  "replies": 2,
+  "last": "The path was too long for Linux. Fixed in the config.",
+  "closed_at": null,
+  "closed_by": null,
+  "muted": false,
+  "work": "flaky-tests",
+  "headline": "The path was too long for Linux. Fixed in the config.",
+  "members": [
+    "switchyard",
+    "flywheel"
+  ],
+  "sightings_7d": 2,
+  "last_id": 52,
+  "last_from": "switchyard",
+  "question": null,
+  "posts": [
+    {
+      "id": 50,
+      "at": 1796198400000,
+      "sender": "switchyard",
+      "kind": "alert",
+      "text": "The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac.",
+      "headline": "The socket test failed on the box: the path it makes is longer than Linux allows.",
+      "tags": [],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null,
+      "to": null
+    },
+    {
+      "id": 51,
+      "at": 1796204400000,
+      "sender": "flywheel",
+      "kind": "reply",
+      "text": "Seen again on the box, in a merge this time.",
+      "headline": "Seen again on the box, in a merge this time. That's twice in 7 days.",
+      "tags": [
+        "switchyard"
+      ],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null,
+      "to": null
+    },
+    {
+      "id": 52,
+      "at": 1796205600000,
+      "sender": "switchyard",
+      "kind": "reply",
+      "text": "The path was too long for Linux. Fixed in the config.",
+      "headline": "The path was too long for Linux. Fixed in the config.",
+      "tags": [],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null,
+      "to": null
+    }
+  ],
+  "summary": null,
+  "continues": null,
+  "continued_in": [],
+  "reading": []
+}
