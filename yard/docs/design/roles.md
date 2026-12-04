@@ -580,7 +580,7 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 | 7 | Decisions | 6,000 (`decisions_max_bytes`) | 1,500 | No | The 10 newest same-ticket `ticket` decisions, then the 5 newest on tickets joined to it by a blocker edge, then live `repo` decisions of the subject's repo newest first (section 3, part 7), each `repo` entry with its document and document ticket. A replaced decision is left out, and so is a team decision no second role has ratified: it is a proposal, not yet a ruling, and cannot displace one that is. Each entry cut at 400 bytes. Whole entries to the budget, then "<n> decisions left out; `yard read --decisions --ticket <id>`" once for each ticket with any left out, the subject first, with that ticket's count, and, when those lines do not all fit, as many as fit then "<n> decisions left out on <k> more tickets; `yard read --decisions --ticket <subject>`", never cut; then "<n> repo decisions left out; `yard read --decisions --repo <r>`" when its count is not zero. The ticket counts sum to every live decision that qualified for the same-ticket and joined groups and is not shown, and the repo count to every live `repo` decision not shown, whether a cap or the budget cut it |
 | 8 | The factory now | 4,000 (`factory_max_bytes`) | 1,000 | No | In the order of section 3, part 8. Whole lines to the budget, then "<n> lines left out; `yard status`" |
 | 9 | The ask | 1,000, fixed | 250 | No | Fixed template per subject kind |
-| 7a | The role's own recent decisions | 3,000 (`decisions_own_max_bytes`) | 750 | No | Every decision the role recorded in the last 48 hours on any ticket or none, one line each, those on the subject's repo first and then the rest, newest first within each: its id, its ticket, and the first 150 bytes of its text. Those already in part 7 are left out. The `improve` brief has no part 7a: its cross-subject and reach inputs (section 4) already list the role's decisions of the period. Whole lines to the budget, then "<n> decisions left out; `yard read --decisions --for <role>`" |
+| 7a | The role's own recent decisions | 3,000 (`decisions_own_max_bytes`) | 750 | No | Every decision the role recorded in the last 48 hours on any ticket or none, one line each, those on the subject's repo first and then the rest, newest first within each: its id, its ticket, and the first 150 bytes of its text. Those already in part 7 are left out. The `improve` brief has no part 7a: its cross-subject and reach inputs (section 4) already list the role's decisions of the period. Whole lines to the budget, then "<n> decisions left out; `yard read --decisions --by <role> --since 48h`" |
 | | The authority file (section 1), between parts 1 and 2 | 6,000 (`authority_max_bytes`) | 1,500 | Yes | Config load fails when it is larger |
 | | Total | 90,000, within `brief_max_bytes` 90,112 | 22,500 | | |
 
@@ -646,7 +646,7 @@ The first role moved is the build coordinator: the session that today files yard
 
 Steps:
 1. R1 and R2 land. The long session uses commitments and lessons for 1 day. Each day's usage is measured from its transcript and recorded with `yard session record` (section 6), which R2 delivers. Misses are marked with `yard miss`.
-2. R3 to R6, R8 and R9 land. The coordinator moves to activations for 3 days. The long session is stopped. When a cost measure misses its pass mark after day 1, the experiment stops there and the long session returns.
+2. R3 to R6, R8, R9 and R13 land. The coordinator moves to activations for 3 days. The long session is stopped. When a cost measure misses its pass mark after day 1, the experiment stops there and the long session returns.
 3. R7 lands before or during the 3 days.
 4. Compare the 3 days with the baseline, per day.
 
@@ -858,9 +858,9 @@ Done when:
 ### R12. The role's own recent decisions, and the `park:<reason>` scope
 
 Done when:
-- [ ] Every brief carries part 7a as section 6 gives it, within `decisions_own_max_bytes` (default 3000), the subject's repo first, leaving out decisions already in part 7; the left-out line gives the count.
+- [ ] Every brief but `improve` carries part 7a as section 6 gives it, within `decisions_own_max_bytes` (default 3000), the subject's repo first, leaving out decisions already in part 7; the left-out line gives the count.
 - [ ] `yard lesson add|rescope` take scope `park:<reason>`; an unknown reason is refused, naming the reasons; a lesson with it is rendered for a park of that reason and no other subject.
-- [ ] `yard read --decisions --for <role>`, the command the left-out line names, lists every decision the role recorded, newest first; a test shows the left-out ones in it.
+- [ ] `yard read --decisions --by <role> [--since <n>h|d]`, the command the left-out line names, lists the decisions the role recorded, newest first; a test shows the left-out ones in it. `--for <role>` keeps its meaning, the owner's answers to that role's questions.
 - [ ] The `improve` brief does not carry part 7a; a test shows it absent.
 - [ ] Tests: a decision the role recorded an hour ago on an unlinked ticket is in the next brief of every subject kind but `improve`; one 49 hours old is not; 60 recent decisions stay within the budget.
 
