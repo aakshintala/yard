@@ -194,6 +194,8 @@ fn the_brief_files_are_the_installed_briefs() {
     let mut installed: Vec<String> = fs::read_dir(crate_briefs())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        // The preamble is read by roles, not by `yardd`: not a start check.
+        .filter(|name| name != "activation.md")
         .collect();
     installed.sort();
     let mut files = brief_files();

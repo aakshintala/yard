@@ -20,14 +20,20 @@ fn post(
 ) -> i64 {
     world
         .store
-        .new_post(&NewPost {
-            sender: sender.to_string(),
-            addressee: Some(to.to_string()),
-            kind,
-            ticket,
-            reply_to: None,
-            body: body.to_string(),
-        })
+        .new_post_headed(
+            &NewPost {
+                sender: sender.to_string(),
+                addressee: Some(to.to_string()),
+                kind,
+                ticket,
+                reply_to: None,
+                body: body.to_string(),
+            },
+            &[],
+            &[],
+            (sender != "owner" && kind != PostKind::Question)
+                .then(|| body.lines().next().unwrap_or_default()),
+        )
         .unwrap()
         .id
 }

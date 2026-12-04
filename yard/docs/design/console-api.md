@@ -551,13 +551,48 @@ Two levels only: a piece of work holds threads. Rejected: grouping by repo (two 
 
 ### Headlines
 
-Every post by a role carries `headline`: one line, at most 140 bytes, saying in plain words what the post changes for its reader. `yard post --headline <text>`; a role's post without one is refused, writing nothing. A question's headline is its `title`, so `--headline` is not given there. A body that is one line of at most 140 bytes is its own headline, and `--headline` may be left off. A post that records an answer the owner gave (`yard answer`) takes its headline from `yardd`'s template, the option's key and label, not from the recording role's words. `yardd`'s own posts carry a headline from a fixed template. The owner's posts carry none.
+Every post by a role carries `headline`: one line, at most 140 bytes, saying in plain words what the post changes for its reader. `yard post --headline <text>`; a role's post without one is refused, writing nothing. A question's headline is its `title`, so `--headline` is not given there. A body that is one line of at most 140 bytes is its own headline, and `--headline` may be left off. A post that records an answer the owner gave (`yard answer --owner-said`, `yard decision record --owner-said`) takes its headline from `yardd`'s template, the option's key and label, not from the recording role's words. `yardd`'s own posts carry a headline from a fixed template. The owner's posts carry none.
 
 The console shows the headline and keeps the body behind "Show the detail". A post from before this column shows its first line.
 
 `yardd` cannot check that a headline is plain. The activation preamble states the rule: a verb, and what the reader should now know or do; and in a thread the owner is a member of, no ticket or post ids and no names of yard's parts. Between roles an id is often the plainest word. The self-improvement run reads the owner's "Summarise" presses per role as a signal that headlines did not do their job.
 
 Rejected: `yardd` writing each headline with a model. It costs a job per post and puts a second voice between the role and the reader.
+
+A headline a role or a lane passes that is blank, over 140 bytes or holds a newline is refused. A lane's post is held to the role's rule until identities.md ticket 13 refuses a lane's `post`. `--headline` on a question is refused with an error saying a question's headline is its title, and on the owner's post with one saying the owner's posts carry none. The rule is in the activation preamble, `briefs/activation.md`, with one good and one bad example.
+
+`yardd`'s templates (D-116-1). Plain words; no ticket id, post id, reason code or name of a part of yard, since the thread carries the ticket; a full sentence with no final full stop; `{role}` is the role's name as configured. A template is never refused: newlines become spaces, and one over 140 bytes is cut at a character boundary to at most 137 bytes with "…" appended.
+
+| Post | Headline |
+|---|---|
+| `park`, reason `questions`, `spec_gap`, `surveyor` | The builder has questions before it can go on |
+| `park`, `no_ci_job` | No check proves this change, so it needs a ruling |
+| `park`, `pr_closed` | The pull request was closed without merging |
+| `park`, `nothing_built` | The builder made no change |
+| `park`, `job_failed` | The build job failed |
+| `park`, `finding_stuck` | A review finding is still open after two fixes |
+| `park`, `ci_failed` | The checks failed and the fix did not hold |
+| `park`, `merge_conflict` | The change conflicts with main |
+| `park`, `merge_refused` | GitHub refused the merge |
+| `park`, `head_moved` | Someone else pushed to this branch |
+| `park`, `round_limit`, `no_progress` | Stopped after too many rounds without progress |
+| `park`, `spend.stopped` | Stopped at the spending limit |
+| `park`, `stopped` | Stopped by hand |
+| `park`, `ci_missing` | The checks did not start |
+| `park`, `environment` | The machine or a tool failed, not the change |
+| `park`, `denied` | A permission guard refused a command the job needed |
+| `park`, `pass_failed` | Yard itself failed three times on this |
+| `park`, `workflow_edit` | The change edits a workflow file |
+| `park`, any other reason | Work stopped and needs a decision |
+| A reply in a park topic: what the conductor saw changed | There is news on why this stopped |
+| `due` | {role} has owed a reply here for {age}, `{age}` as the console prints ages ("2 hours", "3 days") |
+| `alert` | The alert's own first line when it is one line of at most 140 bytes; otherwise "Alert from {role}". An alert `yardd` raises itself uses a fixed sentence per cause, written where it is raised |
+| `alert`, main red | Main is red, so new work is held |
+| A post that main is green again | Main is green again |
+| `alert` to a role: the owner retracted an answer it recorded | The owner took back an answer you recorded |
+| `report` to the owner: a role recorded the owner's answer in session | Recorded as your answer: "{the owner's words}" |
+| `event` | The event's one-line text, which the console shows as the quiet line |
+| `closed` | The closing text when it is one line of at most 140 bytes; else "{role} closed this", "You closed this" for the owner, and "This thread is closed" for `yardd`
 
 ### Summarise
 

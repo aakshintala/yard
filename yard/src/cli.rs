@@ -25,10 +25,11 @@ use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
 use crate::ports::job_runner::{JobKind, JobRunner, JobState};
 use crate::service::server::{self, Request};
 use crate::store::{
-    Commitment, CommitmentState, EventRow, NewPost, NewTicket, OwnerSaid, Post, PostFilter,
-    PostKind, QuestionBody, Spent, Store, StoreError, Ticket, TicketKind, Topic,
+    Commitment, CommitmentState, Effective, EventRow, NewPost, NewTicket, OwnerSaid, Post,
+    PostFilter, PostKind, QuestionBody, Spent, Store, StoreError, Ticket, TicketKind, Topic,
+    UNKNOWN_FILER,
 };
-use crate::types::{BadTicketId, FindingId, IssueNumber, TicketId, Tier, Timestamp};
+use crate::types::{BadTicketId, FindingId, IssueNumber, Priority, TicketId, Tier, Timestamp};
 
 pub mod doctor;
 mod lessons;
@@ -235,6 +236,12 @@ pub enum Command {
         /// nothing. Repeat for each.
         #[arg(long = "cc")]
         cc: Vec<String>,
+        /// One line of at most 140 bytes saying in plain words what the post
+        /// changes for its reader. Needed on a role's post unless the body
+        /// is one such line. A question's headline is its title, and the
+        /// owner's posts carry none: both refuse it.
+        #[arg(long)]
+        headline: Option<String>,
     },
     /// Print the posts for a name, or for `all`, oldest first: one tab-separated
     /// line each. With `--id`, print one post's body unescaped instead.
@@ -573,6 +580,23 @@ pub enum TicketCommand {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Set a ticket's priority: urgent starts before every ticket that is
+    /// not, low only when no other ticket of its repo is ready. A level the
+    /// owner set is changed only by the owner.
+    Priority {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// urgent, normal or low.
+        #[arg(value_parser = parse_priority)]
+        level: Priority,
+        /// Why, one line of at most 200 bytes. Required for urgent.
+        #[arg(long)]
+        why: Option<String>,
+        /// The role setting it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
     /// Make a ticket wait on another. Refuses a cycle.
     Block {
         #[arg(value_parser = parse_ticket)]
@@ -606,6 +630,12 @@ pub struct NewArgs {
     /// small, normal or deep. Default normal.
     #[arg(long, value_parser = parse_tier)]
     pub tier: Option<Tier>,
+    /// urgent, normal or low. Default normal, set by nobody.
+    #[arg(long, value_parser = parse_priority)]
+    pub priority: Option<Priority>,
+    /// Why the priority, one line of at most 200 bytes. Required for urgent.
+    #[arg(long, requires = "priority")]
+    pub why: Option<String>,
     /// Never publish this ticket to GitHub.
     #[arg(long)]
     pub internal: bool,
@@ -659,6 +689,10 @@ fn parse_post_kind(text: &str) -> Result<PostKind, serde_json::Error> {
 }
 
 fn parse_tier(text: &str) -> Result<Tier, serde_json::Error> {
+    serde_json::from_value(Value::String(text.to_string()))
+}
+
+fn parse_priority(text: &str) -> Result<Priority, serde_json::Error> {
     serde_json::from_value(Value::String(text.to_string()))
 }
 
@@ -1143,6 +1177,7 @@ pub fn execute_store_guarded(
             text_file,
             tags,
             cc,
+            headline,
         } => {
             let body = match (text, text_file.as_deref()) {
                 (Some(text), _) => text.clone(),
@@ -1158,7 +1193,7 @@ pub fn execute_store_guarded(
                     ))
                 })?;
             }
-            let post = store.new_post_tagged(
+            let post = store.new_post_headed(
                 &NewPost {
                     sender: from.clone(),
                     addressee: to.clone(),
@@ -1169,6 +1204,7 @@ pub fn execute_store_guarded(
                 },
                 tags,
                 cc,
+                headline.as_deref(),
             )?;
             let text = post.id.to_string();
             Output::new(post, text)
@@ -1552,7 +1588,7 @@ pub(crate) fn named(by: &Option<String>) -> Result<&str, CliError> {
 }
 
 /// The `by` of a command whose record carries one: `ack`, `unpark`,
-/// `adopt`, `answer`, `settle`, `ticket close`, `ticket tier`, `miss` and
+/// `adopt`, `answer`, `settle`, `ticket close`, `ticket tier`, `ticket priority`, `miss` and
 /// `session record`.
 pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
     match command {
@@ -1573,7 +1609,10 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
             command: JobCommand::Stop { by, .. },
         }
         | Command::Ticket {
-            command: TicketCommand::Close { by, .. } | TicketCommand::Tier { by, .. },
+            command:
+                TicketCommand::Close { by, .. }
+                | TicketCommand::Tier { by, .. }
+                | TicketCommand::Priority { by, .. },
         }
         | Command::Park {
             command: ParkCommand::Move { by, .. },
@@ -1935,25 +1974,33 @@ fn ticket_command(
                 }
                 Some(path) => std::fs::read_to_string(path).map_err(CliError::Body)?,
             };
-            let ticket = store.new_ticket_by(
-                new.by.as_deref(),
-                &NewTicket {
-                    github_issue: new.github_issue.map(IssueNumber),
-                    repo: new.repo.clone(),
-                    title: new.title.clone(),
-                    body,
-                    kind: new.kind,
-                    internal: new.internal,
-                    blocked_by: new.blocked_by.clone(),
-                    tier: new.tier.unwrap_or_default(),
-                },
-            )?;
+            let ticket = store.atomically(|| {
+                let ticket = store.new_ticket_by(
+                    new.by.as_deref(),
+                    &NewTicket {
+                        github_issue: new.github_issue.map(IssueNumber),
+                        repo: new.repo.clone(),
+                        title: new.title.clone(),
+                        body,
+                        kind: new.kind,
+                        internal: new.internal,
+                        blocked_by: new.blocked_by.clone(),
+                        tier: new.tier.unwrap_or_default(),
+                    },
+                )?;
+                let Some(level) = new.priority else {
+                    return Ok::<_, StoreError>(ticket);
+                };
+                let by = new.by.as_deref().unwrap_or(UNKNOWN_FILER);
+                store.set_priority(ticket.id, level, by, new.why.as_deref())?;
+                store.ticket(ticket.id)
+            })?;
             let text = ticket_line(&ticket);
             Output::new(ticket, text)
         }
         TicketCommand::Show { ticket } => show(store, *ticket),
         TicketCommand::List => tickets(store.list_tickets()?),
-        TicketCommand::Ready => tickets(store.ready_list()?),
+        TicketCommand::Ready => ready(store.ready_ordered()?),
         TicketCommand::Close { ticket, note, by } => {
             let event = Event::CloseRequested {
                 reason: note.clone(),
@@ -1968,6 +2015,17 @@ fn ticket_command(
             let by = named(by)?;
             let row = store.set_tier(*ticket, *tier, by)?;
             let text = format!("{ticket} tier set to {tier} by {by}");
+            Output::new(row, text)
+        }
+        TicketCommand::Priority {
+            ticket,
+            level,
+            why,
+            by,
+        } => {
+            let by = named(by)?;
+            let row = store.set_priority(*ticket, *level, by, why.as_deref())?;
+            let text = format!("{ticket} priority set to {level} by {by}");
             Output::new(row, text)
         }
         TicketCommand::Block { ticket, by } => {
@@ -2113,6 +2171,8 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
         text += &format!(" (set {}, raised by the conductor)", ticket.tier);
     }
     text += &format!("\nfiled by: {}", ticket.filed_by);
+    let priority = store.effective_priority(id)?;
+    text += &format!("\npriority: {}", priority_text(&ticket, &priority));
     if let Some(issue) = ticket.github_issue {
         text += &format!("\nissue: #{issue}");
     }
@@ -2133,7 +2193,58 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     value["effective_tier"] = json!(effective);
     value["blocked_by"] = json!(blockers);
     value["spent"] = json!(spent);
+    value["priority_effective"] = json!(priority.level);
+    value["priority_from"] = json!(priority.from);
     Output::new(value, text)
+}
+
+/// `yard ticket ready`: each ticket's line and its priority, in start order.
+fn ready(ready: Vec<(Ticket, Effective)>) -> Result<Output, CliError> {
+    let text = ready
+        .iter()
+        .map(|(ticket, effective)| {
+            format!(
+                "{}\t{}",
+                ticket_line(ticket),
+                priority_text(ticket, effective)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let value = ready
+        .iter()
+        .map(|(ticket, effective)| {
+            let mut value = serde_json::to_value(ticket)?;
+            value["priority_effective"] = json!(effective.level);
+            value["priority_from"] = json!(effective.from);
+            Ok(value)
+        })
+        .collect::<Result<Vec<_>, serde_json::Error>>()?;
+    Output::new(value, text)
+}
+
+/// A ticket's priority in words: the level in effect, its own when that
+/// differs, the ticket it inherits from, and who set its own level and why.
+/// `urgent (own normal, inherits from t-5), set by surveyor: tests fail`.
+fn priority_text(ticket: &Ticket, effective: &Effective) -> String {
+    let mut text = effective.level.to_string();
+    let mut notes = Vec::new();
+    if effective.level != ticket.priority {
+        notes.push(format!("own {}", ticket.priority));
+    }
+    if let Some(from) = effective.from {
+        notes.push(format!("inherits from {from}"));
+    }
+    if !notes.is_empty() {
+        text += &format!(" ({})", notes.join(", "));
+    }
+    if let Some(by) = &ticket.priority_by {
+        text += &format!(", set by {by}");
+        if let Some(why) = &ticket.priority_why {
+            text += &format!(": {why}");
+        }
+    }
+    text
 }
 
 fn tickets(tickets: Vec<Ticket>) -> Result<Output, CliError> {
@@ -3320,6 +3431,122 @@ mod tests {
         assert!(parse_tier("huge").is_err());
     }
 
+    /// Order O1 (`docs/design/order.md`, section 2).
+    #[test]
+    fn a_role_sets_a_priority_on_the_record_and_show_and_ready_print_it() {
+        let world = World::new("priority");
+        let refused = |args: &[&str]| world.yard(args).unwrap_err().to_string();
+        let new = |title: &str, more: &[&str]| {
+            let mut args = vec![
+                "ticket",
+                "new",
+                "--repo",
+                "example/widgets",
+                "--title",
+                title,
+            ];
+            args.extend(more);
+            world.yard(&args)
+        };
+        // urgent needs a why; a why is one line of at most 200 bytes.
+        let error = new("fix", &["--by", "surveyor", "--priority", "urgent"]).unwrap_err();
+        assert!(error.to_string().contains("urgent needs --why"), "{error}");
+        assert_eq!(world.store.list_tickets().unwrap(), Vec::new());
+        let fix = new(
+            "fix",
+            &[
+                "--by",
+                "surveyor",
+                "--priority",
+                "urgent",
+                "--why",
+                "ci fails on main",
+            ],
+        )
+        .unwrap()
+        .value;
+        assert_eq!(fix["priority"], "urgent");
+        assert_eq!(fix["priority_by"], "surveyor");
+        assert_eq!(fix["priority_why"], "ci fails on main");
+        let events = world.store.events(TicketId(1)).unwrap();
+        assert_eq!(events[0].name, "ticket.priority");
+        assert_eq!(
+            events[0].payload,
+            json!({"level": "urgent", "by": "surveyor", "why": "ci fails on main"})
+        );
+        let plain = new("plain", &["--by", "flywheel"]).unwrap().value;
+        assert_eq!(plain["priority"], "normal");
+        assert_eq!(plain["priority_by"], json!(null));
+        assert!(world.store.events(TicketId(2)).unwrap().is_empty());
+
+        let long = "x".repeat(201);
+        let urgent = ["ticket", "priority", "t-2", "urgent", "--by", "flywheel"];
+        for why in ["two\nlines", long.as_str()] {
+            let error = refused(&[&urgent[..], &["--why", why]].concat());
+            assert!(error.contains("--why is"), "{error}");
+        }
+        assert!(refused(&urgent).contains("urgent needs --why"));
+        // A lane sets no level.
+        let error = refused(&["ticket", "priority", "t-2", "low", "--by", "lane:t-2"]);
+        assert!(error.contains("lane:t-2 may not"), "{error}");
+        assert!(world.store.events(TicketId(2)).unwrap().is_empty());
+
+        let row = world.value(&["ticket", "priority", "t-2", "low", "--by", "flywheel"]);
+        assert_eq!(row["name"], "ticket.priority");
+        assert_eq!(
+            row["payload"],
+            json!({"level": "low", "by": "flywheel", "why": null})
+        );
+        // t-2 blocks the urgent t-1, so it reads urgent and inherits from it.
+        world
+            .yard(&["ticket", "block", "t-1", "--by", "t-2"])
+            .unwrap();
+        let shown = world.yard(&["ticket", "show", "t-2"]).unwrap();
+        assert_eq!(shown.value["priority"], "low");
+        assert_eq!(shown.value["priority_effective"], "urgent");
+        assert_eq!(shown.value["priority_from"], "t-1");
+        assert!(
+            shown
+                .text
+                .contains("\npriority: urgent (own low, inherits from t-1), set by flywheel"),
+            "{}",
+            shown.text
+        );
+        let ready = world.yard(&["ticket", "ready"]).unwrap();
+        assert_eq!(
+            ready.text,
+            "t-2\topen\ttask\texample/widgets\tplain\turgent (own low, inherits from t-1), set by flywheel"
+        );
+        assert_eq!(ready.value[0]["priority_effective"], "urgent");
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+        assert!(
+            shown
+                .text
+                .contains("\npriority: urgent, set by surveyor: ci fails on main"),
+            "{}",
+            shown.text
+        );
+
+        // A level the owner set is the owner's.
+        world
+            .yard(&["ticket", "priority", "t-1", "normal", "--by", "owner"])
+            .unwrap();
+        let error = refused(&[
+            "ticket", "priority", "t-1", "urgent", "--by", "surveyor", "--why", "again",
+        ]);
+        assert!(error.contains("set by owner"), "{error}");
+        assert_eq!(
+            world
+                .store
+                .ticket(TicketId(1))
+                .unwrap()
+                .priority_by
+                .as_deref(),
+            Some("owner")
+        );
+        assert!(parse_priority("high").is_err());
+    }
+
     #[test]
     fn show_puts_the_filer_after_the_whole_tier_line() {
         let world = World::new("raised-filer");
@@ -3362,6 +3589,10 @@ mod tests {
                 "created_at": 1_000,
                 "tier": "normal",
                 "filed_by": "unknown",
+                "priority": "normal",
+                "priority_by": null,
+                "priority_why": null,
+                "priority_at": null,
             })
         );
         let body = world.dir.join("body.md");
@@ -3391,7 +3622,7 @@ mod tests {
         assert_eq!(
             shown.text,
             "t-2\topen\tsweep\texample/widgets\tSecond\ntier: normal\nfiled by: surveyor\n\
-             issue: #12\ninternal\nblocked by: t-1\n\nSweep the lot."
+             priority: normal\nissue: #12\ninternal\nblocked by: t-1\n\nSweep the lot."
         );
         let list = world.yard(&["ticket", "list"]).unwrap();
         assert_eq!(list.value, json!([first, second]));
@@ -3399,7 +3630,10 @@ mod tests {
             list.text,
             "t-1\topen\ttask\texample/widgets\tFirst\nt-2\topen\tsweep\texample/widgets\tSecond"
         );
-        assert_eq!(world.value(&["ticket", "ready"]), json!([first]));
+        let mut ready = first.clone();
+        ready["priority_effective"] = json!("normal");
+        ready["priority_from"] = json!(null);
+        assert_eq!(world.value(&["ticket", "ready"]), json!([ready]));
     }
 
     #[test]
@@ -4283,6 +4517,7 @@ esac
             topic: Some(3),
             tags: Vec::new(),
             cc: Vec::new(),
+            headline: None,
         };
         let line = post_line(&post);
         let fields: Vec<&str> = line.split('\t').collect();
@@ -5060,5 +5295,127 @@ esac
         assert_eq!(lines.len(), 2, "{}", read.text);
         assert!(lines[0].ends_with("\treplaced"), "{}", lines[0]);
         assert!(lines[1].ends_with("\tin_session\tholds"), "{}", lines[1]);
+    }
+}
+
+/// Every `yard post` command in a charter or brief under `briefs/` parses,
+/// and passes the headline rules (console-api.md, Headlines, ticket 13).
+#[cfg(test)]
+mod brief_posts {
+    use super::*;
+
+    /// Split a command line into words as a shell would for plain quoting:
+    /// single and double quotes group, a backslash escapes the next
+    /// character outside single quotes.
+    fn words(line: &str) -> Vec<String> {
+        let (mut words, mut word, mut quote, mut started) =
+            (Vec::new(), String::new(), None, false);
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            match (quote, c) {
+                (None, ' ' | '\t') => {
+                    if started {
+                        words.push(std::mem::take(&mut word));
+                        started = false;
+                    }
+                }
+                (None, '\'' | '"') => (quote, started) = (Some(c), true),
+                (Some(q), c) if c == q => quote = None,
+                (Some('\''), c) => word.push(c),
+                (_, '\\') => word.extend(chars.next()),
+                (_, c) => {
+                    word.push(c);
+                    started = true;
+                }
+            }
+        }
+        assert!(quote.is_none(), "unclosed quote in: {line}");
+        if started {
+            words.push(word);
+        }
+        words
+    }
+
+    /// The `yard post` commands in `text`: from `yard post ` to the end of
+    /// each line that holds it, whatever precedes it (a list marker, `$ `,
+    /// a backtick, `then`), less a closing backtick.
+    fn post_lines(text: &str) -> Vec<&str> {
+        text.lines()
+            .filter_map(|line| line.find("yard post ").map(|at| &line[at..]))
+            .map(|command| command.trim().trim_end_matches('`'))
+            .collect()
+    }
+
+    /// Why `line` is refused: by the parser, or by the headline rules. A
+    /// body given by file is taken to be longer than one line.
+    fn check(line: &str) -> Result<(), String> {
+        let words = words(line);
+        let args = ["yard", "--config", "unused.toml"]
+            .into_iter()
+            .map(String::from)
+            .chain(words.into_iter().skip(1));
+        let cli = Cli::try_parse_from(args).map_err(|error| error.to_string())?;
+        let Command::Post {
+            from,
+            kind,
+            text,
+            headline,
+            ..
+        } = cli.command
+        else {
+            return Err("not a post".into());
+        };
+        let body = text.unwrap_or_else(|| "a body\nread from a file".into());
+        crate::store::post_headline(&from, kind, &body, headline.as_deref()).map(|_| ())
+    }
+
+    #[test]
+    fn every_post_command_in_the_briefs_passes_the_parser_and_the_headline_rules() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            for line in post_lines(&text) {
+                if let Err(why) = check(line) {
+                    panic!("{}: {line}\n{why}", path.display());
+                }
+                checked += 1;
+            }
+        }
+        // The activation preamble's good example is one.
+        assert!(checked >= 1);
+        let activation = std::fs::read_to_string(dir.join("activation.md")).unwrap();
+        assert_eq!(post_lines(&activation).len(), 1);
+    }
+
+    #[test]
+    fn a_post_command_after_a_list_marker_or_shell_prefix_is_found_and_checked() {
+        let bare = "yard post --from surveyor --kind note --text-file reply.md";
+        for line in [
+            format!("- {bare}"),
+            format!("* `{bare}`"),
+            format!("1. {bare}"),
+            format!("$ {bare}"),
+            format!("  > {bare}"),
+            format!("then {bare}"),
+        ] {
+            let found = post_lines(&line);
+            assert_eq!(found, [bare], "{line}");
+            assert!(check(found[0]).unwrap_err().contains("--headline"));
+        }
+        assert!(post_lines("Pass `--headline` to `yard post`.").is_empty());
+    }
+
+    #[test]
+    fn the_check_refuses_a_post_with_no_headline_or_a_bad_one() {
+        let no_headline = "yard post --from surveyor --to owner --kind note --text-file n.md";
+        assert!(check(no_headline).unwrap_err().contains("--headline"));
+        let two_lines = format!("{no_headline} --headline 'one\ntwo'");
+        assert!(check(&two_lines).unwrap_err().contains("newline"));
+        let short = r#"yard post --from surveyor --to owner --kind note --text "Merged it""#;
+        assert_eq!(check(short), Ok(()));
+        assert!(check("yard post --from surveyor --kind nonsense --text x").is_err());
+        assert_eq!(words(r#"a "b c" 'd\e' f\ g"#), ["a", "b c", "d\\e", "f g"]);
     }
 }
